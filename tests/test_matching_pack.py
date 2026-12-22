@@ -285,3 +285,16 @@ def test_matching_tie_policy_is_stable_and_replacement_is_explicit() -> None:
     assert first == second
     assert first["result"]["matched_pairs"][0]["control_position"] == 1
     assert first["result"]["matching_policy"]["replacement"] is True
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.float64])
+def test_control_ids_preserve_column_precision_and_json_type(dtype):
+    from workbench.engine.packs.matching import estimate_att
+
+    frame = _frame()
+    frame["unit"] = np.arange(len(frame), dtype=dtype) + (2**53 if dtype is np.int64 else 0.5)
+    pairs = estimate_att(frame, **_policy())["result"]["matched_pairs"]
+    for pair in pairs:
+        expected = frame["unit"].iat[pair["control_position"]].item()
+        assert type(pair["control_unit"]) is type(expected)
+        assert json.loads(json.dumps(pair, allow_nan=False))["control_unit"] == expected

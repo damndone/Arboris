@@ -77,6 +77,35 @@ def test_other_kernel_consumers_refuse_foreign_owner_identity(fitted,consumer):
     finally:
         path.write_bytes(original)
 
+def test_step_model_reads_one_authenticated_kernel_and_requires_the_producer_digest(fitted, monkeypatch):
+    from workbench.artifacts import sha256_file
+    from workbench.contracts.model.inference_kernel import kernel_relative_path
+    from workbench.services.pinned_run_directory import PinnedRunDirectory
+
+    project, full, _, _ = fitted
+    path = kernel_relative_path("glm_1")
+    branch = {"run_id": full.name, "model_id": "glm_1", "artifact_ids": ["glm_1"],
+              "branch_id": "a", "inference_kernel_sha256": sha256_file(full / path)}
+    step = SimpleNamespace(operation_id="postestimation.wald", depends_on=("fit",), spec={
+        "model_ref": "step:fit:a", "constraints": [{"terms": {"x1": 1}, "value": 0}]})
+    previous = {"fit": SimpleNamespace(payload={"branches": [branch]})}
+    reads = []
+    original = PinnedRunDirectory._read_regular_snapshot
+
+    def track(self, parts, limit):
+        reads.append("/".join(parts))
+        return original(self, parts, limit)
+
+    monkeypatch.setattr(PinnedRunDirectory, "_read_regular_snapshot", track)
+    _, run, owner = execute_postestimation_step(project, full.name, step, previous=previous)
+    assert (run, owner) == (full.name, "glm_1")
+    assert reads.count(path) == 1, "Bind the producer and registered digest to one kernel snapshot"
+    branch["inference_kernel_sha256"] = "0" * 64
+    with pytest.raises(WorkflowExecutionError, match="missing or changed"):
+        execute_postestimation_step(project, full.name, step, previous=previous)
+    assert reads.count(path) == 1, "Reject a stale producer before decoding the wrong model"
+
+
 def test_changed_diagnostic_input_binding_is_not_trusted(fitted):
     project,full,restricted,_=fitted
     path=full/'diagnostic_summary.json';original=path.read_bytes()

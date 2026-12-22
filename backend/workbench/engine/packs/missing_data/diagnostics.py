@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from workbench.canonical import sha256_canonical
 from workbench.contracts.model.missing_data import make_missing_data_result
+from workbench.data_v2 import missing_profile
 
 from .errors import MissingDataPackError
 
@@ -21,7 +23,7 @@ def _reject(reason_code: str, message: str) -> None:
     raise MissingDataPackError(reason_code, message)
 
 
-def _ordered_columns(frame: pd.DataFrame) -> list[str]:
+def ordered_columns(frame: pd.DataFrame) -> list[str]:
     if not isinstance(frame, pd.DataFrame):
         _reject("MISSING_DATA_INVALID_INPUT", "frame must be a pandas DataFrame")
     if len(frame) > MAX_DIAGNOSTIC_ROWS:
@@ -36,15 +38,14 @@ def _ordered_columns(frame: pd.DataFrame) -> list[str]:
     return sorted(columns)
 
 
-def _pattern_counts(frame: pd.DataFrame, columns: list[str]) -> list[dict[str, Any]]:
-    counts: dict[str, int] = {}
-    missing = frame.loc[:, columns].isna()
-    for row in missing.itertuples(index=False, name=None):
-        pattern = "".join("1" if value else "0" for value in row)
-        counts[pattern] = counts.get(pattern, 0) + 1
+def _pattern_counts(marks: np.ndarray, columns: int) -> list[dict[str, Any]]:
+    width = marks.shape[1]
+    if not width:
+        return []
+    patterns, counts = np.unique(marks.view(f"V{width}"), return_counts=True)
     return [
-        {"pattern": pattern, "count": counts[pattern]}
-        for pattern in sorted(counts)
+        {"pattern": format(int.from_bytes(bits, "big"), f"0{8 * width}b")[:columns], "count": int(count)}
+        for bits, count in zip(patterns, counts, strict=True)
     ]
 
 
@@ -55,18 +56,21 @@ def diagnose_missingness(frame: pd.DataFrame) -> dict[str, Any]:
     missingness mechanism and it does not choose an imputation policy.
     """
 
-    columns = _ordered_columns(frame)
+    columns = ordered_columns(frame)
+    counts, marks = missing_profile(frame, columns, patterns=True)
     column_evidence = [
         {
             "column": column,
-            "missing_count": int(frame[column].isna().sum()),
-            "missing_rate": float(frame[column].isna().mean()) if len(frame) else 0.0,
+            "missing_count": counts.get(column, 0),
+            "missing_rate": counts.get(column, 0) / len(frame) if len(frame) else 0.0,
         }
         for column in columns
     ]
-    missing_mask = frame.loc[:, columns].isna()
-    complete_case_count = int((~missing_mask.any(axis=1)).sum())
-    joint_patterns = _pattern_counts(frame, columns)
+    joint_patterns = _pattern_counts(marks, len(columns))
+    complete_case_count = len(frame)
+    if joint_patterns:
+        first = joint_patterns[0]
+        complete_case_count = first["count"] if "1" not in first["pattern"] else 0
     evidence_digest = sha256_canonical(
         {
             "n_rows": int(len(frame)),

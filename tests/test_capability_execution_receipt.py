@@ -184,64 +184,78 @@ def _fixture(
     return intent, authorization, plan, coordinator, control_store, auth_store, supervisor, now
 
 
-def test_coordinator_claims_reserves_and_replays_one_attempt(tmp_path) -> None:
-    intent, authorization, plan, coordinator, control_store, auth_store, supervisor, now = _fixture(tmp_path)
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
+def _reserve(coordinator, authorization, intent, plan, now, name, *, owner_id="supervisor.coordinator", lease_seconds=60):
+    return coordinator.reserve(
+        authorization=authorization, intent=intent, plan=plan,
         expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.coordinator",
-        lease_seconds=60,
-        attempt_id="attempt.coordinator",
-        lease_epoch=1,
-        executor_idempotency_key="executor.coordinator",
-        reservation_id="reservation.coordinator",
-        reservation_idempotency_key="reservation-coordinator-idem",
+        owner_id=owner_id, lease_seconds=lease_seconds,
+        attempt_id=f"attempt.{name}", lease_epoch=1,
+        executor_idempotency_key=f"executor.{name}",
+        reservation_id=f"reservation.{name}",
+        reservation_idempotency_key=f"reservation-{name}-idem",
         now=now,
     )
+
+
+@pytest.mark.parametrize("kind", ["payload", "operation", "input", "implementation"])
+def test_reservation_requires_the_persisted_reviewed_identity(tmp_path, kind):
+    intent, auth, plan, coordinator, control, store, _, now = _fixture(tmp_path)
+    if kind == "payload":
+        auth = replace(auth, option_revision=2)
+    elif kind == "implementation":
+        plan = replace(plan, implementation_digest="8" * 64)
+    else:
+        intent = replace(intent, **({"operation_id": "changed"} if kind == "operation" else {"input_graph_fingerprint": "new"}))
+        plan = replace(plan, intent_digest=intent.content_digest, operation_id=intent.operation_id)
+    with pytest.raises(ExecutionReceiptError):
+        _reserve(coordinator, auth, intent, plan, now, "mismatch")
+    assert store.read(auth.authorization_id).status == "issued" and not control.records()
+
+
+@pytest.mark.parametrize("change", ["missing_claim", "repeated_reservation", "wrong_version"])
+def test_refuse_broken_dispatch_journal_after_restart(tmp_path, change):
+    intent, auth, plan, coordinator, _, store, _, now = _fixture(tmp_path)
+    receipt = _reserve(coordinator, auth, intent, plan, now, "history")
+    rows = store.journal.read_bytes().splitlines(keepends=True)
+    if change == "missing_claim":
+        rows.pop(1)
+    elif change == "wrong_version":
+        rows[-1] = rows[-1].replace(b"OptionExecutionAuthorization@1.1", b"OptionExecutionAuthorization@1.0")
+    else:
+        rows.append(rows[-1])
+    store.journal.write_bytes(b"".join(rows))
+    with pytest.raises(ValueError):
+        OptionExecutionAuthorizationStore(tmp_path).read(receipt.authorization_id)
+
+
+def test_coordinator_claims_reserves_and_replays_one_attempt(tmp_path) -> None:
+    intent, authorization, plan, coordinator, control_store, auth_store, supervisor, now = _fixture(tmp_path)
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "coordinator")
 
     assert receipt.status == "dispatch_reserved"
     assert len(control_store.records()) == 1
+    assert _reserve(coordinator, authorization, intent, plan, now, "coordinator") == receipt
+    with pytest.raises(ExecutionReceiptError):
+        _reserve(coordinator, authorization, intent, plan, now, "another")
+    with pytest.raises(ExecutionReceiptError, match="plan"):
+        _reserve(coordinator, authorization, intent, replace(plan, adapter_digest="0" * 64), now, "coordinator")
+    assert len(control_store.records()) == 1
 
 
-@pytest.mark.parametrize("revoked", [False, True])
-def test_coordinator_spawns_then_acknowledges_the_same_trusted_handle(tmp_path, revoked) -> None:
+@pytest.mark.parametrize("case", [
+    "live", "revoked", "attempt_id", "intent_digest", "input_bundle_ref", "policy_digest", "unsupported",
+    "owner", "expired", "takeover", "prior_request", "plan_digest", "concurrent", "lost_handle", "missing_credential", "stale_fingerprint",
+])
+def test_coordinator_spawns_then_acknowledges_the_same_trusted_handle(tmp_path, case) -> None:
     from types import SimpleNamespace
 
-    from workbench.native_containment.contracts import ContainmentRequest, ResourceBudget
+    from workbench.native_containment.contracts import ContainmentRequest
     from workbench.native_containment.host import CanaryResult
-    from workbench.native_containment.policy import ContainmentPolicy
+    from test_native_containment_policy import experimental_darwin_policy
 
     intent, authorization, plan, coordinator, control_store, auth_store, supervisor, now = _fixture(tmp_path)
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.coordinator",
-        lease_seconds=60,
-        attempt_id="attempt.spawn-ack",
-        lease_epoch=1,
-        executor_idempotency_key="executor.spawn-ack",
-        reservation_id="reservation.spawn-ack",
-        reservation_idempotency_key="reservation-spawn-ack-idem",
-        now=now,
-    )
-    policy = ContainmentPolicy(
-        profile_id="darwin-seatbelt-experimental-v1",
-        filesystem_mode="sealed_readonly",
-        network_mode="disabled",
-        process_mode="isolated",
-        inherited_descriptors=False,
-        dependency_tree_writable=False,
-        environment_allowlist={"LANG": "C.UTF-8"},
-        locale="C.UTF-8",
-        thread_count=1,
-        budget=ResourceBudget(10_000, 8_000, 64 * 1024 * 1024, 8, 1_000_000, 100_000),
-        allow_weaker_fallback=False,
-        resource_enforcement="observed_memory",
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "spawn-ack")
+    policy = experimental_darwin_policy()
     request = ContainmentRequest(
         request_id="request.spawn-ack",
         attempt_id=receipt.attempt_id,
@@ -252,36 +266,98 @@ def test_coordinator_spawns_then_acknowledges_the_same_trusted_handle(tmp_path, 
         harness_digest="d" * 64,
     )
     calls = []
+    states = []
+    owner = "supervisor.coordinator"
+    canary = CanaryResult(status="supported", reason_code="NATIVE_CONTAINMENT_CANARY_PASSED")
 
     class StubExecutor:
         def spawn(self, current_request, current_policy, current_canary):
             calls.append((current_request, current_policy, current_canary))
+            states.append(supervisor.read(receipt.attempt_id).status)
+            if case == "lost_handle":
+                raise RuntimeError("lost executor reply")
             return SimpleNamespace(handle_ref="handle.spawn-ack")
 
         def terminate(self, spawned):
             calls.append(("terminate", spawned))
 
+    executor = StubExecutor()
+
     def spawn():
         return coordinator.spawn_and_acknowledge(
-            receipt=receipt,
-            owner_id="supervisor.coordinator",
-            executor=StubExecutor(),
-            request=request,
-            policy=policy,
-            canary=CanaryResult(status="supported", reason_code="NATIVE_CONTAINMENT_CANARY_PASSED"),
+            receipt=receipt, owner_id=owner, executor=executor, request=request, policy=policy, canary=canary,
         )
-    if revoked:
+
+    if case == "revoked":
         from workbench.operation_approvals import OperationApprovalStore
         OperationApprovalStore(tmp_path / "workbench").revoke(authorization.approval_id, actor_type="user")
-        with pytest.raises(ValueError, match="revoked"):
-            spawn()
-        assert calls == []
-        assert supervisor.read(receipt.attempt_id).status == "reserved"
-        return
-    running = spawn()
+    elif case in {"attempt_id", "intent_digest", "input_bundle_ref", "policy_digest"}:
+        request = replace(request, **{case: "9" * 64})
+    elif case == "unsupported":
+        canary = CanaryResult(status="unsupported", reason_code="NATIVE_CONTAINMENT_CANARY_UNSUPPORTED")
+    elif case in {"missing_credential", "stale_fingerprint"}:
+        from workbench.jsonl_store import append_jsonl_atomic
+        from workbench.operation_approvals import OperationApprovalStore
 
+        store = OperationApprovalStore(tmp_path / "workbench")
+        row = store.read(authorization.approval_id)
+        if case == "missing_credential":
+            row.pop("credential_digest")
+        else:
+            row["fingerprint"] = "9" * 64
+        append_jsonl_atomic(store._path(authorization.approval_id), row)
+    elif case == "plan_digest":
+        receipt = replace(receipt, plan_digest="f" * 64)
+    elif case == "owner":
+        owner = "supervisor.other"
+    elif case in {"expired", "takeover"}:
+        coordinator.authorization_store = OptionExecutionAuthorizationStore(tmp_path, clock=lambda: now + timedelta(seconds=61))
+        if case == "takeover":
+            coordinator.authorization_store.take_over_lease(
+                authorization.authorization_id, owner_id="new", lease_seconds=60, transition_id="reclaim", reason="resume")
+    elif case == "prior_request":
+        supervisor.transition(receipt.attempt_id, target_status="spawn_requested", transition_id="started",
+                              owner_id=owner, lease_epoch=1, reason="no reply")
+    if case == "concurrent":
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        ready = Barrier(2, timeout=10)
+
+        class Ready(StubExecutor):
+            @property
+            def spawn(self):
+                ready.wait()
+                return super().spawn
+
+        executor = Ready()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(spawn) for _ in range(2)]
+        assert len(states) == 1, "Serialize the last reservation check with the first durable spawn request"
+        outcomes = [f for f in futures if f.exception() is None]
+        assert len(outcomes) == 1
+        assert isinstance(next(f for f in futures if f.exception()).exception(), ValueError)
+        running = outcomes[0].result()
+    elif case == "lost_handle":
+        assert spawn().status == "dispatch_unknown"
+        with pytest.raises(ValueError):
+            spawn()
+        assert len(calls) == 1
+        assert supervisor.read(receipt.attempt_id).status == auth_store.read(authorization.authorization_id).status == "dispatch_unknown"
+        return
+    elif case != "live":
+        with pytest.raises(ValueError, match="revoked" if case == "revoked" else None):
+            spawn()
+        assert calls == [], "Reject stale or mismatched bindings before starting the executor"
+        if case in {"missing_credential", "stale_fingerprint"}:
+            assert store.read(authorization.approval_id) == row, "Do not reconstruct a missing credential during dispatch"
+        assert supervisor.read(receipt.attempt_id).status == ("spawn_requested" if case == "prior_request" else "reserved")
+        return
+    else:
+        running = spawn()
     assert running.status == "running"
     assert len(calls) == 1
+    assert states == ["spawn_requested"], "Persist a request before spawning so restart cannot spawn twice"
     assert supervisor.read(receipt.attempt_id).status == "running"
     assert supervisor.read(receipt.attempt_id).process_handle_ref == "handle.spawn-ack"
     assert auth_store.read(authorization.authorization_id).status == "running"
@@ -303,40 +379,14 @@ def test_coordinator_rejects_stale_fence_without_leaving_a_reservation(tmp_path)
         expected_validity_revision=intent.binding_revision,
     )
     with pytest.raises(ExecutionReceiptError, match="reservation rejected"):
-        coordinator.reserve(
-            authorization=authorization,
-            intent=intent,
-            plan=plan,
-            expectations=_expectations(intent, authorization.authorization_id),
-            owner_id="supervisor.coordinator",
-            lease_seconds=60,
-            attempt_id="attempt.revoked",
-            lease_epoch=1,
-            executor_idempotency_key="executor.revoked",
-            reservation_id="reservation.revoked",
-            reservation_idempotency_key="reservation-revoked-idem",
-            now=now,
-        )
+        _reserve(coordinator, authorization, intent, plan, now, "revoked")
     assert control_store.records() == ()
     assert auth_store.read(authorization.authorization_id).status == "invalidated"
 
 
 def test_executor_acknowledgement_requires_a_trusted_handle_and_fences_attempt(tmp_path) -> None:
     intent, authorization, plan, coordinator, control_store, auth_store, supervisor, now = _fixture(tmp_path)
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.coordinator",
-        lease_seconds=60,
-        attempt_id="attempt.running",
-        lease_epoch=1,
-        executor_idempotency_key="executor.running",
-        reservation_id="reservation.running",
-        reservation_idempotency_key="reservation-running-idem",
-        now=now,
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "running")
     running = coordinator.acknowledge_executor(
         receipt,
         owner_id="supervisor.coordinator",
@@ -349,20 +399,7 @@ def test_executor_acknowledgement_requires_a_trusted_handle_and_fences_attempt(t
 
 def test_executor_acknowledgement_rejects_a_receipt_with_mismatched_intent_digest(tmp_path) -> None:
     intent, authorization, plan, coordinator, _control_store, _auth_store, _supervisor, now = _fixture(tmp_path)
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.coordinator",
-        lease_seconds=60,
-        attempt_id="attempt.mismatched-receipt",
-        lease_epoch=1,
-        executor_idempotency_key="executor.mismatched-receipt",
-        reservation_id="reservation.mismatched-receipt",
-        reservation_idempotency_key="reservation-mismatched-receipt-idem",
-        now=now,
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "mismatched-receipt")
 
     with pytest.raises(ExecutionReceiptError, match="intent"):
         coordinator.acknowledge_executor(
@@ -374,34 +411,23 @@ def test_executor_acknowledgement_rejects_a_receipt_with_mismatched_intent_diges
     assert coordinator.supervisor_store.read(receipt.attempt_id).status == "reserved"
 
 
-def test_reconciliation_consumes_only_after_the_v11_artifact_gate(tmp_path) -> None:
+@pytest.mark.parametrize("wrong_consumer", [False, True])
+def test_reconciliation_consumes_only_after_the_v11_artifact_gate(tmp_path, wrong_consumer) -> None:
     intent, authorization, plan, coordinator, control_store, auth_store, supervisor, now = _fixture(tmp_path)
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.coordinator",
-        lease_seconds=60,
-        attempt_id="attempt.reconcile",
-        lease_epoch=1,
-        executor_idempotency_key="executor.reconcile",
-        reservation_id="reservation.reconcile",
-        reservation_idempotency_key="reservation-reconcile-idem",
-        now=now,
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "reconcile")
     running = coordinator.acknowledge_executor(
         receipt,
         owner_id="supervisor.coordinator",
         process_handle_ref="trusted-handle.reconcile",
     )
     attempt_ref = supervisor.read(running.attempt_id).content_digest
+    consumer = "2" * 64 if wrong_consumer else authorization.consumer_projection_ref
     artifact = {
         "artifact_id": "custom.parameters",
         "artifact_type": "custom_json",
         "step": "fit",
         "lineage_ref": "c" * 64,
-        "consumer_projection_ref": authorization.consumer_projection_ref,
+        "consumer_projection_ref": consumer,
         "run_attempt_ref": attempt_ref,
         "option_revision_ref": "a" * 64,
         "artifact_ref": "e" * 64,
@@ -414,7 +440,7 @@ def test_reconciliation_consumes_only_after_the_v11_artifact_gate(tmp_path) -> N
         [artifact],
         option_revision_ref="a" * 64,
         run_attempt_ref=attempt_ref,
-        consumer_projection_ref=authorization.consumer_projection_ref,
+        consumer_projection_ref=consumer,
         lineage_ref="c" * 64,
         allowed_facets=("parameters",),
     )
@@ -428,6 +454,15 @@ def test_reconciliation_consumes_only_after_the_v11_artifact_gate(tmp_path) -> N
         validation,
         "f" * 64,
     )
+    if wrong_consumer:
+        with pytest.raises(ExecutionReceiptError, match="consumer"):
+            coordinator.reconcile(
+                running, owner_id="supervisor.coordinator", artifact_validation=validation,
+                object_graph_ref="f" * 64, termination_proof=termination_proof, terminal_reconciliation=terminal_reconciliation,
+            )
+        assert auth_store.read(authorization.authorization_id).status == "running"
+        assert supervisor.read(running.attempt_id).status == "running"
+        return
     consumed = coordinator.reconcile(
         running,
         owner_id="supervisor.coordinator",
@@ -441,6 +476,11 @@ def test_reconciliation_consumes_only_after_the_v11_artifact_gate(tmp_path) -> N
     assert validation.validation_status == "passed"
     assert consumed.status == "consumed"
     assert auth_store.read(authorization.authorization_id).status == "consumed"
+    with pytest.raises(ValueError):
+        auth_store.claim(authorization.authorization_id, idempotency_key=authorization.idempotency_key,
+                         current_binding_ref=intent.binding_ref, current_freshness_cursor_ref=authorization.freshness_cursor_ref,
+                         owner_id="new", lease_seconds=60)
+    assert auth_store.read(authorization.authorization_id).status == "consumed", "Never reclaim terminal approvals"
     assert supervisor.read(running.attempt_id).status == "consumed"
     assert supervisor.read_termination_proof(termination_proof.proof_id) == termination_proof
     assert TerminalSideEffectReconciliation.from_dict(
@@ -450,20 +490,7 @@ def test_reconciliation_consumes_only_after_the_v11_artifact_gate(tmp_path) -> N
 
 def test_post_spawn_handoff_failure_can_only_fence_as_dispatch_unknown(tmp_path) -> None:
     intent, authorization, plan, coordinator, _control_store, auth_store, supervisor, now = _fixture(tmp_path)
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.unknown",
-        lease_seconds=60,
-        attempt_id="attempt.unknown",
-        lease_epoch=1,
-        executor_idempotency_key="executor.unknown",
-        reservation_id="reservation.unknown",
-        reservation_idempotency_key="reservation-unknown-idem",
-        now=now,
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "unknown", owner_id="supervisor.unknown")
     running = coordinator.acknowledge_executor(
         receipt,
         owner_id="supervisor.unknown",
@@ -482,20 +509,7 @@ def test_post_spawn_handoff_failure_can_only_fence_as_dispatch_unknown(tmp_path)
 
 def test_reconciliation_requires_termination_proof_before_marking_failure(tmp_path) -> None:
     intent, authorization, plan, coordinator, _control_store, _auth_store, supervisor, now = _fixture(tmp_path)
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.coordinator",
-        lease_seconds=60,
-        attempt_id="attempt.failed-proof",
-        lease_epoch=1,
-        executor_idempotency_key="executor.failed-proof",
-        reservation_id="reservation.failed-proof",
-        reservation_idempotency_key="reservation-failed-proof-idem",
-        now=now,
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "failed-proof")
     running = coordinator.acknowledge_executor(
         receipt,
         owner_id="supervisor.coordinator",
@@ -563,20 +577,7 @@ def test_reservation_emits_only_bounded_capability_trace_events(tmp_path) -> Non
         trace_sink=events.append,
     )
 
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.trace",
-        lease_seconds=60,
-        attempt_id="attempt.trace",
-        lease_epoch=1,
-        executor_idempotency_key="executor.trace",
-        reservation_id="reservation.trace",
-        reservation_idempotency_key="reservation-trace-idem",
-        now=now,
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "trace", owner_id="supervisor.trace")
 
     assert receipt.status == "dispatch_reserved"
     assert [event.event_type for event in events] == [
@@ -625,20 +626,8 @@ def test_coordinator_recovers_authorization_and_supervisor_as_one_fenced_epoch(t
     intent, authorization, plan, coordinator, control_store, auth_store, supervisor, now = _fixture(
         tmp_path
     )
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.first",
-        lease_seconds=1,
-        attempt_id="attempt.recovery",
-        lease_epoch=1,
-        executor_idempotency_key="executor.recovery",
-        reservation_id="reservation.recovery",
-        reservation_idempotency_key="reservation-recovery-idem",
-        now=now,
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "recovery",
+                       owner_id="supervisor.first", lease_seconds=1)
     running = coordinator.acknowledge_executor(
         receipt,
         owner_id="supervisor.first",
@@ -668,26 +657,20 @@ def test_coordinator_recovers_authorization_and_supervisor_as_one_fenced_epoch(t
     assert recovered_auth.read(authorization.authorization_id).claim_owner_id == "supervisor.recovered"
     assert recovered_supervisor.read(running.attempt_id).lease_epoch == taken.lease_epoch
     assert recovered_supervisor.read(running.attempt_id).lease_owner_id == "supervisor.recovered"
+    recovered.authorization_store = OptionExecutionAuthorizationStore(tmp_path, clock=lambda: now + timedelta(seconds=33))
+    newer = recovered.take_over_lease(taken, owner_id="next", transition_id="next", lease_seconds=30, reason="next")
+    with pytest.raises(ExecutionReceiptError):
+        recovered.take_over_lease(newer, owner_id="supervisor.recovered", transition_id="takeover.recovery",
+                                  lease_seconds=30, reason="recover crashed supervisor")
+    assert recovered_supervisor.read(running.attempt_id).lease_epoch == newer.lease_epoch == 3, "Reject old takeover IDs before advancing either lease"
 
 
 def test_recovery_repairs_a_crash_after_authorization_takeover_without_spawning_again(tmp_path) -> None:
     intent, authorization, plan, coordinator, control_store, _auth_store, supervisor, now = _fixture(
         tmp_path
     )
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.first",
-        lease_seconds=1,
-        attempt_id="attempt.partial-takeover",
-        lease_epoch=1,
-        executor_idempotency_key="executor.partial-takeover",
-        reservation_id="reservation.partial-takeover",
-        reservation_idempotency_key="reservation-partial-takeover-idem",
-        now=now,
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "partial-takeover",
+                       owner_id="supervisor.first", lease_seconds=1)
     running = coordinator.acknowledge_executor(
         receipt,
         owner_id="supervisor.first",
@@ -738,20 +721,8 @@ def test_irreconcilable_journal_epochs_are_fenced_as_dispatch_unknown(tmp_path) 
     intent, authorization, plan, coordinator, control_store, _auth_store, supervisor, now = _fixture(
         tmp_path
     )
-    receipt = coordinator.reserve(
-        authorization=authorization,
-        intent=intent,
-        plan=plan,
-        expectations=_expectations(intent, authorization.authorization_id),
-        owner_id="supervisor.first",
-        lease_seconds=1,
-        attempt_id="attempt.irreconcilable",
-        lease_epoch=1,
-        executor_idempotency_key="executor.irreconcilable",
-        reservation_id="reservation.irreconcilable",
-        reservation_idempotency_key="reservation-irreconcilable-idem",
-        now=now,
-    )
+    receipt = _reserve(coordinator, authorization, intent, plan, now, "irreconcilable",
+                       owner_id="supervisor.first", lease_seconds=1)
     running = coordinator.acknowledge_executor(
         receipt,
         owner_id="supervisor.first",

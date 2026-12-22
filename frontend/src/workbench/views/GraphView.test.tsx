@@ -1,4 +1,5 @@
 // frontend/src/workbench/views/GraphView.test.tsx
+import { expectNoTestId, expectTestId, expectText } from "../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -70,18 +71,16 @@ function renderWithCtx(value: LineageContextValue) {
 describe("GraphView", () => {
   it("mounts the canvas when context has a non-legacy model", () => {
     renderWithCtx(makeCtx(rawGraph()));
-    expect(screen.getByTestId("graph-workbench")).toBeInTheDocument();
+    expectTestId("graph-workbench");
     // Canvas's lineage-root mounts and dagre lays out at least one node.
-    expect(screen.getByText("Raw")).toBeInTheDocument();
+    expectText("Raw");
   });
 
   it("legacy model → shows legacy banner, NOT the workbench layout", () => {
     renderWithCtx(makeCtx(rawGraph({ legacy: true })));
-    expect(screen.getByTestId("legacy-banner")).toBeInTheDocument();
-    expect(screen.queryByTestId("graph-workbench")).toBeNull();
-    expect(
-      screen.getByText(/no lineage data for this run/i),
-    ).toBeInTheDocument();
+    expectTestId("legacy-banner");
+    expectNoTestId("graph-workbench");
+    expectText(/no lineage data for this run/i);
   });
 
   // V1.5.2 P8 — DetailDrawer was hoisted from GraphView to
@@ -112,7 +111,7 @@ describe("GraphView", () => {
     // assertion here is that GraphView itself doesn't crash or
     // suppress canvas rendering when selectedKey is stale.
     renderWithCtx(makeCtx(rawGraph(), "stage:ghost"));
-    expect(screen.getByText("Raw")).toBeInTheDocument();
+    expectText("Raw");
     // Drawer is no longer GraphView's responsibility — assertion lives
     // at the container level in workbench/WorkbenchRouteContainer.test.tsx.
   });
@@ -153,10 +152,8 @@ describe("GraphView", () => {
     it("shows hint when ≥50% of nodes have stage='unknown' (DoD: 80% case)", () => {
       // 4 nodes, 4 unknown (no stage field on v2) = 100% > 50%.
       renderWithCtx(makeCtx(v2RawGraph([undefined, undefined, undefined, undefined])));
-      expect(screen.getByTestId("legacy-stage-hint")).toBeInTheDocument();
-      expect(
-        screen.getByText(/run predates stage tagging/i),
-      ).toBeInTheDocument();
+      expectTestId("legacy-stage-hint");
+      expectText(/run predates stage tagging/i);
     });
 
     it("does NOT show hint when 0% unknown (DoD: 0% case)", () => {
@@ -164,7 +161,7 @@ describe("GraphView", () => {
       renderWithCtx(
         makeCtx(v2RawGraph(["source", "source", "source", "source"])),
       );
-      expect(screen.queryByTestId("legacy-stage-hint")).toBeNull();
+      expectNoTestId("legacy-stage-hint");
     });
 
     it("does NOT show hint when exactly 49% unknown (just below threshold)", () => {
@@ -174,7 +171,7 @@ describe("GraphView", () => {
         ...Array(51).fill("source"),
       ];
       renderWithCtx(makeCtx(v2RawGraph(stages)));
-      expect(screen.queryByTestId("legacy-stage-hint")).toBeNull();
+      expectNoTestId("legacy-stage-hint");
     });
 
     it("shows hint at exactly 50% (boundary inclusive)", () => {
@@ -183,16 +180,16 @@ describe("GraphView", () => {
         ...Array(2).fill("source"),
       ];
       renderWithCtx(makeCtx(v2RawGraph(stages)));
-      expect(screen.getByTestId("legacy-stage-hint")).toBeInTheDocument();
+      expectTestId("legacy-stage-hint");
     });
 
     it("Dismiss button hides the banner for the rest of the session", () => {
       renderWithCtx(makeCtx(v2RawGraph([undefined, undefined])));
-      expect(screen.getByTestId("legacy-stage-hint")).toBeInTheDocument();
+      expectTestId("legacy-stage-hint");
       fireEvent.click(
         screen.getByRole("button", { name: /dismiss legacy stage hint/i }),
       );
-      expect(screen.queryByTestId("legacy-stage-hint")).toBeNull();
+      expectNoTestId("legacy-stage-hint");
     });
 
     it("Dismissal persists across remount within the same session [REV-3 P2]", () => {
@@ -206,7 +203,7 @@ describe("GraphView", () => {
       );
       unmount();
       renderWithCtx(makeCtx(fixture));
-      expect(screen.queryByTestId("legacy-stage-hint")).toBeNull();
+      expectNoTestId("legacy-stage-hint");
     });
 
     it("Dismissal is scoped per runId — other runs still show the banner [REV-3 P2]", () => {
@@ -223,13 +220,13 @@ describe("GraphView", () => {
 
       // Different runId → banner re-appears, dismissal did not leak.
       renderWithCtx(makeCtx(fixtureB));
-      expect(screen.getByTestId("legacy-stage-hint")).toBeInTheDocument();
+      expectTestId("legacy-stage-hint");
     });
 
     it("legacy banner takes priority — model.legacy=true still shows LegacyBanner only", () => {
       renderWithCtx(makeCtx(rawGraph({ legacy: true })));
-      expect(screen.getByTestId("legacy-banner")).toBeInTheDocument();
-      expect(screen.queryByTestId("legacy-stage-hint")).toBeNull();
+      expectTestId("legacy-banner");
+      expectNoTestId("legacy-stage-hint");
     });
 
     it("F8: migrates a V1.5.0 `lineage:` dismissal into the `workbench:` namespace", () => {
@@ -244,7 +241,7 @@ describe("GraphView", () => {
       renderWithCtx(makeCtx(fixture));
 
       // Hint stays dismissed (not resurrected) …
-      expect(screen.queryByTestId("legacy-stage-hint")).toBeNull();
+      expectNoTestId("legacy-stage-hint");
       // … and the value migrated forward to the unified namespace,
       // with the stale key removed.
       expect(

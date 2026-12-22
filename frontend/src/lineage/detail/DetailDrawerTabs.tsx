@@ -1,27 +1,23 @@
-import type { KeyboardEvent } from "react";
-import type { GraphViewNode } from "../api/graphViewTypes";
+import type { CSSProperties, KeyboardEvent } from "react";
+import { primaryRole, rolesByVariable } from "../graph/variableRoles";
+import { roleColorVar } from "../roles";
+import type { GraphViewEdge, GraphViewNode } from "../api/graphViewTypes";
 import type { TabState } from "../../workbench/state/tabsSchema";
 
 export interface DetailDrawerTabsProps {
   tabs: TabState[];
   nodes: GraphViewNode[];
+  edges?: GraphViewEdge[];
   activeTabId: string | null;
   onActive: (id: string) => void;
   onClose: (id: string) => void;
   lastEvictedTabId?: string | null;
 }
 
-function labelFor(tab: TabState, nodes: GraphViewNode[]): string {
-  if (tab.kind === "report-review") return "Report review";
-  return (
-    nodes.find((node) => node.id === tab.id || node.nodeKey === tab.nodeKey)
-      ?.title ?? tab.nodeKey
-  );
-}
-
 export function DetailDrawerTabs({
   tabs,
   nodes,
+  edges = [],
   activeTabId,
   onActive,
   onClose,
@@ -29,6 +25,7 @@ export function DetailDrawerTabs({
 }: DetailDrawerTabsProps) {
   if (tabs.length === 0) return null;
 
+  const roles = rolesByVariable(edges, nodes.find(node => node.kind === "model")?.id ?? "");
   const activeIndex = Math.max(
     0,
     tabs.findIndex((tab) => tab.id === activeTabId),
@@ -53,11 +50,18 @@ export function DetailDrawerTabs({
         onKeyDown={onKeyDown}
       >
         {tabs.map((tab) => {
-          const label = labelFor(tab, nodes);
+          const node = tab.kind === "node" ? nodes.find(item => item.id === tab.id || item.nodeKey === tab.nodeKey) : undefined;
+          const label = tab.kind === "report-review" ? "Report review" : node?.title ?? tab.nodeKey;
+          const nodeRoles = node && roles.get(node.id);
+          const roleStyle = nodeRoles?.length
+            ? { "--role-color": roleColorVar(primaryRole(nodeRoles)) } as CSSProperties
+            : undefined;
           const isActive = tab.id === activeTabId;
           return (
             <span
               className="detail-tabs__item"
+              data-stage={tab.kind === "report-review" ? "report" : node?.stage ?? "unknown"}
+              style={roleStyle}
               data-active={isActive ? "true" : undefined}
               key={tab.id}
             >

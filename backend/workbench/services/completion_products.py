@@ -8,6 +8,10 @@ import numpy as np
 import pandas as pd
 
 
+def diagnostic_summary(result):
+    return {k: v for k, v in result.items() if k != 'residuals'}
+
+
 def array_fingerprint(values):
     """Versioned C-order bytes, including dtype and shape; never Python scalars."""
     array = np.asarray(values)

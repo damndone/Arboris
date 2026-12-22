@@ -1,16 +1,25 @@
+import {
+  clickButton, expectButton, expectContent, expectNoText, expectText,
+  findButton, findByTestId, getButton, getByTestId, queryByTestId,
+} from "../../fixtures/testControls";
+import { DraftActionsProvider } from "../../lineage/drafts/DraftActionsContext";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentPanel } from "./AgentPanel";
 import { AgentComposer } from "./AgentComposer";
 import { AgentColumnComposer } from "../../workspace/agent/AgentColumnComposer";
-import { AgentSurfaceProvider, useAgentSurface } from "./AgentSurfaceContext";
+import { useAgentSurface } from "./AgentSurfaceContext";
+import { AgentSurfaceProvider } from "./AgentSurfaceRuntime";
 import type { AgentEvent, AgentMessage, AgentProposal } from "./agentTypes";
-import { agentCapabilitiesFixture, agentMessageFixture, agentProposalFixture, operationCapabilityFixture } from "../../apiFixtures";
+import { modelFields, navigationFixture, proposalRevision, agentCapabilitiesFixture, agentMessageFixture, agentProposalFixture, operationCapabilityFixture } from "../../apiFixtures";
 import { ApiError } from "../../api";
 
 const mocks = vi.hoisted(() => ({
+  compactAgentSession: vi.fn(),
+  pinAgentChapter: vi.fn(),
+  unpinAgentChapter: vi.fn(),
   rewindAgentSession: vi.fn(),
   setAgentFocus: vi.fn(),
   getAgentPlan: vi.fn(),
@@ -21,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   getAgentTurnState: vi.fn(),
   continueAgentTurn: vi.fn(),
   resumeAgentTurn: vi.fn(),
+  endAgentTurn: vi.fn(),
   queueAgentTurnMessage: vi.fn(),
   createAgentSession: vi.fn(),
   abortAgentTurn: vi.fn(),
@@ -39,11 +49,14 @@ const mocks = vi.hoisted(() => ({
   detectLlmProviderModels: vi.fn(() => Promise.reject(new Error("no listing"))),
   updateLlmProvider: vi.fn(),
   lineageModel: { current: { nodes: [] } as Record<string, unknown> },
-  workbenchState: { selectedKey: null as string | null, agentFocus: null as null | { kind: "report" | "plan"; id: string; runId?: string } },
+  workbenchState: { view: "graph", selectedKey: null as string | null, agentFocus: null as null | { kind: "report" | "plan"; id: string; runId?: string } },
   forest: { current: null as unknown },
 }));
 
 vi.mock("./agentApi", () => ({
+  compactAgentSession: mocks.compactAgentSession,
+  pinAgentChapter: mocks.pinAgentChapter,
+  unpinAgentChapter: mocks.unpinAgentChapter,
   rewindAgentSession: mocks.rewindAgentSession,
   getAgentPlan: mocks.getAgentPlan,
   getAgentPlanVerification: mocks.getAgentPlanVerification,
@@ -53,6 +66,7 @@ vi.mock("./agentApi", () => ({
   getAgentTurnState: mocks.getAgentTurnState,
   continueAgentTurn: mocks.continueAgentTurn,
   resumeAgentTurn: mocks.resumeAgentTurn,
+  endAgentTurn: mocks.endAgentTurn,
   queueAgentTurnMessage: mocks.queueAgentTurnMessage,
   createAgentSession: mocks.createAgentSession,
   abortAgentTurn: mocks.abortAgentTurn,
@@ -96,8 +110,8 @@ const provider = {
   timeout_s: 120,
   key_present: true,
   models: [
-    { display_name: "DeepSeek V4 Flash", request_model: "deepseek-v4-flash", context_window_tokens: 32000, supports_1m: false },
-    { display_name: "DeepSeek Chat", request_model: "deepseek-chat", context_window_tokens: 64000, supports_1m: false },
+    modelFields("DeepSeek V4 Flash", "deepseek-v4-flash", 32000),
+    modelFields("DeepSeek Chat", "deepseek-chat", 64000),
   ],
 };
 
@@ -176,25 +190,15 @@ const recordedParallelTools: AgentEvent[] = [
   }
 ];
 
-const pendingProposal: AgentProposal = agentProposalFixture({
+const pendingProposal: AgentProposal = agentProposalFixture(proposalRevision({
   record_type: "revision" as const,
-  proposal_id: "proposal-1",
-  operation_id: "model.rerun",
-  operation_version: "v1",
-  revision: 1,
   session_id: "agent_chain_saved",
   chain_id: "chain:run-a",
-  command_id: null,
-  target: { run_id: "run-a", node_ref: "model:ols_1" },
-  preconditions: { active_head_run_id: "run-a" },
-  changes: { covariance: { old: "nonrobust", new: "HC1" } },
-  evidence_refs: ["diagnostic:warning"],
-  expected_effect: ["standard errors may change"],
-  risks: ["small samples"],
-  created_at: "2026-07-14T00:00:00Z",
-  fingerprint: "fingerprint-1",
-  status: "pending",
-});
+}));
+
+function alreadySaved(content: string) {
+  return agentMessageFixture({ entry_id: "reply", role: "assistant", content, stop_reason: "stop" });
+}
 
 function session(
   sessionId: string,
@@ -215,17 +219,132 @@ function session(
   };
 }
 
-function mount() {
-  return render(
+const askInput = () => screen.getByRole("textbox", { name: "Ask Agent" });
+const findAskInput = () => screen.findByRole("textbox", { name: "Ask Agent" });
+const modeSelect = () => screen.getByRole("combobox", { name: "Agent execution mode" });
+function runPanel(runId: string, probe?: React.ReactNode) {
+  return (
     <MemoryRouter>
-      <AgentSurfaceProvider projectRoot="/proj" runId="run-a">
-        <AgentPanel projectRoot="/proj" runId="run-a" />
+      <AgentSurfaceProvider projectRoot="/proj" runId={runId}>
+        <AgentPanel projectRoot="/proj" runId={runId} />
+        {probe}
       </AgentSurfaceProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
 }
 
+function savedPanel(probe?: React.ReactNode) {
+  return (
+    <MemoryRouter initialEntries={["/?agent_session=saved"]}>
+      <AgentSurfaceProvider projectRoot="/proj" runId="run-a">
+        <AgentPanel projectRoot="/proj" runId="run-a" />
+        {probe}
+      </AgentSurfaceProvider>
+    </MemoryRouter>
+  );
+}
+
+function sendPrompt(value: string) {
+  fireEvent.change(askInput(), { target: { value } });
+  clickButton("Send to Agent");
+}
+
+function rememberSession() {
+  sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+}
+
+function rememberFirstFit() {
+  const first = {...pendingProposal, session_id: "upload-session", operation_id: "model.genesis", preconditions: {genesis_draft: {draft_id: "d", draft_hash: "h"}},
+    target: {dataset_source_id: "d"}};
+  rememberLegacySession("upload-session");
+  mocks.getAgentSession.mockResolvedValue(session("upload-session", [], [first]));
+  return first;
+}
+
+function rememberPendingProposal() {
+  rememberSession();
+  mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal]));
+}
+
+function expectNoNewTurn() {
+  expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
+  expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
+}
+
+async function confirmPendingProposal() {
+  const button = await findButton("Confirm proposal proposal-1");
+  await act(async () => { fireEvent.click(button); });
+}
+
+async function waitForContinuation() {
+  await waitFor(() => expect(mocks.continueAgentTurn).toHaveBeenCalledTimes(1));
+}
+
+function expectNoPendingRead() {
+  expect(getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading node context");
+}
+
+function rememberLegacySession(id: string) {
+  localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", id);
+}
+
+function enableReruns() {
+  mocks.getAgentCapabilities.mockResolvedValue(agentCapabilitiesFixture({
+    capabilities: [operationCapabilityFixture({ operation_id: "model.rerun" })],
+  }));
+}
+
+function mount() {
+  return render(runPanel("run-a"));
+}
+
 describe("AgentSurfaceProvider", () => {
+  it("remembers the composer shortcut selection across projects and reopening an older session", async () => {
+    const tree = (projectRoot: string, saved = false) => (
+      <MemoryRouter initialEntries={[saved ? "/?agent_session=saved" : "/"]}>
+        <AgentSurfaceProvider projectRoot={projectRoot} runId="run-a"><AgentColumnComposer /></AgentSurfaceProvider>
+      </MemoryRouter>
+    );
+    const cycle = () => fireEvent.keyDown(askInput(), { key: "Tab", shiftKey: true });
+    const mode = () => screen.getByTitle(/^Mode:/).textContent;
+    const view = render(tree("/first"));
+    expect(mode()).toContain("Review");
+    cycle();
+    expect(mode()).toContain("Read-only");
+    cycle();
+    expect(mode()).toContain("Auto");
+    view.rerender(tree("/second"));
+    expect(mode()).toContain("Review");
+    cycle();
+    expect(mode()).toContain("Read-only");
+    view.rerender(tree("/first"));
+    expect(mode()).toContain("Auto");
+    view.unmount();
+    mocks.getAgentSession.mockResolvedValue({ ...session("saved"), execution_mode: "ask" });
+    render(tree("/first", true));
+    await waitFor(() => expect(mocks.getAgentSession).toHaveBeenCalledWith("/first", "saved"));
+    expect(mode()).toContain("Auto");
+    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
+    expect(mocks.approveAgentPlan).not.toHaveBeenCalled();
+  });
+
+  it.each(["graph", "terminal", "compact"] as const)("switches the %s composer's mode without sending a turn", async variant => {
+    await act(async () => {
+      render(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-a">
+        <AgentComposer variant={variant} />
+      </AgentSurfaceProvider></MemoryRouter>);
+    });
+    const prompt = askInput();
+    const mode = modeSelect();
+    fireEvent.keyDown(prompt, { key: "Tab" });
+    expect(mode).toHaveValue("ask");
+    fireEvent.keyDown(prompt, { key: "Tab", shiftKey: true });
+    expect(mode).toHaveValue("auto");
+    fireEvent.keyDown(prompt, { key: "Tab", shiftKey: true });
+    expect(mode).toHaveValue("ask");
+    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
+  });
+
   it("opens a project using saved model metadata without querying the provider's catalog", async () => {
     await act(async () => { mount(); });
     expect(mocks.fetchLlmConfig).toHaveBeenCalled();
@@ -239,6 +358,7 @@ describe("AgentSurfaceProvider", () => {
     localStorage.clear();
     vi.clearAllMocks();
     mocks.lineageModel.current = { nodes: [] };
+    mocks.workbenchState.view = "graph";
     mocks.workbenchState.selectedKey = null;
     mocks.workbenchState.agentFocus = null;
     mocks.forest.current = null;
@@ -252,7 +372,10 @@ describe("AgentSurfaceProvider", () => {
       boundary: { advisory: [], unsupported: [] },
     });
     mocks.getAgentSessionProjection.mockResolvedValue({
-      projection: { subject: { kind: "agent_session", id: "session", label: "Agent session", relation: "context", available: true, href: { view: "agent", session_id: "session" } }, links: [], last_event_seq: 0 },
+      projection: { subject: navigationFixture("agent_session", "session", "Agent session", "context", {
+        view: "agent",
+        session_id: "session",
+      }), links: [], last_event_seq: 0 },
     });
     mocks.getAgentOperationProjection.mockResolvedValue({
       operation: {
@@ -264,7 +387,10 @@ describe("AgentSurfaceProvider", () => {
         diff_ref: { kind: "canonical", changed: ["covariance"] },
         verification: { passed: true },
       },
-      projection: { subject: { kind: "operation", id: "record-1", label: "model.rerun", relation: "audit", available: true, href: { view: "agent", operation_record_id: "record-1" } }, links: [], last_event_seq: 0 },
+      projection: { subject: navigationFixture("operation", "record-1", "model.rerun", "audit", {
+        view: "agent",
+        operation_record_id: "record-1",
+      }), links: [], last_event_seq: 0 },
     });
     mocks.updateLlmProvider.mockResolvedValue({ ...provider, model: "deepseek-chat" });
     mocks.createAgentSession.mockResolvedValue(session("agent_chain_new"));
@@ -293,21 +419,186 @@ describe("AgentSurfaceProvider", () => {
     });
   });
 
+  it("streams six batches without refreshing the plan, recovery, navigation or stable consumers", async () => {
+    vi.useFakeTimers();
+    try {
+      const renders = vi.fn();
+      function Stable() {
+        const agent = useAgentSurface();
+        renders(agent.plan, agent.proposals, agent.navigationLinks);
+        return null;
+      }
+      rememberLegacySession("saved");
+      const saved = { ...session("saved"), status: "running" };
+      mocks.getAgentSession.mockResolvedValue(saved);
+      let events: AgentEvent[] = [];
+      async function publish(seq: number, event_type: string, payload: AgentEvent["payload"]) {
+        events = [{ seq, event_type, payload, event_id: "e-" + seq, session_id: "saved",
+          created_at: "2026-01-01T00:00:00Z", command_id: "running", schema_version: "agent.event.v1" }];
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      mocks.getAgentEvents.mockImplementation(async () => ({ events }));
+      await act(async () => { render(runPanel("run-a", <Stable />)); });
+      const input = askInput();
+      input.focus();
+      const reads = [renders, mocks.getAgentPlan, mocks.getAgentTurnState, mocks.getAgentSession, mocks.getAgentSessionProjection];
+      reads.forEach(mock => mock.mockClear());
+      for (let seq = 1; seq <= 6; seq++) {
+        await publish(seq, "message_update", { delta: String(seq) });
+      }
+      expectContent("agent-live-response", "123456");
+      expectContent("agent-event-cursor", "#6");
+      expect(input).toHaveFocus();
+      expect(reads.map(mock => mock.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);
+      for (const [i, event_type] of ["message_start", "message_progress", "provider_step"].entries()) {
+        await publish(7 + i, event_type, { validation_pending: true });
+      }
+      expectContent("agent-event-cursor", "#9");
+      expect(reads.map(mock => mock.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);
+      mocks.getAgentSession.mockResolvedValue(session("saved", [alreadySaved("Committed reply")]));
+      await publish(10, "message_end", {});
+      expectText("Committed reply");
+      expect(reads.slice(1, 4).map(mock => mock.mock.calls.length)).toEqual([1, 1, 1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["pin", "unpin", "fork", "compact", "error"])("ignores a late %s response after switching sessions", async kind => {
+    rememberLegacySession("saved");
+    localStorage.setItem("workbench:agent-session:/proj:run-b:project%3Arun-b%3Anone", "other");
+    mocks.getAgentSession.mockImplementation(async (_root, id) => session(id, [alreadySaved(id)]));
+    let finish!: () => void;
+    const late = new Promise((resolve, reject) => {
+      const old = session(kind === "fork" ? "child" : "saved", [alreadySaved("Stale")], [pendingProposal]);
+      finish = () => kind === "error" ? reject(new Error("Old failure")) : resolve(kind === "fork" ? { session: old } : old);
+    });
+    const api = kind === "pin" ? mocks.pinAgentChapter : kind === "unpin" ? mocks.unpinAgentChapter
+      : kind === "fork" ? mocks.forkAgentSession : mocks.compactAgentSession;
+    api.mockReturnValueOnce(late);
+    function Action() {
+      const agent = useAgentSurface();
+      const start = kind === "pin" ? () => agent.pinChapter!("entry", "Title") : kind === "unpin" ? () => agent.unpinChapter!("entry")
+        : kind === "fork" ? () => agent.forkConversation!("entry") : () => agent.compactConversation!();
+      return <button onClick={start}>{[agent.sessionId, agent.proposals.length, !!agent.compacting, agent.error].join("/")}</button>;
+    }
+    const view = render(runPanel("run-a", <Action />));
+    fireEvent.click(await screen.findByText("saved/0/false/"));
+    expect(api).toHaveBeenCalledTimes(1);
+    view.rerender(runPanel("run-b", <Action />));
+    await screen.findByText("other");
+    await act(async () => finish());
+    expectText("other/0/false/");
+    expect(screen.queryByText("Stale")).toBeNull();
+  });
+
+  it.each(["pin", "refresh"])("retains external completion when %s arrives last", async last => {
+    vi.useFakeTimers();
+    try {
+      const saved = session("saved");
+      const chapters = [{ entry_id: "reply", title: "Saved", at: "2026-09-24T00:00:00Z" }];
+      const completed = { ...session("saved", [alreadySaved("Final reply")]), chapters };
+      let pin!: () => void;
+      let refresh!: () => void;
+      mocks.getAgentSession.mockResolvedValueOnce(saved)
+        .mockReturnValueOnce(new Promise(resolve => { refresh = () => resolve(last === "pin" ? completed : saved); }))
+        .mockResolvedValue(completed);
+      mocks.pinAgentChapter.mockReturnValueOnce(new Promise(resolve => { pin = () => resolve({ ...saved, chapters }); }));
+      const Pin = () => {
+        const agent = useAgentSurface();
+        return <button onClick={() => void agent.pinChapter!("reply", "Saved")}>Pin {agent.chapters?.length}</button>;
+      };
+      await act(async () => { render(savedPanel(<Pin />)); });
+      clickButton("Pin 0");
+      mocks.getAgentEvents.mockResolvedValue({ events: [{ seq: 1, event_type: "message_end", payload: {} }] });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      await act(async () => { (last === "pin" ? refresh : pin)(); });
+      await act(async () => { (last === "pin" ? pin : refresh)(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expectText("Final reply");
+      expectButton("Pin 1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reloads the session after an inactive stop on a restored turn", async () => {
+    rememberLegacySession("saved");
+    mocks.getAgentSession.mockResolvedValueOnce({ ...session("saved"), status: "running" })
+      .mockResolvedValue(session("saved", [alreadySaved("Settled elsewhere")]));
+    mocks.abortAgentTurn.mockRejectedValueOnce(new ApiError(409, "Inactive", "AGENT_TURN_NOT_ACTIVE"));
+    mount();
+    fireEvent.click(await findButton("Stop Agent"));
+    expect(await screen.findByText("Settled elsewhere")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop Agent" })).toBeNull();
+  });
+
+  it("does not present an unrelated session returned for a saved link", async () => {
+    mocks.getAgentSession.mockResolvedValue(session("unrelated", [alreadySaved("Wrong conversation")], [pendingProposal]));
+    await act(async () => { render(savedPanel()); });
+    expect(screen.queryByText("Wrong conversation")).toBeNull();
+    expect(mocks.getAgentEvents).not.toHaveBeenCalled();
+    expect(mocks.getAgentPlan).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("could not be loaded");
+  });
+
+  it("streams the local preview without event rows and rechecks a lagging terminal snapshot", async () => {
+    vi.useFakeTimers();
+    try {
+      rememberLegacySession("saved");
+      const running = {...session("saved"), status: "running"};
+      mocks.getAgentSession.mockResolvedValue(running);
+      mocks.getAgentEvents.mockResolvedValue({events: [], preview: {reasoning: "Comparing groups"}});
+      await act(async () => { render(runPanel("run-a")); });
+      const preview = screen.getByLabelText("Live thought");
+      expect(preview).toHaveTextContent("Comparing groups");
+      const details = preview.closest("details")!;
+      expect(details).not.toHaveAttribute("open");
+      fireEvent.click(details.querySelector("summary")!);
+      expect(details).toHaveAttribute("open");
+      mocks.getAgentEvents.mockResolvedValue({events: [], preview: {preparing: "inspect_data_schema"}});
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(screen.queryByLabelText("Live thought")).toBeNull();
+      expectContent("agent-execution-trace", "Preparing inspect_data_schema");
+      mocks.getAgentEvents.mockResolvedValue({events: [{event_type:"agent_end", seq:1, payload:{}}]});
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      mocks.getAgentSession.mockResolvedValue(session("saved", [alreadySaved("Settled answer")]));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expectText("Settled answer");
+      expect(queryByTestId("agent-execution-trace")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reconciles terminal events arriving in a delayed initial replay", async () => {
+    let finish!: () => void;
+    mocks.getAgentSessionProjection.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(null); }));
+    mocks.getAgentSession.mockResolvedValueOnce(session("saved")).mockResolvedValue(
+      session("saved", [alreadySaved("External reply")]));
+    mocks.getAgentEvents.mockImplementation(async (_root, _id, cursor) => ({
+      events: mocks.getAgentEvents.mock.calls.length === 2 && cursor === 0 ? [{ seq: 1, event_type: "message_end", payload: {} }] : [],
+    }));
+    render(savedPanel());
+    await waitFor(() => expect(mocks.getAgentEvents).toHaveBeenCalledTimes(1));
+    await act(async () => finish());
+    expect(await screen.findByText("External reply")).toBeInTheDocument();
+    expect(mocks.getAgentSession).toHaveBeenCalledTimes(2);
+  });
+
   it("joint rewind switches to the restored branch, head and focus before the next request", async () => {
     mocks.getAgentSession.mockImplementation(async (_root,id) => session(id));
     mocks.rewindAgentSession.mockResolvedValue({session:session("restored"),restored_prompt:"Original",lineage:{run_id:"run-source",focus:{kind:"node",id:"node-source",run_id:"run-source"}}});
     const setActiveRunId=vi.fn();
     mocks.forest.current={forest:{nodes:[],heads:[]},activeRunId:"run-a",setActiveRunId};
     mount();
-    fireEvent.change(screen.getByRole("textbox",{name:"Ask Agent"}),{target:{value:"Seed"}});
-    fireEvent.click(screen.getByRole("button",{name:"Send to Agent"}));
-    fireEvent.click(await screen.findByRole("button",{name:"Rewind to here"}));
+    sendPrompt("Seed");
+    fireEvent.click(await findButton("Rewind to here"));
     await waitFor(()=>expect(Object.values(localStorage)).toContain("restored"));
     expect(setActiveRunId).toHaveBeenCalledWith("run-source");
     expect(mocks.setAgentFocus).toHaveBeenCalledWith({kind:"node",id:"node-source",runId:"run-source"});
     await waitFor(()=>expect(mocks.getAgentPlan).toHaveBeenCalledWith("/proj","restored"));
-    fireEvent.change(screen.getByRole("textbox",{name:"Ask Agent"}),{target:{value:"Revised request"}});
-    fireEvent.click(screen.getByRole("button",{name:"Send to Agent"}));
+    sendPrompt("Revised request");
     await waitFor(()=>expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj","restored","Revised request",expect.any(AbortSignal),expect.anything(),"proposal_only","ask", []));
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
   });
@@ -318,10 +609,10 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentSession.mockResolvedValue(session("old",[agentMessageFixture({entry_id:"u1",role:"user",content:"Keep this"})]));
     mocks.rewindAgentSession.mockRejectedValue(new Error("Stop the unfinished execution first."));
     mount();
-    fireEvent.click(await screen.findByRole("button",{name:"Rewind to here"}));
+    fireEvent.click(await findButton("Rewind to here"));
     expect(await screen.findByText("Stop the unfinished execution first.")).toBeInTheDocument();
     expect(localStorage.getItem(key)).toBe("old");
-    expect(screen.getByText("Keep this")).toBeInTheDocument();
+    expectText("Keep this");
     expect(mocks.setAgentFocus).not.toHaveBeenCalled();
   });
 
@@ -333,18 +624,18 @@ describe("AgentSurfaceProvider", () => {
     let finish!: (value:unknown)=>void;
     mocks.rewindAgentSession.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
     const view=mount();
-    fireEvent.click(await screen.findByRole("button",{name:"Rewind to here"}));
-    view.rerender(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-b"><AgentPanel projectRoot="/proj" runId="run-b" /></AgentSurfaceProvider></MemoryRouter>);
+    fireEvent.click(await findButton("Rewind to here"));
+    view.rerender(runPanel("run-b"));
     await screen.findByText("other");
     await act(async()=>finish({session:session("restored"),restored_prompt:"Undone",lineage:{run_id:"run-source",focus:null}}));
-    expect(screen.getByText("other")).toBeInTheDocument();
+    expectText("other");
     expect(localStorage.getItem(keyB)).toBe("other");
     expect(mocks.setAgentFocus).not.toHaveBeenCalled();
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
   });
 
   it("replays recorded usage once and clears it when changing sessions", async () => {
-    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone","saved");
+    rememberLegacySession("saved");
     localStorage.setItem("workbench:agent-session:/proj:run-b:project%3Arun-b%3Anone","other");
     mocks.getAgentSession.mockImplementation(async (_root,id)=>session(id));
     const event={schema_version:"agent.event.v1",event_id:"usage",session_id:"saved",seq:9,event_type:"provider_step",
@@ -353,40 +644,39 @@ describe("AgentSurfaceProvider", () => {
         usage:{prompt_tokens:80,completion_tokens:9,prompt_cache_hit_tokens:60},cost:null,cost_state:"pricing_unverified"}};
     mocks.getAgentEvents.mockImplementation(async (_root,id)=>({events:id==="saved"?[event]:[]}));
     const view=mount();
-    expect(await screen.findByTestId("agent-usage")).toHaveTextContent("1 provider steps");
-    fireEvent.change(screen.getByRole("textbox",{name:"Ask Agent"}),{target:{value:"Another question"}});
-    fireEvent.click(screen.getByRole("button",{name:"Send to Agent"}));
+    expect(await findByTestId("agent-usage")).toHaveTextContent("1 provider steps");
+    sendPrompt("Another question");
     await waitFor(()=>expect(mocks.getAgentEvents.mock.calls.length).toBeGreaterThan(1));
-    expect(screen.getByTestId("agent-usage")).toHaveTextContent("80 input");
-    expect(screen.getByTestId("agent-usage")).not.toHaveTextContent("160 input");
-    view.rerender(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-b"><AgentPanel projectRoot="/proj" runId="run-b" /></AgentSurfaceProvider></MemoryRouter>);
+    expectContent("agent-usage", "80 input");
+    expect(getByTestId("agent-usage")).not.toHaveTextContent("160 input");
+    view.rerender(runPanel("run-b"));
     await waitFor(()=>expect(mocks.getAgentPlan).toHaveBeenCalledWith("/proj","other"));
-    expect(screen.queryByTestId("agent-usage")).not.toBeInTheDocument();
+    expect(queryByTestId("agent-usage")).not.toBeInTheDocument();
   });
 
   it("keeps the unfinished parallel inspection visible when a recorded receipt completes its sibling", async () => {
     const saved = recordedParallelTools[0].session_id;
-    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", saved);
+    rememberLegacySession(saved);
     mocks.getAgentSession.mockResolvedValue({ ...session(saved), status: "running" });
     let events = recordedParallelTools.slice(0, 2);
     mocks.getAgentEvents.mockImplementation(async () => ({ events }));
     mount();
 
-    await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #8"));
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent(" · ");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading node context");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading data schema");
+    await waitFor(() => expectContent("agent-event-cursor", "events #8"));
+    expectContent("agent-execution-trace", " · ");
+    expectContent("agent-execution-trace", "Reading node context");
+    expectContent("agent-execution-trace", "Reading data schema");
 
     events = recordedParallelTools.slice(0, 3);
-    await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #9"));
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading data schema");
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading node context");
+    await waitFor(() => expectContent("agent-event-cursor", "events #9"));
+    expectContent("agent-execution-trace", "Read");
+    expectContent("agent-execution-trace", "Reading data schema");
+    expectNoPendingRead();
 
     events = recordedParallelTools;
-    await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #10"));
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Waiting for the model");
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading data schema");
+    await waitFor(() => expectContent("agent-event-cursor", "events #10"));
+    expectContent("agent-execution-trace", "Waiting for the model");
+    expect(getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading data schema");
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
     expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
     expect(mocks.confirmAgentProposal).not.toHaveBeenCalled();
@@ -394,7 +684,7 @@ describe("AgentSurfaceProvider", () => {
 
   it("does not let another command's receipt or a usage observation clear running tool identities", async () => {
     const saved = recordedParallelTools[0].session_id;
-    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", saved);
+    rememberLegacySession(saved);
     mocks.getAgentSession.mockResolvedValue({ ...session(saved), status: "running" });
     mocks.getAgentEvents.mockResolvedValue({ events: [
       ...recordedParallelTools.slice(0, 2),
@@ -402,15 +692,15 @@ describe("AgentSurfaceProvider", () => {
       { ...recordedParallelTools[3], event_type: "provider_step", payload: {} },
     ] });
     mount();
-    await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #10"));
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent(" · ");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading node context");
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading data schema");
+    await waitFor(() => expectContent("agent-event-cursor", "events #10"));
+    expectContent("agent-execution-trace", " · ");
+    expectContent("agent-execution-trace", "Reading node context");
+    expectContent("agent-execution-trace", "Reading data schema");
   });
 
   it("keeps old command completions from ending a reused call id in the next command", async () => {
     const start = recordedParallelTools[0];
-    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", start.session_id);
+    rememberLegacySession(start.session_id);
     mocks.getAgentSession.mockResolvedValue({ ...session(start.session_id), status: "running" });
     mocks.getAgentEvents.mockResolvedValue({ events: [
       start,
@@ -419,41 +709,41 @@ describe("AgentSurfaceProvider", () => {
       { ...recordedParallelTools[2], seq: 10 },
     ] });
     mount();
-    await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #10"));
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading the result summary");
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading node context");
+    await waitFor(() => expectContent("agent-event-cursor", "events #10"));
+    expectContent("agent-execution-trace", "Reading the result summary");
+    expectNoPendingRead();
   });
 
   it.each(["turn_end", "error", "aborted"])("clears the working tool on the matching %s boundary without asserting success", async eventType => {
     const start = recordedParallelTools[0];
-    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", start.session_id);
+    rememberLegacySession(start.session_id);
     mocks.getAgentSession.mockResolvedValue({ ...session(start.session_id), status: "running" });
     let events: AgentEvent[] = [start];
     mocks.getAgentEvents.mockImplementation(async () => ({ events }));
     mount();
-    await waitFor(() => expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading node context"));
+    await waitFor(() => expectContent("agent-execution-trace", "Reading node context"));
     events = [start, { ...start, seq: 8, event_type: eventType, payload: {} }];
-    await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #8"));
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading node context");
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("completed");
+    await waitFor(() => expectContent("agent-event-cursor", "events #8"));
+    expectNoPendingRead();
+    expect(getByTestId("agent-execution-trace")).not.toHaveTextContent("completed");
   });
 
   it("clears running tool presentation when the conversation scope changes", async () => {
     const start = recordedParallelTools[0];
-    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", start.session_id);
+    rememberLegacySession(start.session_id);
     localStorage.setItem("workbench:agent-session:/proj:run-b:project%3Arun-b%3Anone", "other");
     mocks.getAgentSession.mockImplementation(async (_root, id) => ({ ...session(id), status: "running" }));
     mocks.getAgentEvents.mockImplementation(async (_root, id) => ({ events: id === start.session_id ? [start] : [] }));
     const view = mount();
-    await waitFor(() => expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Reading node context"));
-    view.rerender(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-b"><AgentPanel projectRoot="/proj" runId="run-b" /></AgentSurfaceProvider></MemoryRouter>);
+    await waitFor(() => expectContent("agent-execution-trace", "Reading node context"));
+    view.rerender(runPanel("run-b"));
     await waitFor(() => expect(mocks.getAgentPlan).toHaveBeenCalledWith("/proj", "other"));
-    expect(screen.getByTestId("agent-execution-trace")).not.toHaveTextContent("Reading node context");
+    expectNoPendingRead();
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
   });
 
   it("does not replace a live tool activity with a provider usage observation", async () => {
-    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "saved");
+    rememberLegacySession("saved");
     mocks.getAgentSession.mockResolvedValue({ ...session("saved"), status: "running" });
     const base = { schema_version: "agent.event.v1", session_id: "saved", command_id: "command", created_at: "2026-10-20T17:00:00Z" };
     mocks.getAgentEvents.mockResolvedValue({ events: [
@@ -461,35 +751,33 @@ describe("AgentSurfaceProvider", () => {
       { ...base, event_id: "usage", seq: 2, event_type: "provider_step", payload: {} },
     ] });
     mount();
-    await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #2"));
-    expect(screen.getByTestId("agent-execution-trace")).toHaveTextContent("Read");
+    await waitFor(() => expectContent("agent-event-cursor", "events #2"));
+    expectContent("agent-execution-trace", "Read");
   });
 
   it("sends the selected mode and explicitly queues follow-ups without starting a second turn", async () => {
     mocks.sendAgentTurn.mockReturnValue(new Promise(() => {}));
     mocks.queueAgentTurnMessage.mockResolvedValue({status:"queued"});
     mount();
-    fireEvent.change(screen.getByRole("combobox", {name:"Agent execution mode"}), {target:{value:"auto"}});
-    fireEvent.change(screen.getByRole("textbox", {name:"Ask Agent"}), {target:{value:"First request"}});
-    fireEvent.click(screen.getByRole("button", {name:"Send to Agent"}));
+    fireEvent.change(modeSelect(), {target:{value:"auto"}});
+    sendPrompt("First request");
     await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj","agent_chain_new","First request",expect.any(AbortSignal),undefined,"auto_read_only","auto", []));
-    fireEvent.change(screen.getByRole("textbox", {name:"Ask Agent"}), {target:{value:"Next request"}});
-    fireEvent.keyDown(screen.getByRole("textbox", {name:"Ask Agent"}), {key:"Enter"});
+    fireEvent.change(askInput(), {target:{value:"Next request"}});
+    fireEvent.keyDown(askInput(), {key:"Enter"});
     expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1);
     fireEvent.change(screen.getByRole("combobox", {name:"Active-turn message delivery"}), {target:{value:"follow_up"}});
-    fireEvent.click(screen.getByRole("button", {name:"Send active-turn message"}));
+    clickButton("Send active-turn message");
     await waitFor(() => expect(mocks.queueAgentTurnMessage).toHaveBeenCalledWith("/proj","agent_chain_new","follow_up","Next request"));
-    await waitFor(() => expect(screen.getByRole("textbox", {name:"Ask Agent"})).toHaveValue(""));
+    await waitFor(() => expect(askInput()).toHaveValue(""));
   });
 
   it("restores Auto with its read-only policy in the same next-turn request", async () => {
-    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "saved");
+    rememberLegacySession("saved");
     mocks.getAgentSession.mockResolvedValue({ ...session("saved"), execution_mode: "auto" });
     mount();
-    await waitFor(() => expect(screen.getByRole("combobox", {name:"Agent execution mode"})).toHaveValue("auto"));
+    await waitFor(() => expect(modeSelect()).toHaveValue("auto"));
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole("textbox", {name:"Ask Agent"}), {target:{value:"Continue the plan"}});
-    fireEvent.click(screen.getByRole("button", {name:"Send to Agent"}));
+    sendPrompt("Continue the plan");
     await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj", "saved", "Continue the plan", expect.any(AbortSignal), undefined, "auto_read_only", "auto", []));
   });
 
@@ -502,14 +790,14 @@ describe("AgentSurfaceProvider", () => {
     render(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-a">
       <ReviewControl /><AgentPanel projectRoot="/proj" runId="run-a" />
     </AgentSurfaceProvider></MemoryRouter>);
-    fireEvent.change(screen.getByRole("combobox", {name:"Agent execution mode"}), {target:{value:"auto"}});
-    fireEvent.click(screen.getByRole("button", {name:"Review next turn"}));
-    expect(screen.getByRole("combobox", {name:"Agent execution mode"})).toHaveValue("ask");
-    fireEvent.change(screen.getByRole("textbox", {name:"Ask Agent"}), {target:{value:"Review this operation"}});
-    fireEvent.click(screen.getByRole("button", {name:"Send to Agent"}));
+    fireEvent.change(modeSelect(), {target:{value:"auto"}});
+    clickButton("Review next turn");
+    expect(modeSelect()).toHaveValue("ask");
+    sendPrompt("Review this operation");
     await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj", "agent_chain_new", "Review this operation", expect.any(AbortSignal), undefined, "proposal_only", "ask", []));
-    expect(await screen.findByText("Turn was refused")).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-message-assistant")).not.toBeInTheDocument();
+    expect(await findByTestId("agent-turn-error")).toHaveTextContent("(Turn was refused)");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(queryByTestId("agent-message-assistant")).not.toBeInTheDocument();
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
   });
 
@@ -520,29 +808,28 @@ describe("AgentSurfaceProvider", () => {
         <button onClick={() => agent.setExecutionPolicy?.("auto_read_only")}>Select read-only</button>
         <button onClick={() => void agent.continueTurn?.()}>Continue read-only</button></>;
     }
-    localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "saved");
+    rememberLegacySession("saved");
     mocks.getAgentSession.mockResolvedValue({ ...session("saved"), execution_mode: "ask" });
     mocks.continueAgentTurn.mockResolvedValue({ session: { ...session("saved"), execution_mode: "ask" }, status: "idle" });
     render(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-a">
       <ReadOnlyControl /><AgentPanel projectRoot="/proj" runId="run-a" />
     </AgentSurfaceProvider></MemoryRouter>);
     await waitFor(() => expect(mocks.getAgentSession).toHaveBeenCalledWith("/proj", "saved"));
-    fireEvent.click(screen.getByRole("button", {name:"Select read-only"}));
-    fireEvent.click(screen.getByRole("button", {name:"Continue read-only"}));
+    clickButton("Select read-only");
+    clickButton("Continue read-only");
     await waitFor(() => expect(mocks.continueAgentTurn).toHaveBeenCalledWith("/proj", "saved", expect.objectContaining({execution_mode:"ask", execution_policy:"auto_read_only"}), expect.any(AbortSignal)));
     await waitFor(() => expect(screen.queryByRole("button", {name:"Stop Agent"})).not.toBeInTheDocument());
-    expect(screen.getByTestId("execution-policy")).toHaveTextContent("auto_read_only");
+    expectContent("execution-policy", "auto_read_only");
   });
 
   it("loads recovery state without running a model, then resumes only the original turn on click", async () => {
     mocks.getAgentSession.mockResolvedValue(session("saved"));
     mocks.getAgentTurnState.mockResolvedValue({turns:[{turn_id:"original",status:"interrupted",requires_reconcile:true}]});
     mocks.resumeAgentTurn.mockResolvedValue({session:session("saved"),status:"idle"});
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
-    const resume=await screen.findByRole("button",{name:"Resume original turn"});
+    render(savedPanel());
+    const resume=await findButton("Resume original turn");
     expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole("textbox",{name:"Ask Agent"}),{target:{value:"Do not replace command"}});
-    fireEvent.click(screen.getByRole("button",{name:"Send to Agent"}));
+    sendPrompt("Do not replace command");
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
     fireEvent.click(resume);
     await waitFor(() => expect(mocks.resumeAgentTurn).toHaveBeenCalledWith("/proj","saved","original",expect.any(AbortSignal)));
@@ -564,10 +851,10 @@ describe("AgentSurfaceProvider", () => {
       <AgentPanel projectRoot="/proj" runId="run-a" compactHeader={surface === "column"} composer={surface === "column" ? <AgentColumnComposer /> : undefined} />
       <DurableState />
     </AgentSurfaceProvider></MemoryRouter>);
-    await waitFor(() => expect(screen.getByTestId("durable-state")).toHaveTextContent("running"));
-    expect(screen.getByRole("button", { name: "Stop Agent" })).toBeEnabled();
+    await waitFor(() => expectContent("durable-state", "running"));
+    expect(getButton("Stop Agent")).toBeEnabled();
     expect(screen.queryByRole("button", { name: /^Resume/ })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Previous turn unfinished|Unfinished turn:/)).not.toBeInTheDocument();
+    expectNoText(/Previous turn unfinished|Unfinished turn:/);
     expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
@@ -589,21 +876,19 @@ describe("AgentSurfaceProvider", () => {
     await screen.findByRole("button", { name: surface === "column" ? "Resume" : "Resume original turn" });
     expect(screen.queryAllByRole("button", { name: "Stop Agent" })).toHaveLength(0);
     expect(screen.queryByLabelText("Agent execution progress")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-turn-progress")).not.toBeInTheDocument();
+    expect(queryByTestId("agent-turn-progress")).not.toBeInTheDocument();
     await act(async () => { finishStalePoll(staleSession); });
     expect(screen.queryByRole("button", { name: "Stop Agent" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Agent execution progress")).not.toBeInTheDocument();
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Ask Agent" }), { target: { value: "Do not replace the interrupted request" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    sendPrompt("Do not replace the interrupted request");
     expect(await screen.findByRole("alert")).toHaveTextContent("An unfinished turn needs recovery.");
-    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
-    expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
+    expectNoNewTurn();
     expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
     mocks.resumeAgentTurn.mockReturnValue(new Promise(() => {}));
     fireEvent.click(screen.getByRole("button", { name: surface === "column" ? "Resume" : "Resume original turn" }));
     await waitFor(() => expect(mocks.resumeAgentTurn).toHaveBeenCalledWith("/proj", "saved", "original", expect.any(AbortSignal)));
-    expect(screen.getByRole("button", { name: "Stop Agent" })).toBeInTheDocument();
+    expectButton("Stop Agent");
     expect(screen.getByLabelText("Agent execution progress")).toBeInTheDocument();
   });
 
@@ -617,14 +902,17 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentSession.mockImplementation(() => lateRead ? new Promise(resolve => { finishRead = resolve; }) : Promise.resolve(progress));
     mocks.sendAgentTurn.mockReturnValue(new Promise(resolve => { finishTurn = resolve; }));
     mount();
-    fireEvent.change(screen.getByRole("textbox", { name: "Ask Agent" }), { target: { value: "Check the evidence" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    sendPrompt("Check the evidence");
     await waitFor(() => expect(mocks.getAgentSession).toHaveBeenCalledWith("/proj", "agent_chain_new"));
     if (!lateRead) {
-      expect(await screen.findByTestId("agent-message-tool")).toHaveTextContent("Read model result");
-      expect(screen.getByTestId("agent-reasoning-u1")).toHaveAttribute("open");
-      expect(screen.getByRole("button", { name: "Stop Agent" })).toBeInTheDocument();
-      expect(screen.getByTestId("agent-message-tool")).not.toHaveTextContent("LARGE_RAW_OUTPUT");
+      expect(await findByTestId("agent-message-tool")).toHaveTextContent("Read model result");
+      const work = getByTestId("agent-reasoning-u1");
+      expect(work).not.toHaveAttribute("open");
+      expect(work.querySelector("summary")).toHaveTextContent("Read model result");
+      fireEvent.click(work.querySelector("summary")!);
+      expect(getByTestId("agent-message-tool")).toBeVisible();
+      expectButton("Stop Agent");
+      expect(getByTestId("agent-message-tool")).not.toHaveTextContent("LARGE_RAW_OUTPUT");
     }
     const completed = session("agent_chain_new", [question, recordedTool, agentMessageFixture({ entry_id: "a1", role: "assistant", content: "Evidence checked.", stop_reason: "stop" })]);
     await act(async () => { finishTurn({ session: completed, status: "idle" }); });
@@ -643,10 +931,8 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentSession.mockImplementation(async () => saved);
     mocks.getAgentEvents.mockImplementation(async () => ({ events }));
     const Status = () => <output data-testid="external-session-status">{useAgentSurface().sessionStatus}</output>;
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a">
-      <AgentPanel projectRoot="/proj" runId="run-a" /><Status />
-    </AgentSurfaceProvider></MemoryRouter>);
-    await waitFor(() => expect(screen.getByTestId("external-session-status")).toHaveTextContent(initialStatus));
+    render(savedPanel(<Status />));
+    await waitFor(() => expect(getByTestId("external-session-status")).toHaveTextContent(initialStatus));
     const initialTails = mocks.getAgentEvents.mock.calls.length;
     await waitFor(() => expect(mocks.getAgentEvents.mock.calls.length).toBeGreaterThan(initialTails), { timeout: 1500 });
     expect(mocks.getAgentSession).toHaveBeenCalledTimes(1);
@@ -659,14 +945,13 @@ describe("AgentSurfaceProvider", () => {
       { seq: 2, event_type: "message_end", payload: { entry_id: "a-external" } },
       { seq: 3, event_type: "agent_end", payload: { stop_reason: finalStatus } }];
     expect(await screen.findByText("External terminal reply", {}, { timeout: 1500 })).toBeInTheDocument();
-    expect(screen.getByTestId("agent-message-tool")).toHaveTextContent("artifact_unavailable");
-    expect(screen.getByTestId("external-session-status")).toHaveTextContent(finalStatus);
+    expectContent("agent-message-tool", "artifact_unavailable");
+    expect(getByTestId("external-session-status")).toHaveTextContent(finalStatus);
     expect(screen.queryByRole("button", { name: "Stop Agent" })).not.toBeInTheDocument();
     const settledTails = mocks.getAgentEvents.mock.calls.length;
     await waitFor(() => expect(mocks.getAgentEvents.mock.calls.length).toBeGreaterThan(settledTails), { timeout: 1500 });
     expect(mocks.getAgentSession).toHaveBeenCalledTimes(2);
-    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
-    expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
+    expectNoNewTurn();
     expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
   });
 
@@ -676,7 +961,7 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentSession.mockResolvedValueOnce({ ...session("saved"), status: "awaiting_approval" })
       .mockReturnValue(new Promise(resolve => { finishRead = resolve; }));
     mocks.getAgentEvents.mockImplementation(async () => ({ events: added ? [{ seq: 1, event_type: "message_end", payload: {} }] : [] }));
-    const tree = () => <MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>;
+    const tree = () => savedPanel();
     const view = render(tree());
     await waitFor(() => expect(mocks.getAgentSession).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mocks.getAgentEvents.mock.calls.length).toBeGreaterThanOrEqual(2));
@@ -685,7 +970,7 @@ describe("AgentSurfaceProvider", () => {
     mocks.workbenchState.agentFocus = { kind: "report", id: "other-scope", runId: "run-a" };
     view.rerender(tree());
     await act(async () => { finishRead(session("saved", [agentMessageFixture({ entry_id: "late", role: "assistant", content: "Stale external reply" })])); });
-    expect(screen.queryByText("Stale external reply")).not.toBeInTheDocument();
+    expectNoText("Stale external reply");
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
   });
 
@@ -695,9 +980,9 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentSession.mockResolvedValue(session("saved"));
     mocks.getAgentPlan.mockResolvedValue({plan,versions:[{version:4,status:"draft",updated_at:"today"}]});
     mocks.approveAgentPlan.mockResolvedValue({plan:{...plan,status:"approved",approved_version:4}});
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
+    render(savedPanel());
     await screen.findByText("Server-owned analysis question");
-    fireEvent.click(screen.getByRole("button",{name:"Approve plan v4"}));
+    clickButton("Approve plan v4");
     await waitFor(() => expect(mocks.approveAgentPlan).toHaveBeenCalledWith("/proj","saved",4));
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
@@ -709,14 +994,13 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentPlan.mockResolvedValue({plan,versions:[]});
     mocks.getAgentPlanVerification.mockResolvedValue({plan_id:"p",plan_version:4,status:"partial",playbook_status:"requirements_met",
       criteria_verification:{plan_id:"p",plan_version:4,basis_sha256:"a".repeat(64),status:"partial",requirements:[],unbound_slots:[{criterion_index:0}]}});
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
+    render(savedPanel());
     await screen.findByText("Verify this analysis");
     expect(mocks.getAgentPlanVerification).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button",{name:"Check deliverables"}));
+    clickButton("Check deliverables");
     await screen.findByText(/Not bound: Report uncertainty/);
     expect(mocks.getAgentPlanVerification).toHaveBeenCalledWith("/proj","saved");
-    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
-    expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
+    expectNoNewTurn();
   });
 
   it("does not show a late verification as evidence for a revised plan", async () => {
@@ -725,17 +1009,17 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentSession.mockResolvedValue(session("saved"));
     mocks.getAgentPlan.mockResolvedValue({plan,versions:[]});
     mocks.getAgentPlanVerification.mockReturnValue(new Promise(resolve => {finish=resolve;}));
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
+    render(savedPanel());
     await screen.findByText("Verification before revision");
-    fireEvent.click(screen.getByRole("button",{name:"Check deliverables"}));
+    clickButton("Check deliverables");
     await waitFor(() => expect(mocks.getAgentPlanVerification).toHaveBeenCalledTimes(1));
     mocks.getAgentPlan.mockResolvedValue({plan:{...plan,version:5,question:"Revised analysis"},versions:[]});
-    fireEvent.click(screen.getByRole("button",{name:"Reload current plan"}));
+    clickButton("Reload current plan");
     await screen.findByText("Revised analysis");
     await act(async () => {finish({plan_id:"p",plan_version:4,status:"requirements_met",playbook_status:"requirements_met",
       criteria_verification:{plan_id:"p",plan_version:4,basis_sha256:"a".repeat(64),status:"requirements_met",requirements:[],unbound_slots:[]}});});
-    expect(screen.getByText("Not checked for this plan version.")).toBeInTheDocument();
-    expect(screen.queryByText("Delivery requirements met")).not.toBeInTheDocument();
+    expectText("Not checked for this plan version.");
+    expectNoText("Delivery requirements met");
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
   });
 
@@ -746,20 +1030,31 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentPlan.mockImplementation(async (_root: string, id: string) => ({plan:{...plan,question:id === "saved" ? "Original plan" : "Forked plan"},versions:[]}));
     mocks.getAgentPlanVerification.mockReturnValue(new Promise(resolve => {finish=resolve;}));
     mocks.forkAgentSession.mockResolvedValue({session:session("forked")});
+    mocks.getAgentEvents.mockImplementation(async (_root, id, cursor) => ({ events: cursor ? [] : [
+      { session_id: id, seq: id === "forked" ? 2 : 80, event_type: "message_update", payload: { delta: id } },
+    ] }));
     function ForkControl() {
       const agent = useAgentSurface();
-      return <button onClick={() => void agent.forkConversation?.("entry")}>Fork test conversation</button>;
+      return <><output data-testid="fork-location">{useLocation().search}</output>
+        <button onClick={() => void agent.forkConversation?.("entry")}>Fork test conversation</button></>;
     }
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /><ForkControl /></AgentSurfaceProvider></MemoryRouter>);
+    rememberLegacySession("default-session");
+    render(savedPanel(<ForkControl />));
     await screen.findByText("Original plan");
-    fireEvent.click(screen.getByRole("button",{name:"Check deliverables"}));
+    clickButton("Check deliverables");
     await waitFor(() => expect(mocks.getAgentPlanVerification).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button",{name:"Fork test conversation"}));
+    expectContent("agent-event-cursor", "#80");
+    clickButton("Fork test conversation");
     await screen.findByText("Forked plan");
-    expect(screen.getByRole("button",{name:"Check deliverables"})).toBeEnabled();
+    expectContent("fork-location", "agent_session=forked");
+    expect(localStorage.getItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone")).toBe("default-session");
+    await waitFor(() => expect(mocks.getAgentEvents).toHaveBeenCalledWith("/proj", "forked", 0));
+    await waitFor(() => expectContent("agent-event-cursor", "#2"));
+    expect(mocks.getAgentSession).toHaveBeenCalledTimes(1);
+    expect(getButton("Check deliverables")).toBeEnabled();
     await act(async () => {finish({plan_id:"p",plan_version:4,status:"requirements_met",playbook_status:"requirements_met",
       criteria_verification:{plan_id:"p",plan_version:4,basis_sha256:"a".repeat(64),status:"requirements_met",requirements:[],unbound_slots:[]}});});
-    expect(screen.queryByText("Delivery requirements met")).not.toBeInTheDocument();
+    expectNoText("Delivery requirements met");
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
   });
 
@@ -775,13 +1070,13 @@ describe("AgentSurfaceProvider", () => {
       return {plan:approved};
     });
     mocks.continueAgentTurn.mockResolvedValue({session:session("saved"),status:"idle"});
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
-    fireEvent.click(await screen.findByRole("button",{name:"Approve and run plan v4"}));
+    render(savedPanel());
+    fireEvent.click(await findButton("Approve and run plan v4"));
     await waitFor(() => expect(mocks.approveAgentPlan).toHaveBeenCalledWith("/proj","saved",4));
     if (outcome === "success") await waitFor(() => expect(mocks.continueAgentTurn).toHaveBeenCalledWith("/proj","saved",expect.objectContaining({execution_mode:"auto"}),expect.any(AbortSignal)));
     else {
       if (outcome === "rejected") await screen.findByText(/Approval version conflict/);
-      else await screen.findByRole("button",{name:"Approve plan v5"});
+      else await findButton("Approve plan v5");
       expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
     }
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
@@ -793,13 +1088,13 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentSession.mockResolvedValue({...session("saved"),execution_mode:"auto"});
     mocks.getAgentPlan.mockResolvedValue({plan,versions:[]});
     mocks.approveAgentPlan.mockReturnValue(new Promise(resolve => {finishApproval=resolve;}));
-    const tree=() => <MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>;
+    const tree=() => savedPanel();
     const view=render(tree());
-    fireEvent.click(await screen.findByRole("button",{name:"Approve and run plan v4"}));
+    fireEvent.click(await findButton("Approve and run plan v4"));
     await waitFor(() => expect(mocks.approveAgentPlan).toHaveBeenCalledTimes(1));
     mocks.workbenchState.agentFocus={kind:"report",id:"different-focus",runId:"run-a"};
     view.rerender(tree());
-    await waitFor(() => expect(screen.queryByText("Auto approval in session A")).not.toBeInTheDocument());
+    await waitFor(() => expectNoText("Auto approval in session A"));
     await act(async () => {finishApproval({plan:{...plan,status:"approved",approved_version:4}});});
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
@@ -810,8 +1105,8 @@ describe("AgentSurfaceProvider", () => {
     mocks.getAgentSession.mockResolvedValue({...session("saved"),execution_mode:"auto",status:"running"});
     mocks.getAgentPlan.mockResolvedValue({plan,versions:[]});
     mocks.getAgentTurnState.mockResolvedValue({turns:[{turn_id:"active",status:"running",requires_reconcile:false}]});
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
-    const button=await screen.findByRole("button",{name:"Approve and run plan v4"});
+    render(savedPanel());
+    const button=await findButton("Approve and run plan v4");
     expect(button).toBeDisabled();
     fireEvent.click(button);
     expect(mocks.approveAgentPlan).not.toHaveBeenCalled();
@@ -820,10 +1115,30 @@ describe("AgentSurfaceProvider", () => {
 
   it("restores the saved Ask/Auto mode without executing a turn", async () => {
     mocks.getAgentSession.mockResolvedValue({...session("saved"),execution_mode:"auto"});
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
-    await waitFor(() => expect(screen.getByRole("combobox",{name:"Agent execution mode"})).toHaveValue("auto"));
-    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
+    render(savedPanel());
+    await waitFor(() => expect(modeSelect()).toHaveValue("auto"));
+    expectNoNewTurn();
+  });
+
+  it.each([false,true])("ends an interrupted turn without a model request (server refuses: %s)", async refuses => {
+    mocks.getAgentSession.mockResolvedValue({...session("saved"),status:"interrupted"});
+    mocks.getAgentTurnState.mockResolvedValueOnce({turns:[{turn_id:"stuck",status:"interrupted",requires_reconcile:true}]})
+      .mockResolvedValue({turns: refuses ? [{turn_id:"stuck",status:"interrupted",requires_reconcile:true}] : []});
+    if (refuses) mocks.endAgentTurn.mockRejectedValue(new Error("This turn can be neither resumed nor ended."));
+    else mocks.endAgentTurn.mockResolvedValue({session:{...session("saved"),messages:[
+      {entry_id:"a1",role:"assistant",content:"",stop_reason:"error",error:"turn_ended"}]},status:"failed"});
+    render(savedPanel());
+    fireEvent.click(await findButton("End turn"));
+    await waitFor(() => expect(mocks.endAgentTurn).toHaveBeenCalledWith("/proj","saved","stuck"));
+    expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
+    if (refuses) {
+      expect(await screen.findByRole("alert")).toHaveTextContent("This turn can be neither resumed nor ended.");
+      expectNoText(/The Agent stopped before completing/);
+    } else {
+      expect(await findByTestId("agent-turn-error")).toHaveTextContent(/^Turn ended\./);
+      await waitFor(() => expect(screen.queryByRole("button",{name:"End turn"})).not.toBeInTheDocument());
+    }
   });
 
   it.each([false,true])("explicitly resumes an idle orphan and prevents a concurrent Resume (server rejects: %s)", async rejects => {
@@ -834,17 +1149,17 @@ describe("AgentSurfaceProvider", () => {
       finishResume = () => rejects ? reject(new Error("The server still has an active owner."))
         : resolve({session:session("saved"),status:"idle"});
     }));
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
-    const resume=await screen.findByRole("button",{name:"Resume original turn"});
+    render(savedPanel());
+    const resume=await findButton("Resume original turn");
     expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
     expect(screen.queryByRole("button",{name:"Continue Agent"})).not.toBeInTheDocument();
-    fireEvent.change(screen.getByRole("textbox",{name:"Ask Agent"}),{target:{value:"Do not start a replacement"}});
-    fireEvent.keyDown(screen.getByRole("textbox",{name:"Ask Agent"}),{key:"Enter"});
+    fireEvent.change(askInput(),{target:{value:"Do not start a replacement"}});
+    fireEvent.keyDown(askInput(),{key:"Enter"});
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
     fireEvent.click(resume);
     await waitFor(() => expect(mocks.resumeAgentTurn).toHaveBeenCalledWith("/proj","saved","orphan",expect.any(AbortSignal)));
     expect(screen.queryByRole("button",{name:"Resume original turn"})).not.toBeInTheDocument();
-    expect(screen.getByRole("button",{name:"Stop Agent"})).toBeInTheDocument();
+    expectButton("Stop Agent");
     expect(mocks.resumeAgentTurn).toHaveBeenCalledTimes(1);
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
     await act(async () => finishResume());
@@ -853,12 +1168,12 @@ describe("AgentSurfaceProvider", () => {
 
   it("does not offer ordinary send for a restored running session", async () => {
     mocks.getAgentSession.mockResolvedValue({...session("saved"),status:"running"});
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
-    await screen.findByRole("button",{name:"Stop Agent"});
-    fireEvent.change(screen.getByRole("textbox",{name:"Ask Agent"}),{target:{value:"Direction"}});
-    fireEvent.keyDown(screen.getByRole("textbox",{name:"Ask Agent"}),{key:"Enter"});
+    render(savedPanel());
+    await findButton("Stop Agent");
+    fireEvent.change(askInput(),{target:{value:"Direction"}});
+    fireEvent.keyDown(askInput(),{key:"Enter"});
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button",{name:"Stop Agent"}));
+    clickButton("Stop Agent");
     await waitFor(() => expect(mocks.abortAgentTurn).toHaveBeenCalledWith("/proj","saved"));
   });
 
@@ -867,25 +1182,103 @@ describe("AgentSurfaceProvider", () => {
     mocks.workbenchState.agentFocus = { kind, id: kind === "report" ? "run-a" : "notebook-a", runId: "run-a" };
     render(<MemoryRouter initialEntries={["/?agent_session=old_graph_session"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>);
     await screen.findByRole("listbox", { name: "Agent model" });
-    fireEvent.change(screen.getByRole("textbox", { name: "Ask Agent" }), { target: { value: "Inspect current focus" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    sendPrompt("Inspect current focus");
     await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith("/proj", expect.objectContaining({ focus: expect.objectContaining({kind, id: kind === "report" ? "run-a" : "notebook-a", label: expect.stringMatching(kind === "report" ? /^Report/ : /^Comparing plans/)}) })));
     expect(mocks.getAgentSession).not.toHaveBeenCalledWith("/proj", "old_graph_session");
   });
 
+  it.each([false, true])("opens a project history item without overwriting its current focus binding (page focus %s)", async page => {
+    if (page) mocks.workbenchState.agentFocus = { kind: "report", id: "run-a" };
+    const key = "workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone" + (page ? ":focus:report:run-a" : "");
+    localStorage.setItem(key, "saved");
+    mocks.getAgentSession.mockImplementation(async (_, id) => session(id, [alreadySaved(id + " response")]));
+    function Pick() {
+      const agent = useAgentSurface();
+      return <button onClick={() => agent.openConversation?.("linked")}>Pick other analysis</button>;
+    }
+    render(runPanel("run-a", <Pick />));
+    await screen.findByText("saved response");
+    clickButton("Pick other analysis");
+    await screen.findByText("linked response");
+    expect(localStorage.getItem(key)).toBe("saved");
+    expectNoNewTurn();
+  });
+
+  it("keeps the chain and live connection when a page declares its own focus", async () => {
+    mocks.workbenchState.selectedKey = "source-node";
+    mocks.getAgentSession.mockResolvedValue({ ...session("saved", [alreadySaved("Existing conversation")]), status: "running" });
+    const view = render(savedPanel());
+    await screen.findByText("Existing conversation");
+    for (const page of ["home", "data", "table", "report", "plans", "graph"]) {
+      mocks.workbenchState.view = page;
+      mocks.workbenchState.agentFocus = page === "report" ? { kind: "report", id: "run-a" }
+        : page === "plans" ? { kind: "plan", id: "plan-1" } : null;
+      view.rerender(savedPanel());
+      expect(screen.getByText("Existing conversation")).toBeVisible();
+      expect(getButton("Stop Agent")).toBeEnabled();
+    }
+    expect(mocks.getAgentSession).toHaveBeenCalledTimes(1);
+    expect(mocks.abortAgentTurn).not.toHaveBeenCalled();
+    expect(mocks.createAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("offers a node focus in the composer and resolves its owning run on the next request", async () => {
+    mocks.forest.current = {activeRunId: "run-a", forest: {
+      nodes: [{nodeKey: "key", title: "Imported data", kind: "source", runs: ["run-b"]}],
+      heads: [{runId: "run-a"}, {runId: "run-b"}], familyCount: 1, familyRunCount: 2,
+    }};
+    render(<MemoryRouter initialEntries={["/?agent_conversation=unified"]}>
+      <AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentColumnComposer /></AgentSurfaceProvider>
+    </MemoryRouter>);
+    const focus = await screen.findByRole("combobox", { name: "Change Agent focus" });
+    fireEvent.change(focus, { target: { value: "node:key" } });
+    expect(focus).toHaveValue("node:key");
+    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
+    sendPrompt("Inspect the data");
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith("/proj", expect.objectContaining({
+      focus: expect.objectContaining({ kind: "node", id: "key", run_id: "run-b" }),
+    })));
+  });
+
   it("keeps an unsent message when the view, and with it the Agent's scope, changes", async () => {
     mocks.workbenchState.agentFocus = null;
-    const tree = () => <MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider></MemoryRouter>;
+    const tree = () => runPanel("run-a");
     const view = render(tree());
     await screen.findByRole("listbox", { name: "Agent model" });
-    fireEvent.change(screen.getByRole("textbox", { name: "Ask Agent" }), { target: { value: "Half-written question" } });
+    fireEvent.change(askInput(), { target: { value: "Half-written question" } });
     mocks.workbenchState.agentFocus = { kind: "report", id: "run-a", runId: "run-a" };
     view.rerender(tree());
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Ask Agent" })).toHaveValue("Half-written question"));
+    await waitFor(() => expect(askInput()).toHaveValue("Half-written question"));
     view.unmount();
     render(tree());
-    expect(await screen.findByRole("textbox", { name: "Ask Agent" })).toHaveValue("Half-written question");
+    expect(await findAskInput()).toHaveValue("Half-written question");
     sessionStorage.removeItem("workbench:agent-draft:/proj");
+  });
+
+  it("selects the next model and mode without changing an active review or sending twice", async () => {
+    let finish!: () => void;
+    mocks.sendAgentTurn.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({session: session("agent_chain_new"), status: "idle"});
+    }));
+    mount();
+    const model = await screen.findByRole("listbox", { name: "Agent model" });
+    sendPrompt("Review this");
+    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1));
+    const active = mocks.sendAgentTurn.mock.calls[0];
+    expect(active[6]).toBe("ask");
+    expect(model).toBeEnabled();
+    expect(modeSelect()).toBeEnabled();
+    fireEvent.change(model, {target:{value:"deepseek-chat"}});
+    fireEvent.change(modeSelect(), {target:{value:"auto"}});
+    await waitFor(() => expect(model).toHaveValue("deepseek-chat"));
+    expect(modeSelect()).toHaveValue("auto");
+    expect(active[3].aborted).toBe(false);
+    expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(modeSelect()).toHaveValue("auto");
+    sendPrompt("Next");
+    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(2));
+    expect(mocks.sendAgentTurn.mock.calls[1][6]).toBe("auto");
   });
 
   it("shares model selection and a submitted turn across the panel surface", async () => {
@@ -896,14 +1289,34 @@ describe("AgentSurfaceProvider", () => {
     fireEvent.change(model, { target: { value: "deepseek-chat" } });
     await waitFor(() => expect(mocks.updateLlmProvider).toHaveBeenCalledWith("deepseek", { model: "deepseek-chat" }));
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Ask Agent" }), { target: { value: "检查这个图" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    sendPrompt("检查这个图");
     await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith("/proj", expect.objectContaining({
       role: "chain",
       run_id: "run-a",
       context_packet: expect.objectContaining({ packet_version: "agent-context/v1" }),
     })));
-    await waitFor(() => expect(screen.getByText("已检查 active head。")).toBeInTheDocument());
+    await waitFor(() => expectText("已检查 active head。"));
+  });
+
+  it("sends the preview draft identity with the first question from the empty project", async () => {
+    mocks.workbenchState.selectedKey = null;
+    mocks.forest.current = { forest: {schemaVersion: 4, legacy: false, nodes: [], edges: [], heads: [], familyCount: 0, familyRunCount: 0},
+      activeRunId: "draft:preview", setActiveRunId: vi.fn() };
+    const registry = new Map([["preview", {draftId: "preview", draftHash: "abc", draft: null,
+      validation: null, lifecycleState: "draft" as const, sourceNodeHash: null, sourceOpNodeId: null, modelType: null}]]);
+    render(<MemoryRouter><DraftActionsProvider value={{registry, busy: false, onForkDraft: vi.fn(), onPatch: vi.fn(),
+      onValidate: vi.fn(), onExecute: vi.fn(), onDiscard: vi.fn(), onEnsureLoaded: vi.fn()}}>
+      <AgentSurfaceProvider projectRoot="/proj" runId="draft:preview"><AgentColumnComposer /></AgentSurfaceProvider>
+    </DraftActionsProvider></MemoryRouter>);
+    expect(await screen.findByText("Uploaded draft · awaiting first fit", {exact: false})).toBeVisible();
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, {target: {value: "Fit my uploaded data"}});
+    fireEvent.submit(box.closest("form")!);
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith("/proj", expect.objectContaining({
+      role: "main", run_id: undefined, focus: {kind: "project", id: "/proj", label: "Uploaded draft · awaiting first fit"},
+      context_packet: expect.objectContaining({genesis_draft: {draft_id: "preview", draft_hash: "abc"},
+        project_overview: expect.objectContaining({active_head_run_id: null})}),
+    })));
   });
 
   it("creates a project-scoped Main Agent when no graph node is selected", async () => {
@@ -939,10 +1352,10 @@ describe("AgentSurfaceProvider", () => {
     };
 
     mount();
-    fireEvent.change(await screen.findByRole("textbox", { name: "Ask Agent" }), {
+    fireEvent.change(await findAskInput(), {
       target: { value: "总结整个项目的分析链。" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    clickButton("Send to Agent");
 
     await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith(
       "/proj",
@@ -965,12 +1378,12 @@ describe("AgentSurfaceProvider", () => {
     }));
     mount();
 
-    const input = await screen.findByRole("textbox", { name: "Ask Agent" });
+    const input = await findAskInput();
     fireEvent.change(input, { target: { value: "先检查这个图" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    clickButton("Send to Agent");
 
     expect(input).toHaveValue("");
-    expect(screen.getByText("先检查这个图")).toBeInTheDocument();
+    expectText("先检查这个图");
 
     releaseCreate(session("agent_chain_new"));
     await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith(
@@ -1007,12 +1420,12 @@ describe("AgentSurfaceProvider", () => {
     });
     mount();
 
-    fireEvent.change(await screen.findByRole("textbox", { name: "Ask Agent" }), {
+    fireEvent.change(await findAskInput(), {
       target: { value: "解释当前模型" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    clickButton("Send to Agent");
 
-    expect(await screen.findByTestId("agent-live-response")).toHaveTextContent(
+    expect(await findByTestId("agent-live-response")).toHaveTextContent(
       "正在核对当前模型的公开结果。",
     );
 
@@ -1041,11 +1454,11 @@ describe("AgentSurfaceProvider", () => {
     ));
     mount();
 
-    fireEvent.change(await screen.findByRole("textbox", { name: "Ask Agent" }), {
+    fireEvent.change(await findAskInput(), {
       target: { value: "停止前先检查可见证据。" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
-    const stop = await screen.findByRole("button", { name: "Stop Agent" });
+    clickButton("Send to Agent");
+    const stop = await findButton("Stop Agent");
     fireEvent.click(stop);
 
     await waitFor(() => expect(mocks.abortAgentTurn).toHaveBeenCalledWith(
@@ -1071,16 +1484,16 @@ describe("AgentSurfaceProvider", () => {
     });
     mocks.abortAgentTurn.mockRejectedValueOnce(failure);
     mount();
-    fireEvent.change(await screen.findByRole("textbox", { name: "Ask Agent" }), { target: { value: "Inspect the original turn." } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Stop Agent" }));
+    fireEvent.change(await findAskInput(), { target: { value: "Inspect the original turn." } });
+    clickButton("Send to Agent");
+    fireEvent.click(await findButton("Stop Agent"));
     expect(await screen.findByRole("alert")).toHaveTextContent(/server may still be running.*retry/i);
     expect(signal.aborted).toBe(false);
     expect(screen.getByRole("status")).not.toHaveTextContent("cancelled");
-    expect(screen.getByRole("button", { name: "Stop Agent" })).toBeEnabled();
+    expect(getButton("Stop Agent")).toBeEnabled();
     expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1);
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Stop Agent" }));
+    clickButton("Stop Agent");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("cancelled"));
     expect(mocks.abortAgentTurn).toHaveBeenCalledTimes(2);
     expect(signal.aborted).toBe(true);
@@ -1107,19 +1520,19 @@ describe("AgentSurfaceProvider", () => {
       </AgentSurfaceProvider></MemoryRouter>);
       await waitFor(() => expect(screen.getByLabelText("Agent execution progress")).toHaveTextContent("42 s"));
       expect(screen.getByLabelText("Agent execution progress")).toHaveTextContent("Waiting for the model");
-      expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent("42s · Waiting for the model");
+      expect(getButton("View Agent activity")).toHaveTextContent("42s · Waiting for the model");
 
       events = [...events,
         { ...events[5], event_id: "validation-progress", seq: 7, event_type: "message_progress", payload: { request_id: "public-request", stage: "receiving", validation_pending: true } },
         { ...events[5], event_id: "usage-observation", seq: 8, event_type: "provider_step", payload: {} },
       ];
-      await waitFor(() => expect(screen.getByTestId("agent-event-cursor")).toHaveTextContent("events #8"));
+      await waitFor(() => expectContent("agent-event-cursor", "events #8"));
       expect(screen.getByLabelText("Agent execution progress")).toHaveTextContent("Thinking");
       expect(screen.getByLabelText("Agent execution progress")).toHaveTextContent("42 s");
-      expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent("42s · Thinking");
-      expect(screen.queryByText("Waiting for the model")).not.toBeInTheDocument();
-      expect(screen.queryByTestId("agent-live-response")).not.toBeInTheDocument();
-      expect(screen.queryByTestId("agent-message-assistant")).not.toBeInTheDocument();
+      expect(getButton("View Agent activity")).toHaveTextContent("42s · Thinking");
+      expectNoText("Waiting for the model");
+      expect(queryByTestId("agent-live-response")).not.toBeInTheDocument();
+      expect(queryByTestId("agent-message-assistant")).not.toBeInTheDocument();
       expect(screen.getByRole("log", { name: /Agent transcript/ })).not.toHaveTextContent(/public-request|validation_pending|reasoning_content/);
       expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
       expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
@@ -1136,19 +1549,16 @@ describe("AgentSurfaceProvider", () => {
       const agent = useAgentSurface();
       return <span data-testid="retained-recovery-state">{agent.durableTurns?.map(turn => `${turn.turn_id}:${turn.status}`).join(",")}</span>;
     }
-    render(<MemoryRouter initialEntries={["/?agent_session=saved"]}><AgentSurfaceProvider projectRoot="/proj" runId="run-a">
-      <AgentPanel projectRoot="/proj" runId="run-a" /><RecoveryState />
-    </AgentSurfaceProvider></MemoryRouter>);
-    fireEvent.click(await screen.findByRole("button", { name: "Stop Agent" }));
+    render(savedPanel(<RecoveryState />));
+    fireEvent.click(await findButton("Stop Agent"));
     expect(await screen.findByRole("alert")).toHaveTextContent(/server may still be running/i);
-    expect(screen.getByTestId("retained-recovery-state")).toHaveTextContent("original-turn:running");
+    expectContent("retained-recovery-state", "original-turn:running");
     expect(screen.queryByRole("button", { name: "Resume original turn" })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Unfinished turn: running/)).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-turn-error")).not.toBeInTheDocument();
+    expectNoText(/Unfinished turn: running/);
+    expect(queryByTestId("agent-turn-error")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).not.toHaveTextContent("cancelled");
-    expect(screen.getByRole("button", { name: "Stop Agent" })).toBeEnabled();
-    expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
-    expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
+    expect(getButton("Stop Agent")).toBeEnabled();
+    expectNoNewTurn();
     expect(mocks.resumeAgentTurn).not.toHaveBeenCalled();
   });
 
@@ -1162,9 +1572,9 @@ describe("AgentSurfaceProvider", () => {
     });
     mocks.abortAgentTurn.mockRejectedValueOnce(new ApiError(409, "This Agent session has no active turn to stop.", "AGENT_TURN_NOT_ACTIVE"));
     mount();
-    fireEvent.change(await screen.findByRole("textbox", { name: "Ask Agent" }), { target: { value: "Inspect the original turn." } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Stop Agent" }));
+    fireEvent.change(await findAskInput(), { target: { value: "Inspect the original turn." } });
+    clickButton("Send to Agent");
+    fireEvent.click(await findButton("Stop Agent"));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("cancelled"));
     expect(signal.aborted).toBe(true);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -1210,10 +1620,10 @@ describe("AgentSurfaceProvider", () => {
     };
 
     mount();
-    fireEvent.change(await screen.findByRole("textbox", { name: "Ask Agent" }), {
+    fireEvent.change(await findAskInput(), {
       target: { value: "检查当前模型" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    clickButton("Send to Agent");
 
     await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith(
       "/proj",
@@ -1282,17 +1692,11 @@ describe("AgentSurfaceProvider", () => {
 
     const view = mount();
     (mocks.forest.current as {activeRunId: string}).activeRunId = "run-new";
-    view.rerender(
-      <MemoryRouter>
-        <AgentSurfaceProvider projectRoot="/proj" runId="run-a">
-          <AgentPanel projectRoot="/proj" runId="run-a" />
-        </AgentSurfaceProvider>
-      </MemoryRouter>,
-    );
-    fireEvent.change(await screen.findByRole("textbox", { name: "Ask Agent" }), {
+    view.rerender(runPanel("run-a"));
+    fireEvent.change(await findAskInput(), {
       target: { value: "检查刚切换的运行" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    clickButton("Send to Agent");
 
     expect(await screen.findByText("Current chain · New OLS")).toBeInTheDocument();
 
@@ -1332,16 +1736,10 @@ describe("AgentSurfaceProvider", () => {
     };
     const view = mount();
     mocks.workbenchState.selectedKey = ivModel.nodeKey;  // a canvas click on the IV node
-    view.rerender(
-      <MemoryRouter>
-        <AgentSurfaceProvider projectRoot="/proj" runId="run-a">
-          <AgentPanel projectRoot="/proj" runId="run-a" />
-        </AgentSurfaceProvider>
-      </MemoryRouter>,
-    );
+    view.rerender(runPanel("run-a"));
     expect(await screen.findByText("Run run-iv · iv_2sls")).toBeInTheDocument();
-    fireEvent.change(await screen.findByRole("textbox", { name: "Ask Agent" }), { target: { value: "这个节点是什么" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    fireEvent.change(await findAskInput(), { target: { value: "这个节点是什么" } });
+    clickButton("Send to Agent");
     await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith(
       "/proj",
       expect.objectContaining({
@@ -1355,10 +1753,7 @@ describe("AgentSurfaceProvider", () => {
   });
 
   it("hydrates a durable session after reload", async () => {
-    sessionStorage.setItem(
-      "workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone",
-      "agent_chain_saved",
-    );
+    rememberSession();
     mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [
       agentMessageFixture({ entry_id: "a1", role: "assistant", content: "可回放的回答。", stop_reason: "stop" }),
     ]));
@@ -1370,34 +1765,20 @@ describe("AgentSurfaceProvider", () => {
   });
 
   it("hydrates durable navigation links without duplicating them in the Agent transcript", async () => {
-    sessionStorage.setItem(
-      "workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone",
-      "agent_chain_saved",
-    );
+    rememberSession();
     mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved"));
     mocks.getAgentSessionProjection.mockResolvedValue({
       projection: {
-        subject: {
-          kind: "agent_session",
-          id: "agent_chain_saved",
-          label: "Agent agent_chain_saved",
-          relation: "context",
-          available: true,
-          href: { view: "agent", session_id: "agent_chain_saved" },
-        },
-        links: [{
-          kind: "graph_node",
-          id: "run-source::model:ols_1",
-          label: "Source model:ols_1",
-          relation: "source",
-          available: true,
-          href: {
-            view: "graph",
-            run_id: "run-source",
-            node_ref: "model:ols_1",
-            forest_node_key: "run-source::model:ols_1",
-          },
-        }],
+        subject: navigationFixture("agent_session", "agent_chain_saved", "Agent agent_chain_saved", "context", {
+          view: "agent",
+          session_id: "agent_chain_saved",
+        }),
+        links: [navigationFixture("graph_node", "run-source::model:ols_1", "Source model:ols_1", "source", {
+          view: "graph",
+          run_id: "run-source",
+          node_ref: "model:ols_1",
+          forest_node_key: "run-source::model:ols_1",
+        })],
         last_event_seq: 4,
       },
     });
@@ -1431,19 +1812,35 @@ describe("AgentSurfaceProvider", () => {
       "agent_child",
       "record-1",
     ));
-    expect(await screen.findByTestId("agent-operation-status")).toHaveTextContent(
+    expect(await findByTestId("agent-operation-status")).toHaveTextContent(
       "completed",
     );
-    expect(screen.getByTestId("agent-operation-status")).toHaveTextContent("run-child");
-    expect(screen.getByTestId("agent-operation-diff")).toHaveTextContent("canonical");
-    expect(screen.getByTestId("agent-operation-diff")).toHaveTextContent("covariance");
+    expectContent("agent-operation-status", "run-child");
+    expectContent("agent-operation-diff", "canonical");
+    expectContent("agent-operation-diff", "covariance");
+  });
+
+  it("keeps the completed turn's approval when an older running session read arrives afterwards", async () => {
+    let finishTurn!: (value: unknown) => void;
+    let finishRead!: (value: unknown) => void;
+    mocks.sendAgentTurn.mockImplementation(() => new Promise(resolve => { finishTurn = resolve; }));
+    mocks.getAgentEvents.mockResolvedValue({ events: [{ seq: 1, event_type: "turn_start", payload: {}, command_id: "q" }] });
+    mocks.getAgentSession.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    let finishProjection!: (value: unknown) => void;
+    mocks.getAgentSessionProjection.mockImplementationOnce(() => new Promise(resolve => { finishProjection = resolve; }));
+    mount();
+    sendPrompt("Review fit");
+    await waitFor(() => expect(finishRead).toBeTypeOf("function"));
+    await act(async () => finishTurn({status: "idle", session: session("agent_chain_new", [], [{...pendingProposal, session_id: "agent_chain_new"}])}));
+    const confirm = () => getButton("Confirm proposal proposal-1");
+    expect(confirm()).toBeInTheDocument();
+    await act(async () => finishRead({...session("agent_chain_new"), status: "running"}));
+    expect(confirm()).toBeInTheDocument();
+    await act(async () => finishProjection({projection: {links: []}}));
   });
 
   it("replays durable events and exposes the latest event cursor", async () => {
-    sessionStorage.setItem(
-      "workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone",
-      "agent_chain_saved",
-    );
+    rememberSession();
     mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved"));
     mocks.getAgentEvents.mockResolvedValue({
       events: [
@@ -1475,7 +1872,123 @@ describe("AgentSurfaceProvider", () => {
       "agent_chain_saved",
       0,
     ));
-    expect(await screen.findByTestId("agent-event-cursor")).toHaveTextContent("events #7");
+    expect(await findByTestId("agent-event-cursor")).toHaveTextContent("events #7");
+  });
+
+  it("keeps the preview conversation and plan across page and node changes until New conversation", async () => {
+    const key = "workbench:agent-session:/proj:unified";
+    const saved = "agent_main_saved";
+    localStorage.setItem(key, saved);
+    mocks.getAgentSession.mockResolvedValue({...session(saved), role: "main"});
+    mocks.getAgentPlan.mockResolvedValue({plan: {plan_id: "plan", question: "Original question"}, versions: []});
+    mocks.forest.current = {activeRunId: "run-a", forest: {
+      nodes: [{nodeKey: "model-key", title: "Regression", kind: "model", runs: ["run-b"]},
+        ...Array.from({length: 120}, (_, i) => ({nodeKey: String(i), title: "Field".repeat(48), runs: ["run-a"]}))],
+      heads: [{runId: "run-b"}, {runId: "run-a"}], familyCount: 1, familyRunCount: 2,
+    }};
+    function Panel() {
+      const agent = useAgentSurface();
+      return <>
+        <output>{agent.scopeLabel} / {agent.sessionId} / {agent.plan?.question}</output>
+        <button onClick={() => agent.sendPrompt("Compare estimates")}>Ask</button>
+        <button onClick={agent.newConversation}>New conversation</button>
+      </>;
+    }
+    const view = () => <MemoryRouter initialEntries={["/?agent_conversation=unified"]}>
+      <AgentSurfaceProvider projectRoot="/proj" runId="run-a"><Panel /></AgentSurfaceProvider>
+    </MemoryRouter>;
+    const rendered = render(view());
+    await screen.findByText(/agent_main_saved \/ Original question/);
+    mocks.workbenchState.agentFocus = {kind: "report", id: "run-a"};
+    rendered.rerender(view());
+    expectText(/Report .*agent_main_saved \/ Original question/);
+    mocks.workbenchState.agentFocus = null;
+    mocks.workbenchState.selectedKey = "model-key";
+    rendered.rerender(view());
+    expectText(/Regression .*agent_main_saved \/ Original question/);
+    fireEvent.click(screen.getByText("Ask"));
+    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1));
+    const turn = mocks.sendAgentTurn.mock.calls[0];
+    expect(turn[1]).toBe(saved);
+    expect(turn[4]).toMatchObject({scope: "global_project", project_overview: {
+      active_head_run_id: "run-b", truncation: {nodes_truncated: true},
+    }});
+    expect(JSON.stringify(turn[4]).length).toBeLessThan(24000);
+    expect(JSON.stringify(turn[4])).not.toContain("/proj");
+    expect(turn[8]).toMatchObject({kind: "node", id: "model-key", run_id: "run-b"});
+    expect(mocks.getAgentSession).toHaveBeenCalledTimes(1);
+    expect(mocks.createAgentSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("New conversation"));
+    await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
+    mocks.workbenchState.selectedKey = null;
+    rendered.rerender(view());
+    fireEvent.click(screen.getByText("Ask"));
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith("/proj", expect.objectContaining({
+      role: "main", focus: expect.objectContaining({kind: "project", id: "current", run_id: "run-a"}),
+    })));
+  });
+
+  it("keeps an unsent question in its own project if the person switches during session creation", async () => {
+    let finish!: (result: unknown) => void;
+    mocks.createAgentSession.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const tree = (root: string) => <MemoryRouter><AgentSurfaceProvider key={root} projectRoot={root} runId="run-a">
+      <AgentPanel projectRoot={root} runId="run-a" />
+    </AgentSurfaceProvider></MemoryRouter>;
+    const view = render(tree("/proj"));
+    sendPrompt("Draft for the first project");
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledTimes(1));
+    view.rerender(tree("/other"));
+    expect(askInput()).toHaveValue("");
+    await act(async () => finish(session("first-session")));
+    await act(async () => view.rerender(tree("/proj")));
+    expect(askInput()).toHaveValue("Draft for the first project");
+    expectNoNewTurn();
+  });
+
+  it("restores accepted work under the original run without cancelling the server or replaying it", async () => {
+    let finish!: (result: unknown) => void;
+    mocks.sendAgentTurn.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = mount();
+    sendPrompt("Follow the evidence");
+    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1));
+    view.rerender(runPanel("run-b"));
+    expect(screen.queryByText("Follow the evidence")).toBeNull();
+    expect(askInput()).toHaveValue("");
+    const completed = session("agent_chain_new", [alreadySaved("Original finished")]);
+    await act(async () => finish({ session: completed, status: "idle" }));
+    expect(screen.queryByText("Original finished")).toBeNull();
+    mocks.getAgentSession.mockResolvedValueOnce(completed);
+    view.rerender(runPanel("run-a"));
+    await screen.findByText("Original finished");
+    expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1);
+    expect(mocks.abortAgentTurn).not.toHaveBeenCalled();
+    expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a foreign proposal out of the active conversation, even when it is the only one", async () => {
+    rememberSession();
+    mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [alreadySaved("Present reply")],
+      [{ ...pendingProposal, session_id: "foreign-session" }]));
+    mount();
+    await screen.findByText("Present reply");
+    expect(screen.queryByRole("button", { name: "Confirm proposal proposal-1" })).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(/proposal.*different conversation/i);
+    expect(mocks.confirmAgentProposal).not.toHaveBeenCalled();
+  });
+
+  it.each(["proposal", "session", "record"])("rejects a confirmation with a foreign %s before publishing results or continuing", async mismatch => {
+    rememberPendingProposal();
+    mocks.confirmAgentProposal.mockResolvedValue({
+      proposal: { ...pendingProposal, status: "confirmed", ...(mismatch === "proposal" && { proposal_id: "alien" }) },
+      operation: { record_id: "record-1", status: "completed", operation_id: "model.rerun",
+        agent_session_id: mismatch === "session" ? "alien" : pendingProposal.session_id,
+        proposal_id: mismatch === "record" ? "other" : pendingProposal.proposal_id },
+    });
+    mount();
+    await confirmPendingProposal();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/verify the proposal/i);
+    expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
+    expect(mocks.reconcileAgentOperation).not.toHaveBeenCalled();
   });
 
   it("rebinds the session when the selected-node context changes", async () => {
@@ -1493,19 +2006,13 @@ describe("AgentSurfaceProvider", () => {
     expect(await screen.findByText("旧节点回答。")).toBeInTheDocument();
 
     mocks.workbenchState.selectedKey = "node:new";
-    rendered.rerender(
-      <MemoryRouter>
-        <AgentSurfaceProvider projectRoot="/proj" runId="run-a">
-          <AgentPanel projectRoot="/proj" runId="run-a" />
-        </AgentSurfaceProvider>
-      </MemoryRouter>,
-    );
+    rendered.rerender(runPanel("run-a"));
 
-    await waitFor(() => expect(screen.queryByText("旧节点回答。")).not.toBeInTheDocument());
-    fireEvent.change(screen.getByRole("textbox", { name: "Ask Agent" }), {
+    await waitFor(() => expectNoText("旧节点回答。"));
+    fireEvent.change(askInput(), {
       target: { value: "检查新节点" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    clickButton("Send to Agent");
     await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith(
       "/proj",
       expect.objectContaining({
@@ -1519,9 +2026,9 @@ describe("AgentSurfaceProvider", () => {
 
   it("includes the unsent prompt in the visible context estimate", async () => {
     mount();
-    const ring = await screen.findByTestId("agent-context-ring");
+    const ring = await findByTestId("agent-context-ring");
     const before = await ring.getAttribute("aria-label");
-    fireEvent.change(screen.getByRole("textbox", { name: "Ask Agent" }), {
+    fireEvent.change(askInput(), {
       target: { value: "x".repeat(400) },
     });
     await waitFor(async () => expect(await ring.getAttribute("aria-label")).not.toBe(before));
@@ -1532,7 +2039,7 @@ describe("AgentSurfaceProvider", () => {
 
     mount();
 
-    expect(await screen.findByTestId("agent-panel")).toBeInTheDocument();
+    expect(await findByTestId("agent-panel")).toBeInTheDocument();
   });
 
   it("does not crash when legacy LLM endpoints return an incomplete payload", async () => {
@@ -1541,19 +2048,15 @@ describe("AgentSurfaceProvider", () => {
 
     mount();
 
-    expect(await screen.findByTestId("agent-panel")).toBeInTheDocument();
+    expect(await findByTestId("agent-panel")).toBeInTheDocument();
   });
 
   it("confirms a visible proposal with the current active head", async () => {
-    sessionStorage.setItem(
-      "workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone",
-      "agent_chain_saved",
-    );
-    mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal]));
+    rememberPendingProposal();
 
     mount();
 
-    const button = await screen.findByRole("button", { name: "Confirm proposal proposal-1" });
+    const button = await findButton("Confirm proposal proposal-1");
     fireEvent.click(button);
     await waitFor(() => expect(mocks.confirmAgentProposal).toHaveBeenCalledWith(
       "/proj",
@@ -1562,28 +2065,84 @@ describe("AgentSurfaceProvider", () => {
       { revision: 1, fingerprint: "fingerprint-1", active_head_run_id: "run-a" },
     ));
     // A decided proposal leaves the approval bar; the conversation keeps a receipt.
-    expect(await screen.findByTestId("agent-proposal-proposal-1")).toHaveTextContent("Approved");
+    expect(await findByTestId("agent-proposal-proposal-1")).toHaveTextContent("Approved");
     expect(screen.queryByRole("button", { name: "Confirm proposal proposal-1" })).toBeNull();
   });
+
+  it("opens the fitted result before commentary and keeps it when commentary is stopped", async () => {
+    const first = rememberFirstFit();
+    mocks.confirmAgentProposal.mockResolvedValue({proposal: {...first, status: "confirmed"},
+      operation: {record_id: "r", operation_id: "model.genesis", status: "completed", outputs: {target_run_id: "fitted-run"}}});
+    let finish!: (response: unknown) => void;
+    mocks.continueAgentTurn.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    function Location() {
+      const agent = useAgentSurface();
+      return <><output data-testid="result-location">{useLocation().search}</output>
+        <button onClick={() => void agent.abortTurn()}>Stop commentary</button></>;
+    }
+    render(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-a">
+      <AgentPanel projectRoot="/proj" runId="run-a" /><Location />
+    </AgentSurfaceProvider></MemoryRouter>);
+    await confirmPendingProposal();
+    await waitForContinuation();
+    const result = getByTestId("result-location");
+    expect(result).toHaveTextContent("view=table");
+    expect(result).toHaveTextContent("run=fitted-run");
+    expect(result).toHaveTextContent("agent_session=upload-session");
+    fireEvent.click(screen.getByText("Stop commentary"));
+    await act(async () => finish({status: "idle", session: session("upload-session")}));
+    expect(result).toHaveTextContent("run=fitted-run");
+    expect(mocks.confirmAgentProposal).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a late first-fit receipt from navigating a different project", async () => {
+    const first = rememberFirstFit();
+    let complete!: (response: unknown) => void;
+    mocks.confirmAgentProposal.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+    function Url() { return <output data-testid="result-location">{useLocation().search}</output>; }
+    const tree = (root: string) => <MemoryRouter><AgentSurfaceProvider projectRoot={root} runId="run-a">
+      <AgentPanel projectRoot={root} runId="run-a" /><Url />
+    </AgentSurfaceProvider></MemoryRouter>;
+    const view = render(tree("/proj"));
+    await confirmPendingProposal();
+    view.rerender(tree("/other-project"));
+    expect(mocks.getAgentEvents).not.toHaveBeenCalledWith("/other-project", "upload-session", expect.anything());
+    await act(async () => complete({proposal: {...first, status: "confirmed"},
+      operation: {record_id: "r", operation_id: "model.genesis", status: "completed", outputs: {target_run_id: "first-project-run"}}}));
+    expect(getByTestId("result-location")).toBeEmptyDOMElement();
+    expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it("confirms a bound uploaded fit using only its proposal revision and fingerprint", async () => {
+    window.localStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "upload-session");
+    const first = { ...pendingProposal, session_id: "upload-session", operation_id: "model.genesis", target: { dataset_source_id: "draft-a" },
+      preconditions: { genesis_draft: { draft_id: "draft-a", draft_hash: "selected-hash" } } };
+    mocks.getAgentSession.mockResolvedValue(session("upload-session", [], [first]));
+    mount();
+    await confirmPendingProposal();
+    await waitFor(() => expect(mocks.confirmAgentProposal).toHaveBeenCalledWith("/proj", "upload-session", "proposal-1",
+      {revision: 1, fingerprint: "fingerprint-1"}));
+  });
+
 
   it("continues exactly once after a successful confirmation in both Ask and Auto", async () => {
     for (const mode of ["ask", "auto"]) {
       mocks.continueAgentTurn.mockClear();
       mocks.confirmAgentProposal.mockClear();
-      sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+      rememberSession();
       mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal]));
       let finish!: (value: unknown) => void;
       mocks.confirmAgentProposal.mockReturnValue(new Promise(resolve => { finish = resolve; }));
       mocks.continueAgentTurn.mockResolvedValue({session:session("agent_chain_saved"),status:"idle"});
       const view = mount();
-      const confirm = await screen.findByRole("button", {name:"Confirm proposal proposal-1"});
-      fireEvent.change(screen.getByRole("combobox", {name:"Agent execution mode"}), {target:{value:mode}});
+      const confirm = await findButton("Confirm proposal proposal-1");
+      fireEvent.change(modeSelect(), {target:{value:mode}});
       fireEvent.click(confirm);
       fireEvent.click(confirm);
       expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
       await act(async () => finish({proposal:{...pendingProposal,status:"confirmed"},
         operation:{record_id:"record-1",operation_id:"model.rerun",status:"completed"}}));
-      await waitFor(() => expect(mocks.continueAgentTurn).toHaveBeenCalledTimes(1));
+      await waitForContinuation();
       expect(mocks.confirmAgentProposal).toHaveBeenCalledTimes(1);
       expect(mocks.continueAgentTurn).toHaveBeenCalledWith("/proj", "agent_chain_saved",
         expect.objectContaining({execution_mode:mode}), expect.any(AbortSignal));
@@ -1593,49 +2152,48 @@ describe("AgentSurfaceProvider", () => {
   });
 
   it("does not continue after the user stops a pending confirmation", async () => {
-    sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
-    mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal]));
+    rememberPendingProposal();
     let finish!: (value: unknown) => void;
     mocks.confirmAgentProposal.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     mount();
-    fireEvent.click(await screen.findByRole("button", {name:"Confirm proposal proposal-1"}));
-    fireEvent.click(await screen.findByRole("button", {name:"Stop Agent"}));
+    await confirmPendingProposal();
+    fireEvent.click(await findButton("Stop Agent"));
     await act(async () => finish({proposal:{...pendingProposal,status:"confirmed"},
       operation:{record_id:"record-1",operation_id:"model.rerun",status:"completed"}}));
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
   });
 
   it("confirms checked same-turn reruns serially with each source binding and continues once", async () => {
-    sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+    rememberSession();
     const first = {...pendingProposal,command_id:"turn"};
     const second = {...first,proposal_id:"proposal-2",fingerprint:"fp-2",revision:2};
-    mocks.getAgentCapabilities.mockResolvedValue(agentCapabilitiesFixture({capabilities:[operationCapabilityFixture({operation_id:"model.rerun"})]}));
+    enableReruns();
     mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [first,second]));
     let finish!: (value: unknown) => void;
     mocks.confirmAgentProposal.mockImplementation((_root,_session,id) => id === first.proposal_id
       ? new Promise(resolve => {finish=resolve;})
       : Promise.resolve({proposal:{...second,status:"confirmed"},operation:{record_id:"op-2",operation_id:"model.rerun",status:"completed"}}));
     mount();
-    fireEvent.click(await screen.findByRole("button",{name:"Run selected proposals"}));
+    fireEvent.click(await findButton("Run selected proposals"));
     expect(mocks.confirmAgentProposal).toHaveBeenCalledTimes(1);
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
     await act(async () => finish({proposal:{...first,status:"confirmed"},operation:{record_id:"op-1",operation_id:"model.rerun",status:"completed"}}));
-    await waitFor(() => expect(mocks.continueAgentTurn).toHaveBeenCalledTimes(1));
+    await waitForContinuation();
     expect(mocks.confirmAgentProposal).toHaveBeenNthCalledWith(1,"/proj","agent_chain_saved","proposal-1",{revision:1,fingerprint:"fingerprint-1",active_head_run_id:"run-a"});
     expect(mocks.confirmAgentProposal).toHaveBeenNthCalledWith(2,"/proj","agent_chain_saved","proposal-2",{revision:2,fingerprint:"fp-2",active_head_run_id:"run-a"});
   });
 
   it.each(["stop", "unmount"].flatMap(action => ["confirmation", "delay", "reconcile"].map(phase => ({action,phase}))))(
     "ends confirmation polling after $action during $phase without cancelling the authorized operation", async ({action,phase}) => {
-      sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+      rememberSession();
       const first = {...pendingProposal,command_id:"turn"};
-      mocks.getAgentCapabilities.mockResolvedValue(agentCapabilitiesFixture({capabilities:[operationCapabilityFixture({operation_id:"model.rerun"})]}));
+      enableReruns();
       mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved",[],[first,{...first,proposal_id:"proposal-2"}]));
       let finishConfirmation!: (value:unknown)=>void, finishReconcile!: (value:unknown)=>void;
       mocks.confirmAgentProposal.mockReturnValue(new Promise(resolve=>{finishConfirmation=resolve;}));
       mocks.reconcileAgentOperation.mockReturnValue(new Promise(resolve=>{finishReconcile=resolve;}));
       const view = mount();
-      const run = await screen.findByRole("button",{name:"Run selected proposals"});
+      const run = await findButton("Run selected proposals");
       vi.useFakeTimers();
       try {
         fireEvent.click(run);
@@ -1646,7 +2204,7 @@ describe("AgentSurfaceProvider", () => {
           expect(mocks.reconcileAgentOperation).toHaveBeenCalledTimes(1);
         }
         if (action === "unmount") view.unmount();
-        else fireEvent.click(screen.getByRole("button",{name:"Stop Agent"}));
+        else clickButton("Stop Agent");
         if (phase === "confirmation") await act(async()=>finishConfirmation(response));
         if (phase === "reconcile") await act(async()=>finishReconcile({operation:response.operation}));
         await act(async()=>vi.advanceTimersByTimeAsync(3000));
@@ -1662,19 +2220,19 @@ describe("AgentSurfaceProvider", () => {
   );
 
   it.each(["failed", "cancelled", "stale", "error", "stop", "switch", "unmount"])("stops a batch after %s without confirming the next item or continuing", async outcome => {
-    sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+    rememberSession();
     sessionStorage.setItem("workbench:agent-session:/proj:run-b:project%3Arun-b%3Anone", "session-b");
     const first = {...pendingProposal,command_id:"turn"};
     const second = {...first,proposal_id:"proposal-2",fingerprint:"fp-2"};
-    mocks.getAgentCapabilities.mockResolvedValue(agentCapabilitiesFixture({capabilities:[operationCapabilityFixture({operation_id:"model.rerun"})]}));
+    enableReruns();
     mocks.getAgentSession.mockImplementation(async (_root,id) => session(id, [], id === "agent_chain_saved" ? [first,second] : []));
     let finish!: (value:unknown) => void, fail!: (error:Error) => void;
     mocks.confirmAgentProposal.mockReturnValue(new Promise((resolve,reject) => {finish=resolve;fail=reject;}));
     const view = mount();
-    fireEvent.click(await screen.findByRole("button",{name:"Run selected proposals"}));
-    if (outcome === "stop") fireEvent.click(await screen.findByRole("button",{name:"Stop Agent"}));
+    fireEvent.click(await findButton("Run selected proposals"));
+    if (outcome === "stop") fireEvent.click(await findButton("Stop Agent"));
     if (outcome === "switch") {
-      view.rerender(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-b"><AgentPanel projectRoot="/proj" runId="run-b" /></AgentSurfaceProvider></MemoryRouter>);
+      view.rerender(runPanel("run-b"));
       await waitFor(() => expect(mocks.getAgentSession).toHaveBeenCalledWith("/proj","session-b"));
     }
     if (outcome === "unmount") view.unmount();
@@ -1687,53 +2245,53 @@ describe("AgentSurfaceProvider", () => {
     if (!["switch","unmount"].includes(outcome)) {
       if (outcome === "error") {
         expect(screen.getByRole("checkbox",{name:"Select proposal proposal-2"})).toBeInTheDocument();
-        expect(screen.getByText("Source validation failed")).toBeInTheDocument();
+        expectText("Source validation failed");
       } else {
-        expect(screen.getByRole("button",{name:"Confirm proposal proposal-2"})).toBeInTheDocument();
-        expect(screen.getByTestId("agent-proposal-proposal-1")).toHaveTextContent("Approved");
+        expectButton("Confirm proposal proposal-2");
+        expectContent("agent-proposal-proposal-1", "Approved");
       }
     }
   });
 
   it("leaves unchecked proposals pending and continues only after the checked subset", async () => {
-    sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+    rememberSession();
     const first = {...pendingProposal,command_id:"turn"};
     const second = {...first,proposal_id:"proposal-2",fingerprint:"fp-2"};
-    mocks.getAgentCapabilities.mockResolvedValue(agentCapabilitiesFixture({capabilities:[operationCapabilityFixture({operation_id:"model.rerun"})]}));
+    enableReruns();
     mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved",[],[first,second]));
     mocks.continueAgentTurn.mockResolvedValue({session:session("agent_chain_saved",[],[{...first,status:"confirmed"},second]),status:"idle"});
     mocks.confirmAgentProposal.mockResolvedValue({proposal:{...first,status:"confirmed"},operation:{record_id:"op-1",operation_id:"model.rerun",status:"completed"}});
     mount();
     fireEvent.click(await screen.findByRole("checkbox",{name:"Select proposal proposal-2"}));
-    fireEvent.click(screen.getByRole("button",{name:"Run selected proposals"}));
-    await waitFor(() => expect(mocks.continueAgentTurn).toHaveBeenCalledTimes(1));
+    clickButton("Run selected proposals");
+    await waitForContinuation();
     expect(mocks.confirmAgentProposal).toHaveBeenCalledTimes(1);
     expect(mocks.confirmAgentProposal.mock.calls[0][2]).toBe("proposal-1");
     expect(mocks.declineAgentProposal).not.toHaveBeenCalled();
-    expect(screen.getByRole("button",{name:"Confirm proposal proposal-2"})).toBeInTheDocument();
+    expectButton("Confirm proposal proposal-2");
   });
 
   it("retains earlier approvals when a later item fails and leaves the rest pending", async () => {
-    sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+    rememberSession();
     const proposals = [1,2,3].map(n => ({...pendingProposal,command_id:"turn",proposal_id:`proposal-${n}`,fingerprint:`fp-${n}`}));
-    mocks.getAgentCapabilities.mockResolvedValue(agentCapabilitiesFixture({capabilities:[operationCapabilityFixture({operation_id:"model.rerun"})]}));
+    enableReruns();
     mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved",[],proposals));
     mocks.confirmAgentProposal.mockImplementation(async (_root,_session,id) => ({proposal:{...proposals.find(p=>p.proposal_id===id),status:"confirmed"},
       operation:{record_id:id,operation_id:"model.rerun",status:id==="proposal-1"?"completed":"failed"}}));
     mount();
-    fireEvent.click(await screen.findByRole("button",{name:"Run selected proposals"}));
+    fireEvent.click(await findButton("Run selected proposals"));
     await screen.findByText("Operation proposal-2 failed. Remaining proposals were not run.");
     expect(mocks.confirmAgentProposal).toHaveBeenCalledTimes(2);
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
-    expect(screen.getByTestId("agent-proposal-proposal-1")).toHaveTextContent("Approved");
-    expect(screen.getByTestId("agent-proposal-proposal-2")).toHaveTextContent("Approved");
-    expect(screen.getByRole("button",{name:"Confirm proposal proposal-3"})).toBeInTheDocument();
+    expectContent("agent-proposal-proposal-1", "Approved");
+    expectContent("agent-proposal-proposal-2", "Approved");
+    expectButton("Confirm proposal proposal-3");
   });
 
   it("does not surface an old batch error in another conversation in the same view", async () => {
-    sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+    rememberSession();
     const first = {...pendingProposal,command_id:"turn"};
-    mocks.getAgentCapabilities.mockResolvedValue(agentCapabilitiesFixture({capabilities:[operationCapabilityFixture({operation_id:"model.rerun"})]}));
+    enableReruns();
     mocks.getAgentSession.mockImplementation(async (_root,id) => session(id,[],id==="agent_chain_saved"?[first,{...first,proposal_id:"proposal-2"}]:[]));
     let fail!: (error:Error)=>void;
     mocks.confirmAgentProposal.mockReturnValue(new Promise((_resolve,reject)=>{fail=reject;}));
@@ -1742,24 +2300,24 @@ describe("AgentSurfaceProvider", () => {
       return <button onClick={()=>agent.openConversation?.("other-session")}>Switch conversation</button>;
     }
     render(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /><SwitchConversation /></AgentSurfaceProvider></MemoryRouter>);
-    fireEvent.click(await screen.findByRole("button",{name:"Run selected proposals"}));
-    fireEvent.click(screen.getByRole("button",{name:"Switch conversation"}));
+    fireEvent.click(await findButton("Run selected proposals"));
+    clickButton("Switch conversation");
     await waitFor(()=>expect(mocks.getAgentSession).toHaveBeenCalledWith("/proj","other-session"));
     await act(async()=>fail(new Error("Old batch failure")));
-    expect(screen.queryByText("Old batch failure")).not.toBeInTheDocument();
+    expectNoText("Old batch failure");
     expect(mocks.confirmAgentProposal).toHaveBeenCalledTimes(1);
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
   });
 
   it("does not continue a confirmed proposal after switching sessions", async () => {
-    sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+    rememberSession();
     sessionStorage.setItem("workbench:agent-session:/proj:run-b:project%3Arun-b%3Anone", "session-b");
     mocks.getAgentSession.mockImplementation((_root, id) => Promise.resolve(session(id, [], id === "agent_chain_saved" ? [pendingProposal] : [])));
     let finish!: (value: unknown) => void;
     mocks.confirmAgentProposal.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     const view = mount();
-    fireEvent.click(await screen.findByRole("button", {name:"Confirm proposal proposal-1"}));
-    view.rerender(<MemoryRouter><AgentSurfaceProvider projectRoot="/proj" runId="run-b"><AgentPanel projectRoot="/proj" runId="run-b" /></AgentSurfaceProvider></MemoryRouter>);
+    await confirmPendingProposal();
+    view.rerender(runPanel("run-b"));
     await waitFor(() => expect(mocks.getAgentSession).toHaveBeenCalledWith("/proj", "session-b"));
     await act(async () => finish({proposal:{...pendingProposal,status:"confirmed"},
       operation:{record_id:"record-1",operation_id:"model.rerun",status:"completed"}}));
@@ -1768,39 +2326,35 @@ describe("AgentSurfaceProvider", () => {
 
   it("confirms a project Main proposal against its source rather than the visible run", async () => {
     sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_main_saved");
-    const proposal = {...pendingProposal, preconditions:{active_head_run_id:"run-source"}};
+    const proposal = {...pendingProposal, session_id: "agent_main_saved", preconditions:{active_head_run_id:"run-source"}};
     mocks.getAgentSession.mockResolvedValue({...session("agent_main_saved", [], [proposal]), role:"main"});
     mount();
-    fireEvent.click(await screen.findByRole("button", {name:"Confirm proposal proposal-1"}));
+    await confirmPendingProposal();
     await waitFor(() => expect(mocks.confirmAgentProposal).toHaveBeenCalledWith("/proj", "agent_main_saved", "proposal-1",
       {revision:1, fingerprint:"fingerprint-1", active_head_run_id:"run-source"}));
   });
 
   it("confirms a linked proposal against its bound chain rather than another visible run", async () => {
-    const proposal = {...pendingProposal, preconditions: {active_head_run_id: "run-source"}};
+    const proposal = {...pendingProposal, session_id: "agent_linked", preconditions: {active_head_run_id: "run-source"}};
     mocks.getAgentSession.mockResolvedValue(session("agent_linked", [], [proposal]));
     render(<MemoryRouter initialEntries={["/?agent_session=agent_linked"]}>
       <AgentSurfaceProvider projectRoot="/proj" runId="run-other"><AgentPanel projectRoot="/proj" runId="run-other" /></AgentSurfaceProvider>
     </MemoryRouter>);
-    fireEvent.click(await screen.findByRole("button", {name: "Confirm proposal proposal-1"}));
+    await confirmPendingProposal();
     await waitFor(() => expect(mocks.confirmAgentProposal).toHaveBeenCalledWith("/proj", "agent_linked", "proposal-1",
       {revision: 1, fingerprint: "fingerprint-1", active_head_run_id: "run-source"}));
-    expect(screen.getByText("Linked Agent session")).toBeInTheDocument();
+    expectText("Linked Agent session");
   });
 
   it("declines a visible proposal through the scoped Agent API", async () => {
-    sessionStorage.setItem(
-      "workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone",
-      "agent_chain_saved",
-    );
-    mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal]));
+    rememberPendingProposal();
     mocks.continueAgentTurn.mockResolvedValue({
       session: session("agent_chain_saved", [], [{ ...pendingProposal, status: "declined" }]), status: "idle",
     });
 
     mount();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Decline proposal proposal-1" }));
+    fireEvent.click(await findButton("Decline proposal proposal-1"));
     await waitFor(() => expect(mocks.declineAgentProposal).toHaveBeenCalledWith(
       "/proj",
       "agent_chain_saved",
@@ -1808,39 +2362,35 @@ describe("AgentSurfaceProvider", () => {
       { revision: 1, fingerprint: "fingerprint-1", reason: undefined },
     ));
     // A decided proposal leaves the approval bar; the conversation keeps a receipt.
-    expect(await screen.findByTestId("agent-proposal-proposal-1")).toHaveTextContent("Declined");
+    expect(await findByTestId("agent-proposal-proposal-1")).toHaveTextContent("Declined");
     expect(screen.queryByRole("button", { name: "Confirm proposal proposal-1" })).toBeNull();
-    await waitFor(() => expect(mocks.continueAgentTurn).toHaveBeenCalledTimes(1));
+    await waitForContinuation();
     expect(mocks.confirmAgentProposal).not.toHaveBeenCalled();
   });
 
   it("leaves other pending proposals in review when one is declined", async () => {
-    sessionStorage.setItem("workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone", "agent_chain_saved");
+    rememberSession();
     const second = { ...pendingProposal, proposal_id: "proposal-2" };
     mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal, second]));
     mocks.declineAgentProposal.mockResolvedValue({
       proposal: { ...pendingProposal, status: "declined" }, status: "declined", continue_after_decline: false,
     });
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Decline proposal proposal-1" }));
-    expect(await screen.findByRole("button", { name: "Confirm proposal proposal-2" })).toBeEnabled();
+    fireEvent.click(await findButton("Decline proposal proposal-1"));
+    expect(await findButton("Confirm proposal proposal-2")).toBeEnabled();
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
   });
 
   it("revises a visible proposal through the scoped Agent API", async () => {
-    sessionStorage.setItem(
-      "workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone",
-      "agent_chain_saved",
-    );
-    mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal]));
+    rememberPendingProposal();
 
     mount();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Revise proposal proposal-1" }));
+    fireEvent.click(await findButton("Revise proposal proposal-1"));
     fireEvent.change(screen.getByLabelText("Proposal changes proposal-1.covariance.new"), {
       target: { value: "unadjusted" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save revision proposal-1" }));
+    clickButton("Save revision proposal-1");
     await waitFor(() => expect(mocks.reviseAgentProposal).toHaveBeenCalledWith(
       "/proj",
       "agent_chain_saved",
@@ -1854,11 +2404,7 @@ describe("AgentSurfaceProvider", () => {
   });
 
   it("executes on confirm and polls reconcile until the operation completes", async () => {
-    sessionStorage.setItem(
-      "workbench:agent-session:/proj:run-a:project%3Arun-a%3Anone",
-      "agent_chain_saved",
-    );
-    mocks.getAgentSession.mockResolvedValue(session("agent_chain_saved", [], [pendingProposal]));
+    rememberPendingProposal();
     mocks.confirmAgentProposal.mockResolvedValue({
       proposal: { ...pendingProposal, status: "confirmed" },
       operation: {
@@ -1894,16 +2440,16 @@ describe("AgentSurfaceProvider", () => {
 
     mount();
 
-    const button = await screen.findByRole("button", { name: "Confirm proposal proposal-1" });
+    const button = await findButton("Confirm proposal proposal-1");
     fireEvent.click(button);
 
     // Confirmation executes: the running operation with its child run is
     // visible immediately, then reconcile polling drives it to completed.
-    const status = await screen.findByTestId("agent-operation-status");
+    const status = await findByTestId("agent-operation-status");
     expect(status).toHaveTextContent("model.rerun");
     expect(status).toHaveTextContent("run-child");
     await waitFor(
-      () => expect(screen.getByTestId("agent-operation-status")).toHaveTextContent("completed"),
+      () => expectContent("agent-operation-status", "completed"),
       { timeout: 6000 },
     );
     expect(mocks.reconcileAgentOperation).toHaveBeenCalledWith(
@@ -1920,6 +2466,7 @@ describe("the conversation a view continues", () => {
     localStorage.clear();
     vi.clearAllMocks();
     mocks.lineageModel.current = { nodes: [] };
+    mocks.workbenchState.view = "graph";
     mocks.workbenchState.selectedKey = null;
     mocks.workbenchState.agentFocus = null;
     mocks.forest.current = null;

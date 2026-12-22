@@ -1,9 +1,9 @@
 """Only successful operation receipts complete declared plan work."""
-import asyncio
 from dataclasses import replace
 
 import pytest
 
+from tests.operation_request_fixtures import call_tool
 from workbench.agent import plans
 
 
@@ -48,6 +48,29 @@ def test_failed_receipt_stays_failed_and_does_not_certify_missing_work():
     assert not plans.scope_for(failed, ['statistical.derive_numeric'])['in_plan']
 
 
+@pytest.mark.parametrize("mark", [plans.mark_executed, plans.mark_covered])
+def test_failed_first_execution_is_protected_across_reload_and_reapproval(tmp_path, mark):
+    ref = plans.PlanProposalRef("proposal_first", 1, "0" * 64)
+    failed = mark(_plan(), ["data.recode", "test.t_tests"], "failed", proposal_ref=ref)
+    plans.PlanStore(tmp_path).save("s", failed)
+    saved = plans.PlanStore(tmp_path).current("s")
+    first, later = saved.steps
+    assert first.status == "failed" and first.proposal_ref == ref and not first.completed_operation_ids
+    changed = replace(first, operation_ids=("data.column.cast",))
+    replacement = replace(later, depends_on=())
+    def merge(steps, human=False):
+        return plans.merge(saved, question=saved.question, criteria=[], steps=steps,
+                           budget=None, allowed_classes=None, human_revision=human)
+    for edit in ((replacement,), (changed, later)):
+        with pytest.raises(plans.SavedStepsError, match="execution history"):
+            merge(edit)
+    with pytest.raises(plans.PlanError, match="new step_id"):
+        merge((changed, later), human=True)
+    updated = merge((replace(first, status="pending"), later))
+    assert updated.steps[0] == first and not plans.scope_for(updated, ["statistical.derive_numeric"])["in_plan"]
+    assert merge((replacement,), human=True).status == "needs_approval"
+
+
 def _runtime(tmp_path):
     from tests.test_read_only_analysis import _Fixture
     from tests.test_agent_execution_modes import _with_authority_runner
@@ -66,10 +89,9 @@ def _update(runtime, *, status='pending', coverage=None, first_operations=None):
         steps[0]['completed_operation_ids'] = coverage
     if first_operations is not None:
         steps[0]['operation_ids'] = first_operations
-    return asyncio.run(runtime.orchestrator.tool_registry('chain-a').execute({
-        'tool_call_id': 'plan', 'tool_id': 'update_plan', 'arguments': {
+    return call_tool(runtime.orchestrator.tool_registry('chain-a'), 'plan', 'update_plan', {
             'question': 'Recode and test before deriving.', 'steps': steps,
-            'allowed_classes': ['analyze', 'derive']}}, session_id='chain-session'))
+            'allowed_classes': ['analyze', 'derive']}, session_id='chain-session')
 
 
 def test_actual_partial_remaining_and_downstream_operations_keep_auto_authority_after_reload(tmp_path):
@@ -139,9 +161,8 @@ def test_model_revision_derives_classes_for_all_concrete_operations_in_unapprove
     assert initial.output['plan']['allowed_classes'] == ['derive']
     steps = initial.output['plan']['steps']
     steps[0]['operation_ids'].append('statistical.explore')
-    revised = asyncio.run(runtime.orchestrator.tool_registry('chain-a').execute({
-        'tool_call_id': 'revision', 'tool_id': 'update_plan', 'arguments': {'steps': steps},
-    }, session_id='chain-session'))
+    revised = call_tool(runtime.orchestrator.tool_registry('chain-a'), 'revision', 'update_plan',
+        {'steps': steps}, session_id='chain-session')
     assert revised.output['plan']['status'] == 'draft'
     assert revised.output['plan']['allowed_classes'] == ['analyze', 'derive']
 
@@ -243,7 +264,12 @@ def test_human_can_revise_partial_work_but_must_approve_again_without_rerunning_
     assert runtime.orchestrator.operation_store.list_records() == records
 
 
-def test_model_cannot_drop_a_partly_executed_step_or_supply_the_human_revision_flag(tmp_path):
+@pytest.mark.parametrize('executed_step,depends_on', [
+    ([], []), ([], ['prepare']),
+    ([{'step_id': 'prepare', 'title': 'Recode and test', 'operation_ids': []}], ['prepare']),
+    ([{'step_id': 'prepare', 'title': 'Recode only', 'operation_ids': ['data.recode']}], ['prepare'])],
+    ids=['dropped', 'dropped_but_depended_on', 'without_operations', 'redeclared'])
+def test_model_cannot_drop_a_partly_executed_step_or_supply_the_human_revision_flag(tmp_path, executed_step, depends_on):
     from tests.test_read_only_analysis import _recode
     from workbench.agent.plan_control import PlanControl
     runtime = _runtime(tmp_path)
@@ -252,18 +278,27 @@ def test_model_cannot_drop_a_partly_executed_step_or_supply_the_human_revision_f
     control.approve(runtime.orchestrator.plan_store.current('chain-session').version)
     assert runtime.propose([_recode()])['executed']
     registry = runtime.orchestrator.tool_registry('chain-a')
-    arguments = {'steps': [{'step_id': 'next', 'title': 'Skip the rest',
-                           'operation_ids': ['statistical.derive_numeric']}]}
+    later = [{'step_id': 'next', 'title': 'Skip the rest', 'operation_ids': ['statistical.derive_numeric'],
+              'depends_on': depends_on}]
+    arguments = {'steps': executed_step + later}
     def call(args):
-        return asyncio.run(registry.execute({'tool_call_id': 'drop', 'tool_id': 'update_plan',
-            'arguments': args}, session_id='chain-session'))
+        return call_tool(registry, 'drop', 'update_plan', args, session_id='chain-session')
     forged = call({**arguments, 'human_revision': True})
     assert not forged.ok
+    before = runtime.orchestrator.plan_store.current('chain-session')
     dropped = call(arguments)
     assert dropped.ok and not dropped.output['saved']
+    assert "['prepare']" in dropped.output['error']
+    keep = dropped.output['keep_steps']
+    assert keep == [{'step_id': 'prepare', 'title': 'Recode and test', 'operation_ids': ['data.recode', 'test.t_tests'],
+                     'depends_on': [], 'status': before.steps[0].status}]
     saved = runtime.orchestrator.plan_store.current('chain-session')
-    assert saved.steps[0].completed_operation_ids == ('data.recode',)
-    assert saved.steps[0].operation_ids == ('data.recode', 'test.t_tests')
+    assert saved.to_dict() == before.to_dict()
+    resent = call({'steps': keep + later})
+    assert resent.ok and resent.output['saved'], resent.output
+    kept = runtime.orchestrator.plan_store.current('chain-session')
+    assert kept.steps[0].completed_operation_ids == ('data.recode',)
+    assert kept.steps[0].operation_ids == ('data.recode', 'test.t_tests')
 
 
 def test_changing_an_existing_dependency_needs_reapproval_but_progress_keeps_auto_authority(tmp_path):
@@ -285,8 +320,8 @@ def test_changing_an_existing_dependency_needs_reapproval_but_progress_keeps_aut
         {'step_id': 'prepare', 'title': 'Recode and test', 'operation_ids': ['data.recode', 'test.t_tests'], 'status': 'running'},
         {'step_id': 'next', 'title': 'Derive now', 'operation_ids': ['statistical.derive_numeric'], 'depends_on': []},
     ], 'allowed_classes': ['analyze', 'derive']}
-    rewired = asyncio.run(runtime.orchestrator.tool_registry('chain-a').execute({
-        'tool_call_id': 'rewire', 'tool_id': 'update_plan', 'arguments': arguments}, session_id='chain-session'))
+    rewired = call_tool(runtime.orchestrator.tool_registry('chain-a'), 'rewire', 'update_plan', arguments,
+        session_id='chain-session')
     assert rewired.ok and rewired.output['saved']
     assert rewired.output['plan']['status'] == 'needs_approval'
     assert 'approval_reopened' in rewired.output

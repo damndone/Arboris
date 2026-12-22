@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..data_v2 import group_slices
+
 # Aggregations of ATT(g,t) into the four did::aggte summaries (point estimates).
 # Faithful port of did:::compute.aggte weighting:
 #   pg (cohort weight) = mean(weights.ind * (gvar == g)) = n_g / N. In every R
@@ -75,7 +77,16 @@ def _agg_inf_func(influence_func, whichones, w_agg, att, wif):
     return comp
 
 
-def _se(entity_if, row_cluster, n_total):
+def _cluster_rows(row_cluster):
+    levels, inverse = np.unique(row_cluster, return_inverse=True)
+    if len(levels) == len(row_cluster):
+        return ()
+    positions, offsets = group_slices(inverse, len(levels))
+    stops = np.where(levels == levels, offsets[1:], offsets[:-1])
+    return positions, offsets[:-1], stops
+
+
+def _se(entity_if, row_cluster, n_total, *, partition=None):
     """Port of did:::getSE (analytical, bstrap=FALSE).
 
     Unclustered: sqrt(mean(if^2)/n) = sqrt(sum(if^2)) / n.
@@ -83,14 +94,16 @@ def _se(entity_if, row_cluster, n_total):
     INDIVIDUALS (entity rows), matching R (getSE's n = length(thisinffunc)).
     """
     n = float(n_total)
-    uniq = np.unique(row_cluster)
-    if len(uniq) == len(row_cluster):
+    if partition is None:
+        partition = _cluster_rows(row_cluster)
+    if not partition:
         clustered = entity_if            # identity (cluster == entity)
     else:
         # Cluster-robust CRVE: S_c = sum_{i in c} if_i, se = sqrt(sum_c S_c^2)/N
         # with N = entity count (NOT n_clusters) — forced by the unclustered
         # identity and validated to 1e-8 vs the R-built oracle (aggte_clustered.json).
-        clustered = np.array([entity_if[row_cluster == c].sum() for c in uniq])
+        positions, starts, stops = partition
+        clustered = np.array([entity_if[positions[i:j]].sum() for i, j in zip(starts, stops)])
     return float(np.sqrt(np.sum(clustered ** 2)) / n)
 
 
@@ -193,6 +206,7 @@ def _attach_influence(bundle, out) -> None:
     # row_cluster: per-entity cluster id (== entity id when unclustered); the SE
     # step (_se) sums entity IF rows within clusters. Validated vs the R CRVE oracle.
     row_cluster = bundle.aux["row_cluster"]
+    partition = _cluster_rows(row_cluster)
     pg = _pg_map(bundle)
     cell_g = [float(m["g"]) for m in bundle.cell_metadata]
 
@@ -219,7 +233,7 @@ def _attach_influence(bundle, out) -> None:
                 wif = _wif(cohorts_of(ks), pg, row_cohort)
             comp = _agg_inf_func(IF, ks, w, att, wif)
             comp_cols.append(comp)
-            se_list.append(_se(comp, row_cluster, N))
+            se_list.append(_se(comp, row_cluster, N, partition=partition))
         out["component_if"] = (np.column_stack(comp_cols) if comp_cols
                                else np.zeros((N, 0)))
         out["se"] = se_list
@@ -260,7 +274,7 @@ def _attach_influence(bundle, out) -> None:
         overall_if = sum(lw[j] * out["component_if"][:, lab_idx[lab]]
                          for j, lab in enumerate(labs))
     out["overall_if"] = overall_if
-    out["overall_se"] = _se(overall_if, row_cluster, N)
+    out["overall_se"] = _se(overall_if, row_cluster, N, partition=partition)
 
 
 def _simple(cells, n_g) -> dict:

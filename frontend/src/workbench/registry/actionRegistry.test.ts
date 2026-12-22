@@ -75,18 +75,16 @@ describe("actionRegistry", () => {
         "openDetail",
         "pinTab",
         "pinUpstream",
-        "rerun",
         "rerunFromNode",
       ].sort(),
     );
   });
 
-  it("topbar surface exposes rerun without duplicating the Report view tab", () => {
-    const topbarIds = actionsForSurface("topbar", ctx()).map((a) => a.id);
-    expect(topbarIds).toEqual(["rerun"]);
-    // v1.6.6 ③: topbar Rerun is now live (routes to the node rerun flow).
-    const rerun = actionRegistry.find((a) => a.id === "rerun")!;
-    expect(rerun.disabled).toBeUndefined();
+  it("rerun is offered on the node, not as a top-bar shortcut", () => {
+    expect(actionRegistry.find((a) => a.id === "rerun")).toBeUndefined();
+    expect(actionRegistry.find((a) => a.id === "rerunFromNode")?.surfaces).toEqual(
+      expect.arrayContaining(["graph-context-menu", "drawer-header-menu", "command-palette"]),
+    );
   });
 
   it("no disabled reason references a stale/already-shipped version (honesty)", () => {
@@ -128,7 +126,6 @@ describe("actionRegistry", () => {
       "focusUpstream",
       "pinUpstream",
       "rerunFromNode",
-      "rerun", // v1.6.6 ③: topbar Rerun wired to the node rerun flow
       "askAiAboutNode", // v1.6.11 slice A: opens the drawer's Ask AI section
     ];
     for (const id of live) {
@@ -195,10 +192,10 @@ describe("invoke handlers", () => {
     expect(d.focusUpstream).toHaveBeenCalledWith("n1");
   });
 
-  it("topbar rerun opens the node detail (→ OperationSection → POST /runs/<id>/rerun)", () => {
+  it("Rerun from here opens the node detail (→ OperationSection → POST /runs/<id>/rerun)", () => {
     const d = fakeDispatch();
     const c = ctx({ dispatch: d });
-    actionRegistry.find((a) => a.id === "rerun")!.invoke(c);
+    actionRegistry.find((a) => a.id === "rerunFromNode")!.invoke(c);
     expect(d.openDetail).toHaveBeenCalledWith("n1");
   });
 });

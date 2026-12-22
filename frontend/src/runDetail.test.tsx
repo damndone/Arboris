@@ -1,3 +1,4 @@
+import { jsonResponse, runResponse } from "./apiFixtures";
 // frontend/src/runDetail.test.tsx
 //
 // Integration smoke for the T5.7 swap: confirms that the lineage tab on
@@ -18,17 +19,6 @@ const render = (ui: ReactNode) => renderRaw(<ThemeProvider>{ui}</ThemeProvider>)
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { RunDetailRoute } from "./runDetail";
-
-type FetchInit = { status?: number; ok?: boolean };
-
-function jsonResponse(body: unknown, init: FetchInit = {}): Response {
-  const status = init.status ?? 200;
-  return {
-    ok: init.ok ?? (status >= 200 && status < 300),
-    status,
-    json: () => Promise.resolve(body),
-  } as unknown as Response;
-}
 
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 const originalFetch = globalThis.fetch;
@@ -115,17 +105,7 @@ describe("RunDetailRoute — T5.7 swap smoke", () => {
     // Sanity check that the swap only affects the lineage tab — the
     // overview path is untouched.
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({
-        run_id: "run-1",
-        status: "completed",
-        mode: "auto",
-        started_at: "2026-05-01T00:00:00+00:00",
-        y: "y",
-        x: ["x"],
-        lineage: [],
-        artifact_counts: { report: 1 },
-        errors: { issues: [] },
-      }),
+      jsonResponse(runResponse("run-1", { artifact_counts: { report: 1 } })),
     );
     fetchMock.mockResolvedValueOnce(jsonResponse({ groups: [] }));
 

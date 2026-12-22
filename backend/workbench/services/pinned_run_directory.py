@@ -1,7 +1,7 @@
 """Descriptor-anchored, fail-closed access to one persisted run directory.
 
-This capability deliberately protects only the file-system boundary needed by
-the LMM public-result view.  Its before/after ``fstat`` checks make ordinary
+The run directory binds registered evidence and the LMM public-result view.
+Its before/after ``fstat`` checks make ordinary
 replacement races observable; they do not claim to prove immutability against a
 same-UID adversary that can restore every observable attribute.
 """
@@ -9,6 +9,8 @@ same-UID adversary that can restore every observable attribute.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -23,7 +25,7 @@ from typing import Any
 
 from workbench.canonical import canonical_json_v1
 from workbench.contracts.common.envelope import ContractError, PacketEnvelope
-from workbench.domain import ArtifactRecord
+from workbench.domain import ArtifactRecord, TERMINAL_RUN_STATUSES
 
 
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
@@ -46,6 +48,10 @@ class PinnedRunError(RuntimeError):
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
+
+
+class SupersededMetadata(PinnedRunError):
+    """An open owner index or run manifest was unlinked during an atomic publication."""
 
 
 class LmmPersistenceError(PinnedRunError):
@@ -129,10 +135,10 @@ def _reject_duplicate(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _parse_json_object(snapshot: bytes) -> dict[str, Any]:
+def _parse_json_object(snapshot: bytes | str) -> dict[str, Any]:
     try:
         value = json.loads(
-            snapshot.decode("utf-8"),
+            snapshot if isinstance(snapshot, str) else snapshot.decode("utf-8"),
             object_pairs_hook=_reject_duplicate,
             parse_constant=_reject_constant,
         )
@@ -168,7 +174,7 @@ class PinnedRunDirectory:
 
     def _open_child(self, parent_fd: int, part: str, *, directory: bool) -> int:
         _validate_part(part)
-        flags = os.O_RDONLY | _O_NOFOLLOW
+        flags = os.O_RDONLY | _O_NOFOLLOW | os.O_NONBLOCK
         if directory:
             flags |= _O_DIRECTORY
         try:
@@ -184,12 +190,9 @@ class PinnedRunDirectory:
             _close(fd)
             raise
 
-    def _read_regular_snapshot(self, parts: tuple[str, ...], max_bytes: int) -> bytes:
-        """Read one fixed relative regular file through the pinned directory FD."""
-
+    @contextmanager
+    def _regular_file(self, parts):
         root_fd = self._require_open()
-        if type(max_bytes) is not int or max_bytes < 0:
-            _raise("PINNED_RUN_SNAPSHOT_INVALID")
         if not isinstance(parts, (tuple, list)) or not parts:
             _raise("PINNED_RUN_PART_INVALID")
         checked = tuple(_validate_part(part) for part in parts)
@@ -204,24 +207,56 @@ class PinnedRunDirectory:
             before = os.fstat(file_fd)
             if not stat.S_ISREG(before.st_mode):
                 _raise("PINNED_RUN_SNAPSHOT_INVALID")
-            size = before.st_size
-            if type(size) is not int or size < 0 or size > max_bytes:
+            published = checked in {(_INDEX_PART,), ("run_manifest.json",)}
+            if published and before.st_nlink > 1:
                 _raise("PINNED_RUN_SNAPSHOT_INVALID")
-            try:
-                snapshot = os.read(file_fd, size + 1)
-            except OSError:
-                _raise("PINNED_RUN_SNAPSHOT_INVALID")
+            yield file_fd, before.st_size
             after = os.fstat(file_fd)
-            if len(snapshot) < size:
-                _raise("PINNED_SNAPSHOT_SHORT_READ")
-            if len(snapshot) > size:
-                _raise("PINNED_SNAPSHOT_SIZE_CHANGED")
+            if published and not after.st_nlink:
+                raise SupersededMetadata("PINNED_RUN_SNAPSHOT_INVALID")
             if _identity(before) != _identity(after):
                 _raise("PINNED_RUN_SNAPSHOT_INVALID")
-            return snapshot
         finally:
             for fd in reversed(opened):
                 _close(fd)
+
+    def _read_regular_snapshot(self, parts: tuple[str, ...], max_bytes: int) -> bytes:
+        """Read one fixed relative regular file through the pinned directory FD."""
+        if type(max_bytes) is not int or max_bytes < 0:
+            _raise("PINNED_RUN_SNAPSHOT_INVALID")
+        with self._regular_file(parts) as (file_fd, size):
+            return self._read_open_snapshot(file_fd, size, max_bytes)
+
+    @staticmethod
+    def _read_open_snapshot(file_fd, size, max_bytes):
+        if type(size) is not int or size < 0 or size > max_bytes:
+            _raise("PINNED_RUN_SNAPSHOT_INVALID")
+        try:
+            snapshot = os.read(file_fd, size + 1)
+        except OSError:
+            _raise("PINNED_RUN_SNAPSHOT_INVALID")
+        if len(snapshot) < size:
+            _raise("PINNED_SNAPSHOT_SHORT_READ")
+        if len(snapshot) > size:
+            _raise("PINNED_SNAPSHOT_SIZE_CHANGED")
+        return snapshot
+
+    def _file_digest(self, parts, path):
+        from ..research_contracts import current_compilation
+
+        with self._regular_file(parts) as (fd, size):
+            scope = current_compilation()
+            if scope and (saved := scope.verified_sources.get(path)):
+                from ..data_operations.source_cache import source_generation
+
+                generation, digest = saved
+                if generation[1] == _identity(os.fstat(fd)) and source_generation(path, generation[2]) == generation:
+                    return digest, size
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if stream.tell() != size:
+                    _raise("PINNED_RUN_SNAPSHOT_INVALID")
+            return digest, size
 
     def _read_json_snapshot(self, parts: tuple[str, ...], max_bytes: int) -> PinnedJsonSnapshot:
         raw = self._read_regular_snapshot(parts, max_bytes)
@@ -1069,15 +1104,6 @@ class _LmmPinnedPersistenceFacade:
         self._receipt_objects[token] = receipt
         return receipt
 
-    def _packet_bytes(self, packet: Mapping[str, object], contract: str) -> bytes:
-        try:
-            envelope = PacketEnvelope.from_dict(packet)
-        except (ContractError, TypeError, ValueError):
-            _raise("LMM_PERSISTENCE_PACKET_INVALID")
-        if envelope.contract != contract or envelope.contract_version != "1.0" or envelope.producer_version != "linear_mixed_effects@1.0":
-            _raise("LMM_PERSISTENCE_PACKET_INVALID")
-        return canonical_json_v1(envelope.to_dict()).encode("utf-8")
-
     def _record(self, *, artifact_id: str, path: str, artifact_type: str, digest: str, inputs: tuple[str, ...]) -> dict[str, object]:
         return ArtifactRecord(
             artifact_id=artifact_id,
@@ -1107,66 +1133,6 @@ class _LmmPinnedPersistenceFacade:
             os.fsync(pinned._require_open())
         except (OSError, ValueError):
             _raise("LMM_PERSISTENCE_IO_FAILED")
-
-    def _read_index(self, pinned: PinnedRunDirectory) -> dict[str, object]:
-        raw = _read_child_from_fd(pinned._require_open(), _INDEX_PART, missing_is_none=True)
-        if raw is None:
-            return {"schema_version": 1, "artifacts": []}
-        try:
-            index = _parse_json_object(raw)
-        except PinnedRunError:
-            _raise("LMM_PERSISTENCE_IO_FAILED")
-        if set(index) != {"schema_version", "artifacts"} or index["schema_version"] != 1 or not isinstance(index["artifacts"], list):
-            _raise("LMM_PERSISTENCE_IO_FAILED")
-        index["artifacts"] = [_validate_index_record(record) for record in index["artifacts"]]
-        return index
-
-    def _write_index(self, pinned: PinnedRunDirectory, index: dict[str, object]) -> None:
-        content = canonical_json_v1(index).encode("utf-8")
-        root_fd = pinned._require_open()
-        temporary = f".lmm-index-{secrets.token_hex(16)}.tmp"
-        _validate_part(temporary)
-        temp_fd: int | None = None
-        try:
-            try:
-                temp_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600, dir_fd=root_fd)
-            except (OSError, ValueError):
-                _raise("LMM_PERSISTENCE_IO_FAILED")
-            _write_all(temp_fd, content)
-            os.fsync(temp_fd)
-            _close(temp_fd)
-            temp_fd = None
-            os.replace(temporary, _INDEX_PART, src_dir_fd=root_fd, dst_dir_fd=root_fd)
-            os.fsync(root_fd)
-            if _read_child_from_fd(root_fd, _INDEX_PART) != content:
-                _raise("LMM_PERSISTENCE_IO_FAILED")
-        except (OSError, ValueError):
-            _raise("LMM_PERSISTENCE_IO_FAILED")
-        finally:
-            _close(temp_fd)
-            try:
-                os.unlink(temporary, dir_fd=root_fd)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                _raise("LMM_PERSISTENCE_IO_FAILED")
-
-    def _index_record(self, admission: _LmmExecutionAdmission, record: dict[str, object]) -> None:
-        pinned = admission._pinned
-        with locked_owner_index(pinned._require_open()):
-            index = self._read_index(pinned)
-            artifacts = index["artifacts"]
-            assert isinstance(artifacts, list)
-            existing = [item for item in artifacts if item["artifact_id"] == record["artifact_id"] or item["path"] == record["path"]]
-            if len(existing) > 1 or (existing and any(item != record for item in existing)):
-                _raise("LMM_TERMINAL_PERSISTENCE_CONFLICT")
-            if record["artifact_type"] == "model_result_packet":
-                model_records = [item for item in artifacts if item["artifact_type"] == "model_result_packet"]
-                if len(model_records) > 1 or (model_records and any(item != record for item in model_records)):
-                    _raise("LMM_TERMINAL_PERSISTENCE_CONFLICT")
-            if not existing:
-                artifacts.append(record)
-                self._write_index(pinned, index)
 
     def _persist(
         self,
@@ -1217,7 +1183,7 @@ class _LmmPinnedPersistenceFacade:
         admitted = self._require(admission)
         if terminal:
             admitted._pinned.verify_sealed_execution_input(admitted._seal)
-        content = self._packet_bytes(packet, contract)
+        content = _lmm_packet_bytes(packet, contract)
         digest = hashlib.sha256(content).hexdigest()
         record = self._record(artifact_id=artifact_id, path=path, artifact_type=artifact_type, digest=digest, inputs=inputs)
         token_fd = self._acquire_token(admitted._pinned)
@@ -1227,7 +1193,7 @@ class _LmmPinnedPersistenceFacade:
                 _publish_immutable(parent_fd, final_part, content)
             finally:
                 _close(parent_fd)
-            self._index_record(admitted, record)
+            _index_lmm_record(admitted._pinned, record)
         finally:
             self._release_token(admitted._pinned, token_fd)
         return self._mint_receipt(record)
@@ -1249,7 +1215,7 @@ class _LmmPinnedPersistenceFacade:
 
     def persist_diagnostic(self, *, admission: _LmmExecutionAdmission, packet: Mapping[str, object], terminal: PinnedArtifactReceipt | None) -> PinnedArtifactReceipt:
         self._require(admission)
-        content = self._packet_bytes(packet, "linear_mixed_effects.diagnostic")
+        content = _lmm_packet_bytes(packet, "linear_mixed_effects.diagnostic")
         digest = hashlib.sha256(content).hexdigest()
         inputs: tuple[str, ...] = ()
         if terminal is not None:
@@ -1294,7 +1260,7 @@ class _LmmPinnedPersistenceFacade:
         terminal_record = self._receipt_record(terminal)
         if terminal_record["artifact_type"] != "model_result_packet":
             _raise("LMM_PERSISTENCE_RECEIPT_INVALID")
-        content = self._packet_bytes(packet, "linear_mixed_effects.recovery_proposal")
+        content = _lmm_packet_bytes(packet, "linear_mixed_effects.recovery_proposal")
         digest = hashlib.sha256(content).hexdigest()
         inputs = (
             f"terminal_artifact_id:{terminal_record['artifact_id']}",
@@ -1415,7 +1381,68 @@ def _persist_lmm_lifecycle_failure(*, admission: object, code: object, retryable
 def open_pinned_run_directory(runs_root: Path, run_id: str) -> PinnedRunDirectory:
     """Open one trusted run child with ``O_NOFOLLOW`` at both boundaries."""
 
-    checked_id = _validate_run_id(run_id)
+    return _open_run_directory(runs_root, _validate_run_id(run_id))
+
+
+PROJECT_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
+
+
+def valid_project_run_id(value: object) -> bool:
+    return type(value) is str and PROJECT_RUN_ID_RE.fullmatch(value) is not None
+
+
+@contextmanager
+def run_writer(run_root: Path):
+    fd = claim_run(run_root, starting=True)
+    try:
+        yield
+    finally:
+        os.close(fd)
+
+
+def read_run_issues(run_root):
+    from ..canonical import load_request_json
+
+    path = run_root / "errors.json"
+    if not path.is_symlink() and not path.exists():
+        return {}
+    with _open_project_run(run_root) as pinned:
+        payload = load_request_json(pinned._read_regular_snapshot((path.name,), 16_000_000))
+    if not (isinstance(payload, list) or isinstance(payload, dict) and isinstance(payload.get("issues", []), list)):
+        raise ValueError("Invalid workflow issue history")
+    return payload
+
+
+def claim_run(run_root: Path, *, starting=False) -> int:
+    """Hold the existing snapshot directory for the lifetime of exactly one writer."""
+    import fcntl
+
+    with _open_project_run(run_root) as pinned:
+        root = pinned._require_open()
+        fd = os.open("raw_snapshot", os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=root)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if (not os.path.samestat(os.fstat(root), run_root.lstat())
+                    or not os.path.samestat(os.fstat(fd), (run_root / "raw_snapshot").lstat())):
+                _raise("PINNED_RUN_ROOT_INVALID")
+            if starting and os.path.lexists(run_root / "run_manifest.json"):
+                manifest = _workflow_metadata(pinned, ("run_manifest.json",))
+                if manifest.get("run_id", pinned.run_id) != pinned.run_id or manifest.get("status") in TERMINAL_RUN_STATUSES:
+                    raise ValueError("Only a matching non-terminal run may start")
+            return fd
+        except BaseException:
+            _close(fd)
+            raise
+
+
+def _open_project_run(run_root: Path) -> PinnedRunDirectory:
+    """Apply the project reader's run-id contract without changing native writer admission."""
+    if not valid_project_run_id(run_root.name):
+        _raise("RUN_ID_INVALID")
+    return _open_run_directory(run_root.parent, run_root.name)
+
+
+def _open_run_directory(runs_root, checked_id):
     # This boundary has no path-based compatibility mode.  Without all three
     # primitives it cannot honestly make its no-follow/anchoring guarantee.
     if not _O_DIRECTORY or not _O_NOFOLLOW or os.open not in os.supports_dir_fd:
@@ -1442,6 +1469,35 @@ def open_pinned_run_directory(runs_root: Path, run_id: str) -> PinnedRunDirector
         _raise("PINNED_RUN_ROOT_INVALID")
     finally:
         _close(root_fd)
+
+
+def _workflow_metadata(pinned, parts, limit=16_000_000, *, digest=None, detached=False):
+    try:
+        return _metadata_snapshot(pinned, parts, limit, digest, detached)
+    except SupersededMetadata:
+        return _metadata_snapshot(pinned, parts, limit, digest, detached)
+
+
+def _metadata_snapshot(pinned, parts, limit, digest, detached):
+    from ..research_contracts import current_compilation
+
+    scope = current_compilation()
+    if scope is None:
+        raw = pinned._read_regular_snapshot(parts, limit)
+    else:
+        with pinned._regular_file(parts) as (fd, size):
+            if type(limit) is not int or size > limit:
+                _raise("PINNED_RUN_SNAPSHOT_INVALID")
+            key = parts, _identity(os.fstat(fd)), digest
+            if (saved := scope.owner_metadata.get(key)) is not None:
+                return deepcopy(saved) if detached else saved
+            raw = pinned._read_open_snapshot(fd, size, limit)
+    if digest is not None and hashlib.sha256(raw).hexdigest() != digest:
+        _raise("PINNED_RUN_SNAPSHOT_INVALID")
+    value = _parse_json_object(raw)
+    if scope is not None and scope.active and len(scope.owner_metadata) < 8 and len(raw) <= 256 * 1024:
+        scope.owner_metadata[key] = deepcopy(value) if detached else value
+    return value
 
 
 def seal_executed_input_v1(
@@ -1534,5 +1590,6 @@ __all__ = [
     "PinnedRunError",
     "SealedExecutionInput",
     "open_pinned_run_directory",
+    "valid_project_run_id",
     "seal_executed_input_v1",
 ]

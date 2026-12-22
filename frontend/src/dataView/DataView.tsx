@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { fetchRunDetail } from "../api";
+import { isRunPublished, isRunTerminal, fetchRunDetail } from "../api";
 import { useForest } from "../workbench/ForestContext";
 import { DataGrid } from "./DataGrid";
 import {
@@ -19,13 +19,22 @@ import "./dataView.css";
 
 type Tab = "data" | "variables";
 
-const TERMINAL = new Set(["completed", "failed", "blocked", "cancelled", "interrupted", "partial"]);
 const POLL_MS = 1500;
 
 /** The Data view: browse the active run's datasets and edit variable metadata. */
 export function DataView({ projectRoot, runId: runIdProp }: { projectRoot: string; runId?: string }) {
   const forest = useForest();
   const runId = runIdProp ?? forest?.activeRunId ?? "";
+  const [saved, setSaved] = useState<{ projectRoot: string; runId: string } | null>(null);
+  return <RunData key={JSON.stringify([projectRoot, runId])} projectRoot={projectRoot} runId={runId}
+    saved={saved?.projectRoot === projectRoot && saved.runId === runId}
+    setSaved={id => setSaved({ projectRoot, runId: id })} />;
+}
+
+function RunData({ projectRoot, runId, saved, setSaved }: {
+  projectRoot: string; runId: string; saved: boolean; setSaved: (runId: string) => void;
+}) {
+  const forest = useForest();
   const [tab, setTab] = useState<Tab>("data");
   const [datasets, setDatasets] = useState<DatasetNode[]>([]);
   const workbench = useWorkbenchOptional();
@@ -33,15 +42,11 @@ export function DataView({ projectRoot, runId: runIdProp }: { projectRoot: strin
   const [nodeId, setNodeId] = useState(() => selected?.kind === "dataset_stage" ? selected.opNodeId : "stage:raw");
   const [variables, setVariables] = useState<DatasetVariables | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
   const [transforming, setTransforming] = useState(false);
   const [sharingOpen, setSharingOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [datasetsVersion, setDatasetsVersion] = useState(0);
-  // Keyed by run: a status left over from the previous run must never mark a
-  // newly selected, still-running run as ready for one render.
-  const [runState, setRunState] = useState<{ runId: string; status: string } | null>(null);
-  const runStatus = runState?.runId === runId ? runState.status : null;
+  const [runStatus, setRunStatus] = useState<string | null>(null);
 
   // The Agent is about the dataset this page shows (agent/focus.ts): a
   // question asked here runs on this dataset, not on the project overview.
@@ -63,8 +68,9 @@ export function DataView({ projectRoot, runId: runIdProp }: { projectRoot: strin
         .then((detail) => {
           if (cancelled) return;
           const status = String(detail.status ?? "");
-          setRunState({ runId, status });
-          if (!TERMINAL.has(status)) timer = setTimeout(poll, POLL_MS);
+          setRunStatus(status);
+          if (status === "PERSISTENCE_INCOMPLETE") setError("This run has an incomplete execution record.");
+          if (!isRunTerminal(status)) timer = setTimeout(poll, POLL_MS);
         })
         .catch((caught) => {
           if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not read the run");
@@ -77,7 +83,7 @@ export function DataView({ projectRoot, runId: runIdProp }: { projectRoot: strin
     };
   }, [projectRoot, runId]);
 
-  const ready = runStatus !== null && TERMINAL.has(runStatus);
+  const ready = isRunPublished(runStatus);
 
   useEffect(() => {
     if (!projectRoot || !runId || !ready) return;
@@ -195,15 +201,15 @@ export function DataView({ projectRoot, runId: runIdProp }: { projectRoot: strin
       </div>
       {saved && (
         <p data-testid="data-view-saved" className="dv-note">
-          Saved as run {saved.slice(-8)}; {ready ? "the updated data and metadata are ready." : "it is re-estimating with the new metadata."}
+          Saved as run {runId.slice(-8)}. {runStatus === "completed" && "The updated data and metadata are ready."}
         </p>
       )}
       {error && <p role="alert" className="dv-alert">{error}</p>}
       {!error && runStatus !== null && !ready && (
-        <p data-testid="data-view-running" className="dv-note">This run is still {runStatus}; its data appears when it finishes.</p>
+        <p data-testid="data-view-running" className="dv-note">This run is still {runStatus}. Its data appears when it finishes.</p>
       )}
       {!error && ready && runStatus !== "completed" && (
-        <p role="alert" className="dv-alert">This run ended {runStatus}; its datasets may be incomplete.</p>
+        <p role="alert" className="dv-alert">This run ended {runStatus}. Its datasets may be incomplete.</p>
       )}
       {!error && (runStatus === null || (ready && !variables)) && <p className="dv-note">Loading…</p>}
       {sharingOpen && <SharingPanel projectRoot={projectRoot} onClose={() => setSharingOpen(false)} />}

@@ -14,20 +14,41 @@ test("checkboxes do not inherit text-field dimensions from the global input rule
   );
 });
 
-test("right panel tabs match the existing version-row separator without styling the version row", () => {
+test("details use one centered, compact tab treatment and leave the version picker independent", () => {
   expect(lineageStylesheet).not.toContain(".workbench-shell .wb-run-version-picker");
   expect(stylesheet).toMatch(
     /\.wb-run-version-picker \{[^\n]*flex-wrap: wrap;[^\n]*padding: 6px 12px;/,
   );
-  const panelStrip = lineageStylesheet.match(
-    /\.panel-host-tabs \.detail-tabs__strip--compact \{([\s\S]*?)\n\}/,
-  )?.[1] ?? "";
-  expect(panelStrip).toContain("align-items: center;");
-  expect(panelStrip).toContain("block-size: 48px;");
-  expect(panelStrip).toContain("box-sizing: content-box;");
-  expect(panelStrip).toContain("min-block-size: 48px;");
-  expect(panelStrip).toContain("max-block-size: 48px;");
-  expect(panelStrip).toContain("padding: 0 6px;");
+  const strip = lineageStylesheet.match(/\.detail-tabs__strip--compact \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  expect(strip).toContain("block-size: 40px;");
+  const controls = lineageStylesheet.match(/\.detail-tabs__strip--compact \.detail-tabs__close \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  expect(controls).toContain("block-size: 28px;");
+  expect(controls).toContain("line-height: 28px;");
+  expect(controls).toContain("padding-block: 0;");
+  const active = lineageStylesheet.match(/\.detail-tabs__item\[data-active="true"\] \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  expect(active).toContain("background: var(--bg-card);");
+  expect(active).not.toContain("var(--tint-fill)");
+  const panel = lineageStylesheet.match(/\.panel-host-tabs \.detail-tabs__strip--compact \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  expect(panel).not.toContain("block-size");
+  expect(panel).toContain("padding: 0 44px 0 6px;");
+});
+
+test("branch toggles sit inside full-width map cards without narrowing the text into an extra column", () => {
+  const tree = readFileSync("src/workspace/mapTree.css", "utf8");
+  const card = tree.match(/\.ws-map-tree__card \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const fold = tree.match(/\n\.ws-map-tree__fold \{([\s\S]*?)\n\}/g)?.join("") ?? "";
+  expect(card).toContain("width: 100%;");
+  expect(card).toContain("grid-template-columns: auto minmax(0, 1fr);");
+  expect(fold).toContain("position: absolute;");
+  expect(fold).toContain("inset-inline-end: 1px;");
+  expect(tree).toContain(".ws-map-tree__card:has(+ .ws-map-tree__fold)");
+  expect(tree).toContain("@media (pointer: coarse)");
+});
+
+test("center the stacked inspector toggle away from the floating Agent in the bottom corners", () => {
+  const workspace = readFileSync("src/workspace/workspace.css", "utf8");
+  const stacked = workspace.split("@container stage (max-width: 820px)")[1] ?? "";
+  expect(stacked).toMatch(/\.ws-document-inspector > \[data-collapsed="true"\] \{\s*align-self: center;/);
 });
 
 test("floating node controls use the Report review header baseline", () => {

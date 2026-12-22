@@ -57,18 +57,34 @@ def test_core_step_observation_keeps_usage_separate_from_model_context(tmp_path)
     assert event.payload['elapsed_s'] >= 0
     assert 0 <= event.payload['first_public_s'] <= event.payload['elapsed_s']
     assert event.payload['cost'] is None and event.payload['cost_state'] == 'pricing_unverified'
+    assert 0 <= event.payload['first_activity_s'] <= event.payload['first_text_s'] <= event.payload['elapsed_s']
     assert 'prompt_cache_hit_tokens' not in str(core.context_builder.build('s').messages)
 
 
-def test_offline_transport_decodes_the_fixed_development_finish_frame(monkeypatch):
-    import hashlib
-    tape = (Path(__file__).resolve().parents[1] / 'local/agent-eval/baseline-v190/tasks'
-            / 'ts_garch.open.r1/provider_tape.jsonl')
-    if not tape.is_file():
-        pytest.skip('local development recording is not included in the repository')
-    raw = tape.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == '89148bca5baac2a622861bb006d282f6f4c8aafa1234224179dfdd125a59e468'
-    record = json.loads(raw.splitlines()[15])
+@pytest.mark.parametrize("content", [None, "Answer."])
+def test_private_activity_and_whitespace_are_not_answer_text(tmp_path, content):
+    class Model:
+        async def stream(self, request):
+            yield ModelStreamEvent(type="activity", request_id=request.request_id)
+            yield ModelStreamEvent.text_delta(request.request_id, " ")
+            if content:
+                yield ModelStreamEvent.text_delta(request.request_id, content)
+            yield ModelStreamEvent.done(request.request_id)
+
+    core, _, events = _core(tmp_path, Model())
+    asyncio.run(core.prompt("Inspect.", budget={"max_steps": 1}))
+    history = events.replay("s")
+    [step] = [e.payload for e in history if e.event_type == "provider_step"]
+    assert 0 <= step["first_activity_s"] <= step["first_public_s"]
+    if content:
+        assert step["first_public_s"] <= step["first_text_s"] <= step["elapsed_s"]
+        assert any(e.event_type == "message_end" and e.payload["request_id"] == step["request_id"] for e in history)
+    else:
+        assert step["first_text_s"] is None
+
+
+def test_offline_transport_decodes_the_fixed_development_finish_frame(monkeypatch, development_usage_frames):
+    record = development_usage_frames(16)
     _install_async_upstream(monkeypatch, lambda request: httpx.Response(200, content=record['response_raw'].encode()))
     adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url='https://api.example.com/v1',
                                                    api_key='test-not-a-real-key', model='test-model'))
@@ -137,6 +153,7 @@ def test_step_stream_closes_and_records_before_any_tool_runs(tmp_path):
     assert asyncio.run(core.prompt('Inspect.', budget={'max_steps': 2})) == 'Finished.'
     observations = [e for e in events.replay('s') if e.event_type == 'provider_step']
     assert [e.payload['provider_step'] for e in observations] == [1, 2]
+    assert observations[0].payload['first_text_s'] is None and observations[0].payload['first_activity_s'] is not None
     assert len({e.command_id for e in observations}) == 1
     assert closed == [1, 2]
 
@@ -223,17 +240,14 @@ def test_absent_upstream_id_is_not_replaced_by_local_request_id(monkeypatch):
 
 
 @pytest.mark.parametrize('index', [0, 1, 2])
-def test_frozen_original_usage_frame_matches_persisted_event(monkeypatch, tmp_path, index):
+def test_frozen_original_usage_frame_matches_persisted_event(monkeypatch, tmp_path, index, development_usage_frames):
     import hashlib
     fixture = json.loads((Path(__file__).parent / 'fixtures/agent_usage/development_frames.json').read_text())
     record = fixture['records'][index]
     frame = json.loads(record['frame'][6:])
     assert frame['usage'] == record['usage']
-    local = Path(__file__).parents[1] / fixture['source']
-    if local.exists():
-        raw = local.read_bytes()
-        assert hashlib.sha256(raw).hexdigest() == fixture['source_sha256']
-        original = json.loads(raw.splitlines()[record['line'] - 1])
+    original = development_usage_frames(record['line'], required=False)
+    if original:
         assert hashlib.sha256(original['response_raw'].encode()).hexdigest() == record['response_sha256']
         assert record['frame'] in original['response_raw'].splitlines()
     wire = (record['frame'] + '\n\ndata: [DONE]\n\n').encode()

@@ -14,9 +14,10 @@ from jsonschema import Draft202012Validator, ValidationError
 
 from ..canonical import sha256_canonical
 from ..egress import load_policy
-from .completion import _Products, source_receipt, claims_completion, _CLAIM
+from .completion import _Products, source_receipt, claims_completion, qualify_completion_claims
 from .phases import PhaseRequest, PhaseStep
 from .turn_messages import detect_language
+from .bounds import head
 
 MAX_PACKET_BYTES = 48_000
 MAX_REPLY_CHARS = 8_000
@@ -52,7 +53,9 @@ def needed(core, payload):
             and e.payload.get('command_id') == core._active_command_id for e in core.repository.get_branch(core.session_id))
     return (core.research_review_context is not None and payload.get('stop_reason') == 'stop'
         and not payload.get('tool_calls') and (payload.get('review_requested') or
-        core.research_review_mode() == 'auto' and (claims_completion(payload['content']) or revision_pending())
+        core.research_review_mode() == 'auto' and (claims_completion(payload['content'])
+            or (payload.get('analysis_completion') or {}).get('status') == 'awaiting_review'
+            or revision_pending())
         and (payload.get('completion_check') or {}).get('status') == 'requirements_met')
         and not payload.get('numeric_check'))
 
@@ -64,7 +67,7 @@ def _summary(value, depth=0):
                 if k not in {'residuals', 'retained_positions', 'ordered_positions', 'rows', 'values',
                              'innovations', 'conditional_series', 'coefficients'}
                 and not isinstance(v, (list, tuple)) and depth < 5}
-    return value[:400] if isinstance(value, str) else value
+    return str(value)[:400] if isinstance(value, str) else value
 
 
 def _correlation_summary(result, summary):
@@ -255,11 +258,13 @@ def build_context(root, plan, *, mode, candidate, config, session_id=None):
         key = f'model:{len(packet["models"])}'
         coefficients = model['coefficients']
         complete = complete and len(coefficients) <= 24
+        shown, omitted = head(coefficients.items(), 24)
         packet['models'].append({'evidence_key': key, 'result_ref': {**ref, 'sha256': artifact.sha256},
             'role': role, 'point_estimation_fingerprint': model.get('point_estimation_fingerprint'),
             'model_type': model['model_type'], 'nobs': model['nobs'], 'covariance': model.get('covariance'),
             'coefficients': {term: {k: row.get(k) for k in ['estimate','std_error','p_value','ci_lower','ci_upper']}
-                             for term,row in list(coefficients.items())[:24]}})
+                             for term,row in shown},
+            **({'coefficients_omitted': omitted} if omitted else {})})
         keys.append(key)
     for ref in (evidence or {}).get('diagnostics', []):
         artifact = products.load(ref)
@@ -347,12 +352,24 @@ REVIEWER_SIDE_REASONS = frozenset({
 })
 
 
+def publication_blocked(review):
+    return bool(review and (any(f['severity'] == 'blocking' for f in review.get('findings', []))
+                            or review.get('verdict') == 'unverified' and not review.get('review_unavailable')))
+
+
 def _publication(payload, result, *, language, mode, review_count, remaining):
+    from .completion_status import candidate_content, decide, request_bindings_overlap
     current_check = result.get("completion_check")
+    candidate_check = payload.get("completion_check") or {}
+    delivery_state = payload.get('analysis_completion') or {}
+    server_publication = bool(delivery_state) and delivery_state.get('status') != 'model_evidence_only'
+    current_request = (not server_publication or (
+        delivery_state.get('status') != 'out_of_scope'
+        and request_bindings_overlap(candidate_check, current_check if current_check is not None else candidate_check)))
     blocking = any(f['severity'] == 'blocking' for f in result['findings'])
     verified = result['verdict'] != 'unverified' and not blocking
     met = (current_check or payload.get('completion_check') or {}).get('status') == 'requirements_met'
-    unavailable = result['verdict'] == 'unverified' and result.get('reason') in REVIEWER_SIDE_REASONS and met
+    unavailable = current_request and result['verdict'] == 'unverified' and result.get('reason') in REVIEWER_SIDE_REASONS and met
     prefix = ('隔离复核：在已提供的证据中未发现阻断项。' if verified else
               '隔离复核不可用：确定性交付检查已通过，完成结论保留。' if unavailable else
               '部分完成：隔离复核存在未解决项。') if language == 'zh' else (
@@ -382,10 +399,10 @@ def _publication(payload, result, *, language, mode, review_count, remaining):
     revise = (mode == 'auto' and not payload.get('review_requested') and blocking
         and result['verdict'] == 'issues_found' and review_count < MAX_REVIEWS
         and (remaining is None or remaining >= 2))
-    original = '' if payload.get('review_requested') or revise else payload['content']
+    original = '' if payload.get('review_requested') or revise else candidate_content(payload)
     if not verified and not unavailable:
-        original = _CLAIM.sub('交付证据已核验' if language == 'zh' else 'delivery evidence checked', original)
-    content = (original[:12_000] + '\n\n' + prefix + '\n' + notes).strip()
+        original = qualify_completion_claims(original, '交付证据已核验' if language == 'zh' else 'delivery evidence checked')
+    content = (str(original)[:12_000] + '\n\n' + prefix + '\n' + notes).strip()
     reviewed = {k:v for k,v in payload.items() if k != 'review_pending'}
     if current_check is not None:
         reviewed['completion_check'] = current_check
@@ -394,6 +411,9 @@ def _publication(payload, result, *, language, mode, review_count, remaining):
         **({'review_unavailable': True} if unavailable else {})})
     if revise:
         reviewed.update(stop_reason='revised', review_revision=True)
+    if server_publication:
+        decide(reviewed, language, current_request=current_request,
+               review_blocked=publication_blocked(reviewed['research_review']))
     return reviewed
 
 
@@ -527,7 +547,8 @@ def _reusable_blocking_review(branch, *, manifest_sha256, model, command_id, tas
 
 
 async def start_review(core, payload, entry, *, request_id, context_fingerprint, tool_context):
-    ctx = core.research_review_context(payload['content'])
+    from .compaction import model_history_message
+    ctx = core.research_review_context(model_history_message(payload)['content'])
     user_text = getattr(core, '_user_text', None)
     language = detect_language(payload['content'] if isinstance(user_text,str) and user_text.strip() == '/review' else user_text)
     packet = {**ctx['packet'], 'review_language':language}
@@ -597,11 +618,12 @@ async def requested_review(core, *, context, command_id, tool_context):
     history = core.repository.get_branch(core.session_id)
     previous = next((e for e in reversed(history) if e.entry_type == "message"
         and e.payload.get("role") == "assistant" and e.payload.get("stop_reason") == "stop"), None)
-    candidate = previous.payload["content"] if previous else ""
+    from .compaction import model_history_message
+    candidate = model_history_message(previous.payload)["content"] if previous else ""
     if previous and previous.payload.get("review_candidate_entry_id"):
         original = next((e for e in history if e.entry_id == previous.payload["review_candidate_entry_id"]), None)
         if original:
-            candidate = original.payload["content"]
+            candidate = model_history_message(original.payload)["content"]
     request_id = uuid4().hex
     payload = {"role": "assistant", "content": candidate, "stop_reason": "stop", "review_pending": True,
         "review_requested": True, "command_id": command_id,
@@ -615,13 +637,14 @@ async def requested_review(core, *, context, command_id, tool_context):
 
 
 async def continue_after_review(core, payload, entry, *, command_id, context_fingerprint, tool_context):
+    from .compaction import model_history_message
     review_id = payload["research_review"]["review_id"]
     feedback = ("The isolated research reviewer found blocking issues in the candidate. "
         "Correct the claims or perform only actions already authorized by the current plan and permissions. "
         "Do not change the question, source or acceptance criteria to evade the critique. "
         "If correction needs approval or unavailable evidence, explain the gap and pause that step. "
         "A corrected final answer will be reviewed once more within this same budget.\n"
-        + payload["content"])[:18_000]
+        + model_history_message(payload)["content"])[:18_000]
     core.repository.append_once(core.session_id, "custom_message", {
         "message_type": "research_review_revision", "audience":"model", "model_role":"user",
         "name":"workbench_research_review", "content":feedback, "command_id":command_id,

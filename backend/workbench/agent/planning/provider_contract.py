@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
+from ...notebook.evidence import INSPECTION_IDS
 from ..operations import OperationRegistry
 
 
@@ -23,13 +24,7 @@ _INSPECTION_REQUEST_SCHEMA: dict[str, Any] = {
     "properties": {
         "inspection_id": {
             "type": "string",
-            "enum": [
-                "profile.v1",
-                "quality.v1",
-                "time_index.v1",
-                "sample.v1",
-                "forecast_rolling_origin.v1",
-            ],
+            "enum": list(INSPECTION_IDS),
         },
         "target_ref": {"type": "string", "minLength": 1},
         # Inspection-specific arguments are validated again by the registered
@@ -206,35 +201,27 @@ NOTEBOOK_TOOLS: tuple[dict[str, Any], ...] = (
 )
 
 
-def _notebook_tools_for(
-    max_options: int,
-    *,
-    include_inspection: bool = True,
-) -> tuple[dict[str, Any], ...]:
-    """Publish the closed tool vocabulary with a mode-specific batch cap."""
+_TOOLS = {item["tool_id"]: item for item in NOTEBOOK_TOOLS}
+INSPECT = "request_notebook_inspections"
 
+
+def active_tools(inspections):
+    return tuple(key for key in _TOOLS if key != INSPECT or inspections)
+
+
+def _notebook_tools_for(max_options: int, inspections) -> list[dict[str, Any]]:
+    """Each provider receives independent schemas for the active phase only."""
     if max_options not in {1, 2, 3}:
         raise ValueError("Notebook option limit must be between 1 and 3")
-    tools_by_id = {tool["tool_id"]: tool for tool in NOTEBOOK_TOOLS}
-    inspection_tool = tools_by_id["request_notebook_inspections"]
-    submit_tool = tools_by_id["submit_notebook_option_batch"]
-    decline_tool = tools_by_id["decline_notebook_plan"]
-    options_schema = submit_tool["input_schema"]["properties"]["options"]
-    bounded_submit_tool = {
-        **submit_tool,
-        "description": (
-            f"Submit 1 to {max_options} typed analysis option"
-            f"{'s' if max_options != 1 else ''}. Every option must cite completed "
-            "evidence and preserve the server-provided execution pins."
-        ),
-        "input_schema": {
-            **submit_tool["input_schema"],
-            "properties": {
-                **submit_tool["input_schema"]["properties"],
-                "options": {**options_schema, "maxItems": max_options},
-            },
-        },
-    }
-    if not include_inspection:
-        return (bounded_submit_tool, dict(decline_tool))
-    return (dict(inspection_tool), bounded_submit_tool, dict(decline_tool))
+    tools = {key: deepcopy(_TOOLS[key]) for key in active_tools(inspections)}
+    submit = tools["submit_notebook_option_batch"]
+    submit["description"] = (
+        f"Submit 1 to {max_options} typed analysis option"
+        f"{'s' if max_options != 1 else ''}. Every option must cite completed "
+        "evidence and preserve the server-provided execution pins."
+    )
+    submit["input_schema"]["properties"]["options"]["maxItems"] = max_options
+    if inspections:
+        schema = tools[INSPECT]["input_schema"]["properties"]["requests"]["items"]
+        schema["properties"]["inspection_id"]["enum"] = sorted(inspections)
+    return list(tools.values())

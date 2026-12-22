@@ -3,8 +3,11 @@ import asyncio
 import json
 import pytest
 
+from tests.operation_request_fixtures import async_test
 from tests.test_agent_core_restart import setup
 from workbench.agent.model import ModelStreamEvent
+from workbench.agent.plans import Plan
+from workbench.agent.research_review import _computed_summary, build_context
 
 
 class Adapter:
@@ -30,17 +33,14 @@ class Adapter:
 
 
 def test_focused_answer_review_receives_the_actual_computed_evidence(tmp_path):
-    from tests.test_agent_completion import artifact
-    from workbench.agent.plans import Plan
-    from workbench.agent.research_review import build_context
+    from tests.test_agent_completion import artifact, exploration_result
     from workbench.llm.config import LLMConfig
 
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {})
-    result, _ = artifact(tmp_path, 'q', 'summary', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1', 'result': {'operation': 'tabulate',
+    result, _ = exploration_result(tmp_path, source, ('category',), {'operation': 'tabulate',
             'weighted_count': 10, 'variables': {'category': {'distinct': 1}},
             'rows': [{'variable': 'category', 'value': 'red', 'count': 10}],
-            'observation_rows': [{'private': 'value'}]}}, ['data'])
+            'observation_rows': [{'private': 'value'}]})
     plan = Plan(plan_id='p', version=1, status='draft', question='Classify this variable.', criteria=(),
                 steps=(), allowed_classes=(), completion={'scope': 'question', 'playbooks': [],
                     'source': {**source, 'sha256': digest}}, completion_evidence={'results': [result]})
@@ -55,16 +55,13 @@ def test_focused_answer_review_receives_the_actual_computed_evidence(tmp_path):
 @pytest.mark.parametrize('categories,complete', [(2, True), (201, False)])
 def test_tabulate_review_contains_bounded_aggregate_counts_and_reports_truncation(tmp_path, categories, complete):
     import pandas as pd
-    from tests.test_agent_completion import artifact
-    from workbench.agent.plans import Plan
-    from workbench.agent.research_review import build_context
+    from tests.test_agent_completion import artifact, exploration_result
     from workbench.statistical_exploration import ExplorationSpec, execute_exploration
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {})
     frame = pd.DataFrame({'category': [f'c{i}' for i in range(categories)], 'n': range(1, categories + 1)})
     computed = execute_exploration(frame, ExplorationSpec(operation='tabulate',
         selected_columns=('category',), options={'frequency_weight': 'n'}))
-    ref, _ = artifact(tmp_path, 'q', 'summary', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1', 'result': computed}, ['data'])
+    ref, _ = exploration_result(tmp_path, source, ('category',), computed)
     plan = Plan(plan_id='p', version=1, status='draft', question='What proportion belong to each category?',
         criteria=(), steps=(), allowed_classes=(), completion={'scope': 'question', 'playbooks': [],
         'source': {**source, 'sha256': digest}}, completion_evidence={'results': [ref]})
@@ -78,7 +75,6 @@ def test_tabulate_review_contains_bounded_aggregate_counts_and_reports_truncatio
 
 
 def test_frequency_review_rejects_observation_rows_and_oversize_packets():
-    from workbench.agent.research_review import _computed_summary
     summary, complete = _computed_summary({'result': {'operation': 'tabulate',
         'variables': {'category': {'distinct': 1}},
         'rows': [{'variable': 'category', 'value': 'red', 'count': 1, 'private': 'individual record'}]}})
@@ -89,8 +85,6 @@ def test_frequency_review_rejects_observation_rows_and_oversize_packets():
 @pytest.mark.parametrize('columns,invalid,complete', [(30, False, True), (64, False, True), (65, False, False), (3, True, False)])
 def test_native_prediction_review_keeps_full_bounded_scalar_coefficients(columns, invalid, complete):
     from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
-    from workbench.agent.research_review import _computed_summary
-
     coefficients = {f'x{i}': i / 64 for i in range(columns)}
     if invalid:
         coefficients['x0'] = True
@@ -113,8 +107,6 @@ def test_native_prediction_review_keeps_full_bounded_scalar_coefficients(columns
 
 @pytest.mark.parametrize('receipt_state', ['missing', 'wrong_winner', 'wrong_split', 'valid'])
 def test_ridge_selection_review_requires_reproducible_validation_evidence(receipt_state):
-    from workbench.agent.research_review import _computed_summary
-
     result = {
         'operation_id': 'prediction.native_ridge_selection', 'n_rows': 10, 'assumptions': ['held-out scores'],
         'alpha': 6, 'coefficients': {'x': 1.0}, 'split': {'train_rows': 8, 'test_rows': 2},
@@ -135,7 +127,6 @@ def test_ridge_selection_review_requires_reproducible_validation_evidence(receip
 
 def test_oversize_review_context_is_marked_incomplete(tmp_path, monkeypatch):
     from tests.test_agent_completion import artifact
-    from workbench.agent.plans import Plan
     from workbench.agent import research_review
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {})
     plan = Plan(plan_id='p', version=1, status='draft', question='Describe this variable.', criteria=(),
@@ -158,98 +149,92 @@ def wire(core, *, mode='auto'):
         'manifest_sha256': 'evidence-sha', 'complete_packet': True, 'egress_allowed': True}
 
 
-def test_auto_completion_runs_one_isolated_tool_free_review_in_the_same_budget(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, store, repo = setup(tmp_path, adapter)
-        wire(core)
-        repo.append('session-a', 'message', {'role': 'user', 'content': 'PRIVATE PRIOR CONVERSATION'})
-        answer = await core.prompt('完成分析', budget={'max_steps': 3, 'timeout_s': 30})
-        assert len(adapter.requests) == 2
-        review = adapter.requests[-1]
-        assert not review.tools and review.response_schema
-        assert 'PRIVATE PRIOR CONVERSATION' not in json.dumps(review.messages)
-        assert '隔离复核' in answer
-        receipts = [e for e in repo.get_branch('session-a') if e.entry_type == 'research_review_result']
-        assert len(receipts) == 1
-        assert receipts[0].payload['verdict'] == 'no_issues_found'
-        assert repo.get_metadata('session-a')['status'] == 'idle'
-    asyncio.run(scenario())
+@async_test
+async def test_auto_completion_runs_one_isolated_tool_free_review_in_the_same_budget(tmp_path):
+    adapter = Adapter()
+    core, store, repo = setup(tmp_path, adapter)
+    wire(core)
+    repo.append('session-a', 'message', {'role': 'user', 'content': 'PRIVATE PRIOR CONVERSATION'})
+    answer = await core.prompt('完成分析', budget={'max_steps': 3, 'timeout_s': 30})
+    assert len(adapter.requests) == 2
+    review = adapter.requests[-1]
+    assert not review.tools and review.response_schema
+    assert 'PRIVATE PRIOR CONVERSATION' not in json.dumps(review.messages)
+    assert '隔离复核' in answer
+    receipts = [e for e in repo.get_branch('session-a') if e.entry_type == 'research_review_result']
+    assert len(receipts) == 1
+    assert receipts[0].payload['verdict'] == 'no_issues_found'
+    assert repo.get_metadata('session-a')['status'] == 'idle'
 
 
-def test_ask_mode_does_not_add_an_unrequested_review_call(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, _, _ = setup(tmp_path, adapter)
-        wire(core, mode='ask')
-        await core.prompt('完成分析', budget={'max_steps': 3, 'timeout_s': 30})
-        assert len(adapter.requests) == 1
-    asyncio.run(scenario())
+@async_test
+async def test_ask_mode_does_not_add_an_unrequested_review_call(tmp_path):
+    adapter = Adapter()
+    core, _, _ = setup(tmp_path, adapter)
+    wire(core, mode='ask')
+    await core.prompt('完成分析', budget={'max_steps': 3, 'timeout_s': 30})
+    assert len(adapter.requests) == 1
 
 
-def test_reviewer_cannot_invoke_a_tool_or_grant_execution_permission(tmp_path):
-    async def scenario():
-        adapter = Adapter(tool=True)
-        core, _, repo = setup(tmp_path, adapter)
-        wire(core)
-        answer = await core.prompt('完成分析', budget={'max_steps': 3, 'timeout_s': 30})
-        assert len(adapter.requests) == 2
-        # The reviewer's own failure: the met completion stands, marked review unavailable (2026-10-22).
-        assert '隔离复核不可用' in answer and '分析完成' in answer
-        assert not any(e.entry_type == 'tool_intent' for e in repo.get_branch('session-a'))
-    asyncio.run(scenario())
+@async_test
+async def test_reviewer_cannot_invoke_a_tool_or_grant_execution_permission(tmp_path):
+    adapter = Adapter(tool=True)
+    core, _, repo = setup(tmp_path, adapter)
+    wire(core)
+    answer = await core.prompt('完成分析', budget={'max_steps': 3, 'timeout_s': 30})
+    assert len(adapter.requests) == 2
+    # The reviewer's own failure: the met completion stands, marked review unavailable (2026-10-22).
+    assert '隔离复核不可用' in answer and '分析完成' in answer
+    assert not any(e.entry_type == 'tool_intent' for e in repo.get_branch('session-a'))
 
 
-def test_ask_review_command_makes_only_the_requested_review_call(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, _, _ = setup(tmp_path, adapter)
-        wire(core, mode='ask')
-        await core.prompt('完成分析', budget={'max_steps': 3, 'timeout_s': 30})
-        before = len(adapter.requests)
-        answer = await core.prompt('/review', budget={'max_steps': 1, 'timeout_s': 30})
-        assert len(adapter.requests) == before+1
-        assert '隔离复核' in answer
-        assert adapter.requests[-1].tools == []
-    asyncio.run(scenario())
+@async_test
+async def test_ask_review_command_makes_only_the_requested_review_call(tmp_path):
+    adapter = Adapter()
+    core, _, _ = setup(tmp_path, adapter)
+    wire(core, mode='ask')
+    await core.prompt('完成分析', budget={'max_steps': 3, 'timeout_s': 30})
+    before = len(adapter.requests)
+    answer = await core.prompt('/review', budget={'max_steps': 1, 'timeout_s': 30})
+    assert len(adapter.requests) == before+1
+    assert '隔离复核' in answer
+    assert adapter.requests[-1].tools == []
 
 
-def test_review_respects_remaining_command_budget(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, _, _ = setup(tmp_path, adapter)
-        wire(core)
-        answer = await core.prompt('完成分析', budget={'max_steps': 1, 'timeout_s': 30})
-        assert len(adapter.requests) == 1
-        assert '隔离复核不可用' in answer and '分析完成' in answer
-    asyncio.run(scenario())
+@async_test
+async def test_review_respects_remaining_command_budget(tmp_path):
+    adapter = Adapter()
+    core, _, _ = setup(tmp_path, adapter)
+    wire(core)
+    answer = await core.prompt('完成分析', budget={'max_steps': 1, 'timeout_s': 30})
+    assert len(adapter.requests) == 1
+    assert '隔离复核不可用' in answer and '分析完成' in answer
 
 
-def test_restart_republishes_original_review_without_another_provider_call(tmp_path, monkeypatch):
+@async_test
+async def test_restart_republishes_original_review_without_another_provider_call(tmp_path, monkeypatch):
     import pytest
     from tests.test_agent_core_restart import ProcessLost
-    async def scenario():
-        adapter = Adapter()
-        core, store, repo = setup(tmp_path, adapter)
-        wire(core)
-        original = repo.append_once
-        def lose_publication(*args, **kwargs):
-            if kwargs.get('stage') == 'research_review_publication':
-                raise ProcessLost()
-            return original(*args, **kwargs)
-        monkeypatch.setattr(repo, 'append_once', lose_publication)
-        with pytest.raises(ProcessLost):
-            await core.prompt('完成分析', budget={'max_steps': 2, 'timeout_s': 30})
-        assert len(adapter.requests) == 2
-        [turn] = store.list_active()
-        fresh_adapter = Adapter()
-        resumed, fresh, repository = setup(tmp_path, fresh_adapter, create=False)
-        wire(resumed)
-        assert '隔离复核' in await resumed.resume(turn.turn_id)
-        assert fresh_adapter.requests == []
-        assert fresh.get(turn.turn_id).steps_used == 2
-        assert len([e for e in repository.get_branch('session-a') if e.entry_type == 'research_review_result']) == 1
-    asyncio.run(scenario())
+    adapter = Adapter()
+    core, store, repo = setup(tmp_path, adapter)
+    wire(core)
+    original = repo.append_once
+    def lose_publication(*args, **kwargs):
+        if kwargs.get('stage') == 'research_review_publication':
+            raise ProcessLost()
+        return original(*args, **kwargs)
+    monkeypatch.setattr(repo, 'append_once', lose_publication)
+    with pytest.raises(ProcessLost):
+        await core.prompt('完成分析', budget={'max_steps': 2, 'timeout_s': 30})
+    assert len(adapter.requests) == 2
+    [turn] = store.list_active()
+    fresh_adapter = Adapter()
+    resumed, fresh, repository = setup(tmp_path, fresh_adapter, create=False)
+    wire(resumed)
+    assert '隔离复核' in await resumed.resume(turn.turn_id)
+    assert fresh_adapter.requests == []
+    assert fresh.get(turn.turn_id).steps_used == 2
+    assert len([e for e in repository.get_branch('session-a') if e.entry_type == 'research_review_result']) == 1
 
 
 def test_unfinished_review_is_not_automatically_reissued_after_restart(tmp_path):
@@ -308,16 +293,15 @@ def test_auto_uses_critique_to_revise_once_then_rechecks_without_sharing_primary
     asyncio.run(scenario())
 
 
-def test_two_blocking_reviews_stop_the_same_command_without_a_third_review(tmp_path):
-    async def scenario():
-        adapter = Adapter(verdict='issues_found')
-        core, _, repo = setup(tmp_path, adapter)
-        wire(core)
-        answer = await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
-        assert len(adapter.requests) == 4
-        assert '部分完成' in answer
-        assert len([e for e in repo.get_branch('session-a') if e.entry_type == 'research_review_intent']) == 2
-    asyncio.run(scenario())
+@async_test
+async def test_two_blocking_reviews_stop_the_same_command_without_a_third_review(tmp_path):
+    adapter = Adapter(verdict='issues_found')
+    core, _, repo = setup(tmp_path, adapter)
+    wire(core)
+    answer = await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
+    assert len(adapter.requests) == 4
+    assert '部分完成' in answer
+    assert len([e for e in repo.get_branch('session-a') if e.entry_type == 'research_review_intent']) == 2
 
 
 def test_evidence_change_during_review_never_reuses_a_positive_verdict(tmp_path):
@@ -401,8 +385,6 @@ def test_unknown_reviewer_citations_are_unverified_not_granted_authority(tmp_pat
 @pytest.mark.parametrize("data_location, permitted", [("local", True), ("remote", False)])
 def test_production_review_packet_contains_verified_primary_and_sensitivity_without_rows(tmp_path, data_location, permitted):
     from types import SimpleNamespace
-    from workbench.agent.plans import Plan
-    from workbench.agent.research_review import build_context
     from workbench.egress import EgressPolicy, REMOTE_DEFAULT_ALLOW, save_policy
     from tests.test_agent_completion_time_series import products, series
     project, contract, evidence = products(tmp_path, series())
@@ -427,26 +409,25 @@ def test_reviewer_uses_core_phase_and_never_calls_an_adapter_itself():
     assert 'observe_provider(' not in source
 
 
-def test_restart_during_pure_review_transition_reuses_original_provider_events(tmp_path, monkeypatch):
+@async_test
+async def test_restart_during_pure_review_transition_reuses_original_provider_events(tmp_path, monkeypatch):
     import pytest
     from tests.test_agent_core_restart import ProcessLost
-    async def scenario():
-        adapter = Adapter()
-        core, store, repo = setup(tmp_path, adapter)
-        wire(core)
-        original = core.turn_journal.save
-        def lose_transition(core, stage, **details):
-            if stage == 'phase_applied':
-                raise ProcessLost()
-            return original(core, stage, **details)
-        monkeypatch.setattr(core.turn_journal, 'save', lose_transition)
-        with pytest.raises(ProcessLost):
-            await core.prompt('完成分析', budget={'max_steps':2,'timeout_s':30})
-        [turn] = store.list_active()
-        fresh_adapter = Adapter()
-        resumed, fresh, repository = setup(tmp_path, fresh_adapter, create=False)
-        wire(resumed)
-        assert '隔离复核' in await resumed.resume(turn.turn_id)
-        assert fresh_adapter.requests == []
-        assert fresh.get(turn.turn_id).steps_used == 2
-    asyncio.run(scenario())
+    adapter = Adapter()
+    core, store, repo = setup(tmp_path, adapter)
+    wire(core)
+    original = core.turn_journal.save
+    def lose_transition(core, stage, **details):
+        if stage == 'phase_applied':
+            raise ProcessLost()
+        return original(core, stage, **details)
+    monkeypatch.setattr(core.turn_journal, 'save', lose_transition)
+    with pytest.raises(ProcessLost):
+        await core.prompt('完成分析', budget={'max_steps':2,'timeout_s':30})
+    [turn] = store.list_active()
+    fresh_adapter = Adapter()
+    resumed, fresh, repository = setup(tmp_path, fresh_adapter, create=False)
+    wire(resumed)
+    assert '隔离复核' in await resumed.resume(turn.turn_id)
+    assert fresh_adapter.requests == []
+    assert fresh.get(turn.turn_id).steps_used == 2

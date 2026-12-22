@@ -1,0 +1,172 @@
+{
+ "handoff_id": "2026-12-12-v192-bound-comparisons",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-bound-comparisons.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "O1",
+   "lane": "O1",
+   "priority": "P0",
+   "title": "Hash registered time-series inputs by bounded typed blocks with legacy canonical identity",
+   "allowed_paths": [
+    "native/io_writers/io_writers.cpp",
+    "backend/workbench/native_io.py",
+    "backend/workbench/engine/packs/arma_garch/input.py",
+    "tests/test_v192_data_native_column_digest.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9dcf7736 HEAD -- native/io_writers/io_writers.cpp backend/workbench/native_io.py backend/workbench/engine/packs/arma_garch/input.py tests/test_v192_data_native_column_digest.py && test -s native/io_writers/io_writers.cpp"
+    }
+   ]
+  },
+  {
+   "id": "O2",
+   "lane": "O2",
+   "priority": "P0",
+   "title": "Use Rust jackknife and exact permutation kernels under existing numerical and resource limits",
+   "allowed_paths": [
+    "native/kernels/src/lib.rs",
+    "native/kernels/src/numpy_sum.rs",
+    "backend/workbench/native_kernels.py",
+    "backend/workbench/engine/packs/resampling/bootstrap.py",
+    "backend/workbench/engine/packs/resampling/permutation.py",
+    "tests/test_v192_data_native_resampling.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9dcf7736 HEAD -- native/kernels/src/lib.rs native/kernels/src/numpy_sum.rs backend/workbench/native_kernels.py backend/workbench/engine/packs/resampling/bootstrap.py backend/workbench/engine/packs/resampling/permutation.py tests/test_v192_data_native_resampling.py && test -s native/kernels/src/lib.rs"
+    }
+   ]
+  },
+  {
+   "id": "O3",
+   "lane": "O3",
+   "priority": "P0",
+   "title": "Bind an independent-group Welch comparison to declared roles without expanding the automatic matrix",
+   "allowed_paths": [
+    "backend/workbench/statistical_tests.py",
+    "backend/workbench/statistical_test_requests.py",
+    "backend/workbench/statistical_test_pairs.py",
+    "backend/workbench/agent/workflow_capability_adapters.py",
+    "tests/test_workflow_capability_adapters.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9dcf7736 HEAD -- backend/workbench/statistical_tests.py backend/workbench/statistical_test_requests.py backend/workbench/statistical_test_pairs.py backend/workbench/agent/workflow_capability_adapters.py tests/test_workflow_capability_adapters.py && test -s backend/workbench/statistical_tests.py"
+    }
+   ]
+  },
+  {
+   "id": "O4",
+   "lane": "O4",
+   "priority": "P0",
+   "title": "Return verified signed group comparisons to manual and assisted clients with existing disclosure controls",
+   "allowed_paths": [
+    "backend/workbench/research_intents.py",
+    "backend/workbench/agent/completion_fit_receipt.py",
+    "tests/test_research_intents.py",
+    "tests/test_v192_research_means.py"
+   ],
+   "depends_on": [
+    "O3"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9dcf7736 HEAD -- backend/workbench/research_intents.py backend/workbench/agent/completion_fit_receipt.py tests/test_research_intents.py tests/test_v192_research_means.py && test -s backend/workbench/research_intents.py"
+    }
+   ]
+  },
+  {
+   "id": "O5",
+   "lane": "O5",
+   "priority": "P0",
+   "title": "Track native checks, storage compatibility and comparison scope",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-bound-comparisons.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-bound-comparisons.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "O1": {
+   "status": "done",
+   "commits": [
+    "60d93c5b"
+   ]
+  },
+  "O2": {
+   "status": "done",
+   "commits": [
+    "77f91233"
+   ]
+  },
+  "O3": {
+   "status": "done",
+   "commits": [
+    "7fd16cfd"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_capability_adapters.py",
+     "reason": "Verify an explicit group runs only one named comparison, scoped correction and input errors."
+    }
+   ]
+  },
+  "O4": {
+   "status": "done",
+   "commits": [
+    "a9109e7d"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_intents.py",
+     "reason": "Check registered references and signed independent means in confirmed manual results."
+    }
+   ]
+  },
+  "O5": {
+   "status": "done",
+   "commits": [
+    "a5d25044"
+   ]
+  }
+ },
+ "baseline": "9dcf77369df6e5aa744498b2e413dfb29b90df27"
+}

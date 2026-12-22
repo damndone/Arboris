@@ -1,3 +1,5 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { AgentModeMenu } from "./AgentModeMenu";
 import { describe, expect, test, vi } from "vitest";
 import { applyMode, availableModes, currentMode, cycleMode } from "./AgentModeMenu";
 
@@ -44,4 +46,37 @@ describe("AgentModeMenu", () => {
     cycleMode(noAuto);
     expect(noAuto.setExecutionPolicy).toHaveBeenLastCalledWith("proposal_only");
   });
+});
+
+test.each(["en-US", "zh-CN"])("with a %s browser the menu is English, and Auto's limits are its hover explanation", (locale) => {
+  const language = vi.spyOn(navigator, "language", "get").mockReturnValue(locale);
+  try {
+    const agent = controls("ask", "proposal_only");
+    render(<AgentModeMenu agent={agent} />);
+    fireEvent.click(screen.getByRole("button", { name: /Review/ }));
+    expect(screen.getAllByRole("radio").map((radio) => radio.textContent)).toEqual([
+      "✓Review every step", "Run read-only analyses", "Auto within approved plan",
+    ]);
+    const auto = screen.getByRole("radio", { name: /Auto within approved plan/ });
+    for (const risk of ["raw data", "exports", "external", "high-risk", "individual confirmation"]) {
+      expect(auto).toHaveAccessibleDescription(expect.stringContaining(risk));
+    }
+    expect(screen.getByRole("radiogroup")).not.toHaveTextContent("individual confirmation");
+    expect(agent.setExecutionMode).not.toHaveBeenCalled();
+    fireEvent.click(auto);
+    expect(agent.setExecutionMode).toHaveBeenCalledWith("auto");
+  } finally {
+    language.mockRestore();
+  }
+});
+
+test("the Chinese edition (page lang zh-CN) shows the Chinese mode names", () => {
+  document.documentElement.lang = "zh-CN";
+  try {
+    render(<AgentModeMenu agent={controls("auto", "auto_read_only")} />);
+    fireEvent.click(screen.getByRole("button", { name: /自动/ }));
+    expect(screen.getByRole("radio", { name: /按已批准计划自动执行/ })).toHaveAccessibleDescription(expect.stringContaining("逐次确认"));
+  } finally {
+    document.documentElement.lang = "";
+  }
 });

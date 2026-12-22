@@ -155,6 +155,7 @@ def test_the_turn_budget_follows_the_execution_mode(tmp_path: Path, monkeypatch)
             response = client.post(f"/agent/sessions/{session_id}/turns", params={"project_root": str(project_root)},
                                    json={"question": "请提出下一步。", "execution_mode": mode})
             assert response.status_code == 200, response.text
+            assert response.json()["session"]["execution_mode"] == mode, "Return the saved mode after each turn"
     assert seen == [agent_routes.MODE_BUDGETS["ask"], agent_routes.MODE_BUDGETS["auto"]]
     assert seen[1]["max_steps"] > seen[0]["max_steps"] > agent_routes.DEFAULT_MAX_STEPS
 

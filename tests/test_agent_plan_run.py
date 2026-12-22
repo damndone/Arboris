@@ -10,12 +10,14 @@ from tests.test_agent_routes import _config
 from tests.test_data_column_cast import _register_source_node_identity
 from tests.test_read_only_analysis import _Fixture, _explore, _recode
 from workbench import analysis_ledger
+from tests.operation_request_fixtures import tool_event
 from workbench.agent.model import ModelStreamEvent
 from workbench.agent.protocol import ensure_standing_message
 from workbench.agent.runtime_adapter import headless_runtime_scope
 from workbench.agent.turn_store import TurnStore
 from workbench.app import app
 from workbench.cli_agent import continue_headless, run_headless
+from workbench.egress import INITIAL_PLAN_FACTS_SCHEMA
 
 
 def test_normal_auto_plan_stop_leaves_no_active_turn_and_can_continue_after_approval(tmp_path):
@@ -25,11 +27,20 @@ def test_normal_auto_plan_stop_leaves_no_active_turn_and_can_continue_after_appr
         async def stream(self, request):
             requests.append(request)
             if len(requests) == 1:
-                yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                    "tool_call_id": "plan", "tool_id": "update_plan", "arguments": {
-                        "question": "Describe the source sample.", "criteria": ["Use recorded counts."],
-                        "steps": [{"step_id": "describe", "title": "Describe the source sample",
-                                   "operation_ids": ["statistical.explore"]}]}})
+                yield tool_event(
+                    request.request_id, "plan", "update_plan",
+                    {
+                        "question": "Describe the source sample.",
+                        "criteria": ["Use recorded counts."],
+                        "steps": [
+                            {
+                                "step_id": "describe",
+                                "title": "Describe the source sample",
+                                "operation_ids": ["statistical.explore"],
+                            },
+                        ],
+                    },
+                )
                 yield ModelStreamEvent.done(request.request_id, "tool_calls")
             else:
                 yield ModelStreamEvent.text_delta(request.request_id, "The approved plan is available.")
@@ -76,18 +87,23 @@ def test_auto_redirects_a_premature_workflow_to_one_plan_approval(tmp_path, step
         async def stream(self, request):
             requests.append(request)
             if len(requests) in {1, 3}:
-                yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                    "tool_call_id": f"workflow-{len(requests)}", "tool_id": "run_operation", "arguments": operation,
-                })
+                yield tool_event(request.request_id, f"workflow-{len(requests)}", "run_operation", operation)
             elif len(requests) == 2:
-                yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                    "tool_call_id": "plan", "tool_id": "update_plan", "arguments": {
-                        "question": question, "criteria": ["Use the registered data."],
-                        "steps": [{"step_id": "analysis", "title": "Analyze the data",
-                                   "operation_ids": [step["operation_id"]]}],
+                yield tool_event(
+                    request.request_id, "plan", "update_plan",
+                    {
+                        "question": question,
+                        "criteria": ["Use the registered data."],
+                        "steps": [
+                            {
+                                "step_id": "analysis",
+                                "title": "Analyze the data",
+                                "operation_ids": [step["operation_id"]],
+                            },
+                        ],
                         "allowed_classes": ["analyze"],
                     },
-                })
+                )
             else:
                 assert len(requests) == 4
                 executed = json.loads(request.messages[-1]["content"])["output"]
@@ -188,14 +204,21 @@ def test_auto_declines_an_unapprovable_plan_without_an_approval_card(tmp_path, o
         async def stream(self, request):
             requests.append(request)
             if len(requests) == 1:
-                yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                    "tool_call_id": "plan", "tool_id": "update_plan", "arguments": {
-                        "question": question, "criteria": ["Use fixed effects and report robustness."],
-                        "steps": [{"step_id": "fit", "title": "Fit panel fixed effects",
-                                   "operation_ids": [operation_id]}],
+                yield tool_event(
+                    request.request_id, "plan", "update_plan",
+                    {
+                        "question": question,
+                        "criteria": ["Use fixed effects and report robustness."],
+                        "steps": [
+                            {
+                                "step_id": "fit",
+                                "title": "Fit panel fixed effects",
+                                "operation_ids": [operation_id],
+                            },
+                        ],
                         "allowed_classes": ["analyze"],
                     },
-                })
+                )
                 yield ModelStreamEvent.done(request.request_id, "tool_calls")
             else:
                 yield ModelStreamEvent.text_delta(request.request_id, "The proposed plan needs revision.")
@@ -226,6 +249,17 @@ def test_selected_auto_analysis_gets_facts_and_a_bounded_first_plan(
     tmp_path, monkeypatch, mode, question, focus_run, plan_first,
 ):
     from workbench.agent import initial_plan_facts
+    from workbench.agent.tools import ToolDefinition
+
+    copies = []
+    descriptor = ToolDefinition.descriptor
+
+    def count(definition, *args, **kwargs):
+        if definition.tool_id == "update_plan":
+            copies.append(definition)
+        return descriptor(definition, *args, **kwargs)
+
+    monkeypatch.setattr(ToolDefinition, "descriptor", count)
 
     fixture = _Fixture(tmp_path)
     if focus_run is not None:
@@ -238,7 +272,7 @@ def test_selected_auto_analysis_gets_facts_and_a_bounded_first_plan(
 
     def facts(provider, *, owner_run_id, active_head_run_id):
         facts_reads.append((owner_run_id, active_head_run_id))
-        return {"schema": "workbench.initial_plan_facts.v1", "content_role": "untrusted_data",
+        return {"schema": INITIAL_PLAN_FACTS_SCHEMA, "content_role": "untrusted_data",
                 "source": {"run_id": owner_run_id, "artifact_id": "fixture"},
                 "dataset": {"columns": [{"name": "training", "unique_count": 2}]}}
 
@@ -256,24 +290,33 @@ def test_selected_auto_analysis_gets_facts_and_a_bounded_first_plan(
                 yield ModelStreamEvent.done(request.request_id)
                 return
             if len(requests) == 1:
-                yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                    "tool_call_id": "unoffered", "tool_id": "calculate",
-                    "arguments": {"calculations": [{"expression": "2+2"}]},
-                })
+                yield tool_event(
+                    request.request_id, "unoffered", "calculate", {"calculations": [{"expression": "2+2"}]},
+                )
             operations = ["operation.multi_step"] if len(requests) == 1 else ["statistical.explore"]
-            yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                "tool_call_id": f"plan-{len(requests)}", "tool_id": "update_plan",
-                "arguments": {"question": question, "criteria": ["Use the selected data."],
-                              "steps": [{"step_id": "estimate", "title": "Estimate effect",
-                                         "operation_ids": operations}]},
-            })
+            yield tool_event(
+                request.request_id, f"plan-{len(requests)}", "update_plan",
+                {
+                    "question": question,
+                    "criteria": ["Use the selected data."],
+                    "steps": [{"step_id": "estimate", "title": "Estimate effect", "operation_ids": operations}],
+                },
+            )
             yield ModelStreamEvent.done(request.request_id, "tool_calls")
 
     settings = {"mode": mode, "execution_policy": "auto_read_only", "on_event": lambda _: None}
     with headless_runtime_scope(adapter_factory=lambda _: FirstPlan(), config=_config()):
         first = asyncio.run(run_headless(fixture.project_root, question, session_id="chain-session", **settings))
+        assert len(copies) == sum(any(t["tool_id"] == "update_plan" for t in r.tools) for r in requests), (
+            "Publish the plan tool once per request that uses it")
         if not plan_first:
-            assert not facts_reads and first["plan"] is None
+            if mode == "ask":
+                assert facts_reads == [(fixture.run_id, fixture.run_id)]
+                [note] = [m for m in requests[0].messages if m.get("name") == "workbench_data_prefetch"]
+                assert "training" in note["content"]
+            else:
+                assert not facts_reads
+            assert first["plan"] is None
             assert all("run_operation" in {tool["tool_id"] for tool in request.tools} for request in requests)
             return
         assert first["status"] == "awaiting_plan_approval", first

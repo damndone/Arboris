@@ -241,3 +241,17 @@ def test_a_polynomial_column_with_mismatched_missing_values_is_refused() -> None
         expand_branch_terms(
             source, _branch(polynomials=[{"column": "size", "degree": 2}])
         )
+
+
+def test_a_many_level_dummy_set_is_refused_with_the_absorbing_families():
+    from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
+    from workbench.model_terms import MAX_CATEGORICAL_LEVELS, ModelTermError, expand_branch_terms
+
+    rows = (MAX_CATEGORICAL_LEVELS + 1) * 2
+    frame = pd.DataFrame({"y": range(rows), "x": range(rows), "store": [f"s{i // 2}" for i in range(rows)]})
+    with pytest.raises(ModelTermError) as refused:
+        expand_branch_terms(frame, {"branch_id": "b", "outcome": "y", "predictors": ["x"], "categorical": ["store"]})
+    message = str(refused.value)
+    absorbing = [name for name, contract in MODEL_FAMILY_CONTRACTS.items() if contract.fixed_effect_fields]
+    assert absorbing and all(name in message for name in absorbing)
+    assert "leave it out of categorical" in message

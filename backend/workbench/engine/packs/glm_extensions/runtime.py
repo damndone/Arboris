@@ -104,6 +104,13 @@ def _numeric_response(value: Any, *, kind: str) -> np.ndarray:
     return array
 
 
+def prepare_glm_response(operation_id: str, y: Any, predictor_columns: Sequence[str],
+                         **options: Any) -> tuple[GLMExtensionRequest, np.ndarray]:
+    request = _defaults(operation_id, predictor_columns, **options)
+    kinds = {"nonnegative_integer_count_v1": "count", "strict_unit_interval_v1": "beta"}
+    return request, _numeric_response(y, kind=kinds[request.response_semantics])
+
+
 def _frame_and_design(X: Any, request: GLMExtensionRequest, columns: Sequence[str] | None = None) -> tuple[pd.DataFrame, np.ndarray, list[str]]:
     if not isinstance(X, pd.DataFrame):
         _fail("GLM_BAD_INPUT", "predictors must be a pandas DataFrame with named columns")
@@ -233,8 +240,7 @@ def _packet(operation_id: str, result: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _fit_zero_inflated(y: Any, X: Any, *, operation_id: str, predictor_columns: Sequence[str], **options: Any) -> dict[str, Any]:
-    request = _defaults(operation_id, predictor_columns, **options)
-    response = _numeric_response(y, kind="count")
+    request, response = prepare_glm_response(operation_id, y, predictor_columns, **options)
     _, main_design, main_names = _frame_and_design(X, request)
     zero_columns = _process_columns(request, "zero_predictor_columns")
     _, zero_design, zero_names = _frame_and_design(X, request, zero_columns)
@@ -358,8 +364,7 @@ def _fit_truncated(response: np.ndarray, design: np.ndarray, names: Sequence[str
 
 
 def _fit_hurdle(y: Any, X: Any, *, operation_id: str, predictor_columns: Sequence[str], **options: Any) -> dict[str, Any]:
-    request = _defaults(operation_id, predictor_columns, **options)
-    response = _numeric_response(y, kind="count")
+    request, response = prepare_glm_response(operation_id, y, predictor_columns, **options)
     _, gate_design, gate_names = _frame_and_design(X, request, _process_columns(request, "zero_predictor_columns"))
     _, positive_design, positive_names = _frame_and_design(X, request, _process_columns(request, "positive_predictor_columns"))
     gate_fit = _gate_fit(response, gate_design, gate_names, request)
@@ -419,8 +424,7 @@ def _fit_hurdle(y: Any, X: Any, *, operation_id: str, predictor_columns: Sequenc
 
 
 def _fit_beta(y: Any, X: Any, *, predictor_columns: Sequence[str], **options: Any) -> dict[str, Any]:
-    request = _defaults("glm.beta", predictor_columns, **options)
-    response = _numeric_response(y, kind="beta")
+    request, response = prepare_glm_response("glm.beta", y, predictor_columns, **options)
     _, design, names = _frame_and_design(X, request)
     model = BetaModel(response, design)
     try:
@@ -494,7 +498,7 @@ def run_glm_extension(operation_id: str, y: Any, X: Any, *, predictor_columns: S
     }
     if operation_id not in dispatch:
         return _error_packet("glm.beta", "GLM_BAD_INPUT", "operation_id is not declared")
-    if isinstance(X, str) or "~" in str(X):
+    if not isinstance(X, pd.DataFrame):
         return _error_packet(operation_id, "GLM_BAD_INPUT", "formula strings are not accepted; pass a named design matrix")
     try:
         return dispatch[operation_id](y, X, predictor_columns=predictor_columns, **options)

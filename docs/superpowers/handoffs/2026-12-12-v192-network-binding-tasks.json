@@ -1,0 +1,93 @@
+{
+ "handoff_id": "2026-12-12-v192-network-binding",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-network-binding.md",
+ "integration_branch": "codex/v192-agent-alignment",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "A1",
+   "lane": "A1",
+   "priority": "P0",
+   "title": "Bind explicitly labeled networks by unique keys and check named nodes before traversal",
+   "allowed_paths": [
+    "backend/workbench/network_analysis.py",
+    "backend/workbench/agent/network_capability.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "tests/test_network_centrality.py",
+    "tests/test_research_input_readiness.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 6a0514c8 HEAD -- backend tests && grep -q labeled_matrix tests/test_network_centrality.py"
+    }
+   ]
+  },
+  {
+   "id": "A2",
+   "lane": "A2",
+   "priority": "P0",
+   "title": "Verify form discovery, manual and Agent behavior, output equality and recorded failures",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-network-binding.md"
+   ],
+   "depends_on": [
+    "A1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-network-binding.md && git diff --check 6a0514c8 HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "A1": {
+   "status": "done",
+   "commits": [
+    "a60a5767"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_network_centrality.py",
+     "reason": "Require bijective labels and exact equivalence to explicitly ordered directed and undirected graphs."
+    },
+    {
+     "path": "tests/test_research_input_readiness.py",
+     "reason": "Test identical preview and Agent requests, local MCP discovery and refusal of invalid matrices and edge lists."
+    }
+   ]
+  },
+  "A2": {
+   "status": "done",
+   "commits": [
+    "7771245e"
+   ]
+  }
+ },
+ "baseline": "6a0514c85151f70366b967dd46c6b4c3f8984c25"
+}

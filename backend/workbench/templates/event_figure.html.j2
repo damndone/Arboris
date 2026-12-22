@@ -1,0 +1,21 @@
+{% macro x(value) -%}{{ "%.3f"|format(58 + 508 * (value - axes.left) / (axes.right - axes.left)) }}{%- endmacro %}
+{% macro y(value) -%}{{ "%.3f"|format(18 + 132 * (axes.high - value) / (axes.high - axes.low)) }}{%- endmacro %}
+<figure class="event-panel">
+  <svg viewBox="0 0 600 195" role="img" aria-label="{{ table.title }} event-time estimates and recorded intervals">
+    <line x1="58" x2="566" y1="{{ y(0) }}" y2="{{ y(0) }}" stroke="#a7afb6" stroke-dasharray="3 3" />
+    {% if axes.left < 0 < axes.right %}<line x1="{{ x(0) }}" x2="{{ x(0) }}" y1="18" y2="150" stroke="#ccd0d3" stroke-dasharray="3 3" />{% endif %}
+    {% for tick in [axes.low, 0, axes.high]|unique %}
+    <text x="49" y="{{ y(tick) }}" text-anchor="end" dominant-baseline="middle">{{ "%.3g"|format(tick) }}</text>
+    {% endfor %}
+    {% for tick in axes.ticks %}
+    <text x="{{ x(tick) }}" y="171" text-anchor="middle">{{ "%g"|format(tick) }}</text>
+    {% endfor %}
+    {% for t, estimate, se, lo, hi, uniform_lo, uniform_hi, cohorts in table.rows if t is number and estimate is number %}
+    {% if uniform_lo is number and uniform_hi is number %}<line class="simultaneous" x1="{{ x(t) }}" x2="{{ x(t) }}" y1="{{ y(uniform_lo) }}" y2="{{ y(uniform_hi) }}" />{% endif %}
+    {% if lo is number and hi is number %}<line class="pointwise" x1="{{ x(t) }}" x2="{{ x(t) }}" y1="{{ y(lo) }}" y2="{{ y(hi) }}" />{% endif %}
+    <circle data-time="{{ t }}" cx="{{ x(t) }}" cy="{{ y(estimate) }}" r="3.4" fill="{{ 'white' if cohorts == 1 else '#173b48' }}"><title>Event time {{ t }} · estimate {{ "%.6g"|format(estimate) }}{% if cohorts is number %} · {{ cohorts }} supporting cohort{{ "" if cohorts == 1 else "s" }}{% endif %}</title></circle>
+    {% endfor %}
+    <text x="312" y="190" text-anchor="middle">Time relative to treatment</text>
+  </svg>
+  <figcaption>Dots show estimated effects. Thick bars show recorded pointwise intervals and thin bars show simultaneous intervals where available. Open dots have one supporting cohort.</figcaption>
+</figure>

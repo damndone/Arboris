@@ -8,27 +8,42 @@ describing an exercise rather than a contract.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
+
+
+def workflow_step(step_id, operation_id, spec):
+    return {"step_id": step_id, "operation_id": operation_id, "spec": spec}
+
+
+def dependent_step(step_id, operation_id, depends_on, spec):
+    return {"step_id": step_id, "operation_id": operation_id, "depends_on": depends_on, "spec": spec}
+
+
+def model_branch(branch_id, outcome, predictors):
+    return {"branch_id": branch_id, "outcome": outcome, "predictors": predictors}
+
+
+def _panel_data():
+    return {
+        "unit_id": [1000 + index for index in range(24)],
+        "wave": [1, 2, 3] * 8,
+        "outcome": [100.0 + index * 2.5 for index in range(24)],
+        "rate_a": [float(index % 17) for index in range(24)],
+        "rate_b": [float(index % 13) for index in range(24)],
+        "size": [200 + index * 7 for index in range(24)],
+    }
+
+
+FIXTURE_COLUMNS = list(_panel_data())
 
 
 def fixture_frame() -> pd.DataFrame:
     """A small panel with a grouping column, two rates, and a size measure."""
-
-    return pd.DataFrame(
-        {
-            "unit_id": [1000 + index for index in range(24)],
-            "wave": [1, 2, 3] * 8,
-            "outcome": [100.0 + index * 2.5 for index in range(24)],
-            "rate_a": [float(index % 17) for index in range(24)],
-            "rate_b": [float(index % 13) for index in range(24)],
-            "size": [200 + index * 7 for index in range(24)],
-        }
-    )
-
-
-FIXTURE_COLUMNS = list(fixture_frame().columns)
+    import pandas as pd
+    return pd.DataFrame(_panel_data())
 
 
 def composed_plan() -> list[dict[str, Any]]:
@@ -40,104 +55,78 @@ def composed_plan() -> list[dict[str, Any]]:
     """
 
     return [
-        {
-            "step_id": "grouped",
-            "operation_id": "statistical.explore",
-            "spec": {
-                "operation": "summarize",
-                "selected_columns": ["outcome", "rate_a", "rate_b", "size"],
-                "options": {"group_by": "wave"},
-            },
-        },
+        workflow_step("grouped", "statistical.explore", {
+            "operation": "summarize",
+            "selected_columns": ["outcome", "rate_a", "rate_b", "size"],
+            "options": {"group_by": "wave"},
+        }),
         {
             "step_id": "missing",
             "operation_id": "statistical.explore",
             "spec": {"operation": "misstable", "selected_columns": ["rate_a", "rate_b"]},
         },
-        {
-            "step_id": "correlations",
-            "operation_id": "statistical.explore",
-            "spec": {
-                "operation": "corr",
-                "selected_columns": ["outcome", "rate_a", "rate_b", "size"],
-                "options": {"missing_policy": "listwise"},
-            },
-        },
+        workflow_step("correlations", "statistical.explore", {
+            "operation": "corr",
+            "selected_columns": ["outcome", "rate_a", "rate_b", "size"],
+            "options": {"missing_policy": "listwise"},
+        }),
         {
             "step_id": "detail",
             "operation_id": "statistical.explore",
             "spec": {"operation": "summarize_detail", "selected_columns": ["size", "rate_b"]},
         },
-        {
-            "step_id": "split",
-            "operation_id": "statistical.derive_boolean",
-            "depends_on": ["detail"],
-            "spec": {
-                "recipes": [
-                    {
-                        "source_column": "size",
-                        "percentile": 25,
-                        "comparison": "lte",
-                        "output_name": "small_unit",
-                    },
-                    {
-                        "source_column": "size",
-                        "percentile": 75,
-                        "comparison": "gte",
-                        "output_name": "large_unit",
-                    },
-                ]
-            },
-        },
-        {
-            "step_id": "compare",
-            "operation_id": "statistical.derived_group_summarize",
-            "depends_on": ["split"],
-            "spec": {
-                "groups": [
-                    {
-                        "source_column": "size",
-                        "percentile": 25,
-                        "comparison": "lte",
-                        "output_name": "small_unit",
-                    },
-                    {
-                        "source_column": "size",
-                        "percentile": 75,
-                        "comparison": "gte",
-                        "output_name": "large_unit",
-                    },
-                ],
-                "summarize_columns": ["outcome"],
-            },
-        },
-        {
-            "step_id": "scatter",
-            "operation_id": "statistical.explore",
-            "spec": {
-                "operation": "scatter",
-                "plots": [
-                    {"x_column": "rate_b", "y_column": "outcome"},
-                    {"x_column": "size", "y_column": "outcome"},
-                ],
-            },
-        },
-        {
-            "step_id": "models",
-            "operation_id": "model.genesis",
-            "spec": {
-                "model_family": "ols",
-                "covariance": "unadjusted",
-                "branches": [
-                    {"branch_id": "m1", "outcome": "outcome", "predictors": ["rate_a"]},
-                    {
-                        "branch_id": "m2",
-                        "outcome": "outcome",
-                        "predictors": ["rate_a", "rate_b"],
-                    },
-                ],
-            },
-        },
+        dependent_step("split", "statistical.derive_boolean", ["detail"], {
+            "recipes": [
+                {
+                    "source_column": "size",
+                    "percentile": 25,
+                    "comparison": "lte",
+                    "output_name": "small_unit",
+                },
+                {
+                    "source_column": "size",
+                    "percentile": 75,
+                    "comparison": "gte",
+                    "output_name": "large_unit",
+                },
+            ]
+        }),
+        dependent_step("compare", "statistical.derived_group_summarize", ["split"], {
+            "groups": [
+                {
+                    "source_column": "size",
+                    "percentile": 25,
+                    "comparison": "lte",
+                    "output_name": "small_unit",
+                },
+                {
+                    "source_column": "size",
+                    "percentile": 75,
+                    "comparison": "gte",
+                    "output_name": "large_unit",
+                },
+            ],
+            "summarize_columns": ["outcome"],
+        }),
+        workflow_step("scatter", "statistical.explore", {
+            "operation": "scatter",
+            "plots": [
+                {"x_column": "rate_b", "y_column": "outcome"},
+                {"x_column": "size", "y_column": "outcome"},
+            ],
+        }),
+        workflow_step("models", "model.genesis", {
+            "model_family": "ols",
+            "covariance": "unadjusted",
+            "branches": [
+                {"branch_id": "m1", "outcome": "outcome", "predictors": ["rate_a"]},
+                {
+                    "branch_id": "m2",
+                    "outcome": "outcome",
+                    "predictors": ["rate_a", "rate_b"],
+                },
+            ],
+        }),
         {
             "step_id": "report",
             "operation_id": "report.compose",

@@ -1,0 +1,286 @@
+{
+ "handoff_id": "2026-12-11-v192-agent-accuracy",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/handoffs/2026-12-11-v192-agent-accuracy-handoff.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "v192-agent-reads",
+ "max_concurrent_lanes": 1,
+ "forbidden_paths": [
+  "AGENTS.md",
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/storage_guard.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "B1",
+   "priority": "P0",
+   "lane": "B",
+   "title": "After the user approves it, make period_check and proportion_check annotate the reply instead of withdrawing it, as numeric_check does since 872dffdc",
+   "objective_items": [
+    "accuracy",
+    "requests",
+    "tokens"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/design_advisor/*",
+    "tests/test_v192_agent_*.py",
+    "tests/test_agent_*.py",
+    "tests/test_numeric_grounding.py",
+    "backend/workbench/http/responses/agent.py",
+    "backend/workbench/http/agent_route_projection.py",
+    "frontend/src/workbench/agent/*",
+    "frontend/src/generated/api-schema.ts",
+    "scripts/generate_manual_reference.py",
+    "docs/manual/reference/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c 'grep \"period_check\" docs/superpowers/decisions.md | grep -q \"proportion_check\"'"
+    },
+    {
+     "kind": "log",
+     "name": "agent-tests",
+     "suggested_command": "PYTHONPATH=backend .venv/bin/python -m pytest -q -p no:randomly tests/test_agent_*.py tests/test_v192_agent_*.py tests/test_numeric_grounding.py tests/test_statistical_causal_direction.py --deselect tests/test_v192_agent_chain_refit_contrast.py::test_same_ask_confirms_refit_then_composes_its_contrast",
+     "must_match": "\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "log",
+     "name": "lint-rules",
+     "suggested_command": "python3 scripts/lint_rules.py",
+     "must_match": "^\\d+ rules, 0 violations",
+     "must_not_match": "^FAIL "
+    }
+   ]
+  },
+  {
+   "id": "B2",
+   "priority": "P0",
+   "lane": "B",
+   "title": "Measure run-to-run noise: rerun qr55-ask once or twice on the frozen v1.9.1 tree and once on the lane tip, then report every comparison as an interval",
+   "objective_items": [
+    "measurement"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c 'ls docs/superpowers/evaluations/ | grep -i \"noise\"'"
+    }
+   ]
+  },
+  {
+   "id": "B3",
+   "priority": "P1",
+   "lane": "B",
+   "title": "Milestone panels dev18-ask and dev18-auto on the lane tip beside v1.9.1 on the same panels, after the user confirms the run",
+   "objective_items": [
+    "accuracy",
+    "requests",
+    "tokens",
+    "refusals",
+    "speed"
+   ],
+   "depends_on": [
+    "B2"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c 'ls docs/superpowers/evaluations/ | grep -i \"dev18\"'"
+    }
+   ]
+  },
+  {
+   "id": "B4",
+   "priority": "P1",
+   "lane": "B",
+   "title": "Evidence audit of every Agent mechanism this lane added: firings, graded flips, requests spent across the recorded panels; propose removal of those without evidence (removal of a check needs the user)",
+   "objective_items": [
+    "accuracy",
+    "requests",
+    "tokens",
+    "code size"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/*",
+    "backend/workbench/agent/*",
+    "backend/workbench/design_advisor/*",
+    "tests/test_v192_agent_*.py",
+    "tests/test_agent_*.py",
+    "tests/test_numeric_grounding.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c 'ls docs/superpowers/evaluations/ | grep -i \"mechanism-audit\"'"
+    },
+    {
+     "kind": "log",
+     "name": "agent-tests",
+     "suggested_command": "PYTHONPATH=backend .venv/bin/python -m pytest -q -p no:randomly tests/test_agent_*.py tests/test_v192_agent_*.py tests/test_numeric_grounding.py tests/test_statistical_causal_direction.py --deselect tests/test_v192_agent_chain_refit_contrast.py::test_same_ask_confirms_refit_then_composes_its_contrast",
+     "must_match": "\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "log",
+     "name": "lint-rules",
+     "suggested_command": "python3 scripts/lint_rules.py",
+     "must_match": "^\\d+ rules, 0 violations",
+     "must_not_match": "^FAIL "
+    }
+   ]
+  },
+  {
+   "id": "B5",
+   "priority": "P1",
+   "lane": "B",
+   "title": "Fix the general classes behind request growth located by replay: proposal round trips in review mode, a calculation sent as a workflow operation, object arguments sent as strings; Agent side and Workbench side together",
+   "objective_items": [
+    "requests",
+    "tokens",
+    "refusals"
+   ],
+   "depends_on": [
+    "B4"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/design_advisor/*",
+    "tests/test_v192_agent_*.py",
+    "tests/test_agent_*.py",
+    "tests/test_numeric_grounding.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "agent-tests",
+     "suggested_command": "PYTHONPATH=backend .venv/bin/python -m pytest -q -p no:randomly tests/test_agent_*.py tests/test_v192_agent_*.py tests/test_numeric_grounding.py tests/test_statistical_causal_direction.py --deselect tests/test_v192_agent_chain_refit_contrast.py::test_same_ask_confirms_refit_then_composes_its_contrast",
+     "must_match": "\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "log",
+     "name": "lint-rules",
+     "suggested_command": "python3 scripts/lint_rules.py",
+     "must_match": "^\\d+ rules, 0 violations",
+     "must_not_match": "^FAIL "
+    }
+   ]
+  },
+  {
+   "id": "B6",
+   "priority": "P2",
+   "lane": "B",
+   "title": "Whole-run A/B of the profile-stage change (min, skewness) against v1.9.1 on an idle host: elapsed, peak RSS, bytes written; bootstrap 95% interval against 1.05",
+   "objective_items": [
+    "performance"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c 'ls docs/superpowers/evaluations/ | grep -i \"profile-ab\"'"
+    }
+   ]
+  },
+  {
+   "id": "B7",
+   "priority": "P2",
+   "lane": "B",
+   "title": "External parity of test.causal_direction against python-lingam and R pcalg, once the user approves installing them",
+   "objective_items": [
+    "accuracy"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "tests/test_statistical_causal_direction*.py",
+    "docs/superpowers/evaluations/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "sh -c 'ls docs/superpowers/evaluations/ | grep -i \"causal-direction-parity\"'"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "B1": {
+   "status": "blocked",
+   "notes": "",
+   "test_changes": [],
+   "blocked_reason": "needs the user's approval: turning a withdrawing check into an annotation loosens it"
+  },
+  "B2": {
+   "status": "blocked",
+   "notes": "",
+   "test_changes": [],
+   "blocked_reason": "perf_host failed after tests: compressor 9.3 GiB > 2, swap 6.9 GiB > 4"
+  },
+  "B3": {
+   "status": "blocked",
+   "notes": "",
+   "test_changes": [],
+   "blocked_reason": "requires B2 and user confirmation before live milestone panels"
+  },
+  "B4": {
+   "status": "done",
+   "notes": "14 panels and the release audited. Same 22/27 in the measurement registry, same 21/25 after cross-checkout exclusions. See the mechanism audit for limitations and recommendations. 214 focused tests passed.",
+   "test_changes": [],
+   "commits": [
+    "d24e91e8"
+   ]
+  },
+  "B5": {
+   "status": "done",
+   "notes": "Ask guidance, save errors, arithmetic and schema-validated object retry suggestions. Offline replay aligned 51 effects with 7 refusals preserved. 4476 tests passed, 3 skipped and one documented deselection. No live speed or accuracy claim.",
+   "test_changes": [],
+   "commits": [
+    "0ccf8ae4"
+   ]
+  },
+  "B6": {
+   "status": "blocked",
+   "notes": "",
+   "test_changes": [],
+   "blocked_reason": "perf_host failed after tests: compressor 9.3 GiB > 2, swap 6.9 GiB > 4"
+  },
+  "B7": {
+   "status": "blocked",
+   "notes": "",
+   "test_changes": [],
+   "blocked_reason": "needs the user's approval to install python-lingam and R pcalg"
+  }
+ }
+}

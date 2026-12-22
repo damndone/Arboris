@@ -24,21 +24,14 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..artifacts import read_json
+from ..graph_model import Node
 from ..graph_store import GraphStore, graph_to_json
 from .card_preview import build_card_previews
 from .family import Family
-from .node_index import NODE_INDEX_FILENAME
+from .node_index import read_node_index
 from .rerun_provenance import run_rerun_from, settle_node_rerun_from
 
 HEADSET_SCHEMA_VERSION = 4
-
-
-def _read_node_index(runs_dir: Path, run_id: str) -> dict[str, dict]:
-    path = runs_dir / run_id / NODE_INDEX_FILENAME
-    try:
-        return read_json(path)
-    except (FileNotFoundError, OSError, ValueError):
-        return {}
 
 
 def _read_manifest(runs_dir: Path, run_id: str) -> dict:
@@ -214,6 +207,68 @@ def _run_node_keys(
     return keys
 
 
+def _family_run_ids(family: Family):
+    members = [family.self_id, *family.ancestors, *family.descendants, *family.siblings]
+    for run_id in dict.fromkeys(members):
+        member = family.members.get(run_id)
+        if member is not None and member.legacy:
+            continue  # legacy member: no node identity, excluded from the union
+        yield run_id
+
+
+def read_node_identity(store: GraphStore, run_id: str, node_id: str) -> tuple[Node, dict]:
+    """Retain only the selected node and the fields used by the shared forest key calculation."""
+    nodes = store.read(run_id).nodes
+    node = nodes.get(node_id)
+    if node is None or node.id != node_id:
+        raise ValueError("invalid_operation_target: op_node_id")
+    return node, _identity_fields(nodes, (node_id,))
+
+
+def _identity_fields(nodes, node_ids):
+    fields = {}
+    for node_id in node_ids:
+        node = nodes.get(node_id)
+        if node is None or node.id != node_id:
+            continue
+        fields[node_id] = {"kind": node.kind.value, "parent_stage_id": node.parent_stage_id}
+        parent = nodes.get(node.parent_stage_id)
+        if parent is not None:
+            fields.setdefault(node.parent_stage_id, {"kind": parent.kind.value})
+    return fields
+
+
+def node_identity_headset(runs_dir: Path, family: Family, node_ids: tuple[str, ...],
+                          owner_fields: dict | None = None, owner_index: dict | None = None) -> dict:
+    """Resolve selected identities from one transient snapshot of each family member."""
+    store = GraphStore(runs_root=runs_dir)
+    nodes = {}
+    heads = []
+    for run_id in _family_run_ids(family):
+        if run_id == family.self_id and owner_fields is not None:
+            fields = owner_fields
+        else:
+            try:
+                fields = _identity_fields(store.read(run_id).nodes, node_ids)
+            except (ValueError, OSError):
+                continue
+        if not fields:
+            continue
+        if run_id == family.self_id:
+            manifest = _read_manifest(runs_dir, run_id)
+            heads.append({"run_id": run_id, "created_at": manifest.get("started_at") or manifest.get("created_at")})
+        index = owner_index if run_id == family.self_id and owner_index is not None else read_node_index(runs_dir / run_id)
+        keys = _run_node_keys(run_id, fields, index)
+        for node_id in node_ids:
+            if node_id not in fields or "parent_stage_id" not in fields[node_id]:
+                continue
+            key = keys[node_id]
+            if key not in nodes:
+                nodes[key] = {"id": node_id, "node_hash": (index.get(node_id) or {}).get("node_hash"), "runs": []}
+            nodes[key]["runs"].append(run_id)
+    return {"nodes": nodes, "heads": heads, "schema_version": HEADSET_SCHEMA_VERSION}
+
+
 def build_headset(
     runs_dir: Path,
     family: Family,
@@ -237,22 +292,17 @@ def build_headset(
     # Node-level rerun_from records per forest key, from every run sharing it.
     node_provenance: dict[str, list[dict]] = {}
 
-    members = [family.self_id, *family.ancestors, *family.descendants, *family.siblings]
-    seen_members: set[str] = set()
     store = GraphStore(runs_root=runs_dir)
 
-    for run_id in members:
-        if run_id in seen_members:
-            continue
-        seen_members.add(run_id)
-        member = family.members.get(run_id)
-        if member is not None and member.legacy:
-            continue  # legacy member: no node identity, excluded from the union
+    for run_id in _family_run_ids(family):
         try:
             graph = graph_to_json(store.read(run_id))
         except Exception:
             continue
-        node_index = _read_node_index(runs_dir, run_id)
+        try:
+            node_index = read_node_index(runs_dir / run_id)
+        except ValueError:
+            node_index = {}
         manifest = _read_manifest(runs_dir, run_id)
         try:
             inputs = read_json(runs_dir / run_id / "run_inputs.json")

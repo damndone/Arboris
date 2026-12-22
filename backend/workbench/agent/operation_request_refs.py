@@ -8,11 +8,12 @@ from copy import deepcopy
 from jsonschema import Draft202012Validator
 
 from ..contracts.common.errors import OperationValidationError
-from ..jsonl_store import _exclusive_jsonl_lock
+from ..canonical import load_request_json
+from .bounds import head
 from .operation_definitions import UnknownOperationError
-from .operation_requests import OperationRequest, validate
-from .session import SessionTreeEntry, _log_index, _payload_digest
-from .tool_receipts import ToolReceiptError, _check_strict, _strict_row, tool_call_sha256
+from .operation_requests import FULL_REQUEST_FIELDS, OperationRequest, validate
+from ..repository.session_log import SessionTreeEntry
+from .tool_receipts import ToolReceiptError, tool_call_sha256
 from .tools import ToolVisibleError
 
 ENTRY_TYPE = "operation_request_refs"
@@ -41,11 +42,11 @@ def _encoded(value):
 
 
 def wire_schema(full_schema):
-    """Keep the original envelope and add an exclusive opaque reference form."""
+    """Extend a fresh factory result or a private copy of a borrowed envelope."""
     reference = {"type": "object", "required": ["request_ref"],
         "properties": {"request_ref": {"type": "string", "pattern": REF_PATTERN, "maxLength": 64}},
         "additionalProperties": False}
-    schema = deepcopy(full_schema)
+    schema = full_schema() if callable(full_schema) else deepcopy(full_schema)
     if not isinstance(schema.get("oneOf"), list):
         return {"oneOf": [schema, reference]}
     # Keep operation_id discrimination at its original level so required-path,
@@ -58,42 +59,43 @@ def wire_schema(full_schema):
     return schema
 
 
+class _RequestContract:
+    def __init__(self, registry):
+        self.registry = registry
+        self.validator = Draft202012Validator(registry.proposal_tool_schema(only="operation.multi_step"))
+
+    def check(self, arguments):
+        if (type(arguments) is not dict or arguments.get("operation_id") != "operation.multi_step"
+                or not all(field in arguments for field in FULL_REQUEST_FIELDS)
+                or not self.validator.is_valid(arguments)):
+            raise _fail("the server recommendation is not a complete operation request")
+        try:
+            request = OperationRequest.from_arguments(arguments)
+            validate(request, self.registry.require(request.operation_id, request.operation_version))
+        except (OperationValidationError, UnknownOperationError) as exc:
+            raise _fail("the server recommendation does not satisfy its operation contract") from exc
+
+
 def validate_request(arguments, operation_registry):
-    if (type(arguments) is not dict or arguments.get("operation_id") != "operation.multi_step"
-            or not Draft202012Validator(operation_registry.proposal_tool_schema()).is_valid(arguments)):
-        raise _fail("the server recommendation is not a complete operation request")
-    try:
-        request = OperationRequest.from_arguments(arguments)
-        validate(request, operation_registry.require(request.operation_id, request.operation_version))
-    except (OperationValidationError, UnknownOperationError) as exc:
-        raise _fail("the server recommendation does not satisfy its operation contract") from exc
+    _RequestContract(operation_registry).check(arguments)
 
 
 def _entry(repository, session_id, entry_id):
     """Use the strict receipt index and current ancestry, not get_entry's first match."""
-    path = repository._session_path(session_id)
     try:
-        with repository._lock, _exclusive_jsonl_lock(path):
-            index = _log_index(path)
-            _check_strict(index)
-            positions = index.by_id.get(entry_id, ())
-            if len(positions) != 1:
-                raise _fail("request source entry is missing or duplicated")
-            position = positions[0]
-            if not any(branch.identity == index.identity and p == position
-                       for branch, p in repository._branch_positions(session_id, None)):
-                raise _fail("request source is not on this session's current branch")
-            row = _strict_row(index.lines[position])
-            entry = SessionTreeEntry.from_dict(row)
-            if entry.session_id != session_id or _encoded(row) != _encoded(entry.to_dict()):
-                raise _fail("request source entry identity is invalid")
-            identity = entry.idempotency
-            if (not identity or identity.get("payload_sha256") != _payload_digest(entry.entry_type, entry.payload)):
-                raise _fail("request source has no verified append-once payload")
-            return entry
+        line = repository.verified_line(session_id, entry_id=entry_id)
+        if line is None:
+            raise _fail("request source entry is missing")
+        row = load_request_json(line)
+        entry = SessionTreeEntry.from_dict(row)
+        if entry.session_id != session_id or _encoded(row) != _encoded(entry.to_dict()):
+            raise _fail("request source entry identity is invalid")
+        if not entry.idempotency or entry.idempotency.get("payload_sha256") != entry.payload_digest():
+            raise _fail("request source has no verified append-once payload")
+        return entry
     except RequestRefError:
         raise
-    except (ValueError, TypeError, KeyError, OSError, UnicodeError, ToolReceiptError) as exc:
+    except (ValueError, TypeError, KeyError, OSError) as exc:
         raise _fail("request source session log cannot be verified") from exc
 
 
@@ -134,6 +136,13 @@ def _items(requests):
 def persist(repository, *, session_id, metadata, binding, requests, operation_registry):
     """Save complete requests before ToolRegistry projects the public result."""
     _items(requests)
+    contract = _RequestContract(operation_registry)
+    for item in requests:
+        contract.check(item["arguments"])
+    return _save(repository, session_id, metadata, binding, requests)
+
+
+def _save(repository, session_id, metadata, binding, requests):
     if type(binding) is not dict or type(metadata) is not dict:
         raise _fail("request source has no binding or invocation")
     invocation = metadata.get("invocation_id")
@@ -145,8 +154,6 @@ def persist(repository, *, session_id, metadata, binding, requests, operation_re
     if len(matches) != 1:
         raise _fail("inspection has no unique durable intent")
     origin = _origin(repository, session_id, matches[0].entry_id, metadata)
-    for item in requests:
-        validate_request(item["arguments"], operation_registry)
     payload = {"schema_version": SCHEMA, "origin_entry_id": origin.entry_id,
         "origin_sha256": origin.idempotency["payload_sha256"], "binding": binding, "requests": requests}
     encoded = _encoded(payload)
@@ -158,9 +165,13 @@ def persist(repository, *, session_id, metadata, binding, requests, operation_re
             for i, item in enumerate(requests)]
 
 
+def valid_request_ref(value):
+    return type(value) is str and _REF.fullmatch(value) is not None
+
+
 def read(repository, *, session_id, request_ref):
     """Read only a verified server source on this branch; freshness is checked by its consumer."""
-    if type(request_ref) is not str or not _REF.fullmatch(request_ref):
+    if not valid_request_ref(request_ref):
         raise _fail("invalid opaque request reference")
     _, entry_id, slot = request_ref.split(":")
     entry = _entry(repository, session_id, entry_id)
@@ -195,15 +206,16 @@ def _binding(orchestrator, session_id, plan, check):
     if not isinstance(head, str) or not head:
         raise _fail("recommendation has no current managed head")
     definition = orchestrator.operation_registry.require("operation.multi_step")
+    admission = _RequestContract(orchestrator.operation_registry)
     contract = {"proposal": definition.proposal_schema, "editable": definition.editable_schema,
         "vocabulary": definition.vocabulary_builder() if definition.vocabulary_builder else None,
-        "wire": orchestrator.operation_registry.proposal_tool_schema()}
+        "wire": admission.validator.schema}
     return {"chain_id": chain, "active_head_run_id": head,
         "plan_sha256": sha256_canonical({"question": plan.question, "criteria": list(plan.criteria),
             "completion": plan.completion, "completion_evidence": plan.completion_evidence,
             "task_requirements_sha256": signature(plan.task_requirements)}),
         "contract_sha256": sha256_canonical(contract),
-        "verified_manifest_sha256": check["verified_manifest_sha256"]}
+        "verified_manifest_sha256": check["verified_manifest_sha256"]}, admission
 
 
 def _dataset_target(orchestrator, check, *, target=None, source=None):
@@ -279,7 +291,7 @@ def offer_completion_requests(orchestrator, *, session_id, result, metadata):
     plan = orchestrator._bound_plan(session_id)
     unavailable, requests = [], []
     try:
-        binding = _binding(orchestrator, session_id, plan, result)
+        binding, admission = _binding(orchestrator, session_id, plan, result)
     except RequestRefError as exc:
         return {**result, "operation_request_refs_unavailable": [str(exc)]}
     recommendations = [("sensitivity", str(option.get("label") or "Declared sensitivity")[:200], option.get("workflow"))
@@ -307,24 +319,26 @@ def offer_completion_requests(orchestrator, *, session_id, result, metadata):
                 "preconditions": _preconditions(orchestrator, target, binding["active_head_run_id"]),
                 "changes": {"steps": steps}, "evidence_refs": evidence, "expected_effect": [label],
                 "risks": ["The operation does not certify scientific validity; retain the declared source and limitations."]}
-            validate_request(arguments, orchestrator.operation_registry)
+            admission.check(arguments)
             requests.append({"kind": kind, "label": label, "arguments": arguments})
-        except (KeyError, TypeError) as exc:
+        except (KeyError, TypeError):
             unavailable.append(str(_fail(f"{kind} recommendation is incomplete")))
         except RequestRefError as exc:
             unavailable.append(str(exc))
     offered = []
     if requests:
         try:
-            offered = persist(orchestrator.repository, session_id=session_id, metadata=metadata,
-                binding=binding, requests=requests, operation_registry=orchestrator.operation_registry)
-            offered = [{**item, "source": requests[i]["arguments"]["target"]} for i, item in enumerate(offered)]
+            _items(requests)
+            offered = _save(orchestrator.repository, session_id, metadata, binding, requests)
+            offered = [{**item, "source": request["arguments"]["target"]} for item, request in zip(offered, requests)]
         except RequestRefError as exc:
             unavailable.append(str(exc))
     # Short references precede large catalogs so the ordinary 12k projection
     # preserves their complete spelling and readable operation/source summary.
+    unavailable, unlisted = head(unavailable, MAX_REQUESTS)
     return {**({"operation_requests": offered} if offered else {}), **result,
-        **({"operation_request_refs_unavailable": unavailable[:MAX_REQUESTS]} if unavailable else {})}
+        **({"operation_request_refs_unavailable": unavailable} if unavailable else {}),
+        **({"operation_request_refs_unavailable_omitted": unlisted} if unlisted else {})}
 
 
 def resolve_completion_request(orchestrator, *, session_id, request_ref):
@@ -333,13 +347,13 @@ def resolve_completion_request(orchestrator, *, session_id, request_ref):
     saved = read(orchestrator.repository, session_id=session_id, request_ref=request_ref)
     try:
         current = orchestrator._completion_check(session_id, suggest=True)
-        binding = _binding(orchestrator, session_id, orchestrator._bound_plan(session_id), current)
+        binding, admission = _binding(orchestrator, session_id, orchestrator._bound_plan(session_id), current)
         if binding != saved["binding"]:
             raise _fail("source, head, plan or operation contract changed")
         arguments = saved["arguments"]
         if _preconditions(orchestrator, arguments["target"], binding["active_head_run_id"]) != arguments["preconditions"]:
             raise _fail("the request's node context changed")
-        validate_request(arguments, orchestrator.operation_registry)
+        admission.check(arguments)
         return normalize_operation_target(orchestrator.operation_registry, arguments)
     except RequestRefError:
         raise

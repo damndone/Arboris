@@ -4,8 +4,13 @@ from dataclasses import replace
 
 import pytest
 
+from workbench.capability_factory.admission_contract import (
+    AdmissionContractError,
+    CapabilityAdmissionController,
+)
 
-def _adapter():
+
+def _adapter(operations=("fit", "predict")):
     from workbench.capability_factory.adapter_contract import AdapterContract
     from workbench.capability_factory.contracts import (
         CapabilityRequirementRevision,
@@ -17,7 +22,7 @@ def _adapter():
         profile_id="profile.admission",
         revision=1,
         input_kinds=("table",),
-        operations=("fit", "predict"),
+        operations=operations,
         output_facets=("parameters", "predictions"),
         assumptions=(),
         consumers={
@@ -45,7 +50,7 @@ def _adapter():
         input_schema_digest=requirement.input_schema_digest,
         source_kind="generated_adapter",
         trust_tier="generated_adapter",
-        operations=("fit", "predict"),
+        operations=operations,
         consumer_support={
             "notebook_option_planner": "planner.notebook_option.v1",
             "report_projection": "report.generic.v1",
@@ -60,7 +65,7 @@ def _adapter():
         adapter_id="adapter.admission",
         revision=1,
         entrypoint_ref="b" * 64,
-        operations=("fit", "predict"),
+        operations=operations,
         consumer_support={
             "notebook_option_planner": "adapter.planner.notebook_option.v1",
             "report_projection": "adapter.report.v1",
@@ -106,11 +111,22 @@ def _bundle(adapter, *, independent: bool, case_count: int = 1):
     return bundle
 
 
-def test_assessment_is_server_derived_and_keeps_evidence_separate_from_admission():
-    from workbench.capability_factory.admission_contract import (
-        CapabilityAdmissionController,
+def _project_admission(controller, adapter, bundle, assessment, admission_id, tier, consumers):
+    return controller.propose(
+        adapter=adapter, validation_bundle=bundle, assessment=assessment, admission_id=admission_id,
+        runtime_policy_ref="d" * 64, scope_kind="project", scope_ref="project.alpha", minimum_evidence_tier=tier,
+        allowed_operations=("fit",), allowed_consumers=consumers,
     )
 
+
+def _use_admission(controller, record, adapter, bundle, assessment, policy, project, operations, consumers):
+    return controller.assert_usable(
+        record, adapter=adapter, validation_bundle=bundle, assessment=assessment, runtime_policy_ref=policy,
+        scope_kind="project", scope_ref=project, requested_operations=operations, requested_consumers=consumers,
+    )
+
+
+def test_assessment_is_server_derived_and_keeps_evidence_separate_from_admission():
     adapter = _adapter()
     experimental_bundle = _bundle(adapter, independent=False)
     controller = CapabilityAdmissionController()
@@ -137,11 +153,6 @@ def test_assessment_is_server_derived_and_keeps_evidence_separate_from_admission
 
 
 def test_scoped_admission_requires_fresh_assessment_and_declared_capabilities():
-    from workbench.capability_factory.admission_contract import (
-        AdmissionContractError,
-        CapabilityAdmissionController,
-    )
-
     adapter = _adapter()
     bundle = _bundle(adapter, independent=True, case_count=2)
     controller = CapabilityAdmissionController()
@@ -151,17 +162,8 @@ def test_scoped_admission_requires_fresh_assessment_and_declared_capabilities():
         assessment_id="assessment.scope",
         assessment_rule_ref="c" * 64,
     )
-    record = controller.propose(
-        adapter=adapter,
-        validation_bundle=bundle,
-        assessment=assessment,
-        admission_id="admission.scope",
-        runtime_policy_ref="d" * 64,
-        scope_kind="project",
-        scope_ref="project.alpha",
-        minimum_evidence_tier="E2",
-        allowed_operations=("fit",),
-        allowed_consumers=("report_projection",),
+    record = _project_admission(controller, adapter, bundle, assessment,
+        admission_id="admission.scope", tier="E2", consumers=("report_projection",),
     )
     assert record.status == "proposed"
     admitted = controller.admit(
@@ -171,49 +173,21 @@ def test_scoped_admission_requires_fresh_assessment_and_declared_capabilities():
     )
     assert admitted.status == "admitted"
     assert admitted.minimum_evidence_tier == "E2"
-    controller.assert_usable(
-        admitted,
-        adapter=adapter,
-        validation_bundle=bundle,
-        assessment=assessment,
-        runtime_policy_ref="d" * 64,
-        scope_kind="project",
-        scope_ref="project.alpha",
-        requested_operations=("fit",),
-        requested_consumers=("report_projection",),
+    assert admitted.execution_allowed is False
+    _use_admission(controller, admitted, adapter, bundle, assessment,
+        policy="d" * 64, project="project.alpha", operations=("fit",), consumers=("report_projection",),
     )
     with pytest.raises(AdmissionContractError, match="scope"):
-        controller.assert_usable(
-            admitted,
-            adapter=adapter,
-            validation_bundle=bundle,
-            assessment=assessment,
-            runtime_policy_ref="d" * 64,
-            scope_kind="project",
-            scope_ref="project.other",
-            requested_operations=("fit",),
-            requested_consumers=("report_projection",),
+        _use_admission(controller, admitted, adapter, bundle, assessment,
+            policy="d" * 64, project="project.other", operations=("fit",), consumers=("report_projection",),
         )
     with pytest.raises(AdmissionContractError, match="operation"):
-        controller.assert_usable(
-            admitted,
-            adapter=adapter,
-            validation_bundle=bundle,
-            assessment=assessment,
-            runtime_policy_ref="d" * 64,
-            scope_kind="project",
-            scope_ref="project.alpha",
-            requested_operations=("predict",),
-            requested_consumers=(),
+        _use_admission(controller, admitted, adapter, bundle, assessment,
+            policy="d" * 64, project="project.alpha", operations=("predict",), consumers=(),
         )
 
 
 def test_invalidated_evidence_blocks_new_admission_and_existing_use():
-    from workbench.capability_factory.admission_contract import (
-        AdmissionContractError,
-        CapabilityAdmissionController,
-    )
-
     adapter = _adapter()
     bundle = _bundle(adapter, independent=True, case_count=2)
     controller = CapabilityAdmissionController()
@@ -223,53 +197,22 @@ def test_invalidated_evidence_blocks_new_admission_and_existing_use():
         assessment_id="assessment.invalidated",
         assessment_rule_ref="c" * 64,
     )
-    record = controller.propose(
-        adapter=adapter,
-        validation_bundle=bundle,
-        assessment=assessment,
-        admission_id="admission.invalidated",
-        runtime_policy_ref="d" * 64,
-        scope_kind="project",
-        scope_ref="project.alpha",
-        minimum_evidence_tier="E2",
-        allowed_operations=("fit",),
-        allowed_consumers=(),
+    record = _project_admission(controller, adapter, bundle, assessment,
+        admission_id="admission.invalidated", tier="E2", consumers=(),
     )
     admitted = controller.admit(record.admission_id, approver_ref="human_ui", approval_ref="e" * 64)
     controller.invalidate(assessment.content_digest, reason_ref="f" * 64)
     with pytest.raises(AdmissionContractError, match="validity"):
-        controller.assert_usable(
-            admitted,
-            adapter=adapter,
-            validation_bundle=bundle,
-            assessment=assessment,
-            runtime_policy_ref="d" * 64,
-            scope_kind="project",
-            scope_ref="project.alpha",
-            requested_operations=("fit",),
-            requested_consumers=(),
+        _use_admission(controller, admitted, adapter, bundle, assessment,
+            policy="d" * 64, project="project.alpha", operations=("fit",), consumers=(),
         )
     with pytest.raises(AdmissionContractError, match="validity"):
-        controller.propose(
-            adapter=adapter,
-            validation_bundle=bundle,
-            assessment=assessment,
-            admission_id="admission.after-invalidity",
-            runtime_policy_ref="d" * 64,
-            scope_kind="project",
-            scope_ref="project.alpha",
-            minimum_evidence_tier="E2",
-            allowed_operations=("fit",),
-            allowed_consumers=(),
+        _project_admission(controller, adapter, bundle, assessment,
+            admission_id="admission.after-invalidity", tier="E2", consumers=(),
         )
 
 
 def test_experimental_admission_does_not_make_e1_source_eligible():
-    from workbench.capability_factory.admission_contract import (
-        AdmissionContractError,
-        CapabilityAdmissionController,
-    )
-
     adapter = _adapter()
     bundle = _bundle(adapter, independent=False)
     controller = CapabilityAdmissionController()
@@ -279,43 +222,20 @@ def test_experimental_admission_does_not_make_e1_source_eligible():
         assessment_id="assessment.experimental-admission",
         assessment_rule_ref="c" * 64,
     )
-    record = controller.propose(
-        adapter=adapter,
-        validation_bundle=bundle,
-        assessment=assessment,
-        admission_id="admission.experimental",
-        runtime_policy_ref="d" * 64,
-        scope_kind="project",
-        scope_ref="project.alpha",
-        minimum_evidence_tier="E1",
-        allowed_operations=("fit",),
-        allowed_consumers=(),
+    record = _project_admission(controller, adapter, bundle, assessment,
+        admission_id="admission.experimental", tier="E1", consumers=(),
     )
     admitted = controller.admit(record.admission_id, approver_ref="human_ui", approval_ref="e" * 64)
     assert admitted.status == "admitted"
     assert assessment.tier == "E1"
     assert assessment.source_eligible is False
     with pytest.raises(AdmissionContractError, match="evidence tier"):
-        controller.propose(
-            adapter=adapter,
-            validation_bundle=bundle,
-            assessment=assessment,
-            admission_id="admission.experimental-as-verified",
-            runtime_policy_ref="d" * 64,
-            scope_kind="project",
-            scope_ref="project.alpha",
-            minimum_evidence_tier="E2",
-            allowed_operations=("fit",),
-            allowed_consumers=(),
+        _project_admission(controller, adapter, bundle, assessment,
+            admission_id="admission.experimental-as-verified", tier="E2", consumers=(),
         )
 
 
 def test_usable_admission_must_be_the_current_controller_record():
-    from workbench.capability_factory.admission_contract import (
-        AdmissionContractError,
-        CapabilityAdmissionController,
-    )
-
     adapter = _adapter()
     bundle = _bundle(adapter, independent=True, case_count=2)
     controller = CapabilityAdmissionController()
@@ -325,17 +245,8 @@ def test_usable_admission_must_be_the_current_controller_record():
         assessment_id="assessment.current-record",
         assessment_rule_ref="c" * 64,
     )
-    proposed = controller.propose(
-        adapter=adapter,
-        validation_bundle=bundle,
-        assessment=assessment,
-        admission_id="admission.current-record",
-        runtime_policy_ref="d" * 64,
-        scope_kind="project",
-        scope_ref="project.alpha",
-        minimum_evidence_tier="E2",
-        allowed_operations=("fit",),
-        allowed_consumers=(),
+    proposed = _project_admission(controller, adapter, bundle, assessment,
+        admission_id="admission.current-record", tier="E2", consumers=(),
     )
     admitted = controller.admit(
         proposed.admission_id,
@@ -344,25 +255,12 @@ def test_usable_admission_must_be_the_current_controller_record():
     )
     forged = replace(admitted, revision=admitted.revision + 1)
     with pytest.raises(AdmissionContractError, match="current"):
-        controller.assert_usable(
-            forged,
-            adapter=adapter,
-            validation_bundle=bundle,
-            assessment=assessment,
-            runtime_policy_ref="d" * 64,
-            scope_kind="project",
-            scope_ref="project.alpha",
-            requested_operations=("fit",),
-            requested_consumers=(),
+        _use_admission(controller, forged, adapter, bundle, assessment,
+            policy="d" * 64, project="project.alpha", operations=("fit",), consumers=(),
         )
 
 
 def test_usable_admission_requires_the_bound_runtime_policy():
-    from workbench.capability_factory.admission_contract import (
-        AdmissionContractError,
-        CapabilityAdmissionController,
-    )
-
     adapter = _adapter()
     bundle = _bundle(adapter, independent=True, case_count=2)
     controller = CapabilityAdmissionController()
@@ -372,17 +270,8 @@ def test_usable_admission_requires_the_bound_runtime_policy():
         assessment_id="assessment.runtime-policy",
         assessment_rule_ref="c" * 64,
     )
-    proposed = controller.propose(
-        adapter=adapter,
-        validation_bundle=bundle,
-        assessment=assessment,
-        admission_id="admission.runtime-policy",
-        runtime_policy_ref="d" * 64,
-        scope_kind="project",
-        scope_ref="project.alpha",
-        minimum_evidence_tier="E2",
-        allowed_operations=("fit",),
-        allowed_consumers=(),
+    proposed = _project_admission(controller, adapter, bundle, assessment,
+        admission_id="admission.runtime-policy", tier="E2", consumers=(),
     )
     admitted = controller.admit(
         proposed.admission_id,
@@ -390,14 +279,6 @@ def test_usable_admission_requires_the_bound_runtime_policy():
         approval_ref="e" * 64,
     )
     with pytest.raises(AdmissionContractError, match="runtime policy"):
-        controller.assert_usable(
-            admitted,
-            adapter=adapter,
-            validation_bundle=bundle,
-            assessment=assessment,
-            runtime_policy_ref="f" * 64,
-            scope_kind="project",
-            scope_ref="project.alpha",
-            requested_operations=("fit",),
-            requested_consumers=(),
+        _use_admission(controller, admitted, adapter, bundle, assessment,
+            policy="f" * 64, project="project.alpha", operations=("fit",), consumers=(),
         )

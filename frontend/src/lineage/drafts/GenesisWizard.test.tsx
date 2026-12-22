@@ -1,9 +1,13 @@
+import {
+  changeField, clickByTestId, expectFieldValue, expectTestId,
+  expectText, findButton, findByTestId, getByTestId,
+} from "../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GenesisWizard } from "./GenesisWizard";
 import * as api from "../../api";
-import { draftSummaryFixture, modelDraftNodeFixture, tableDraftNodeFixture, uploadDraftNodeFixture } from "../../apiFixtures";
+import { columnFixture, draftSummaryFixture, modelDraftNodeFixture, sheetDraftFixture } from "../../apiFixtures";
 
 vi.mock("../../capabilities/useCapabilities", () => ({
   useCapabilities: () => ({
@@ -11,11 +15,14 @@ vi.mock("../../capabilities/useCapabilities", () => ({
       schema_version: 1,
       model_types: [
         { key: "auto", label: "Auto", group: "auto" },
-        { key: "ols", label: "OLS", group: "Linear" },
+        { key: "ols", label: "OLS", group: "Linear", params: [
+          { key: "covariance", kind: "select", options: ["robust", "clustered"] },
+          { key: "entity_col", role: "cluster", label: "Cluster variable" },
+        ] },
         { key: "panel_ols", label: "Panel OLS", group: "Panel" },
         { key: "linear_mixed_effects", label: "Linear Mixed Effects", group: "Panel", params: [{ key: "x", kind: "columns" }, { key: "model_options", kind: "object" }] },
         { key: "iv_2sls", label: "IV / 2SLS", group: "IV", params: [
-          { key: "covariance", kind: "select", label: "Covariance", value: "robust" },
+          { key: "covariance", kind: "select", label: "Covariance", value: "robust", options: ["robust", "hac"] },
           { key: "estimation_engine", kind: "select", label: "Estimation engine (experimental; resource acceptance pending)",
             options: ["reference", "fast"], value: "reference" },
         ] },
@@ -52,7 +59,7 @@ vi.mock("../../capabilities/useCapabilities", () => ({
         sampling_weight_families: ["ols", "logit", "probit", "poisson"],
       },
       imputation_methods: [],
-      covariance_options: [{ key: "robust", label: "Robust" }, { key: "hac", label: "HAC" }],
+      covariance_options: [{ key: "robust", label: "Robust" }, { key: "hac", label: "HAC" }, { key: "clustered", label: "Clustered" }],
       prediction_models: [{ key: "prediction_ridge", label: "Ridge" }],
       sampling_methods: [{ key: "smote", label: "SMOTE" }],
     },
@@ -73,8 +80,8 @@ function preview(): api.FilePreview {
     rowCount: 3,
     columnCount: 2,
     columns: [
-      { name: "y", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "y" },
-      { name: "x", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "x" },
+      columnFixture("y", "numeric", 3, "y"),
+      columnFixture("x", "numeric", 3, "x"),
     ],
     previewRows: [{ y: 1, x: 2 }],
     suggestedY: "y",
@@ -90,39 +97,15 @@ function draftResponse(
 ): api.PipelineDraftResponse {
   return {
     draft_hash: draftHash,
-    draft: {
-      draft_id: "draft_g1",
-      schema_version: "pipeline_draft.v1",
-      created_at: "t",
-      updated_at: "t",
-      status: "draft",
-      created_from: {
-        source_type: "genesis",
-        source_input_fingerprint: sha,
-      },
-      graph: {
-        nodes: [
-          uploadDraftNodeFixture({ upload: { sha256: sha, filename: "data.csv" }, sheet_names: ["Sheet1"] }),
-          tableDraftNodeFixture({
-            params: { sheet_name: "Sheet1", transpose: false },
-            columns: ["y", "x"],
-            status: tableStatus,
-          }),
-          // A Genesis model node starts as the "auto" selector until configured.
-          modelDraftNodeFixture({
-            model_type: modelStatus === "configured" ? "ols" : "auto",
-            schema_id: modelStatus === "configured" ? "ols@v1" : "genesis.selector@v1",
-            params: modelStatus === "configured" ? { model_type: "ols", y: "y", x: ["x"] } : {},
-            status: modelStatus,
-          }),
-        ],
-        edges: [
-          { from: "source_1", to: "table_1" },
-          { from: "table_1", to: "model_1" },
-        ],
-      },
-      default_execution_mode: "genesis",
-    },
+    draft: sheetDraftFixture(
+      "draft_g1", { sha256: sha, filename: "data.csv" }, tableStatus,
+      modelDraftNodeFixture({
+        model_type: modelStatus === "configured" ? "ols" : "auto",
+        schema_id: modelStatus === "configured" ? "ols@v1" : "genesis.selector@v1",
+        params: modelStatus === "configured" ? { model_type: "ols", y: "y", x: ["x"] } : {},
+        status: modelStatus,
+      }),
+    ),
   };
 }
 
@@ -196,23 +179,66 @@ function ivEngineDraft(engine?: "reference" | "fast"): api.PipelineDraftResponse
   return response;
 }
 
+function chooseDataset(contents: string, filename: string) {
+  fireEvent.change(screen.getByLabelText("Dataset file"), {
+    target: { files: [new File([contents], filename, { type: "text/csv" })] },
+  });
+}
+
+function mockGenesisUpload() {
+  vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
+  vi.spyOn(api, "previewFile").mockResolvedValue(preview());
+  vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "data.csv" });
+  vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
+}
+
+function mockTableAndModelPatches() {
+  vi.spyOn(api, "patchDraftNode")
+    .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"))
+    .mockResolvedValueOnce(draftResponse("h3", "configured", "configured"));
+}
+
 describe("GenesisWizard", () => {
+  it("requires a real cluster binding and never substitutes inference on a family change", async () => {
+    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({ draft_id: "draft_g1" })]);
+    vi.spyOn(api, "getPipelineDraft").mockResolvedValue(ivEngineDraft());
+    const patch = vi.spyOn(api, "patchDraftNode").mockResolvedValue(ivEngineDraft());
+    render(<GenesisWizard projectRoot="/proj" />);
+    fireEvent.click(await screen.findByText("Resume"));
+    const family = await screen.findByLabelText("model type");
+    const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    change("model type", "ols");
+    change("covariance", "clustered");
+    const save = getByTestId("genesis-save-model");
+    fireEvent.click(save);
+    expect(await screen.findByText("Choose a cluster variable.")).toBeInTheDocument();
+    fireEvent.change(family, { target: { value: "iv_2sls" } });
+    expect(screen.queryByText("Clustered")).toBeNull();
+    expectFieldValue("covariance", "");
+    fireEvent.click(save);
+    expect(patch).not.toHaveBeenCalled();
+    change("model type", "ols");
+    change("Cluster variable", "z");
+    fireEvent.click(save);
+    await waitFor(() => expect(patch.mock.calls[0][3].params).toMatchObject({ covariance: "clustered", entity_col: "z" }));
+  });
+
   it("restores an experimental IV engine and explicitly clears it when reference is selected", async () => {
     vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({ draft_id: "draft_g1" })]);
     vi.spyOn(api, "getPipelineDraft").mockResolvedValue(ivEngineDraft("fast"));
     const patch = vi.spyOn(api, "patchDraftNode").mockImplementation(async (_root, _draftId, _nodeId, body) =>
       ivEngineDraft(body.params.estimation_engine === "fast" ? "fast" : "reference"));
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    render(<GenesisWizard projectRoot="/proj" />);
+    fireEvent.click(await findButton("Resume"));
     const engine = await screen.findByLabelText("estimation engine");
     expect(engine).toHaveValue("fast");
-    expect(screen.getByText(/resource acceptance has not passed/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    expectText(/resource acceptance has not passed/i);
+    clickByTestId("genesis-save-model");
     await waitFor(() => expect(patch).toHaveBeenCalledWith("/proj", "draft_g1", "model_1", {
       params: expect.objectContaining({ estimation_engine: "fast", model_type: "iv_2sls" }),
     }));
     fireEvent.change(engine, { target: { value: "reference" } });
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    clickByTestId("genesis-save-model");
     await waitFor(() => expect(patch).toHaveBeenLastCalledWith("/proj", "draft_g1", "model_1", {
       params: expect.objectContaining({ estimation_engine: "reference" }),
     }));
@@ -222,10 +248,10 @@ describe("GenesisWizard", () => {
     vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({ draft_id: "draft_g1" })]);
     vi.spyOn(api, "getPipelineDraft").mockResolvedValue(ivEngineDraft());
     const patch = vi.spyOn(api, "patchDraftNode").mockResolvedValue(ivEngineDraft());
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    render(<GenesisWizard projectRoot="/proj" />);
+    fireEvent.click(await findButton("Resume"));
     expect(await screen.findByLabelText("estimation engine")).toHaveValue("reference");
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    clickByTestId("genesis-save-model");
     await waitFor(() => expect(patch).toHaveBeenCalled());
     expect(patch.mock.calls[0][3].params).not.toHaveProperty("estimation_engine");
   });
@@ -234,12 +260,12 @@ describe("GenesisWizard", () => {
     vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({ draft_id: "draft_g1" })]);
     vi.spyOn(api, "getPipelineDraft").mockResolvedValue(ivEngineDraft("fast"));
     const patch = vi.spyOn(api, "patchDraftNode").mockResolvedValue(draftResponse("ols-hash", "configured", "configured"));
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    render(<GenesisWizard projectRoot="/proj" />);
+    fireEvent.click(await findButton("Resume"));
     await screen.findByLabelText("estimation engine");
-    fireEvent.change(screen.getByLabelText("model type"), { target: { value: "ols" } });
+    changeField("model type", "ols");
     expect(screen.queryByLabelText("estimation engine")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    clickByTestId("genesis-save-model");
     await waitFor(() => expect(patch).toHaveBeenCalled());
     expect(patch.mock.calls[0][3].params).not.toHaveProperty("estimation_engine");
   });
@@ -248,19 +274,16 @@ describe("GenesisWizard", () => {
     vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({ draft_id: "draft_g1" })]);
     vi.spyOn(api, "getPipelineDraft").mockResolvedValue(ivEngineDraft("fast"));
     vi.spyOn(api, "patchDraftNode").mockRejectedValue(new Error("ESTIMATION_ENGINE_NOT_COVERED: fast IV requires covariance robust, unadjusted. Choose reference to retain this covariance, or choose a supported covariance."));
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    render(<GenesisWizard projectRoot="/proj" />);
+    fireEvent.click(await findButton("Resume"));
     await screen.findByLabelText("estimation engine");
-    fireEvent.change(screen.getByLabelText("covariance"), { target: { value: "hac" } });
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("covariance", "hac");
+    clickByTestId("genesis-save-model");
     expect(await screen.findByText(/ESTIMATION_ENGINE_NOT_COVERED.*Choose reference/)).toBeInTheDocument();
   });
 
   it("uses the returned schema to edit a recipe without a recipe-specific form branch", async () => {
-    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
-    vi.spyOn(api, "previewFile").mockResolvedValue(preview());
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "data.csv" });
-    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
+    mockGenesisUpload();
     const patch = vi.spyOn(api, "patchDraftNode")
       .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"))
       .mockResolvedValueOnce(
@@ -280,24 +303,20 @@ describe("GenesisWizard", () => {
         }),
       );
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["y,x\n1,2"], "data.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("y,x\n1,2", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-    fireEvent.change(screen.getByLabelText("model type"), {
-      target: { value: "time_series.ets" },
-    });
-    await waitFor(() => expect(screen.getByTestId("server-owned-model-options")).toBeInTheDocument());
+    changeField("model type", "time_series.ets");
+    await waitFor(() => expectTestId("server-owned-model-options"));
 
-    fireEvent.change(screen.getByLabelText("time_column"), { target: { value: "y" } });
-    fireEvent.change(screen.getByLabelText("value_column"), { target: { value: "x" } });
+    changeField("time_column", "y");
+    changeField("value_column", "x");
     fireEvent.change(screen.getByLabelText("error"), { target: { value: JSON.stringify("add") } });
     fireEvent.change(screen.getByLabelText("trend"), { target: { value: JSON.stringify("add") } });
-    fireEvent.change(screen.getByLabelText("seasonal"), { target: { value: "__server_null__" } });
+    changeField("seasonal", "__server_null__");
     fireEvent.click(screen.getByLabelText("damped_trend"));
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    clickByTestId("genesis-save-model");
 
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(3));
     expect(patch.mock.calls[2]?.[3]).toMatchObject({
@@ -320,8 +339,8 @@ describe("GenesisWizard", () => {
       ...preview(),
       fileName: "vix.csv",
       columns: [
-        { name: "date", dtype: "datetime", missingRate: 0, uniqueCount: 3, suggestedRole: "time" },
-        { name: "vix", dtype: "numeric", missingRate: 0.1, uniqueCount: 2, suggestedRole: "y" },
+        columnFixture("date", "datetime", 3, "time"),
+        columnFixture("vix", "numeric", 2, "y", 0.1),
       ],
       previewRows: [{ date: "2025-01-02", vix: 14.2 }],
       suggestedY: "vix",
@@ -358,21 +377,17 @@ describe("GenesisWizard", () => {
       .mockResolvedValueOnce(withColumns(draftResponse("h2", "configured", "pending")))
       .mockResolvedValueOnce(withColumns(draftResponse("h3", "configured", "configured")));
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["date,vix\n2025-01-02,14.2"], "vix.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("date,vix\n2025-01-02,14.2", "vix.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-    fireEvent.change(screen.getByLabelText("model type"), {
-      target: { value: "time_series.arma_garch" },
-    });
-    await waitFor(() => expect(screen.getByLabelText("time column")).toHaveValue("date"));
-    expect(screen.getByLabelText("value column")).toHaveValue("vix");
+    changeField("model type", "time_series.arma_garch");
+    await waitFor(() => expectFieldValue("time column", "date"));
+    expectFieldValue("value column", "vix");
     fireEvent.click(screen.getByLabelText("confirm drop missing values"));
     fireEvent.click(screen.getByLabelText("confirm transform"));
-    expect(screen.getByTestId("genesis-save-model")).toBeEnabled();
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    expect(getByTestId("genesis-save-model")).toBeEnabled();
+    clickByTestId("genesis-save-model");
 
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
     expect(patch.mock.calls[1]?.[3]).toMatchObject({
@@ -392,16 +407,8 @@ describe("GenesisWizard", () => {
   });
 
   it("creates a genesis draft, patches table/model nodes, then validates and executes as genesis", async () => {
-    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
-    vi.spyOn(api, "previewFile").mockResolvedValue(preview());
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({
-      sha256: sha,
-      filename: "data.csv",
-    });
-    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
-    vi.spyOn(api, "patchDraftNode")
-      .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"))
-      .mockResolvedValueOnce(draftResponse("h3", "configured", "configured"));
+    mockGenesisUpload();
+    mockTableAndModelPatches();
     vi.spyOn(api, "validatePipelineDraft").mockResolvedValue({
       ok: true,
       status: "valid",
@@ -437,7 +444,7 @@ describe("GenesisWizard", () => {
     render(
       <GenesisWizard
         projectRoot="/proj"
-        onClose={() => {}}
+       
         onDraftUpdated={onDraftUpdated}
         onDraftValidated={onDraftValidated}
         onDraftExecuting={onDraftExecuting}
@@ -445,9 +452,7 @@ describe("GenesisWizard", () => {
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["y,x\n1,2"], "data.csv", { type: "text/csv" })] },
-    });
+    chooseDataset("y,x\n1,2", "data.csv");
 
     await waitFor(() =>
       expect(api.createGenesisDraft).toHaveBeenCalledWith("/proj", {
@@ -458,12 +463,12 @@ describe("GenesisWizard", () => {
       }),
     );
     expect(onDraftUpdated).toHaveBeenCalledWith(draftResponse("h1"));
-    expect(screen.getByLabelText("dependent variable")).toHaveValue("y");
-    expect(screen.getByLabelText("independent variables")).toHaveValue("x");
-    expect(screen.getByText(/Treat rows as variables and columns as observations/i)).toBeInTheDocument();
-    expect(screen.getByText(/Use the column cards below to add or remove x variables/i)).toBeInTheDocument();
+    expectFieldValue("dependent variable", "y");
+    expectFieldValue("independent variables", "x");
+    expectText(/Treat rows as variables and columns as observations/i);
+    expectText(/Use the column cards below to add or remove x variables/i);
 
-    fireEvent.click(screen.getByTestId("genesis-save-table"));
+    clickByTestId("genesis-save-table");
     await waitFor(() =>
       expect(api.patchDraftNode).toHaveBeenNthCalledWith(1, "/proj", "draft_g1", "table_1", {
         params: { sheet_name: "Sheet1", transpose: false },
@@ -471,17 +476,15 @@ describe("GenesisWizard", () => {
       }),
     );
 
-    fireEvent.change(screen.getByLabelText("model type"), {
-      target: { value: "ols" },
-    });
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("model type", "ols");
+    clickByTestId("genesis-save-model");
     await waitFor(() =>
       expect(api.patchDraftNode).toHaveBeenNthCalledWith(2, "/proj", "draft_g1", "model_1", {
         params: { model_type: "ols", y: "y", x: ["x"], covariance: "robust" },
       }),
     );
 
-    fireEvent.click(screen.getByTestId("genesis-run"));
+    clickByTestId("genesis-run");
     await waitFor(() =>
       expect(api.validatePipelineDraft).toHaveBeenCalledWith(
         "/proj",
@@ -499,13 +502,7 @@ describe("GenesisWizard", () => {
   });
 
   it("explicitly clears a previously saved analysis weight when the UI selects none", async () => {
-    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
-    vi.spyOn(api, "previewFile").mockResolvedValue(preview());
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({
-      sha256: sha,
-      filename: "data.csv",
-    });
-    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
+    mockGenesisUpload();
     const savedWithWeight = draftResponse("h3", "configured", "configured");
     const modelNode = savedWithWeight.draft.graph.nodes.find(
       (node) => node.node_id === "model_1" && node.node_type === "model",
@@ -525,24 +522,16 @@ describe("GenesisWizard", () => {
       .mockResolvedValueOnce(savedWithWeight)
       .mockResolvedValueOnce(savedWithWeight);
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["y,x\n1,2"], "data.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("y,x\n1,2", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
-    fireEvent.change(screen.getByLabelText("model type"), {
-      target: { value: "ols" },
-    });
-    fireEvent.change(screen.getByLabelText("analysis weight"), {
-      target: { value: "x" },
-    });
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("model type", "ols");
+    changeField("analysis weight", "x");
+    clickByTestId("genesis-save-model");
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(2));
-    fireEvent.change(screen.getByLabelText("analysis weight"), {
-      target: { value: "" },
-    });
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("analysis weight", "");
+    clickByTestId("genesis-save-model");
 
     await waitFor(() =>
       expect(api.patchDraftNode).toHaveBeenNthCalledWith(
@@ -564,15 +553,12 @@ describe("GenesisWizard", () => {
       columnCount: 3,
       columns: [
         ...preview().columns,
-        { name: "marketing_spend", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "x" },
+        columnFixture("marketing_spend", "numeric", 3, "x"),
       ],
       previewRows: [{ y: 1, x: 2, marketing_spend: 7 }],
       suggestedX: ["x"],
     });
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({
-      sha256: sha,
-      filename: "data.csv",
-    });
+    vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "data.csv" });
     vi.spyOn(api, "createGenesisDraft").mockResolvedValue(
       draftResponse("h1", "pending", "pending"),
     );
@@ -580,19 +566,15 @@ describe("GenesisWizard", () => {
     render(
       <GenesisWizard
         projectRoot="/proj"
-        onClose={() => {}}
+       
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["y,x,marketing_spend\n1,2,7"], "data.csv", { type: "text/csv" })] },
-    });
+    chooseDataset("y,x,marketing_spend\n1,2,7", "data.csv");
 
     expect(await screen.findByLabelText("column selector")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("column-x-marketing_spend"));
-    expect(screen.getByLabelText("independent variables")).toHaveValue(
-      "x, marketing_spend",
-    );
+    clickByTestId("column-x-marketing_spend");
+    expectFieldValue("independent variables", "x, marketing_spend");
   });
 
   it("patches bound LMM options from the genesis model step", async () => {
@@ -600,11 +582,11 @@ describe("GenesisWizard", () => {
       ...preview(),
       columnCount: 5,
       columns: [
-        { name: "participant_id", dtype: "string", missingRate: 0, uniqueCount: 3, suggestedRole: "id" },
-        { name: "week", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "time" },
-        { name: "arm", dtype: "string", missingRate: 0, uniqueCount: 2, suggestedRole: "x" },
-        { name: "baseline_score", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "x" },
-        { name: "score", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "y" },
+        columnFixture("participant_id", "string", 3, "id"),
+        columnFixture("week", "numeric", 3, "time"),
+        columnFixture("arm", "string", 2, "x"),
+        columnFixture("baseline_score", "numeric", 3, "x"),
+        columnFixture("score", "numeric", 3, "y"),
       ],
       previewRows: [{ participant_id: "p1", week: 1, arm: "control", baseline_score: 10, score: 11 }],
       suggestedY: "score",
@@ -614,26 +596,20 @@ describe("GenesisWizard", () => {
     vi.spyOn(api, "previewFile").mockResolvedValue(lmmPreview);
     vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "data.csv" });
     vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
-    vi.spyOn(api, "patchDraftNode")
-      .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"))
-      .mockResolvedValueOnce(draftResponse("h3", "configured", "configured"));
+    mockTableAndModelPatches();
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["score\n11"], "data.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("score\n11", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
 
-    fireEvent.change(screen.getByLabelText("model type"), {
-      target: { value: "linear_mixed_effects" },
-    });
+    changeField("model type", "linear_mixed_effects");
     expect(screen.queryByLabelText("covariance")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("LMM subject"), { target: { value: "participant_id" } });
-    fireEvent.change(screen.getByLabelText("LMM time"), { target: { value: "week" } });
-    fireEvent.change(screen.getByLabelText("LMM group"), { target: { value: "arm" } });
+    changeField("LMM subject", "participant_id");
+    changeField("LMM time", "week");
+    changeField("LMM group", "arm");
     fireEvent.click(screen.getByLabelText("LMM random slope"));
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    clickByTestId("genesis-save-model");
 
     await waitFor(() =>
       expect(api.patchDraftNode).toHaveBeenNthCalledWith(2, "/proj", "draft_g1", "model_1", {
@@ -658,10 +634,10 @@ describe("GenesisWizard", () => {
       ...preview(),
       columnCount: 4,
       columns: [
-        { name: "wage", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "y" },
-        { name: "age", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "x" },
-        { name: "educ", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "x" },
-        { name: "distance_college", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "x" },
+        columnFixture("wage", "numeric", 3, "y"),
+        columnFixture("age", "numeric", 3, "x"),
+        columnFixture("educ", "numeric", 3, "x"),
+        columnFixture("distance_college", "numeric", 3, "x"),
       ],
       previewRows: [{ wage: 10, age: 30, educ: 12, distance_college: 5 }],
       suggestedY: "wage",
@@ -669,10 +645,7 @@ describe("GenesisWizard", () => {
     };
     vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
     vi.spyOn(api, "previewFile").mockResolvedValue(ivPreview);
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({
-      sha256: sha,
-      filename: "data.csv",
-    });
+    vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "data.csv" });
     vi.spyOn(api, "createGenesisDraft").mockResolvedValue({
       ...draftResponse("h1"),
       draft: {
@@ -689,34 +662,24 @@ describe("GenesisWizard", () => {
         },
       },
     });
-    vi.spyOn(api, "patchDraftNode")
-      .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"))
-      .mockResolvedValueOnce(draftResponse("h3", "configured", "configured"));
+    mockTableAndModelPatches();
 
     render(
       <GenesisWizard
         projectRoot="/proj"
-        onClose={() => {}}
+       
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["wage,age,educ,distance_college\n10,30,12,5"], "data.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    chooseDataset("wage,age,educ,distance_college\n10,30,12,5", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
 
-    fireEvent.change(screen.getByLabelText("model type"), {
-      target: { value: "iv_2sls" },
-    });
+    changeField("model type", "iv_2sls");
     expect(screen.getByLabelText("IV settings")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("role-educ"), {
-      target: { value: "endog" },
-    });
-    fireEvent.change(screen.getByLabelText("role-distance_college"), {
-      target: { value: "instrument" },
-    });
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("role-educ", "endog");
+    changeField("role-distance_college", "instrument");
+    clickByTestId("genesis-save-model");
 
     await waitFor(() =>
       expect(api.patchDraftNode).toHaveBeenNthCalledWith(2, "/proj", "draft_g1", "model_1", {
@@ -771,21 +734,19 @@ describe("GenesisWizard", () => {
     vi.spyOn(api, "getPipelineDraft").mockResolvedValue(ivDraft);
     const patchSpy = vi.spyOn(api, "patchDraftNode").mockResolvedValue(ivDraft);
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
+    render(<GenesisWizard projectRoot="/proj" />);
 
     fireEvent.click(
-      await screen.findByRole("button", { name: "Resume" }),
+      await findButton("Resume"),
     );
     // The IV role picker must show the saved assignment (endog/instrument
     // restored, and those columns folded back into the UI X list).
     await waitFor(() =>
-      expect(screen.getByLabelText("role-educ")).toHaveValue("endog"),
+      expectFieldValue("role-educ", "endog"),
     );
-    expect(screen.getByLabelText("role-distance_college")).toHaveValue(
-      "instrument",
-    );
+    expectFieldValue("role-distance_college", "instrument");
 
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    clickByTestId("genesis-save-model");
     await waitFor(() =>
       expect(patchSpy).toHaveBeenCalledWith("/proj", "draft_g1", "model_1", {
         params: {
@@ -824,10 +785,10 @@ describe("GenesisWizard", () => {
     vi.spyOn(api, "getPipelineDraft").mockResolvedValue(csvDraft);
     const patchSpy = vi.spyOn(api, "patchDraftNode").mockResolvedValue(csvDraft);
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
+    render(<GenesisWizard projectRoot="/proj" />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
-    const saveTable = await screen.findByTestId("genesis-save-table");
+    fireEvent.click(await findButton("Resume"));
+    const saveTable = await findByTestId("genesis-save-table");
     expect(saveTable).toBeEnabled();
     fireEvent.click(saveTable);
 
@@ -840,32 +801,22 @@ describe("GenesisWizard", () => {
   });
 
   it("patches covariance for ordinary regression genesis models", async () => {
-    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
-    vi.spyOn(api, "previewFile").mockResolvedValue(preview());
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({
-      sha256: sha,
-      filename: "data.csv",
-    });
-    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
-    vi.spyOn(api, "patchDraftNode")
-      .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"))
-      .mockResolvedValueOnce(draftResponse("h3", "configured", "configured"));
+    mockGenesisUpload();
+    mockTableAndModelPatches();
 
     render(
       <GenesisWizard
         projectRoot="/proj"
-        onClose={() => {}}
+       
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["y,x\n1,2"], "data.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    chooseDataset("y,x\n1,2", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
 
     expect(screen.getByLabelText("covariance")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    clickByTestId("genesis-save-model");
 
     await waitFor(() =>
       expect(api.patchDraftNode).toHaveBeenNthCalledWith(2, "/proj", "draft_g1", "model_1", {
@@ -880,31 +831,23 @@ describe("GenesisWizard", () => {
   });
 
   it("blocks incomplete prediction settings like legacy Submit", async () => {
-    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
-    vi.spyOn(api, "previewFile").mockResolvedValue(preview());
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({
-      sha256: sha,
-      filename: "data.csv",
-    });
-    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
+    mockGenesisUpload();
     vi.spyOn(api, "patchDraftNode")
       .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"));
 
     render(
       <GenesisWizard
         projectRoot="/proj"
-        onClose={() => {}}
+       
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["y,x\n1,2"], "data.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    chooseDataset("y,x\n1,2", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByLabelText("prediction"));
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    clickByTestId("genesis-save-model");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /algorithm/,
@@ -917,10 +860,10 @@ describe("GenesisWizard", () => {
       ...preview(),
       columnCount: 4,
       columns: [
-        { name: "duration", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "y" },
-        { name: "event", dtype: "numeric", missingRate: 0, uniqueCount: 2, suggestedRole: "x" },
-        { name: "group", dtype: "string", missingRate: 0, uniqueCount: 2, suggestedRole: "x" },
-        { name: "age", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "x" },
+        columnFixture("duration", "numeric", 3, "y"),
+        columnFixture("event", "numeric", 2, "x"),
+        columnFixture("group", "string", 2, "x"),
+        columnFixture("age", "numeric", 3, "x"),
       ],
       previewRows: [{ duration: 10, event: 1, group: "A", age: 40 }],
       suggestedY: "duration",
@@ -948,24 +891,16 @@ describe("GenesisWizard", () => {
       .mockResolvedValueOnce(withColumns(draftResponse("h2", "configured", "pending")))
       .mockResolvedValueOnce(withColumns(draftResponse("h3", "configured", "configured")));
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["duration,event,group,age\n10,1,A,40"], "survival.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("duration,event,group,age\n10,1,A,40", "survival.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
 
-    fireEvent.change(screen.getByLabelText("model type"), {
-      target: { value: "survival_cox" },
-    });
+    changeField("model type", "survival_cox");
     expect(screen.getByLabelText("survival event column")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("survival event column"), {
-      target: { value: "event" },
-    });
-    fireEvent.change(screen.getByLabelText("survival group column"), {
-      target: { value: "group" },
-    });
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("survival event column", "event");
+    changeField("survival group column", "group");
+    clickByTestId("genesis-save-model");
 
     await waitFor(() =>
       expect(api.patchDraftNode).toHaveBeenNthCalledWith(2, "/proj", "draft_g1", "model_1", {
@@ -985,29 +920,18 @@ describe("GenesisWizard", () => {
   });
 
   it("persists quantile defaults and bootstrap configuration", async () => {
-    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
-    vi.spyOn(api, "previewFile").mockResolvedValue(preview());
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "data.csv" });
-    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
-    vi.spyOn(api, "patchDraftNode")
-      .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"))
-      .mockResolvedValueOnce(draftResponse("h3", "configured", "configured"));
+    mockGenesisUpload();
+    mockTableAndModelPatches();
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["y,x\n1,2"], "data.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("y,x\n1,2", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
 
-    fireEvent.change(screen.getByLabelText("model type"), {
-      target: { value: "quantile_regression" },
-    });
-    expect(screen.getByLabelText("quantiles")).toHaveValue("0.25, 0.5, 0.75");
-    fireEvent.change(screen.getByLabelText("bootstrap reps"), {
-      target: { value: "200" },
-    });
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("model type", "quantile_regression");
+    expectFieldValue("quantiles", "0.25, 0.5, 0.75");
+    changeField("bootstrap reps", "200");
+    clickByTestId("genesis-save-model");
 
     await waitFor(() =>
       expect(api.patchDraftNode).toHaveBeenNthCalledWith(2, "/proj", "draft_g1", "model_1", {
@@ -1027,17 +951,12 @@ describe("GenesisWizard", () => {
   });
 
   it("keeps ordinal and multinomial model families selectable with options", async () => {
-    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
-    vi.spyOn(api, "previewFile").mockResolvedValue(preview());
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "data.csv" });
-    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
+    mockGenesisUpload();
     vi.spyOn(api, "patchDraftNode").mockResolvedValue(draftResponse("h2", "configured", "pending"));
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["y,x\n1,2"], "data.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("y,x\n1,2", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
 
     const modelSelect = screen.getByLabelText("model type");
@@ -1045,13 +964,9 @@ describe("GenesisWizard", () => {
     expect(screen.getByRole("option", { name: "Multinomial logit" })).toBeInTheDocument();
 
     fireEvent.change(modelSelect, { target: { value: "ordinal_logit" } });
-    expect(screen.getByLabelText("ordinal model options")).toHaveValue(
-      '{"optimizer":"bfgs","maxiter":500}',
-    );
+    expectFieldValue("ordinal model options", '{"optimizer":"bfgs","maxiter":500}');
     fireEvent.change(modelSelect, { target: { value: "multinomial_logit" } });
-    expect(screen.getByLabelText("multinomial model options")).toHaveValue(
-      '{"maxiter":500}',
-    );
+    expectFieldValue("multinomial model options", '{"maxiter":500}');
   });
 
   it("patches dCDH and prediction params with the same field names as legacy Submit", async () => {
@@ -1059,12 +974,12 @@ describe("GenesisWizard", () => {
       ...preview(),
       columnCount: 6,
       columns: [
-        { name: "sales", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "y" },
-        { name: "price", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "x" },
-        { name: "firm", dtype: "string", missingRate: 0, uniqueCount: 3, suggestedRole: "id" },
-        { name: "year", dtype: "numeric", missingRate: 0, uniqueCount: 3, suggestedRole: "time" },
-        { name: "treated", dtype: "numeric", missingRate: 0, uniqueCount: 2, suggestedRole: "x" },
-        { name: "market", dtype: "string", missingRate: 0, uniqueCount: 2, suggestedRole: "x" },
+        columnFixture("sales", "numeric", 3, "y"),
+        columnFixture("price", "numeric", 3, "x"),
+        columnFixture("firm", "string", 3, "id"),
+        columnFixture("year", "numeric", 3, "time"),
+        columnFixture("treated", "numeric", 2, "x"),
+        columnFixture("market", "string", 2, "x"),
       ],
       previewRows: [{ sales: 1, price: 2, firm: "a", year: 2020, treated: 0, market: "n" }],
       suggestedY: "sales",
@@ -1072,66 +987,35 @@ describe("GenesisWizard", () => {
     };
     vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
     vi.spyOn(api, "previewFile").mockResolvedValue(dcdhPreview);
-    vi.spyOn(api, "uploadDataset").mockResolvedValue({
-      sha256: sha,
-      filename: "data.csv",
-    });
+    vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "data.csv" });
     vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("h1"));
-    vi.spyOn(api, "patchDraftNode")
-      .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"))
-      .mockResolvedValueOnce(draftResponse("h3", "configured", "configured"));
+    mockTableAndModelPatches();
 
     render(
       <GenesisWizard
         projectRoot="/proj"
-        onClose={() => {}}
+       
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["sales,price,firm,year,treated,market\n1,2,a,2020,0,n"], "data.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    chooseDataset("sales,price,firm,year,treated,market\n1,2,a,2020,0,n", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
 
-    fireEvent.change(screen.getByLabelText("model type"), {
-      target: { value: "dcdh" },
-    });
-    fireEvent.change(screen.getByLabelText("dcdh-entity"), {
-      target: { value: "firm" },
-    });
-    fireEvent.change(screen.getByLabelText("dcdh-time"), {
-      target: { value: "year" },
-    });
-    fireEvent.change(screen.getByLabelText("dcdh-treatment-path"), {
-      target: { value: "treated" },
-    });
-    fireEvent.change(screen.getByLabelText("dcdh-cluster-var"), {
-      target: { value: "market" },
-    });
-    fireEvent.change(screen.getByLabelText("frequency weight"), {
-      target: { value: "price" },
-    });
-    fireEvent.change(screen.getByLabelText("analysis weight"), {
-      target: { value: "treated" },
-    });
-    fireEvent.change(screen.getByLabelText("sampling weight"), {
-      target: { value: "market" },
-    });
+    changeField("model type", "dcdh");
+    changeField("dcdh-entity", "firm");
+    changeField("dcdh-time", "year");
+    changeField("dcdh-treatment-path", "treated");
+    changeField("dcdh-cluster-var", "market");
+    changeField("frequency weight", "price");
+    changeField("analysis weight", "treated");
+    changeField("sampling weight", "market");
     fireEvent.click(screen.getByLabelText("prediction"));
-    fireEvent.change(screen.getByLabelText("algorithm"), {
-      target: { value: "prediction_ridge" },
-    });
-    fireEvent.change(screen.getByLabelText("cv_folds"), {
-      target: { value: "7" },
-    });
-    fireEvent.change(screen.getByLabelText("data structure"), {
-      target: { value: "iid" },
-    });
-    fireEvent.change(screen.getByLabelText("sampling"), {
-      target: { value: "smote" },
-    });
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("algorithm", "prediction_ridge");
+    changeField("cv_folds", "7");
+    changeField("data structure", "iid");
+    changeField("sampling", "smote");
+    clickByTestId("genesis-save-model");
 
     await waitFor(() =>
       expect(api.patchDraftNode).toHaveBeenNthCalledWith(2, "/proj", "draft_g1", "model_1", {
@@ -1176,19 +1060,17 @@ describe("GenesisWizard exposes the v1.8.7 declarations", () => {
     const patch = vi.spyOn(api, "patchDraftNode")
       .mockResolvedValue(draftResponse("h2", "configured", "pending"));
 
-    render(<GenesisWizard projectRoot="/proj" onClose={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Dataset file"), {
-      target: { files: [new File(["y,x\n1,2\n3,4"], "d.csv", { type: "text/csv" })] },
-    });
-    fireEvent.click(await screen.findByTestId("genesis-save-table"));
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("y,x\n1,2\n3,4", "d.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
     await waitFor(() => expect(patch).toHaveBeenCalled());
   }
 
   it("persists NB1 options from the current genesis path", async () => {
     await reachModelStep();
-    fireEvent.change(screen.getByLabelText("model type"), {target:{value:"negative_binomial"}});
-    fireEvent.change(screen.getByLabelText("Dispersion"), {target:{value:"constant"}});
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("model type", "negative_binomial");
+    changeField("Dispersion", "constant");
+    clickByTestId("genesis-save-model");
     await waitFor(()=>expect(api.patchDraftNode).toHaveBeenLastCalledWith(
       "/proj","draft_g1","model_1",{params:expect.objectContaining({
         model_type:"negative_binomial",model_options:{dispersion:"constant"}})}));
@@ -1196,11 +1078,11 @@ describe("GenesisWizard exposes the v1.8.7 declarations", () => {
 
   it("blocks missing GLM alpha then saves the explicit value", async () => {
     await reachModelStep();
-    fireEvent.change(screen.getByLabelText("model type"), {target:{value:"glm:negative_binomial"}});
-    expect(screen.getByTestId("genesis-save-model")).toBeDisabled();
+    changeField("model type", "glm:negative_binomial");
+    expect(getByTestId("genesis-save-model")).toBeDisabled();
     expect(screen.getByRole("alert")).toHaveTextContent("explicit finite positive alpha");
-    fireEvent.change(screen.getByLabelText("Fixed alpha"), {target:{value:"1"}});
-    fireEvent.click(screen.getByTestId("genesis-save-model"));
+    changeField("Fixed alpha", "1");
+    clickByTestId("genesis-save-model");
     await waitFor(()=>expect(api.patchDraftNode).toHaveBeenLastCalledWith(
       "/proj","draft_g1","model_1",{params:expect.objectContaining({
         model_type:"glm:negative_binomial",model_options:{alpha:1}})}));

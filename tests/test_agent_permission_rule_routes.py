@@ -1,4 +1,5 @@
 """A broken permission document must never become an unrestricted document."""
+from tests.operation_request_fixtures import assert_status
 from workbench.http import agent_turn_routes
 from workbench.http import agent_route_permissions, agent_route_runtime
 
@@ -33,14 +34,14 @@ def test_settings_save_rules_used_by_both_modes_and_keep_the_confirmation_floor(
     }
     with TestClient(app, base_url="http://127.0.0.1") as client:
         initial = client.get(PROJECT_PERMISSIONS, params=params)
-        assert initial.status_code == 200, initial.text
+        assert_status(initial, 200)
         assert initial.json()["rules"] == {"allow": [], "ask": [], "deny": []}
         assert not (project / "workbench").exists()
         response = client.put(
             PROJECT_PERMISSIONS, params=params,
             json={"expected_revision": initial.json()["revision"], "rules": document},
         )
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         assert response.json()["rules"] == document
         assert response.json()["revision"] != initial.json()["revision"]
         assert client.get(PROJECT_PERMISSIONS, params=params).json() == response.json()
@@ -61,14 +62,14 @@ def test_settings_refuse_to_overwrite_a_new_deny_at_a_stale_revision(tmp_path):
     permission_path.write_text("{}", encoding="utf-8")
     with TestClient(app, base_url="http://127.0.0.1") as client:
         loaded = client.get(PROJECT_PERMISSIONS, params=params)
-        assert loaded.status_code == 200, loaded.text
+        assert_status(loaded, 200)
         document = '{"deny":[{"class":"derive"}]}'
         permission_path.write_text(document, encoding="utf-8")
         response = client.put(
             PROJECT_PERMISSIONS, params=params,
             json={"expected_revision": loaded.json()["revision"], "rules": loaded.json()["rules"]},
         )
-        assert response.status_code == 409, response.text
+        assert_status(response, 409)
         assert response.json()["error"]["code"] == "AGENT_PERMISSION_RULES_CONFLICT"
         assert permission_path.read_text(encoding="utf-8") == document
 
@@ -108,12 +109,12 @@ def test_settings_refuse_invalid_rules_without_creating_a_file(tmp_path, rule):
     params = {"project_root": str(tmp_path)}
     with TestClient(app, base_url="http://127.0.0.1") as client:
         loaded = client.get(PROJECT_PERMISSIONS, params=params)
-        assert loaded.status_code == 200, loaded.text
+        assert_status(loaded, 200)
         response = client.put(
             PROJECT_PERMISSIONS, params=params,
             json={"expected_revision": loaded.json()["revision"], "rules": {"allow": [rule], "ask": [], "deny": []}},
         )
-        assert response.status_code == 422, response.text
+        assert_status(response, 422)
     assert not (tmp_path / "workbench").exists()
 
 
@@ -136,13 +137,16 @@ def test_settings_refuse_symlinks_to_permission_files_outside_the_project(tmp_pa
     params = {"project_root": str(project)}
     with TestClient(app, base_url="http://127.0.0.1") as client:
         loaded = client.get(PROJECT_PERMISSIONS, params=params)
-        assert loaded.status_code == 503, loaded.text
+        assert_status(loaded, 503)
         response = client.put(
             PROJECT_PERMISSIONS, params=params,
             json={"expected_revision": sha256(document.encode()).hexdigest(),
                   "rules": {"allow": [], "ask": [], "deny": []}},
         )
-        assert response.status_code == 503, response.text
+        assert_status(response, 503)
+    with pytest.raises(WorkbenchAPIError) as refused:
+        agent_route_permissions._project_permission_rules(project)
+    assert refused.value.code == "AGENT_PERMISSION_RULES_INVALID"
     assert outside_policy.read_text(encoding="utf-8") == document
 
 
@@ -154,13 +158,13 @@ def test_settings_do_not_replace_a_malformed_permission_file(tmp_path):
     permission_path.write_text(document, encoding="utf-8")
     with TestClient(app, base_url="http://127.0.0.1") as client:
         loaded = client.get(PROJECT_PERMISSIONS, params=params)
-        assert loaded.status_code == 503, loaded.text
+        assert_status(loaded, 503)
         response = client.put(
             PROJECT_PERMISSIONS, params=params,
             json={"expected_revision": sha256(document.encode()).hexdigest(),
                   "rules": {"allow": [], "ask": [], "deny": []}},
         )
-        assert response.status_code == 503, response.text
+        assert_status(response, 503)
     assert permission_path.read_text(encoding="utf-8") == document
 
 
@@ -192,12 +196,33 @@ def test_invalid_rules_stop_before_provider_or_session_mutation(tmp_path, monkey
             body["question"] = "Do not record or execute this request."
         response = client.post(f"/agent/sessions/{session}/{endpoint}",
                                params={"project_root": str(project)}, json=body)
-        assert response.status_code == 503, response.text
+        assert_status(response, 503)
         assert response.json()["error"]["code"] == "AGENT_PERMISSION_RULES_INVALID"
         assert {p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()} == before
         key = routes._active_turn_key(project, session)
         assert key not in routes.turn_registry.reserved
         assert key not in routes.turn_registry.tasks
+
+
+def test_project_policy_loads_without_an_agent_and_keeps_public_types(tmp_path):
+    import subprocess
+    import sys
+
+    code = """
+import sys
+from pathlib import Path
+from workbench import operation_approvals as policy
+
+root = Path(sys.argv[1])
+rules = policy.project_permission_rules(root)
+assert policy.permitted_reads((rules,), ["inspect"]) == {"inspect"}
+assert not any(m.startswith("workbench.agent") for m in sys.modules)
+from workbench.agent import permissions, permission_config
+for name in permissions.__all__:
+    assert getattr(permissions, name) is getattr(policy, name)
+assert permission_config.project_permission_rules is policy.project_permission_rules
+"""
+    subprocess.run([sys.executable, "-B", "-c", code, str(tmp_path)], check=True)
 
 
 def test_missing_permissions_are_empty_but_unreadable_or_non_file_are_errors(tmp_path, monkeypatch):
@@ -217,12 +242,14 @@ def test_missing_permissions_are_empty_but_unreadable_or_non_file_are_errors(tmp
     target = other / "workbench" / "agent-permissions.json"
     target.parent.mkdir(parents=True)
     target.write_text('{"deny":[{"class":"derive"}]}')
-    original = Path.read_text
-    def deny_read(self, *args, **kwargs):
-        if self == target:
+    import os
+
+    original = os.open
+    def deny_read(path, *args, **kwargs):
+        if path == target.name and kwargs.get("dir_fd") is not None:
             raise PermissionError("test denied read")
-        return original(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "read_text", deny_read)
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(os, "open", deny_read)
     with pytest.raises(WorkbenchAPIError) as unreadable:
         agent_route_permissions._project_permission_rules(other)
     assert unreadable.value.code == "AGENT_PERMISSION_RULES_INVALID"

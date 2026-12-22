@@ -2,16 +2,47 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ view_model.title }}</title>
     <style>
+      body { max-width: 68rem; margin: 3rem auto; padding: 0 1.25rem; color: #202124; font: 1rem/1.55 system-ui,sans-serif; }
+      h1,h2,h3 { line-height: 1.2; overflow-wrap: anywhere; }
+      h1 { font: clamp(1.55rem, 6vw, 2.2rem) Georgia,serif; }
+      body { container-type: inline-size; }
+      @container (max-width: 25rem) { h1 { font-size: 1.55rem; } h2 { font-size: 1.25rem; } }
+      section { margin: 1.8rem 0; overflow-x: auto; }
+      #abstract { border-left: .25rem solid #38576a; padding-left: 1rem; }
+      details { margin: 1rem 0; overflow-wrap: anywhere; }
       .critical-error { background: #fff0f0; border-left: 4px solid #e00; padding: 8px; margin: 4px 0; }
       .warning { background: #fff8f0; border-left: 4px solid #f80; padding: 8px; margin: 4px 0; }
       .caution { background: #fffff0; border-left: 4px solid #ee0; padding: 8px; margin: 4px 0; }
       .system-note { background: #f8f8f8; border-left: 4px solid #999; padding: 8px; margin: 4px 0; color: #666; }
       .fact-item { margin: 2px 0; }
+      .event-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,25rem),1fr)); gap: 1rem; }
+      .event-grid h3 { margin-bottom: .25rem; }
+      .event-grid figcaption { font-size: .9rem; }
+      @media (max-width: 32rem) { .event-grid .event-panel text { font-size: 19px; } }
+      .event-panel { margin: 1rem 0; max-width: 44rem; }
+      .event-panel svg { width: 100%; display: block; }
+      .event-panel text { font: 12px system-ui,sans-serif; fill: #344457; }
+      .event-panel .pointwise { stroke: #075c71; stroke-width: 4; }
+      .event-panel .simultaneous { stroke: #8598a3; stroke-width: 1.5; }
+      .event-panel circle { stroke: #173b48; stroke-width: 1.5; }
       table { border-collapse: collapse; width: 100%; }
+      #statistical-exploration td { white-space: nowrap; font-variant-numeric: tabular-nums; }
       th, td { border: 1px solid #ddd; padding: 6px; text-align: left; }
+      @media print {
+        #research-specifications { overflow: visible; }
+        #analysis-history-records::details-content { display: block; content-visibility: visible; }
+        #analysis-history-records tr { break-inside: avoid; }
+      }
       th { background: #f5f5f5; }
+      #regression-table caption { text-align: left; font-weight: 600; padding-bottom: .4rem; }
+      #regression-table caption, #regression-table th { overflow-wrap: anywhere; }
+      #regression-table .coefficient-grid { overflow-x: auto; }
+      #regression-table .coefficient-grid td:not(:first-child) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+      #regression-table .estimate-comparison { margin: .5rem 0; overflow-wrap: anywhere; }
+      @media print { #regression-table .coefficient-grid { overflow: visible; } }
     </style>
   </head>
   <body>
@@ -27,14 +58,231 @@
     </section>
     {% endif %}
 
+    {% macro number(value) -%}{{ "%.4g"|format(value) if value is number else "—" }}{%- endmacro %}
+    {% macro coefficient_p(cell) -%}
+      {%- if cell.p_value == 0 -%}{{ cell.p_value_display or "< 0.001" }}
+      {%- else -%}{{ number(cell.p_value) }}{%- endif -%}
+    {%- endmacro %}
+    {% macro model_name(model) -%}
+      {%- if ":" in model.id -%}
+        {{ model.label|replace(" (" ~ model.id.split(":", 1)[0] ~ ")", "", 1) }}
+      {%- else -%}{{ model.label }}{%- endif -%}
+    {%- endmacro %}
+    {% macro column_definition(model) -%}
+      {%- if model.same_settings_as %}Same fit and inference settings as Model {{ model.same_settings_as }}
+      {%- elif model.same_fit_as %}Same fit settings as Model {{ model.same_fit_as }}, different inference
+      {%- else %}{{ model_name(model) }}{% endif -%}
+      {% if model.outcome %} · Outcome: {{ model.outcome }}{% endif -%}
+      {% if model.nobs is number %} · {{ model.nobs }} {% if model.nobs_basis == "units" %}units{% if model.n_rows is number %}, {{ model.n_rows }} rows{% endif %}{% else %}observations{% endif %}{% endif -%}
+      {% if model.covariance_estimator %} · {{ model.covariance_estimator }}{% endif -%}
+    {%- endmacro %}
+    {% macro linked_estimate(cell) -%}
+      {%- if cell.source_id and cell.report_source_anchor -%}
+      <a href="#{{ cell.report_source_anchor }}">{{ number(cell.estimate) }}</a>
+      {%- else -%}{{ number(cell.estimate) }}{%- endif -%}
+    {%- endmacro %}
+    {% macro interval(cell) -%}
+      {%- if cell.ci_lower is number and cell.ci_upper is number -%}
+        {{ number(cell.ci_lower) }} to {{ number(cell.ci_upper) }}
+      {%- elif cell.confidence_interval is sequence and cell.confidence_interval is not string and cell.confidence_interval|length == 2 -%}
+        {{ number(cell.confidence_interval[0]) }} to {{ number(cell.confidence_interval[1]) }}
+      {%- else -%}—{%- endif -%}
+    {%- endmacro %}
+    {% set result_tables = view_model.exploration.tables if view_model.exploration else [] %}
+    {% set event_tables = result_tables | selectattr("kind", "defined") | selectattr("kind", "equalto", "event_study") | list %}
+    {% set effect_tables = result_tables | selectattr("kind", "defined") | selectattr("kind", "equalto", "margins") | list %}
+    <section id="abstract">
+      <h2>Abstract</h2>
+      {% if view_model.critical_errors %}
+      <p>The recorded blockers limit interpretation of the estimates in this report.</p>
+      {% elif view_model.probability_change_rows %}
+      {% set row = view_model.probability_change_rows[0] %}
+      <p>Across {{ row.nobs }} fitted observations{% if view_model.probability_change_rows|length > 1 %} for {{ row.model }} (Source 1){% endif %}, the average predicted probability of {{ row.outcome }} was {{ row.direction }} after shifting {{ row.variable }} by {{ row.shift }} at each observation and keeping the other predictors at their observed values (change {{ row.estimate }} percentage points, SE {{ row.se }} percentage points{% if row.interval %}, {{ row.interval }}{% endif %}).</p>
+      <p>This model-based association alone cannot establish a causal effect.</p>
+      {% elif event_tables %}
+      {% for table in event_tables %}
+      <p><a href="#event-table-{{ loop.index }}">{{ table.title }}</a>{% if table.overall and table.overall.estimate is number %} estimated an overall average effect on treated units of <strong>{{ "%.6g"|format(table.overall.estimate) }}</strong>{% if table.overall.pointwise_ci and table.overall.pointwise_ci|length == 2 and table.overall.pointwise_ci[0] is number and table.overall.pointwise_ci[1] is number %} ({{ "%.3g%% "|format(table.confidence_level * 100) if table.confidence_level is number }}CI {{ "%.6g"|format(table.overall.pointwise_ci[0]) }} to {{ "%.6g"|format(table.overall.pointwise_ci[1]) }}){% endif %}{% else %} reported event-time estimates{% endif %}.</p>
+      {% if table.pretrend_summary %}<p>{{ table.pretrend_summary }}</p>{% endif %}
+      {% endfor %}
+      {% elif view_model.regression_table and view_model.regression_table.models %}
+      {% set models = view_model.regression_table.models %}
+      {% set terms_per_model = 2 if models|length == 1 else 1 %}
+      {% for model in (models | rejectattr("same_settings_as") | list)[:2] %}
+      <p>{{ column_definition(model) }}.</p>
+      {% if model.model_type == "logit" %}<p>Coefficients describe the log-odds of the modeled event. The corresponding probability change depends on the starting probability.</p>{% endif %}
+      {% set shown = namespace(count=0) %}
+      {% for row in view_model.regression_table.rows %}
+      {% set cell = row.models.get(model.id) %}
+      {% if shown.count < terms_per_model and row.term|lower not in ["intercept", "_cons", "const"] and cell and cell.estimate is number %}
+      <p>The fitted coefficient for <strong>{{ row.label }}</strong> was <strong>{{ linked_estimate(cell) }}</strong>{% if interval(cell) != "—" %} ({{ model.confidence_label or "CI" }} {{ interval(cell) }}){% endif %}{% if cell.p_value is number %}, p {{ coefficient_p(cell) }}{% endif %}.</p>
+      {% set shown.count = shown.count + 1 %}
+      {% endif %}
+      {% endfor %}
+      {% endfor %}
+      {% if models|length > 2 and view_model.regression_table.rows %}
+      <p><a href="#regression-table">Estimates for all {{ models|length }} models</a></p>
+      {% endif %}
+      {% elif view_model.statistical_evidence and view_model.statistical_evidence.results %}
+      {% set test = view_model.statistical_evidence.results[0] %}
+      <p>The registered {{ test.test_type }} result{% if test.statistic is number %} had statistic {{ number(test.statistic) }}{% endif %}{% if test.p_value is number %} (p {{ number(test.p_value) }}){% endif %}.</p>
+      {% elif view_model.coefficient_interpretations %}
+      <p>{{ view_model.coefficient_interpretations[0].text }}</p>
+      {% else %}
+      <p>No model coefficient or registered test result is available to summarize.</p>
+      {% endif %}
+    </section>
+
+    {% if view_model.probability_change_rows %}
+    <section id="observed-probability-changes">
+      <h2>Average probability change</h2>
+      {% set has_interval = view_model.probability_change_rows|selectattr("interval")|list|length > 0 %}
+      <table>
+        <thead><tr><th>Model</th><th>Modeled event</th><th>Predictor</th><th>Shift</th><th>Change (percentage points)</th><th>SE (percentage points)</th><th>Observations</th>{% if has_interval %}<th>Pointwise confidence interval</th>{% endif %}</tr></thead>
+        <tbody>{% for row in view_model.probability_change_rows %}
+          <tr data-source-run="{{ row.source_run }}" data-source-artifact="{{ row.artifact }}"><td>{{ row.model }}{% if view_model.probability_change_rows|length > 1 %}<br><small>Source {{ loop.index }}</small>{% endif %}</td><td>{{ row.outcome }}</td><td>{{ row.variable }}</td><td>{{ row.shift }}</td><td>{{ row.estimate }}</td><td>{{ row.se }}</td><td>{{ row.nobs }}</td>{% if has_interval %}<td>{{ row.interval or "—" }}</td>{% endif %}</tr>
+        {% endfor %}</tbody>
+      </table>
+    </section>
+    <details id="facts">
+      <summary>Data and methods</summary>
+      <ul>
+        {% for row in view_model.probability_change_rows %}
+        <li>Source {{ loop.index }} · {{ row.model }} · fit run {{ row.fit_run }} · contrast {{ row.artifact }} in run {{ row.source_run }}</li>
+        {% endfor %}
+        {% for fact in view_model.facts %}
+        <li class="fact-item">{{ fact }}</li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+
+    {% if view_model.regression_table and view_model.regression_table.rows %}
+    <section id="regression-table" aria-label="Regression Table">
+      <h2>Regression Table</h2>
+      <p>Significance: {{ view_model.regression_table.significance.legend }}</p>
+      {% set models = view_model.regression_table.models %}
+      <div class="coefficient-grid">
+      <table>
+        {% if models|length == 1 %}<caption>{{ column_definition(models[0]) }}</caption>{% endif %}
+        {% if models|length > 1 %}
+        <colgroup span="1"></colgroup>
+        {% for model in models %}<colgroup span="4"></colgroup>{% endfor %}
+        {% endif %}
+        <thead>
+          {% if models|length > 1 %}
+          <tr>
+            <th scope="col" rowspan="2">Term</th>
+            {% for model in models %}
+            <th scope="colgroup" colspan="4">Model {{ loop.index }} · {{ column_definition(model) }}</th>
+            {% endfor %}
+          </tr>
+          {% endif %}
+          <tr>
+            {% if models|length <= 1 %}<th scope="col">Term</th>{% endif %}
+            {% for model in models %}
+            <th scope="col">Estimate</th>
+            <th scope="col">Std. error</th>
+            <th scope="col">p-value</th>
+            <th scope="col">{{ model.confidence_label or "Confidence interval" }}</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in view_model.regression_table.rows %}
+          <tr>
+            <td>{{ row.label }}</td>
+            {% for model in view_model.regression_table.models %}
+            {% set cell = row.models.get(model.id) %}
+            {% if cell %}
+            <td>
+              {{ linked_estimate(cell) }}{% if cell.significance %} {{ cell.significance }}{% endif %}
+              {% if cell.fmi is defined %}<br><small>df {{ "%.1f"|format(cell.df) if cell.df is not none else "∞" }} · FMI {{ "%.3f"|format(cell.fmi) }}</small>{% endif %}
+            </td>
+            <td>{{ number(cell.std_error) }}</td>
+            <td>{{ coefficient_p(cell) }}</td>
+            <td>{{ interval(cell) }}</td>
+            {% else %}
+            <td>—</td><td>—</td><td>—</td><td>—</td>
+            {% endif %}
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% for row in view_model.regression_table.rows if row.comparison %}
+      <p class="estimate-comparison"><strong>{{ row.label }}</strong> · {{ row.comparison }}</p>
+      {% endfor %}
+      {% for model in view_model.regression_table.models %}
+      {% if model.numerical_engine_version or (view_model.model_versions and model.id in view_model.model_versions) %}
+      {% set receipt = model if model.numerical_engine_version else view_model.model_versions[model.id] %}
+      <p><strong>Model {{ loop.index }}</strong> · Engine requested: {{ receipt.requested_engine_version }} · Numerical engine used: {{ receipt.numerical_engine_version }} · Inference policy: {{ receipt.inference_policy_version }}{% if receipt.engine_fallback_reason %} · Fallback reason: {{ receipt.engine_fallback_reason }}{% endif %}</p>
+      {% if model.id == "poisson_1" and receipt.inference_policy_version == "v2" %}
+      <p>Poisson standard errors use a unit-scale HC0 sandwich covariance computed from independent observation scores. Coefficient tests use the standard normal distribution. See Cameron and Trivedi, <em>Regression Analysis of Count Data</em>, 2nd ed. (2013).</p>
+      {% endif %}
+      {% endif %}
+      {% endfor %}
+      {% set grouped = view_model.regression_table.models | selectattr("by_group") | list %}
+      {% if grouped %}
+      <p>Estimated separately for each group of {{ grouped[0].by_group.column }} ({{ grouped | length }} of {{ grouped[0].by_group.n_groups }} groups). Coefficients side by side are not a test of a difference between groups.{% for item in grouped[0].by_group.not_estimable or [] %} Group {{ item.key }} ({{ item.nobs }} rows) was not estimated: {{ item.reason }}{% endfor %}</p>
+      {% endif %}
+      {% for model in view_model.regression_table.models if model.multiple_imputation %}
+      <p>{{ model.label }}: estimates pooled from m = {{ model.multiple_imputation.m }} imputed datasets by Rubin's rules, with Barnard–Rubin degrees of freedom (df) per coefficient; FMI is the fraction of missing information. Fit statistics such as R² describe a single imputed dataset and are not reported.</p>
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    {% if view_model.exploration and view_model.exploration.tables %}
+    <section id="statistical-exploration">
+      <h2>{{ "Event-time estimates" if event_tables and event_tables|length == result_tables|length else "Analysis results" if event_tables or effect_tables else "Descriptive statistics" }}</h2>
+      {% if event_tables %}<div class="event-grid">
+      {% for table in event_tables %}
+        {% set axes = view_model.event_axes[loop.index0] if view_model.event_axes else none %}
+        {% if axes %}<div><h3><a href="#event-table-{{ loop.index }}">{{ table.title }}</a></h3>
+          {% include "event_figure.html.j2" %}
+        </div>{% endif %}
+      {% endfor %}</div>{% endif %}
+      {% set figures = namespace(count=0) %}
+      {% for table in view_model.exploration.tables %}
+      {% if table.kind == "event_study" %}
+      {% set figures.count = figures.count + 1 %}
+      <h3 id="event-table-{{ figures.count }}">{{ table.title }}</h3>
+      {% for note in table.notes if note != table.pretrend_summary %}<p>{{ note }}</p>{% endfor %}
+      {% endif %}
+      <table>
+        <caption>{{ "Recorded estimates and cohort support" if table.kind == "event_study" else table.title }}</caption>
+        <thead><tr>{% for column in table.columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for row in table.rows %}
+          <tr>{% for value in row %}<td>{{ "—" if value is none else "%.6g"|format(value) if value is float else value }}</td>{% endfor %}</tr>
+        {% endfor %}</tbody>
+      </table>
+      {% if table.kind != "event_study" %}{% for note in table.notes %}<p>{{ note }}</p>{% endfor %}{% endif %}
+      {% if table.source %}
+      <details><summary>Table source</summary>
+        <dl>
+          {% if table.source.step_id %}<dt>Step</dt><dd>{{ table.source.step_id }}</dd>{% endif %}
+          <dt>Run</dt><dd>{{ table.source.run_id }}</dd>
+          <dt>Artifact</dt><dd>{{ table.source.artifact_id }}</dd>
+          {% if table.source.operation_record_id %}<dt>Operation record</dt><dd>{{ table.source.operation_record_id }}</dd>{% endif %}
+          <dt>SHA-256</dt><dd><code>{{ table.source.sha256 }}</code></dd>
+          {% if table.model_source %}<dt>Fitted model</dt><dd>{{ table.model_source.artifact_id }} · {{ table.model_source.run_id }} · <code>{{ table.model_source.sha256 }}</code></dd>{% endif %}
+        </dl>
+      </details>
+      {% endif %}
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    {% if not view_model.probability_change_rows and (view_model.facts or not event_tables) %}
     <section id="facts">
-      <h2>Facts</h2>
+      <h2>Data and methods</h2>
       <ul>
         {% for fact in view_model.facts %}
         <li class="fact-item">{{ fact }}</li>
         {% endfor %}
       </ul>
     </section>
+    {% endif %}
 
     {% if view_model.system_notes %}
     <section id="data-diagnostics">
@@ -118,63 +366,16 @@
     <section id="model-family-evidence">
       <h2>Model-family evidence</h2>
       <p>Exact family-specific estimates and diagnostics are retained in the typed packet below.</p>
-      <pre>{{ view_model.model_family_evidence | tojson(indent=2) }}</pre>
+      <details><summary>Inspect the recorded evidence</summary><pre>{{ view_model.model_family_evidence | tojson(indent=2) }}</pre></details>
     </section>
     {% endif %}
 
-    {% if view_model.regression_table and view_model.regression_table.rows %}
-    <section id="regression-table" aria-label="Regression Table">
-      <h2>Regression Table</h2>
-      <p>Significance: {{ view_model.regression_table.significance.legend }}</p>
-      <table>
-        <thead>
-          <tr>
-            <th>Term</th>
-            {% for model in view_model.regression_table.models %}
-            <th>{{ model.label }} ({{ model.id }})<br>Estimate</th>
-            <th>{{ model.label }} ({{ model.id }})<br>Std. error</th>
-            <th>{{ model.label }} ({{ model.id }})<br>p-value</th>
-            <th>{{ model.label }} ({{ model.id }})<br>95% CI</th>
-            {% endfor %}
-          </tr>
-        </thead>
-        <tbody>
-          {% for row in view_model.regression_table.rows %}
-          <tr>
-            <td>{{ row.label }} ({{ row.term }})</td>
-            {% for model in view_model.regression_table.models %}
-            {% set cell = row.models.get(model.id) %}
-            {% if cell %}
-            <td>
-              {{ cell.estimate if cell.estimate is defined else "—" }}{% if cell.significance %} {{ cell.significance }}{% endif %}
-              {% if cell.source_id is defined %}<br><small>source: {{ cell.source_id }}</small>{% endif %}
-              {% if cell.fmi is defined %}<br><small>df {{ "%.1f"|format(cell.df) if cell.df is not none else "∞" }} · FMI {{ "%.3f"|format(cell.fmi) }}</small>{% endif %}
-            </td>
-            <td>{{ cell.std_error if cell.std_error is defined else "—" }}</td>
-            <td>{{ cell.p_value if cell.p_value is defined else "—" }}</td>
-            <td>{{ cell.confidence_interval if cell.confidence_interval is defined else "—" }}</td>
-            {% else %}
-            <td>—</td><td>—</td><td>—</td><td>—</td>
-            {% endif %}
-            {% endfor %}
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-      {% set grouped = view_model.regression_table.models | selectattr("by_group") | list %}
-      {% if grouped %}
-      <p>Estimated separately for each group of {{ grouped[0].by_group.column }} ({{ grouped | length }} of {{ grouped[0].by_group.n_groups }} groups). Coefficients side by side are not a test of a difference between groups.{% for item in grouped[0].by_group.not_estimable or [] %} Group {{ item.key }} ({{ item.nobs }} rows) was not estimated: {{ item.reason }}{% endfor %}</p>
-      {% endif %}
-      {% for model in view_model.regression_table.models if model.multiple_imputation %}
-      <p>{{ model.label }} ({{ model.id }}): estimates pooled from m = {{ model.multiple_imputation.m }} imputed datasets by Rubin's rules, with Barnard–Rubin degrees of freedom (df) per coefficient; FMI is the fraction of missing information. Fit statistics such as R² describe a single imputed dataset and are not reported.</p>
-      {% endfor %}
-    </section>
-    {% endif %}
-
+    {% if view_model.causal_caution %}
     <section id="causal-caution">
       <h2>Causal Caution</h2>
       <p>{{ view_model.causal_caution }}</p>
     </section>
+    {% endif %}
 
     {% if view_model.descriptive_stats %}
     <section id="table-1" aria-label="Table 1 descriptive statistics">
@@ -192,9 +393,21 @@
 
     {% if view_model.research_specifications %}
     <section id="research-specifications">
-      <p>Labels describe Workbench's observed order on the same original data. They do not certify external preregistration or scientific validity. Unknown historical evidence stays exploratory / unverified.</p>
+      <h2>Analysis history for these data</h2>
+      <p>This history includes recorded steps on the same source data, including earlier runs when their source can be matched. An entry may belong to a different analysis from the results presented here.</p>
+      <p>Pre-specified steps: {{ view_model.research_specifications.pre_specified|length }}.
+        Exploratory steps: {{ view_model.research_specifications.exploratory|length }}.
+        Unverified classifications: {{ view_model.history_summary.unverified }}.</p>
+      <p>Workbench classifies a step as pre-specified when its records show the criteria were fixed before related results. External preregistration and scientific validity require separate evidence.</p>
+      {% if view_model.history_summary.exceptions %}
+      <ul>{% for (status, title), count in view_model.history_summary.exceptions.items() %}
+        <li>{{ status }} · {{ title }} ({{ count }})</li>
+      {% endfor %}</ul>
+      {% endif %}
+      <details id="analysis-history-records">
+      <summary>Inspect recorded steps and classification evidence</summary>
       {% for key, title in [('pre_specified', 'Pre-specified analyses'), ('exploratory', 'Exploratory analyses')] %}
-      <h2>{{ title }}</h2>
+      <h3>{{ title }}</h3>
       {% if view_model.research_specifications[key] %}
       <table><thead><tr><th>Step / operation</th><th>Status</th><th>Question</th><th>Classification evidence</th><th>Source / execution</th></tr></thead>
       <tbody>{% for row in view_model.research_specifications[key] %}
@@ -202,6 +415,7 @@
       {% endfor %}</tbody></table>
       {% else %}<p>No analyses with this classification are recorded.</p>{% endif %}
       {% endfor %}
+      </details>
     </section>
     {% endif %}
 
@@ -241,7 +455,7 @@
       </tr>{% endfor %}</tbody></table>
     </section>
     {% endif %}
-    {% if view_model.exploration %}
+    {% if view_model.exploration and not view_model.exploration.tables %}
     <section id="statistical-exploration">
       <h2>Statistical Exploration</h2>
       <p>Operation: {{ view_model.exploration.operation }} · Source rows: {{ view_model.exploration.source_row_count }} · Filtered rows: {{ view_model.exploration.filtered_row_count }}</p>
@@ -297,6 +511,16 @@
         </tbody>
       </table>
     </section>
+    {% endif %}
+    {% if view_model.regression_table and view_model.regression_table.rows %}
+    <details id="coefficient-sources"><summary>Coefficient sources and model identifiers</summary><ul>
+    {% for model in view_model.regression_table.models %}
+      <li>{% if view_model.regression_table.models|length > 1 %}Model {{ loop.index }} · {% endif %}{{ model.label }} · {{ model.id }}<ul>
+      {% for row in view_model.regression_table.rows %}
+        {% set cell = row.models.get(model.id) %}
+        {% if cell and cell.source_id %}<li{% if cell.report_source_anchor %} id="{{ cell.report_source_anchor }}"{% endif %}>{{ row.label }} · {{ cell.source_id }}{% if cell.estimate is number %} · Estimate {{ cell.estimate }}{% endif %}{% if cell.std_error is number %}, SE {{ cell.std_error }}{% endif %}{% if cell.ci_lower is number and cell.ci_upper is number %}, {{ model.confidence_label or "CI" }} {{ cell.ci_lower }} to {{ cell.ci_upper }}{% endif %}</li>{% endif %}
+      {% endfor %}</ul></li>
+    {% endfor %}</ul></details>
     {% endif %}
   </body>
 </html>

@@ -1,9 +1,12 @@
+import { jsonResponse, reportGroupResponse, runResponse } from "./apiFixtures";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import {
   ApiError,
+  jsonInit,
   connectRunEvents,
   fetchRunDetail,
   fetchRuns,
+  drawRunFigures,
   fetchRunArtifacts,
   getRunGraph,
   runBatchWorkflow,
@@ -32,14 +35,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    json: () => Promise.resolve(body),
-  } as unknown as Response;
-}
-
 test("fetchRuns sends project_root query and returns runs array", async () => {
   (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
     jsonResponse({
@@ -65,17 +60,7 @@ test("fetchRuns sends project_root query and returns runs array", async () => {
 
 test("fetchRunDetail returns artifact_counts and errors", async () => {
   (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "abc",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
-      y: "y",
-      x: ["x"],
-      lineage: [],
-      artifact_counts: { report: 1, model_result: 1 },
-      errors: { issues: [] },
-    })
+    jsonResponse(runResponse("abc", { artifact_counts: { report: 1, model_result: 1 } }))
   );
 
   const detail = await fetchRunDetail("/tmp/demo", "abc");
@@ -87,25 +72,22 @@ test("fetchRunDetail returns artifact_counts and errors", async () => {
   expect(detail.errors.issues).toEqual([]);
 });
 
+test("only concurrent figure draws on the same project and run share a request, including errors", async () => {
+  const draw = () => drawRunFigures("/A", "run");
+  vi.mocked(fetch).mockImplementation(async () => jsonResponse({})).mockRejectedValueOnce(new Error("offline"));
+  const both = await Promise.allSettled([draw(), draw()]);
+  expect(both.map((item) => item.status)).toEqual(["rejected", "rejected"]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await Promise.all([draw(), draw(), drawRunFigures("/B", "run"), drawRunFigures("/A", "next")]);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  await draw();
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
+
 test("fetchRunArtifacts draws deferred figures first, then returns groups array", async () => {
   (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(jsonResponse({ figures: 0 }));
   (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
-    jsonResponse({
-      groups: [
-        {
-          artifact_type: "report",
-          items: [
-            {
-              artifact_id: "report_html",
-              path: "reports/report.html",
-              artifact_type: "report",
-              step: "reporting",
-              sha256: "deadbeef",
-            },
-          ],
-        },
-      ],
-    })
+    jsonResponse(reportGroupResponse())
   );
 
   const result = await fetchRunArtifacts("/tmp/demo", "abc");
@@ -403,70 +385,29 @@ test("runBatchWorkflow posts y_list and x as form data", async () => {
 
 // previewFile is covered in api.spreadsheetPreview.test.ts and api.statisticalPreview.test.ts.
 
-test("connectRunEvents wires step events and terminal close", () => {
-
-  const listeners: Record<string, (e: MessageEvent) => void> = {};
-  const mockSource = {
-    addEventListener: vi.fn(
-      (type: string, handler: (e: MessageEvent) => void) => {
-        listeners[type] = handler;
-      },
-    ),
-    close: vi.fn(),
-  };
-
-  const origEventSource = (globalThis as any).EventSource;
-  (globalThis as any).EventSource = vi.fn(() => mockSource);
-
-  const callbacks = {
-    onStepStart: vi.fn(),
-    onStepComplete: vi.fn(),
-    onStepBlocked: vi.fn(),
-    onTerminal: vi.fn(),
-    onError: vi.fn(),
-  };
-
-  const cleanup = connectRunEvents("/tmp/demo", "run-1", callbacks);
-  expect(globalThis.EventSource).toHaveBeenCalledWith(
-    "/api/runs/run-1/events?project_root=%2Ftmp%2Fdemo",
-  );
-
-  // Simulate step_start
-  listeners["step_start"]?.(
-    new MessageEvent("step_start", {
-      data: JSON.stringify({
-        event: "step_start", step: "ingestion", message: "Ingesting...",
-      }),
-    }),
-  );
-  expect(callbacks.onStepStart).toHaveBeenCalledWith("ingestion", "Ingesting...");
-
-  // Simulate step_blocked
-  listeners["step_blocked"]?.(
-    new MessageEvent("step_blocked", {
-      data: JSON.stringify({
-        event: "step_blocked", step: "validation", message: "Blocked",
-      }),
-    }),
-  );
-  expect(callbacks.onStepBlocked).toHaveBeenCalledWith("validation", "Blocked");
-
-  // Simulate terminal -> should close
-  listeners["workflow_completed"]?.(
-    new MessageEvent("workflow_completed", {
-      data: JSON.stringify({
-        event: "workflow_completed", status: "completed", message: "Done",
-      }),
-    }),
-  );
-  expect(callbacks.onTerminal).toHaveBeenCalledWith("completed", "Done");
-  expect(mockSource.close).toHaveBeenCalled();
-
-  // Cleanup
-  cleanup();
-
-  (globalThis as any).EventSource = origEventSource;
-});
+test.each(["completed", "blocked", "partial", "cancelled", "interrupted", "failed", "PERSISTENCE_INCOMPLETE"])(
+  "connectRunEvents follows steps and closes exactly once for %s", (status) => {
+    MockEventSource.reset();
+    vi.stubGlobal("EventSource", MockEventSource);
+    const callbacks = { onStepStart: vi.fn(), onStepComplete: vi.fn(), onStepBlocked: vi.fn(),
+      onTerminal: vi.fn(), onError: vi.fn() };
+    const cleanup = connectRunEvents("/tmp/demo", "run-1", callbacks);
+    const source = MockEventSource.instances[0];
+    expect(source.url).toBe("/api/runs/run-1/events?project_root=%2Ftmp%2Fdemo");
+    source.fire("step_start", { event: "step_start", step: "ingestion", message: "Ingesting..." });
+    source.fire("step_blocked", { event: "step_blocked", step: "validation", message: "Blocked" });
+    expect(callbacks.onStepStart).toHaveBeenCalledWith("ingestion", "Ingesting...");
+    expect(callbacks.onStepBlocked).toHaveBeenCalledWith("validation", "Blocked");
+    source.fire("workflow_cancel_requested", { event: "workflow_cancel_requested", status: "cancelling" });
+    expect(callbacks.onTerminal).not.toHaveBeenCalled();
+    const event = "workflow_" + status;
+    for (let n = 0; n < 2; n++) source.fire(event, { event, status, message: "Done" });
+    expect(callbacks.onTerminal).toHaveBeenCalledWith(status, "Done");
+    expect(callbacks.onTerminal).toHaveBeenCalledTimes(1);
+    cleanup();
+    expect(source.close).toHaveBeenCalledTimes(1);
+  },
+);
 
 // ── waitForRunTerminal ──────────────────────────────────────────────
 // Race fix for the P0 auto-navigation. Reviewer findings:
@@ -662,6 +603,47 @@ test("T1.2.a — waitForRunTerminal SSE happy path resolves on terminal event", 
   });
 });
 
+test("preserves the recorded terminal event instead of synthesizing a completed one", async () => {
+  MockEventSource.reset();
+  vi.stubGlobal("EventSource", MockEventSource);
+  vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ run_id: "sse-4", status: "failed" }));
+  const onTick = vi.fn();
+  const promise = waitForRunTerminal("/tmp/p", "sse-4", { onTick });
+  const terminal = { event: "workflow_failed", run_id: "sse-4", sequence: 12,
+    timestamp: "2026-05-01T00:00:01+00:00", status: "failed", message: "Stopped", step: null };
+  MockEventSource.instances[0].fire(terminal.event, terminal);
+  expect((await promise).status).toBe("failed");
+  expect(onTick).toHaveBeenCalledWith(null, terminal);
+});
+
+test("ignores duplicate sequence numbers and rejects events for another run", () => {
+  MockEventSource.reset();
+  vi.stubGlobal("EventSource", MockEventSource);
+  const onStepStart = vi.fn(), onTerminal = vi.fn(), onError = vi.fn();
+  const close = connectRunEvents("/project", "one", { onStepStart, onTerminal, onError });
+  const source = MockEventSource.instances[0];
+  for (const sequence of [0, 0, 2, 1]) source.fire("step_start", { event: "step_start", sequence, run_id: "one" });
+  expect(onStepStart).toHaveBeenCalledTimes(2);
+  source.fire("workflow_completed", { event: "workflow_completed", status: "completed", run_id: "other" });
+  expect(onTerminal).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledTimes(1);
+  close();
+  expect(source.close).toHaveBeenCalledTimes(1);
+});
+
+test("caps a silent stream and removes the subscription", async () => {
+  MockEventSource.reset();
+  vi.stubGlobal("EventSource", MockEventSource);
+  const ctrl = new AbortController();
+  const fallback = setTimeout(() => ctrl.abort(), 100);
+  try {
+    await expect(waitForRunTerminal("/tmp/p", "silent", { maxMs: 1, signal: ctrl.signal })).rejects.toThrow(/deadline/);
+    expect(MockEventSource.instances[0].close).toHaveBeenCalledTimes(1);
+  } finally {
+    clearTimeout(fallback);
+  }
+});
+
 test("T1.2.b — waitForRunTerminal falls back to polling on SSE error", async () => {
   MockEventSource.reset();
   vi.stubGlobal("EventSource", MockEventSource);
@@ -735,6 +717,16 @@ test("getRunGraph throws ApiError on 404", async () => {
 });
 
 // ── v1.6.8 — genesis clients (uploads / genesis draft / node patch / project forest) ──
+
+test.each(["POST", "PUT", "PATCH"] as const)("keeps %s JSON requests independent and rejects invalid bodies", (method) => {
+  const body = { column: "收入", rows: [0, null] };
+  const request = jsonInit(method, body);
+  expect(request).toEqual({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  expect(jsonInit(method, body).headers).not.toBe(request.headers);
+  const cyclic: unknown[] = [];
+  cyclic.push(cyclic);
+  expect(() => jsonInit(method, cyclic)).toThrow(TypeError);
+});
 
 describe("genesis api clients", () => {
   test("uploadDataset posts FormData with project_root and file, returns sha", async () => {
@@ -905,7 +897,7 @@ describe("fetchRunDetail sharing", () => {
       expect(a).toBe(b);
       await fetchRunDetail("/p", "r1");
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      await fetchRunDetail("/p", "r2");
+      await expect(fetchRunDetail("/p", "r2")).rejects.toMatchObject({ code: "SOURCE_CONTEXT_MISMATCH" });
       expect(fetchMock).toHaveBeenCalledTimes(3);
     } finally {
       vi.unstubAllGlobals();

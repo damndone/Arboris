@@ -31,13 +31,15 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `model.time_series.arma_garch` | Execute time_series.arma_garch through its registered model pack. |
 | `model.time_series.ets` | Execute time_series.ets through its registered model pack. |
 
-## Statistical tests (9)
+## Statistical tests (11)
 
 | Id | What it does |
 |---|---|
 | `test.anova` | One-way ANOVA of a numeric outcome across a categorical group with three or more levels. |
+| `test.causal_direction` | DirectLiNGAM direct edges and paths. Requires 2 to 20 continuous numeric columns with at least three distinct values each and 30 complete rows. |
 | `test.chi_square` | Chi-square test of independence between two categorical columns. |
 | `test.correlations` | Pearson correlation for every pair of numeric analysis columns. |
+| `test.discrete_causal_graph` | PC causal graph of 2 to 100 discrete columns (2 to 10 values, 30 complete rows): a pair's direct edge and causal relation. |
 | `test.evidence` | Advanced evidence packet: effect sizes, ANOVA post-hoc comparisons, variance tests, and paired or one-sample tests for declared targets. |
 | `test.fisher_exact` | Fisher exact test of independence, for tables too sparse for the chi-square approximation. |
 | `test.nonparametric` | Mann-Whitney U and Kruskal-Wallis rank tests, for group differences without a normality assumption. Wilcoxon signed-rank for pairs is test.evidence. |
@@ -171,7 +173,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `resample.smote` | Resample prediction-training data with SMOTE. |
 | `resample.undersample` | Resample prediction-training data with Undersample. |
 
-## Operations (37)
+## Operations (41)
 
 | Id | What it does |
 |---|---|
@@ -191,10 +193,13 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `data.row_index` | Add a column holding each row's position in the dataset's current order (1, 2, ..., n). When the rows are already in time order and the data has no time column, use it as the time column of a time-series operation, and say in the answer that row order was taken as time. Example spec: {"output": "period"} |
 | `data.subset` | Subset rows and columns with closed comparison operators. Example spec: {"columns": ["id", "age"], "filters": [{"column": "age", "op": "between", "value": [25, 55]}]} |
 | `data.tsset` | Declare and stably order a time or panel-time index. Example spec: {"frequency": "Y", "time_column": "year"} |
+| `export.analysis_script` | Propose a script export in Ask or Auto (requires_confirmation), with the bundle written only after confirmation. Generate Stata, R or Python code for the completed path with source data, snapshots and numeric self-checks. require_native refuses if any step needs a snapshot. Report download metadata and every snapshot coverage reason from the completed export. Keep the bundle local. |
+| `export.dataset` | Propose a dataset export in Ask or Auto (requires_confirmation), with the file written only after confirmation. Export a raw, cleaned or derived dataset as SPSS, Stata, CSV or Excel. Choose variables, rows, Stata version, label and missing-code handling, and filename as requested. Report the download and every item in notes from the completed export, including labels or missing codes the format could not hold. |
 | `external.query` | Send reviewed query arguments to an admitted endpoint; never send data automatically. |
 | `graph.fork` | Create a new Chain branch from the current verified node. |
 | `iv.ar_confidence` | Compute the 95% Anderson-Rubin confidence set for a fixed native IV model. |
-| `metadata.edit` | Declare or change variable labels, value labels, measurement levels or missing-value codes for any column. Never changes which variables are in the model; the run is re-estimated with the new metadata (missing codes change the sample). |
+| `iv.first_stage` | Show first-stage coefficients and HC0 standard errors for a completed robust IV model. |
+| `metadata.edit` | Declare or change variable labels, value labels, measurement levels or missing-value codes for any column. Never changes which variables are in the model; the run is re-estimated, or re-imported when it has no model, with the new metadata (missing codes change the sample). |
 | `model.custom` | Run one explicitly admitted custom capability through the Proposal/Risk and containment gates. |
 | `model.genesis` | Create a first-run model Draft from a verified dataset source. |
 | `model.joint_f_test` | Run a joint F test over terms already present in a completed, unadjusted OLS branch. |
@@ -202,6 +207,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `model.rerun` | Change the current model parameters and rerun. |
 | `model.white_test` | Run White's test for heteroskedasticity on a completed OLS branch. |
 | `operation.multi_step` | Compile and execute a multi-step statistical workflow with one confirmation and auditable per-step artifacts. |
+| `postestimation.discrete_change` | Average the change in predicted response probability after adding a finite numeric delta to one regressor on every observed estimation row of an unweighted binary Logit model. Returns a paired probability difference and its delta-method standard error. |
 | `postestimation.lincom` | Estimate a linear combination of a completed model's coefficients, with its standard error, test and confidence interval. |
 | `postestimation.lr` | Likelihood-ratio test of a restricted model nested in a fuller one. Both must be estimated on the same rows with model-based (not robust or clustered) variance. If the user's original model has robust, clustered or design-based variance, explain that LR uses the model likelihood and requires two new fits with model-based variance; keep the original model and actively offer a Wald test using its original covariance as an alternative. Do not automatically add a Wald step merely because the user asks you to offer that option; include it only when execution of Wald is requested. Fit both branches and then reference them in one plan with one confirmation. |
 | `postestimation.margins` | Marginal effects of regressors on the predicted outcome: averaged over the estimation sample (`at: average`) or at the regressors' means (`at: means`). |
@@ -223,5 +229,5 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 
 | Id | What it does |
 |---|---|
-| `network.centrality` | Node centrality of one unweighted network: degree, closeness (1 / sum of shortest-path lengths, plus normalized forms), betweenness and, undirected, eigenvector. Input is an adjacency matrix (column_bindings.matrix_columns in row order, optional label_column naming each row's node) or an edge list (source_column, target_column); options.input_form says which, options.nodes limits the reported nodes. |
+| `network.centrality` | Unweighted degree, closeness, betweenness and undirected eigenvector. options.input_form: labeled_matrix matches label_column to matrix_columns in any order (options.nodes uses exact column names), adjacency_matrix needs matrix_columns in row order with optional label_column, edge_list needs source_column and target_column. |
 

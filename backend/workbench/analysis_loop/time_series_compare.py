@@ -6,8 +6,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from ..artifacts import read_json
-
+from ..contracts.workflow.arma_garch import completed_series_manifest, public_forecast_metrics
 from .canonical import sha256_canonical
 from .compare import (
     COMPARE_PACKET_SCHEMA_VERSION,
@@ -54,10 +53,14 @@ def _mapping_diff(
     return {"changed": any(value["changed"] for value in fields.values()), "fields": fields}
 
 
+def _stored_fit(artifacts):
+    model = _artifact(artifacts, "ts.final_model")
+    return _object(model.get("in_sample_fit", model.get("validation_fit")))
+
+
 def _parameter_snapshot(artifacts: Mapping[str, object]) -> dict[str, object]:
     contract = _artifact(artifacts, "ts.analysis_contract")
-    final_model = _artifact(artifacts, "ts.final_model")
-    validation_fit = _object(final_model.get("validation_fit"))
+    fit = _stored_fit(artifacts)
     return {
         "transform": contract.get("transform"),
         "time_index_semantics": contract.get("time_index_semantics"),
@@ -65,7 +68,7 @@ def _parameter_snapshot(artifacts: Mapping[str, object]) -> dict[str, object]:
         "arma": contract.get("arma"),
         "variance": contract.get("variance"),
         "estimation_strategy": contract.get("estimation_strategy"),
-        "resolved_strategy": validation_fit.get("resolved_strategy"),
+        "resolved_strategy": fit.get("resolved_strategy"),
         "innovation_distribution": contract.get("innovation_distribution"),
         "validation": contract.get("validation"),
     }
@@ -217,6 +220,7 @@ def build_arma_garch_compare_packet(
     child_artifacts: Mapping[str, object],
     child_source_run_id: str | None,
     relation: Literal["ancestor_descendant", "unrelated"] = "ancestor_descendant",
+    summary_only: bool = False,
 ) -> ComparePacket:
     """Compare two persisted ARMA-GARCH runs without refitting either model."""
 
@@ -230,8 +234,14 @@ def build_arma_garch_compare_packet(
         manifest = _artifact(artifacts, "ts.artifact_manifest")
         if contract.get("pack_id") != "time_series.arma_garch":
             findings.append(f"{label}_CONTRACT_MISSING")
-        if manifest.get("status") != "complete":
+        if not completed_series_manifest(manifest):
             findings.append(f"{label}_ARTIFACT_MANIFEST_INCOMPLETE")
+        split = _artifact(artifacts, "ts.train_validation_split")
+        comparison = _artifact(artifacts, "ts.arma_vs_garch_comparison")
+        reference = _object(_artifact(artifacts, "ts.report").get("reproducibility"))
+        identity = reference.get("split_hash")
+        if split.get("split_hash", identity) != identity or comparison.get("locked_split_hash", identity) != identity:
+            findings.append(f"{label}_SPLIT_BINDING_MISMATCH")
         for artifact_id in _REQUIRED_COMPARE_ARTIFACTS:
             if not _artifact(artifacts, artifact_id):
                 findings.append(
@@ -286,33 +296,33 @@ def build_arma_garch_compare_packet(
         if key != "changed"
     )
 
-    source_report = _artifact(source_artifacts, "ts.report")
-    child_report = _artifact(child_artifacts, "ts.report")
+    def compare_values(before, after):
+        return {"changed": before != after} if summary_only else _mapping_diff(before, after)
+
+    def compare_result(key):
+        before = _artifact(source_artifacts, key)
+        after = _artifact(child_artifacts, key)
+        if key == "ts.arma_vs_garch_comparison":
+            for value in (before, after):
+                value.pop("runtime_seconds", None)
+                value.pop("locked_split_hash", None)
+        return compare_values(before, after)
+
+    def acceptance(artifacts):
+        if summary_only:
+            return _acceptance_status(artifacts)
+        return _object(_artifact(artifacts, "ts.report").get("acceptance"))
+
     result_diff = {
-        "model": _mapping_diff(
-            _object(_artifact(source_artifacts, "ts.final_model").get("validation_fit")),
-            _object(_artifact(child_artifacts, "ts.final_model").get("validation_fit")),
-        ),
-        "parameters": _mapping_diff(
-            _artifact(source_artifacts, "ts.parameters"),
-            _artifact(child_artifacts, "ts.parameters"),
-        ),
+        "model": compare_values(_stored_fit(source_artifacts), _stored_fit(child_artifacts)),
+        "parameters": compare_result("ts.parameters"),
         "forecast_metrics": _mapping_diff(
             _artifact(source_artifacts, "ts.forecast_metrics"),
             _artifact(child_artifacts, "ts.forecast_metrics"),
         ),
-        "diagnostics": _mapping_diff(
-            _diagnostic_snapshot(source_artifacts),
-            _diagnostic_snapshot(child_artifacts),
-        ),
-        "arma_vs_garch": _mapping_diff(
-            _artifact(source_artifacts, "ts.arma_vs_garch_comparison"),
-            _artifact(child_artifacts, "ts.arma_vs_garch_comparison"),
-        ),
-        "acceptance": _field(
-            _object(source_report.get("acceptance")),
-            _object(child_report.get("acceptance")),
-        ),
+        "diagnostics": compare_values(_diagnostic_snapshot(source_artifacts), _diagnostic_snapshot(child_artifacts)),
+        "arma_vs_garch": compare_result("ts.arma_vs_garch_comparison"),
+        "acceptance": _field(acceptance(source_artifacts), acceptance(child_artifacts)),
     }
     target = ComparisonTarget(
         result_id="ts.forecast_metrics",
@@ -408,42 +418,189 @@ __all__ = [
     "build_arma_garch_compare_packet",
     "build_arma_garch_compare_presentation",
     "build_compare_packet",
+    "project_time_series_result",
+    "read_time_series_artifacts",
+    "read_time_series_comparison",
 ]
 
 
-_TIME_SERIES_PUBLIC_ARTIFACTS = (
-    "ts.analysis_contract",
-    "ts.data_audit",
-    "ts.train_validation_split",
-    "ts.report",
-    "ts.arma_candidates",
-    "ts.volatility_candidates",
-    "ts.final_model",
-    "ts.parameters",
-    "ts.final_diagnostics",
-    "ts.forecast_metrics",
-    "ts.arma_vs_garch_comparison",
-    "ts.conditional_series",
-    "ts.artifact_manifest",
-)
+def recover_analysis_contract(
+    run_inputs: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Recover the frozen analysis contract from persisted run inputs.
+
+    A run that failed before its artifacts were written still has the options
+    it was asked to execute, and those options are the only honest basis for
+    judging a patch against that node.
+    """
+
+    for section_name in ("executed_payload", "confirmed_payload", "form"):
+        section = run_inputs.get(section_name)
+        options = section.get("model_options") if isinstance(section, dict) else None
+        if not isinstance(options, dict):
+            continue
+        try:
+            from ..contracts.model.arma_garch import ArmaGarchAnalysisContract
+
+            return ArmaGarchAnalysisContract.from_dict(options).to_dict()
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
 
 
 def read_time_series_artifacts(
-    run_root: Path,
+    run_root: Path, *, only: set[str] | None = None,
 ) -> tuple[dict[str, object], dict[str, object]]:
-    artifacts: dict[str, object] = {}
-    metadata: dict[str, object] = {}
-    root = run_root / "artifacts" / "time_series"
-    for artifact_id in _TIME_SERIES_PUBLIC_ARTIFACTS:
-        try:
-            envelope = read_json(root / f"{artifact_id}.json")
-        except (FileNotFoundError, OSError, ValueError):
-            continue
-        if not isinstance(envelope, dict) or envelope.get("artifact_id") != artifact_id:
-            continue
+    from ..services.pinned_run_directory import PinnedRunError
+    from ..services.server_run_artifacts import read_time_series_envelopes
+
+    try:
+        envelopes = read_time_series_envelopes(run_root, only)
+    except (PinnedRunError, OSError, ValueError, RecursionError):
+        return {}, {}
+    identity = {}
+    artifacts = {}
+    metadata = {}
+    for key, envelope in envelopes.items():
+        details = envelope.get("metadata", {})
+        if (envelope.get("artifact_id") != key or not isinstance(details, dict)
+                or details.get("run_id", run_root.name) != run_root.name):
+            return {}, {}
+        for field in ("source_run_id", "dataset_ref", "dataset_hash", "contract_hash", "analysis_view_hash"):
+            if field in details and identity.setdefault(field, details[field]) != details[field]:
+                return {}, {}
         payload = envelope.get("payload")
         if isinstance(payload, dict):
-            artifacts[artifact_id] = payload
-        if artifact_id == "ts.report" and isinstance(envelope.get("metadata"), dict):
-            metadata = dict(envelope["metadata"])
+            artifacts[key] = payload
+        if key == "ts.report":
+            metadata = details
     return artifacts, metadata
+
+
+def _series_source(run_root, inputs, metadata):
+    from ..services.pinned_run_directory import valid_project_run_id
+
+    if inputs is None:
+        raise ValueError("Invalid run inputs.")
+    persisted = inputs.get("rerun_of")
+    declared = metadata.get("source_run_id")
+    source_id = persisted if persisted is not None else declared
+    if source_id is None:
+        return None
+    if (not valid_project_run_id(source_id) or source_id == run_root.name
+            or declared is not None and declared != source_id):
+        raise ValueError("Invalid time-series source.")
+    return source_id
+
+
+def read_time_series_comparison(run_root: Path):
+    """Load the frozen split and validate both recorded sources before comparing."""
+    from ..services.server_run_artifacts import read_saved_run_inputs
+
+    artifacts, metadata = read_time_series_artifacts(
+        run_root, only={*_REQUIRED_COMPARE_ARTIFACTS, "ts.train_validation_split"},
+    )
+    if not completed_series_manifest(_artifact(artifacts, "ts.artifact_manifest")):
+        raise ValueError("No verified time-series evidence.")
+    return artifacts, _series_source(run_root, read_saved_run_inputs(run_root), metadata)
+
+
+def _public_comparison(source_id, run_root, source, child):
+    packet = build_arma_garch_compare_packet(
+        source_run_id=source_id, child_run_id=run_root.name, child_source_run_id=source_id,
+        source_artifacts=source, child_artifacts=child, summary_only=True,
+    )
+    presentation = build_arma_garch_compare_presentation(packet)
+    changed = presentation.pop("forecast_metrics")
+    changes = []
+    if packet.compare_status == "complete":
+        changes = [key for key, value in packet.result_diff.items() if value["changed"]]
+        presentation["source_forecast_metrics"] = public_forecast_metrics(
+            {entry["name"].lower(): entry["before"] for entry in changed}
+        )
+    else:
+        presentation.pop("acceptance", None)
+    return {
+        "compare_status": packet.compare_status,
+        "source_run_id": packet.source_run_id,
+        "child_run_id": packet.child_run_id,
+        "logical_key": packet.logical_key,
+        "integrity_findings": list(packet.integrity_findings),
+        "validation_status": packet.validation_status,
+        "changed_results": changes,
+        "presentation": presentation,
+    }
+
+
+def project_time_series_result(run_root: Path, manifest: Mapping[str, Any], node_id: str | None):
+    """Use the selected Workbench recipe for a bounded summary and optional comparison."""
+    from ..contracts.workflow.recipes import recipe_contract_for_model_type
+    from ..services.server_run_artifacts import read_registered_json, read_saved_run_inputs
+
+    model = _object(manifest.get("model_routing")).get("effective_model_type")
+
+    def receipt(summary):
+        return {
+            "lineage": {"run_id": run_root.name, "source_run_id": None, "node_id": node_id, "model_type": model},
+            "time_series_summary": summary,
+            "compare": None,
+            "omitted_sections": ["raw_series"],
+        }
+
+    inputs = read_saved_run_inputs(run_root)
+    if inputs is None:
+        return receipt({"available": False, "reason_code": "TIME_SERIES_INPUTS_UNAVAILABLE"})
+    identities = {
+        name for key in ("executed_payload", "confirmed_payload", "form")
+        if isinstance(name := _object(inputs.get(key)).get("model_type"), str) and name
+    }
+    recipe = recipe_contract_for_model_type(model)
+    if len(identities) > 1 or (recipe and identities and model not in identities):
+        return receipt({"available": False, "reason_code": "TIME_SERIES_MODEL_IDENTITY_CONFLICT"})
+    if recipe is None and identities:
+        model = next(iter(identities))
+        recipe = recipe_contract_for_model_type(model)
+    unsupported = {"available": False, "reason_code": "TIME_SERIES_PUBLIC_RESULT_UNSUPPORTED"}
+    if recipe is None or len(recipe.expected_artifacts) != 1:
+        return receipt(unsupported)
+    artifact_id, = recipe.expected_artifacts
+    kind = recipe.artifact_types[artifact_id]
+    projection = recipe.public_result_projection()
+    if kind == "model_result":
+        registered = read_registered_json(run_root, artifact_id)
+        if registered is None or registered[0] != kind:
+            return receipt(projection.build({}, artifact_id=None, artifact_sha256=None))
+        return receipt(projection.build(registered[2], artifact_id=artifact_id, artifact_sha256=registered[1]))
+    if kind == "time_series_manifest":
+        return _project_series_manifest(run_root, inputs, projection, receipt)
+    return receipt(unsupported)
+
+
+def _project_series_manifest(run_root, inputs, projection, receipt):
+    artifacts, metadata = read_time_series_artifacts(run_root)
+    if not artifacts:
+        return receipt({"available": False, "reason_code": "TIME_SERIES_EVIDENCE_UNAVAILABLE"})
+    if "ts.analysis_contract" not in artifacts:
+        recovered = recover_analysis_contract(inputs)
+        if recovered is not None:
+            artifacts["ts.analysis_contract"] = recovered
+    compare = None
+    try:
+        source_id = _series_source(run_root, inputs, metadata)
+        if source_id and completed_series_manifest(_artifact(artifacts, "ts.artifact_manifest")):
+            source, _ = read_time_series_comparison(run_root.parent / source_id)
+            compare = _public_comparison(source_id, run_root, source, artifacts)
+    except ValueError:
+        return receipt({"available": False, "reason_code": "TIME_SERIES_SOURCE_UNVERIFIED"})
+    summary = projection.build({"artifacts": artifacts}, artifact_id=None, artifact_sha256=None)
+    omitted = summary.pop("omitted_sections", [])
+    return {
+        "lineage": {
+            "run_id": run_root.name,
+            "source_run_id": source_id,
+            **{key: metadata.get(key) for key in ("node_id", "dataset_ref", "dataset_hash", "contract_hash")},
+        },
+        "time_series_summary": summary,
+        "compare": compare,
+        "omitted_sections": omitted,
+    }

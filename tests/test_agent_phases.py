@@ -7,12 +7,19 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from tests.operation_request_fixtures import tool_event
+
+from workbench.agent.core import AgentCore
+from workbench.agent.events import AgentEventStream
+from workbench.agent.model import ModelStreamEvent
+from workbench.agent.notebook.planning_agent import NotebookPlanningAgent, NotebookPlanningUnavailable
+from workbench.agent.phases import PhaseRequest, PhaseStep
+from workbench.agent.session import JsonlSessionRepository
+from workbench.agent.tools import ToolDefinition, ToolRegistry
 
 
 def test_core_owns_phase_progress_and_notebook_has_no_provider_loop():
     assert importlib.util.find_spec("workbench.agent.phases") is not None
-    from workbench.agent.core import AgentCore
-    from workbench.agent.notebook.planning_agent import NotebookPlanningAgent
     assert callable(getattr(AgentCore, "enter_phase", None))
     assert callable(getattr(AgentCore, "run_phase", None))
     module = importlib.import_module("workbench.agent.planning.notebook_phase")
@@ -23,13 +30,6 @@ def test_core_owns_phase_progress_and_notebook_has_no_provider_loop():
 
 def test_entering_phase_reuses_current_core_and_budget_then_resumes_ordinary_loop(tmp_path):
     assert importlib.util.find_spec("workbench.agent.phases") is not None
-    from workbench.agent.phases import PhaseRequest, PhaseStep
-    from workbench.agent.core import AgentCore
-    from workbench.agent.events import AgentEventStream
-    from workbench.agent.model import ModelStreamEvent
-    from workbench.agent.session import JsonlSessionRepository
-    from workbench.agent.tools import ToolDefinition, ToolRegistry
-
     class Phase:
         episode_id = "episode"
         def __init__(self):
@@ -53,7 +53,7 @@ def test_entering_phase_reuses_current_core_and_budget_then_resumes_ordinary_loo
         async def stream(self, request):
             self.requests.append(request)
             if len(self.requests) == 1:
-                yield ModelStreamEvent.tool_call_delta(request.request_id, {"tool_call_id": "enter", "tool_id": "enter", "arguments": {}})
+                yield tool_event(request.request_id, "enter", "enter", {})
                 yield ModelStreamEvent.done(request.request_id, "tool_calls")
             else:
                 yield ModelStreamEvent.text_delta(request.request_id, "finished")
@@ -94,8 +94,6 @@ def test_entering_phase_reuses_current_core_and_budget_then_resumes_ordinary_loo
 @pytest.mark.parametrize("late_error", [False, True])
 def test_notebook_phase_reads_to_eof_and_preserves_late_provider_failures(tmp_path, late_error):
     from tests.test_notebook_planning_agent import _context, _evidence, _submit_call, make_project
-    from workbench.agent.model import ModelStreamEvent
-    from workbench.agent.notebook.planning_agent import NotebookPlanningAgent, NotebookPlanningUnavailable
     reached_eof = []
 
     class Model:
@@ -103,9 +101,7 @@ def test_notebook_phase_reads_to_eof_and_preserves_late_provider_failures(tmp_pa
             yield ModelStreamEvent.done(request.request_id, "tool_calls")
             # The legacy planning collector processes the whole stream, rather
             # than stopping at done like the ordinary conversation path.
-            yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                "tool_call_id": "submit", "tool_id": "submit_notebook_option_batch", "arguments": _submit_call(),
-            })
+            yield tool_event(request.request_id, "submit", "submit_notebook_option_batch", _submit_call())
             reached_eof.append(True)
             if late_error:
                 raise OSError("late stream failure")
@@ -122,12 +118,6 @@ def test_notebook_phase_reads_to_eof_and_preserves_late_provider_failures(tmp_pa
 
 def test_phase_preserves_configuration_and_episode_id_across_corrections(tmp_path):
     from tests.test_notebook_planning_agent import _context, _evidence, _submit_call, make_project
-    from workbench.agent.core import AgentCore
-    from workbench.agent.events import AgentEventStream
-    from workbench.agent.model import ModelStreamEvent
-    from workbench.agent.notebook.planning_agent import NotebookPlanningAgent
-    from workbench.agent.session import JsonlSessionRepository
-
     class Model:
         def __init__(self):
             self.requests = []
@@ -138,9 +128,7 @@ def test_phase_preserves_configuration_and_episode_id_across_corrections(tmp_pat
             if len(self.requests) == 1:
                 yield ModelStreamEvent.text_delta(request.request_id, "untyped answer")
             else:
-                yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                    "tool_call_id": "submit", "tool_id": "submit_notebook_option_batch", "arguments": _submit_call(),
-                })
+                yield tool_event(request.request_id, "submit", "submit_notebook_option_batch", _submit_call())
             yield ModelStreamEvent.done(request.request_id, "tool_calls")
 
     model = Model()
@@ -165,13 +153,6 @@ def test_phase_preserves_configuration_and_episode_id_across_corrections(tmp_pat
 
 @pytest.mark.parametrize("failure", ["budget", "consume"])
 def test_phase_failure_cleans_up_without_obtaining_new_steps(tmp_path, failure):
-    from workbench.agent.core import AgentCore
-    from workbench.agent.events import AgentEventStream
-    from workbench.agent.model import ModelStreamEvent
-    from workbench.agent.phases import PhaseRequest, PhaseStep
-    from workbench.agent.session import JsonlSessionRepository
-    from workbench.agent.tools import ToolDefinition, ToolRegistry
-
     class Phase:
         episode_id = "limited"
         def request(self, transcript):
@@ -190,7 +171,7 @@ def test_phase_failure_cleans_up_without_obtaining_new_steps(tmp_path, failure):
         async def stream(self, request):
             self.calls += 1
             if self.calls == 1:
-                yield ModelStreamEvent.tool_call_delta(request.request_id, {"tool_call_id": "enter", "tool_id": "enter", "arguments": {}})
+                yield tool_event(request.request_id, "enter", "enter", {})
             yield ModelStreamEvent.done(request.request_id, "tool_calls")
 
     repository = JsonlSessionRepository(tmp_path)
@@ -214,19 +195,17 @@ def test_phase_failure_cleans_up_without_obtaining_new_steps(tmp_path, failure):
 
 def test_production_notebook_factory_injects_a_project_owned_core_runner(tmp_path, monkeypatch):
     from tests.test_notebook_routes import make_project, store_upload_bytes, _trace
-    from workbench.agent.model import ModelStreamEvent
     from workbench.agent.notebook.service import NotebookService
     from workbench.agent.notebook.evidence import DataEvidencePackV1
-    from workbench.agent.session import JsonlSessionRepository
-    from workbench.http import notebook_routes
+    from workbench.agent.planning import factory
     from workbench.llm.config import LLMConfig
 
     class Refusal:
         async def stream(self, request):
-            yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                "tool_call_id": "decline", "tool_id": "decline_notebook_plan",
-                "arguments": {"reason_code": "missing_required_information", "message": "Need a research question."},
-            })
+            yield tool_event(
+                request.request_id, "decline", "decline_notebook_plan",
+                {"reason_code": "missing_required_information", "message": "Need a research question."},
+            )
             yield ModelStreamEvent.done(request.request_id, "tool_calls")
 
     project = make_project(tmp_path)
@@ -235,9 +214,9 @@ def test_production_notebook_factory_injects_a_project_owned_core_runner(tmp_pat
     notebook = service.ensure_default_projection(dataset={
         "kind": "dataset", "upload_sha256": upload, "filename": "data.csv", "sheet_names": [],
     }, created_by="test", available_capabilities=["ols"])
-    monkeypatch.setattr(notebook_routes, "load_llm_config", lambda: LLMConfig(base_url="https://provider.invalid", api_key="fake", model="fake"))
-    monkeypatch.setattr(notebook_routes, "CancellableOpenAICompatibleModelAdapter", lambda config: Refusal())
-    planner = notebook_routes._planning_agent(project, service, notebook.notebook_id,
+    monkeypatch.setattr(factory, "load_llm_config", lambda: LLMConfig(base_url="https://provider.invalid", api_key="fake", model="fake"))
+    monkeypatch.setattr(factory, "CancellableOpenAICompatibleModelAdapter", lambda config: Refusal())
+    planner = factory.notebook_planner(project, service, notebook.notebook_id,
         service.compile_context(notebook.notebook_id), _trace(project, notebook.notebook_id, notebook.run_family_id))
     assert planner.phase_runner is not None
     result = planner.plan(context=service.compile_context(notebook.notebook_id), initial_evidence=DataEvidencePackV1("dataset", ()))

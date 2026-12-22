@@ -55,6 +55,7 @@ def test_a_perfect_fit_is_named_and_shows_no_inference(tmp_path) -> None:
     codes = {issue["code"] for bucket in ("warnings", "cautions") for issue in summary["diagnostics"][bucket]}
     assert {"CHECK_FIT_PERFECT", "CHECK_COLLINEARITY_GVIF"} <= codes
     assert summary["run_status"]["has_warnings"] is True
+    _registered_suppression(run_root, "ols_1")
 
 
 def test_a_factor_gets_a_generalized_vif(tmp_path) -> None:
@@ -69,6 +70,25 @@ def test_a_separated_probit_is_named(tmp_path) -> None:
     separation = _checks(run_root, "probit_1")["fit.separation"]
     assert separation["status"] == "fails" and separation["evidence"]["infinite_estimates"] == ["x1 (+inf)"]
     assert read_json(run_root / "model_results" / "probit_1.json")["inference_suppressed"]["check_id"] == "fit.separation"
+    _registered_suppression(run_root, "probit_1")
+
+
+def _registered_suppression(run_root, model_id):
+    from workbench.checks.reporting import suppress_inference
+    from workbench.services.pinned_run_directory import PinnedRunError
+    from workbench.services.server_run_artifacts import read_registered_json
+    from workbench.services.results_service import read_verified_model_results
+
+    model, = read_verified_model_results(run_root)
+    assert model.get("inference_suppressed"), "Publish the final model digest when a check withdraws inference"
+    assert read_registered_json(run_root, f"inference_kernel_{model_id}")[2]["vcov"] is None
+    path = run_root / kernel_relative_path(model_id)
+    original = (run_root / "artifacts_index.json").read_bytes()
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(PinnedRunError):
+        suppress_inference(run_root, model_id, check_id="changed", reason="Untrusted input")
+    assert (run_root / "artifacts_index.json").read_bytes() == original
+    assert read_verified_model_results(run_root) == [model], "Validate both inputs before publishing either update"
 
 
 def test_a_logit_that_cannot_be_fitted_names_the_separation(tmp_path) -> None:

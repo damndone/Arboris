@@ -1,0 +1,67 @@
+{
+  "as_of": "2026-11-27T19:00:13.347+00:00",
+  "items": [
+    {
+      "blocker": "Ordinary backend full suite after EPERM fix",
+      "owner": "K",
+      "wait_kind": "host",
+      "since": "2026-11-27T18:20:46.293689+00:00",
+      "required_authorization": "ordinary offline suite approved",
+      "next_check": "Verify result, SHA and first failure or fast-forward checked candidates.",
+      "waiting_candidates": [
+        "A01",
+        "R01",
+        "R03",
+        "C01",
+        "B12",
+        "A15",
+        "A12",
+        "A14"
+      ],
+      "status": "resolved",
+      "evidence": {
+        "path": "local/coord-20261127/pytest.log",
+        "sha256": "c7652e399500175b65027300c7aa15f35d4bea31f379a9746cb5795141836e23"
+      },
+      "resolved_at": "2026-11-27T18:39:33.055023+00:00"
+    },
+    {
+      "blocker": "Five Ask paired quality and request counts",
+      "owner": "AE / AL2",
+      "wait_kind": "code",
+      "required_authorization": "candidate-specific new live round after offline admission is implemented",
+      "next_check": "Verify repeats 1/2/3, baseline record hashes and candidate product loading offline.",
+      "waiting_candidates": [
+        "A14",
+        "A16"
+      ]
+    },
+    {
+      "blocker": "Quiet resource window",
+      "owner": "RP / K",
+      "wait_kind": "host",
+      "required_authorization": "registered quiet window",
+      "next_check": "After the ordinary suite, check idle load, disk, swap and fixed input before calibration.",
+      "waiting_candidates": [
+        "C01"
+      ]
+    }
+  ],
+  "observed_waits": [
+    {
+      "task": "R03",
+      "candidate": "f3e5adb3",
+      "from": "current rebased candidate passed lane check",
+      "ready_at": "2026-11-27T18:26:29.226+00:00",
+      "merge_gate_opened_at": "2026-11-27T18:39:33.055023+00:00",
+      "code_wait_s": 0,
+      "host_wait_s": 783.828,
+      "decision_wait_s": 0,
+      "evidence": {
+        "path": "../v192-rs/local/r03-a1d7f799-rebase-handoff.log",
+        "sha256": "641198e9a769396da878d1a9b6caaa3d75d551e7c72c7267283923a531f1f02c"
+      },
+      "scope": "本次变基后可核验时段；此前排队时段无完整分类。"
+    }
+  ]
+}

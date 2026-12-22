@@ -2,11 +2,8 @@
  *  (backend/workbench/http/responses/system.py). */
 import type { Schema } from "../apiTypes";
 
-export type ModelGroup = Schema<"ModelTypeEntry">["group"];
 export type EditableControlSpec = Schema<"EditableControlSpec">;
 export type ModelTypeEntry = Schema<"ModelTypeEntry">;
-export type ImputationMethodEntry = Schema<"KeyedEntry">;
-export type PredictionModelEntry = Schema<"KeyedEntry">;
 export type SamplingMethodEntry = Schema<"SamplingMethodEntry">;
 /** The backend marks the default option explicitly; consumers must read this
  *  flag rather than assuming `options[0]` (reordering must not change SE). */

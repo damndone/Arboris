@@ -1,12 +1,9 @@
-"""P0 composition seam: a step declaring its input as another step's output.
+"""Workflow input contracts, execution, persisted lineage, recovery and discovery.
 
-This slice covers the declaration itself, which belongs to the composition
-rather than to any one operation's spec contract: a well-formed `source` is
-accepted and preserved, and every malformed shape is refused by name. It also
-covers the other half of the seam: what a dataset-producing step publishes for
-such a reference to resolve against.
-"""
-
+The executor must consume the declared producer, persist the same identity in
+the graph, recipe, registry and state, and never substitute the root dataset.
+Follow both derived and direct reads through publication and a second pass.
+The P7 and data-operation suites cover their registered operations separately."""
 from __future__ import annotations
 
 import dataclasses
@@ -17,6 +14,7 @@ import pandas as pd
 import pytest
 
 from tests.test_data_column_cast import _source_project
+from tests.workflow_fixtures import workflow_step, dependent_step, model_branch
 from workbench.contracts.common.errors import OperationValidationError
 from workbench.agent.workflow import (
     PERSISTED_STEP_OUTPUT,
@@ -38,19 +36,15 @@ from workbench.statistical_exploration import resolve_statistical_source
 
 
 def _numeric_step(step_id: str, output_name: str) -> dict:
-    return {
-        "step_id": step_id,
-        "operation_id": "statistical.derive_numeric",
-        "spec": {
-            "recipes": [
-                {
-                    "operator": "multiply",
-                    "input_columns": ["size", "weight"],
-                    "output_name": output_name,
-                }
-            ]
-        },
-    }
+    return workflow_step(step_id, "statistical.derive_numeric", {
+        "recipes": [
+            {
+                "operator": "multiply",
+                "input_columns": ["size", "weight"],
+                "output_name": output_name,
+            }
+        ]
+    })
 
 
 def test_step_spec_accepts_a_source_commitment() -> None:
@@ -135,12 +129,6 @@ def test_source_output_outside_the_supported_set_is_rejected() -> None:
 
 
 def test_malformed_from_step_is_a_format_error_not_an_unknown_step() -> None:
-    """A from_step that cannot be a step id must be named as malformed.
-
-    Reporting it as an unresolvable reference would send the author looking for
-    a missing step instead of at the id they mistyped.
-    """
-
     with pytest.raises(
         OperationValidationError,
         match=r"step only source\.from_step must name another step in this plan",
@@ -176,11 +164,7 @@ def test_source_commitment_to_a_step_that_produces_no_dataset_is_rejected() -> N
     downstream = _numeric_step("second", "doubled_again")
     downstream["spec"]["source"] = {"from_step": "explored", "output": "produced_dataset"}
     steps = [
-        {
-            "step_id": "explored",
-            "operation_id": "statistical.explore",
-            "spec": {"operation": "corr", "selected_columns": ["size", "outcome"]},
-        },
+        workflow_step("explored", "statistical.explore", {"operation": "corr", "selected_columns": ["size", "outcome"]}),
         downstream,
     ]
 
@@ -215,9 +199,6 @@ def test_source_commitment_cannot_form_a_cycle() -> None:
 def _chain_frame() -> pd.DataFrame:
     return pd.DataFrame(
         {
-            # weight is 3.0 so that size * weight is unique in this frame: with
-            # a weight of 2.0 the product equals `outcome` column for column,
-            # and a derivation that merely copied outcome would still pass.
             "size": [1.0, 2.0, 3.0, 4.0],
             "weight": [3.0, 3.0, 3.0, 3.0],
             "outcome": [2.0, 4.0, 6.0, 8.0],
@@ -265,9 +246,6 @@ def test_a_dataset_producing_step_publishes_a_resolvable_binding(tmp_path: Path)
     assert produced["run_id"] == draft.target["run_id"]
     assert produced["result_fingerprint"] == result.result_fingerprint
 
-    # Resolve the binding through the resolver a consuming step will use, rather
-    # than re-reading the index by hand: that is what "resolvable" has to mean,
-    # and it also enforces that node_ref and artifact_id name the same dataset.
     context, published = resolve_statistical_source(
         project,
         source_run_id=produced["run_id"],
@@ -275,9 +253,6 @@ def test_a_dataset_producing_step_publishes_a_resolvable_binding(tmp_path: Path)
         source_artifact_id=produced["artifact_id"],
     )
 
-    # The published hash must match the bytes the resolver actually read. This
-    # is the check a consumer can fail; result_fingerprint cannot serve here,
-    # since re-deriving it from the same step record compares it to itself.
     assert produced["content_sha256"] == context["source_sha256"]
     assert list(published["doubled"]) == [3.0, 6.0, 9.0, 12.0]
 
@@ -297,21 +272,7 @@ def _chained_step(step_id: str, from_step: str, output_name: str, on_column: str
     return step
 
 
-def test_a_chained_plan_runs_end_to_end_with_the_right_numbers(tmp_path: Path) -> None:
-    """A two-step chain completes and the arithmetic is right.
-
-    Values are asserted, not just status: "the run finished" and "the run
-    computed the right thing" are different claims, and only the second one is
-    worth anything to whoever reads the result.
-
-    What this does NOT prove is *where* `second` got its input. It passed before
-    the executor learned to resolve a declared `source` at all, because replaying
-    `first`'s recipes onto the original target happens to produce the same
-    numbers -- see the next test for why that is currently unavoidable, and
-    treat `test_a_chained_step_reads_the_bytes_the_upstream_step_published` as
-    the only evidence covering the seam itself.
-    """
-
+def _compiled_scale_chain(tmp_path):
     project, draft = _compiled_chain(
         tmp_path,
         [
@@ -319,6 +280,12 @@ def test_a_chained_plan_runs_end_to_end_with_the_right_numbers(tmp_path: Path) -
             _chained_step("second", "first", "scaled", "doubled"),
         ],
     )
+    return project, draft
+
+
+def test_a_chained_plan_runs_end_to_end_with_the_right_numbers(tmp_path: Path) -> None:
+    """A weight of three makes both derived columns independently checkable and distinguishable from the inputs."""
+    project, draft = _compiled_scale_chain(tmp_path)
 
     state = WorkflowExecutor(project).execute(
         draft, build_workflow_step_executor(project, draft)
@@ -332,7 +299,6 @@ def test_a_chained_plan_runs_end_to_end_with_the_right_numbers(tmp_path: Path) -
             state.steps["second"].artifact_ids[0],
         )
     )
-    # doubled = size * weight = size * 3; scaled = doubled * size = 3 * size**2.
     assert list(frame["doubled"]) == [3.0, 6.0, 9.0, 12.0]
     assert list(frame["scaled"]) == [3.0, 12.0, 27.0, 48.0]
 
@@ -340,40 +306,9 @@ def test_a_chained_plan_runs_end_to_end_with_the_right_numbers(tmp_path: Path) -
 def test_a_chained_step_reads_the_bytes_the_upstream_step_published(
     tmp_path: Path,
 ) -> None:
-    """Proves *where* the input came from, not merely that the values are right.
-
-    Why this has to go the long way round: no value assertion can currently tell
-    "read the dataset the upstream step persisted" apart from "replay the
-    upstream step's recipes onto the original target". `statistical.derive_numeric`
-    is today's only operation with `produces_dataset=True`, and it can only add
-    columns -- it never changes row count, drops a column, or alters a dtype.
-    So the two mechanisms are provably identical column for column on every
-    chain that can be written right now, and a passing value test says nothing
-    about which one ran.
-
-    Rewriting the persisted dataset is what separates them: a step that resolves
-    its declared source reads those bytes and refuses them as no longer the ones
-    the completed step published, while a step replaying recipes never looks at
-    the file and sails past.
-
-    When P3's data transforms land this stops being the only available lever --
-    a reshape changes row count and a subset drops columns, so the mechanisms
-    become distinguishable by value. This test stays valid either way; it is
-    just no longer carrying the seam alone.
-
-    The run's own artifact index is rewritten to match, which is the whole point
-    -- that is the state a run directory rebuilt between resumes would be in, so
-    the resolver's index check passes and the binding's content hash is the only
-    thing standing between the plan and a frame nobody's step produced.
-    """
-
-    project, draft = _compiled_chain(
-        tmp_path,
-        [
-            _numeric_step("first", "doubled"),
-            _chained_step("second", "first", "scaled", "doubled"),
-        ],
-    )
+    """Reindex the edited output so the current index and bytes agree.
+    The original binding must still reject them. Replaying the recipe on the root would hide this mismatch."""
+    project, draft = _compiled_scale_chain(tmp_path)
     executor = build_workflow_step_executor(project, draft)
     upstream = executor(draft.steps[0], {})
 
@@ -389,20 +324,8 @@ def test_a_chained_step_reads_the_bytes_the_upstream_step_published(
 
 
 def test_an_unresolved_source_refuses_rather_than_falling_back(tmp_path: Path) -> None:
-    """No upstream result means no input -- not the original table instead.
-
-    Returning the workflow's own target here would be the exact defect this
-    seam exists to remove: the step would estimate on untransformed data, report
-    `completed`, and carry provenance saying it consumed the transform.
-    """
-
-    project, draft = _compiled_chain(
-        tmp_path,
-        [
-            _numeric_step("first", "doubled"),
-            _chained_step("second", "first", "scaled", "doubled"),
-        ],
-    )
+    """An absent producer and a completed producer missing the promised output need different recovery actions."""
+    project, draft = _compiled_scale_chain(tmp_path)
     executor = build_workflow_step_executor(project, draft)
 
     with pytest.raises(
@@ -413,20 +336,7 @@ def test_an_unresolved_source_refuses_rather_than_falling_back(tmp_path: Path) -
 
 
 def test_an_upstream_without_the_declared_binding_refuses(tmp_path: Path) -> None:
-    """A completed upstream that published nothing is still an unresolved input.
-
-    Distinguished from the unresolved case on purpose: "the step never ran" and
-    "the step ran but did not publish what you committed to reading" send an
-    author to different places. Neither may quietly become the original table.
-    """
-
-    project, draft = _compiled_chain(
-        tmp_path,
-        [
-            _numeric_step("first", "doubled"),
-            _chained_step("second", "first", "scaled", "doubled"),
-        ],
-    )
+    project, draft = _compiled_scale_chain(tmp_path)
     executor = build_workflow_step_executor(project, draft)
     upstream = executor(draft.steps[0], {})
     without_binding = WorkflowStepResult(
@@ -507,23 +417,11 @@ def test_the_declared_source_own_ancestors_are_not_a_second_source() -> None:
 
 
 def test_a_step_that_never_receives_the_frame_cannot_declare_a_source() -> None:
-    """Closing the contract on the consuming side, not only the producing one.
-
-    `report.compose` resolves nothing from the data -- the runtime never hands
-    it an input frame. A `source` on it would validate, resolve, pass every
-    integrity check, and then be dropped, leaving a plan that reads as though a
-    transform were applied to a step that never opened the data at all.
-    """
-
-    report = {
-        "step_id": "report",
-        "operation_id": "report.compose",
-        "depends_on": ["first"],
-        "spec": {
-            "sections": ["descriptives"],
-            "source": {"from_step": "first", "output": "produced_dataset"},
-        },
-    }
+    """A step without a frame cannot truthfully record that it used a dataset."""
+    report = dependent_step("report", "report.compose", ["first"], {
+        "sections": ["descriptives"],
+        "source": {"from_step": "first", "output": "produced_dataset"},
+    })
 
     with pytest.raises(
         OperationValidationError,
@@ -535,19 +433,7 @@ def test_a_step_that_never_receives_the_frame_cannot_declare_a_source() -> None:
 def test_an_unreplayable_producer_upstream_of_a_sourceless_step_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The rule that is deliberately inert today, and must not be inert in P3.
-
-    A step declaring no `source` is served by the recipe-replay path, which can
-    only reconstruct the operations in STEP_REPLAYABLE_BY_RECIPE. Any other
-    dataset producer upstream of it is skipped in silence and the step runs
-    against the original table while the plan says otherwise.
-
-    Today every producer happens to be replayable, so the rule can never fire on
-    a real plan -- which is exactly why it needs a test that removes that
-    coincidence. Emptying the whitelist is the same condition P3 creates the
-    moment it registers a reshape without wiring it into the replay path.
-    """
-
+    """Disable recipe replay to check that one source is inferred and competing sources require a choice."""
     from workbench.agent.workflow_contract_parts import registry
 
     monkeypatch.setattr(registry, "STEP_REPLAYABLE_BY_RECIPE", frozenset())
@@ -555,14 +441,12 @@ def test_an_unreplayable_producer_upstream_of_a_sourceless_step_is_rejected(
     downstream = _numeric_step("second", "scaled")
     downstream["depends_on"] = ["first", "other"]
 
-    # Two producers: no single reading of depends_on, so the step still has to choose.
     with pytest.raises(
         OperationValidationError,
         match=r"step second does not declare a source, so it reads the original table",
     ):
         validate_workflow_steps([_numeric_step("first", "doubled"), _numeric_step("other", "tripled"), downstream])
 
-    # One producer named in depends_on is the source the refusal would ask for, so it is filled.
     downstream["depends_on"] = ["first"]
     ordered = validate_workflow_steps([_numeric_step("first", "doubled"), downstream])
     assert ordered[1]["spec"]["source"] == {"from_step": "first", "output": "produced_dataset"}
@@ -588,14 +472,7 @@ def test_a_source_beside_spec_is_read_from_there_and_two_different_ones_are_refu
 
 
 def test_the_replay_path_and_the_compile_rule_read_the_same_declaration() -> None:
-    """One declaration, two consumers -- so they cannot drift into disagreement.
-
-    The runtime decides what to replay and the compiler decides what must be
-    read through `source`. If those were two hand-maintained lists, P3 could
-    satisfy one and not the other, which is the silent-wrong-number case this
-    rule exists to prevent.
-    """
-
+    """The compiler and the runtime must agree on which steps can be replayed by recipe."""
     declared = {
         operation_id
         for operation_id, contract in workflow_contracts.WORKFLOW_STEP_SPEC_CONTRACTS.items()
@@ -609,10 +486,7 @@ def test_the_replay_path_and_the_compile_rule_read_the_same_declaration() -> Non
 def _binding_but(tmp_path: Path, **overrides: object):
     """A completed upstream whose published binding has been tampered with."""
 
-    project, draft = _compiled_chain(
-        tmp_path,
-        [_numeric_step("first", "doubled"), _chained_step("second", "first", "scaled", "doubled")],
-    )
+    project, draft = _compiled_scale_chain(tmp_path)
     executor = build_workflow_step_executor(project, draft)
     upstream = executor(draft.steps[0], {})
     binding = {**upstream.payload["produced_dataset"], **overrides}
@@ -625,14 +499,17 @@ def _binding_but(tmp_path: Path, **overrides: object):
     return draft, executor, {"first": tampered}
 
 
+@pytest.mark.parametrize("change", ["missing", "extra", "reversed"])
+def test_verify_the_dataset_and_companion_as_one_ordered_receipt(tmp_path, change):
+    draft, executor, previous = _binding_but(tmp_path)
+    first = previous["first"]
+    table, recipe = first.artifact_ids
+    ids = {"missing": [table], "extra": [table, recipe, recipe], "reversed": [recipe, table]}
+    with pytest.raises(WorkflowExecutionError, match="companion"):
+        executor(draft.steps[1], {"first": dataclasses.replace(first, artifact_ids=ids[change])})
+
+
 def test_a_binding_from_an_unknown_schema_version_is_refused(tmp_path: Path) -> None:
-    """The version is compared, not merely written.
-
-    A binding read back on resume can outlive the code that wrote it, so an
-    unrecognised version has to stop the step rather than be read optimistically
-    with whatever fields happen to still line up.
-    """
-
     draft, executor, previous = _binding_but(tmp_path, schema_version="workflow-produced-dataset.v2")
 
     with pytest.raises(WorkflowExecutionError, match=r"published a .* binding, but this runtime reads"):
@@ -651,18 +528,7 @@ def test_a_binding_missing_a_required_field_names_the_field(tmp_path: Path) -> N
 def test_a_binding_from_another_run_is_refused_rather_than_dangling(
     tmp_path: Path,
 ) -> None:
-    """A cross-run binding would put a parent on the graph that this run lacks.
-
-    The derived dataset is persisted on the workflow's own target run, and the
-    graph mutated is that run's graph. Pointing `parent_stage_id` at a node
-    living in a different run would write an edge whose source does not exist
-    here -- a lineage claim no reader can follow, and no error anywhere.
-
-    No plan can produce this today, because the only dataset producer publishes
-    the target run's id. That is a property of today's operations, not a
-    guarantee of the contract, so it is checked rather than assumed.
-    """
-
+    """A parent from a different run would leave a dangling graph edge even if its bytes were identical."""
     draft, executor, previous = _binding_but(tmp_path, run_id="run_elsewhere")
 
     with pytest.raises(
@@ -675,13 +541,7 @@ def test_a_binding_from_another_run_is_refused_rather_than_dangling(
 def _run_chain(tmp_path: Path) -> tuple[Path, object, dict]:
     """Run `first -> second` where `second` declares `first` as its source."""
 
-    project, draft = _compiled_chain(
-        tmp_path,
-        [
-            _numeric_step("first", "doubled"),
-            _chained_step("second", "first", "scaled", "doubled"),
-        ],
-    )
+    project, draft = _compiled_scale_chain(tmp_path)
     executor = build_workflow_step_executor(project, draft)
     upstream = executor(draft.steps[0], {})
     downstream = executor(draft.steps[1], {"first": upstream})
@@ -693,15 +553,7 @@ def _derived_node_id(result: WorkflowStepResult) -> str:
 
 
 def test_a_chained_step_claims_its_upstream_as_its_graph_parent(tmp_path: Path) -> None:
-    """The graph must name the dataset the step actually consumed.
-
-    A node whose parent is `stage:source` says the original table produced it.
-    That claim is read by rerun (which would believe editing the source affects
-    this node), by comparison, by AI explanation and by the report -- and it is
-    false the moment the step declared a `source`. Nothing errors; the graph
-    simply lies.
-    """
-
+    """Cross-check the graph, recipe and artifact inputs independently, including the original-table case."""
     project, draft, results = _run_chain(tmp_path)
 
     graph = GraphStore(project / "runs").read(str(draft.target["run_id"]))
@@ -719,13 +571,6 @@ def test_a_chained_step_claims_its_upstream_as_its_graph_parent(tmp_path: Path) 
 def test_a_chained_step_records_its_upstream_dataset_in_the_recipe(
     tmp_path: Path,
 ) -> None:
-    """recipe.json is the replayable record; its source must be the real one.
-
-    Naming the original artifact here would make the recipe unreplayable in the
-    precise way that is hardest to notice: replaying it reproduces different
-    numbers while every hash in the file checks out.
-    """
-
     project, draft, results = _run_chain(tmp_path)
 
     upstream = results["first"].payload["produced_dataset"]
@@ -762,13 +607,6 @@ def test_a_chained_step_registers_its_upstream_artifact_as_its_input(
 
 
 def test_a_sourceless_step_still_claims_the_original_table(tmp_path: Path) -> None:
-    """The unchanged half of the contract, asserted rather than assumed.
-
-    A step that declares no source really is derived from the workflow target,
-    so its lineage must keep naming it -- correcting the chained case must not
-    quietly re-point the ordinary one.
-    """
-
     project, draft = _compiled_chain(tmp_path, [_numeric_step("first", "doubled")])
     executor = build_workflow_step_executor(project, draft)
 
@@ -798,23 +636,6 @@ def test_a_sourceless_step_still_claims_the_original_table(tmp_path: Path) -> No
         str(draft.target["artifact_id"]),
         data_artifact_id,
     ]
-
-
-# --- The lineage meta-guard -------------------------------------------------
-#
-# Every operation the runtime hands a resolved input frame to may declare a
-# `source`, and every one of them writes down where its output came from. Those
-# two facts have to stay joined: a step that computes from an upstream dataset
-# and then records `draft.target` produces no error, no red test and a graph
-# that says the original table produced numbers it never touched.
-#
-# Nothing about the code makes that joining automatic -- `_lineage_source` is
-# reusable, but forgetting to call it costs nothing. So the guard is derived
-# from the contract instead: the case registry below must cover
-# STEP_CONSUMES_INPUT_FRAME exactly, and each case runs a real chain and reads
-# the reference actually written to disk. Registering a new consuming operation
-# without wiring its lineage turns this file red twice over -- once because the
-# registry is incomplete, and once because the claim it writes is the target.
 
 
 def _meta_frame() -> pd.DataFrame:
@@ -867,450 +688,207 @@ def _generic_spec(bindings: dict, options: dict | None = None) -> dict:
 
 
 def _meta_plan(*, secondary_run_id: str, secondary_artifact_id: str) -> list[dict]:
-    """One plan whose every consuming step reads `first`'s output.
-
-    `first` is the only step without a `source`: it is the upstream whose
-    published binding every other step here must end up naming.
-    """
-
-    return [
-        {
-            "step_id": "first",
-            "operation_id": "statistical.derive_numeric",
-            "spec": {
-                "recipes": [
-                    {
-                        "operator": "multiply",
-                        "input_columns": ["size", "rate_a"],
-                        "output_name": "scaled",
-                    }
-                ]
-            },
-        },
-        _sourced(
+    """Each consumer must identify the same published dataset even when it uses different columns."""
+    first = workflow_step("first", "statistical.derive_numeric", {
+        "recipes": [
             {
-                "step_id": "detail",
-                "operation_id": "statistical.explore",
-                "spec": {
-                    "operation": "summarize_detail",
-                    "selected_columns": ["size", "scaled"],
-                },
+                "operator": "multiply",
+                "input_columns": ["size", "rate_a"],
+                "output_name": "scaled",
             }
-        ),
-        _sourced(
-            {
-                "step_id": "scatter",
-                "operation_id": "statistical.explore",
-                "spec": {
-                    "operation": "scatter",
-                    "plots": [{"x_column": "scaled", "y_column": "outcome"}],
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "chained",
-                "operation_id": "statistical.derive_numeric",
-                "spec": {
-                    "recipes": [
-                        {
-                            "operator": "multiply",
-                            "input_columns": ["scaled", "size"],
-                            "output_name": "rescaled",
-                        }
-                    ]
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "split",
-                "operation_id": "statistical.derive_boolean",
-                "depends_on": ["detail"],
-                "spec": {
-                    "recipes": [
-                        {
-                            "source_column": "size",
-                            "percentile": 25,
-                            "comparison": "lte",
-                            "output_name": "small_unit",
-                        }
-                    ]
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "compare",
-                "operation_id": "statistical.derived_group_summarize",
-                "depends_on": ["split"],
-                "spec": {
-                    "groups": [
-                        {
-                            "source_column": "size",
-                            "percentile": 25,
-                            "comparison": "lte",
-                            "output_name": "small_unit",
-                        }
-                    ],
-                    "summarize_columns": ["outcome"],
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "models",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "ols",
-                    "covariance": "unadjusted",
-                    "branches": [
-                        {
-                            "branch_id": "curved",
-                            "outcome": "outcome",
-                            "predictors": ["scaled", "rate_b"],
-                            "polynomials": [{"column": "scaled", "degree": 2}],
-                        }
-                    ],
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "joint",
-                "operation_id": "model.joint_f_test",
-                "depends_on": ["models"],
-                "spec": {
-                    "branch_id": "curved",
-                    "term_selectors": [{"kind": "linear", "column": "rate_b"}],
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "white",
-                "operation_id": "model.white_test",
-                "depends_on": ["models"],
-                "spec": {"branch_id": "curved"},
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "stationary",
-                "operation_id": "model.quadratic_stationary_point",
-                "depends_on": ["models"],
-                "spec": {"branch_id": "curved", "column": "scaled"},
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "iv_models",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "iv_2sls",
-                    "iv_endog": ["size"],
-                    "iv_instruments": ["rate_a"],
-                    "branches": [{"branch_id": "iv", "outcome": "outcome", "predictors": ["rate_b"]}],
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "ar",
-                "operation_id": "iv.ar_confidence",
-                "depends_on": ["iv_models"],
-                "spec": {"model_ref": "step:iv_models:iv"},
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "named_correlations",
-                "operation_id": "test.correlations",
-                "spec": _generic_spec({"columns": ["size", "rate_a"]}),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "named_rank_correlations",
-                "operation_id": "test.rank_correlations",
-                "spec": _generic_spec({"columns": ["size", "rate_a"]}),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "named_t_tests",
-                "operation_id": "test.t_tests",
-                "spec": _generic_spec({"columns": ["outcome", "group"]}),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "named_anova",
-                "operation_id": "test.anova",
-                "spec": _generic_spec({"columns": ["outcome", "category"]}),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "named_nonparametric",
-                "operation_id": "test.nonparametric",
-                "spec": _generic_spec({"columns": ["outcome", "group"]}),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "named_chi_square",
-                "operation_id": "test.chi_square",
-                "spec": _generic_spec({"columns": ["group", "category"]}),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "named_fisher_exact",
-                "operation_id": "test.fisher_exact",
-                "spec": _generic_spec({"columns": ["group", "binary_category"]}),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "named_evidence",
-                "operation_id": "test.evidence",
-                "spec": _generic_spec(
-                    {"columns": ["outcome", "rate_a", "rate_b"]},
-                    {
-                        "reference_means": {"outcome": 20.0},
-                        "paired_columns": [["rate_a", "rate_b"]],
-                    },
-                ),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "mice",
-                "operation_id": "imputation.mice",
-                "spec": _generic_spec(
-                    {"columns": ["missing_a", "missing_b"]},
-                    {"max_iter": 2, "random_seed": 7, "max_missing_rate": 0.4},
-                ),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "resample_smote",
-                "operation_id": "resample.smote",
-                "spec": _generic_spec(
-                    {"outcome": "wave", "features": ["size", "rate_a"]},
-                    {"random_seed": 7},
-                ),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "resample_oversample",
-                "operation_id": "resample.oversample",
-                "spec": _generic_spec(
-                    {"outcome": "wave", "features": ["size", "rate_a"]},
-                    {"random_seed": 7},
-                ),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "resample_undersample",
-                "operation_id": "resample.undersample",
-                "spec": _generic_spec(
-                    {"outcome": "wave", "features": ["size", "rate_a"]},
-                    {"random_seed": 7},
-                ),
-            }
-        ),
-        *[
-            _sourced(
+        ]
+    })
+    consumers = [
+        workflow_step("detail", "statistical.explore", {
+            "operation": "summarize_detail",
+            "selected_columns": ["size", "scaled"],
+        }),
+        workflow_step("scatter", "statistical.explore", {
+            "operation": "scatter",
+            "plots": [{"x_column": "scaled", "y_column": "outcome"}],
+        }),
+        workflow_step("chained", "statistical.derive_numeric", {
+            "recipes": [
                 {
-                    "step_id": model_type,
-                    "operation_id": f"prediction.{model_type}",
-                    "spec": _generic_spec(
-                        {"outcome": "outcome", "features": ["size", "rate_a"]},
-                        {
-                            "final_holdout_fraction": 0.2,
-                            "cv_folds": 3,
-                            "shuffle": True,
-                            "random_seed": 7,
-                            "data_structure": "iid",
-                        },
-                    ),
+                    "operator": "multiply",
+                    "input_columns": ["scaled", "size"],
+                    "output_name": "rescaled",
                 }
+            ]
+        }),
+        dependent_step("split", "statistical.derive_boolean", ["detail"], {
+            "recipes": [
+                {
+                    "source_column": "size",
+                    "percentile": 25,
+                    "comparison": "lte",
+                    "output_name": "small_unit",
+                }
+            ]
+        }),
+        dependent_step("compare", "statistical.derived_group_summarize", ["split"], {
+            "groups": [
+                {
+                    "source_column": "size",
+                    "percentile": 25,
+                    "comparison": "lte",
+                    "output_name": "small_unit",
+                }
+            ],
+            "summarize_columns": ["outcome"],
+        }),
+        workflow_step("models", "model.genesis", {
+            "model_family": "ols",
+            "covariance": "unadjusted",
+            "branches": [
+                {
+                    "branch_id": "curved",
+                    "outcome": "outcome",
+                    "predictors": ["scaled", "rate_b"],
+                    "polynomials": [{"column": "scaled", "degree": 2}],
+                }
+            ],
+        }),
+        dependent_step("joint", "model.joint_f_test", ["models"], {
+            "branch_id": "curved",
+            "term_selectors": [{"kind": "linear", "column": "rate_b"}],
+        }),
+        dependent_step("white", "model.white_test", ["models"], {"branch_id": "curved"}),
+        dependent_step(
+            "stationary", "model.quadratic_stationary_point", ["models"], {"branch_id": "curved", "column": "scaled"}),
+        workflow_step("iv_models", "model.genesis", {
+            "model_family": "iv_2sls",
+            "iv_endog": ["size"],
+            "iv_instruments": ["rate_a"],
+            "covariance": "robust",
+            "branches": [model_branch("iv", "outcome", ["rate_b"])],
+        }),
+        dependent_step("ar", "iv.ar_confidence", ["iv_models"], {"model_ref": "step:iv_models:iv"}),
+        dependent_step("first_stage", "iv.first_stage", ["iv_models"], {"model_ref": "step:iv_models:iv"}),
+        *[
+            workflow_step(f"named_{name}", f"test.{name}", _generic_spec({"columns": columns}))
+            for name, columns in (
+                ("correlations", ["size", "rate_a"]),
+                ("rank_correlations", ["size", "rate_a"]),
+                ("t_tests", ["outcome", "group"]),
+                ("anova", ["outcome", "category"]),
+                ("nonparametric", ["outcome", "group"]),
+                ("chi_square", ["group", "category"]),
+                ("fisher_exact", ["group", "binary_category"]),
             )
+        ],
+        workflow_step("named_evidence", "test.evidence", _generic_spec(
+            {"columns": ["outcome", "rate_a", "rate_b"]},
+            {
+                "reference_means": {"outcome": 20.0},
+                "paired_columns": [["rate_a", "rate_b"]],
+            },
+        )),
+        workflow_step("mice", "imputation.mice", _generic_spec(
+            {"columns": ["missing_a", "missing_b"]},
+            {"max_iter": 2, "random_seed": 7, "max_missing_rate": 0.4},
+        )),
+        *[
+            workflow_step(f"resample_{name}", f"resample.{name}", _generic_spec(
+                {"outcome": "wave", "features": ["size", "rate_a"]},
+                {"random_seed": 7},
+            ))
+            for name in ("smote", "oversample", "undersample")
+        ],
+        *[
+            workflow_step(model_type, f"prediction.{model_type}", _generic_spec(
+                {"outcome": "outcome", "features": ["size", "rate_a"]},
+                {
+                    "final_holdout_fraction": 0.2,
+                    "cv_folds": 3,
+                    "shuffle": True,
+                    "random_seed": 7,
+                    "data_structure": "iid",
+                },
+            ))
             for model_type in (
                 "prediction_lasso",
                 "prediction_ridge",
                 "prediction_random_forest",
             )
         ],
-        _sourced(
+        workflow_step("ets", "model.time_series.ets", _generic_spec(
+            {"time": "date", "value": "outcome"},
             {
-                "step_id": "ets",
-                "operation_id": "model.time_series.ets",
-                "spec": _generic_spec(
-                    {"time": "date", "value": "outcome"},
-                    {
-                        "time_index_semantics": "regular_calendar",
-                        "error": "add",
-                        "trend": "add",
-                        "seasonal": None,
-                        "damped_trend": False,
-                    },
-                ),
-            }
-        ),
-        _sourced(
+                "time_index_semantics": "regular_calendar",
+                "error": "add",
+                "trend": "add",
+                "seasonal": None,
+                "damped_trend": False,
+            },
+        )),
+        workflow_step("arma", "model.time_series.arma_garch", _generic_spec(
+            {"time": "date", "value": "outcome"},
             {
-                "step_id": "arma",
-                "operation_id": "model.time_series.arma_garch",
-                "spec": _generic_spec(
-                    {"time": "date", "value": "outcome"},
-                    {
-                        "time_index_semantics": "business_or_trading_observations",
-                        "transform": "level",
-                        "transform_confirmed": True,
-                        "selection_mode": "manual",
-                        "arma": {"p": 1, "q": 0, "constant_mode": "include"},
-                        "variance": {"model": "garch", "garch_p": 1, "garch_q": 1},
-                        "estimation_strategy": "joint",
-                        "innovation_distribution": "normal",
-                        "validation": {"validation_n": 4, "refit_every": 2},
-                        "random_seed": 7,
-                    },
-                ),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "auto",
-                "operation_id": "model.auto",
-                "spec": _generic_spec(
-                    {"outcome": "outcome", "features": ["scaled", "rate_b"]}
-                ),
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_merge",
-                "operation_id": "data.merge",
-                "spec": {
-                    "secondary_run_id": secondary_run_id,
-                    "secondary_node_id": "stage:source",
-                    "secondary_artifact_id": secondary_artifact_id,
-                    "keys": ["outcome"],
-                    "how": "left",
-                    "indicator": "merge_status",
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_append",
-                "operation_id": "data.append",
-                "spec": {
-                    "secondary_run_id": secondary_run_id,
-                    "secondary_node_id": "stage:source",
-                    "secondary_artifact_id": secondary_artifact_id,
-                    "schema_policy": "union",
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_reshape",
-                "operation_id": "data.reshape",
-                "spec": {
-                    "direction": "wide_to_long",
-                    "id_columns": ["wave", "outcome"],
-                    "value_columns": ["rate_a", "rate_b"],
-                    "var_name": "metric",
-                    "value_name": "metric_value",
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_subset",
-                "operation_id": "data.subset",
-                "spec": {
-                    "columns": ["wave", "scaled"],
-                    "filters": [{"column": "wave", "op": "ge", "value": 1}],
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_feature_recipe",
-                "operation_id": "data.feature_recipe",
-                "spec": {
-                    "recipe_id": "meta_interaction",
-                    "recipe_operation_id": "interaction",
-                    "inputs": ["rate_a", "rate_b"],
-                    "output": "rate_interaction",
-                    "parameters": {"left": "rate_a", "right": "rate_b"},
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_dedupe",
-                "operation_id": "data.dedupe",
-                "spec": {"columns": ["wave", "outcome"], "keep": "first"},
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_rename",
-                "operation_id": "data.rename",
-                "spec": {"mapping": {"scaled": "scaled_renamed"}},
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_aggregate",
-                "operation_id": "data.aggregate",
-                "spec": {
-                    "group_by": ["wave"],
-                    "aggregations": [
-                        {"column": "outcome", "func": "mean", "output": "outcome_mean"}
-                    ],
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_fill_missing",
-                "operation_id": "data.fill_missing",
-                "spec": {
-                    "strategies": [{"column": "rate_a", "strategy": "mean"}],
-                },
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_tsset",
-                "operation_id": "data.tsset",
-                "spec": {"time_column": "time", "frequency": "D"},
-            }
-        ),
-        _sourced(
-            {
-                "step_id": "data_lag",
-                "operation_id": "data.lag",
-                "spec": {"columns": ["outcome"], "lags": [1]},
-            }
-        ),
+                "time_index_semantics": "business_or_trading_observations",
+                "transform": "level",
+                "transform_confirmed": True,
+                "selection_mode": "manual",
+                "arma": {"p": 1, "q": 0, "constant_mode": "include"},
+                "variance": {"model": "garch", "garch_p": 1, "garch_q": 1},
+                "estimation_strategy": "joint",
+                "innovation_distribution": "normal",
+                "validation": {"validation_n": 4, "refit_every": 2},
+                "random_seed": 7,
+            },
+        )),
+        workflow_step("auto", "model.auto", _generic_spec(
+            {"outcome": "outcome", "features": ["scaled", "rate_b"]}
+        )),
+        workflow_step("data_merge", "data.merge", {
+            "secondary_run_id": secondary_run_id,
+            "secondary_node_id": "stage:source",
+            "secondary_artifact_id": secondary_artifact_id,
+            "keys": ["outcome"],
+            "how": "left",
+            "indicator": "merge_status",
+        }),
+        workflow_step("data_append", "data.append", {
+            "secondary_run_id": secondary_run_id,
+            "secondary_node_id": "stage:source",
+            "secondary_artifact_id": secondary_artifact_id,
+            "schema_policy": "union",
+        }),
+        workflow_step("data_reshape", "data.reshape", {
+            "direction": "wide_to_long",
+            "id_columns": ["wave", "outcome"],
+            "value_columns": ["rate_a", "rate_b"],
+            "var_name": "metric",
+            "value_name": "metric_value",
+        }),
+        workflow_step("data_subset", "data.subset", {
+            "columns": ["wave", "scaled"],
+            "filters": [{"column": "wave", "op": "ge", "value": 1}],
+        }),
+        workflow_step("data_feature_recipe", "data.feature_recipe", {
+            "recipe_id": "meta_interaction",
+            "recipe_operation_id": "interaction",
+            "inputs": ["rate_a", "rate_b"],
+            "output": "rate_interaction",
+            "parameters": {"left": "rate_a", "right": "rate_b"},
+        }),
+        workflow_step("data_dedupe", "data.dedupe", {"columns": ["wave", "outcome"], "keep": "first"}),
+        workflow_step("data_rename", "data.rename", {"mapping": {"scaled": "scaled_renamed"}}),
+        workflow_step("data_aggregate", "data.aggregate", {
+            "group_by": ["wave"],
+            "aggregations": [
+                {"column": "outcome", "func": "mean", "output": "outcome_mean"}
+            ],
+        }),
+        workflow_step("data_fill_missing", "data.fill_missing", {
+            "strategies": [{"column": "rate_a", "strategy": "mean"}],
+        }),
+        workflow_step("data_tsset", "data.tsset", {"time_column": "time", "frequency": "D"}),
+        workflow_step("data_lag", "data.lag", {"columns": ["outcome"], "lags": [1]}),
     ]
+    return [first, *map(_sourced, consumers)]
 
 
-# Which step in the plan above exercises which operation. Several operations
-# reach the persist layer by more than one route -- `statistical.explore` alone
-# has a plain branch and a plots branch that call it from different places --
-# so this maps to a list rather than a single step.
 _LINEAGE_META_STEPS: dict[str, tuple[str, ...]] = {
     "statistical.derive_numeric": ("chained",),
     "statistical.explore": ("detail", "scatter"),
@@ -1321,6 +899,7 @@ _LINEAGE_META_STEPS: dict[str, tuple[str, ...]] = {
     "model.white_test": ("white",),
     "model.quadratic_stationary_point": ("stationary",),
     "iv.ar_confidence": ("ar",),
+    "iv.first_stage": ("first_stage",),
     "data.merge": ("data_merge",),
     "data.append": ("data_append",),
     "data.reshape": ("data_reshape",),
@@ -1352,11 +931,6 @@ _LINEAGE_META_STEPS: dict[str, tuple[str, ...]] = {
     "model.auto": ("auto",),
 }
 
-# Operations that write no source reference at all, and so cannot be checked
-# by reading one back. Empty today, and deliberately explicit: a silent skip
-# here would turn this guard into a test that passes because it looked at
-# nothing. Adding an entry requires stating why the operation records no
-# provenance, which is a claim worth having to write down.
 _LINEAGE_META_UNRECORDED: dict[str, str] = {}
 
 
@@ -1411,11 +985,7 @@ def _exploration_claims(project: Path, draft, step_id: str, result) -> dict[str,
             }
             continue
         if path.suffix != ".txt":
-            # Exports (CSV, PDF) carry the numbers, not a provenance header.
             continue
-        # The human-readable transcript states the same provenance in prose,
-        # and is the copy a person is most likely to believe. It is checked
-        # here rather than trusted to follow the JSON.
         lines = dict(
             line.split(": ", 1)
             for line in path.read_text(encoding="utf-8").splitlines()
@@ -1577,6 +1147,7 @@ _LINEAGE_META_READERS = {
     "model.white_test": _post_estimation_claims,
     "model.quadratic_stationary_point": _post_estimation_claims,
     "iv.ar_confidence": _post_estimation_claims,
+    "iv.first_stage": _post_estimation_claims,
     "data.merge": _data_management_claims,
     "data.append": _data_management_claims,
     "data.reshape": _data_management_claims,
@@ -1610,36 +1181,19 @@ _LINEAGE_META_READERS = {
 
 
 def test_the_lineage_case_registry_covers_every_consuming_operation() -> None:
-    """Registering a consuming operation must force a lineage decision.
-
-    The registry is the half of the guard that cannot be satisfied by accident:
-    a new entry in STEP_CONSUMES_INPUT_FRAME with no case here fails before any
-    chain runs, and the only way past it is to either exercise the operation or
-    write down why it records no source at all.
-    """
-
-    # P7 is declaration-driven and has a separate all-operation workflow
-    # provenance guard in test_p7_workflow_integration.py. Keep it in this
-    # coverage equation without pretending its 64 heterogeneous fixtures fit
-    # the legacy model-shaped plan below.
+    """Require a reader or a stated exception for each frame consumer.
+    Generic capabilities share a publisher. P7 and data operations have declaration-wide
+    checks in test_p7_workflow_integration.py and test_data_operation_registry.py."""
     from workbench.agent.p7_pack_registry import p7_pack_registry
     from workbench.agent.workflow_capability_registry import (
         declared_workflow_capability_ids,
     )
 
-    # Generic capability steps use one common persistence function. That
-    # function records the resolved source for every declaration; the
-    # declaration-derived runtime test below is the coverage guard for this
-    # family, while the table above remains the explicit guard for legacy
-    # operation-specific branches.
     generic_consumers = set(declared_workflow_capability_ids()) & set(
         workflow_contracts.STEP_CONSUMES_INPUT_FRAME
     )
     assert generic_consumers
 
-    # Operations declared in the data-operation registry run through the same
-    # persistence path; test_data_operation_registry applies this guard's
-    # derived-source lineage check to every declaration.
     from workbench.data_operation_registry import data_operation_declarations
 
     declared_data_operations = {
@@ -1662,18 +1216,9 @@ def test_every_consuming_operation_records_the_dataset_it_actually_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One chain per consuming operation, checked against what reached the disk.
-
-    Each step here computes from `first`'s derived dataset. Recording
-    `draft.target` instead is invisible from the numbers -- they are right --
-    and visible only here: the artifact, the recipe, the graph edge and the
-    Genesis context all have to name the binding that was actually read.
-    """
-
-    # The lineage guard is about the source binding, not imbalanced-learn's
-    # optional estimator. Keep the real sampler path when the extra is
-    # installed; on the minimal backend environment, inject an explicit test
-    # sampler so the P5 resampling steps still execute and publish metadata.
+    """Compare every persisted source claim with the derived table actually consumed.
+    With imblearn unavailable the test supplies a sampler to isolate provenance.
+    The transcript is checked alongside structured metadata. CSV and PDF exports carry values only."""
     import importlib.util
 
     if importlib.util.find_spec("imblearn") is None:
@@ -1703,9 +1248,6 @@ def test_every_consuming_operation_records_the_dataset_it_actually_read(
         "node_ref": str(binding["node_ref"]),
         "sha256": str(binding["content_sha256"]),
     }
-    # The whole guard rests on the two being distinguishable: if the derived
-    # dataset happened to share the target's identity, every assertion below
-    # would pass no matter what the runtime wrote.
     assert expected["artifact_id"] != str(draft.target["artifact_id"])
     assert expected["node_ref"] != str(draft.target["node_ref"])
 
@@ -1719,8 +1261,6 @@ def test_every_consuming_operation_records_the_dataset_it_actually_read(
             checked.update(claims)
 
     assert checked
-    # Collected rather than asserted one at a time: when several paths lie, the
-    # reader needs the whole list, not whichever one sorts first.
     lies = [
         f"{where} records {field}={value!r}, but the step read {expected[field]!r}"
         for where, claim in sorted(checked.items())
@@ -1728,14 +1268,6 @@ def test_every_consuming_operation_records_the_dataset_it_actually_read(
         if value != expected[field]
     ]
     assert not lies, "lineage records name a dataset the step never read:\n" + "\n".join(lies)
-
-
-# --- Resume: the binding has to survive the gap between two passes ----------
-#
-# `WorkflowExecutor.execute` rebuilds `completed_results` for already-completed
-# steps out of persisted `WorkflowStepState`, not out of the results the
-# executor returned in the earlier pass. Anything a step published that is not
-# in that state is gone by the time a resumed downstream step asks for it.
 
 
 def _state_path(project: Path, workflow_id: str = "wf_seam") -> Path:
@@ -1751,19 +1283,8 @@ def _state_records(project: Path, workflow_id: str = "wf_seam") -> list[dict]:
 
 
 def _interrupted_chain(tmp_path: Path):
-    """Run `first -> second` through the executor, failing on `second`.
-
-    Uses the real step executor for `first`, so the state left behind is the
-    state a genuine interruption leaves behind, not a hand-built approximation.
-    """
-
-    project, draft = _compiled_chain(
-        tmp_path,
-        [
-            _numeric_step("first", "doubled"),
-            _chained_step("second", "first", "scaled", "doubled"),
-        ],
-    )
+    """Simulate an interruption after publication and resume from disk with a fresh executor."""
+    project, draft = _compiled_scale_chain(tmp_path)
     real = build_workflow_step_executor(project, draft)
 
     def interrupted(step, previous):
@@ -1779,13 +1300,6 @@ def _interrupted_chain(tmp_path: Path):
 
 
 def test_a_resumed_chain_can_still_resolve_the_upstream_binding(tmp_path: Path) -> None:
-    """Resume rebuilds completed results from state, so the binding must persist.
-
-    Without persistence this is not a wrong number, it is a chain that can never
-    be resumed at all: `second` asks `first` for the dataset it published, and
-    the rebuilt result carries an empty payload.
-    """
-
     project, draft, real = _interrupted_chain(tmp_path)
 
     resumed = WorkflowExecutor(project).execute(draft, real)
@@ -1795,13 +1309,6 @@ def test_a_resumed_chain_can_still_resolve_the_upstream_binding(tmp_path: Path) 
 
 
 def test_the_published_binding_reaches_the_persisted_state_file(tmp_path: Path) -> None:
-    """Assert on the bytes on disk, not only that a resume happened to work.
-
-    A resume can pass for reasons that have nothing to do with persistence --
-    an in-process cache, a step that re-derives its own input. What the next
-    process gets is whatever is in this file.
-    """
-
     project, draft, _ = _interrupted_chain(tmp_path)
 
     completed = [
@@ -1814,9 +1321,6 @@ def test_the_published_binding_reaches_the_persisted_state_file(tmp_path: Path) 
 
     assert binding["schema_version"] == "workflow-produced-dataset.v1"
     assert binding["run_id"] == draft.target["run_id"]
-    # The persisted binding must name the derived dataset, not the workflow's
-    # own target: a binding that pointed back at the target would resume
-    # cleanly and feed the untransformed table to every downstream step.
     assert binding["artifact_id"] != str(draft.target["artifact_id"])
     assert binding["node_ref"] != str(draft.target["node_ref"])
     _, published = resolve_statistical_source(
@@ -1829,14 +1333,7 @@ def test_the_published_binding_reaches_the_persisted_state_file(tmp_path: Path) 
 
 
 def test_only_the_declared_output_binding_is_persisted(tmp_path: Path) -> None:
-    """The resume surface is the declared contract, not the whole payload.
-
-    `produced_dataset` is the one block another step may commit to consuming.
-    Persisting the entire payload would widen the coupling between steps from
-    that contract to "whatever the upstream happened to put there", which is
-    the exact seam this slice exists to narrow.
-    """
-
+    """Persist the versioned binding. Leave the potentially large output_columns in the live response."""
     project, _, _ = _interrupted_chain(tmp_path)
 
     completed = [
@@ -1845,19 +1342,12 @@ def test_only_the_declared_output_binding_is_persisted(tmp_path: Path) -> None:
         if record["steps"]["first"]["status"] == "completed"
     ][-1]["steps"]["first"]
 
-    # `output_columns` is the other half of this producer's live payload.
     assert "output_columns" not in completed
     assert "payload" not in completed
 
 
 def test_the_persisted_output_key_is_the_whole_supported_set() -> None:
-    """If a second consumable output is declared, resume has to carry it too.
-
-    The state field is named for one binding. Growing SUPPORTED_STEP_OUTPUTS
-    without growing the state would reintroduce exactly this bug for the new
-    output, silently, so the growth has to fail here first.
-    """
-
+    """Adding a source output requires a corresponding persistence and restore path."""
     assert workflow_contracts.SUPPORTED_STEP_OUTPUTS == {PERSISTED_STEP_OUTPUT}
 
 
@@ -1910,24 +1400,9 @@ def test_a_non_object_persisted_binding_is_refused_rather_than_read(tmp_path: Pa
 
 
 def test_a_binding_lost_across_resume_names_the_persistence_gap(tmp_path: Path) -> None:
-    """The two ways a binding can be absent send a reader to different places.
-
-    "the upstream published nothing" points at the producing step's output;
-    "the binding did not survive resume" points at the round trip through the
-    state file. Reporting the first for the second sends whoever hits it to
-    audit a step whose output is intact.
-
-    What the branch may NOT do is pick one cause of the loss and assert it. A
-    stale state record and a producer that never published are both reachable
-    here, and they need opposite responses -- re-run, or fix the producer. A
-    message naming only the first tells whoever hit the second to re-run into an
-    identical failure.
-    """
-
+    """Recovery must distinguish old state with no stored binding from a producer that never published one."""
     project, draft, real = _interrupted_chain(tmp_path)
 
-    # Rewrite the state the way a pre-persistence version of this executor
-    # would have written it, then resume against it.
     stripped = []
     for record in _state_records(project):
         for step_state in record["steps"].values():
@@ -1941,9 +1416,7 @@ def test_a_binding_lost_across_resume_names_the_persistence_gap(tmp_path: Path) 
     error = resumed.steps["second"].error or ""
     assert "did not survive" in error, error
     assert "persisted workflow state" in error, error
-    # Must not be reported as an upstream that published nothing.
     assert "published no" not in error, error
-    # Both causes have to be on offer, with what to do about each.
     assert "re-running the plan from the start" in error, error
     assert "without publishing the binding" in error, error
 
@@ -1951,23 +1424,8 @@ def test_a_binding_lost_across_resume_names_the_persistence_gap(tmp_path: Path) 
 def test_a_step_publishing_an_unstorable_binding_fails_rather_than_losing_it(
     tmp_path: Path,
 ) -> None:
-    """A non-Mapping binding is dropped in silence if it is merely coerced away.
-
-    Nothing downstream would see the loss on this pass -- the consuming step
-    reads the live payload. It surfaces one resume later, as a state record with
-    no binding, and the resume path then reports it as a persistence gap: the
-    state file blamed for a value the producer handed over and the executor
-    threw away. Refusing at the point of loss is what keeps the later diagnosis
-    honest.
-    """
-
-    project, draft = _compiled_chain(
-        tmp_path,
-        [
-            _numeric_step("first", "doubled"),
-            _chained_step("second", "first", "scaled", "doubled"),
-        ],
-    )
+    """Reject a malformed binding at publication while the producer and cause are still identifiable."""
+    project, draft = _compiled_scale_chain(tmp_path)
     real = build_workflow_step_executor(project, draft)
 
     def publishes_a_list(step, previous):
@@ -1984,41 +1442,18 @@ def test_a_step_publishing_an_unstorable_binding_fails_rather_than_losing_it(
     assert state.steps["first"].status == "failed"
     error = state.steps["first"].error or ""
     assert "produced_dataset that must be an object, got list" in error, error
-    # The step must not be recorded as completed-with-nothing-published, which
-    # is the shape a later resume would misdiagnose.
     assert state.steps["first"].produced_dataset is None
     assert state.steps["second"].status == "blocked"
 
 
-# --- The three guarantees the composition seam rests on -----------------------
-#
-# Task 1-5 built the mechanism; what follows pins the three properties that make
-# it safe to cache, resume and compose. Each one is written so that the defect it
-# names would otherwise pass silently.
-
-
 def _head_variant(input_columns: list[str]) -> list[dict]:
-    """`first -> second`, varying only what `first` multiplies.
-
-    `second` is deliberately untouched between variants: it always derives
-    `scaled` from `doubled`, the column `first` publishes under both. That is
-    what makes the fingerprint claim below mean something -- the downstream spec
-    really is byte-identical across the two plans.
-    """
-
+    """Keep the target and downstream spec fixed to isolate the effect of changing the upstream recipe."""
     first = _numeric_step("first", "doubled")
     first["spec"]["recipes"][0]["input_columns"] = input_columns
     return [first, _chained_step("second", "first", "scaled", "doubled")]
 
 
 def _two_plans_on_one_project(tmp_path: Path, plan_a: list[dict], plan_b: list[dict]):
-    """Compile two plans against the same target, so only the steps differ.
-
-    Compiling against two projects would give the drafts different run ids, and
-    every fingerprint would then differ for a reason that has nothing to do with
-    the property under test.
-    """
-
     frame = _chain_frame()
     project, run_id, artifact_id = _source_project(tmp_path, frame)
     target = {"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id}
@@ -2038,28 +1473,12 @@ def _two_plans_on_one_project(tmp_path: Path, plan_a: list[dict], plan_b: list[d
 def test_changing_the_chain_head_reidentifies_every_step_below_it(
     tmp_path: Path,
 ) -> None:
-    """Guarantee 1: a step's identity covers what it consumes, not just its spec.
-
-    `_make_step` folds `dependency_fingerprints` into each step's identity, and
-    Task 2 put `from_step` into `depends_on` -- so a chained step inherits that
-    coverage. This asserts the consequence: edit the head of a chain and the step
-    below it is a different step, *even though its own spec is unchanged*.
-
-    Without it, a cache or a resume keyed on the downstream fingerprint would
-    hand back a result computed from the previous version of the upstream table.
-    Nothing about that result looks wrong; it is simply an answer to the old
-    question.
-    """
-
     baseline, altered = _two_plans_on_one_project(
         tmp_path,
         _head_variant(["size", "weight"]),
         _head_variant(["size", "outcome"]),
     )
 
-    # The premise, asserted rather than assumed: the downstream steps are the
-    # same declaration in both plans. If this ever stops holding, the test below
-    # is proving nothing.
     assert baseline.steps[1].spec == altered.steps[1].spec
     assert baseline.steps[1].step_id == altered.steps[1].step_id
     assert baseline.steps[1].depends_on == altered.steps[1].depends_on
@@ -2071,35 +1490,7 @@ def test_changing_the_chain_head_reidentifies_every_step_below_it(
 
 
 def test_a_failed_chain_head_blocks_the_step_below_it(tmp_path: Path) -> None:
-    """Guarantee 2: no upstream output means no run -- never the original table.
-
-    `second` here is written so that it *could* run on the workflow target: it
-    multiplies `weight` by `size`, both of which exist in the untransformed
-    frame. Do not "simplify" it to derive from `doubled` like the other chained
-    steps in this file.
-
-    The reason is not that a `doubled` downstream would let the guard pass --
-    it would not. The assertion is `== "blocked"`, so the `failed` that a
-    missing column produces is caught too. The reason is that a fallback can be
-    written two ways, and only this one pins both:
-
-      * fall back to a branch that replays the upstream recipes: a `doubled`
-        downstream and a `weight` downstream both reach `completed`;
-      * fall back to the bare `source_frame` with no replay: a `weight`
-        downstream still reaches `completed`, while a `doubled` downstream dies
-        on the missing column and goes red for the wrong reason.
-
-    So `weight` is the only shape that reproduces the production accident under
-    *either* implementation of the defect, instead of sometimes catching it as
-    a KeyError. A guard that goes red for the wrong reason still passes review
-    and stops protecting the moment the fallback is written the other way.
-
-    The failure mode being excluded is the expensive one this repository has
-    already shipped once: a step quietly reading the pre-transform data, the run
-    reporting success, the report reading normally, and every number in it being
-    an answer about the wrong dataset.
-    """
-
+    """A blocked consumer must leave no output, even when the original dataset could satisfy its columns."""
     project, draft = _compiled_chain(
         tmp_path,
         [
@@ -2117,16 +1508,11 @@ def test_a_failed_chain_head_blocks_the_step_below_it(tmp_path: Path) -> None:
     state = WorkflowExecutor(project).execute(draft, head_fails)
 
     assert state.steps["first"].status == "failed"
-    # blocked, specifically: not `failed` (which would say `second` was tried
-    # and broke) and not `completed` (which would say it produced something).
     assert state.steps["second"].status == "blocked", state.steps["second"].error
     assert state.steps["second"].artifact_ids == ()
     assert state.steps["second"].produced_dataset is None
     assert state.status == "failed"
 
-    # And nothing was computed behind the status: `scaled` is the column only
-    # `second` writes, so its absence from every table in the run is the
-    # evidence that no fallback result reached disk.
     run_root = project / "runs" / str(draft.target["run_id"])
     for path in sorted(run_root.rglob("*.csv")):
         assert "scaled" not in pd.read_csv(path).columns, path
@@ -2140,8 +1526,6 @@ def _explore_step(step_id: str) -> dict:
         "operation_id": "statistical.explore",
         "spec": {
             "operation": "summarize_detail",
-            # Columns that exist in the target and in the derived table alike,
-            # so the two steps really are the same exploration.
             "selected_columns": ["size", "weight"],
         },
     }
@@ -2150,21 +1534,7 @@ def _explore_step(step_id: str) -> dict:
 def test_the_same_exploration_on_a_derived_table_is_a_different_identity(
     tmp_path: Path,
 ) -> None:
-    """Guarantee 3: the fingerprint follows the data actually read.
-
-    Two steps, the same `ExplorationSpec`, the same workflow target. One reads
-    the target; the other reads a derived table published by `first`. They must
-    not land on the same identity.
-
-    That identity is a path -- `artifacts/statistical_exploration/{fp}.json`.
-    A collision has two outcomes, both bad: the second exploration silently
-    returns the first one's stored numbers, or the store refuses a perfectly
-    legal plan as ambiguous. Today `derive_numeric` only appends columns, so a
-    collision would return numbers that happen to agree; once P3's subset and
-    reshape change rows and values, the same collision returns numbers that do
-    not.
-    """
-
+    """The same spec on two tables needs separate storage. Inspect the source digests before publication."""
     from workbench.agent.workflow_runtime import _exploration_spec, _lineage_source
 
     project, draft = _compiled_chain(
@@ -2177,10 +1547,6 @@ def test_the_same_exploration_on_a_derived_table_is_a_different_identity(
     )
     by_id = {step.step_id: step for step in draft.steps}
 
-    # The premise: one and the same exploration on both sides. The `source`
-    # commitment is a routing instruction, not part of the exploration, so it
-    # does not reach the spec the fingerprint is computed from -- which is
-    # exactly why the digest has to carry the difference.
     assert _exploration_spec(by_id["direct"].spec) == _exploration_spec(
         by_id["derived"].spec
     )
@@ -2189,11 +1555,6 @@ def test_the_same_exploration_on_a_derived_table_is_a_different_identity(
     upstream = executor(by_id["first"], {})
     direct = executor(by_id["direct"], {})
 
-    # Check the digest each step's identity is keyed on BEFORE the derived step
-    # runs, because the exploration store refuses a colliding artifact binding
-    # on its own. Waiting for that would make this guard red for a reason it
-    # does not own -- it would be leaning on another layer's determinism check,
-    # and would go quiet the moment that check moved or relaxed.
     source_context, _ = resolve_statistical_source(
         project,
         source_run_id=str(draft.target["run_id"]),
@@ -2207,25 +1568,13 @@ def test_the_same_exploration_on_a_derived_table_is_a_different_identity(
     )["sha256"]
 
     assert direct_sha == str(source_context["source_sha256"])
-    # The derived step keys on the table it read, not the workflow's target.
     assert derived_sha == published, derived_sha
     assert derived_sha != direct_sha
 
     derived = executor(by_id["derived"], {"first": upstream})
 
     assert direct.result_fingerprint != derived.result_fingerprint
-    # The identity is a location, so state the consequence directly: the two
-    # records must not share an artifact.
     assert set(direct.artifact_ids).isdisjoint(derived.artifact_ids)
-
-
-# --- The seam's only reader that is not a test -------------------------------
-#
-# Everything above verifies that a declared `source` is validated, resolved,
-# executed and recovered correctly. None of it puts the field within reach of
-# the planning agent, which learns real field names from exactly one place:
-# workflow_step_vocabulary(). A seam the agent cannot name is a seam only the
-# test suite uses.
 
 
 def test_the_vocabulary_publishes_the_source_field() -> None:
@@ -2239,13 +1588,6 @@ def test_the_vocabulary_publishes_the_source_field() -> None:
 
 
 def test_the_published_source_sets_are_the_declared_ones() -> None:
-    """Published from the same constants the validator refuses against.
-
-    A hand-written list here would be a second place to remember, and the one
-    that goes stale: the agent would be taught an operation the compiler
-    rejects, or -- worse -- never told about one it would have accepted.
-    """
-
     source = workflow_step_vocabulary()["source"]
 
     assert set(source["outputs"]) == set(workflow_contracts.SUPPORTED_STEP_OUTPUTS)
@@ -2256,17 +1598,7 @@ def test_the_published_source_sets_are_the_declared_ones() -> None:
 def test_the_published_sets_track_the_declarations_they_are_read_from(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Drift guard: a newly declared capability must publish itself.
-
-    This is the live half of the derivation chain. The other half --
-    ``constant == comprehension over WORKFLOW_STEP_SPEC_CONTRACTS`` -- is
-    asserted in the contract tests below; together they say that registering a
-    step operation with ``produces_dataset=True`` reaches the agent with no
-    second edit. Standing in for that future registration by extending the
-    constants is what makes the guard fail against a hard-coded list, which is
-    the failure mode it exists to catch.
-    """
-
+    """Change a declaration at runtime to detect a vocabulary copied into a second registry."""
     from workbench.agent.workflow_contract_parts import registry
 
     monkeypatch.setattr(
@@ -2310,14 +1642,7 @@ def test_the_source_sets_are_derived_from_the_step_contracts() -> None:
 
 
 def test_the_agent_protocol_text_carries_the_source_field() -> None:
-    """The vocabulary dict is not the prompt; the rendered lines are.
-
-    The chain protocol renders selected vocabulary keys into text, so a key
-    added to the dict and not to the renderer is published to nobody. That is
-    the same out-of-reach failure this whole version exists to fix, and it
-    would be invisible to a dict-level assertion.
-    """
-
+    """Check the rendered protocol as well as its underlying vocabulary."""
     from workbench.http.agent_routes import _step_vocabulary_lines
 
     rendered = _step_vocabulary_lines()
@@ -2335,13 +1660,13 @@ def test_the_agent_protocol_text_carries_the_source_field() -> None:
 ])
 def test_model_dependencies_reject_unbound_producers(model_ref, error):
     steps = [
-        {"step_id": "recode", "operation_id": "data.recode", "spec": {
-            "column": "x", "output": "g", "rules": [{"from": "else", "to": 1}]}},
-        {"step_id": "fit", "operation_id": "model.genesis", "spec": {
-            "model_family": "ols", "branches": [{"branch_id": "base", "outcome": "y", "predictors": ["x"]}],
-            "source": {"from_step": "recode", "output": "produced_dataset"}}},
-        {"step_id": "test", "operation_id": "postestimation.wald", "spec": {
-            "model_ref": model_ref, "constraints": [{"terms": {"x": 1}, "value": 0}]}}
+        workflow_step("recode", "data.recode", {
+        "column": "x", "output": "g", "rules": [{"from": "else", "to": 1}]}),
+        workflow_step("fit", "model.genesis", {
+        "model_family": "ols", "branches": [model_branch("base", "y", ["x"])],
+        "source": {"from_step": "recode", "output": "produced_dataset"}}),
+        workflow_step("test", "postestimation.wald", {
+        "model_ref": model_ref, "constraints": [{"terms": {"x": 1}, "value": 0}]})
     ]
     with pytest.raises(OperationValidationError, match=error):
         validate_workflow_steps(steps)

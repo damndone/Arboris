@@ -23,7 +23,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .cs_attgt import EffectEstimateBundle
+from ..native_kernels import center_two_way, grouped_sums
+from .cs_attgt import EffectEstimateBundle, cohort_rows, entity_clusters, entity_cohorts, entity_positions
 from .sa_spec import SASpecError, select_reference_cohort, validate_sa_input
 
 # fixest collin.tol default — relative squared shrinkage below which a column is
@@ -39,23 +40,34 @@ def _absorb_two_way(M, id_codes, yr_codes, n_id, n_yr):
 
     Returns a demeaned copy. Both fixed effects are projected out, which is what
     fixest does internally (and what its collinearity detection assumes)."""
-    M = np.array(M, dtype=np.float64, copy=True)
-    if M.ndim == 1:
-        M = M.reshape(-1, 1)
-    for _ in range(_ABSORB_MAX_ITER):
-        prev = M
-        # id-demean
-        id_sum = np.zeros((n_id, M.shape[1]))
-        np.add.at(id_sum, id_codes, M)
+    projected = center_two_way(M, id_codes, yr_codes, n_id, n_yr, tolerance=_ABSORB_TOL, limit=_ABSORB_MAX_ITER)
+    if projected is not None:
+        centered, converged = projected
+        if converged:
+            return centered
+    else:
+        M = np.array(M, dtype=np.float64, copy=True)
+        if M.ndim == 1:
+            M = M.reshape(-1, 1)
         id_cnt = np.bincount(id_codes, minlength=n_id).astype(np.float64)
-        M = M - (id_sum / id_cnt[:, None])[id_codes]
-        # year-demean
-        yr_sum = np.zeros((n_yr, M.shape[1]))
-        np.add.at(yr_sum, yr_codes, M)
         yr_cnt = np.bincount(yr_codes, minlength=n_yr).astype(np.float64)
-        M = M - (yr_sum / yr_cnt[:, None])[yr_codes]
-        if np.max(np.abs(M - prev)) < _ABSORB_TOL:
-            return M
+        sums = np.empty((max(n_id, n_yr), M.shape[1]))
+        for _ in range(_ABSORB_MAX_ITER):
+            prev = M
+            # id-demean
+            id_sum = sums[:n_id]
+            id_sum.fill(0.)
+            np.add.at(id_sum, id_codes, M)
+            id_sum /= id_cnt[:, None]
+            M = M - id_sum[id_codes]
+            # year-demean
+            yr_sum = sums[:n_yr]
+            yr_sum.fill(0.)
+            np.add.at(yr_sum, yr_codes, M)
+            yr_sum /= yr_cnt[:, None]
+            M -= yr_sum[yr_codes]
+            if np.max(np.abs(M - prev)) < _ABSORB_TOL:
+                return M
     raise SASpecError(
         f"SA_ABSORB_NO_CONVERGE: two-way FE absorption failed to converge in "
         f"{_ABSORB_MAX_ITER} iterations."
@@ -120,14 +132,13 @@ def estimate_sa_saturated(
     # Build candidate (g,e) list and their column masks; a column enters the design
     # only if it has >=1 observation. Zero-support candidates -> dropped_cells.
     candidate_keys = []
-    col_masks = []
+    support = pd.DataFrame({"g": coh_t, "e": rel_t}, copy=False).groupby(["g", "e"], sort=False).indices
     dropped_cells = []
-    for e in np.sort(rel_present):
-        for g in np.sort(interact_cohorts):
-            mask = (coh_t == g) & (rel_t == e)
-            if mask.any():
-                candidate_keys.append((float(g), float(e)))
-                col_masks.append(mask)
+    for e in rel_present:
+        for g in interact_cohorts:
+            key = (float(g), float(e))
+            if key in support:
+                candidate_keys.append(key)
             else:
                 dropped_cells.append({"g": float(g), "e": float(e)})
 
@@ -142,8 +153,9 @@ def estimate_sa_saturated(
 
     # dense indicator columns (one per candidate (g,e); sparse deferred per spec §2.2)
     D = np.zeros((ent_t.size, n_cols), dtype=np.float64)
-    for j, mask in enumerate(col_masks):
-        D[mask, j] = 1.0
+    for j, key in enumerate(candidate_keys):
+        D[support[key], j] = 1.0
+    del support
 
     # --- 2. Two-way FE absorption of y and all interaction columns. ---
     y_abs = _absorb_two_way(y_t, ent_codes, yr_codes, n_id, n_yr).ravel()
@@ -237,24 +249,20 @@ def sa_influence(res) -> np.ndarray:
 
     resid = I["y_abs"] - Dk @ beta                  # within residuals eps_hat
     XtX_inv = np.linalg.pinv(Dk.T @ Dk)             # identified-subspace bread (K x K)
-    scored = Dk * resid[:, None]                    # (n_treated_rows, K) per-obs score
-
+    K = Dk.shape[1]                                 # (n_treated_rows, K) per-obs score
     n_tre = len(I["treated_entity_ids"])
-    K = Dk.shape[1]
-    ent_sum = np.zeros((n_tre, K))
-    np.add.at(ent_sum, ent_codes, scored)           # sum_t per treated entity
+    ent_sum = grouped_sums(Dk, ent_codes, n_tre, weights=resid)  # sum_t per treated entity
     phi_treated = N_all * (ent_sum @ XtX_inv.T)     # (n_treated, K), N_all-scaled
 
     # scatter into (N_all, K): never-treated rows stay 0
-    pos = {eid: i for i, eid in enumerate(I["all_entity_ids"])}
-    phi_full = np.zeros((N_all, K))
-    for r, eid in enumerate(I["treated_entity_ids"]):
-        phi_full[pos[eid], :] = phi_treated[r, :]
+    rows = entity_positions(pd.Index(I["all_entity_ids"]), I["treated_entity_ids"])
+    phi_full = np.zeros((N_all, K), order="F")
 
     # reorder columns from kept_keys (solve order) to sorted res["g"]/res["e"]
     key_to_col = {k: c for c, k in enumerate(I["kept_keys"])}
     out_cols = [key_to_col[(float(g), float(e))] for g, e in zip(res["g"], res["e"])]
-    return phi_full[:, out_cols]
+    phi_full[np.ix_(rows, np.argsort(out_cols))] = phi_treated
+    return phi_full
 
 
 def estimate_sa(norm, *, cluster_var=None) -> EffectEstimateBundle:
@@ -276,7 +284,7 @@ def estimate_sa(norm, *, cluster_var=None) -> EffectEstimateBundle:
     IF = sa_influence(res)                                   # (N_all, K), aligned to res g/e
     estimates = np.asarray(res["beta"], dtype=float)
 
-    cohort = frame.groupby(entity)["_did_cohort"].first()
+    cohort, first = entity_cohorts(frame, entity)
     units_all = np.sort(cohort.index.to_numpy())            # IF row order (== np.unique)
     N = res["_internals"]["N_all"]
 
@@ -284,38 +292,20 @@ def estimate_sa(norm, *, cluster_var=None) -> EffectEstimateBundle:
     # Single row convention: clustering lives ONLY here (aux["row_cluster"]); the
     # IF stays entity-level everywhere downstream.
     clustered = bool(cluster_var and cluster_var != entity)
-    if clustered:
-        if cluster_var not in frame.columns:
-            raise SASpecError(f"SA_CLUSTER_COL_MISSING: '{cluster_var}' is not a column.")
-        # Mirror cs_attgt's cluster guards so a degenerate user cluster column never
-        # produces a silently-wrong SE (the worst failure for an econometrics tool).
-        try:
-            cl_by_unit = frame.drop_duplicates(entity).set_index(entity)[cluster_var]
-            cl = cl_by_unit.loc[units_all]
-        except (KeyError, TypeError) as exc:
-            raise SASpecError(f"SA_CLUSTER_COL_BAD: could not resolve cluster column "
-                              f"'{cluster_var}': {exc}") from exc
-        if cl.isna().any():
-            raise SASpecError("SA_CLUSTER_COL_NAN: cluster column has missing values.")
-        # Coerce to string ids so mixed/object dtype can't raise a bare TypeError (or
-        # yield garbage) in the downstream np.unique/sort; the PARTITION is unchanged.
-        cl = cl.to_numpy().astype(str)
-        if len(np.unique(cl)) < 2:
-            raise SASpecError("SA_CLUSTER_SINGLE: need >= 2 clusters for cluster-robust SE.")
-        row_cluster = np.asarray(cl)
-    else:
-        row_cluster = np.asarray(units_all)
+    # Mirror cs_attgt's cluster guards so a degenerate user cluster column never
+    # produces a silently-wrong SE (the worst failure for an econometrics tool).
+    # Coerce to string ids so mixed/object dtype can't raise a bare TypeError (or
+    # yield garbage) in the downstream np.unique/sort; the PARTITION is unchanged.
+    row_cluster = entity_clusters(frame, entity, cluster_var, units_all, SASpecError, "SA", first)
+    del first
 
     # Entity-aligned cohort vector (0 = never-treated) for the aggregation `wif`.
-    row_cohort = np.array([float(cohort.loc[u]) if np.isfinite(cohort.loc[u]) else 0.0
-                           for u in units_all], dtype=float)
+    row_cohort, n_by_g = cohort_rows(cohort, units_all, float_keys=True)
 
     # Cohort entity counts (treated cohorts only).
-    finite_cohorts = sorted({float(g) for g in cohort.to_numpy() if np.isfinite(g)})
-    n_by_g = {g: int((cohort == g).sum()) for g in finite_cohorts}
     total_treated = sum(n_by_g.values())
     weights = {"n_g": n_by_g,
-               "p_g": {g: n_by_g[g] / total_treated for g in finite_cohorts} if total_treated else {}}
+               "p_g": {g: n_by_g[g] / total_treated for g in n_by_g} if total_treated else {}}
 
     # cell_metadata — only identified cells enter (estimator already valid-filtered).
     meta = [{"g": float(g), "t": float(g + e), "event_time": float(e), "valid": True,

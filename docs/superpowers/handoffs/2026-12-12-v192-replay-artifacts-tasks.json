@@ -1,0 +1,78 @@
+{
+ "handoff_id": "2026-12-12-v192-replay-artifacts",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-replay-artifacts.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "L1",
+   "title": "Resolve only unique workflow evidence identities in offline replay",
+   "priority": "P0",
+   "lane": "L1",
+   "allowed_paths": [
+    "scripts/agent_eval/recorder.py",
+    "tests/test_agent_eval_replay_ids.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 13b5e870 HEAD -- scripts tests"
+    }
+   ]
+  },
+  {
+   "id": "L2",
+   "title": "Recheck the diverged recording and retain both outcomes",
+   "priority": "P0",
+   "lane": "L2",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-replay-artifacts.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-replay-artifacts.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "L1": {
+   "status": "done",
+   "commits": [
+    "28cf890f"
+   ]
+  },
+  "L2": {
+   "status": "done",
+   "commits": [
+    "a8f5a48c"
+   ]
+  }
+ },
+ "baseline": "13b5e870fcabc79dd814d8d024ed28f1502a6e66"
+}

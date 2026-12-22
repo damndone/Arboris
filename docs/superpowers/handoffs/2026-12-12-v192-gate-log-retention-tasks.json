@@ -1,0 +1,52 @@
+{
+ "handoff_id": "2026-12-12-v192-gate-log-retention",
+ "baseline": "2f0efeebda6f3332aa7968696e11c09612e9ee9a",
+ "plan": "Retain readable indexes at all six original gate log paths and verify each complete archived log against the base. No product or budget change.",
+ "tasks": [
+  {
+   "id": "Y1",
+   "priority": "P0",
+   "title": "Verify byte-exact gate log restoration",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/gate/2026-*-v1.8.*gate.log",
+    "docs/superpowers/evaluations/gate/host-gates-2026-09-10.zip"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "python3 -B -c \"import subprocess,zipfile;z=zipfile.ZipFile('docs/superpowers/evaluations/gate/host-gates-2026-09-10.zip');assert len(z.namelist())==6 and all(z.read(n)==subprocess.check_output(['git','show','2f0efeeb:docs/superpowers/evaluations/gate/'+n]) for n in z.namelist())\""
+    }
+   ]
+  },
+  {
+   "id": "Y2",
+   "priority": "P0",
+   "title": "Record checks",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-gate-log-retention.md",
+    ".agent/devlines/v1-9-2/events.jsonl",
+    ".agent/devlines/v1-9-2/events.jsonl.anchor"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-gate-log-retention.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y1": {
+   "status": "done",
+   "commits": [
+    "9e6740e8"
+   ]
+  },
+  "Y2": {
+   "status": "done",
+   "commits": [
+    "49685187"
+   ]
+  }
+ }
+}

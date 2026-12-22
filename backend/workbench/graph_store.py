@@ -49,6 +49,11 @@ class GraphLockTimeout(RuntimeError):
     """Raised when the per-run graph lock cannot be acquired within the timeout."""
 
 
+def node_to_json(node: Node) -> dict[str, Any]:
+    """Use the persisted graph representation for one already validated node."""
+    return _to_jsonable(node)
+
+
 def graph_to_json(graph: Graph) -> dict[str, Any]:
     """Serialize a Graph to a JSON-compatible dict. Raises on non-JSON-safe values."""
     try:

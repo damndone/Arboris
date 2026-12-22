@@ -186,7 +186,7 @@ def test_headless_turn_uses_scoped_fake_runtime_without_current_provider(tmp_pat
         session = routes.create_agent_session(str(tmp_path), routes.AgentSessionCreateRequest(role='chain'))['session_id']
         result = runner._turn(None, tmp_path, session, 'Inspect.', 'proposal_only', 'ask', transport='headless')
     assert len(requests) == 1
-    assert 'Partially complete' in result['reply']
+    assert 'delivery status unverified' in result['reply']
     assert 'ANALYSIS COMPLETE' not in result['reply']
     assert result['http_status'] is None
     assert {'agent_start', 'agent_end'} <= {event['event_type'] for event in result['raw_events']}
@@ -221,15 +221,16 @@ def test_inprocess_headless_retains_existing_provider_tape_without_network(tmp_p
     session = routes.create_agent_session(str(project), routes.AgentSessionCreateRequest(role='chain'))['session_id']
     with recorder.provider_tape(tape_file, mode='replay') as tape:
         result = runner._turn(None, project, session, 'Inspect.', 'proposal_only', 'ask', transport='headless')
-    assert 'Partially complete' in result['reply']
+    assert 'delivery status unverified' in result['reply']
     assert 'ANALYSIS COMPLETE' not in result['reply']
-    assert not tape.queue
+    assert tape.finish_replay() == 0
     # This pre-existing evaluator tape reports mismatches; it is not the strict
     # product ReplayAdapter and must never be described as one.
     assert tape.mismatches == 1
 
 
-def test_formal_development_headless_records_the_pinned_nvidia_request(tmp_path, monkeypatch, runner):
+@pytest.mark.parametrize('mode,output_bound', [('ask', 18944), ('auto', 32768)])
+def test_formal_development_headless_records_the_pinned_nvidia_request(tmp_path, monkeypatch, runner, mode, output_bound):
     import json
     import httpx
     from agent_eval import budget
@@ -251,19 +252,26 @@ def test_formal_development_headless_records_the_pinned_nvidia_request(tmp_path,
                  'data: [DONE]\n\n')
 
     monkeypatch.setattr(httpx, 'AsyncHTTPTransport', lambda **kwargs: httpx.MockTransport(respond))
-    project = tmp_path / 'project'
-    project.mkdir()
+    project = tmp_path / 'tasks/offline/project'
+    project.mkdir(parents=True)
     session = routes.create_agent_session(str(project), routes.AgentSessionCreateRequest(role='chain'))['session_id']
-    guard = budget.M5DevNvidiaGuard(tmp_path / 'budget.json', config=config, serial_path=tmp_path / 'serial.json')
-    tape = tmp_path / 'tape.jsonl'
+    guard = budget.M5DevNvidiaGuard(tmp_path / 'budget.json', config=config, serial_path=tmp_path / 'shared-serial.json')
+    tape = project.parent / 'provider_tape.jsonl'
     with provider_tape(tape, budget=guard):
-        runner._turn(None, project, session, 'Inspect.', 'proposal_only', 'ask', transport='headless')
+        runner._turn(None, project, session, 'Inspect.', 'proposal_only', mode, transport='headless')
     assert len(received) == guard.state['requests'] == guard.state['calls'] == 1
     url, body = received[0]
     assert url == budget.NVIDIA_BASE_URL + '/chat/completions'
-    assert (body['model'], body['reasoning_effort'], body['max_tokens']) == (budget.NVIDIA_MODEL, 'high', 32768)
+    assert (body['model'], body['reasoning_effort'], body['max_tokens']) == (budget.NVIDIA_MODEL, 'high', output_bound)
     assert guard.state['reservations'] == {}
     assert json.loads(tape.read_text())['status'] == 200
+    from agent_eval.prefix_stability import request_timeline
+    report = request_timeline(tmp_path)
+    [attempt], [step] = report["attempts"], report["steps"]
+    assert step["request_id"] == attempt["request_id"] and step["request_id"] not in json.dumps(body)
+    assert step["first_text_s"] is not None and step["published_s"] >= step["first_text_s"]
+    assert attempt["queue_s"] >= 0 and attempt["usage"]["output"] == 3
+    assert report["unmatched_registrations"] == 0 and "Inspected." not in json.dumps(report)
 
 
 def test_the_requested_final_answer_ends_the_conversation_without_a_nudge(monkeypatch, runner, tmp_path):

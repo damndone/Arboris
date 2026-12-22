@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import assert_status, project_get
 from workbench.app import app
 from workbench.artifacts import read_json
 from workbench.data_operations import (DataTransformSpecV1, FeatureRecipeOperationSpecV1,
@@ -22,8 +23,8 @@ from workbench.tabular_io import read_statistical
 def finished(client, project, run_id):
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
-        response = client.get(f"/runs/{run_id}", params={"project_root": str(project)})
-        assert response.status_code == 200, response.text
+        response = project_get(client, f"/runs/{run_id}", project)
+        assert_status(response, 200)
         if response.json()["status"] in {"completed", "failed", "blocked", "partial"}:
             assert response.json()["status"] == "completed", response.text
             return
@@ -45,7 +46,7 @@ def data_path(tmp_path_factory):
     with TestClient(app) as client:
         submitted = client.post("/runs", data={"project_root": str(project), "mode": "auto", "model_type": "ols", "y": "y", "x": "x,z"},
             files={"file": (source.name, source.read_bytes(), "application/octet-stream")})
-        assert submitted.status_code == 200, submitted.text
+        assert_status(submitted, 200)
         run_id = submitted.json()["run_id"]
         finished(client, project, run_id)
     subset = DataTransformSpecV1(source_run_id=run_id, source_node_id="stage:cleaned", source_artifact_id="cleaned_dataset",
@@ -67,7 +68,7 @@ def model_path(data_path):
         response = client.post("/data-operations/model-run", params={"project_root": str(project)}, json={
             "source_run_id": run_id, "source_node_id": derived.child_node_id, "source_artifact_id": derived.artifact_id,
             "model_type": "ols", "y": "y", "x": ["x", "z", "xz"], "covariance": "clustered", "entity_col": "g"})
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         model_run = response.json()["run_id"]
         finished(client, project, model_run)
     return project, model_run, data_path
@@ -245,7 +246,7 @@ def test_http_export_writes_a_complete_downloadable_local_bundle(wald_path):
     request = {'target': 'artifact:' + artifact_id, 'language': 'r', 'require_native': True}
     with TestClient(app) as client:
         response = client.post(f'/runs/{run_id}/script-export', params={'project_root': str(project)}, json=request)
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         summary = response.json()
         assert summary['fully_native'] is True
         assert len(summary['coverage']) == 6
@@ -257,7 +258,7 @@ def test_http_export_writes_a_complete_downloadable_local_bundle(wald_path):
             assert 'analysis.R' in names and 'plan.json' in names and 'manifest.json' in names
             assert any(name.endswith('.dta') for name in names)
         repeated = client.post(f'/runs/{run_id}/script-export', params={'project_root': str(project)}, json=request)
-        assert repeated.status_code == 200, repeated.text
+        assert_status(repeated, 200)
         assert repeated.json()['artifact_id'] == summary['artifact_id']
 
 
@@ -266,7 +267,7 @@ def test_http_export_rejects_client_expected_numbers(wald_path):
     with TestClient(app) as client:
         response = client.post(f'/runs/{model_path[1]}/script-export', params={'project_root': str(model_path[0])},
             json={'target': 'artifact:' + artifact_id, 'language': 'python', 'expected': {'statistic': 1}})
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
 
 
 def test_egress_denial_happens_before_export_files_are_written(wald_path):
@@ -281,7 +282,7 @@ def test_egress_denial_happens_before_export_files_are_written(wald_path):
         with TestClient(app) as client:
             response = client.post(f'/runs/{run_id}/script-export', params={'project_root': str(project)},
                 json={'target': 'artifact:' + artifact_id, 'language': 'python'})
-        assert response.status_code == 403, response.text
+        assert_status(response, 403)
         assert response.json()['error']['code'] == 'SCRIPT_EXPORT_EGRESS_DENIED'
         assert sorted(str(item) for item in export_root.rglob('*')) == before
     finally:
@@ -368,7 +369,7 @@ def test_nondefault_postestimation_level_is_preserved_in_coverage_before_writing
     with TestClient(app) as client:
         response = client.post(f'/runs/{run_id}/script-export', params={'project_root': str(project)},
             json={'target': 'artifact:' + artifact_id, 'language': 'python', 'require_native': True})
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert response.json()['error']['code'] == 'NOT_FULLY_NATIVE'
 
 
@@ -383,7 +384,7 @@ def lr_path(data_path):
             response = client.post('/data-operations/model-run', params={'project_root': str(project)}, json={
                 'source_run_id': source_run, 'source_node_id': derived.child_node_id, 'source_artifact_id': derived.artifact_id,
                 'model_type': 'ols', 'y': 'y', 'x': predictors, 'covariance': 'unadjusted'})
-            assert response.status_code == 200, response.text
+            assert_status(response, 200)
             runs.append(response.json()['run_id']); finished(client, project, runs[-1])
     draft = compile_workflow(workflow_id='wf-script-lr', target={'run_id': runs[0],
         'node_ref': 'stage:cleaned', 'artifact_id': 'cleaned_dataset'}, preconditions={
@@ -416,9 +417,8 @@ def test_public_target_listing_offers_the_selected_models_persisted_wald(wald_pa
     model_path, artifact_id = wald_path
     project, run_id, _ = model_path
     with TestClient(app) as client:
-        response = client.get(f'/runs/{run_id}/script-export/targets', params={
-            'project_root': str(project), 'model_target': 'model:ols_1'})
-        assert response.status_code == 200, response.text
+        response = project_get(client, f'/runs/{run_id}/script-export/targets', project, model_target='model:ols_1')
+        assert_status(response, 200)
         targets = response.json()['targets']
         assert targets[0] == {'target':'model:ols_1','label':'Model only'}
         assert {'target':'artifact:'+artifact_id,'label':'Model and Wald test'} in targets

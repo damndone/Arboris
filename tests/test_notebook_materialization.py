@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.operation_request_fixtures import write_fixture, node_target, node_conditions
 from workbench.agent.notebook import NotebookService, OptionDraft, TypedProposal
 from workbench.agent.context_compiler import (
     freshness_dependency_fingerprint,
@@ -37,10 +38,45 @@ from workbench.graph_store import GraphStore
 from workbench.lineage.run_family import bind_run_to_family
 from workbench.model_options import bind_new_model_options
 
+from tests.test_notebook_support import make_profile_pack, make_dataset_projection
 from tests.test_notebook_support import make_project, make_run, model_rerun_proposal
 
 
 _CONTRACT_FIXTURES = Path(__file__).parent / "fixtures" / "contracts" / "v181"
+
+
+def _required(artifact_id, artifact_type):
+    return ExpectedArtifact(artifact_id=artifact_id, artifact_type=artifact_type, required=True, count=1)
+
+
+def _profile(upload_sha):
+    return EvidenceRef(evidence_id="evidence:profile", result_hash="sha256:profile-result",
+                       source_refs=(f"dataset_profile:{upload_sha}",))
+
+
+def _preconditions(context, owner):
+    return {"context_version": "notebook-planning-context/v1", "context_fingerprint": context.context_id,
+            "owner_resolution": owner}
+
+
+def _materialize(service, notebook, revision):
+    return service.materialize_option(notebook.notebook_id, revision.option_id,
+                                      context=service.compile_context(notebook.notebook_id))
+
+
+def _recommend(context, recommendation_id, batch_id, evidence_hash, option_id, evidence_id):
+    return RecommendationDecision(
+        recommendation_decision_id=recommendation_id,
+        batch_id=batch_id,
+        generation_context_hash=generation_context_hash(context),
+        freshness_dependency_fingerprint=freshness_dependency_fingerprint(context),
+        evidence_pack_hashes=(evidence_hash,),
+        comparison_protocol_refs=(),
+        candidate_option_ids=(option_id,),
+        outcome="recommended",
+        recommended_option_id=option_id,
+        reason_refs=(evidence_id,),
+    )
 
 
 def _contract_fixture(name: str) -> dict[str, object]:
@@ -65,12 +101,7 @@ def _legacy_option(service: NotebookService, notebook_id: str):
                 rationale="legacy option",
                 proposal=TypedProposal.from_dict(model_rerun_proposal("proposal_legacy")),
                 expected_artifacts=(
-                    ExpectedArtifact(
-                        artifact_id="ts.parameters",
-                        artifact_type="time_series_json",
-                        required=True,
-                        count=1,
-                    ),
+                    _required("ts.parameters", "time_series_json"),
                 ),
                 option_id="opt_legacy",
             )
@@ -88,12 +119,7 @@ def _option(service: NotebookService, notebook_id: str, *, option_id: str):
                 rationale="option for materialization state",
                 proposal=TypedProposal.from_dict(model_rerun_proposal("proposal_001")),
                 expected_artifacts=(
-                    ExpectedArtifact(
-                        artifact_id="ts.parameters",
-                        artifact_type="time_series_json",
-                        required=True,
-                        count=1,
-                    ),
+                    _required("ts.parameters", "time_series_json"),
                 ),
                 option_id=option_id,
             )
@@ -151,6 +177,7 @@ def _v11_option(
             proposal=proposal,
             canonical_proposal_hash=proposal.canonical_hash(),
         ),
+        context=None,
     )
     service._append_lifecycle(
         notebook_id,
@@ -186,10 +213,13 @@ def _bound_materialization(
     )
 
 
+def _new_notebook(tmp_path, title):
+    service = NotebookService(make_project(tmp_path))
+    return service, service.create_notebook(title=title, created_by="ui")
+
+
 def test_evidence_pack_is_append_only_idempotent_and_rejects_raw_paths(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="State", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "State")
     store = service.store
     evidence = {
         "evidence_pack_hash": "sha256:evidence",
@@ -219,9 +249,7 @@ def test_evidence_pack_is_append_only_idempotent_and_rejects_raw_paths(tmp_path:
 
 
 def test_decision_is_append_only_idempotent_and_rejects_conflicts(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Decision", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Decision")
     decision = _decision()
 
     assert callable(getattr(service.store, "append_decision", None))
@@ -238,9 +266,7 @@ def test_decision_is_append_only_idempotent_and_rejects_conflicts(tmp_path: Path
 def test_repeating_identical_v11_batch_is_idempotent(tmp_path: Path) -> None:
     """A remount/retry must not write the same option revision twice."""
 
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Retry", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Retry")
     context = service.compile_context(notebook.notebook_id)
     option_id = "opt_retry"
     decision = RecommendationDecision(
@@ -260,12 +286,7 @@ def test_repeating_identical_v11_batch_is_idempotent(tmp_path: Path) -> None:
         rationale="verified retry option",
         proposal=TypedProposal.from_dict(model_rerun_proposal("proposal_retry")),
         expected_artifacts=(
-            ExpectedArtifact(
-                artifact_id="ts.parameters",
-                artifact_type="time_series_json",
-                required=True,
-                count=1,
-            ),
+            _required("ts.parameters", "time_series_json"),
         ),
         option_id=option_id,
         recommendation_decision_id=decision.recommendation_decision_id,
@@ -294,9 +315,7 @@ def test_repeating_identical_v11_batch_is_idempotent(tmp_path: Path) -> None:
 def test_selected_v11_materialization_records_cover_genesis_and_rerun_child_identities(
     tmp_path: Path,
 ) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Materialization", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Materialization")
     genesis_option = _v11_option(
         service, notebook.notebook_id, option_id="opt_genesis"
     )
@@ -336,9 +355,8 @@ def test_selected_v11_materialization_records_cover_genesis_and_rerun_child_iden
 
 
 def test_read_rejects_malformed_or_conflicting_persisted_state(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Malformed", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Malformed")
+    project = service.project_root
     decision = _decision()
     service.store.append_decision(notebook.notebook_id, decision)
     notebook_log = project / "notebooks" / notebook.notebook_id / "notebook.jsonl"
@@ -354,9 +372,7 @@ def test_read_rejects_malformed_or_conflicting_persisted_state(tmp_path: Path) -
 
 
 def test_legacy_option_is_rejected_before_any_materialization_record(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Legacy", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Legacy")
     legacy = _legacy_option(service, notebook.notebook_id)
 
     assert callable(getattr(service, "assert_materializable", None))
@@ -370,9 +386,7 @@ def test_legacy_option_is_rejected_before_any_materialization_record(tmp_path: P
 
 
 def test_direct_storage_append_rejects_a_legacy_option(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Legacy", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Legacy")
     legacy = _legacy_option(service, notebook.notebook_id)
     materialization = _bound_materialization(
         service,
@@ -391,9 +405,7 @@ def test_direct_storage_append_rejects_a_legacy_option(tmp_path: Path) -> None:
 
 
 def test_v11_option_cannot_confirm_without_a_bound_materialization_record(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Direct confirm", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Direct confirm")
     revision = _v11_option(service, notebook.notebook_id, option_id="opt_direct")
 
     with pytest.raises(NotebookOptionError) as excinfo:
@@ -420,19 +432,14 @@ def test_server_composed_workflow_can_enter_prepared_state_without_a_fake_draft(
 ) -> None:
     """A multi-branch workflow needs lifecycle evidence, not a fake Draft."""
 
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Composed workflow", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Composed workflow")
     proposal = TypedProposal(
         proposal_id="proposal_workflow",
         operation_id="operation.multi_step",
         target={"run_id": "source-run", "node_ref": "stage:raw", "artifact_id": "raw.csv"},
-        preconditions={
-            "context_version": "notebook-workflow-source/v1",
-            "context_fingerprint": "nbsrc1:test",
-            "active_head_run_id": "source-run",
-            "owner_resolution": "dataset_projection_source",
-        },
+        preconditions=node_conditions(
+            "notebook-workflow-source/v1", "nbsrc1:test", "source-run", "dataset_projection_source",
+        ),
         changes={"steps": []},
     )
     revision = _v11_option(
@@ -460,9 +467,7 @@ def test_server_composed_workflow_can_enter_prepared_state_without_a_fake_draft(
 def test_v11_completion_requires_bound_materialization_record_and_execution_state(
     tmp_path: Path,
 ) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Direct completion", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Direct completion")
     revision = _v11_option(service, notebook.notebook_id, option_id="opt_complete")
 
     with pytest.raises(NotebookOptionError) as excinfo:
@@ -483,9 +488,8 @@ def test_materialized_option_can_reconcile_a_successful_draft_run(
 ) -> None:
     """Graph execution starts after materialization, then commits the same option."""
 
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Draft reconciliation", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Draft reconciliation")
+    project = service.project_root
     revision = _v11_option(service, notebook.notebook_id, option_id="opt_draft_run")
     materialization = _bound_materialization(
         service,
@@ -533,9 +537,7 @@ def test_materialized_option_can_reconcile_a_successful_draft_run(
 def test_legacy_confirmation_remains_legacy_without_a_materialized_lie(
     tmp_path: Path,
 ) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Legacy confirm", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Legacy confirm")
     legacy = _legacy_option(service, notebook.notebook_id)
 
     execution = service.confirm(
@@ -578,9 +580,7 @@ def test_legacy_confirmation_remains_legacy_without_a_materialized_lie(
 def test_materialization_rejects_mismatched_current_option_pins(
     tmp_path: Path, label: str, change
 ) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Pins", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Pins")
     revision = _v11_option(service, notebook.notebook_id, option_id="opt_pins")
     materialization = _bound_materialization(
         service,
@@ -596,9 +596,7 @@ def test_materialization_rejects_mismatched_current_option_pins(
 
 
 def test_materialization_rejects_a_v11_option_that_is_not_selected(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="State", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "State")
     revision = _v11_option(
         service, notebook.notebook_id, option_id="opt_proposed", lifecycle_status="proposed"
     )
@@ -617,9 +615,7 @@ def test_materialized_lifecycle_edges_are_allowed_and_terminal_states_refuse_exi
     tmp_path: Path,
 ) -> None:
     """Task 2 gates on a bound record only; Task 7 verifies PipelineDraft provenance."""
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="Lifecycle", created_by="ui")
+    service, notebook = _new_notebook(tmp_path, "Lifecycle")
     option = _v11_option(service, notebook.notebook_id, option_id="opt_lifecycle")
 
     def transition(to_status: str) -> None:
@@ -659,6 +655,28 @@ def test_materialized_lifecycle_edges_are_allowed_and_terminal_states_refuse_exi
         transition("selected")
 
 
+def _select_dataset_option(service, notebook, digest, name, *, option_id, columns, changes, artifact, rationale, claim):
+    key = notebook.notebook_id
+    service.compile_context(key)
+    pack = make_profile_pack(digest, [{"name": column} for column in columns])
+    service.store.append_evidence_pack(key, pack)
+    context = service.compile_context(key)
+    proposal = TypedProposal(
+        proposal_id=f"prop_{name}", operation_id="model.genesis", target={"dataset_source_id": digest},
+        preconditions=_preconditions(context, "dataset_projection"), changes=changes,
+    )
+    decision = _recommend(context, f"rec_{name}", f"batch_{name}", "sha256:profile-pack", option_id, "evidence:profile")
+    draft = OptionDraft(
+        rank=1, rationale=rationale, proposal=proposal, expected_artifacts=(_required(artifact, "model_result"),),
+        capability_id=changes["model_params"]["model_type"], option_id=option_id, evidence_refs=(_profile(digest),),
+        comparative_claims=(claim,), recommendation_decision_id=decision.recommendation_decision_id,
+        recommendation_status=decision.outcome,
+    )
+    revision, = service.propose_batch(key, context=context, drafts=[draft], recommendation_decision=decision)
+    service.record_decision(key, revision.option_id, decision="selected", actor="ui")
+    return revision, context
+
+
 def test_selected_dataset_option_materializes_one_genesis_draft_idempotently(
     tmp_path: Path,
 ) -> None:
@@ -669,119 +687,16 @@ def test_selected_dataset_option_materializes_one_genesis_draft_idempotently(
         b"outcome,predictor\n1,2\n2,3\n",
         filename="data.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={
-            "kind": "dataset",
-            "upload_sha256": upload_sha,
-            "filename": "data.csv",
-            "sheet_names": [],
-        },
-        created_by="ui",
-    )
-    context = service.compile_context(notebook.notebook_id)
-    pack = {
-        "schema_version": "data-evidence-pack/v1",
-        "source_id": f"dataset:{upload_sha}",
-        "records": [
-            {
-                "evidence_id": "evidence:profile",
-                "inspection_id": "profile.v1",
-                "source_refs": [f"dataset_profile:{upload_sha}"],
-                "protocol_version": "profile/v1",
-                "status": "completed",
-                "observations": {"columns": [{"name": "outcome"}, {"name": "predictor"}]},
-                "metrics": {},
-                "warnings": [],
-                "omissions": [],
-                "failure_code": None,
-                "result_hash": "sha256:profile-result",
-            }
-        ],
-        "pack_omissions": [],
-        "content_hash": "sha256:profile-pack",
-        "evidence_pack_hash": "sha256:profile-pack",
-    }
-    service.store.append_evidence_pack(notebook.notebook_id, pack)
-    context = service.compile_context(notebook.notebook_id)
-    proposal = TypedProposal(
-        proposal_id="prop_genesis",
-        operation_id="model.genesis",
-        target={"dataset_source_id": upload_sha},
-        preconditions={
-            "context_version": "notebook-planning-context/v1",
-            "context_fingerprint": context.context_id,
-            "owner_resolution": "dataset_projection",
-        },
-        changes={
-            "model_params": {
-                "model_type": "ols",
-                "y": "outcome",
-                "x": ["predictor"],
-                "covariance": "robust",
-            }
-        },
-    )
-    decision = RecommendationDecision(
-        recommendation_decision_id="rec_genesis",
-        batch_id="batch_genesis",
-        generation_context_hash=generation_context_hash(context),
-        freshness_dependency_fingerprint=freshness_dependency_fingerprint(context),
-        evidence_pack_hashes=("sha256:profile-pack",),
-        comparison_protocol_refs=(),
-        candidate_option_ids=("opt_genesis_real",),
-        outcome="recommended",
-        recommended_option_id="opt_genesis_real",
-        reason_refs=("evidence:profile",),
-    )
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[
-            OptionDraft(
-                rank=1,
-                rationale="The verified dataset columns support the selected model path.",
-                proposal=proposal,
-                expected_artifacts=(
-                    ExpectedArtifact(
-                        artifact_id="ols_1",
-                        artifact_type="model_result",
-                        required=True,
-                        count=1,
-                    ),
-                ),
-                capability_id="ols",
-                option_id="opt_genesis_real",
-                evidence_refs=(
-                    EvidenceRef(
-                        evidence_id="evidence:profile",
-                        result_hash="sha256:profile-result",
-                        source_refs=(f"dataset_profile:{upload_sha}",),
-                    ),
-                ),
-                comparative_claims=("evidence:profile supports the model path",),
-                recommendation_decision_id=decision.recommendation_decision_id,
-                recommendation_status=decision.outcome,
-            )
-        ],
-        recommendation_decision=decision,
-    )
-    service.record_decision(
-        notebook.notebook_id,
-        revision.option_id,
-        decision="selected",
-        actor="ui",
+    notebook = make_dataset_projection(service, upload_sha, "data.csv")
+    revision, _ = _select_dataset_option(
+        service, notebook, upload_sha, "genesis", option_id="opt_genesis_real", columns=("outcome", "predictor"),
+        changes={"model_params": {"model_type": "ols", "y": "outcome", "x": ["predictor"], "covariance": "robust"}},
+        artifact="ols_1", rationale="The verified dataset columns support the selected model path.",
+        claim="evidence:profile supports the model path",
     )
 
-    first = service.materialize_option(
-        notebook.notebook_id,
-        revision.option_id,
-        context=service.compile_context(notebook.notebook_id),
-    )
-    second = service.materialize_option(
-        notebook.notebook_id,
-        revision.option_id,
-        context=service.compile_context(notebook.notebook_id),
-    )
+    first = _materialize(service, notebook, revision)
+    second = _materialize(service, notebook, revision)
 
     assert first.materialization.materialization_id == second.materialization.materialization_id
     assert first.materialization.draft_execution_mode == "genesis"
@@ -805,15 +720,7 @@ def test_dataset_materialization_builds_a_native_iv_draft_from_evidence_backed_c
         b"outcome,endogenous,instrument\n1.0,0.2,0.1\n2.0,0.4,0.3\n",
         filename="iv.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={
-            "kind": "dataset",
-            "upload_sha256": upload_sha,
-            "filename": "iv.csv",
-            "sheet_names": [],
-        },
-        created_by="ui",
-    )
+    notebook = make_dataset_projection(service, upload_sha, "iv.csv")
 
     draft = NotebookOptionMaterializer(service)._materialize_dataset(
         notebook,
@@ -860,10 +767,7 @@ def test_dataset_materialization_carries_multiple_imputation_as_the_run_request(
     upload_sha = store_upload_bytes(
         project, b"y,x1,x2\n1.0,0.2,\n2.0,,0.3\n3.0,0.5,0.1\n", filename="mi.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={"kind": "dataset", "upload_sha256": upload_sha, "filename": "mi.csv", "sheet_names": []},
-        created_by="ui",
-    )
+    notebook = make_dataset_projection(service, upload_sha, "mi.csv")
 
     def materialize(model_type: str):
         return NotebookOptionMaterializer(service)._materialize_dataset(
@@ -897,10 +801,7 @@ def test_dataset_materialization_carries_by_group_as_the_run_request(tmp_path: P
     upload_sha = store_upload_bytes(
         project, b"y,x1,region\n1.0,0.2,a\n2.0,0.4,b\n3.0,0.5,a\n", filename="bg.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={"kind": "dataset", "upload_sha256": upload_sha, "filename": "bg.csv", "sheet_names": []},
-        created_by="ui",
-    )
+    notebook = make_dataset_projection(service, upload_sha, "bg.csv")
     draft = NotebookOptionMaterializer(service)._materialize_dataset(
         notebook,
         {"operation_id": "model.genesis", "target": {"dataset_source_id": upload_sha},
@@ -923,15 +824,7 @@ def test_dataset_materialization_builds_a_native_did_draft_with_its_treatment_mo
         b"outcome,unit,period,first_treat\n1.0,a,1,0\n2.0,a,2,2\n",
         filename="did.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={
-            "kind": "dataset",
-            "upload_sha256": upload_sha,
-            "filename": "did.csv",
-            "sheet_names": [],
-        },
-        created_by="ui",
-    )
+    notebook = make_dataset_projection(service, upload_sha, "did.csv")
 
     draft = NotebookOptionMaterializer(service)._materialize_dataset(
         notebook,
@@ -984,112 +877,14 @@ def test_univariate_genesis_option_materializes_without_x_regressors(
         b"2020-01-09,9\n2020-01-10,10\n",
         filename="series.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={
-            "kind": "dataset",
-            "upload_sha256": upload_sha,
-            "filename": "series.csv",
-            "sheet_names": [],
-        },
-        created_by="ui",
-    )
-    context = service.compile_context(notebook.notebook_id)
-    pack = {
-        "schema_version": "data-evidence-pack/v1",
-        "source_id": f"dataset:{upload_sha}",
-        "records": [
-            {
-                "evidence_id": "evidence:profile",
-                "inspection_id": "profile.v1",
-                "source_refs": [f"dataset_profile:{upload_sha}"],
-                "protocol_version": "profile/v1",
-                "status": "completed",
-                "observations": {"columns": [{"name": "when"}, {"name": "value"}]},
-                "metrics": {},
-                "warnings": [],
-                "omissions": [],
-                "failure_code": None,
-                "result_hash": "sha256:profile-result",
-            }
-        ],
-        "pack_omissions": [],
-        "content_hash": "sha256:profile-pack",
-        "evidence_pack_hash": "sha256:profile-pack",
-    }
-    service.store.append_evidence_pack(notebook.notebook_id, pack)
-    context = service.compile_context(notebook.notebook_id)
-    proposal = TypedProposal(
-        proposal_id="prop_ets_genesis",
-        operation_id="model.genesis",
-        target={"dataset_source_id": upload_sha},
-        preconditions={
-            "context_version": "notebook-planning-context/v1",
-            "context_fingerprint": context.context_id,
-            "owner_resolution": "dataset_projection",
-        },
-        changes={
-            "model_params": {
-                "model_type": "time_series.ets",
-                "model_options": {
-                    "time_column": "when",
-                    "value_column": "value",
-                    "error": "add",
-                    "trend": None,
-                    "seasonal": None,
-                    "damped_trend": False,
-                },
-            }
-        },
-    )
-    decision = RecommendationDecision(
-        recommendation_decision_id="rec_ets_genesis",
-        batch_id="batch_ets_genesis",
-        generation_context_hash=generation_context_hash(context),
-        freshness_dependency_fingerprint=freshness_dependency_fingerprint(context),
-        evidence_pack_hashes=("sha256:profile-pack",),
-        comparison_protocol_refs=(),
-        candidate_option_ids=("opt_ets_genesis",),
-        outcome="recommended",
-        recommended_option_id="opt_ets_genesis",
-        reason_refs=("evidence:profile",),
-    )
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[
-            OptionDraft(
-                rank=1,
-                rationale="The verified evenly spaced series supports a univariate ETS fit.",
-                proposal=proposal,
-                expected_artifacts=(
-                    ExpectedArtifact(
-                        artifact_id="ets_1",
-                        artifact_type="model_result",
-                        required=True,
-                        count=1,
-                    ),
-                ),
-                capability_id="time_series.ets",
-                option_id="opt_ets_genesis",
-                evidence_refs=(
-                    EvidenceRef(
-                        evidence_id="evidence:profile",
-                        result_hash="sha256:profile-result",
-                        source_refs=(f"dataset_profile:{upload_sha}",),
-                    ),
-                ),
-                comparative_claims=("evidence:profile supports the univariate fit",),
-                recommendation_decision_id=decision.recommendation_decision_id,
-                recommendation_status=decision.outcome,
-            )
-        ],
-        recommendation_decision=decision,
-    )
-    service.record_decision(
-        notebook.notebook_id,
-        revision.option_id,
-        decision="selected",
-        actor="ui",
+    notebook = make_dataset_projection(service, upload_sha, "series.csv")
+    revision, context = _select_dataset_option(
+        service, notebook, upload_sha, "ets_genesis", option_id="opt_ets_genesis", columns=("when", "value"),
+        changes={"model_params": {"model_type": "time_series.ets", "model_options": {
+            "time_column": "when", "value_column": "value", "error": "add", "trend": None,
+            "seasonal": None, "damped_trend": False,
+        }}}, artifact="ets_1", rationale="The verified evenly spaced series supports a univariate ETS fit.",
+        claim="evidence:profile supports the univariate fit",
     )
 
     result = service.materialize_option(
@@ -1133,15 +928,7 @@ def test_dataset_recipe_preflight_blocks_invalid_ets_before_draft_write(
         b"2020-01-09,10\n",
         filename="duplicate-series.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={
-            "kind": "dataset",
-            "upload_sha256": upload_sha,
-            "filename": "duplicate-series.csv",
-            "sheet_names": [],
-        },
-        created_by="ui",
-    )
+    notebook = make_dataset_projection(service, upload_sha, "duplicate-series.csv")
     proposal = {
         "operation_id": "model.genesis",
         "target": {"dataset_source_id": upload_sha},
@@ -1175,7 +962,7 @@ def test_dataset_recipe_preflight_blocks_invalid_ets_before_draft_write(
 
 
 def test_dataset_recipe_preflight_rejects_invalid_ets_before_option_revision(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
     """Planner admission must use the same owner preflight as materialization."""
 
@@ -1188,25 +975,13 @@ def test_dataset_recipe_preflight_rejects_invalid_ets_before_option_revision(
         b"2020-01-04,4\n2020-01-05,5\n2020-01-06,6\n",
         filename="short-series.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={
-            "kind": "dataset",
-            "upload_sha256": upload_sha,
-            "filename": "short-series.csv",
-            "sheet_names": [],
-        },
-        created_by="ui",
-    )
+    notebook = make_dataset_projection(service, upload_sha, "short-series.csv")
     context = service.compile_context(notebook.notebook_id)
     proposal = TypedProposal(
         proposal_id="prop_short_ets",
         operation_id="model.genesis",
         target={"dataset_source_id": upload_sha},
-        preconditions={
-            "context_version": "notebook-planning-context/v1",
-            "context_fingerprint": context.context_id,
-            "owner_resolution": "dataset_projection",
-        },
+        preconditions=_preconditions(context, "dataset_projection"),
         changes={
             "model_params": {
                 "model_type": "time_series.ets",
@@ -1223,6 +998,17 @@ def test_dataset_recipe_preflight_rejects_invalid_ets_before_option_revision(
         },
     )
 
+    from workbench.contracts.workflow.recipes import recipe_contract_for_model_type
+
+    contract = type(recipe_contract_for_model_type("time_series.ets"))
+    original = contract.bind_server_owned_options
+    bindings = []
+
+    def bound(recipe, value, *, source_reference):
+        bindings.append(source_reference)
+        return original(recipe, value, source_reference=source_reference)
+
+    monkeypatch.setattr(contract, "bind_server_owned_options", bound)
     with pytest.raises(
         OptionValidationFailed,
         match="RECIPE_INPUT_PREFLIGHT_FAILED.*ETS_INSUFFICIENT_OBSERVATIONS",
@@ -1236,12 +1022,7 @@ def test_dataset_recipe_preflight_rejects_invalid_ets_before_option_revision(
                     rationale="The series is too short for a reliable forecast.",
                     proposal=proposal,
                     expected_artifacts=(
-                        ExpectedArtifact(
-                            artifact_id="ets_1",
-                            artifact_type="model_result",
-                            required=True,
-                            count=1,
-                        ),
+                        _required("ets_1", "model_result"),
                     ),
                     capability_id="time_series.ets",
                     option_id="opt_short_ets",
@@ -1251,6 +1032,7 @@ def test_dataset_recipe_preflight_rejects_invalid_ets_before_option_revision(
 
     assert service.store.option_ids(notebook.notebook_id) == []
     assert not (project / "pipeline_drafts").exists()
+    assert bindings == [f"upload:{upload_sha}"], "Share bound options with the source preflight"
 
 
 def test_dataset_recipe_preflight_blocks_ineligible_arma_transform_before_draft_write(
@@ -1266,15 +1048,7 @@ def test_dataset_recipe_preflight_blocks_ineligible_arma_transform_before_draft_
         b"2020-01-01,1\n2020-01-02,0\n2020-01-03,2\n2020-01-04,3\n",
         filename="ineligible-transform.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={
-            "kind": "dataset",
-            "upload_sha256": upload_sha,
-            "filename": "ineligible-transform.csv",
-            "sheet_names": [],
-        },
-        created_by="ui",
-    )
+    notebook = make_dataset_projection(service, upload_sha, "ineligible-transform.csv")
     proposal = {
         "operation_id": "model.genesis",
         "target": {"dataset_source_id": upload_sha},
@@ -1319,6 +1093,34 @@ def test_dataset_recipe_preflight_blocks_ineligible_arma_transform_before_draft_
     assert not (project / "pipeline_drafts").exists()
 
 
+def _rerun_source(tmp_path, run_id, data, form, node_id, label, node_hash, request_id):
+    project = make_project(tmp_path)
+    service = NotebookService(project)
+    root = make_run(project, run_id)
+    digest = store_upload_bytes(project, data, filename="data.csv")
+    write_fixture(root / "run_inputs.json", {
+        "run_input_schema_version": 1, "upload": {"sha256": digest}, "form": form,
+    }, encoding="utf-8")
+    write_fixture(root / "run_manifest.json", {
+        "run_id": run_id, "mode": "manual", "status": "completed", "model_routing": {
+            "requested_model_type": form["model_type"], "effective_model_type": form["model_type"],
+        },
+    }, encoding="utf-8")
+    node = Node(id=node_id, kind=NodeKind.MODEL, display_label=label, created_at="2026-07-23T00:00:00+00:00",
+                parent_stage_id=None, branch_id="main", stage=Stage.MODEL)
+    GraphStore(project / "runs").write(Graph(
+        schema_version=3, run_id=run_id, nodes={node_id: node}, edges={}, branches={},
+    ))
+    write_fixture(root / "node_index.json", {node_id: {"node_hash": node_hash, "cas_ref": {}}}, encoding="utf-8")
+    notebook = service.ensure_default_projection(from_run_id=run_id, created_by="ui")
+    request = NodeWriteOperationRequestV1(
+        request_id=request_id, operation="rerun", context_version="node-operation-context/v1",
+        context_fingerprint="pending", owner_run_id=run_id, op_node_id=node_id, node_hash=node_hash,
+        forest_node_key=f"{node_hash}::{node_id}", owner_resolution="single_candidate", active_head_run_id=run_id,
+    )
+    return service, notebook, compute_context_fingerprint(project / "runs", request)
+
+
 @pytest.mark.parametrize(
     "model_options",
     [
@@ -1339,82 +1141,14 @@ def test_dataset_recipe_preflight_blocks_ineligible_arma_transform_before_draft_
 def test_selected_run_option_materializes_one_pinned_rerun_child_draft(
     tmp_path: Path, model_options: dict[str, object]
 ) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    run_root = make_run(project, "run_active")
-    upload_sha = store_upload_bytes(project, b"when,value\n2020-01-01,1\n", filename="data.csv")
-    (run_root / "run_inputs.json").write_text(
-        json.dumps(
-            {
-                "run_input_schema_version": 1,
-                "upload": {"sha256": upload_sha},
-                "form": {
-                    "model_type": "time_series.ets",
-                    "model_options": {
-                        "time_column": "when",
-                        "value_column": "value",
-                        "error": "add",
-                        "trend": "add",
-                        "seasonal": None,
-                        "damped_trend": False,
-                    },
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    (run_root / "run_manifest.json").write_text(
-        json.dumps(
-            {
-                "run_id": "run_active",
-                "mode": "manual",
-                "status": "completed",
-                "model_routing": {
-                    "requested_model_type": "time_series.ets",
-                    "effective_model_type": "time_series.ets",
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    GraphStore(project / "runs").write(
-        Graph(
-            schema_version=3,
-            run_id="run_active",
-            nodes={
-                "model:ets_1": Node(
-                    id="model:ets_1",
-                    kind=NodeKind.MODEL,
-                    display_label="ETS",
-                    created_at="2026-07-23T00:00:00+00:00",
-                    parent_stage_id=None,
-                    branch_id="main",
-                    stage=Stage.MODEL,
-                )
-            },
-            edges={},
-            branches={},
-        )
-    )
     node_hash = "a" * 64
-    (run_root / "node_index.json").write_text(
-        json.dumps({"model:ets_1": {"node_hash": node_hash, "cas_ref": {}}}),
-        encoding="utf-8",
+    service, notebook, source_context_fingerprint = _rerun_source(
+        tmp_path, "run_active", b"when,value\n2020-01-01,1\n",
+        {"model_type": "time_series.ets", "model_options": {
+            "time_column": "when", "value_column": "value", "error": "add", "trend": "add",
+            "seasonal": None, "damped_trend": False,
+        }}, "model:ets_1", "ETS", node_hash, "materialization-test",
     )
-    notebook = service.ensure_default_projection(from_run_id="run_active", created_by="ui")
-    request = NodeWriteOperationRequestV1(
-        request_id="materialization-test",
-        operation="rerun",
-        context_version="node-operation-context/v1",
-        context_fingerprint="pending",
-        owner_run_id="run_active",
-        op_node_id="model:ets_1",
-        node_hash=node_hash,
-        forest_node_key=f"{node_hash}::model:ets_1",
-        owner_resolution="single_candidate",
-        active_head_run_id="run_active",
-    )
-    source_context_fingerprint = compute_context_fingerprint(project / "runs", request)
     context = service.compile_context(notebook.notebook_id)
     pack = {
         "schema_version": "data-evidence-pack/v1",
@@ -1443,34 +1177,15 @@ def test_selected_run_option_materializes_one_pinned_rerun_child_draft(
     proposal = TypedProposal(
         proposal_id="prop_rerun",
         operation_id="model.rerun",
-        target={
-            "run_id": "run_active",
-            "node_ref": "model:ets_1",
-            "node_hash": node_hash,
-            "forest_node_key": f"{node_hash}::model:ets_1",
-        },
-        preconditions={
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": source_context_fingerprint,
-            "active_head_run_id": "run_active",
-            "owner_resolution": "single_candidate",
-        },
+        target=node_target("run_active", "model:ets_1", node_hash, f"{node_hash}::model:ets_1"),
+        preconditions=node_conditions(
+            "node-operation-context/v1", source_context_fingerprint, "run_active", "single_candidate",
+        ),
         changes={
             "model_options": model_options,
         },
     )
-    decision = RecommendationDecision(
-        recommendation_decision_id="rec_rerun",
-        batch_id="batch_rerun",
-        generation_context_hash=generation_context_hash(context),
-        freshness_dependency_fingerprint=freshness_dependency_fingerprint(context),
-        evidence_pack_hashes=("sha256:time-pack",),
-        comparison_protocol_refs=(),
-        candidate_option_ids=("opt_rerun_real",),
-        outcome="recommended",
-        recommended_option_id="opt_rerun_real",
-        reason_refs=("evidence:time",),
-    )
+    decision = _recommend(context, "rec_rerun", "batch_rerun", "sha256:time-pack", "opt_rerun_real", "evidence:time")
     (revision,) = service.propose_batch(
         notebook.notebook_id,
         context=context,
@@ -1480,12 +1195,7 @@ def test_selected_run_option_materializes_one_pinned_rerun_child_draft(
                 rationale="The active run has a valid time index.",
                 proposal=proposal,
                 expected_artifacts=(
-                    ExpectedArtifact(
-                        artifact_id="ets_1",
-                        artifact_type="model_result",
-                        required=True,
-                        count=1,
-                    ),
+                    _required("ets_1", "model_result"),
                 ),
                 capability_id="time_series.ets",
                 option_id="opt_rerun_real",
@@ -1505,11 +1215,7 @@ def test_selected_run_option_materializes_one_pinned_rerun_child_draft(
     )
     service.record_decision(notebook.notebook_id, revision.option_id, decision="selected", actor="ui")
 
-    result = service.materialize_option(
-        notebook.notebook_id,
-        revision.option_id,
-        context=service.compile_context(notebook.notebook_id),
-    )
+    result = _materialize(service, notebook, revision)
 
     assert result.materialization.draft_execution_mode == "rerun_child"
     assert result.draft.draft["created_from"]["source_run_id"] == "run_active"
@@ -1534,15 +1240,7 @@ def test_genesis_recipe_rejects_an_unconfirmed_arma_transform_before_draft_write
         b"2020-01-09,9\n2020-01-10,10\n",
         filename="series.csv",
     )
-    notebook = service.ensure_default_projection(
-        dataset={
-            "kind": "dataset",
-            "upload_sha256": upload_sha,
-            "filename": "series.csv",
-            "sheet_names": [],
-        },
-        created_by="ui",
-    )
+    notebook = make_dataset_projection(service, upload_sha, "series.csv")
     proposal = {
         "operation_id": "model.genesis",
         "target": {"dataset_source_id": upload_sha},
@@ -1659,19 +1357,14 @@ def test_invalid_model_options_are_rejected_before_option_persistence(tmp_path: 
         "random_seed": 1,
     }
     bound = bind_new_model_options("time_series.arma_garch", source_options)
-    (run_root / "run_inputs.json").write_text(
-        json.dumps(
-            {
-                "run_input_schema_version": 1,
-                "form": {
-                    "model_type": "time_series.arma_garch",
-                    "model_options": bound.payload,
-                    "model_options_binding": bound.binding.to_dict(),
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(run_root / "run_inputs.json", {
+        "run_input_schema_version": 1,
+        "form": {
+            "model_type": "time_series.arma_garch",
+            "model_options": bound.payload,
+            "model_options_binding": bound.binding.to_dict(),
+        },
+    }, encoding="utf-8")
     notebook = service.create_notebook(title="Contract", created_by="test")
     proposal = TypedProposal.from_dict(
         {
@@ -1679,18 +1372,10 @@ def test_invalid_model_options_are_rejected_before_option_persistence(tmp_path: 
             "proposal_revision": 1,
             "operation_id": "model.rerun",
             "operation_version": "v1",
-            "target": {
-                "run_id": "run_arma",
-                "node_ref": "model:arma",
-                "node_hash": "a" * 64,
-                "forest_node_key": "a" * 64 + "::model:arma",
-            },
-            "preconditions": {
-                "context_version": "node-operation-context/v1",
-                "context_fingerprint": "nocv1:test",
-                "active_head_run_id": "run_arma",
-                "owner_resolution": "single_candidate",
-            },
+            "target": node_target("run_arma", "model:arma", "a" * 64, "a" * 64 + "::model:arma"),
+            "preconditions": node_conditions(
+                "node-operation-context/v1", "nocv1:test", "run_arma", "single_candidate",
+            ),
             "changes": {
                 "model_options": {
                     "ar": 2,
@@ -1732,93 +1417,19 @@ def test_ols_run_model_options_are_editable_before_draft_creation(
 ) -> None:
     """OLS now owns the generic envelope and materializes a bound Draft patch."""
 
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    run_root = make_run(project, "run_ols")
-    upload_sha = store_upload_bytes(project, b"y,x\n1,2\n3,4\n", filename="data.csv")
-    (run_root / "run_inputs.json").write_text(
-        json.dumps(
-            {
-                "run_input_schema_version": 1,
-                "upload": {"sha256": upload_sha},
-                "form": {
-                    "model_type": "ols",
-                    "y": "y",
-                    "x": "x",
-                    "covariance": "robust",
-                    "model_options": {},
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    (run_root / "run_manifest.json").write_text(
-        json.dumps(
-            {
-                "run_id": "run_ols",
-                "mode": "manual",
-                "status": "completed",
-                "model_routing": {
-                    "requested_model_type": "ols",
-                    "effective_model_type": "ols",
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    GraphStore(project / "runs").write(
-        Graph(
-            schema_version=3,
-            run_id="run_ols",
-            nodes={
-                "model:ols_1": Node(
-                    id="model:ols_1",
-                    kind=NodeKind.MODEL,
-                    display_label="OLS",
-                    created_at="2026-07-23T00:00:00+00:00",
-                    parent_stage_id=None,
-                    branch_id="main",
-                    stage=Stage.MODEL,
-                )
-            },
-            edges={},
-            branches={},
-        )
-    )
     node_hash = "b" * 64
-    (run_root / "node_index.json").write_text(
-        json.dumps({"model:ols_1": {"node_hash": node_hash, "cas_ref": {}}}),
-        encoding="utf-8",
+    service, notebook, source_context_fingerprint = _rerun_source(
+        tmp_path, "run_ols", b"y,x\n1,2\n3,4\n",
+        {"model_type": "ols", "y": "y", "x": "x", "covariance": "robust", "model_options": {}},
+        "model:ols_1", "OLS", node_hash, "materialization-non-editable-options",
     )
-    notebook = service.ensure_default_projection(from_run_id="run_ols", created_by="ui")
-    request = NodeWriteOperationRequestV1(
-        request_id="materialization-non-editable-options",
-        operation="rerun",
-        context_version="node-operation-context/v1",
-        context_fingerprint="pending",
-        owner_run_id="run_ols",
-        op_node_id="model:ols_1",
-        node_hash=node_hash,
-        forest_node_key=f"{node_hash}::model:ols_1",
-        owner_resolution="single_candidate",
-        active_head_run_id="run_ols",
-    )
-    source_context_fingerprint = compute_context_fingerprint(project / "runs", request)
     proposal = TypedProposal(
         proposal_id="prop_ols_unsupported_options",
         operation_id="model.rerun",
-        target={
-            "run_id": "run_ols",
-            "node_ref": "model:ols_1",
-            "node_hash": node_hash,
-            "forest_node_key": f"{node_hash}::model:ols_1",
-        },
-        preconditions={
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": source_context_fingerprint,
-            "active_head_run_id": "run_ols",
-            "owner_resolution": "single_candidate",
-        },
+        target=node_target("run_ols", "model:ols_1", node_hash, f"{node_hash}::model:ols_1"),
+        preconditions=node_conditions(
+            "node-operation-context/v1", source_context_fingerprint, "run_ols", "single_candidate",
+        ),
         changes={"model_options": {"covariance": "clustered"}},
     )
 
@@ -1844,103 +1455,14 @@ def test_ols_genesis_covariance_model_options_are_materialized_as_covariance(
     project = make_project(tmp_path)
     service = NotebookService(project)
     upload_sha = store_upload_bytes(project, b"outcome,age\n1,20\n2,30\n", filename="data.csv")
-    notebook = service.ensure_default_projection(
-        dataset={
-            "kind": "dataset",
-            "upload_sha256": upload_sha,
-            "filename": "data.csv",
-            "sheet_names": [],
-        },
-        created_by="ui",
+    notebook = make_dataset_projection(service, upload_sha, "data.csv")
+    revision, _ = _select_dataset_option(
+        service, notebook, upload_sha, "ols_nested_covariance", option_id="opt_ols_nested_covariance",
+        columns=("outcome", "age"),
+        changes={"model_params": {"model_type": "ols", "y": "outcome", "x": ["age"]},
+                 "model_options": {"covariance": "robust"}},
+        artifact="ols_1", rationale="The verified columns support OLS.", claim="evidence:profile supports OLS",
     )
-    context = service.compile_context(notebook.notebook_id)
-    pack = {
-        "schema_version": "data-evidence-pack/v1",
-        "source_id": f"dataset:{upload_sha}",
-        "records": [
-            {
-                "evidence_id": "evidence:profile",
-                "inspection_id": "profile.v1",
-                "source_refs": [f"dataset_profile:{upload_sha}"],
-                "protocol_version": "profile/v1",
-                "status": "completed",
-                "observations": {"columns": [{"name": "outcome"}, {"name": "age"}]},
-                "metrics": {},
-                "warnings": [],
-                "omissions": [],
-                "failure_code": None,
-                "result_hash": "sha256:profile-result",
-            }
-        ],
-        "pack_omissions": [],
-        "content_hash": "sha256:profile-pack",
-        "evidence_pack_hash": "sha256:profile-pack",
-    }
-    service.store.append_evidence_pack(notebook.notebook_id, pack)
-    context = service.compile_context(notebook.notebook_id)
-    proposal = TypedProposal(
-        proposal_id="prop_ols_nested_covariance",
-        operation_id="model.genesis",
-        target={"dataset_source_id": upload_sha},
-        preconditions={
-            "context_version": "notebook-planning-context/v1",
-            "context_fingerprint": context.context_id,
-            "owner_resolution": "dataset_projection",
-        },
-        changes={
-            "model_params": {
-                "model_type": "ols",
-                "y": "outcome",
-                "x": ["age"],
-            },
-            "model_options": {"covariance": "robust"},
-        },
-    )
-    decision = RecommendationDecision(
-        recommendation_decision_id="rec_ols_nested_covariance",
-        batch_id="batch_ols_nested_covariance",
-        generation_context_hash=generation_context_hash(context),
-        freshness_dependency_fingerprint=freshness_dependency_fingerprint(context),
-        evidence_pack_hashes=("sha256:profile-pack",),
-        comparison_protocol_refs=(),
-        candidate_option_ids=("opt_ols_nested_covariance",),
-        outcome="recommended",
-        recommended_option_id="opt_ols_nested_covariance",
-        reason_refs=("evidence:profile",),
-    )
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[
-            OptionDraft(
-                rank=1,
-                rationale="The verified columns support OLS.",
-                proposal=proposal,
-                expected_artifacts=(
-                    ExpectedArtifact(
-                        artifact_id="ols_1",
-                        artifact_type="model_result",
-                        required=True,
-                        count=1,
-                    ),
-                ),
-                capability_id="ols",
-                option_id="opt_ols_nested_covariance",
-                evidence_refs=(
-                    EvidenceRef(
-                        evidence_id="evidence:profile",
-                        result_hash="sha256:profile-result",
-                        source_refs=(f"dataset_profile:{upload_sha}",),
-                    ),
-                ),
-                comparative_claims=("evidence:profile supports OLS",),
-                recommendation_decision_id=decision.recommendation_decision_id,
-                recommendation_status=decision.outcome,
-            )
-        ],
-        recommendation_decision=decision,
-    )
-    service.record_decision(notebook.notebook_id, revision.option_id, decision="selected", actor="ui")
     result = NotebookOptionMaterializer(service).materialize(
         notebook.notebook_id,
         revision.option_id,

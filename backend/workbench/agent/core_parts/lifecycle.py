@@ -20,11 +20,26 @@ from ..model import LLMRequestBudgetExceeded
 class LifecycleMixin:
     """Part of AgentCore; see agent/core.py."""
 
-    def context_tokens(self, messages: list[dict[str, Any]]) -> int:
+    def context_tokens(self, messages: list[dict[str, Any]], offered=None) -> int:
         """Estimated size of a request: its messages and the tool descriptions."""
 
-        tools = estimate_text_tokens(json.dumps(self.tools, ensure_ascii=False)) if self.tools else 0
+        if offered is None:
+            offered = self.tools
+        tools = estimate_text_tokens(json.dumps(offered, ensure_ascii=False)) if offered else 0
         return estimate_messages_tokens(messages) + tools
+
+    def measure_request_input(self, request, fallback_messages):
+        prepare = getattr(self.adapter, "prepare_text_input", None)
+        estimate = getattr(self.adapter, "estimated_input_tokens", None)
+        try:
+            if callable(prepare) and (measured := prepare(request)) is not None:
+                return measured.tokens, measured
+            tokens = estimate(request) if callable(estimate) else None
+            if type(tokens) is int and tokens >= 0:
+                return tokens, None
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+        return self.context_tokens(fallback_messages, request.tools), None
 
     async def compact(
         self,
@@ -33,6 +48,7 @@ class LifecycleMixin:
         tokens_before: int,
         command_id: str | None = None,
         focus: str | None = None,
+        measure_after=None,
     ) -> Any:
         """Summarize the older conversation; on failure the turn goes on uncompacted."""
 
@@ -54,6 +70,7 @@ class LifecycleMixin:
                 tokens_before=tokens_before,
                 focus=focus,
                 model=self.model_name,
+                abort_event=self._new_abort_event() if command_id else None,
                 check_request_budget=lambda: self._check_provider_request_budget(self._provider_request_wait_s()),
             )
         except LLMRequestBudgetExceeded:
@@ -66,7 +83,10 @@ class LifecycleMixin:
                 command_id=command_id,
             )
             return None
-        tokens_after = self.context_tokens(self.context_builder.build(self.session_id).messages) if entry else tokens_before
+        tokens_after = tokens_before
+        if entry:
+            tokens_after = (await measure_after() if measure_after else
+                            self.context_tokens(self.context_builder.build(self.session_id).messages))
         self.events.emit(
             self.session_id,
             "compaction_end",
@@ -84,13 +104,10 @@ class LifecycleMixin:
 
     def _terminal_completion_notice(self):
         """Enrich an already failed turn without losing its original failure."""
-        from ..completion import enforce_request_scope, partial_notice
+        from ..completion import enforce_request_scope
         language = detect_language(getattr(self, '_user_text', None))
         try:
-            result = enforce_request_scope(self.completion_check(), getattr(self, '_user_text', ''))
-            notice = (partial_notice(result, language) if result['status'] == 'partial'
-                      and result['missing'] != ['completion_contract:select_playbooks_and_source'] else '')
-            return result, notice, None
+            return enforce_request_scope(self.completion_check(), getattr(self, '_user_text', '')), '', None
         except Exception as exc:
             logging.getLogger(__name__).exception('Completion verification failed while recording an existing turn failure')
             failure = {'type': type(exc).__name__, 'message': str(exc)[:240]}
@@ -229,19 +246,35 @@ class LifecycleMixin:
             {"stop_reason": "error", "error": error},
             command_id=command_id,
         )
+        self._finish_request(turn_ended=True)
+        return content
+
+    def _finish_request(self, *, turn_ended: bool = False) -> None:
         self._active_request_id = None
         self._active_message_started = False
-        self._active_turn_started = False
-        return content
+        if turn_ended:
+            self._active_turn_started = False
+
+    def _cancel_active_tool(self) -> None:
+        task = self._active_tool_task
+        if task is not None and not task.done() and not task.cancelling():
+            task.cancel()
 
     def _mark_timeout(self) -> None:
         self._timeout_requested = True
+        if self.stream_progress is not None:
+            self.stream_progress.timed_out = True
+        self._request_stop()
+
+    def _request_stop(self) -> None:
         self._abort_requested = True
         if self._abort_event is not None:
             self._abort_event.set()
-        if self._active_tool_task is not None and not self._active_tool_task.done():
-            self._active_tool_task.cancel()
+        self._cancel_active_tool()
 
     def _new_abort_event(self) -> asyncio.Event:
-        self._abort_event = asyncio.Event()
+        if self._abort_event is None:
+            self._abort_event = asyncio.Event()
+            if self._abort_requested:
+                self._abort_event.set()
         return self._abort_event

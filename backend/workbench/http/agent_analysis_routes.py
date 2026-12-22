@@ -7,10 +7,10 @@ from ..agent.context_tools import AnalysisLoopContextError, inspect_analysis_loo
 from ..agent.context_tools import NodeOperationContextProvider
 from ..agent.context_tools import InspectNodeContextRequest
 from ..analysis_loop.compare import ComparePacket
-from ..analysis_loop.lifecycle import AnalysisLoopProposalError, create_analysis_loop_proposal
+from ..analysis_loop.lifecycle import AnalysisLoopProposalError, propose_clustered_rerun
 from ..analysis_loop.plan import PlanDiff, PlanValidationError
 from ..analysis_loop.recovery import RECOVERY_ACTIONS
-from ..analysis_loop.resolver import AnalysisLoopSourceResolutionError, resolve_analysis_loop_inputs, resolve_analysis_loop_run
+from ..analysis_loop.resolver import AnalysisLoopSourceResolutionError, resolve_analysis_loop_run
 from ..analysis_loop.storage import ComparePacketStore, PlanDiffStore, ValidationPacketStore
 from ..analysis_loop.validation import ValidationPacket
 from ..contracts.common.errors import OperationValidationError
@@ -18,7 +18,7 @@ from ..agent.orchestrator import WorkbenchOrchestrator
 from ..api_errors import WorkbenchAPIError
 from .responses.agent import AnalysisLoopContext, AnalysisLoopIntent, AnalysisLoopPackets, AnalysisLoopProposal
 from .agent_route_context import (_authoritative_active_head, _ensure_main_session, _get_session, _project_root)
-from .agent_route_proposals import (_public_proposal)
+from .agent_route_projection import _proposal_view
 from .agent_route_requests import (AnalysisLoopContextRequest, AnalysisLoopIntentRequest, AnalysisLoopProposalRequest)
 
 from fastapi import APIRouter
@@ -302,18 +302,6 @@ def create_agent_analysis_loop_proposal(
             )
         )
         context_ms = round((perf_counter() - context_started) * 1000, 3)
-        resolved = resolve_analysis_loop_inputs(
-            root,
-            run_id=body.source_run_id,
-            cluster_variable=body.cluster_variable,
-        )
-    except AnalysisLoopSourceResolutionError as exc:
-        raise WorkbenchAPIError(
-            status_code=422,
-            code=exc.code,
-            message=str(exc),
-            details={"run_id": body.source_run_id},
-        ) from exc
     except (KeyError, OSError, ValueError) as exc:
         raise WorkbenchAPIError(
             status_code=409,
@@ -324,13 +312,6 @@ def create_agent_analysis_loop_proposal(
                 "node_ref": body.source_node_ref,
             },
         ) from exc
-    if resolved.source.run_id != body.source_run_id:
-        raise WorkbenchAPIError(
-            status_code=409,
-            code="SOURCE_IDENTITY_MISMATCH",
-            message="The resolved source does not match the requested run.",
-            details={"run_id": body.source_run_id},
-        )
     if snapshot.get("active_head_run_id") != authoritative_active_head_run_id:
         raise WorkbenchAPIError(
             status_code=409,
@@ -347,46 +328,17 @@ def create_agent_analysis_loop_proposal(
     )
     plan_started = perf_counter()
     try:
-        proposal = create_analysis_loop_proposal(
-            orchestrator=orchestrator,
-            chain_id=chain_id,
-            session_id=session_id,
-            plan_store=PlanDiffStore(repository.root, create=False),
-            source=resolved.source,
-            intent={
-                "action_id": "ols.use_clustered_covariance_v1",
-                "patch": {
-                    "covariance": "clustered",
-                    "cluster_variable": body.cluster_variable,
-                },
-            },
-            cluster_values=resolved.cluster_values,
-            model_row_ids=resolved.model_row_ids,
-            requested_result_id=body.result_id,
-            source_context_fingerprint=str(snapshot["context_fingerprint"]),
-            source_identity={
-                "run_id": body.source_run_id,
-                "node_ref": body.source_node_ref,
-                "node_hash": str(snapshot["node_hash"]),
-                "forest_node_key": str(snapshot["forest_node_key"]),
-            },
-            active_head_run_id=authoritative_active_head_run_id,
-            owner_resolution=str(snapshot["owner_resolution"]),
+        proposal, plan, _ = propose_clustered_rerun(
+            orchestrator, chain_id=chain_id, session_id=session_id, cluster_variable=body.cluster_variable,
+            target={"run_id": body.source_run_id, "node_ref": body.source_node_ref, "result_id": body.result_id,
+                    "node_hash": snapshot["node_hash"], "forest_node_key": snapshot["forest_node_key"]},
+            preconditions=snapshot,
         )
         plan_ms = round((perf_counter() - plan_started) * 1000, 3)
-    except AnalysisLoopProposalError as exc:
+    except (AnalysisLoopProposalError, PlanValidationError, AnalysisLoopSourceResolutionError) as exc:
         raise WorkbenchAPIError(
-            status_code=422,
-            code=exc.code,
-            message=str(exc),
-            details=exc.details,
-        ) from exc
-    except PlanValidationError as exc:
-        raise WorkbenchAPIError(
-            status_code=422,
-            code=exc.code,
-            message=str(exc),
-            details=exc.details,
+            status_code=500 if exc.code == "ANALYSIS_LOOP_PLAN_MISSING" else 409 if exc.code == "SOURCE_IDENTITY_MISMATCH" else 422,
+            code=exc.code, message=str(exc), details=getattr(exc, "details", {"run_id": body.source_run_id}),
         ) from exc
     except OperationValidationError as exc:
         raise WorkbenchAPIError(
@@ -395,20 +347,13 @@ def create_agent_analysis_loop_proposal(
             message="The canonical analysis-loop proposal was rejected by the operation registry.",
             details={"reason": str(exc)},
         ) from exc
-    plan_store = PlanDiffStore(repository.root, create=False)
-    logical_key = proposal.preconditions.get("plan_logical_key")
-    packet = plan_store.get_terminal_packet(str(logical_key)) if logical_key else None
-    if packet is None:
-        raise WorkbenchAPIError(
-            status_code=500,
-            code="ANALYSIS_LOOP_PLAN_MISSING",
-            message="The analysis-loop proposal has no persisted PlanDiff.",
-            details={"proposal_id": proposal.proposal_id},
-        )
+    if proposal.status != "pending":
+        raise WorkbenchAPIError(status_code=409, code="ANALYSIS_LOOP_ALREADY_REVIEWED",
+            message="The proposal was already reviewed.", details={"proposal_id": proposal.proposal_id})
     return {
         "session_id": session_id,
-        "proposal": _public_proposal(orchestrator.proposal_store, proposal.proposal_id),
-        "plan_diff": packet.plan_diff.to_dict(),
+        "proposal": _proposal_view(orchestrator.proposal_store, proposal, proposal.status),
+        "plan_diff": plan,
         "registered_action": RECOVERY_ACTIONS["ols.use_clustered_covariance_v1"].to_dict(),
         "timings_ms": {
             "node_operation_context_ms": context_ms,

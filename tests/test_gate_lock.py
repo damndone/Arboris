@@ -135,3 +135,63 @@ while not Path({str(release)!r}).exists(): time.sleep(.01)
     assert holder.returncode == 128 + signal.SIGTERM, (holder_stdout, holder_stderr)
     next_run = start(lock, "pass", tmp_path / "three")
     assert next_run.wait(timeout=5) == 0
+
+
+def test_permission_denied_probe_holds_lock_until_group_disappears(tmp_path, monkeypatch):
+    import runpy
+
+    run_locked = runpy.run_path(str(HELPER))["run_locked"]
+    lock = tmp_path / "lock"
+    attempts = []
+
+    def probe(group, sig):
+        assert sig == 0
+        attempts.append(group)
+        if len(attempts) == 1:
+            raise PermissionError
+        assert run_locked([sys.executable, "-c", "pass"], lock_path=lock) == 3
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", probe)
+    assert run_locked([sys.executable, "-c", "raise SystemExit(7)"], lock_path=lock) == 7
+    assert len(attempts) == 2
+
+
+def _shards():
+    import importlib.util as util
+    spec = util.spec_from_file_location("test_shards", Path(__file__).parents[1] / "scripts/test_shards.py")
+    module = util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("weights,shards,heaviest", [
+    ({"a": 9.0, "b": 5.0, "c": 4.0, "d": 3.0, "e": 1.0}, 2, 12.0),
+    ({"a": 1.0, "b": 1.0}, 4, 1.0),
+    ({"a": 2.0}, 1, 2.0),
+])
+def test_shards_put_every_file_in_one_shard_longest_first(weights, shards, heaviest):
+    groups = _shards().partition(weights, shards)
+    assert sorted(name for group in groups for name in group) == sorted(weights)
+    assert all(groups) and len(groups) <= shards
+    assert max(sum(weights[name] for name in group) for group in groups) == heaviest
+
+
+def test_shards_sum_measured_durations_per_file(tmp_path):
+    report = tmp_path / "shard.xml"
+    report.write_text('<testsuites><testsuite>'
+                      '<testcase file="tests/test_a.py" time="1.5"/><testcase file="tests/test_a.py" time="0.5"/>'
+                      '<testcase file="tests/test_b.py" time="3"/><testcase time="9"/>'
+                      '</testsuite></testsuites>')
+    shards = _shards()
+    assert shards.file_durations(report) == {"tests/test_a.py": 2.0, "tests/test_b.py": 3.0}
+    assert shards.file_durations(tmp_path / "missing.xml") == {}
+
+
+def test_shards_report_exit_code_and_peak_memory():
+    import subprocess as sp
+    import sys as system
+
+    process = sp.Popen([system.executable, "-c", "import sys; b = bytearray(64 << 20); sys.exit(3)"])
+    code, peak = _shards().wait_with_peak(process)
+    assert code == 3 and process.returncode == 3 and peak > 64 << 20

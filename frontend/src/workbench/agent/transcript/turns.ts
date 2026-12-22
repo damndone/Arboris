@@ -12,7 +12,7 @@ export type Turn = {
   /** Answers the number check withdrew before the reply was rewritten. */
   drafts: AgentMessage[];
   responses: AgentMessage[];
-  /** Seconds from your message to the Agent's last entry. */
+  /** Seconds from your message to the Agent's last entry; ending an unfinished turn later does not count. */
   seconds: number | null;
   /** Where the earlier conversation was summarized (a turn of its own). */
   summary?: AgentMessage;
@@ -34,9 +34,10 @@ function isStep(message: AgentMessage): boolean {
 
 function finish(turn: Turn & { last: AgentMessage | null }): Turn {
   const replies = turn.responses.map((response) => response.content);
-  const steps = turn.steps.filter(
-    (step) => step.role === "tool" || step.reasoning?.trim() || (step.content.trim() && !replies.some((reply) => repeats(step.content, reply))),
-  );
+  const steps = turn.steps.flatMap(step => {
+    if (step.role === "tool" || (step.content.trim() && !replies.some(reply => repeats(step.content, reply)))) return [step];
+    return step.reasoning?.trim() ? [{ ...step, content: "" }] : [];
+  });
   const drafts = turn.drafts.filter((draft) => !replies.some((reply) => repeats(draft.content, reply)));
   const start = turn.user?.at ? Date.parse(turn.user.at) : NaN;
   const end = turn.last?.at ? Date.parse(turn.last.at) : NaN;
@@ -61,7 +62,7 @@ export function buildTurns(messages: AgentMessage[]): Turn[] {
     }
     if (!current) open(null, index);
     const turn = current!;
-    turn.last = message;
+    if (!message.error?.startsWith("turn_ended")) turn.last = message;
     if (isStep(message)) turn.steps.push(message);
     else if (message.stop_reason === "revised") turn.drafts.push(message);
     else turn.responses.push(message);

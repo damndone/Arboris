@@ -3,179 +3,21 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Literal, Required, get_args
+from typing import Any, Iterable
 
-from typing_extensions import TypedDict
-
+from ..api_errors import WorkbenchAPIError
+from ..repository.run_repository import require_run_root
 from .chains import ChainStore, ForkStore
 from .events import AgentEvent, AgentEventStream
 from .operations import OperationRecord, OperationRecordStore
 from .proposals import ProposalStore
 from .session import EntryRef, JsonlSessionRepository
-
-
-NavigationKind = Literal[
-    "graph_node", "agent_session", "agent_entry", "chain", "fork", "run", "operation", "diff", "proposal"
-]
-NavigationRelation = Literal["source", "parent", "child", "result", "audit", "context"]
-NavigationView = Literal["graph", "agent"]
-
-
-class NavigationHref(TypedDict, total=False):
-    """Where a reference opens: a view plus the identifiers it selects by."""
-
-    view: Required[NavigationView]
-    run_id: str
-    node_ref: str
-    node_hash: str
-    forest_node_key: str
-    session_id: str
-    chain_id: str
-    entry_id: str
-    fork_id: str
-    operation_record_id: str
-    diff: str
-    proposal_id: str
-
-
-@dataclass(frozen=True)
-class AgentNavigationRef:
-    kind: NavigationKind
-    id: str
-    label: str
-    relation: NavigationRelation
-    available: bool
-    href: NavigationHref
-    reason: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.kind not in get_args(NavigationKind):
-            raise ValueError(f"unknown navigation kind: {self.kind!r}")
-        if self.relation not in get_args(NavigationRelation):
-            raise ValueError(f"unknown navigation relation: {self.relation!r}")
-        if self.href.get("view") not in get_args(NavigationView):
-            raise ValueError(f"unknown navigation view: {self.href.get('view')!r}")
-        unknown = set(self.href) - set(NavigationHref.__annotations__)
-        if unknown:
-            raise ValueError(f"unknown navigation href keys: {sorted(unknown)}")
-
-    def to_dict(self) -> dict[str, Any]:
-        result: dict[str, Any] = {
-            "kind": self.kind,
-            "id": self.id,
-            "label": self.label,
-            "relation": self.relation,
-            "available": self.available,
-            "href": dict(self.href),
-        }
-        if self.reason is not None:
-            result["reason"] = self.reason
-        return result
-
-
-@dataclass(frozen=True)
-class AgentHierarchyNode:
-    ref: AgentNavigationRef
-    status: str | None
-    children: tuple["AgentHierarchyNode", ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "ref": self.ref.to_dict(),
-            "status": self.status,
-            "children": [child.to_dict() for child in self.children],
-        }
-
-
-@dataclass(frozen=True)
-class AgentActivityItem:
-    """Read-only AI Activity projection of one durable operation record."""
-
-    activity_id: str
-    at: str
-    main: AgentNavigationRef
-    chain: AgentNavigationRef
-    operation: AgentNavigationRef
-    diff: AgentNavigationRef | None
-    status: str
-    links: tuple[AgentNavigationRef, ...]
-    diff_ref: dict[str, Any] | None
-    verification: dict[str, Any]
-    effect_status: str
-    projection_status: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "kind": "operation",
-            "activity_id": self.activity_id,
-            "at": self.at,
-            "main": self.main.to_dict(),
-            "chain": self.chain.to_dict(),
-            "operation": self.operation.to_dict(),
-            "diff": self.diff.to_dict() if self.diff is not None else None,
-            "status": self.status,
-            "links": [link.to_dict() for link in self.links],
-            "diff_ref": dict(self.diff_ref) if self.diff_ref is not None else None,
-            "verification": dict(self.verification),
-            "effect_status": self.effect_status,
-            "projection_status": self.projection_status,
-        }
-
-
-@dataclass(frozen=True)
-class AgentActivityEventItem:
-    """Read-only AI Activity projection of one durable Agent event.
-
-    Event payloads are deliberately reduced to a bounded, structured detail
-    object. Navigation links are resolved from durable operation/proposal
-    records and verified graph/session stores rather than from model prose.
-    """
-
-    activity_id: str
-    at: str
-    seq: int
-    event_type: str
-    session: AgentNavigationRef
-    main: AgentNavigationRef
-    chain: AgentNavigationRef
-    command_id: str | None
-    details: dict[str, Any]
-    links: tuple[AgentNavigationRef, ...]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "kind": "event",
-            "activity_id": self.activity_id,
-            "at": self.at,
-            "seq": self.seq,
-            "event_type": self.event_type,
-            "session": self.session.to_dict(),
-            "main": self.main.to_dict(),
-            "chain": self.chain.to_dict(),
-            "command_id": self.command_id,
-            "details": dict(self.details),
-            "links": [link.to_dict() for link in self.links],
-        }
-
-
-@dataclass(frozen=True)
-class AgentNavigationProjection:
-    subject: AgentNavigationRef
-    links: tuple[AgentNavigationRef, ...]
-    last_event_seq: int
-    hierarchy: AgentHierarchyNode | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        result = {
-            "subject": self.subject.to_dict(),
-            "links": [link.to_dict() for link in self.links],
-            "last_event_seq": self.last_event_seq,
-        }
-        if self.hierarchy is not None:
-            result["hierarchy"] = self.hierarchy.to_dict()
-        return result
+from .navigation_views import (
+    ActivitySnapshot, AgentActivityEventItem, AgentActivityItem, AgentHierarchyNode, AgentNavigationProjection,
+    AgentNavigationRef, NavigationHref, NavigationKind, NavigationRelation, NavigationView, event_details,
+    event_identity, main_session_id,
+)
 
 
 class AgentNavigationProjector:
@@ -196,30 +38,26 @@ class AgentNavigationProjector:
         self.proposals = ProposalStore(self.workbench_root, create=False)
         self.operations = OperationRecordStore(self.workbench_root, create=False)
 
+    def _snapshot(self) -> ActivitySnapshot:
+        return ActivitySnapshot(self.repository.list_metadata(), self.chains.list_records(), self.operations.list_records())
+
     def session(self, session_id: str) -> AgentNavigationProjection:
-        metadata = self.repository.get_metadata(session_id)
-        subject = self._session_ref(session_id, relation="context")
-        links: list[AgentNavigationRef] = []
-        self._append_unique(links, self._main_ref(relation="parent"))
-
-        chain_id = metadata.get("chain_id")
-        if isinstance(chain_id, str) and chain_id:
-            chain = self._try_get_chain(chain_id)
-            self._append_unique(
-                links,
-                self._chain_ref(chain, relation="parent", identifier=chain_id),
-            )
-
-        for record in self.operations.list_records():
-            if not self._record_touches_session(record, session_id):
-                continue
-            self._append_record_links(links, record)
-
+        page = self._snapshot()
+        metadata = page.sessions.get(session_id)
+        if metadata is None:
+            raise KeyError(f"unknown session: {session_id}")
+        links = [self._session_ref(page.main_id, relation="parent")]
+        chain_id = _optional_str(metadata.get("chain_id"))
+        if chain_id:
+            links.append(self._chain_ref(page.chains.get(chain_id), relation="parent", identifier=chain_id))
+        unique = {(link.kind, link.id, link.relation): link for link in links}
+        for record in page.records.values():
+            if self._record_touches_session(record, session_id):
+                for link in self._links(page, record):
+                    unique.setdefault((link.kind, link.id, link.relation), link)
         return AgentNavigationProjection(
-            subject=subject,
-            links=tuple(links),
-            last_event_seq=self._last_event_seq(session_id),
-            hierarchy=self._build_hierarchy(session_id),
+            subject=self._session_ref(session_id, relation="context"), links=tuple(unique.values()),
+            last_event_seq=self._last_event_seq(session_id), hierarchy=self._build_hierarchy(page),
         )
 
     def operation(self, record_id: str) -> AgentNavigationProjection:
@@ -230,7 +68,8 @@ class AgentNavigationProjector:
             links,
             self._session_ref(record.agent_session_id, relation="context"),
         )
-        self._append_unique(links, self._main_ref(relation="parent"))
+        main = main_session_id(self.repository.list_metadata())
+        self._append_unique(links, self._session_ref(main, relation="parent"))
         self._append_record_links(links, record)
         return AgentNavigationProjection(
             subject=subject,
@@ -238,114 +77,90 @@ class AgentNavigationProjector:
             last_event_seq=self._last_event_seq(record.agent_session_id),
         )
 
-    def activity(self) -> tuple[AgentActivityItem, ...]:
-        """Project all durable operations for the project into AI Activity."""
+    def _links(self, page, record):
+        if record.record_id not in page.links:
+            links = []
+            self._append_record_links(links, record, page)
+            page.links[record.record_id] = tuple(links)
+        return page.links[record.record_id]
 
-        records = sorted(
-            self.operations.list_records(),
-            key=lambda record: (record.updated_at or record.created_at, record.record_id),
-            reverse=True,
+    def activity_page(self):
+        page = self._snapshot()
+        hierarchy = self.activity_hierarchy(page)
+        return {
+            "activities": [row.to_dict() for row in self.activity(page)],
+            "events": [row.to_dict() for row in self.activity_events(page)],
+            "hierarchy": hierarchy.to_dict() if hierarchy else None,
+        }
+
+    def activity(self, page=None) -> tuple[AgentActivityItem, ...]:
+        page = page or self._snapshot()
+        main = self._session_ref(page.main_id, relation="parent")
+        records = sorted(page.records.values(), key=lambda r: (r.updated_at or r.created_at, r.record_id), reverse=True)
+        return tuple(AgentActivityItem(
+            activity_id=record.record_id, at=record.updated_at or record.created_at, main=main,
+            chain=self._chain_ref(page.chains.get(record.chain_id), relation="parent", identifier=record.chain_id),
+            operation=self._operation_ref(record, relation="audit"), diff=self._diff_ref(record),
+            status=record.status, links=tuple(link for link in self._links(page, record) if link.kind != "operation"),
+            diff_ref=dict(record.diff_ref) if record.diff_ref is not None else None,
+            verification=dict(record.verification), effect_status=record.effect_status,
+            projection_status=record.projection_status,
+        ) for record in records)
+
+    def activity_events(self, page=None) -> tuple[AgentActivityEventItem, ...]:
+        page = page or self._snapshot()
+        main = self._session_ref(page.main_id, relation="parent")
+        events = [event for session_id in page.sessions for event in self.events.replay(session_id)]
+        events.sort(key=lambda event: (event.created_at, event.session_id, event.seq, event.event_id))
+        return tuple(self._event(page, event, main) for event in events)
+
+    def _event(self, page, event, main):
+        session_id = event.session_id
+        binding = self._event_links(page, event)
+        chain_id = _optional_str(page.sessions[session_id].get("chain_id"))
+        links = ()
+        if binding is not None:
+            source, links = binding
+            chain_id = source or chain_id
+        return AgentActivityEventItem(
+            activity_id=event.event_id, at=event.created_at, seq=event.seq, event_type=event.event_type,
+            session=self._session_ref(session_id, relation="context"), main=main,
+            chain=self._chain_ref(page.chains.get(chain_id), relation="parent", identifier=chain_id),
+            command_id=event.command_id, details=event_details(event) if binding is not None else {}, links=links,
         )
-        activities: list[AgentActivityItem] = []
-        for record in records:
-            links: list[AgentNavigationRef] = []
-            self._append_record_links(links, record)
-            activities.append(
-                AgentActivityItem(
-                    activity_id=record.record_id,
-                    at=record.updated_at or record.created_at,
-                    main=self._main_ref(relation="parent"),
-                    chain=self._chain_ref(
-                        self._try_get_chain(record.chain_id),
-                        relation="parent",
-                        identifier=record.chain_id,
-                    ),
-                    operation=self._operation_ref(record, relation="audit"),
-                    diff=self._diff_ref(record),
-                    status=record.status,
-                    links=tuple(link for link in links if link.kind != "operation"),
-                    diff_ref=dict(record.diff_ref) if record.diff_ref is not None else None,
-                    verification=dict(record.verification),
-                    effect_status=record.effect_status,
-                    projection_status=record.projection_status,
-                )
-            )
-        return tuple(activities)
 
-    def activity_events(self) -> tuple[AgentActivityEventItem, ...]:
-        """Project the replayable Agent lifecycle into granular activity rows."""
-
-        metadata = self.repository.list_metadata()
-        events: list[tuple[dict[str, Any], AgentEvent]] = []
-        for value in metadata:
-            session_id = _optional_str(value.get("session_id"))
-            if not session_id:
-                continue
-            for event in self.events.replay(session_id):
-                events.append((value, event))
-
-        projected: list[AgentActivityEventItem] = []
-        for metadata_value, event in sorted(
-            events,
-            key=lambda item: (
-                item[1].created_at,
-                item[1].session_id,
-                item[1].seq,
-                item[1].event_id,
-            ),
-        ):
-            session_id = event.session_id
-            chain_id = _optional_str(metadata_value.get("chain_id"))
-            links: list[AgentNavigationRef] = []
-            record_id = _optional_str(
-                event.payload.get("record_id")
-                or event.payload.get("operation_record_id")
-            )
-            record = self._try_get_operation(record_id) if record_id else None
-            if record is not None:
-                self._append_record_links(links, record)
-            proposal_id = _optional_str(
-                event.payload.get("proposal_id")
-                or (event.payload.get("proposal") or {}).get("proposal_id")
-            )
-            if proposal_id:
-                self._append_unique(links, self._proposal_ref(proposal_id, session_id))
-            self._append_event_target_link(links, event)
-            self._append_event_entity_links(links, event)
-            projected.append(
-                AgentActivityEventItem(
-                    activity_id=event.event_id,
-                    at=event.created_at,
-                    seq=event.seq,
-                    event_type=event.event_type,
-                    session=self._session_ref(session_id, relation="context"),
-                    main=self._main_ref(relation="parent"),
-                    chain=self._chain_ref(
-                        self._try_get_chain(chain_id) if chain_id else None,
-                        relation="parent",
-                        identifier=chain_id,
-                    ),
-                    command_id=event.command_id,
-                    details=self._event_details(event),
-                    links=tuple(links),
-                )
-            )
-        return tuple(projected)
-
-    def activity_hierarchy(self) -> AgentHierarchyNode | None:
-        """Project the durable Main/Chain tree for the AI Activity surface."""
-
-        metadata = self.repository.list_metadata()
-        main_id = self._main_session_id(metadata)
-        if not any(str(value.get("session_id")) == main_id for value in metadata):
+    def _event_links(self, page, event):
+        identity = event_identity(event)
+        if identity is None:
             return None
-        return self._build_hierarchy(main_id)
+        record_id, proposal_id = identity
+        record = page.records.get(record_id)
+        links = []
+        chain_id = None
+        if record:
+            if record.agent_session_id != event.session_id or proposal_id and proposal_id != record.proposal_id:
+                return None
+            chain_id = record.chain_id
+            links.extend(self._links(page, record))
+        elif proposal_id:
+            revision, _ = self._proposal(proposal_id, page)
+            if revision is not None:
+                if revision.session_id != event.session_id:
+                    return None
+                chain_id = revision.chain_id
+            links.append(self._proposal_ref(proposal_id, event.session_id, revision))
+        self._append_event_target_link(links, event)
+        self._append_event_entity_links(links, event, page.chains)
+        return chain_id, tuple(links)
+
+    def activity_hierarchy(self, page=None) -> AgentHierarchyNode | None:
+        page = page or self._snapshot()
+        return self._build_hierarchy(page) if page.main_id in page.sessions else None
 
     def entry(self, session_id: str, entry_id: str) -> AgentNavigationProjection:
         """Project one durable Agent message entry without parsing its prose."""
 
-        self.repository.get_metadata(session_id)
-        entry = self.repository.get_entry(EntryRef(session_id, entry_id))
+        entry = self.repository.get_entry(EntryRef(session_id, entry_id), unique=True)
         subject = self._ref(
             kind="agent_entry",
             identifier=entry.entry_id,
@@ -358,52 +173,41 @@ class AgentNavigationProjector:
                 "entry_id": entry.entry_id,
             },
         )
-        # Session/Main scope is rendered once in the panel projection. Keep
-        # message-level refs focused on relationships caused by this entry so
-        # a long transcript does not repeat the same parent chips on every
-        # line.
-        links: list[AgentNavigationRef] = []
-        command_id = _optional_str(entry.payload.get("command_id"))
-        for record in self.operations.list_records():
-            if record.agent_session_id != session_id:
-                continue
-            if command_id is None or record.command_id != command_id:
-                continue
-            self._append_record_links(links, record)
-        return AgentNavigationProjection(
-            subject=subject,
-            links=tuple(links),
-            last_event_seq=self._last_event_seq(session_id),
-        )
+        links = self.entry_links(session_id, (entry,))[entry_id]
+        if links is None:
+            raise ValueError("Verify the entry identity and command before navigating")
+        return AgentNavigationProjection(subject=subject, links=links, last_event_seq=self._last_event_seq(session_id))
 
     def entry_links(self, session_id: str, entries) -> dict[str, tuple[AgentNavigationRef, ...] | None]:
-        """``entry(...).links`` for many entries of one session, listing records once.
-
-        Projecting a transcript called ``entry`` per message, and each call
-        listed every operation record and re-read the event log: quadratic in
-        the conversation's length. ``None`` marks an entry ``entry`` refuses
-        (another session's inherited entry, or links that cannot be built).
-        """
-
+        """Group local messages by command. Ambiguous or inherited entries have no trusted links."""
         self.repository.get_metadata(session_id)
-        by_command: dict[str, list[Any]] = {}
-        for record in self.operations.list_records():
-            if record.agent_session_id == session_id and record.command_id is not None:
-                by_command.setdefault(record.command_id, []).append(record)
-        result: dict[str, tuple[AgentNavigationRef, ...] | None] = {}
+        requested = {}
+        result = {}
         for entry in entries:
-            if entry.session_id != session_id:
-                result[entry.entry_id] = None
-                continue
-            links: list[AgentNavigationRef] = []
-            command_id = _optional_str(entry.payload.get("command_id"))
+            key = entry.entry_id
+            if entry.session_id != session_id or key in requested or key in result:
+                requested.pop(key, None)
+                result[key] = None
+            elif command := _optional_str(entry.payload.get("command_id")):
+                requested[key] = command
+            else:
+                result[key] = ()
+        if not requested:
+            return result
+        commands = {command: [] for command in requested.values()}
+        for record in self.operations.list_records():
+            if record.agent_session_id == session_id and record.command_id in commands:
+                commands[record.command_id].append(record)
+        resolved = {}
+        for command, records in commands.items():
+            links = []
             try:
-                for record in by_command.get(command_id, ()) if command_id is not None else ():
+                for record in records:
                     self._append_record_links(links, record)
+                resolved[command] = tuple(links)
             except (KeyError, ValueError):
-                result[entry.entry_id] = None
-                continue
-            result[entry.entry_id] = tuple(links)
+                resolved[command] = None
+        result.update((key, resolved[command]) for key, command in requested.items())
         return result
 
     def graph(
@@ -466,36 +270,18 @@ class AgentNavigationProjector:
             last_event_seq=0,
         )
 
-    def _build_hierarchy(self, session_id: str) -> AgentHierarchyNode:
-        """Build a read-only Main → Chain → operation/child Chain tree."""
-
-        metadata = self.repository.list_metadata()
-        by_session = {
-            str(value.get("session_id")): value
-            for value in metadata
-            if value.get("session_id")
-        }
-        current = by_session.get(session_id)
-        if current is None:
-            raise KeyError(f"unknown session: {session_id}")
-
-        main_id = self._main_session_id(metadata)
-        main_ref = self._session_ref(main_id, relation="context")
-        main_status = (by_session.get(main_id) or {}).get("status")
-
+    def _build_hierarchy(self, page: ActivitySnapshot) -> AgentHierarchyNode:
+        main_ref = self._session_ref(page.main_id, relation="context")
+        main_status = page.sessions.get(page.main_id, {}).get("status")
         chain_sessions: dict[str, list[dict[str, Any]]] = {}
-        for value in by_session.values():
+        for value in page.sessions.values():
             if value.get("role") != "chain":
                 continue
             chain_id = _optional_str(value.get("chain_id"))
             if chain_id:
                 chain_sessions.setdefault(chain_id, []).append(value)
 
-        chain_records = {
-            str(value.get("chain_id")): value
-            for value in self.chains.list_records()
-            if value.get("chain_id")
-        }
+        chain_records = page.chains
         chain_ids = set(chain_sessions) | set(chain_records)
         for record in chain_records.values():
             parent_chain_id = _optional_str(record.get("parent_chain_id"))
@@ -511,8 +297,6 @@ class AgentNavigationProjector:
                 children_by_parent.setdefault(parent_chain_id, []).append(chain_id)
             else:
                 root_chain_ids.append(chain_id)
-
-        records = sorted(self.operations.list_records(), key=lambda value: value.record_id)
 
         def chain_node(chain_id: str, visiting: frozenset[str] = frozenset()) -> AgentHierarchyNode:
             record = chain_records.get(chain_id)
@@ -546,9 +330,8 @@ class AgentNavigationProjector:
                 for value in sessions
                 if value.get("session_id")
             ]
-            for operation in records:
-                if operation.chain_id == chain_id:
-                    child_nodes.append(self._operation_hierarchy(operation))
+            child_nodes.extend(self._operation_hierarchy(page, operation)
+                               for operation in page.by_chain.get(chain_id, ()))
 
             if chain_id not in visiting:
                 next_visiting = visiting | {chain_id}
@@ -565,11 +348,10 @@ class AgentNavigationProjector:
             children=tuple(chain_node(chain_id) for chain_id in root_chain_ids),
         )
 
-    def _operation_hierarchy(self, record: OperationRecord) -> AgentHierarchyNode:
-        links: list[AgentNavigationRef] = []
-        self._append_record_links(links, record)
+    def _operation_hierarchy(self, page, record: OperationRecord) -> AgentHierarchyNode:
+        links = self._links(page, record)
         children = tuple(
-            AgentHierarchyNode(ref=link, status=self._link_status(link))
+            AgentHierarchyNode(ref=link, status=self._link_status(page, link))
             for link in links
             if link.kind not in {"operation", "chain", "agent_session"}
         )
@@ -579,23 +361,17 @@ class AgentNavigationProjector:
             children=children,
         )
 
-    def _link_status(self, link: AgentNavigationRef) -> str | None:
+    def _link_status(self, page, link: AgentNavigationRef) -> str | None:
         if link.kind == "proposal":
-            try:
-                return self.proposals.latest_status(link.id)
-            except (KeyError, ValueError):
-                return None
+            return self._proposal(link.id, page)[1]
         if link.kind == "fork":
             fork = self._try_get_fork(link.id)
             return _optional_str(fork.get("status")) if fork else None
         if link.kind == "run":
             try:
-                manifest = json.loads(
-                    (self.project_root / "runs" / link.id / "run_manifest.json").read_text(
-                        encoding="utf-8"
-                    )
-                )
-            except (FileNotFoundError, OSError, TypeError, ValueError, json.JSONDecodeError):
+                run = require_run_root(str(self.project_root), link.id)
+                manifest = json.loads((run / "run_manifest.json").read_text(encoding="utf-8"))
+            except (WorkbenchAPIError, OSError, TypeError, ValueError):
                 return None
             return _optional_str(manifest.get("status")) if isinstance(manifest, dict) else None
         if link.kind == "graph_node" and link.available:
@@ -604,29 +380,10 @@ class AgentNavigationProjector:
             return "available"
         return None
 
-    def _append_record_links(
-        self,
-        links: list[AgentNavigationRef],
-        record: OperationRecord,
-    ) -> None:
-        proposal_available = self._try_proposal(record.proposal_id) is not None
-        self._append_unique(
-            links,
-            self._ref(
-                kind="proposal",
-                identifier=record.proposal_id,
-                label=f"Proposal {record.proposal_id}",
-                relation="audit",
-                available=proposal_available,
-                href={
-                    "view": "agent",
-                    "session_id": record.agent_session_id,
-                    "proposal_id": record.proposal_id,
-                },
-                reason=None if proposal_available else "proposal record is missing",
-            ),
-        )
-
+    def _append_record_links(self, links, record: OperationRecord, page=None):
+        revision, _ = self._proposal(record.proposal_id, page)
+        if revision is None or revision.session_id == record.agent_session_id:
+            self._append_unique(links, self._proposal_ref(record.proposal_id, record.agent_session_id, revision))
         target = record.target
         source_run_id = str(target.get("run_id", ""))
         source_node_ref = _optional_str(target.get("node_ref"))
@@ -716,7 +473,7 @@ class AgentNavigationProjector:
 
         child_chain_id = _optional_str(execution.get("child_chain_id"))
         if child_chain_id:
-            chain = self._try_get_chain(child_chain_id)
+            chain = self._try_get_chain(child_chain_id) if page is None else page.chains.get(child_chain_id)
             self._append_unique(
                 links,
                 self._chain_ref(chain, relation="child", identifier=child_chain_id),
@@ -771,11 +528,7 @@ class AgentNavigationProjector:
             ),
         )
 
-    def _append_event_entity_links(
-        self,
-        links: list[AgentNavigationRef],
-        event: AgentEvent,
-    ) -> None:
+    def _append_event_entity_links(self, links, event: AgentEvent, chains):
         payload = event.payload
         fork_id = _optional_str(payload.get("fork_id"))
         if fork_id and self._try_get_fork(fork_id) is not None:
@@ -795,7 +548,7 @@ class AgentNavigationProjector:
             self._append_unique(
                 links,
                 self._chain_ref(
-                    self._try_get_chain(child_chain_id),
+                    chains.get(child_chain_id),
                     relation="child",
                     identifier=child_chain_id,
                 ),
@@ -818,58 +571,6 @@ class AgentNavigationProjector:
                     reason=None if available else "child run is not present in this project",
                 ),
             )
-
-    def _event_details(self, event: AgentEvent) -> dict[str, Any]:
-        """Keep event rows useful without projecting unbounded transcript data."""
-
-        payload = event.payload
-        details: dict[str, Any] = {}
-        scalar_keys = (
-            "record_id",
-            "operation_record_id",
-            "proposal_id",
-            "operation_id",
-            "operation_version",
-            "status",
-            "tool_id",
-            "tool_call_id",
-            "target_run_id",
-            "source_run_id",
-            "source_node_ref",
-            "child_chain_id",
-            "child_session_id",
-            "fork_id",
-            "revision",
-            "active_head_run_id",
-            "run_family_id",
-            "stop_reason",
-        )
-        for key in scalar_keys:
-            if key in payload and isinstance(payload[key], (str, int, float, bool)):
-                details[key] = payload[key]
-        for parent_key, child_keys in (
-            ("target", ("run_id", "node_ref", "node_hash", "forest_node_key")),
-            ("preconditions", ("context_version", "active_head_run_id", "owner_resolution")),
-            ("execution", scalar_keys),
-            ("outputs", ("status", "target_run_id", "fork_id", "child_chain_id", "child_session_id")),
-        ):
-            nested = payload.get(parent_key)
-            if not isinstance(nested, dict):
-                continue
-            for key in child_keys:
-                if key in nested and isinstance(nested[key], (str, int, float, bool)):
-                    details.setdefault(key, nested[key])
-        error = payload.get("error")
-        if isinstance(error, dict):
-            bounded_error = {
-                key: value
-                for key, value in error.items()
-                if key in {"type", "phase", "code", "message"}
-                and isinstance(value, (str, int, float, bool))
-            }
-            if bounded_error:
-                details["error"] = bounded_error
-        return details
 
     def _record_matches_node(
         self,
@@ -976,6 +677,7 @@ class AgentNavigationProjector:
             ),
         )
         if child_run_id:
+            available = self._run_exists(child_run_id)
             self._append_unique(
                 links,
                 self._ref(
@@ -983,13 +685,9 @@ class AgentNavigationProjector:
                     identifier=child_run_id,
                     label=f"Child run {child_run_id}",
                     relation="child",
-                    available=self._run_exists(child_run_id),
+                    available=available,
                     href={"view": "graph", "run_id": child_run_id},
-                    reason=(
-                        None
-                        if self._run_exists(child_run_id)
-                        else "child run is not present in this project"
-                    ),
+                    reason=None if available else "child run is not present in this project",
                 ),
             )
         if child_chain_id:
@@ -1019,20 +717,6 @@ class AgentNavigationProjector:
             reason=None if available else "Agent session is missing",
         )
 
-    def _main_session_id(self, metadata: list[dict[str, Any]] | None = None) -> str:
-        values = metadata if metadata is not None else self.repository.list_metadata()
-        return next(
-            (
-                str(value["session_id"])
-                for value in values
-                if value.get("role") == "main" and value.get("session_id")
-            ),
-            "agent_main",
-        )
-
-    def _main_ref(self, *, relation: str) -> AgentNavigationRef:
-        return self._session_ref(self._main_session_id(), relation=relation)
-
     def _operation_ref(self, record: OperationRecord, *, relation: str) -> AgentNavigationRef:
         return self._ref(
             kind="operation",
@@ -1047,8 +731,8 @@ class AgentNavigationProjector:
             },
         )
 
-    def _proposal_ref(self, proposal_id: str, session_id: str) -> AgentNavigationRef:
-        available = self._try_proposal(proposal_id) is not None
+    def _proposal_ref(self, proposal_id, session_id, revision) -> AgentNavigationRef:
+        available = revision is not None
         return self._ref(
             kind="proposal",
             identifier=proposal_id,
@@ -1189,22 +873,20 @@ class AgentNavigationProjector:
         return forest_node_key
 
     def _run_exists(self, run_id: str) -> bool:
-        return bool(run_id) and (self.project_root / "runs" / run_id).is_dir()
+        try:
+            require_run_root(str(self.project_root), run_id)
+        except WorkbenchAPIError:
+            return False
+        return True
 
     def _session_exists(self, session_id: str) -> bool:
-        return bool(session_id) and (
+        return bool(session_id) and Path(session_id).name == session_id and (
             self.workbench_root / "agent-sessions" / f"{session_id}.meta.json"
         ).is_file()
 
     def _try_get_chain(self, chain_id: str) -> dict[str, Any] | None:
         try:
             return self.chains.get(chain_id)
-        except (KeyError, ValueError):
-            return None
-
-    def _try_get_operation(self, record_id: str) -> OperationRecord | None:
-        try:
-            return self.operations.get(record_id)
         except (KeyError, ValueError):
             return None
 
@@ -1222,11 +904,16 @@ class AgentNavigationProjector:
                 continue
             yield record
 
-    def _try_proposal(self, proposal_id: str):
+    def _proposal(self, proposal_id, page):
+        if page is not None and proposal_id in page.proposals:
+            return page.proposals[proposal_id]
         try:
-            return self.proposals.latest_revision(proposal_id)
+            result = self.proposals.latest_revision_status(proposal_id)
         except (KeyError, ValueError):
-            return None
+            result = None, None
+        if page is not None:
+            page.proposals[proposal_id] = result
+        return result
 
     def _last_event_seq(self, session_id: str) -> int:
         events = self.events.replay(session_id)

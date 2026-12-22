@@ -1,0 +1,110 @@
+{
+ "handoff_id": "2026-12-12-v192-native-design-network",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-native-design-network.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "V1",
+   "title": "Compute ordered network paths in Rust without an all-pairs distance matrix",
+   "priority": "P0",
+   "lane": "V1",
+   "allowed_paths": [
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/data_v2/network.py",
+    "backend/workbench/network_analysis.py",
+    "native/data_core/src/lib.rs",
+    "native/data_core/src/network.rs",
+    "tests/test_v192_data_native_network.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 2d2f005a HEAD -- backend/workbench/network_analysis.py native/data_core/src/network.rs && test -s tests/test_v192_data_native_network.py"
+    }
+   ]
+  },
+  {
+   "id": "V2",
+   "title": "Pack complete role buffers and select strided numeric samples through data_core",
+   "priority": "P0",
+   "lane": "V2",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/estimation_v2/iv.py",
+    "backend/workbench/estimation_v2/linear.py",
+    "native/data_core/src/lib.rs",
+    "tests/test_v192_data_native_estimation_designs.py",
+    "tests/test_v192_data_native_role_buffers.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": ".venv/bin/python -B native/data_core/build.py --check && git diff --check 2d2f005a HEAD -- backend/workbench/estimation_v2 && test -s tests/test_v192_data_native_role_buffers.py"
+    }
+   ]
+  },
+  {
+   "id": "V3",
+   "title": "Record algorithm boundaries, resource evidence and remaining gates",
+   "priority": "P0",
+   "lane": "V3",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-native-design-network.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-native-design-network.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "V1": {
+   "status": "done",
+   "commits": [
+    "43f354e4"
+   ]
+  },
+  "V2": {
+   "status": "done",
+   "commits": [
+    "2d66b903"
+   ]
+  },
+  "V3": {
+   "status": "done",
+   "commits": [
+    "9249f9ce"
+   ]
+  }
+ },
+ "baseline": "2d2f005a49970d67daf5e4ee4eb2bef7af88cb34"
+}

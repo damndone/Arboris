@@ -43,7 +43,21 @@ def _normalize_columns(columns: Sequence[str]) -> list[str]:
         ) from exc
 
 
-def _validate_selection(
+def validate_seed(algorithm_name: str, random_state: int | None) -> None:
+    if algorithm_name == "kmeans":
+        if type(random_state) is not int or random_state < 0:
+            raise MultivariatePackError(
+                "MULTIVARIATE_INVALID_OPTION",
+                "kmeans requires a non-negative integer random_state",
+            )
+    elif random_state is not None:
+        raise MultivariatePackError(
+            "MULTIVARIATE_INVALID_OPTION",
+            "hierarchical clustering does not accept random_state",
+        )
+
+
+def validate_selection(
     *,
     selection: str,
     n_clusters: int | None,
@@ -116,19 +130,6 @@ def _prepare_values(
     }
 
 
-def _normalize_labels(labels: np.ndarray) -> np.ndarray:
-    normalized: dict[int, int] = {}
-    next_label = 0
-    output = np.empty(labels.shape[0], dtype=int)
-    for index, raw in enumerate(labels.tolist()):
-        raw_int = int(raw)
-        if raw_int not in normalized:
-            normalized[raw_int] = next_label
-            next_label += 1
-        output[index] = normalized[raw_int]
-    return output
-
-
 def _kmeans(
     values: np.ndarray,
     n_clusters: int,
@@ -142,21 +143,21 @@ def _kmeans(
     n_observations = values.shape[0]
     first_index = int(rng.integers(0, n_observations))
     center_indices = [first_index]
+    distances = np.full(n_observations, np.inf)
     for _ in range(1, n_clusters):
-        distances = native_kernels.min_distances(values, values[center_indices])
-        if distances is None:
-            distances = np.min(
-                np.square(values[:, None, :] - values[center_indices][None, :, :]).sum(axis=2),
-                axis=1,
-            )
-        distances[center_indices] = 0.0
+        newest = values[[center_indices[-1]]]
+        update = native_kernels.min_distances(values, newest)
+        if update is None:
+            update = np.square(values - newest).sum(axis=1)
+        np.minimum(distances, update, out=distances)
+        distances[center_indices[-1]] = 0.0
         total = float(distances.sum())
         if total <= 0.0:
             unused = np.setdiff1d(np.arange(n_observations), np.asarray(center_indices))
             center_indices.append(int(rng.choice(unused)))
         else:
             center_indices.append(int(rng.choice(n_observations, p=distances / total)))
-    centers = values[center_indices].copy()
+    centers = values[center_indices]
     labels = np.full(n_observations, -1, dtype=int)
     iterations = 0
     for iterations in range(1, max_iter + 1):
@@ -189,15 +190,15 @@ def _kmeans(
     return labels, centers, float(final_distances.sum()), iterations
 
 
-def _silhouette(values: np.ndarray, labels: np.ndarray, metric: str) -> float | None:
-    if len(values) > MAX_SILHOUETTE_OBSERVATIONS:
-        return None
-    unique_labels = np.unique(labels)
+def _silhouette(distances: np.ndarray, labels: np.ndarray) -> float:
+    unique_labels, codes = np.unique(labels, return_inverse=True)
     if len(unique_labels) < 2:
         raise MultivariatePackError(
             "MULTIVARIATE_INVALID_OPTION", "silhouette requires at least two clusters"
         )
-    distances = cdist(values, values, metric=metric)
+    native = native_kernels.silhouette_scores(distances, codes, len(unique_labels))
+    if native is not None:
+        return float(np.mean(native))
     scores: list[float] = []
     for index, label in enumerate(labels):
         same = labels == label
@@ -213,16 +214,9 @@ def _silhouette(values: np.ndarray, labels: np.ndarray, metric: str) -> float | 
     return float(np.mean(scores))
 
 
-def _hierarchical(
-    values: np.ndarray,
-    *,
-    n_clusters: int,
-    linkage: str,
-    metric: str,
-) -> np.ndarray:
-    matrix = scipy_linkage(values, method=linkage, metric=metric)
-    labels = _normalize_labels(fcluster(matrix, t=n_clusters, criterion="maxclust"))
-    if len(np.unique(labels)) != n_clusters:
+def _hierarchical(matrix: np.ndarray, n_clusters: int) -> np.ndarray:
+    labels, levels = pd.factorize(fcluster(matrix, t=n_clusters, criterion="maxclust"), sort=False)
+    if len(levels) != n_clusters:
         raise MultivariatePackError(
             "MULTIVARIATE_NUMERIC_DEGENERACY",
             "hierarchical clustering produced fewer clusters than requested",
@@ -282,21 +276,11 @@ def fit_clustering(
         raise MultivariatePackError(
             "MULTIVARIATE_INVALID_OPTION", "tol must be a finite positive number"
         )
-    if algorithm_name == "kmeans":
-        if type(random_state) is not int or random_state < 0:
-            raise MultivariatePackError(
-                "MULTIVARIATE_INVALID_OPTION",
-                "kmeans requires a non-negative integer random_state",
-            )
-    elif random_state is not None:
-        raise MultivariatePackError(
-            "MULTIVARIATE_INVALID_OPTION",
-            "hierarchical clustering does not accept random_state",
-        )
+    validate_seed(algorithm_name, random_state)
     values, prepared, standardization_parameters = _prepare_values(
         frame, columns, standardization_name, missing_policy
     )
-    candidate_values = _validate_selection(
+    candidate_values = validate_selection(
         selection=selection_name,
         n_clusters=n_clusters,
         candidate_ks=candidate_ks,
@@ -312,7 +296,9 @@ def fit_clustering(
             f"{MAX_SILHOUETTE_OBSERVATIONS} observations; use kmeans with a fixed n_clusters",
         )
     candidate_metrics: list[dict[str, object]] = []
-    fitted: tuple[np.ndarray, np.ndarray | None, float | None, int | None] | None = None
+    fitted = best_rank = None
+    distances = None
+    tree = scipy_linkage(values, method=linkage_name, metric=metric_name) if algorithm_name == "hierarchical" else None
     for candidate in candidate_values:
         candidate_seed: int | None = None
         if algorithm_name == "kmeans":
@@ -325,14 +311,13 @@ def fit_clustering(
                 tol=float(tol),
             )
         else:
-            labels = _hierarchical(
-                values,
-                n_clusters=candidate,
-                linkage=linkage_name,
-                metric=metric_name,
-            )
+            labels = _hierarchical(tree, candidate)
             centers, inertia, iterations = None, None, None
-        silhouette = _silhouette(values, labels, metric_name)
+        silhouette = None
+        if len(values) <= MAX_SILHOUETTE_OBSERVATIONS:
+            if distances is None:
+                distances = cdist(values, values, metric=metric_name)
+            silhouette = _silhouette(distances, labels)
         candidate_metrics.append(
             {
                 "n_clusters": candidate,
@@ -342,33 +327,12 @@ def fit_clustering(
                 "random_state": candidate_seed,
             }
         )
-        if fitted is None:
-            fitted = labels, centers, inertia, iterations
-    if selection_name == "silhouette_candidates":
-        winner = max(
-            candidate_metrics,
-            key=lambda row: (float(row["silhouette"]), -int(row["n_clusters"])),
-        )
-        winner_k = int(winner["n_clusters"])
-        if algorithm_name == "kmeans":
-            labels, centers, inertia, iterations = _kmeans(
-                values,
-                winner_k,
-                random_state=int(random_state) + winner_k,
-                max_iter=max_iter,
-                tol=float(tol),
-            )
-        else:
-            labels = _hierarchical(
-                values,
-                n_clusters=winner_k,
-                linkage=linkage_name,
-                metric=metric_name,
-            )
-            centers, inertia, iterations = None, None, None
-    else:
-        labels, centers, inertia, iterations = fitted
-        winner_k = candidate_values[0]
+        rank = (silhouette, -candidate)
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            fitted = candidate, labels, centers, inertia, iterations
+    winner_k, labels, centers, inertia, iterations = fitted
+    del distances
     result: dict[str, object] = {
         "algorithm": algorithm_name,
         "standardization": standardization_name,
@@ -382,11 +346,7 @@ def fit_clustering(
         ),
         "n_clusters": winner_k,
         "candidate_metrics": candidate_metrics,
-        "silhouette": next(
-            row["silhouette"]
-            for row in candidate_metrics
-            if int(row["n_clusters"]) == winner_k
-        ),
+        "silhouette": best_rank[0],
         "inertia": inertia,
         "iterations": iterations,
         "random_state": random_state,

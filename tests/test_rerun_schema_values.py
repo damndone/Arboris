@@ -7,14 +7,22 @@ from types import SimpleNamespace
 
 import pytest
 
-from workbench.http import _deps
+from workbench.http import graph_routes
 from workbench.services import draft_materialization
 
 
 @pytest.fixture(params=["http", "service"])
-def backfill(request):
-    return (_deps._backfill_schema_values if request.param == "http"
-            else draft_materialization._backfill_schema_values)
+def backfill(request, monkeypatch):
+    if request.param == "service":
+        return draft_materialization.saved_schema_values
+
+    def annotate(schema, form):
+        node = {"stage": "model"}
+        contract = SimpleNamespace(editable_schema=schema, schema_id="test", op_type="test")
+        monkeypatch.setattr(graph_routes, "resolve_operation_contract", lambda **kwargs: contract)
+        graph_routes._annotate_editable_node(node, {}, form)
+        return node["editable_schema"]
+    return annotate
 
 
 @pytest.mark.parametrize("key,columns", [("iv_endog", ["d1", "d2"]),
@@ -61,18 +69,18 @@ def test_missing_values_and_noncolumn_controls_keep_existing_defaults(backfill):
     assert backfill(schema, {"covariance": "unadjusted"})[1]["value"] == "unadjusted"
 
 
-def test_http_backfill_delegates_to_the_same_service_helper(monkeypatch):
-    called = []
-    expected = [{"same": "shared implementation"}]
+def test_http_uses_the_same_saved_schema_as_materialization():
+    assert graph_routes.saved_schema_values is draft_materialization.saved_schema_values
 
-    def shared(schema, form):
-        called.append((schema, form))
-        return expected
 
-    monkeypatch.setattr(draft_materialization, "_backfill_schema_values", shared)
-    schema, form = [], {}
-    assert _deps._backfill_schema_values(schema, form) is expected
-    assert called == [(schema, form)]
+@pytest.mark.parametrize("raw,expected", [
+    ('["cost, USD","  T  "]', ["cost, USD", "T"]),
+    ('[123, "sales", ""]', ["123", "sales"]),
+    ("[historical, name", ["[historical", "name"]),
+])
+def test_legacy_column_spellings_keep_their_original_selections(backfill, raw, expected):
+    [item] = backfill([{"key": "x", "kind": "columns"}], {"x": raw})
+    assert item["value"] == item["options"] == expected
 
 
 def test_http_graph_annotation_exposes_saved_iv_role_choices():
@@ -104,8 +112,7 @@ def test_from_run_draft_materialization_keeps_decoded_iv_roles(tmp_path, monkeyp
                  "iv_instruments": '["z1", "z2", "z3"]', "estimation_engine": "fast"},
     }))
     node = SimpleNamespace(stage=SimpleNamespace(value="model"))
-    monkeypatch.setattr(draft_materialization.GraphStore, "read", lambda self, source: SimpleNamespace(nodes={"model_1": node}))
-    monkeypatch.setattr(draft_materialization, "validate_rerun_operation_target", lambda *args: None)
+    monkeypatch.setattr(draft_materialization, "validate_rerun_operation_target", lambda *args: node)
     stored = draft_materialization.create_rerun_draft_from_node(
         project.root, source_run_id=run_id, source_model_node_id="model_1", source_op_node_id="model_1",
         source_node_hash=node_hash, source_forest_node_key=None, source_context_fingerprint="context", persist=False)

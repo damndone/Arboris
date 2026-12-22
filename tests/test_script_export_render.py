@@ -17,10 +17,16 @@ def renderer():
 
 
 @pytest.mark.parametrize('language', LANGUAGES)
-def test_frozen_basic_invalid_subset_is_explicitly_rejected(language):
-    plan = ScriptPlan.from_dict(json.loads(FIXTURE.read_text()))
+def test_a_subset_without_columns_keeps_every_column_and_an_empty_list_is_refused(language):
+    """data.subset declares that omitted columns keep the whole table (interface audit R3)."""
+    raw = json.loads(FIXTURE.read_text())
+    every = renderer()(ScriptPlan.from_dict(raw), language).text.splitlines()
+    raw['steps'][0]['parameters']['columns'] = ['wage', 'educ', 'age', 'region', 'firm']
+    named = renderer()(ScriptPlan.from_dict(raw), language).text.splitlines()
+    assert len(named) - len(every) == (2 if language == 'stata' else 1)
+    raw['steps'][0]['parameters']['columns'] = []
     with pytest.raises(ScriptExportRefusal) as caught:
-        renderer()(plan, language)
+        renderer()(ScriptPlan.from_dict(raw), language)
     assert caught.value.code == 'INVALID_EXPORT_INPUT'
     assert 'subset.columns' in str(caught.value)
 

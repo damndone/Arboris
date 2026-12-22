@@ -14,84 +14,13 @@ emitted; the series themselves were not. Only `ts.chart.residual_series`
 
 from __future__ import annotations
 
-import json
-import math
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
-
-from workbench.engine.context import DataHandle, ModelingContext, RunEnv
-
-
-class _Recorder:
-    def __init__(self) -> None:
-        self.nodes: list[dict[str, object]] = []
-
-    def record_stage(self, node_id, display_label, **kwargs) -> None:
-        self.nodes.append({"node_id": node_id})
-
-    def record_edge(self, *args, **kwargs) -> None:
-        pass
-
-
-def _source(n: int = 200) -> pd.DataFrame:
-    rng = np.random.default_rng(20260721)
-    values = np.zeros(n)
-    errors = np.zeros(n)
-    variances = np.ones(n)
-    for index in range(1, n):
-        variances[index] = 0.1 + 0.12 * errors[index - 1] ** 2 + 0.80 * variances[index - 1]
-        errors[index] = math.sqrt(variances[index]) * rng.normal()
-        values[index] = 0.2 + 0.4 * values[index - 1] + errors[index]
-    return pd.DataFrame({"when": pd.bdate_range("2020-01-01", periods=n), "value": values})
+from tests.models.arma_garch.test_dofile_insample_charts import _run as run_charts
 
 
 def _run(tmp_path: Path):
-    from workbench.engine.packs.arma_garch.runner import fit_from_context
-
-    source = _source()
-    run_root = tmp_path / "run"
-    run_root.mkdir()
-    (run_root / "artifacts_index.json").write_text(json.dumps({"artifacts": []}), encoding="utf-8")
-    ctx = ModelingContext(
-        data=DataHandle.of(source.copy(deep=True), artifact_id="cleaned", provenance=("raw.csv",)),
-        y_col="value",
-        x_cols=[],
-        y_type="continuous",
-        requested_model_type="time_series.arma_garch",
-    )
-    ctx.artifacts.update(
-        {
-            "_model_options": {
-                "dataset_ref": "dataset:t:1",
-                "time_column": "when",
-                "value_column": "value",
-                "time_index_semantics": "business_or_trading_observations",
-                "transform": "level",
-                "transform_confirmed": True,
-                "selection_mode": "manual",
-                "arma": {"p": 1, "q": 0, "constant_mode": "include"},
-                "variance": {"model": "garch", "garch_p": 1, "garch_q": 1},
-                "estimation_strategy": "joint",
-                "innovation_distribution": "normal",
-                "validation": {"validation_n": 5, "refit_every": 1},
-                "random_seed": 1,
-            },
-            "_frames": {"input.csv": source},
-            "_upload_hash": "e" * 64,
-            "_raw_inputs": ["raw.csv"],
-        }
-    )
-    _, _result, _ = fit_from_context(
-        ctx, RunEnv(run_root=run_root, run_id="run", recorder=_Recorder())
-    )
-    index = json.loads((run_root / "artifacts_index.json").read_text())
-    records = {item["artifact_id"]: item for item in index["artifacts"]}
-
-    def payload(artifact_id: str):
-        return json.loads((run_root / records[artifact_id]["path"]).read_text())["payload"]
-
+    _, records, payload = run_charts(tmp_path, seed=20260721, upload_hash="e" * 64)
     return records, payload
 
 

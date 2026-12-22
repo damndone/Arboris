@@ -3,12 +3,15 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import re
-from typing import Iterable, Protocol
+from collections.abc import Mapping
+from typing import Any, Iterable, Protocol
+from ...services.pinned_run_directory import PROJECT_RUN_ID_RE as _PROJECT_RUN_ID_RE
 from ..operations import OperationRegistry
 from ..tools import ToolDefinition
 
+
 @dataclass(frozen=True)
-class InspectNodeContextRequest:
+class NodeInspection:
     request_id: str
     owner_run_id: str
     op_node_id: str
@@ -16,11 +19,12 @@ class InspectNodeContextRequest:
 
 
 @dataclass(frozen=True)
-class InspectOperationContractRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectNodeContextRequest(NodeInspection):
+    pass
+
+
+@dataclass(frozen=True)
+class InspectOperationContractRequest(NodeInspection):
     operation_id: str
     operation_version: str = "v1"
     #: For operation.multi_step: the steps whose full specifications to return.
@@ -30,77 +34,51 @@ class InspectOperationContractRequest:
 
 
 @dataclass(frozen=True)
-class InspectDiagnosticsRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectDiagnosticsRequest(NodeInspection):
+    pass
 
 
 @dataclass(frozen=True)
-class InspectResultSummaryRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectResultSummaryRequest(NodeInspection):
+    pass
 
 
 @dataclass(frozen=True)
-class InspectTimeSeriesSummaryRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectTimeSeriesSummaryRequest(NodeInspection):
+    pass
 
 
 @dataclass(frozen=True)
-class InspectRepeatedMeasuresRecipeRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectRepeatedMeasuresRecipeRequest(NodeInspection):
+    pass
 
 
 @dataclass(frozen=True)
-class InspectArtifactPreviewRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectArtifactPreviewRequest(NodeInspection):
+    pass
 
 
 @dataclass(frozen=True)
-class InspectDataSchemaRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectDataSchemaRequest(NodeInspection):
+    pass
 
 
 @dataclass(frozen=True)
-class InspectCompletedOperationsRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectCompletedOperationsRequest(NodeInspection):
+    pass
 
 
 @dataclass(frozen=True)
-class InspectNotebookWorkflowResultsRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectNotebookWorkflowResultsRequest(NodeInspection):
+    pass
 
 
 @dataclass(frozen=True)
-class InspectOperationArtifactRequest:
-    request_id: str
-    owner_run_id: str
-    op_node_id: str
-    active_head_run_id: str
+class InspectOperationArtifactRequest(NodeInspection):
     operation_record_id: str
     artifact_id: str
+    select: Mapping[str, Any] | None = None
+    status_focus: tuple[str, str] = ("", "")
 
 
 @dataclass(frozen=True)
@@ -175,12 +153,16 @@ class OperationContractUnavailableError(ValueError):
 class WorkbenchContextProvider(Protocol):
     """Explicit project-scoped source for read-only Agent context."""
 
+    def global_tool_definitions(self, *, session_id: str, notebook_service: Any = None) -> Iterable[ToolDefinition]:
+        """Return project readers for a main session."""
+
     def tool_definitions(
         self,
         *,
         chain_id: str,
         session_id: str,
         operation_registry: OperationRegistry | None = None,
+        scope: str = "chain",
     ) -> Iterable[ToolDefinition]:
         """Return provider-owned, scope-bound read-only tool definitions."""
 
@@ -197,7 +179,7 @@ def _run_local_node_id(node_id: str) -> str:
     return match.group("node") if match else node_id
 
 
-_PROJECT_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
+SHOW_ROWS_MAX_LIMIT = 200
 
 
 _MAX_PUBLIC_MODEL_PREDICTORS = 32

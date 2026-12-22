@@ -1,3 +1,4 @@
+import { expectContent, expectNoTestId, expectNoText, expectText } from "../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { describe, it, expect } from "vitest";
 import { render as rtlRender, screen } from "@testing-library/react";
@@ -66,9 +67,9 @@ function mountNode(
 describe("GraphNode (T8.3 visual refresh + T8.5 tri-state)", () => {
   it("renders kind label, title, and summary", () => {
     mountNode(vn());
-    expect(screen.getByText("Primary OLS")).toBeInTheDocument();
-    expect(screen.getByText("OLS · HC1 · n = 32")).toBeInTheDocument();
-    expect(screen.getByText("model")).toBeInTheDocument();
+    expectText("Primary OLS");
+    expectText("OLS · HC1 · n = 32");
+    expectText("model");
   });
 
   it("renders the recorded report preview in place of the generic summary", () => {
@@ -83,16 +84,16 @@ describe("GraphNode (T8.3 visual refresh + T8.5 tri-state)", () => {
         detail: "1 of 31 endogenous terms shown",
       },
     }));
-    expect(screen.getByText("IV / 2SLS results")).toBeInTheDocument();
-    expect(screen.getByText("d0: 1.036 · Significant (5%)")).toBeInTheDocument();
-    expect(screen.getByText("95% CI [0.729, 1.344]")).toBeInTheDocument();
+    expectText("IV / 2SLS results");
+    expectText("d0: 1.036 · Significant (5%)");
+    expectText("95% CI [0.729, 1.344]");
     expect(screen.getByTitle(/1 of 31 endogenous terms shown/)).toBeInTheDocument();
-    expect(screen.queryByText("HTML report")).not.toBeInTheDocument();
+    expectNoText("HTML report");
   });
 
   it("hides meta line when summary is undefined", () => {
     mountNode(vn({ summary: undefined }));
-    expect(screen.queryByTestId("node-summary")).toBeNull();
+    expectNoTestId("node-summary");
   });
 
   it("shows a role badge + role colour on a variable node", () => {
@@ -113,9 +114,7 @@ describe("GraphNode (T8.3 visual refresh + T8.5 tri-state)", () => {
 
   it("shows a roles tag on the model node when provided", () => {
     mountNode(vn(), "related", { rolesTag: "unspecified" });
-    expect(screen.getByTestId("node-roles-tag")).toHaveTextContent(
-      "roles: unspecified",
-    );
+    expectContent("node-roles-tag", "roles: unspecified");
   });
 
   it("stamps a forest identity badge on a model node with nodeHash + runs", () => {
@@ -144,12 +143,12 @@ describe("GraphNode (T8.3 visual refresh + T8.5 tri-state)", () => {
 
   it("renders no identity badge for a single-run model node (no nodeHash)", () => {
     mountNode(vn());
-    expect(screen.queryByTestId("node-model-badge")).toBeNull();
+    expectNoTestId("node-model-badge");
   });
 
   it("shows no badge when trust=ok and no review needed", () => {
     mountNode(vn());
-    expect(screen.queryByTestId("node-badge")).toBeNull();
+    expectNoTestId("node-badge");
   });
 
   it("shows review badge when trust=review", () => {
@@ -161,12 +160,12 @@ describe("GraphNode (T8.3 visual refresh + T8.5 tri-state)", () => {
 
   it("shows review badge when any decision needs review (even if trust=ok)", () => {
     mountNode(vn({ decisions: [vd("needed")] }));
-    expect(screen.getByTestId("node-badge")).toHaveTextContent("Review");
+    expectContent("node-badge", "Review");
   });
 
   it("shows review badge when any decision failed review (even if trust=ok)", () => {
     mountNode(vn({ decisions: [vd("failed")] }));
-    expect(screen.getByTestId("node-badge")).toHaveTextContent("Review");
+    expectContent("node-badge", "Review");
   });
 
   it("shows caution badge when trust=caution (takes priority over review)", () => {
@@ -203,13 +202,13 @@ describe("GraphNode (T8.3 visual refresh + T8.5 tri-state)", () => {
   for (const status of benign) {
     it(`shows no badge when trust=ok and decision.reviewStatus=${status}`, () => {
       mountNode(vn({ decisions: [vd(status)] }));
-      expect(screen.queryByTestId("node-badge")).toBeNull();
+      expectNoTestId("node-badge");
     });
   }
 
   it("shows review badge when trust=review even with no decisions [REV-2]", () => {
     mountNode(vn({ trust: "review", decisions: [] }));
-    expect(screen.getByTestId("node-badge")).toHaveTextContent("Review");
+    expectContent("node-badge", "Review");
   });
 
   describe("stage × trust matrix (DoD T8.3)", () => {
@@ -369,7 +368,7 @@ describe("GraphNode (T8.3 visual refresh + T8.5 tri-state)", () => {
 
     it("leaves a real (non-draft) node without the lifecycle testid", () => {
       mountNode(vn());
-      expect(screen.queryByTestId("graph-node-lifecycle")).toBeNull();
+      expectNoTestId("graph-node-lifecycle");
     });
   });
 });

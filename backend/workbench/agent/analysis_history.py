@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from itertools import takewhile
 from dataclasses import replace
 from uuid import uuid4
 
@@ -11,19 +12,8 @@ from .execution import ChainExecutionLease
 from .operations import OperationRecordStore
 from .plans import Plan, PlanStore
 from .proposals import ProposalStore
-from .session import EntryRef
+from ..repository.sessions import EntryRef, AnalysisHistoryError, require_active_session
 from .turn_store import TurnStore
-
-
-class AnalysisHistoryError(ValueError):
-    """A branch cannot be restored without conflicting with live work."""
-
-
-def require_active_session(repository, session_id):
-    metadata = repository.get_metadata(session_id)
-    leaf = repository.get_entry(EntryRef(session_id,metadata['leaf_entry_id'])) if metadata.get('leaf_entry_id') else None
-    if metadata.get('analysis_rewind') or metadata.get('status') == 'restoring' or leaf and leaf.entry_type == 'analysis_rewind_intent':
-        raise AnalysisHistoryError('This analysis was rewound; continue from its restored branch or finish the pending restore.')
 
 
 def capture_checkpoint(repository, session_id, command_id):
@@ -43,7 +33,8 @@ def capture_checkpoint(repository, session_id, command_id):
     return repository.append_once(session_id,'analysis_checkpoint',{
         'command_id':command_id, 'session_id':session_id, 'role':metadata['role'],
         'before':before,
-        'lineage':chain, 'focus':focus, 'plan':plan.to_dict() if plan else None,
+        'lineage':chain, 'focus':focus,
+        'plan':{**plan.to_dict(), 'delivery_request_sha256':plan.delivery_request_sha256} if plan else None,
         'execution_mode':metadata.get('execution_mode','ask'),
         'permission_grants':metadata.get('permission_grants',[]),
     },key=command_id,stage='analysis_checkpoint')
@@ -54,7 +45,7 @@ def _selection(repository, session_id, entry_id):
     entry = next((e for e in branch if e.entry_id == entry_id and e.entry_type == 'message'), None)
     if entry is None or entry.payload.get('role') != 'user':
         raise AnalysisHistoryError('Choose one of your messages on this conversation branch.')
-    checkpoint = next((e for e in reversed(branch[:branch.index(entry)]) if e.entry_type == 'analysis_checkpoint'
+    checkpoint = next((e for e in reversed(list(takewhile(lambda e: e is not entry, branch))) if e.entry_type == 'analysis_checkpoint'
         and e.payload['command_id'] == entry.payload.get('command_id')), None)
     if checkpoint is None:
         raise AnalysisHistoryError('This older turn has no joint lineage checkpoint. Its history remains available; no analysis state was changed.')
@@ -109,7 +100,7 @@ def rewind_analysis(repository, session_id, entry_id):
             current = repository.get_metadata(sid)
             if current.get('leaf_entry_id') and (sid,current['leaf_entry_id']) not in branch_refs:
                 raise AnalysisHistoryError('A parent conversation changed on another branch; restore from that conversation without overwriting its newer work.')
-        token = sha256_canonical([session_id,entry_id,checkpoint.entry_id])[:32]
+        token = str(sha256_canonical([session_id,entry_id,checkpoint.entry_id]))[:32]
         snapshot = checkpoint.payload
         prompt = next(e.payload['content'] for e in removed if e.entry_type == 'message' and e.payload.get('role') == 'user')
         result = {'session_id':'agent_restored_'+token, 'restored_prompt':prompt,

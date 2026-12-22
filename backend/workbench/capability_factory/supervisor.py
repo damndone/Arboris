@@ -25,18 +25,6 @@ EXECUTION_ATTEMPT_CONTRACT_VERSION = "ExecutionAttemptRecord@1.0"
 QUIESCENCE_PROOF_CONTRACT_VERSION = "AttemptQuiescenceProof@1.0"
 QUIESCENCE_ASSESSMENT_CONTRACT_VERSION = "QuiescenceAssessment@1.0"
 _HEX = frozenset("0123456789abcdef")
-_STATUSES = frozenset(
-    {
-        "reserved",
-        "spawn_requested",
-        "spawn_acknowledged",
-        "running",
-        "terminated",
-        "dispatch_unknown",
-        "failed",
-        "consumed",
-    }
-)
 _TRANSITIONS = {
     "reserved": frozenset({"spawn_requested", "dispatch_unknown", "failed"}),
     "spawn_requested": frozenset({"spawn_acknowledged", "dispatch_unknown", "failed"}),
@@ -47,6 +35,8 @@ _TRANSITIONS = {
     "failed": frozenset(),
     "consumed": frozenset(),
 }
+_STATUSES = frozenset(_TRANSITIONS)
+_RENEWABLE = frozenset({"reserved", "spawn_requested", "spawn_acknowledged", "running"})
 _HANDLE_REQUIRED = frozenset({"spawn_acknowledged", "running", "terminated", "consumed"})
 _PROOF_KINDS = frozenset({"not_spawned", "terminated_clean"})
 _PROOF_ISSUER_ROLES = frozenset({"trusted_supervisor", "trusted_containment"})
@@ -139,7 +129,7 @@ class ExecutionAttemptRecord:
     prior_state_digest: str
     transition_reason: str
 
-    _FIELDS: ClassVar[tuple[str, ...]] = (
+    _IDENTITY: ClassVar[tuple[str, ...]] = (
         "attempt_id",
         "reservation_id",
         "authorization_id",
@@ -148,6 +138,9 @@ class ExecutionAttemptRecord:
         "intent_digest",
         "run_id",
         "executor_idempotency_key",
+    )
+    _FIELDS: ClassVar[tuple[str, ...]] = (
+        *_IDENTITY,
         "lease_epoch",
         "status",
         "process_handle_ref",
@@ -191,14 +184,7 @@ class ExecutionAttemptRecord:
         if not isinstance(reservation, DispatchReservation):
             raise SupervisorStateError("reservation must be a DispatchReservation")
         return cls(
-            attempt_id=reservation.attempt_id,
-            reservation_id=reservation.reservation_id,
-            authorization_id=reservation.authorization_id,
-            authorization_payload_digest=reservation.authorization_payload_digest,
-            intent_id=reservation.intent_id,
-            intent_digest=reservation.intent_digest,
-            run_id=reservation.run_id,
-            executor_idempotency_key=reservation.executor_idempotency_key,
+            **{key: getattr(reservation, key) for key in cls._IDENTITY},
             lease_epoch=reservation.lease_epoch,
             status="reserved",
             process_handle_ref=None,
@@ -531,34 +517,22 @@ class DurableSupervisorStore:
             self.directory.mkdir(parents=True, exist_ok=True)
         self.journal = self.directory / self._JOURNAL_NAME
         self.proof_journal = self.directory / self._PROOF_JOURNAL_NAME
-        self._history: dict[str, list[ExecutionAttemptRecord]] = {}
-        self._reload()
+        self._histories()
 
     def create(self, reservation: DispatchReservation) -> ExecutionAttemptRecord:
         if not isinstance(reservation, DispatchReservation):
             raise DurableSupervisorError("reservation must be a DispatchReservation")
         with self._locked():
-            self._reload()
-            for existing_history in self._history.values():
-                existing = existing_history[-1]
-                if existing.executor_idempotency_key == reservation.executor_idempotency_key:
-                    if (
-                        existing.attempt_id != reservation.attempt_id
-                        or existing.reservation_id != reservation.reservation_id
-                        or existing.intent_digest != reservation.intent_digest
-                    ):
-                        raise DurableSupervisorError(
-                            "executor idempotency key is already bound to another reservation or attempt"
-                        )
-            history = self._history.get(reservation.attempt_id, [])
-            if history:
-                current = history[-1]
-                if current.reservation_id != reservation.reservation_id:
-                    raise DurableSupervisorError("attempt identity is already bound to another reservation")
-                return current
+            histories = self._histories()
             record = ExecutionAttemptRecord.from_reservation(reservation)
+            history = histories.get(record.attempt_id)
+            if history and history[0] == record:
+                return history[-1]
+            if any(rows[0].executor_idempotency_key == record.executor_idempotency_key for rows in histories.values()):
+                raise DurableSupervisorError("executor idempotency key is already bound to another reservation or attempt")
+            if history or any(rows[0].reservation_id == record.reservation_id for rows in histories.values()):
+                raise DurableSupervisorError("attempt identity is already bound to another reservation")
             self._append(record)
-            self._history[record.attempt_id] = [record]
             return record
 
     def read(self, attempt_id: str) -> ExecutionAttemptRecord:
@@ -568,8 +542,7 @@ class DurableSupervisorStore:
         return history[-1]
 
     def history(self, attempt_id: str) -> tuple[ExecutionAttemptRecord, ...]:
-        self._reload()
-        return tuple(self._history.get(attempt_id, ()))
+        return tuple(self._histories().get(attempt_id, ()))
 
     def transition(
         self,
@@ -581,10 +554,12 @@ class DurableSupervisorStore:
         lease_epoch: int,
         reason: str,
         process_handle_ref: str | None = None,
+        expected_status: str | None = None,
     ) -> ExecutionAttemptRecord:
         with self._locked():
-            self._reload()
             current = self.read(attempt_id)
+            if expected_status is not None and current.status != expected_status:
+                raise DurableSupervisorError("attempt changed before transition")
             next_record = current.transition(
                 target_status=target_status,
                 transition_id=transition_id,
@@ -596,7 +571,6 @@ class DurableSupervisorStore:
             if next_record == current:
                 return current
             self._append(next_record)
-            self._history.setdefault(attempt_id, []).append(next_record)
             return next_record
 
     def take_over_lease(
@@ -610,9 +584,8 @@ class DurableSupervisorStore:
         """Fence the previous worker while retaining the same attempt/handle."""
 
         with self._locked():
-            self._reload()
             current = self.read(attempt_id)
-            if current.status in {"dispatch_unknown", "failed", "consumed", "terminated"}:
+            if current.status not in _RENEWABLE:
                 raise DurableSupervisorError("lease takeover is not valid for this attempt state")
             owner = _identifier(owner_id, "owner_id")
             transition = _identifier(transition_id, "transition_id")
@@ -630,7 +603,6 @@ class DurableSupervisorStore:
                 transition_reason=_text(reason, "reason", maximum=256),
             )
             self._append(next_record)
-            self._history.setdefault(attempt_id, []).append(next_record)
             return next_record
 
     def assess_quiescence(
@@ -646,7 +618,7 @@ class DurableSupervisorStore:
         if proof.proof_kind != "terminated_clean":
             raise DurableSupervisorError("only terminated_clean proofs can be recorded here")
         with self._locked():
-            self._reload()
+            attempt = self.read(proof.attempt_id)
             try:
                 records = read_jsonl(self.proof_journal)
             except (OSError, ValueError) as error:
@@ -663,7 +635,6 @@ class DurableSupervisorStore:
                         raise DurableSupervisorError("termination proof id is already bound to different data")
                     return existing
             try:
-                attempt = self.read(proof.attempt_id)
                 attempt.assert_terminated_clean(proof)
             except SupervisorStateError as error:
                 raise DurableSupervisorError(str(error)) from error
@@ -690,8 +661,9 @@ class DurableSupervisorStore:
                 return proof
         raise DurableSupervisorError("termination proof was not found")
 
-    def _reload(self) -> None:
-        self._history = {}
+    def _histories(self) -> dict[str, list[ExecutionAttemptRecord]]:
+        histories = {}
+        digests = {}
         try:
             events = read_jsonl(self.journal)
         except (OSError, ValueError) as error:
@@ -703,19 +675,29 @@ class DurableSupervisorStore:
                 record = ExecutionAttemptRecord.from_dict(event["attempt"])
             except SupervisorStateError as error:
                 raise DurableSupervisorError(f"supervisor attempt event {index} is invalid") from error
-            history = self._history.setdefault(record.attempt_id, [])
+            history = histories.setdefault(record.attempt_id, [])
             if not history:
                 if record.status != "reserved" or record.state_revision != 1:
                     raise DurableSupervisorError("supervisor attempt history must start at reserved revision one")
             else:
                 previous = history[-1]
-                if record.prior_state_digest != previous.content_digest:
+                if record.prior_state_digest != digests[record.attempt_id]:
                     raise DurableSupervisorError("supervisor attempt history has a broken digest chain")
                 if record.state_revision != previous.state_revision + 1:
                     raise DurableSupervisorError("supervisor attempt revisions are not contiguous")
-                if record.reservation_id != previous.reservation_id or record.intent_digest != previous.intent_digest:
+                if any(getattr(record, key) != getattr(previous, key) for key in record._IDENTITY):
                     raise DurableSupervisorError("supervisor attempt identity changed across a revision")
+                takeover = (previous.status in _RENEWABLE and record.status == previous.status
+                            and record.lease_epoch == previous.lease_epoch + 1
+                            and record.process_handle_ref == previous.process_handle_ref)
+                step = (record.status in _TRANSITIONS[previous.status] and record.lease_epoch == previous.lease_epoch
+                        and previous.lease_owner_id in (None, record.lease_owner_id)
+                        and previous.process_handle_ref in (None, record.process_handle_ref))
+                if not (step or takeover) or not record.lease_owner_id or record.transition_id == previous.transition_id:
+                    raise DurableSupervisorError("supervisor attempt transition does not match prior state")
+            digests[record.attempt_id] = event["attempt"]["content_digest"]
             history.append(record)
+        return histories
 
     def _append(self, record: ExecutionAttemptRecord) -> None:
         append_jsonl_atomic(

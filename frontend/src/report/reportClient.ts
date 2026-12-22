@@ -1,5 +1,5 @@
 // v1.6.11 slice C — /llm/chat client for cite-chip report generation.
-import { apiUrl } from "../api";
+import { apiUrl, jsonInit } from "../api";
 import type { ResponseOf } from "../apiTypes";
 import type { CitableFact, FigureFactInput, ReportScope } from "./factTable";
 import type { ReportCapabilityManifestEntry } from "./reportEvidence";
@@ -141,11 +141,7 @@ export async function exportReport(input: {
     apiUrl(
       `/runs/${encodeURIComponent(input.runId)}/report/export?project_root=${encodeURIComponent(input.projectRoot)}&format=${encodeURIComponent(input.format)}`,
     ),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ markdown: input.markdown, figures: input.figures, report_id: input.reportId }),
-    },
+    jsonInit("POST", { markdown: input.markdown, figures: input.figures, report_id: input.reportId }),
   );
   if (!response.ok) {
     throw new Error(await extractError(response));
@@ -169,11 +165,7 @@ export async function exportResultTable(input: {
     apiUrl(
       `/runs/${encodeURIComponent(input.runId)}/report/result-table-export?project_root=${encodeURIComponent(input.projectRoot)}`,
     ),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sections: input.sections ?? [] }),
-    },
+    jsonInit("POST", { sections: input.sections ?? [] }),
   );
   if (!response.ok) throw new Error(await extractError(response));
   return response.blob();
@@ -186,7 +178,7 @@ export async function saveAiReport(input: {
 }): Promise<ReportAudit> {
   const response = await fetch(
     apiUrl(`/runs/${encodeURIComponent(input.runId)}/ai-reports?project_root=${encodeURIComponent(input.projectRoot)}`),
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input.record) },
+    jsonInit("POST", input.record),
   );
   if (!response.ok) throw new Error(await extractError(response));
   const { record } = (await response.json()) as SavedReport;

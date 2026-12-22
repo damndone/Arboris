@@ -1,11 +1,10 @@
-import { apiUrl, readResponse } from "../api";
-import type { RequestOf, ResponseOf, Schema } from "../apiTypes";
+import { apiUrl, readResponse, jsonInit } from "../api";
+import type { MethodOf, PathFor, RequestOf, ResponseOf, Schema } from "../apiTypes";
 
 export type DataColumnCastRequest = Schema<"DataColumnCastRequest">;
 export type DataColumnCastTarget = DataColumnCastRequest["target_dtype"];
 export type DataColumnCastContext = ResponseOf<"/data-operations/column-cast/context", "get">;
 export type DataColumnCastPreviewResponse = ResponseOf<"/data-operations/column-cast/preview", "post">;
-export type DataColumnCastPreview = DataColumnCastPreviewResponse["preview"];
 export type DataColumnsCastRequest = Schema<"DataColumnsCastRequest">;
 export type DataColumnsCastItem = DataColumnsCastRequest["casts"][number];
 export type DataCastOutputFormat = NonNullable<DataColumnsCastRequest["output_format"]>;
@@ -115,50 +114,19 @@ function projectQuery(projectRoot: string): string {
   return `?project_root=${encodeURIComponent(projectRoot)}`;
 }
 
-export async function previewCodeExecute(
-  projectRoot: string,
-  request: CodeExecuteRequest,
-): Promise<CodeExecutePreviewResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/code-execute/preview${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    },
-  );
-  return readResponse<CodeExecutePreviewResponse>(response);
+type DataPath = Extract<PathFor<"post">, `/data-operations/${string}`>;
+type Post<P extends DataPath> = Extract<MethodOf<P>, "post">;
+
+function dataPost<P extends DataPath>(path: P) {
+  return async (projectRoot: string, request: RequestOf<P, Post<P>>): Promise<ResponseOf<P, Post<P>>> => {
+    const response = await fetch(apiUrl(`${path}${projectQuery(projectRoot)}`), jsonInit("POST", request));
+    return readResponse<ResponseOf<P, Post<P>>>(response);
+  };
 }
 
-export async function authorizeCodeExecuteRisk(
-  projectRoot: string,
-  request: RequestOf<"/data-operations/code-execute/risk-authorize", "post">,
-): Promise<CodeExecuteRiskAuthorizationResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/code-execute/risk-authorize${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    },
-  );
-  return readResponse<CodeExecuteRiskAuthorizationResponse>(response);
-}
-
-export async function confirmCodeExecute(
-  projectRoot: string,
-  request: RequestOf<"/data-operations/code-execute/confirm", "post">,
-): Promise<DataColumnCastConfirmResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/code-execute/confirm${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    },
-  );
-  return readResponse<DataColumnCastConfirmResponse>(response);
-}
+export const previewCodeExecute = dataPost("/data-operations/code-execute/preview");
+export const authorizeCodeExecuteRisk = dataPost("/data-operations/code-execute/risk-authorize");
+export const confirmCodeExecute = dataPost("/data-operations/code-execute/confirm");
 
 export async function fetchDataColumnCastContext(
   projectRoot: string,
@@ -190,143 +158,22 @@ export async function fetchDataColumnCastRecordByChildNode(
   return readResponse<ResponseOf<"/data-operations/column-cast/by-child-node", "get">>(response);
 }
 
-export async function previewDataColumnCast(
-  projectRoot: string,
-  request: DataColumnCastRequest,
-): Promise<DataColumnCastPreviewResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/column-cast/preview${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    },
-  );
-  return readResponse<DataColumnCastPreviewResponse>(response);
+function castConfirmation<T extends { source_run_id: string; session_id?: string }>(
+  send: (projectRoot: string, request: T) => Promise<DataColumnCastConfirmResponse>,
+) {
+  return (projectRoot: string, request: T) => send(projectRoot, {
+    ...request, session_id: request.session_id || `agent_data_ui_${request.source_run_id}`,
+  });
 }
 
-export async function previewDataColumnsCast(
-  projectRoot: string,
-  request: DataColumnsCastRequest,
-): Promise<DataColumnsCastPreviewResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/columns-cast/preview${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    },
-  );
-  return readResponse<DataColumnsCastPreviewResponse>(response);
-}
-
-export async function confirmDataColumnsCast(
-  projectRoot: string,
-  request: DataColumnsCastRequest & {
-    preview_fingerprint: string;
-    session_id?: string;
-  },
-): Promise<DataColumnCastConfirmResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/columns-cast/confirm${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...request, session_id: ("session_id" in request && request.session_id) || `agent_data_ui_${request.source_run_id}` }),
-    },
-  );
-  return readResponse<DataColumnCastConfirmResponse>(response);
-}
-
-export async function confirmDataColumnCast(
-  projectRoot: string,
-  request: DataColumnCastRequest & {
-    preview_fingerprint: string;
-    session_id?: string;
-  },
-): Promise<DataColumnCastConfirmResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/column-cast/confirm${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...request, session_id: ("session_id" in request && request.session_id) || `agent_data_ui_${request.source_run_id}` }),
-    },
-  );
-  return readResponse<DataColumnCastConfirmResponse>(response);
-}
-
-export async function previewFeatureRecipe(
-  projectRoot: string,
-  request: FeatureRecipeRequest,
-): Promise<FeatureRecipePreviewResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/feature-recipe/preview${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    },
-  );
-  return readResponse<FeatureRecipePreviewResponse>(response);
-}
-
-export async function confirmFeatureRecipe(
-  projectRoot: string,
-  request: FeatureRecipeRequest & { preview_fingerprint: string },
-): Promise<FeatureRecipeConfirmResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/feature-recipe/confirm${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...request, session_id: ("session_id" in request && request.session_id) || `agent_data_ui_${request.source_run_id}` }),
-    },
-  );
-  return readResponse<FeatureRecipeConfirmResponse>(response);
-}
-
-export async function previewDataTransform(
-  projectRoot: string,
-  request: DataTransformRequest,
-): Promise<DataTransformPreviewResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/transform/preview${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    },
-  );
-  return readResponse<DataTransformPreviewResponse>(response);
-}
-
-export async function confirmDataTransform(
-  projectRoot: string,
-  request: DataTransformRequest & { preview_fingerprint: string },
-): Promise<DataTransformConfirmResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/transform/confirm${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...request, session_id: ("session_id" in request && request.session_id) || `agent_data_ui_${request.source_run_id}` }),
-    },
-  );
-  return readResponse<DataTransformConfirmResponse>(response);
-}
-
-export async function startModelFromDataNode(
-  projectRoot: string,
-  request: DataModelRunRequest,
-): Promise<DataModelRunResponse> {
-  const response = await fetch(
-    apiUrl(`/data-operations/model-run${projectQuery(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    },
-  );
-  return readResponse<DataModelRunResponse>(response);
-}
+export const previewDataColumnCast = dataPost("/data-operations/column-cast/preview");
+export const previewDataColumnsCast = dataPost("/data-operations/columns-cast/preview");
+export const confirmDataColumnsCast = castConfirmation(dataPost("/data-operations/columns-cast/confirm"));
+export const confirmDataColumnCast = castConfirmation(dataPost("/data-operations/column-cast/confirm"));
+export const previewFeatureRecipe = dataPost("/data-operations/feature-recipe/preview");
+export const confirmFeatureRecipe = dataPost("/data-operations/feature-recipe/confirm");
+export const previewDataTransform: (project: string, request: DataTransformRequest) => Promise<DataTransformPreviewResponse> =
+  dataPost("/data-operations/transform/preview");
+export const confirmDataTransform: (project: string, request: DataTransformRequest & { preview_fingerprint: string }) =>
+  Promise<DataTransformConfirmResponse> = dataPost("/data-operations/transform/confirm");
+export const startModelFromDataNode = dataPost("/data-operations/model-run");

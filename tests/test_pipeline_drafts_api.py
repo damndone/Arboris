@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
-import time
+from tests.operation_request_fixtures import assert_status, project_get, RunRequests
 from pathlib import Path
+
+import pytest
 
 from fastapi.testclient import TestClient
 
+from tests.test_pipeline_drafts_store import _make_draft
+from tests.operation_request_fixtures import post_csv_run
 from workbench.api import app
 from workbench.lineage.pipeline_drafts import PipelineDraftStore
 from workbench.lineage.node_write_validation import (
@@ -19,14 +23,7 @@ def _client() -> TestClient:
 
 
 def _wait_terminal(client: TestClient, project_root: str, run_id: str, tries: int = 100) -> str:
-    terminal = {"completed", "failed", "cancelled", "interrupted", "partial"}
-    body: dict = {}
-    for _ in range(tries):
-        body = client.get(f"/runs/{run_id}", params={"project_root": project_root}).json()
-        if body.get("status") in terminal:
-            return str(body["status"])
-        time.sleep(0.1)
-    return str(body.get("status"))
+    return RunRequests(client).wait(project_root, run_id, tries)
 
 
 def _create_completed_run(client: TestClient, tmp_path: Path) -> tuple[str, str]:
@@ -37,24 +34,16 @@ def _create_completed_run(client: TestClient, tmp_path: Path) -> tuple[str, str]
     rows = "\n".join(f"{1 + 2 * i},{i},{i + 1}" for i in range(35))
     csv.write_text("y,x1,x2\n" + rows + "\n", encoding="utf-8")
     with csv.open("rb") as fh:
-        response = client.post(
-            "/runs",
-            data={
-                "project_root": str(tmp_path),
-                "mode": "auto",
-                "model_type": "ols",
-                "y": "y",
-                "x": "x1",
-            },
-            files={"file": ("input.csv", fh, "text/csv")},
-        )
-    assert response.status_code == 200, response.text
+        response = post_csv_run(client, {
+            "project_root": str(tmp_path),
+            "mode": "auto",
+            "model_type": "ols",
+            "y": "y",
+            "x": "x1",
+        }, "input.csv", fh)
+    assert_status(response, 200)
     run_id = response.json()["run_id"]
-    _wait_terminal(client, str(tmp_path), run_id)
-    manifest_path = tmp_path / "runs" / run_id / "run_manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    manifest["status"] = "completed"
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert _wait_terminal(client, str(tmp_path), run_id) == "completed"
     return run_id, str(tmp_path)
 
 
@@ -94,122 +83,166 @@ def _context_fingerprint(
     return compute_context_fingerprint(Path(project_root) / "runs", request)
 
 
-def _create_draft_from_first_model_node(client: TestClient, project_root: str, run_id: str) -> dict:
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": project_root}).json()
-    model = _model_node(graph)
-    node_hash = _node_hash(project_root, run_id, model["id"])
-    response = client.post(
-        "/pipeline-drafts/from-node",
-        params={"project_root": project_root},
-        json={
-            "source_run_id": run_id,
-            "source_model_node_id": model["id"],
-            "source_op_node_id": model["id"],
-            "source_node_hash": node_hash,
-            "source_context_fingerprint": _context_fingerprint(project_root, run_id, model["id"], node_hash),
-        },
+def _create_draft_from_first_model_node(client, project_root, run_id, *, headset=False, mismatch=False):
+    params = {"project_root": project_root}
+    node = _model_node(client.get(f"/runs/{run_id}/graph", params=params).json())["id"]
+    digest = _node_hash(project_root, run_id, node)
+    key = f"{digest}::{node}" if headset else None
+    request = dict(
+        source_run_id=run_id, source_model_node_id=node, source_op_node_id=node,
+        source_node_hash="wrong_hash" if mismatch else digest,
+        source_context_fingerprint=_context_fingerprint(project_root, run_id, node, digest, forest_node_key=key),
     )
-    assert response.status_code == 200, response.text
-    return response.json()
+    if headset:
+        request["source_forest_node_key"] = key
+    response = client.post("/pipeline-drafts/from-node", params=params, json=request)
+    if mismatch:
+        assert response.status_code == 409
+        assert response.json()["detail"] == "SOURCE_NODE_HASH_MISMATCH"
+        return
+    assert_status(response, 200)
+    result = response.json()
+    ref = result["draft"]["created_from"]
+    assert ref["source_op_node_id"] == node and ref["source_forest_node_key"] == (key or digest)
+    return result
 
 
-def test_from_node_creates_draft_and_get_reads_hash(tmp_path: Path) -> None:
+@pytest.mark.parametrize("headset", [False, True])
+def test_from_node_creates_draft_and_get_reads_hash(tmp_path, headset):
     client = _client()
-    run_id, project_root = _create_completed_run(client, tmp_path)
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": project_root}).json()
-    model = _model_node(graph)
-    node_hash = _node_hash(project_root, run_id, model["id"])
-    body = {
-        "source_run_id": run_id,
-        "source_model_node_id": model["id"],
-        "source_op_node_id": model["id"],
-        "source_node_hash": node_hash,
-        "source_context_fingerprint": _context_fingerprint(project_root, run_id, model["id"], node_hash),
-    }
-    response = client.post("/pipeline-drafts/from-node", params={"project_root": project_root}, json=body)
-    assert response.status_code == 200, response.text
-    payload = response.json()
+    run, root = _create_completed_run(client, tmp_path)
+    payload = _create_draft_from_first_model_node(client, root, run, headset=headset)
     assert payload["draft"]["default_execution_mode"] == "rerun_child"
-    assert payload["draft_hash"]
-    draft_id = payload["draft"]["draft_id"]
-    get_response = client.get(f"/pipeline-drafts/{draft_id}", params={"project_root": project_root})
-    assert get_response.status_code == 200
-    assert get_response.json()["draft_hash"] == payload["draft_hash"]
+    path = f"/pipeline-drafts/{payload['draft']['draft_id']}"
+    params = {"project_root": root}
+    found = client.get(path, params=params)
+    assert found.status_code == 200 and found.json()["draft_hash"] == payload["draft_hash"]
+    edited = client.patch(path, params=params, json={
+        "base_draft_hash": payload["draft_hash"], "model_node_id": "model_1", "params": {"focal_x": ["x1"]},
+    })
+    assert_status(edited, 200)
+    mode = {"execution_mode": "rerun_child"}
+    review = client.post(path + "/validate", params=params, json=mode).json()
+    assert review["executable"] and review["validated_draft_hash"] == edited.json()["draft_hash"]
+    result = client.post(path + "/execute", params=params, json={**mode, "validated_draft_hash": edited.json()["draft_hash"]})
+    assert_status(result, 200)
+    child = result.json()["run_id"]
+    assert _wait_terminal(client, root, child) == "completed"
+    saved = json.loads((tmp_path / "runs" / child / "run_inputs.json").read_text())
+    assert saved["form"]["focal_x"] == "x1"
 
 
-def test_from_node_accepts_headset_forest_node_key_context(tmp_path: Path) -> None:
+def test_from_node_hash_mismatch_fails_closed(tmp_path):
     client = _client()
     run_id, project_root = _create_completed_run(client, tmp_path)
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": project_root}).json()
-    model = _model_node(graph)
-    node_hash = _node_hash(project_root, run_id, model["id"])
-    forest_node_key = f"{node_hash}::{model['id']}"
-
-    response = client.post(
-        "/pipeline-drafts/from-node",
-        params={"project_root": project_root},
-        json={
-            "source_run_id": run_id,
-            "source_model_node_id": model["id"],
-            "source_op_node_id": model["id"],
-            "source_node_hash": node_hash,
-            "source_forest_node_key": forest_node_key,
-            "source_context_fingerprint": _context_fingerprint(
-                project_root,
-                run_id,
-                model["id"],
-                node_hash,
-                forest_node_key=forest_node_key,
-            ),
-        },
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.json()["draft"]["created_from"]["source_op_node_id"] == model["id"]
-
-
-def test_from_node_hash_mismatch_fails_closed(tmp_path: Path) -> None:
-    client = _client()
-    run_id, project_root = _create_completed_run(client, tmp_path)
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": project_root}).json()
-    model = _model_node(graph)
-    node_hash = _node_hash(project_root, run_id, model["id"])
-
-    response = client.post(
-        "/pipeline-drafts/from-node",
-        params={"project_root": project_root},
-        json={
-            "source_run_id": run_id,
-            "source_model_node_id": model["id"],
-            "source_op_node_id": model["id"],
-            "source_node_hash": "wrong_hash",
-            "source_context_fingerprint": _context_fingerprint(project_root, run_id, model["id"], node_hash),
-        },
-    )
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == "SOURCE_NODE_HASH_MISMATCH"
+    _create_draft_from_first_model_node(client, project_root, run_id, mismatch=True)
     assert not (tmp_path / "data" / "pipeline_drafts").exists()
 
 
-def test_patch_requires_base_hash_and_validate_returns_hash(tmp_path: Path) -> None:
+def _submitted_model_draft(tmp_path):
     client = _client()
     run_id, project_root = _create_completed_run(client, tmp_path)
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": project_root}).json()
-    model = _model_node(graph)
-    node_hash = _node_hash(project_root, run_id, model["id"])
-    create = client.post(
-        "/pipeline-drafts/from-node",
-        params={"project_root": project_root},
-        json={
-            "source_run_id": run_id,
-            "source_model_node_id": model["id"],
-            "source_op_node_id": model["id"],
-            "source_node_hash": node_hash,
-            "source_context_fingerprint": _context_fingerprint(project_root, run_id, model["id"], node_hash),
-        },
-    ).json()
-    draft_id = create["draft"]["draft_id"]
+    create = _create_draft_from_first_model_node(client, project_root, run_id)
+    return client, project_root, run_id, create, create["draft"]["draft_id"]
+
+
+def _reviewed_draft(tmp_path):
+    client, root, run, creation, draft = _submitted_model_draft(tmp_path)
+    path = f"/pipeline-drafts/{draft}"
+    params = {"project_root": root}
+    request = {"execution_mode": "rerun_child"}
+
+    def post(action, **extra):
+        return client.post(f"{path}/{action}", params=params, json={**request, **extra})
+
+    checked = post("validate").json()
+    assert checked["executable"]
+    request["validated_draft_hash"] = checked["validated_draft_hash"]
+    return post, tmp_path / "runs" / run, creation["draft"]["created_from"]
+
+
+@pytest.mark.parametrize("change", ["upload", "form", "filename", "node", "version", "manifest", "implicit"])
+def test_a_reviewed_draft_rechecks_the_exact_source_before_dispatch(tmp_path, change):
+    from workbench.lineage.upload_store import store_upload_bytes
+    post, parent, source = _reviewed_draft(tmp_path)
+    path = parent / {"manifest": "run_manifest.json", "node": "node_index.json"}.get(change, "run_inputs.json")
+    value = json.loads(path.read_text())
+    if change == "node":
+        value[source["source_op_node_id"]]["node_hash"] = "a" * 64
+    elif change == "upload":
+        value["upload"]["sha256"] = store_upload_bytes(tmp_path, b"y,x1,x2\n4,2,1\n", filename="input.csv")
+    elif change == "manifest":
+        value["run_id"] = "another"
+    elif change == "implicit":
+        summary = value["contract_summary"]
+        summary["covariance_explicit"] = not summary["covariance_explicit"]
+    elif change == "form":
+        value["form"]["x"] = "x2"
+    elif change == "version":
+        value.pop("estimation_engine_versions")
+    else:
+        value["upload"]["filename"] = "other.csv"
+    path.write_text(json.dumps(value))
+    validation = post("validate").json()
+    result = post("execute")
+    if result.status_code == 200:
+        from workbench.events import get_event_manager
+        get_event_manager().executor.submit(int, 0).result(timeout=30)
+    assert result.status_code == 409, "Do not submit a draft against a changed source"
+    assert not validation["executable"] and not validation.get("validated_draft_hash")
+    assert list(parent.parent.iterdir()) == [parent]
+
+
+def test_a_draft_retry_cannot_claim_an_unrelated_execution(tmp_path):
+    post, parent, _ = _reviewed_draft(tmp_path)
+    child = post("execute").json()["run_id"]
+    from workbench.events import get_event_manager
+    get_event_manager().executor.submit(int, 0).result(timeout=30)
+    receipt, = PipelineDraftStore(tmp_path).drafts_dir.glob("*.execution.json")
+    record = json.loads(receipt.read_text())
+    assert record["run_id"] == child
+    snapshot = parent.parent / child / "executed_pipeline_draft.json"
+    saved = json.loads(snapshot.read_text())
+
+    def conflict():
+        result = post("execute")
+        assert result.status_code == 409, "Verify the draft and the registered child before reusing a receipt"
+        assert result.json()["detail"] == "DRAFT_IDEMPOTENCY_CONFLICT"
+
+    for wrong in ({"run_id": parent.name}, {"receipt": "different"}, {"execution_request": {}},
+                  {"draft": dict(saved["draft"], graph={})}):
+        snapshot.write_text(json.dumps({**saved, **wrong}))
+        conflict()
+    snapshot.write_text(json.dumps(saved))
+    receipt.write_text(json.dumps(dict(record, run_id=parent.name)))
+    conflict()
+    receipt.rename(receipt.with_suffix(".lost"))
+    conflict()
+    receipt.write_text(json.dumps(record))
+    assert post("execute").json()["run_id"] == child
+    assert len(list(parent.parent.iterdir())) == 2
+
+
+def test_unbound_legacy_drafts_remain_readable_but_require_source_review(tmp_path):
+    client, root, _, result, draft_id = _submitted_model_draft(tmp_path)
+    ref = result["draft"]["created_from"]
+    ref.pop("rerun_input_fingerprint")
+    ref.pop("source_forest_node_key")
+    store = PipelineDraftStore(tmp_path)
+    draft = store.get(draft_id).draft
+    draft["created_from"] = ref
+    store._path(draft_id).write_text(json.dumps(draft))
+    url, params = f"/pipeline-drafts/{draft_id}", {"project_root": root}
+    found = client.get(url, params=params).json()
+    assert found["draft"]["created_from"] == ref
+    request = {"execution_mode": "rerun_child", "validated_draft_hash": found["draft_hash"]}
+    review = client.post(url + "/validate", params=params, json=request).json()
+    assert not review["executable"] and review["checks"][0]["code"] == "SOURCE_REVIEW_REQUIRED"
+    assert client.post(url + "/execute", params=params, json=request).status_code == 409
+
+
+def test_patch_requires_base_hash_and_validate_returns_hash(tmp_path: Path) -> None:
+    client, project_root, _run_id, create, draft_id = _submitted_model_draft(tmp_path)
     stale = client.patch(
         f"/pipeline-drafts/{draft_id}",
         params={"project_root": project_root},
@@ -229,7 +262,7 @@ def test_patch_requires_base_hash_and_validate_returns_hash(tmp_path: Path) -> N
             "params": {"model_type": "ols", "covariance": "robust", "focal_x": []},
         },
     )
-    assert ok.status_code == 200, ok.text
+    assert_status(ok, 200)
     validate = client.post(
         f"/pipeline-drafts/{draft_id}/validate",
         params={"project_root": project_root},
@@ -273,13 +306,10 @@ def test_patch_auto_mode_draft_edits_without_touching_model_type(tmp_path: Path)
     rows = "\n".join(f"{1 + 2 * i},{i},{i + 1}" for i in range(35))
     csv.write_text("y,x1,x2\n" + rows + "\n", encoding="utf-8")
     with csv.open("rb") as fh:
-        resp = client.post(
-            "/runs",
-            data={"project_root": str(tmp_path), "mode": "auto",
-                  "model_type": "auto", "y": "y", "x": "x1"},
-            files={"file": ("input.csv", fh, "text/csv")},
-        )
-    assert resp.status_code == 200, resp.text
+        resp = post_csv_run(client, {
+            "project_root": str(tmp_path), "mode": "auto", "model_type": "auto", "y": "y", "x": "x1",
+        }, "input.csv", fh)
+    assert_status(resp, 200)
     run_id = resp.json()["run_id"]
     _wait_terminal(client, str(tmp_path), run_id)
     project_root = str(tmp_path)
@@ -309,7 +339,7 @@ def test_patch_auto_mode_draft_edits_without_touching_model_type(tmp_path: Path)
             "params": {**model["params"], "covariance": new_cov},
         },
     )
-    assert ok.status_code == 200, ok.text
+    assert_status(ok, 200)
 
     # Guard: actually CHANGING model_type to a bogus family is still rejected.
     bad = client.patch(
@@ -337,7 +367,7 @@ def test_validate_does_not_create_run_or_snapshot(tmp_path: Path) -> None:
         json={"execution_mode": "rerun_child"},
     )
 
-    assert validate.status_code == 200, validate.text
+    assert_status(validate, 200)
     assert validate.json()["executable"] is True
     runs_after = {path.name for path in (tmp_path / "runs").iterdir() if path.is_dir()}
     assert runs_after == runs_before
@@ -345,23 +375,7 @@ def test_validate_does_not_create_run_or_snapshot(tmp_path: Path) -> None:
 
 
 def test_execute_rejects_new_run_and_stale_hash(tmp_path: Path) -> None:
-    client = _client()
-    run_id, project_root = _create_completed_run(client, tmp_path)
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": project_root}).json()
-    model = _model_node(graph)
-    node_hash = _node_hash(project_root, run_id, model["id"])
-    create = client.post(
-        "/pipeline-drafts/from-node",
-        params={"project_root": project_root},
-        json={
-            "source_run_id": run_id,
-            "source_model_node_id": model["id"],
-            "source_op_node_id": model["id"],
-            "source_node_hash": node_hash,
-            "source_context_fingerprint": _context_fingerprint(project_root, run_id, model["id"], node_hash),
-        },
-    ).json()
-    draft_id = create["draft"]["draft_id"]
+    client, project_root, _run_id, create, draft_id = _submitted_model_draft(tmp_path)
     new_run = client.post(
         f"/pipeline-drafts/{draft_id}/execute",
         params={"project_root": project_root},
@@ -399,7 +413,7 @@ def test_execute_revalidates_current_draft_after_lock(tmp_path: Path) -> None:
             "params": {**model["params"], "covariance": next_covariance},
         },
     )
-    assert patch.status_code == 200, patch.text
+    assert_status(patch, 200)
 
     execute = client.post(
         f"/pipeline-drafts/{draft_id}/execute",
@@ -416,85 +430,25 @@ def test_execute_revalidates_current_draft_after_lock(tmp_path: Path) -> None:
 
 
 def test_execute_writes_snapshot_and_returns_deduped_on_retry(tmp_path: Path) -> None:
-    client = _client()
-    run_id, project_root = _create_completed_run(client, tmp_path)
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": project_root}).json()
-    model = _model_node(graph)
-    node_hash = _node_hash(project_root, run_id, model["id"])
-    create = client.post(
-        "/pipeline-drafts/from-node",
-        params={"project_root": project_root},
-        json={
-            "source_run_id": run_id,
-            "source_model_node_id": model["id"],
-            "source_op_node_id": model["id"],
-            "source_node_hash": node_hash,
-            "source_context_fingerprint": _context_fingerprint(project_root, run_id, model["id"], node_hash),
-        },
-    ).json()
-    draft_id = create["draft"]["draft_id"]
-    validation = client.post(
-        f"/pipeline-drafts/{draft_id}/validate",
-        params={"project_root": project_root},
-        json={"execution_mode": "rerun_child"},
-    ).json()
-    request = {
-        "validated_draft_hash": validation["validated_draft_hash"],
-        "execution_mode": "rerun_child",
-    }
-    first = client.post(
-        f"/pipeline-drafts/{draft_id}/execute",
-        params={"project_root": project_root},
-        json=request,
-    )
-    assert first.status_code == 200, first.text
+    post, parent, _ = _reviewed_draft(tmp_path)
+    first = post("execute")
+    assert_status(first, 200)
     body = first.json()
     assert body["execution_mode"] == "rerun_child"
-    assert body["produced_lineage"]["rerun_from_run_id"] == run_id
-    assert (tmp_path / "runs" / body["run_id"] / "executed_pipeline_draft.json").is_file()
-    _wait_terminal(client, project_root, body["run_id"])
-    second = client.post(
-        f"/pipeline-drafts/{draft_id}/execute",
-        params={"project_root": project_root},
-        json=request,
-    )
+    assert body["produced_lineage"]["rerun_from_run_id"] == parent.name
+    assert (parent.parent / body["run_id"] / "executed_pipeline_draft.json").is_file()
+    assert _wait_terminal(_client(), str(tmp_path), body["run_id"]) == "completed"
+    second = post("execute")
     assert second.status_code == 200
     assert second.json()["run_id"] == body["run_id"]
     assert second.json()["deduped"] is True
 
 
-def _make_draft(draft_id: str, status: str = "draft", model_type: str = "ols") -> dict:
-    return {
-        "draft_id": draft_id,
-        "schema_version": "pipeline_draft.v1",
-        "created_at": "2026-07-02T00:00:00Z",
-        "updated_at": "2026-07-02T00:00:00Z",
-        "status": status,
-        "created_from": {
-            "source_type": "run",
-            "source_run_id": "run_a",
-            "source_model_node_id": "model#0",
-            "source_op_node_id": "model#0",
-            "source_node_hash": "hash_a",
-            "source_context_fingerprint": "ctx_a",
-            "source_input_fingerprint": "in_a",
-        },
-        "graph": {
-            "nodes": [
-                {"node_type": "model", "node_id": "model#0", "model_type": model_type,
-                 "editable_schema": []},
-            ],
-            "edges": [],
-        },
-        "default_execution_mode": "rerun_child",
-    }
-
-
 def test_list_pipeline_drafts_endpoint(tmp_path: Path):
     client = _client()
     PipelineDraftStore(tmp_path).create(_make_draft("draft_aaaaaaaa"))
-    resp = client.get("/pipeline-drafts", params={"project_root": str(tmp_path)})
-    assert resp.status_code == 200, resp.text
+    resp = project_get(client, "/pipeline-drafts", tmp_path)
+    assert_status(resp, 200)
     assert [d["draft_id"] for d in resp.json()["drafts"]] == ["draft_aaaaaaaa"]
 
 
@@ -503,7 +457,7 @@ def test_delete_pipeline_draft_endpoint(tmp_path: Path):
     store = PipelineDraftStore(tmp_path)
     store.create(_make_draft("draft_aaaaaaaa"))
     resp = client.delete("/pipeline-drafts/draft_aaaaaaaa", params={"project_root": str(tmp_path)})
-    assert resp.status_code == 200, resp.text
+    assert_status(resp, 200)
     assert resp.json() == {
         "ok": True,
         "draft_id": "draft_aaaaaaaa",
@@ -515,5 +469,5 @@ def test_delete_pipeline_draft_endpoint(tmp_path: Path):
 def test_delete_missing_draft_is_ok(tmp_path: Path):
     client = _client()
     resp = client.delete("/pipeline-drafts/draft_missing0", params={"project_root": str(tmp_path)})
-    assert resp.status_code == 200, resp.text
+    assert_status(resp, 200)
     assert resp.json()["ok"] is True

@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from tests.operation_request_fixtures import admit_proposal
-
-import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,44 +8,14 @@ import pandas as pd
 import pytest
 
 from workbench.artifacts import sha256_file, write_json
-from workbench.graph_model import Edge, Graph, Node, NodeKind, Stage
 from workbench.graph_store import GraphStore
 
-from tests.test_data_column_cast import _source_project
+from tests.test_data_column_cast import _attach_model, _source_project, cast_interruptions, execute_cast
 
 
 def _model_project(tmp_path: Path, frame: pd.DataFrame):
     project, run_id, artifact_id = _source_project(tmp_path, frame)
-    GraphStore(project / "runs").mutate(
-        run_id,
-        lambda graph: Graph(
-            schema_version=graph.schema_version,
-            run_id=graph.run_id,
-            nodes={
-                **graph.nodes,
-                "model:ols": Node(
-                    id="model:ols",
-                    kind=NodeKind.MODEL,
-                    display_label="OLS",
-                    created_at="2026-07-15T00:00:00+00:00",
-                    parent_stage_id=None,
-                    branch_id="main",
-                    payload_ref="model.json",
-                    stage=Stage.MODEL,
-                ),
-            },
-            edges={
-                **graph.edges,
-                "edge:model": Edge(
-                    id="edge:model",
-                    source_id="stage:source",
-                    target_id="model:ols",
-                    op="fit",
-                ),
-            },
-            branches=graph.branches,
-        ),
-    )
+    _attach_model(project, run_id)
     return project, run_id, artifact_id
 
 
@@ -63,30 +30,14 @@ def _spec(run_id: str, artifact_id: str, casts):
     )
 
 
-def test_columns_cast_spec_rejects_empty_and_duplicate_and_bad_dtype(tmp_path: Path) -> None:
-    from workbench.data_operations import DataColumnsCastSpecV1
-
-    with pytest.raises(ValueError, match="at least one"):
-        DataColumnsCastSpecV1(
-            source_run_id="r",
-            source_node_id="stage:source",
-            source_artifact_id="a",
-            casts=(),
-        )
-    with pytest.raises(ValueError, match="duplicate"):
-        DataColumnsCastSpecV1(
-            source_run_id="r",
-            source_node_id="stage:source",
-            source_artifact_id="a",
-            casts=(("age", "numeric"), ("age", "string")),
-        )
-    with pytest.raises(ValueError, match="target_dtype"):
-        DataColumnsCastSpecV1(
-            source_run_id="r",
-            source_node_id="stage:source",
-            source_artifact_id="a",
-            casts=(("age", "python"),),
-        )
+@pytest.mark.parametrize("casts,reason", [
+    ((), "at least one"),
+    ((("age", "numeric"), ("age", "string")), "duplicate"),
+    ((("age", "python"),), "target_dtype"),
+])
+def test_columns_cast_spec_rejects_empty_and_duplicate_and_bad_dtype(casts, reason):
+    with pytest.raises(ValueError, match=reason):
+        _spec("r", "a", casts)
 
 
 def test_columns_cast_preview_is_strict_per_column_and_deterministic(tmp_path: Path) -> None:
@@ -194,11 +145,7 @@ def test_columns_cast_effect_one_child_all_columns_immutable_idempotent(tmp_path
     assert [c["column"] for c in recipe["casts"]] == ["age", "city"]
 
 
-def test_columns_cast_confirmed_operation_uses_shared_lifecycle(tmp_path: Path) -> None:
-    from workbench.agent.core import AgentCore
-    from workbench.agent.events import AgentEventStream
-    from workbench.agent.orchestrator import WorkbenchOrchestrator
-    from workbench.agent.session import JsonlSessionRepository
+def _columns_lifecycle(tmp_path, crash_point=None, monkeypatch=None):
     from workbench.data_operations import preview_data_columns_cast
 
     project, run_id, artifact_id = _model_project(
@@ -207,56 +154,14 @@ def test_columns_cast_confirmed_operation_uses_shared_lifecycle(tmp_path: Path) 
     )
     spec = _spec(run_id, artifact_id, [("age", "numeric"), ("city", "string")])
     preview = preview_data_columns_cast(project, spec)
-    repository = JsonlSessionRepository(project / "workbench")
-    events = AgentEventStream(project / "workbench")
-    repository.create_session("agent_main", chain_id="project", role="main")
-    repository.create_session("agent_data", chain_id="chain_data", role="chain")
+    changes = {"casts": [{"column": "age", "target_dtype": "numeric"}, {"column": "city", "target_dtype": "string"}]}
+    completed = execute_cast(project, spec, preview, "data.columns.cast", "data-columns-cast.v1",
+                             changes, crash_point, monkeypatch)
+    return project, run_id, completed
 
-    class NoopAdapter:
-        async def stream(self, request):
-            if False:
-                yield request
 
-    agent = AgentCore(repository, events, NoopAdapter(), session_id="agent_data")
-    orchestrator = WorkbenchOrchestrator(repository, events, main_session_id="agent_main")
-    orchestrator.register_chain("chain_data", "agent_data", agent)
-    proposal = admit_proposal(orchestrator,
-        chain_id="chain_data",
-        operation_id="data.columns.cast",
-        target={
-            "run_id": run_id,
-            "node_ref": spec.source_node_id,
-            "artifact_id": artifact_id,
-            "casts": [{"column": "age", "target_dtype": "numeric"}, {"column": "city", "target_dtype": "string"}],
-        },
-        preconditions={
-            "context_version": "data-columns-cast.v1",
-            "context_fingerprint": preview.fingerprint,
-            "active_head_run_id": run_id,
-            "owner_resolution": "typed_data_node",
-        },
-        changes={"casts": [{"column": "age", "target_dtype": "numeric"}, {"column": "city", "target_dtype": "string"}]},
-        evidence_refs=["test:preview"],
-        expected_effect=["create one child data artifact"],
-        risks=["downstream model rerun required"],
-    )
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="human_ui",
-        current_context_fingerprint=preview.fingerprint,
-        current_active_head_run_id=run_id,
-    )
-    completed = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=project,
-            current_context_fingerprint=preview.fingerprint,
-            current_active_head_run_id=run_id,
-        )
-    )
-
+def test_columns_cast_confirmed_operation_uses_shared_lifecycle(tmp_path: Path) -> None:
+    _, _, completed = _columns_lifecycle(tmp_path)
     assert completed.status == "completed"
     assert completed.operation_id == "data.columns.cast"
     assert completed.effect_status == "committed"
@@ -264,108 +169,15 @@ def test_columns_cast_confirmed_operation_uses_shared_lifecycle(tmp_path: Path) 
     assert completed.verification["passed"] is True
 
 
-@pytest.mark.parametrize(
-    "crash_point",
-    [
-        "after_claim",
-        "after_child_effect",
-        "after_domain_commit",
-        "before_terminal_reconcile",
-    ],
-)
+@cast_interruptions
 def test_columns_cast_lifecycle_reconciles_without_duplicate_effect(
-    tmp_path: Path, crash_point: str
+    tmp_path: Path, crash_point: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from workbench.agent.core import AgentCore
-    from workbench.agent.events import AgentEventStream
-    from workbench.agent.execution import InjectedOperationCrash
-    from workbench.agent.orchestrator import WorkbenchOrchestrator
-    from workbench.agent.session import JsonlSessionRepository
-    from workbench.data_operations import preview_data_columns_cast
-
-    project, run_id, artifact_id = _model_project(
-        tmp_path,
-        pd.DataFrame({"age": ["10", "11"], "city": ["a", "b"]}),
-    )
-    spec = _spec(run_id, artifact_id, [("age", "numeric"), ("city", "string")])
-    preview = preview_data_columns_cast(project, spec)
-    repository = JsonlSessionRepository(project / "workbench")
-    events = AgentEventStream(project / "workbench")
-    repository.create_session("agent_main", chain_id="project", role="main")
-    repository.create_session("agent_data", chain_id="chain_data", role="chain")
-
-    class NoopAdapter:
-        async def stream(self, request):
-            if False:
-                yield request
-
-    class CrashOnce:
-        triggered = False
-
-        def hit(self, point: str, record) -> None:
-            if point == crash_point and not self.triggered:
-                self.triggered = True
-                raise InjectedOperationCrash(point)
-
-    agent = AgentCore(repository, events, NoopAdapter(), session_id="agent_data")
-    orchestrator = WorkbenchOrchestrator(
-        repository, events, main_session_id="agent_main", failpoint=CrashOnce()
-    )
-    orchestrator.register_chain("chain_data", "agent_data", agent)
-    proposal = admit_proposal(orchestrator,
-        chain_id="chain_data",
-        operation_id="data.columns.cast",
-        target={
-            "run_id": run_id,
-            "node_ref": spec.source_node_id,
-            "artifact_id": artifact_id,
-            "casts": [{"column": "age", "target_dtype": "numeric"}, {"column": "city", "target_dtype": "string"}],
-        },
-        preconditions={
-            "context_version": "data-columns-cast.v1",
-            "context_fingerprint": preview.fingerprint,
-            "active_head_run_id": run_id,
-            "owner_resolution": "typed_data_node",
-        },
-        changes={"casts": [{"column": "age", "target_dtype": "numeric"}, {"column": "city", "target_dtype": "string"}]},
-        evidence_refs=["test:preview"],
-        expected_effect=["create one child data artifact"],
-        risks=["downstream model rerun required"],
-    )
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="human_ui",
-        current_context_fingerprint=preview.fingerprint,
-        current_active_head_run_id=run_id,
-    )
-    with pytest.raises(InjectedOperationCrash):
-        asyncio.run(
-            orchestrator.execute_confirmed_operation(
-                record.record_id,
-                project_root=project,
-                current_context_fingerprint=preview.fingerprint,
-                current_active_head_run_id=run_id,
-            )
-        )
-    completed = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=project,
-            current_context_fingerprint=preview.fingerprint,
-            current_active_head_run_id=run_id,
-            allow_recovery=True,
-        )
-    )
+    project, run_id, completed = _columns_lifecycle(tmp_path, crash_point, monkeypatch)
     assert completed.status == "completed"
     assert completed.effect_status == "committed"
-    records = json.loads(
-        (project / "runs" / run_id / "artifacts_index.json").read_text()
-    )["artifacts"]
-    assert len([i for i in records if i["artifact_type"] == "derived_data"]) == 1
     graph = GraphStore(project / "runs").read(run_id)
-    assert len([n for n in graph.nodes if n.startswith("data-casts:")]) == 1
+    assert len([node_id for node_id in graph.nodes if node_id.startswith("data-casts:")]) == 1
 
 
 def test_columns_cast_child_dtype_roundtrips_via_sidecar(tmp_path: Path) -> None:

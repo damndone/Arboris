@@ -12,8 +12,9 @@ from typing import Any, Callable, Protocol
 import pandas as pd
 
 from .contracts import ContractError, SampleSpecV1
-from .controls import add_seeded_noise_feature, permute_target
+from .controls import add_seeded_noise_feature, permute_target, permuted_values
 from .split_kernel import SplitAssignment, SplitPlanReceipt
+from ..data_v2 import all_finite, numeric_traits
 from ..econometrics.optional_deps import require_optional_dependency
 
 
@@ -166,7 +167,12 @@ def _frequency_weights(
             f"frequency weight column {column!r} is not present in the dataset",
         )
     weights = pd.to_numeric(frame[column], errors="coerce").astype(float)
-    if weights.isna().any() or not weights.map(math.isfinite).all() or (weights <= 0).any():
+    traits = numeric_traits(weights)
+    if traits is None:
+        valid = all_finite(weights.to_numpy(copy=False)) and not (weights <= 0).any()
+    else:
+        valid = traits.observed == len(weights) and traits.positive
+    if not valid:
         raise ContractError(
             "PREDICTION_FREQUENCY_WEIGHT_INVALID",
             "frequency weights must be finite and strictly positive",
@@ -218,8 +224,10 @@ def dataset_snapshot_hash(frame: pd.DataFrame) -> str:
         sort_keys=True,
         separators=(",", ":"),
     ).encode()
-    values = pd.util.hash_pandas_object(frame, index=True).to_numpy().tobytes()
-    return hashlib.sha256(metadata + values).hexdigest()
+    values = pd.util.hash_pandas_object(frame, index=True).to_numpy(copy=False)
+    digest = hashlib.sha256(metadata)
+    digest.update(values if values.flags.c_contiguous else values.tobytes())
+    return digest.hexdigest()
 
 
 _CONTROL_POLICY_VERSION = 1
@@ -377,17 +385,19 @@ def run_oos_prediction(
             f"unsupported prediction preprocessing method: {imputation_method!r}",
         )
     frequency_weight_column, frequency_weights = _frequency_weights(frame, sample_spec)
-    if sample_spec.split_plan_ref is not None and sample_spec.split_plan_ref != split_receipt.content_hash:
+    split_hash = split_receipt.content_hash
+    if sample_spec.split_plan_ref is not None and sample_spec.split_plan_ref != split_hash:
         raise ContractError(
             "PREDICTION_SPLIT_BINDING_MISMATCH",
             "SampleSpec split_plan_ref does not match the persisted SplitPlan receipt",
         )
-    if not isinstance(frame.index, pd.Index) or len(set(map(str, frame.index))) != len(frame.index):
+    unique_refs = set(map(str, frame.index))
+    if not isinstance(frame.index, pd.Index) or len(unique_refs) != len(frame.index):
         raise ValueError("row identity must be unique")
-    row_refs = tuple(map(str, frame.index))
     assignments = {assignment.row_ref: assignment for assignment in split_receipt.assignments}
-    if set(assignments) != set(row_refs) or len(assignments) != len(row_refs):
+    if len(assignments) != len(split_receipt.assignments) or assignments.keys() != unique_refs:
         raise ValueError("split binding does not match frame row identity")
+    del unique_refs
     if target not in frame.columns or any(feature not in frame.columns for feature in features):
         raise ContractError("PREDICTION_INPUT_COLUMN_MISSING", "target and features must be present in the dataset")
     if frame[target].isna().any():
@@ -416,6 +426,7 @@ def run_oos_prediction(
             "max_missing_rate": float(imputation_max_missing_rate),
         }
 
+    feature_frame = frame.loc[:, list(dict.fromkeys(features))]
     cv_metrics: list[dict[str, Any]] = []
     permutation_cv_metrics: list[dict[str, Any]] = []
     noise_fold_importance: list[dict[str, Any]] = []
@@ -433,18 +444,9 @@ def run_oos_prediction(
             seed=control_seed,
             column_name="__control_noise_v1",
         )
-    row_position = {row_ref: position for position, row_ref in enumerate(row_refs)}
     for fold in folds:
         validation_rows = _rows_for(assignments, partition="development", fold=fold)
-        if sample_spec.split_plan.strategy == "temporal":
-            first_validation_position = min(row_position[row_ref] for row_ref in validation_rows)
-            training_rows = [
-                row_ref
-                for row_ref in development_rows
-                if row_position[row_ref] < first_validation_position
-            ]
-        else:
-            training_rows = [row_ref for row_ref in development_rows if row_ref not in validation_rows]
+        training_rows = [row_ref for row_ref in development_rows if assignments[row_ref].cv_fold != fold]
         if not training_rows:
             continue
         if preprocessing is not None:
@@ -456,8 +458,8 @@ def run_oos_prediction(
                 max_missing_rate=imputation_max_missing_rate,
                 random_seed=(control_seed or 0) + fold + 1,
             )
-            training_scope = fold_mice.transform(frame, training_rows)
-            validation_scope = fold_mice.transform(frame, validation_rows)
+            training_scope = fold_mice.transform(feature_frame, training_rows)
+            validation_scope = fold_mice.transform(feature_frame, validation_rows)
             preprocessing["folds"].append(
                 _scope_record(
                     fit_rows=training_rows,
@@ -468,8 +470,8 @@ def run_oos_prediction(
                 )
             )
         else:
-            training_scope = frame.loc[training_rows].copy()
-            validation_scope = frame.loc[validation_rows].copy()
+            training_scope = feature_frame.loc[training_rows]
+            validation_scope = feature_frame.loc[validation_rows]
         estimator = estimator_factory()
         _fit_estimator(
             estimator,
@@ -489,11 +491,11 @@ def run_oos_prediction(
 
         if permutation_control is not None and noise_control is not None:
             permutation_estimator = estimator_factory()
-            fold_permutation = permute_target(frame.loc[training_rows, target], seed=control_seed + fold)
+            fold_permutation = permuted_values(frame.loc[training_rows, target], seed=control_seed + fold)
             _fit_estimator(
                 permutation_estimator,
                 training_scope.loc[:, list(features)],
-                fold_permutation.values,
+                fold_permutation,
                 frequency_weights.loc[training_rows] if frequency_weights is not None else None,
             )
             permutation_predictions = [
@@ -523,20 +525,20 @@ def run_oos_prediction(
             noise_base_predictions = [
                 float(value) for value in noise_estimator.predict(noise_validation)
             ]
+            importance_weights = _metric_weights(validation_target, frequency_weights)
+            base_rmse = _rmse(validation_target, noise_base_predictions, importance_weights)
             feature_importance: dict[str, float] = {}
             for feature_index, feature_name in enumerate(noise_features):
                 shuffled_validation = noise_validation.copy()
-                shuffled_validation[feature_name] = permute_target(
+                shuffled_validation[feature_name] = permuted_values(
                     shuffled_validation[feature_name],
                     seed=control_seed + fold * 1000 + feature_index,
-                ).values
+                )
                 shuffled_predictions = [
                     float(value) for value in noise_estimator.predict(shuffled_validation)
                 ]
-                importance_weights = _metric_weights(validation_target, frequency_weights)
                 feature_importance[feature_name] = (
-                    _rmse(validation_target, shuffled_predictions, importance_weights)
-                    - _rmse(validation_target, noise_base_predictions, importance_weights)
+                    _rmse(validation_target, shuffled_predictions, importance_weights) - base_rmse
                 )
             ordered_features = sorted(
                 feature_importance,
@@ -564,8 +566,8 @@ def run_oos_prediction(
             max_missing_rate=imputation_max_missing_rate,
             random_seed=(control_seed or 0) + 100_000,
         )
-        development_scope = final_mice.transform(frame, development_rows)
-        final_scope = final_mice.transform(frame, final_rows)
+        development_scope = final_mice.transform(feature_frame, development_rows)
+        final_scope = final_mice.transform(feature_frame, final_rows)
         preprocessing["final_holdout"] = _scope_record(
             fit_rows=development_rows,
             apply_rows=final_rows,
@@ -573,8 +575,8 @@ def run_oos_prediction(
             apply_partition="final_holdout",
         )
     else:
-        development_scope = frame.loc[development_rows].copy()
-        final_scope = frame.loc[final_rows].copy()
+        development_scope = feature_frame.loc[development_rows]
+        final_scope = feature_frame.loc[final_rows]
     final_estimator = estimator_factory()
     _fit_estimator(
         final_estimator,
@@ -688,7 +690,7 @@ def run_oos_prediction(
         "payload_schema": "workbench.prediction.negative-control-packet",
         "schema_version": 1,
         "model_id": model_id,
-        "split_plan_hash": split_receipt.content_hash,
+        "split_plan_hash": split_hash,
         "seed": control_seed,
         "controls": controls,
         "status": "prepared" if controls else "not_requested",
@@ -705,7 +707,7 @@ def run_oos_prediction(
     evaluation = {
         "payload_schema": "workbench.prediction.evaluation-packet",
         "schema_version": 1,
-        "split_plan_hash": split_receipt.content_hash,
+        "split_plan_hash": split_hash,
         "sample_spec_hash": sample_spec.content_hash,
         "model_id": model_id,
         "baseline": {"model_id": "mean_regressor", "metrics": _metrics(frame.loc[final_rows, target], baseline_predictions, sample_weight=frequency_weights)},
@@ -730,7 +732,7 @@ def run_oos_prediction(
         "schema_version": 1,
         "model_id": model_id,
         "sample_spec_hash": sample_spec.content_hash,
-        "split_plan_hash": split_receipt.content_hash,
+        "split_plan_hash": split_hash,
         "fit_folds": ["development_cv", "development_final"],
         "n_by_partition": {"development": len(development_rows), "final_holdout": len(final_rows)},
         "row_predictions": prediction_map,

@@ -4,6 +4,7 @@
 
 import { Children, useState, type ReactNode } from "react";
 import type { AgentMessage } from "../agentTypes";
+import { recordedRefusal } from "../recordedRefusals";
 import { toolTitle, type ToolStep } from "../toolActivity";
 
 const READS = /^(inspect_|list_|read_|search_|check_)/;
@@ -52,6 +53,7 @@ export function resultLines(content: string): string[] {
   let shown: unknown = content;
   try {
     const payload = JSON.parse(content) as { ok?: unknown; output?: unknown; error?: unknown; error_details?: unknown };
+    if (recordedRefusal(payload)) return [];
     shown = payload.ok === false ? payload.error_details ?? payload.error : payload.output ?? payload;
     // The row already says a lone reason.
     if (payload.ok === false && Array.isArray(shown) && shown.length === 1 && Object.keys(shown[0] ?? {}).join() === "message") return [];

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import math
-import re
 from typing import Any, Mapping
 import numpy as np
 import pandas as pd
+from .data_v2 import (
+    all_nonnegative_integers, borrow_design_columns, complete_case_count, complete_cases, missing_count,
+    numeric_membership, numeric_ordered_page, threshold_flags, weighted_frequencies,
+)
 from .statistical_exploration_spec import (
     ExplorationSpec,
     FilterSpec,
-    GROUPABLE_OPERATIONS,
+    derived_definition,
+    exploration_columns,
+    REPORTED_PERCENTILES,
     SCHEMA_VERSION,
     STATA_QUANTILE_METHOD,
     StatisticalExplorationValidationError,
@@ -20,13 +25,44 @@ from .statistical_exploration_spec import (
 def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
     """Execute one typed operation over an in-memory source frame."""
     _validate_frame(frame)
-    filtered = _apply_filters(frame, spec.filters)
+    spec.validate_policy()
+    frame = exploration_input_frame(frame, spec)
+    result = _execute_selection(frame, spec, _filter_mask(frame, spec.filters))
+    if "frequency_weight" in spec.options:
+        if "groups" in result:
+            for group in result["groups"]:
+                _weight_scope(group, "filtered_group" if spec.filters else "group")
+        else:
+            _weight_scope(result, "filtered_rows" if spec.filters else "source")
+    elif spec.operation == "tabulate" and "groups" in result and spec.options.get("group_values") is None:
+        total = result["filtered_row_count"]
+        if total > 0 and sum(g["filtered_row_count"] for g in result["groups"]) == total:
+            for group in result["groups"]:
+                group["share_of_filtered_rows"] = group["filtered_row_count"] / total
+    return result
+
+
+def exploration_input_frame(frame: pd.DataFrame, spec: ExplorationSpec) -> pd.DataFrame:
+    """Borrow read-only inputs before applying the first row mask or group selection."""
+    if not spec.filters and spec.options.get("group_by") is None:
+        return frame
+    if not spec.selected_columns and spec.operation not in {"scatter", "derive_boolean"}:
+        return frame
+    names = exploration_columns(spec.selected_columns, spec.filters, spec.options)
+    if (len(names) >= len(frame.columns) or frame.columns.nlevels != 1 or not frame.columns.is_unique
+            or any(name not in frame.columns for name in names)):
+        return frame
+    projected = borrow_design_columns(frame, names)
+    projected.attrs.update(frame.attrs)
+    return projected
+
+
+def _execute_selection(frame: pd.DataFrame, spec: ExplorationSpec, mask: pd.Series | None) -> dict[str, Any]:
     base = {
         "schema_version": SCHEMA_VERSION,
         "operation": spec.operation,
         "filters": [item.to_dict() for item in spec.filters],
         "source_row_count": int(len(frame)),
-        "filtered_row_count": int(len(filtered)),
     }
 
     # Grouping is a property of the request, not of one operation. Handling it
@@ -36,19 +72,16 @@ def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
     # operation that can express it, and refuse it where it cannot.
     group_by = spec.options.get("group_by")
     if group_by is not None:
-        if spec.operation not in GROUPABLE_OPERATIONS:
-            raise StatisticalExplorationValidationError(
-                f"{spec.operation} does not support group_by; "
-                "groupable operations are: " + ", ".join(sorted(GROUPABLE_OPERATIONS))
-            )
         groups = _summarize_groups(
             frame,
             spec,
+            mask=mask,
             group_by=group_by,
             group_values=spec.options.get("group_values"),
         )
         return {
             **base,
+            "filtered_row_count": len(frame) if mask is None else int(mask.sum()),
             "group_by": _require_column(frame, group_by),
             "groups": groups,
             # Group values are typed by hand.  A mistyped year matches no
@@ -59,87 +92,74 @@ def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
             ],
         }
 
+    filtered = frame if mask is None else frame.loc[mask]
+    del mask
+    base["filtered_row_count"] = len(filtered)
+    base["missing_policy"] = spec.missing_policy
     if spec.operation == "summarize":
         numeric, skipped = _split_numeric(filtered, spec.selected_columns)
         return {
             **base,
-            "missing_policy": "variablewise",
             "variables": _summary_variables(filtered, tuple(numeric)),
             **({"non_numeric_columns": skipped} if skipped else {}),
         }
 
     if spec.operation == "summarize_detail":
-        quantile_method = _quantile_method(spec.options)
         numeric, skipped = _split_numeric(filtered, spec.selected_columns)
         return {
             **base,
-            "missing_policy": "variablewise",
-            "quantile_method": quantile_method,
+            "quantile_method": STATA_QUANTILE_METHOD,
             "variables": _detail_variables(filtered, tuple(numeric), spec.options),
             **({"non_numeric_columns": skipped} if skipped else {}),
         }
 
     if spec.operation == "tabulate":
         weights = None
+        total = len(filtered)
         if (column := spec.options.get('frequency_weight')) is not None:
             column = _require_column(frame, column)
             counts = filtered[column]
-            if not pd.api.types.is_numeric_dtype(counts) or pd.api.types.is_bool_dtype(counts):
+            if counts.dtype.kind not in "iuf":
                 raise StatisticalExplorationValidationError('frequency weights must be finite nonnegative integer counts')
-            import numpy as np
             values = counts.to_numpy(dtype=float, na_value=np.nan)
-            if (not np.isfinite(values).all() or (values < 0).any() or (values != np.floor(values)).any()
-                    or not 0 < values.sum() <= 2 ** 53):
+            if not all_nonnegative_integers(values) or not 0 < values.sum() <= 2 ** 53:
                 raise StatisticalExplorationValidationError('frequency weights must be finite nonnegative integer counts with positive total at most 2^53')
             weights = counts.astype('int64')
-            if weights.sum() > 2 ** 53:
+            total = int(weights.sum())
+            if total > 2 ** 53:
                 raise StatisticalExplorationValidationError('frequency total exceeds the exact-count limit 2^53')
-        result = {**base, "missing_policy": "variablewise", **_frequency_tables(filtered, spec.selected_columns, weights)}
+        result = {**base, **_frequency_tables(filtered, spec.selected_columns, weights, total)}
         if weights is not None:
-            result.update(frequency_weight=column, weighted_count=int(weights.sum()),
-                          observation_unit='represented individuals; source_row_count counts stored rows')
+            result.update(frequency_weight=column, weighted_count=total)
         return result
 
     if spec.operation == "misstable":
-        columns = _selected_columns(frame, spec.selected_columns)
-        return {
-            **base,
-            "missing_policy": "variablewise",
-            "variables": {
-                column: {
-                    "missing": int(filtered[column].isna().sum()),
-                    "nonmissing": int(filtered[column].notna().sum()),
-                }
-                for column in columns
-            },
-        }
+        variables = {}
+        for column in _selected_columns(frame, spec.selected_columns):
+            missing = missing_count(filtered[column])
+            variables[column] = {"missing": missing, "nonmissing": len(filtered) - missing}
+        return {**base, "variables": variables}
 
     if spec.operation == "corr":
-        return _correlation_result(base, filtered, spec.selected_columns, spec.options)
+        return _correlation_result(base, filtered, spec.selected_columns)
 
     if spec.operation == "derive_boolean":
         return {
             **base,
-            "missing_policy": "variablewise",
             "derived": _derived_boolean_result(filtered, spec),
         }
 
     if spec.operation == "scatter":
         x_column, y_column = _scatter_columns(frame, spec)
-        aligned = pd.concat(
-            [
-                pd.to_numeric(filtered[x_column], errors="coerce").rename("x"),
-                pd.to_numeric(filtered[y_column], errors="coerce").rename("y"),
-            ],
-            axis=1,
-        ).dropna()
+        plotted_rows = complete_case_count([
+            pd.to_numeric(filtered[column], errors="coerce") for column in (x_column, y_column)
+        ])
         return {
             **base,
-            "missing_policy": "complete_case_for_plot",
             "plot": {
                 "x_column": x_column,
                 "y_column": y_column,
-                "plotted_row_count": int(len(aligned)),
+                "plotted_row_count": plotted_rows,
             },
         }
 
@@ -149,20 +169,13 @@ def execute_exploration(frame: Any, spec: ExplorationSpec) -> dict[str, Any]:
 
 
 def _scatter_columns(frame: pd.DataFrame, spec: ExplorationSpec) -> tuple[str, str]:
-    x_column = spec.options.get("x_column")
-    y_column = spec.options.get("y_column")
-    if not isinstance(x_column, str) or not isinstance(y_column, str):
-        raise StatisticalExplorationValidationError(
-            "scatter requires x_column and y_column"
-        )
+    x_column, y_column = spec.options["x_column"], spec.options["y_column"]
     for column in (x_column, y_column):
         _require_column(frame, column)
         if not pd.api.types.is_numeric_dtype(frame[column]):
             raise StatisticalExplorationValidationError(
                 f"scatter column must be numeric: {column}"
             )
-    if x_column == y_column:
-        raise StatisticalExplorationValidationError("scatter x_column and y_column must differ")
     return x_column, y_column
 
 
@@ -212,7 +225,15 @@ def _split_numeric(frame: pd.DataFrame, selected: tuple[str, ...]) -> tuple[list
 MAX_TABULATE_VALUES = 100
 
 
-def _frequency_tables(frame: pd.DataFrame, selected: tuple[str, ...], weights=None) -> dict[str, Any]:
+def _weight_scope(result, scope):
+    result["weighted_count_scope"] = scope
+    unit = "weighted_count and percentages cover represented individuals in the " + scope.replace("_", " ")
+    if scope != "source":
+        unit += " only. For the source denominator, tabulate the same weight without filters or grouping"
+    result["observation_unit"] = unit + ". Row counts measure stored rows."
+
+
+def _frequency_tables(frame: pd.DataFrame, selected: tuple[str, ...], weights: pd.Series | None, total: int) -> dict[str, Any]:
     """Frequencies per value (SPSS FREQUENCIES / Stata tabulate), any column type."""
 
     columns = _selected_columns(frame, selected)
@@ -220,23 +241,20 @@ def _frequency_tables(frame: pd.DataFrame, selected: tuple[str, ...], weights=No
     rows: list[dict[str, Any]] = []
     for column in columns:
         series = frame[column]
-        valid = series.dropna()
         if weights is None:
+            valid = series.dropna()
             counts = valid.value_counts(sort=True)
-            total, valid_count, missing_count = len(series), len(valid), int(series.isna().sum())
+            valid_count = len(valid)
+            shown, distinct = counts.head(MAX_TABULATE_VALUES), len(counts)
         else:
-            counts = weights[series.notna()].groupby(valid, observed=True, sort=False).sum()
-            counts = counts[counts > 0].sort_values(ascending=False, kind='stable')
-            total = int(weights.sum())
-            valid_count = int(weights[series.notna()].sum())
-            missing_count = total - valid_count
-        shown = counts.head(MAX_TABULATE_VALUES)
+            shown, distinct, valid_count = weighted_frequencies(series, weights, MAX_TABULATE_VALUES)
+        missing_count = total - valid_count
         variables[column] = {
             "obs": int(total),
             "valid": int(valid_count),
             "missing": int(missing_count),
-            "distinct": int(len(counts)),
-            "truncated": bool(len(counts) > MAX_TABULATE_VALUES),
+            "distinct": distinct,
+            "truncated": distinct > MAX_TABULATE_VALUES,
         }
         for value, count in shown.items():
             rows.append(
@@ -272,11 +290,26 @@ def _numeric_columns(frame: pd.DataFrame, selected: tuple[str, ...]) -> list[str
 
 
 def _apply_filters(frame: pd.DataFrame, filters: tuple[FilterSpec, ...]) -> pd.DataFrame:
-    mask = pd.Series(True, index=frame.index)
+    mask = _filter_mask(frame, filters)
+    return frame if mask is None else frame.loc[mask]
+
+
+def _filter_mask(frame: pd.DataFrame, filters: tuple[FilterSpec, ...], initial: pd.Series | None = None):
+    if not filters:
+        return initial
+    mask = pd.Series(True, index=frame.index) if initial is None else initial.copy()
     for item in filters:
         column = _require_column(frame, item.column)
         series = frame[column]
         _validate_filter_value(series, item)
+        if item.operator in {"eq", "neq", "in", "not_in"}:
+            targets = item.value if item.operator in {"in", "not_in"} else [item.value]
+            matched = numeric_membership(series, targets, exclude=item.operator in {"neq", "not_in"},
+                                         report_absent=False)
+            if matched is not None:
+                mask &= matched[0]
+                del matched
+                continue
         try:
             if item.operator == "eq":
                 current = series.eq(item.value)
@@ -301,7 +334,7 @@ def _apply_filters(frame: pd.DataFrame, filters: tuple[FilterSpec, ...]) -> pd.D
                 f"filter value is incompatible with column: {item.column}"
             ) from exc
         mask &= series.notna() & current.fillna(False)
-    return frame.loc[mask]
+    return mask
 
 
 def _validate_filter_value(series: pd.Series, item: FilterSpec) -> None:
@@ -331,26 +364,17 @@ def _safe_number(value: Any) -> int | float | None:
 
 def _summary_variables(frame: pd.DataFrame, selected: tuple[str, ...]) -> dict[str, dict[str, Any]]:
     columns = _numeric_columns(frame, selected)
-    summaries: dict[str, dict[str, Any]] = {}
-    for column in columns:
-        series = frame[column].dropna()
-        summaries[column] = {
-            "obs": int(series.size),
-            "mean": _safe_number(series.mean()),
-            "std_dev": _safe_number(series.std(ddof=1)),
-            "min": _safe_number(series.min()),
-            "max": _safe_number(series.max()),
-        }
-    return summaries
+    return {column: _summary_of_complete(frame[column].dropna()) for column in columns}
 
 
-def _quantile_method(options: Mapping[str, Any]) -> str:
-    method = options.get("quantile_method", STATA_QUANTILE_METHOD)
-    if method != STATA_QUANTILE_METHOD:
-        raise StatisticalExplorationValidationError(
-            f"quantile method is unsupported: {method}"
-        )
-    return STATA_QUANTILE_METHOD
+def _summary_of_complete(series: pd.Series) -> dict[str, Any]:
+    return {
+        "obs": int(series.size),
+        "mean": _safe_number(series.mean()),
+        "std_dev": _safe_number(series.std(ddof=1)),
+        "min": _safe_number(series.min()),
+        "max": _safe_number(series.max()),
+    }
 
 
 def _sorted_floats(series: pd.Series) -> np.ndarray | list[float]:
@@ -371,22 +395,47 @@ def _sorted_floats(series: pd.Series) -> np.ndarray | list[float]:
     return np.sort(values, kind="stable" if negative_zero else "quicksort")
 
 
+def _percentile_ranks(size: int, percentile: float) -> tuple[int, int]:
+    if percentile <= 0:
+        return 0, 0
+    if percentile >= 100:
+        return size - 1, size - 1
+    position = size * float(percentile) / 100.0
+    if math.isclose(position, round(position), rel_tol=0.0, abs_tol=1e-12):
+        index = int(round(position))
+        if not 0 < index < size:
+            endpoint = 0 if index == 0 else 100
+            raise StatisticalExplorationValidationError(
+                f"Percentile {percentile!r} rounds to an out-of-sample adjacent rank for {size} observations. "
+                f"Use percentile {endpoint} for the endpoint or a percentile farther inside the sample."
+            )
+        return index - 1, index
+    index = math.ceil(position) - 1
+    return index, index
+
+
+def _rank_value(values, first: int, last: int) -> float:
+    left = float(values[first])
+    return left if first == last else (left + float(values[last])) / 2.0
+
+
 def _stata_percentile(series: pd.Series, percentile: float) -> float | None:
+    if isinstance(series.dtype, np.dtype) and series.dtype.kind in "iuf" and series.dtype.itemsize == 8:
+        size = len(series) - missing_count(series)
+        if not size:
+            return None
+        first, last = _percentile_ranks(size, percentile)
+        if 0 <= first <= last < size:
+            rows = numeric_ordered_page(series, offset=first, limit=last - first + 1, descending=False)
+            if rows is not None:
+                return _rank_value(series.to_numpy(copy=False)[rows], 0, last - first)
     return _percentile_of_sorted(_sorted_floats(series), percentile)
 
 
 def _percentile_of_sorted(values: np.ndarray | list[float], percentile: float) -> float | None:
     if len(values) == 0:
         return None
-    if percentile <= 0:
-        return float(values[0])
-    if percentile >= 100:
-        return float(values[-1])
-    position = len(values) * float(percentile) / 100.0
-    if math.isclose(position, round(position), rel_tol=0.0, abs_tol=1e-12):
-        index = int(round(position))
-        return (float(values[index - 1]) + float(values[index])) / 2.0
-    return float(values[math.ceil(position) - 1])
+    return _rank_value(values, *_percentile_ranks(len(values), percentile))
 
 
 def _detail_variables(
@@ -395,22 +444,35 @@ def _detail_variables(
     options: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     columns = _numeric_columns(frame, selected)
-    percentiles = (1, 5, 10, 25, 50, 75, 90, 95, 99)
-    quantile_method = _quantile_method(options or {})
+    percentiles = REPORTED_PERCENTILES
     details: dict[str, dict[str, Any]] = {}
-    for column, summary in _summary_variables(frame, tuple(columns)).items():
-        series = frame[column].dropna().astype(float)
-        ordered = _sorted_floats(series)
+    for column in columns:
+        complete = frame[column].dropna()
+        summary = _summary_of_complete(complete)
+        series = complete.astype(float)
+        version = (options or {}).get("percentile_engine_version", "v1")
+        ordered = None
+        if version == "v2":
+            from .stats_v2 import type2_percentiles
+            computed = type2_percentiles(complete, percentiles) if len(complete) else [None] * len(percentiles)
+            percentile_values = {f"p{p}": _safe_number(value) for p, value in zip(percentiles, computed)}
+        else:
+            ordered = _sorted_floats(series)
+            percentile_values = {
+                f"p{percentile}": _safe_number(_percentile_of_sorted(ordered, percentile))
+                for percentile in percentiles
+            }
+        smallest = series.nsmallest(4).tolist() if ordered is None or 0.0 in ordered[:4] else list(ordered[:4])
+        largest = series.nlargest(4).sort_values().tolist() if ordered is None or 0.0 in ordered[-4:] else list(ordered[-4:])
+        del ordered
         details[column] = {
             **summary,
             **_stata_moments(series),
-            "smallest": [_safe_number(value) for value in series.nsmallest(4).tolist()],
-            "largest": [_safe_number(value) for value in series.nlargest(4).sort_values().tolist()],
-            "quantile_method": quantile_method,
-            "percentiles": {
-                f"p{percentile}": _safe_number(_percentile_of_sorted(ordered, percentile))
-                for percentile in percentiles
-            },
+            "smallest": [_safe_number(value) for value in smallest],
+            "largest": [_safe_number(value) for value in largest],
+            "quantile_method": STATA_QUANTILE_METHOD,
+            "percentiles": percentile_values,
+            **({"percentile_engine_version": version} if version == "v2" else {}),
         }
     return details
 
@@ -439,6 +501,7 @@ def _summarize_groups(
     frame: pd.DataFrame,
     spec: ExplorationSpec,
     *,
+    mask: pd.Series | None,
     group_by: Any,
     group_values: Any,
 ) -> list[dict[str, Any]]:
@@ -446,11 +509,11 @@ def _summarize_groups(
         # "Group by year" means every year the column has, and a missing year is
         # a group of its own: the by-group combinator plans them (sorted, the
         # missing group last, at most 50), so every capability groups alike.
-        from .combinators.by_group import ByGroupRefusal, plan_groups
+        from .combinators.by_group import ByGroupRefusal, group_selections
 
         column = _require_column(frame, group_by)
         try:
-            planned = plan_groups(frame, column)
+            planned = group_selections(frame, column)
         except ByGroupRefusal as refusal:
             raise StatisticalExplorationValidationError(refusal.message) from refusal
         base_spec = ExplorationSpec(
@@ -460,15 +523,20 @@ def _summarize_groups(
             options={key: item for key, item in spec.options.items() if key not in {"group_by", "group_values"}},
         )
         groups = []
-        for group in planned:
-            result = execute_exploration(frame.loc[group.mask], base_spec)
+        rowwise = all(item.operator in {"in", "not_in"} or pd.api.types.is_scalar(item.value)
+                      for item in spec.filters)
+        for key, value, selection in planned:
+            if mask is not None and rowwise:
+                result = _execute_selection(frame.iloc[selection], base_spec, mask.iloc[selection])
+            else:
+                result = execute_exploration(frame.iloc[selection], base_spec)
             carried = {
                 key: item
                 for key, item in result.items()
                 if key not in {"schema_version", "operation", "source_row_count"}
             }
-            groups.append({"value": group.value if group.value is not None else group.key,
-                           **({"missing_group": True} if group.value is None else {}), **carried})
+            groups.append({"value": value if value is not None else key,
+                           **({"missing_group": True} if value is None else {}), **carried})
         return groups
     if not isinstance(group_values, (list, tuple)) or not group_values:
         raise StatisticalExplorationValidationError(
@@ -485,7 +553,8 @@ def _summarize_groups(
             filters=(*spec.filters, group_filter),
             options={key: item for key, item in spec.options.items() if key not in {"group_by", "group_values"}},
         )
-        result = execute_exploration(frame, group_spec)
+        selected = _filter_mask(frame, (group_filter,), initial=mask)
+        result = _execute_selection(frame, group_spec, selected)
         # Carry the whole per-group result through: summarize_detail adds
         # percentiles and quantile_method, misstable reports different counts.
         # Naming the keys here would drop whatever a groupable operation adds.
@@ -502,15 +571,9 @@ def _correlation_result(
     base: dict[str, Any],
     frame: pd.DataFrame,
     selected: tuple[str, ...],
-    options: Mapping[str, Any],
 ) -> dict[str, Any]:
-    missing_policy = options.get("missing_policy", "listwise")
-    if missing_policy != "listwise":
-        raise StatisticalExplorationValidationError(
-            "corr supports only listwise missing_policy"
-        )
     columns = _numeric_columns(frame, selected)
-    complete = frame[columns].dropna(how="any")
+    complete = complete_cases(frame, columns)
     matrix = complete.corr().to_numpy().tolist()
     safe_matrix = [[_safe_number(value) for value in row] for row in matrix]
     correlation_n = int(len(complete))
@@ -530,7 +593,6 @@ def _correlation_result(
     ]
     return {
         **base,
-        "missing_policy": missing_policy,
         "variables": columns,
         "correlation_n": correlation_n,
         "matrix": safe_matrix,
@@ -538,64 +600,24 @@ def _correlation_result(
     }
 
 
-def _derived_definition(spec: ExplorationSpec) -> tuple[str, float, str, str]:
-    source_column = spec.options.get("source_column")
-    if source_column is None and len(spec.selected_columns) == 1:
-        source_column = spec.selected_columns[0]
-    percentile = spec.options.get("percentile")
-    comparison = spec.options.get("comparison")
-    output_name = spec.options.get("output_name")
-    if not isinstance(source_column, str) or not source_column.strip():
-        raise StatisticalExplorationValidationError(
-            "derive_boolean requires a source_column"
-        )
-    if isinstance(percentile, bool) or not isinstance(percentile, (int, float)) or not 0 <= percentile <= 100:
-        raise StatisticalExplorationValidationError(
-            "derive_boolean percentile must be between 0 and 100"
-        )
-    if comparison not in {"lte", "gte"}:
-        raise StatisticalExplorationValidationError(
-            "derive_boolean comparison must be lte or gte"
-        )
-    if not isinstance(output_name, str) or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", output_name) is None:
-        raise StatisticalExplorationValidationError(
-            "derive_boolean output_name must be a valid column name"
-        )
-    return source_column, float(percentile), comparison, output_name
-
-
 def _derived_boolean_series(
     frame: pd.DataFrame,
     spec: ExplorationSpec,
 ) -> tuple[pd.Series, dict[str, Any]]:
-    source_column, percentile, comparison, output_name = _derived_definition(spec)
+    source_column, percentile, comparison, output_name = derived_definition(spec.options, spec.selected_columns)
     _require_column(frame, source_column)
     if not pd.api.types.is_numeric_dtype(frame[source_column]):
         raise StatisticalExplorationValidationError(
             f"derive_boolean source column must be numeric: {source_column}"
         )
     source = frame[source_column]
-    complete = source.dropna()
-    if complete.empty:
-        raise StatisticalExplorationValidationError(
-            f"derive_boolean source column has no nonmissing values: {source_column}"
-        )
-    threshold_value = _stata_percentile(complete, percentile)
+    threshold_value = _stata_percentile(source, percentile)
     if threshold_value is None:
         raise StatisticalExplorationValidationError(
             f"derive_boolean source column has no nonmissing values: {source_column}"
         )
     threshold = float(threshold_value)
-    derived = pd.Series(pd.NA, index=frame.index, dtype="boolean")
-    if comparison == "lte":
-        derived.loc[source.notna()] = source.loc[source.notna()] <= threshold
-    else:
-        derived.loc[source.notna()] = source.loc[source.notna()] >= threshold
-    counts = {
-        "true": int((derived == True).sum()),  # noqa: E712
-        "false": int((derived == False).sum()),  # noqa: E712
-        "missing": int(derived.isna().sum()),
-    }
+    derived, counts = threshold_flags(source, threshold, at_least=comparison == "gte")
     definition = {
         "source_column": source_column,
         "percentile": percentile,
@@ -604,7 +626,7 @@ def _derived_boolean_series(
         "threshold": threshold,
         "quantile_method": STATA_QUANTILE_METHOD,
         "counts": counts,
-        "preview": [None if pd.isna(value) else bool(value) for value in derived.tolist()[:20]],
+        "preview": [None if pd.isna(value) else bool(value) for value in derived.iloc[:20]],
     }
     return derived, definition
 

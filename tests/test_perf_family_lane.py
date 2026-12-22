@@ -175,7 +175,7 @@ def test_shared_driver_and_retention_helper_are_frozen_across_both_lanes(lane, t
     monkeypatch.setattr(lane, 'baseline_source_state', lambda _: {'git_status':''})
     monkeypatch.setattr(subprocess, 'check_output', lambda cmd, cwd=None, text=False:
                         b'' if cmd[1] == 'diff' else
-                        'baseline' if cwd == baseline or cmd[-1] == 'v1.9.0^{commit}' else 'candidate')
+                        'baseline' if cwd == baseline or cmd[-1] == 'v1.9.1^{commit}' else 'candidate')
     digest = lane.source_digest
     changed = False
     def source_digest(path):
@@ -313,8 +313,8 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
             return b''
         if command[1] == 'ls-files':
             return ''
-        if command[-1] == 'v1.9.0^{commit}':
-            return 'baseline' if comparison == 'v190' else 'v190'
+        if command[-1] == 'v1.9.1^{commit}':
+            return 'baseline' if comparison == 'v191' else 'v191'
         return 'baseline' if cwd == baseline else 'candidate'
     monkeypatch.setattr(subprocess, 'check_output', git)
     calls = []
@@ -368,7 +368,7 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
     assert all(path.read_bytes() == raw for path, raw in canonical_inputs.items())
     report = json.loads((out/'ab-results.json').read_text())
     assert report['default_product_path'] is True
-    assert report['comparison_kind'] == ('v1.9.0_regression' if comparison == 'v190' else 'pre_native_attribution')
+    assert report['comparison_kind'] == ('v1.9.1_regression' if comparison == 'v191' else 'pre_native_attribution')
     assert report['time_acceptance_eligible'] is not traced
     if unaccounted:
         assert 'native_workspace_unaccounted' in report['cases'][case]['failed']
@@ -386,7 +386,7 @@ def _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expecte
 @pytest.mark.parametrize('traced', [False, True])
 @pytest.mark.parametrize('rss_jump', [False, True])
 @pytest.mark.parametrize('case', ['panel', 'ols'])
-@pytest.mark.parametrize('comparison', ['v190', 'pre-native'])
+@pytest.mark.parametrize('comparison', ['v191', 'pre-native'])
 def test_trace_lane_journals_then_deletes_each_run_and_gates_relative_time(lane, tmp_path, monkeypatch,
                                                                        candidate_seconds, expected_exit, baseline_seconds, traced, rss_jump, case, comparison):
     _exercise_trace_lane(lane, tmp_path, monkeypatch, candidate_seconds, expected_exit,
@@ -399,7 +399,7 @@ def test_trace_lane_journals_then_deletes_each_run_and_gates_relative_time(lane,
 def test_native_trace_without_rss_requires_unaccounted_workspace_failure(
         lane, tmp_path, monkeypatch, capsys, native_lane, traced, rss_jump):
     _exercise_trace_lane(lane, tmp_path, monkeypatch, 10.1, 0, 10., traced,
-                         rss_jump, 'panel', 'v190', native_lane=native_lane)
+                         rss_jump, 'panel', 'v191', native_lane=native_lane)
     output = capsys.readouterr().out
     if traced and rss_jump:
         assert 'native_workspace_unaccounted' in output
@@ -407,7 +407,7 @@ def test_native_trace_without_rss_requires_unaccounted_workspace_failure(
 
 
 @pytest.mark.parametrize('explicit', [None, 'wrong-sha'])
-def test_non_v190_baseline_cannot_pass_without_its_exact_attribution_pin(lane, tmp_path, monkeypatch, explicit):
+def test_non_v191_baseline_cannot_pass_without_its_exact_attribution_pin(lane, tmp_path, monkeypatch, explicit):
     import subprocess
     baseline = tmp_path/'baseline'
     baseline.mkdir()
@@ -418,8 +418,8 @@ def test_non_v190_baseline_cannot_pass_without_its_exact_attribution_pin(lane, t
     def git(command, cwd=None, text=False):
         if command[1] == 'diff':
             return b''
-        if command[-1] == 'v1.9.0^{commit}':
-            return 'v190-sha'
+        if command[-1] == 'v1.9.1^{commit}':
+            return 'v191-sha'
         return 'pre-native-sha' if cwd == baseline else 'candidate'
     monkeypatch.setattr(subprocess, 'check_output', git)
     monkeypatch.setattr(lane, 'prepare_family', lambda *args: pytest.fail('wrong baseline reached input preparation'))
@@ -479,7 +479,7 @@ def test_default_worker_does_not_replace_product_io_or_stage_functions(lane, tmp
 
 def test_a_candidate_tree_changed_during_the_ab_run_fails_it(lane, tmp_path, monkeypatch):
     """2026-11-06 risk review, finding 11: the verdict is bound to the tree that was measured."""
-    _exercise_trace_lane(lane, tmp_path, monkeypatch, 10.0, 0, 10.0, False, False, 'panel', 'v190',
+    _exercise_trace_lane(lane, tmp_path, monkeypatch, 10.0, 0, 10.0, False, False, 'panel', 'v191',
                          end_tree='tree-edited')
     report = json.loads((tmp_path / 'measured' / 'ab-results.json').read_text())
     assert 'evidence:source_tree_changed_during_run' in report['failed']

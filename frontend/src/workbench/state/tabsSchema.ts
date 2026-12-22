@@ -37,12 +37,6 @@ export function isNodeTab(tab: TabState): tab is NodeTabState {
   return tab.kind === "node";
 }
 
-export function isReportReviewTab(
-  tab: TabState,
-): tab is ReportReviewTabState {
-  return tab.kind === "report-review";
-}
-
 export const MAX_TABS = 8;
 
 export interface TabsSlice {

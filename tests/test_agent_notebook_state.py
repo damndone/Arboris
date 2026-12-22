@@ -2,7 +2,10 @@ from pathlib import Path
 
 import pytest
 
+from types import SimpleNamespace
+
 from workbench.agent.context_tools_support.notebook_state import read_notebook_state
+from workbench.agent.notebook import current_batch_id
 from workbench.agent.notebook.store import Notebook, NotebookStore
 
 
@@ -42,3 +45,12 @@ def test_notebook_tool_registration_and_egress_classification(tmp_path: Path):
     assert tool_content_class(tool.tool_id) == "workbench_state"
     with pytest.raises(ValueError, match="session"):
         tool.handler({"notebook_id": "nb_test"}, ToolContext(session_id="other"))
+
+
+def test_the_current_batch_is_the_one_holding_the_newest_option_as_the_panel_shows():
+    def revision(batch, created):
+        return SimpleNamespace(batch_id=batch, created_at=created)
+    revisions = [revision("b_old", "2026-12-19T01:16:56+00:00"), revision("b_new", "2026-12-19T02:01:01+00:00"),
+                 revision("b_older", "2026-12-19T01:06:48+00:00"), revision("b_old", "2026-12-19T01:10:00+00:00")]
+    assert current_batch_id(revisions) == "b_new"
+    assert current_batch_id([]) is None

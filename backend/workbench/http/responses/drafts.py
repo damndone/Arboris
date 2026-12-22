@@ -98,6 +98,8 @@ class RunCreatedFrom(TypedDict):
     source_node_hash: str
     source_context_fingerprint: str
     source_input_fingerprint: str
+    rerun_input_fingerprint: NotRequired[str]
+    source_forest_node_key: NotRequired[str]
 
 
 class GenesisCreatedFrom(TypedDict):
@@ -116,6 +118,9 @@ class PipelineDraft(TypedDict):
     default_execution_mode: Literal["rerun_child", "new_run", "genesis"]
     notebook_provenance: NotRequired[dict[str, str] | None]
     exploration_context: NotRequired[dict[str, Any]]
+    executed_at: NotRequired[str]
+    executed_run_id: NotRequired[str]
+    executed_draft_hash: NotRequired[str]
 
 
 class StoredPipelineDraft(TypedDict):

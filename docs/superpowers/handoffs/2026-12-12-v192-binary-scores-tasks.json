@@ -1,0 +1,109 @@
+{
+ "handoff_id": "2026-12-12-v192-binary-scores",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-binary-scores.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "D1",
+   "title": "Share exact ranks, threshold counts and stable bin dispatch across ROC, calibration and classifiers",
+   "priority": "P0",
+   "lane": "D1",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/engine/packs/roc_diagnostics/calibration.py",
+    "backend/workbench/engine/packs/roc_diagnostics/common.py",
+    "backend/workbench/engine/packs/roc_diagnostics/curve.py",
+    "backend/workbench/native_ridge.py",
+    "native/data_core/src/lib.rs",
+    "native/data_core/src/score_ranks.rs",
+    "tests/test_v192_data_native_score_ranks.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check d5c394f6 HEAD -- native/data_core backend/workbench && test -s native/data_core/src/score_ranks.rs && test -s tests/test_v192_data_native_score_ranks.py"
+    }
+   ]
+  },
+  {
+   "id": "D2",
+   "title": "Pass numeric score columns through the registered adapter without Python row lists or redundant copies",
+   "priority": "P0",
+   "lane": "D2",
+   "allowed_paths": [
+    "backend/workbench/engine/packs/roc_diagnostics/common.py",
+    "backend/workbench/agent/p7_pack_adapters/comparisons.py",
+    "tests/test_v192_data_native_score_ranks.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check d5c394f6 HEAD -- backend/workbench/engine/packs/roc_diagnostics/common.py && grep -q p7_pack_registry tests/test_v192_data_native_score_ranks.py"
+    }
+   ]
+  },
+  {
+   "id": "D3",
+   "title": "Verify registered operations, reference metrics and limits on claims",
+   "priority": "P0",
+   "lane": "D3",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-binary-scores.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-binary-scores.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "D1": {
+   "status": "done",
+   "commits": [
+    "eca950d4"
+   ]
+  },
+  "D2": {
+   "status": "done",
+   "commits": [
+    "a4183b2c"
+   ]
+  },
+  "D3": {
+   "status": "done",
+   "commits": [
+    "06d39398"
+   ]
+  }
+ },
+ "baseline": "d5c394f634e1c1adbe8f74b3b3a8aad1a9830cc9"
+}

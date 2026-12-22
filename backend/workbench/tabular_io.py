@@ -76,7 +76,7 @@ def _read_native(path: Path | BinaryIO, fmt: str, **kwargs: Any) -> tuple[pd.Dat
         raise
 
 
-def _restore_numeric_columns(frame: pd.DataFrame) -> pd.DataFrame:
+def _restore_numeric_columns(frame: pd.DataFrame, *, stata_meta: Any = None) -> pd.DataFrame:
     """Give integer columns with missing values back their numeric dtype.
 
     pyreadstat returns a Stata integer column that has missing values as
@@ -89,7 +89,12 @@ def _restore_numeric_columns(frame: pd.DataFrame) -> pd.DataFrame:
         if series.dtype != object:
             continue
         values = series.dropna()
-        if len(values) and all(
+        if values.empty and stata_meta is not None:
+            storage = stata_meta.readstat_variable_types.get(column)
+            display = stata_meta.original_variable_types.get(column) or ""
+            if storage in {"int8", "int16", "int32"} and re.match(r"%[-~]?\d", display):
+                frame[column] = pd.to_numeric(series)
+        elif len(values) and all(
             isinstance(value, (int, float)) and not isinstance(value, bool) for value in values
         ):
             frame[column] = pd.to_numeric(series)
@@ -125,6 +130,19 @@ def read_statistical_labels(path: Path, fmt: str) -> dict[str, Any]:
     """The file's metadata, expressed as run ``labels``."""
 
     _frame, meta = _read_native(path, fmt, metadataonly=True)
+    return _statistical_labels(meta, fmt)
+
+
+def read_statistical_columns_with_labels(
+    path: BinaryIO, fmt: str, usecols: list[str], *, labels: dict[str, Any] | None = None
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Read projected raw columns and their declarations in the same decoder pass."""
+    frame, meta = _read_native(path, fmt, apply_value_formats=False, usecols=usecols)
+    frame = _restore_numeric_columns(frame, stata_meta=meta if fmt == "dta" else None)
+    return frame, _statistical_labels(meta, fmt) if labels is None else labels
+
+
+def _statistical_labels(meta: Any, fmt: str) -> dict[str, Any]:
     labels: dict[str, Any] = {}
     variable_labels = {
         str(column): str(label)
@@ -187,6 +205,7 @@ def read_table(
     nrows: int | None = None,
     usecols: list[str] | None = None,
     sheet_name: str | None = None,
+    text_dtypes: Mapping[str, str] | None = None,
 ) -> pd.DataFrame:
     """Read any supported tabular file. ``nrows=0`` reads the header only."""
 
@@ -197,12 +216,12 @@ def read_table(
     if fmt is not None:
         return read_statistical(path, fmt, nrows=nrows, usecols=usecols)
     if normalized == ".csv":
-        return pd.read_csv(path, nrows=nrows, usecols=usecols)
+        return pd.read_csv(path, nrows=nrows, usecols=usecols, dtype=text_dtypes or None)
     if normalized in {".parquet", ".pq"}:
         frame = pd.read_parquet(path, columns=usecols)
         return frame if nrows is None else frame.iloc[:nrows]
     if normalized in {".xlsx", ".xls"}:
-        return pd.read_excel(path, sheet_name=sheet_name or 0, nrows=nrows, usecols=usecols)
+        return pd.read_excel(path, sheet_name=sheet_name or 0, nrows=nrows, usecols=usecols, dtype=text_dtypes or None)
     raise ValueError(f"unsupported file type: {normalized or '<none>'}")
 
 
@@ -330,7 +349,7 @@ def prepare_export(
     Preparation can then replace its columns and names in place.
     """
 
-    if fmt not in EXPORT_FORMATS:
+    if fmt not in (*EXPORT_FORMATS, "parquet"):
         raise StatisticalFileError(f"unsupported export format: {fmt}")
     if value_label_mode not in VALUE_LABEL_MODES:
         raise StatisticalFileError(f"value_label_mode must be one of {VALUE_LABEL_MODES}")
@@ -372,7 +391,7 @@ def prepare_export(
         mask = code_mask(data[name], codes)
         count = int(mask.sum())
         if missing_code_mode == "keep_codes":
-            where = {"dta": "Stata (declare them with mvdecode)", "csv": "the CSV file", "xlsx": "the Excel file"}.get(
+            where = {"dta": "Stata (declare them with mvdecode)", "csv": "the CSV file", "xlsx": "the Excel file", "parquet": "the Parquet file"}.get(
                 fmt, "SPSS (at most three codes, or one range and one code, can be declared)"
             )
             report.note(
@@ -385,6 +404,7 @@ def prepare_export(
         reason = {
             "dta": "Stata has no user-missing codes",
             "csv": "CSV has no user-missing codes",
+            "parquet": "Parquet has no user-missing codes",
             "xlsx": "Excel has no user-missing codes",
         }.get(fmt, "SPSS allows at most three codes, or one range and one code")
         report.note(column, "user_missing_values", f"{count} value(s) matching {_codes_text(codes)} written as missing: {reason}")
@@ -497,6 +517,8 @@ def write_prepared(prepared: PreparedExport, path: Path) -> ExportReport:
                 _pyreadstat().write_dta(prepared.data, str(tmp), **options)
         elif fmt in {"sav", "zsav"}:
             _pyreadstat().write_sav(prepared.data, str(tmp), compress=(fmt == "zsav"), **options)
+        elif fmt == "parquet":
+            prepared.data.to_parquet(tmp, index=False)
         elif fmt == "csv":
             if not write_csv_natively(prepared.data, tmp):
                 prepared.data.to_csv(tmp, index=False, encoding="utf-8")

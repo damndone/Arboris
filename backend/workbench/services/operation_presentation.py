@@ -1,4 +1,4 @@
-"""How each registered operation reads to a person choosing it by hand.
+"""Shared operation labels and bounded result views for Workbench clients.
 
 The operation registry, workflow contracts and dedicated endpoints own what an
 operation does and how it executes; this table owns only the words a person
@@ -12,7 +12,10 @@ with a title derived from its id and the first sentence of its summary.
 
 from __future__ import annotations
 
-from typing import Mapping, NamedTuple
+import json
+import re
+from collections.abc import Mapping
+from typing import Any, NamedTuple
 
 GROUPS: tuple[tuple[str, str], ...] = (
     ("prepare", "Prepare data"),
@@ -76,6 +79,8 @@ PRESENTATION: Mapping[str, Presentation] = {
     "test.chi_square": P("test", "Chi-square test", "Independence of two categorical variables."),
     "test.fisher_exact": P("test", "Fisher's exact test", "Independence in tables too sparse for chi-square."),
     "test.proportions": P("test", "Two-proportion comparison", "Rate difference, risk ratio and odds ratio with intervals."),
+    "test.causal_direction": P("test", "Causal direction of a pair", "Continuous variables only. Discrete inputs return a refusal and non-causal alternatives."),
+    "test.discrete_causal_graph": P("test", "Discrete causal graph", "PC algorithm over categorical and binary columns: a pair's direct edge and causal path."),
     "test.correlations": P("test", "Pearson correlations", "Correlation for every pair of numeric columns."),
     "test.rank_correlations": P("test", "Rank correlations", "Spearman and Kendall, for monotonic association."),
     "test.nonparametric": P("test", "Rank tests for groups", "Mann–Whitney U and Kruskal–Wallis, without assuming normality."),
@@ -111,6 +116,8 @@ PRESENTATION: Mapping[str, Presentation] = {
     "postestimation.wald": P("check", "Wald test", "Jointly test restrictions on a model's coefficients."),
     "postestimation.lincom": P("check", "Linear combination", "Estimate a sum or difference of coefficients with its standard error."),
     "postestimation.nlcom": P("check", "Nonlinear combination", "A smooth function of coefficients, by the delta method."),
+    "postestimation.discrete_change": P("check", "Finite probability change",
+        "Average the change in predicted probability after shifting a Logit predictor."),
     "postestimation.margins": P("check", "Marginal effects", "How the predicted outcome changes with each regressor."),
     "postestimation.lr": P("check", "Likelihood-ratio test", "Compare a restricted model with the fuller one it is nested in."),
     "model.joint_f_test": P("check", "Joint F-test", "Whether groups of OLS terms are jointly zero."),
@@ -123,7 +130,8 @@ PRESENTATION: Mapping[str, Presentation] = {
     "diagnostics.reset": P("check", "RESET test", "Omitted nonlinearity in the functional form."),
     "diagnostics.vif": P("check", "Variance inflation (VIF)", "Collinearity among regressors."),
     "diagnostics.influence": P("check", "Influential observations", "Leverage, Cook's distance and other influence measures."),
-    "iv.weak_instruments": P("check", "Weak-instrument tests", "Whether instruments are strong enough to trust IV estimates."),
+    "iv.weak_instruments": P("check", "First-stage relevance", "Partial F, partial R² and robust Wald per endogenous regressor; no strength cut-off."),
+    "iv.first_stage": P("check", "IV first-stage coefficients", "View first-stage coefficients, robust standard errors, and the joint instrument test."),
     "iv.ar_confidence": P("check", "Anderson–Rubin confidence set", "Compute the 95% AR set for a fixed IV model; validity remains an assumption."),
     "roc.curve": P("check", "ROC curve", "Discrimination of a predicted score: ROC and AUC."),
     "roc.calibration": P("check", "Calibration", "Whether predicted probabilities match observed rates."),
@@ -216,6 +224,8 @@ PRESENTATION: Mapping[str, Presentation] = {
     "imputation.mice": P("missing", "Multiple imputation (MICE)", "Impute missing values by chained equations."),
     "missing_data.rubin_pool": P("missing", "Pool imputed results", "Combine estimates across imputations by Rubin's rules."),
     # Report & export
+    "export.dataset": P("share", "Export a selected dataset", "Review the export options and confirm to save the selected dataset."),
+    "export.analysis_script": P("share", "Export an analysis script", "Review the selected analysis and confirm to save its reproduction script as a ZIP."),
     "report.compose": P("share", "Compose a report", "Assemble completed steps into a report."),
     "table.export": P("share", "Export tables", "Selected result tables as an Excel workbook."),
     "data.export": P("share", "Export data", "Save the current dataset as a file."),
@@ -244,6 +254,58 @@ def operation_title(operation_id: str) -> str | None:
     return entry.title if entry else None
 
 
+def model_label(family: str) -> str:
+    from ..engine.capabilities import MODEL_UI_META
+
+    return str(MODEL_UI_META.get(family, {}).get("label", family.replace("_", " ")))
+
+
+def describe_impact(counts):
+    """Describe only aggregate counts. Include neither row examples nor group labels."""
+    def number(field, label):
+        count = counts[field]
+        return f"{count} {label}" + ("" if count == 1 else "s")
+
+    if "duplicate_keys" in counts:
+        return (f"{number('duplicate_keys', 'duplicate key')} across {number('rows_in_duplicates', 'row')}. "
+                f"{number('rows_removed', 'row')} removed.")
+    if "new_missing" in counts:
+        return (f"{number('missing_before', 'missing value')} before recoding. "
+                f"{counts['new_missing']} newly missing, {counts['missing_after']} missing after recoding.")
+    groups = f" across {number('groups', 'group')}" if "groups" in counts else ""
+    return (f"{number('missing_cells_before', 'missing cell')}{groups} before cleaning. "
+            f"{counts['missing_cells_after']} still missing, {number('rows_removed', 'row')} removed.")
+
+
+def reviewed_effects(checks):
+    return [f"{item['workflow_step_id']} · {item['message']}" for item in checks
+            if item.get("impact") or item.get("code") == "METHOD_NOT_APPLICABLE"]
+
+
+def review_step(operation_id, spec, summary):
+    """Name the bound choice and describe the effect in the reviewer's vocabulary."""
+    info = present(operation_id, summary)
+    if operation_id.startswith("data."):
+        from ..data_operation_registry import get_data_operation
+
+        declaration = get_data_operation(operation_id)
+        if declaration and declaration.impact:
+            return info["name"], declaration.sentence(spec)
+    family = spec.get("model_family")
+    if family and spec.get("branches"):
+        label = model_label(family)
+        outcomes = list(dict.fromkeys(str(b["outcome"]) for b in spec["branches"] if b.get("outcome")))
+        if outcomes:
+            return str(label), f"Fit {label} for {', '.join(outcomes)}."
+        return str(label), f"Fit {label}."
+    if operation_id == "postestimation.margins":
+        location = "at the predictor means" if spec.get("at") == "means" else "averaged over the estimation sample"
+        variables = ", ".join(spec.get("variables") or [])
+        terms = f" for {variables}" if variables else ""
+        return info["name"], f"Estimate marginal effects{terms}, {location}."
+    return info["name"], info["blurb"]
+
+
 def present(operation_id: str, summary: str) -> dict[str, object]:
     """The catalog fields a person reads: title, one line, and group."""
     entry = PRESENTATION.get(operation_id)
@@ -263,3 +325,322 @@ def present(operation_id: str, summary: str) -> dict[str, object]:
         "group_label": _GROUP_LABEL[entry.group],
         "group_order": _GROUP_INDEX[entry.group],
     }
+
+
+def bounded_audit_content(payload: Mapping[str, Any]) -> str:
+    """Bound model-visible prose while retaining the complete structured audit."""
+    content = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    if len(content) <= 24_000:
+        return content
+    summary = {key:payload[key] for key in (
+        "proposal_id", "revision", "operation_id", "fingerprint", "status"
+    ) if key in payload}
+    summary["details_omitted"] = (
+        "Details exceed the conversation budget; full content remains in the review card and audit record."
+    )
+    return json.dumps(summary, ensure_ascii=False, sort_keys=True)
+
+
+def json_size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+
+STRING_MARKER = "… [truncated]"
+
+
+def _truncation_note(original: Any, projected: Any) -> str:
+    if isinstance(original, list) and isinstance(projected, list):
+        return f"kept {len(projected)} of {len(original)}"
+    return "shortened"
+
+
+def _is_empty_projection(value: Any) -> bool:
+    if isinstance(value, (Mapping, list)):
+        return not value
+    return isinstance(value, str) and value in {"", STRING_MARKER}
+
+
+def fit_entries(
+    entries: list[tuple[str, Any]],
+    budget: int,
+    *,
+    omitted_key: str,
+    truncated_key: str,
+    fixed: Mapping[str, Any] | None = None,
+    already_omitted: list[str] | None = None,
+) -> dict[str, Any]:
+    """Fit named sections into ``budget``, naming every section that was cut.
+
+    Sections small enough for an equal share are kept whole first, so a large
+    early section cannot crowd out a status flag after it. The remaining room
+    then goes to the large sections in order, each taking what is left: the
+    caller's order is its priority. A section that does not fit whole is
+    shortened or omitted, and the result says which, so the reader never takes
+    a cut section for an absent one.
+    """
+
+    order = [key for key, _ in entries]
+    share = budget // max(len(entries), 1)
+    kept: dict[str, Any] = {}
+    large = []
+    for key, item in entries:
+        size, key_size = json_size(item), json_size(key)
+        if size + key_size + 4 <= share:
+            kept[key] = item
+        else:
+            large.append((key, item, size, key_size))
+    omitted = [entry[0] for entry in large]
+    truncated: dict[str, str] = {}
+
+    def assemble() -> dict[str, Any]:
+        out: dict[str, Any] = dict(fixed or {})
+        out.update((key, kept[key]) for key in order if key in kept)
+        names = [*(already_omitted or []), *omitted]
+        if names or omitted_key in (fixed or {}):
+            out[omitted_key] = names
+        if truncated:
+            out[truncated_key] = dict(truncated)
+        return out
+
+    for key, item, size, key_size in large:
+        omitted.remove(key)
+        whole_room = budget - json_size(assemble()) - key_size - 2
+        if size <= whole_room:
+            kept[key] = item
+            continue
+        note_room = len(json.dumps({key: "kept 99999 of 99999"}, ensure_ascii=False)) + len(truncated_key) + 6
+        room = whole_room - note_room
+        projected = project_oversized(item, room) if room > 16 else None
+        if projected is None or _is_empty_projection(projected):
+            omitted.append(key)
+            continue
+        kept[key] = projected
+        truncated[key] = _truncation_note(item, projected)
+
+    result = assemble()
+    for key in reversed(order):
+        if json_size(result) <= budget:
+            break
+        if key in kept:
+            del kept[key]
+            truncated.pop(key, None)
+            omitted.append(key)
+            result = assemble()
+    return result
+
+
+def project_value(value: Any, budget: int) -> Any:
+    """Recursively keep a useful prefix of an oversized JSON value.
+
+    A mapping that loses keys or shortens values names them under
+    ``_omitted_keys`` and ``_truncated_keys``; a shortened list keeps a prefix
+    and its parent says how many items were kept.
+    """
+
+    return value if json_size(value) <= budget else project_oversized(value, budget)
+
+
+def project_oversized(value: Any, budget: int) -> Any:
+    if isinstance(value, Mapping):
+        return fit_entries(
+            [(str(key), item) for key, item in value.items()],
+            budget,
+            omitted_key="_omitted_keys",
+            truncated_key="_truncated_keys",
+        )
+    if isinstance(value, list):
+        projected: list[Any] = []
+        size = 2
+        for item in value:
+            room = budget - size - 2
+            if room <= 2:
+                break
+            candidate = project_value(item, room)
+            if projected and candidate is not item:
+                break
+            size += json_size(candidate) + (2 if projected else 0)
+            if size > budget:
+                break
+            projected.append(candidate)
+        return projected
+    if isinstance(value, str):
+        return str(value)[: max(0, budget - len(json.dumps(STRING_MARKER, ensure_ascii=False))) - 2] + STRING_MARKER
+    return value
+
+
+RESULT_VIEW_CHARS = 12_000
+LONG_LIST = 12
+_LIST_HEAD, _LIST_TAIL = 6, 2
+
+
+def _shorten_lists(value: Any) -> Any:
+    """Every key and scalar kept; only long lists shortened, saying how long they were."""
+
+    if isinstance(value, Mapping):
+        return {key: _shorten_lists(item) for key, item in value.items()}
+    if isinstance(value, list):
+        if len(value) > LONG_LIST:
+            return {"_shortened_list": {"length": len(value), "first": _shorten_lists(value[:_LIST_HEAD]),
+                                        "last": _shorten_lists(value[-_LIST_TAIL:])}}
+        return [_shorten_lists(item) for item in value]
+    return value
+
+
+def result_view(payload: Mapping[str, Any], *, budget: int = RESULT_VIEW_CHARS) -> str:
+    """Keep estimates and short tables intact. Mark omitted results and link their stored evidence."""
+
+    view = _shorten_lists(payload)
+    text = json.dumps(view, ensure_ascii=False, sort_keys=True)
+    if len(text) <= budget and view == payload:
+        return text
+    note = ("Workbench: this result was shortened for the conversation (long lists show their first and last "
+            "items and their length). The full result is on record: read an artifact with "
+            "inspect_operation_artifact and its artifact_id.\n")
+    if len(text) > budget - len(note):
+        text = json.dumps(project_value(view, budget - len(note)), ensure_ascii=False, sort_keys=True)
+    return note + text
+
+
+RESULT_READS = frozenset({
+    "inspect_result_summary", "inspect_diagnostics", "inspect_statistical_evidence", "inspect_time_series_summary",
+    "inspect_project_model_coefficients", "inspect_project_statistical_evidence", "inspect_operation_artifact",
+    "inspect_notebook_workflow_results", "inspect_project_notebook_workflow_results", "inspect_artifact_preview",
+    "inspect_project_model_figure_evidence", "inspect_project_linear_interaction_effects",
+    "inspect_project_coefficient_transforms", "read_reports", "inspect_completed_operations", "check_model_claims",
+})
+
+
+def workflow_receipt_owner(receipt):
+    """Return the enclosing id, None for legacy absence, or an invalid empty id on disagreement."""
+    from ..repository.operation_records import result_conflict
+
+    operation = receipt.get("operation")
+    nested = operation if isinstance(operation, Mapping) else {}
+    if result_conflict(receipt) or result_conflict(nested):
+        return ""
+    if "operation_record_id" not in receipt and "record_id" not in nested:
+        return None
+    record = receipt.get("operation_record_id", nested.get("record_id"))
+    return record if isinstance(record, str) and nested.get("record_id", record) == record else ""
+
+
+def workflow_record_id(step, owner=None):
+    """Require every declared step, read and enclosing operation id to agree."""
+    scope = step.get("read_with", {})
+    if not isinstance(scope, Mapping):
+        return None
+    record = step.get("operation_record_id", scope.get("operation_record_id"))
+    if (isinstance(record, str) and record and scope.get("operation_record_id", record) == record
+            and (owner is None or owner == record)):
+        return record
+    return None
+
+
+def checked_workflow_step(step, owner=None):
+    """Keep legacy receipts without ids, withhold any contradictory result before publication."""
+    if not isinstance(step, Mapping):
+        return step
+    from ..repository.operation_records import result_conflict
+
+    if result_conflict(step) and any(step.get(k) for k in ("artifacts", "model_estimates", "research", "model_branches")):
+        return {"step_id": step.get("step_id"), "status": "unverified",
+                "reason": "Inspect the incomplete step before using results."}
+    scope = step.get("read_with", {})
+    record = workflow_record_id(step, owner)
+    if owner == "" or record is None and ("operation_record_id" in step or not isinstance(scope, Mapping)
+                                          or "operation_record_id" in scope):
+        return {"step_id": step.get("step_id"), "status": "unverified",
+                "reason": "Conflicting operation identities. Inspect the completed operation again."}
+    from .model_evidence import conflicting_model_sources
+
+    if conflicting_model_sources(step.get("model_estimates"), step.get("model_branches")):
+        view = {k: step[k] for k in ("step_id", "operation_id", "artifacts_without_result_view") if k in step}
+        return {**view, "status": "unverified", "reason": "Model source references disagree. Read the named models again."}
+    record = record or owner
+    artifacts = step.get("artifacts")
+    if isinstance(artifacts, list):
+        for item in artifacts:
+            if not isinstance(item, Mapping):
+                continue
+            ref = item.get("evidence_ref")
+            unavailable = item.get("available", True) is not True and item.get("result") is not None
+            if unavailable or isinstance(ref, Mapping) and (
+                    record and ref.get("operation_record_id", record) != record
+                    or any(k in item and ref.get(k, item[k]) != item[k] for k in ("artifact_id", "artifact_type"))):
+                view = {k: step[k] for k in ("step_id", "operation_id", "artifacts_without_result_view") if k in step}
+                return {**view, "status": "unverified", "reason": "Inspect the registered artifact again."}
+    return step
+
+
+def result_runs(receipt, owner=None):
+    """Resolve public receipt coordinates only, never infer ownership from the currently selected node."""
+    from ..repository.operation_records import workflow_step_states
+    from .model_evidence import model_runs
+
+    def mappings(items):
+        return (item for item in (items if isinstance(items, (list, tuple)) else ()) if isinstance(item, Mapping))
+
+    if not isinstance(receipt, Mapping):
+        return []
+    declared = receipt.get("run_ids")
+    runs = list(declared) if isinstance(declared, (list, tuple)) else []
+    for step in mappings(receipt.get("results")):
+        scope = step.get("read_with")
+        base = (scope.get("owner_run_id") if isinstance(scope, Mapping) else None) or owner
+        runs.extend(b.get("run_id") for b in mappings(step.get("model_branches")))
+        runs.extend(model_runs(step.get("model_estimates")))
+        for item in mappings(step.get("artifacts")):
+            ref = item.get("evidence_ref")
+            if "result" in item:
+                runs.append((ref.get("source_run_id") if isinstance(ref, Mapping) else None) or base)
+        if not step.get("model_branches") and not step.get("artifacts") and not step.get("model_estimates"):
+            runs.append(base)
+    if isinstance(receipt.get("workflow_state"), Mapping):
+        for state in workflow_step_states(receipt).values():
+            if isinstance(state, Mapping):
+                runs.extend(b.get("run_id") for b in mappings(state.get("model_branches")))
+    for table in (receipt, receipt.get("model_estimates")):
+        runs.extend(model_runs(table))
+    known = list(dict.fromkeys(r for r in runs if isinstance(r, str) and r))
+    fallback = (receipt.get("produced_run_id") or receipt.get("child_run_id") or receipt.get("run_id")
+                or receipt.get("owner_run_id") or owner or receipt.get("conversation_head_run_id")
+                or receipt.get("active_head_run_id"))
+    return known or ([fallback] if isinstance(fallback, str) and fallback else [])
+
+
+def project_verified_research(content, payload):
+    """Keep one readable result and its original artifact address in a guarded tool reply."""
+    if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(content, str):
+        return content
+    output = payload.get("output")
+    if not isinstance(output, dict) or output.get("executed") is not True or not output.get("results"):
+        return content
+    try:
+        step, = output["results"]
+        if step["status"] != "completed" or not step.get("research"):
+            return content
+        artifact, = step["artifacts"]
+        ref = artifact["evidence_ref"]
+        value = artifact["result"]
+        receipt = step["research"]
+        address = step["read_with"]
+        expected = [address["owner_run_id"] + ":" + artifact["artifact_id"]]
+        if (output["operation"]["status"] != "completed" or ref["artifact_id"] != artifact["artifact_id"]
+                or ref["operation_record_id"] != output["operation"]["record_id"]
+                or ref["operation_record_id"] != address["operation_record_id"]
+                or not re.fullmatch("[a-f0-9]{64}", ref["sha256"])
+                or value["operation_id"] != step["operation_id"] or value.get("_omitted_item_count")
+                or not isinstance(value["results"], list) or len(value["results"]) != 1
+                or set(value["source_columns"]) != set(receipt["columns"])
+                or not receipt["results"] or any(r["refs"] != expected for r in receipt["results"])):
+            return content
+        original = json.loads(content)
+        if original != payload:
+            return content
+        result = original["output"]["results"][0]["artifacts"][0]["result"]
+        del result["results"]
+        result["results_omitted"] = 1
+        result["read_with"] = "See research.results or inspect_operation_artifact with artifact_id."
+        return json.dumps(original, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return content

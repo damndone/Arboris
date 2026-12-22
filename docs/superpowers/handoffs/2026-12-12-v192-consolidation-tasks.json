@@ -1,0 +1,130 @@
+{
+  "handoff_id": "2026-12-12-v192-consolidation",
+  "always_allowed": [
+    ".agent/devlines/v1-9-2/events.jsonl*",
+    "docs/superpowers/plans/2026-12-12-v192-consolidation.md"
+  ],
+  "tasks": [
+    {
+      "id": "Q107",
+      "priority": "P0",
+      "title": "Consolidate redundant code and remove only regenerable inactive caches",
+      "allowed_paths": [
+        "backend/workbench/econometrics/diagnostics.py",
+        "backend/workbench/data_operations/casts.py",
+        "backend/workbench/agent/completion.py",
+        "backend/workbench/agent/core_parts/finish.py",
+        "backend/workbench/agent/orchestration_operation_handler.py",
+        "tests/test_v192_agent_prefetch_*.py"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "git diff --check 65b56320 HEAD && python3 -B scripts/repo_evidence_budget.py"
+        }
+      ]
+    },
+    {
+      "id": "Q108",
+      "priority": "P0",
+      "title": "Cover flat and nested replay storage and prevent lifecycle drift with lint",
+      "allowed_paths": [
+        "scripts/storage_guard.py",
+        "scripts/agent_eval/replay_retention.py",
+        "scripts/lint_rules.py",
+        "tests/test_lint_rules.py",
+        "tests/test_replay_retention.py",
+        "tests/test_storage_guard.py"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "{python} -B scripts/lint_rules.py"
+        }
+      ]
+    },
+    {
+      "id": "Q109",
+      "priority": "P1",
+      "title": "Share research capability resolution, tool visibility and operation states across clients",
+      "allowed_paths": [
+        "backend/workbench/research_*.py",
+        "backend/workbench/mcp_server.py",
+        "backend/workbench/agent/context_tools_support/registration.py",
+        "backend/workbench/agent/context_tools_support/workflow_results.py",
+        "backend/workbench/agent/operation_outcome.py",
+        "backend/workbench/agent/operation_records.py",
+        "backend/workbench/agent/operations.py",
+        "backend/workbench/agent/orchestration_tools.py",
+        "backend/workbench/agent/progressive.py",
+        "backend/workbench/agent/plan_preflight.py",
+        "backend/workbench/services/manual_operations.py",
+        "tests/test_research*.py",
+        "tests/test_mcp_research*.py",
+        "tests/test_progressive_disclosure.py",
+        "tests/test_agent_operation_outcome.py"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "{python} -B scripts/devline_control.py verify --line v1-9-2"
+        }
+      ]
+    }
+  ],
+  "progress": {
+    "Q107": {
+      "status": "done",
+      "commits": [
+        "06fca3ec",
+        "34d30ecd",
+        "287275cd",
+        "1f68f69b"
+      ],
+      "test_changes": [
+        {
+          "path": "tests/test_v192_agent_prefetch_fit_continuation.py",
+          "reason": "Keep the same tests and decorators next to the shared inspection or address fixtures. Verified AST equality."
+        },
+        {
+          "path": "tests/test_v192_agent_prefetch_inspection.py",
+          "reason": "Keep the same tests and decorators next to the shared inspection or address fixtures. Verified AST equality."
+        },
+        {
+          "path": "tests/test_v192_agent_prefetch_model_read.py",
+          "reason": "Keep the same tests and decorators next to the shared inspection or address fixtures. Verified AST equality."
+        },
+        {
+          "path": "tests/test_v192_agent_prefetch_two_period_address.py",
+          "reason": "Keep the same tests and decorators next to the shared inspection or address fixtures. Verified AST equality."
+        }
+      ],
+      "results": "Removed unused diagnostic implementations and redundant reads. One cast writer. Focused passes 28, 67, 38, 26, 38 with overlap. Removed 16601 regenerable files only. See results.log."
+    },
+    "Q108": {
+      "status": "done",
+      "commits": [
+        "34d30ecd"
+      ],
+      "test_changes": [
+        {
+          "path": "tests/test_lint_rules.py",
+          "reason": "Exercise duplicate implementations and unused imports."
+        },
+        {
+          "path": "tests/test_storage_guard.py",
+          "reason": "Check registered replay layouts and separate source cache reporting."
+        }
+      ],
+      "results": "32 checks passed. Extra 659456 bytes detected by the new coverage. Historical metadata mismatch kept original inputs."
+    },
+    "Q109": {
+      "status": "done",
+      "commits": [
+        "34d30ecd",
+        "81a2b55a"
+      ],
+      "results": "169 checks passed. Catalog, roles, detailed bindings and named designs unchanged. All 7 tool outcomes match the previous offline replay. Four refusals remain. No new live score."
+    }
+  }
+}

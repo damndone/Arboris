@@ -25,6 +25,7 @@ from ....contracts.model.quantile_regression import QuantileRegressionRequest
 from ....contracts.model.survival import SurvivalCoxRequest
 from ....contracts.common.envelope import ContractError as TypedContractError
 from ....contracts.model.inference_kernel import kernel_from_fitted
+from ....data_v2 import complete_case_mask, group_slices
 from ....model_options import ModelOptionsContract
 from ...inference_kernels import record_inference_kernel
 from ...registry import ModelHandler, ModelOptionsValidationError
@@ -132,19 +133,22 @@ def validate_quantile_options(options: Mapping[str, Any]) -> None:
         raise ModelOptionsValidationError("QUANTILE_REQUEST_INVALID", f"quantile_regression request rejected: {exc}") from exc
 
 
-def _frame(ctx: Any, y: str, x: list[str], extra: list[str] | None = None) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+def _frame(
+    ctx: Any, y: str, x: list[str], extra: list[str] | None = None,
+) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame, np.ndarray]:
     frame = ctx.data.frame
     extra_columns = list(extra or [])
     missing = [column for column in [y, *x, *extra_columns] if column not in frame.columns]
     if missing:
         raise ValueError(f"MODEL_INPUT_COLUMN_MISSING: {', '.join(missing)}")
-    selected = frame[list(dict.fromkeys([y, *x, *extra_columns]))].copy()
-    selected = selected.dropna(axis=0, how="any")
+    selected = frame[list(dict.fromkeys([y, *x, *extra_columns]))]
+    keep = complete_case_mask(selected)
+    selected = selected.iloc[keep]
     if len(selected) < max(20, len(x) + 5):
         raise ValueError("MODEL_INPUT_TOO_SMALL_FOR_MODEL_FAMILY")
     target = selected[y]
     exog = selected[x].apply(pd.to_numeric, errors="raise")
-    return selected, target, exog
+    return selected, target, exog, keep
 
 
 def _json_safe(value: Any) -> Any:
@@ -251,8 +255,7 @@ def _marginal_probability_effects(model: Any, params: Any, exog: pd.DataFrame, n
     return rows
 
 
-def _ordered_categories(target: pd.Series, options: Mapping[str, Any]) -> list[str]:
-    raw = target.astype(str)
+def _ordered_categories(target: pd.Series, raw: pd.Series, options: Mapping[str, Any]) -> list[str]:
     observed = set(raw.unique().tolist())
     requested = options.get("outcome_order")
     if requested is not None:
@@ -279,15 +282,29 @@ def _record_kernel(ctx: Any, fitted: Any, *, model_id: str, model_type: str, nob
         record_inference_kernel(ctx, kernel)
 
 
+def _probability_columns(probabilities, model_categories):
+    """Keep each fitted probability column bound to its internal category, regardless of public order."""
+    return dict(zip(model_categories, probabilities.T, strict=True))
+
+
+def _ordinal_probability_rows(probabilities, categories):
+    rows = native_io.column_records(_probability_columns(probabilities, categories), null_nonfinite=True)
+    for index, row in enumerate(rows):
+        rows[index] = {"row": index, "probabilities": row}
+    return rows
+
+
 def fit_ordinal(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     from statsmodels.miscmodels.ordinal_model import OrderedModel
 
-    frame, target, exog = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
+    frame, target, exog, _ = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
     options = dict(ctx.artifacts.get("_model_options") or {})
-    categories = _ordered_categories(target, options)
+    labels = target.astype(str)
+    categories = _ordered_categories(target, labels, options)
     if len(categories) < 3:
         raise ValueError("ORDINAL_OUTCOME_REQUIRES_AT_LEAST_THREE_ORDERED_LEVELS")
-    codes = pd.Categorical(target.astype(str), categories=categories, ordered=True).codes
+    codes = pd.Categorical(labels, categories=categories, ordered=True).codes
+    del labels
     link = str(options.get("link", "logit"))
     model = OrderedModel(codes, exog, distr=link)
     fitted = model.fit(method=str(options.get("optimizer", "bfgs")), maxiter=int(options.get("maxiter", 500)), disp=False)
@@ -341,7 +358,7 @@ def fit_ordinal(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "link": link,
         "coefficients": coefficient_map,
         "odds_ratios": odds_ratios,
-        "predicted_probabilities": [{"row": int(index), "probabilities": {category: _json_safe(probabilities[index, pos]) for pos, category in enumerate(categories)}} for index in range(len(probabilities))],
+        "predicted_probabilities": _ordinal_probability_rows(probabilities, categories),
         "marginal_effects": _marginal_probability_effects(model, fitted.params, exog, slope_names, categories),
         "diagnostic_artifacts": ["diagnostics_ordinal_logit_1"],
         "validation": _validation_metadata("ordinal_logit"),
@@ -379,8 +396,9 @@ def _parallel_lines(
 def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     from statsmodels.discrete.discrete_model import MNLogit
 
-    frame, target, exog_raw = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
-    outcome_levels = sorted(target.astype(str).unique().tolist())
+    frame, target, exog_raw, _ = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
+    labels = target.astype(str)
+    outcome_levels = sorted(labels.unique().tolist())
     if len(outcome_levels) < 3:
         raise ValueError("MULTINOMIAL_OUTCOME_REQUIRES_AT_LEAST_THREE_LEVELS")
     options = dict(ctx.artifacts.get("_model_options") or {})
@@ -396,7 +414,8 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     # Keep the public outcome order stable, but put the declared reference first
     # in the private coding order so coefficient labels and probabilities agree.
     model_categories = [base_category] + [category for category in outcome_levels if category != base_category]
-    category_codes = pd.Categorical(target.astype(str), categories=model_categories, ordered=False).codes
+    category_codes = pd.Categorical(labels, categories=model_categories, ordered=False).codes
+    del labels
     exog = sm.add_constant(exog_raw, has_constant="add")
     fitted = MNLogit(category_codes, exog).fit(disp=False, maxiter=int(options.get("maxiter", 500)))
     params = np.asarray(fitted.params, dtype=float)
@@ -434,7 +453,7 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
                 "ci_lower": _exp_or_none(ci_lower),
                 "ci_upper": _exp_or_none(ci_upper),
             }
-    probabilities = np.asarray(fitted.predict(exog), dtype=float)
+    probabilities = _probability_columns(np.asarray(fitted.predict(exog), dtype=float), model_categories)
     margeff = fitted.get_margeff(at="overall").summary_frame()
     marginal_effects = _json_safe(margeff.reset_index().to_dict(orient="records"))
     primary = {
@@ -448,10 +467,7 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "base_category": base_category,
         "coefficients": coefficients,
         "relative_risk_ratios": rrr,
-        "predicted_probabilities": {
-            category: [_json_safe(row[model_categories.index(category)]) for row in probabilities]
-            for category in outcome_levels
-        },
+        "predicted_probabilities": {category: _json_safe(probabilities[category]) for category in outcome_levels},
         "marginal_effects": marginal_effects,
         "diagnostic_artifacts": ["diagnostics_multinomial_logit_1"],
         "validation": _validation_metadata("multinomial_logit"),
@@ -493,24 +509,31 @@ def _survival_curve(
     status: np.ndarray,
     group: np.ndarray | None = None,
     entry: np.ndarray | None = None,
+    group_levels: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     from statsmodels.duration.survfunc import SurvfuncRight
 
     if group is None:
-        groups = [("all", np.ones(len(time), dtype=bool))]
+        groups = [("all", slice(None))]
     else:
-        groups = [(str(value), group == value) for value in np.unique(group)]
+        levels = np.unique(group) if group_levels is None else group_levels
+        if len(levels) > np.dtype(np.intp).itemsize and (
+            group.dtype.kind in "fiubUS" or pd.api.types.infer_dtype(group, skipna=False) == "string"
+        ) and not pd.isna(levels).any():
+            positions, offsets = group_slices(np.searchsorted(levels, group), len(levels))
+            groups = ((str(value), positions[offsets[i]:offsets[i + 1]]) for i, value in enumerate(levels))
+        else:
+            groups = ((str(value), group == value) for value in levels)
     curves: list[dict[str, Any]] = []
-    for label, mask in groups:
-        group_entry = entry[mask] if entry is not None else None
-        group_time = time[mask]
-        curve = SurvfuncRight(group_time, status[mask], entry=group_entry)
+    for label, rows in groups:
+        group_entry = entry[rows] if entry is not None else None
+        group_time = time[rows]
+        curve = SurvfuncRight(group_time, status[rows], entry=group_entry)
         points = np.asarray(curve.surv_times)
-        curves.extend(
-            {"group": label, "time": _json_safe(point), "survival": _json_safe(probability), "n_at_risk": at_risk}
-            for point, probability, at_risk in zip(
-                points.tolist(), np.asarray(curve.surv_prob).tolist(), _at_risk_counts(points, group_time, group_entry).tolist(), strict=True)
-        )
+        curves.extend(native_io.column_records({
+            "group": label, "time": points, "survival": np.asarray(curve.surv_prob),
+            "n_at_risk": _at_risk_counts(points, group_time, group_entry),
+        }, null_nonfinite=True))
     return curves
 
 
@@ -526,7 +549,7 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         extra_columns.append(str(options["group_column"]))
     if options.get("entry_column"):
         extra_columns.append(str(options["entry_column"]))
-    frame, _target, exog = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"], extra_columns)
+    frame, _target, exog, keep = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"], extra_columns)
     duration = pd.to_numeric(frame[ctx.artifacts["_normalized_y"]], errors="raise").to_numpy(dtype=float)
     raw_status = pd.to_numeric(frame[event_column], errors="raise").to_numpy(dtype=float)
     if not np.isfinite(duration).all() or (duration <= 0).any():
@@ -558,16 +581,13 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     event_axis = duration[event_mask]
     event_times, event_counts = np.unique(event_axis, return_counts=True)
     censored_sorted = np.sort(duration[~event_mask])
-    risk_set = [
-        {"time": point, "at_risk": at_risk, "events": events, "censored": censored}
-        for point, at_risk, events, censored in zip(
-            event_times.tolist(),
-            _at_risk_counts(event_times, duration, entry).tolist(),
-            event_counts.tolist(),
-            (np.searchsorted(censored_sorted, event_times, "right") - np.searchsorted(censored_sorted, event_times, "left")).tolist(),
-            strict=True)
-    ]
+    risk_set = native_io.column_records({
+        "time": event_times, "at_risk": _at_risk_counts(event_times, duration, entry),
+        "events": event_counts,
+        "censored": np.searchsorted(censored_sorted, event_times, "right") - np.searchsorted(censored_sorted, event_times, "left"),
+    })
     log_rank: dict[str, Any] = {"status": "not_requested"}
+    group_levels = None
     if group is not None:
         group_levels = np.unique(group)
         if len(group_levels) == 2:
@@ -602,7 +622,7 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
             "event_column": event_column,
             "entry_column": str(options["entry_column"]) if options.get("entry_column") else None,
         },
-        "kaplan_meier": _survival_curve(duration, status, group, entry),
+        "kaplan_meier": _survival_curve(duration, status, group, entry, group_levels),
         "log_rank": log_rank,
         "risk_set": risk_set,
         "schoenfeld": schoenfeld,
@@ -628,14 +648,12 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     design = exog.to_numpy(dtype=float)
     ph = ph_score_test(duration, status, design, fitted.params,
                        names, ties=str(options.get('ties', 'breslow')), entry=entry)
-    required = [ctx.artifacts['_normalized_y'], *ctx.artifacts['_normalized_x'], *extra_columns]
-    retained = np.flatnonzero(ctx.data.frame[list(dict.fromkeys(required))].notna().all(axis=1))
     publish_completion_evidence(ctx, env, primary,
         point_definition={'family': 'survival_cox', 'names': names, 'time': array_fingerprint(duration),
                           'event': array_fingerprint(status), 'design': array_fingerprint(design),
                           'entry': None if entry is None else array_fingerprint(entry),
                           'ties': options.get('ties', 'breslow')},
-        retained_positions=retained, diagnostics={'proportional_hazards': ph},
+        retained_positions=np.flatnonzero(keep), diagnostics={'proportional_hazards': ph},
         diagnostic_artifact_ids=['survival_evidence'])
     _record_kernel(ctx, fitted, model_id="survival_cox_1", model_type="survival_cox", nobs=int(len(frame)), names=names)
     return "survival_cox_1", primary, None
@@ -644,7 +662,7 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
 def fit_quantile(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     from statsmodels.regression.quantile_regression import QuantReg
 
-    frame, target, exog_raw = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
+    frame, target, exog_raw, _ = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
     options = dict(ctx.artifacts.get("_model_options") or {})
     quantiles = sorted(float(q) for q in options.get("quantiles", [0.25, 0.5, 0.75]))
     exog = sm.add_constant(exog_raw, has_constant="add")

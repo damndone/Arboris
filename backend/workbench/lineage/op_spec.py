@@ -1,28 +1,13 @@
-"""Per-stage op_spec extraction for the lineage op-layer (Loop 2A.3).
-
-`op_spec_for_stage` returns the STABLE structural spec for one cacheable stage:
-the subset of POST-/runs form params (plus, where relevant, the RNG seed) that
-the stage actually consumes. This dict feeds `node_hash` (hashing.py), so it must
-be deterministic and free of volatile fields (run_id, started_at, paths, times).
-
-The critical invariant: `model_type` lives ONLY in `estimation` (and flows
-downstream to `diagnostics`), so an upstream stage's op_spec is unaffected by a
-model swap and stays cache-hittable.
-
-This module is the extraction function + its partition only; it is NOT wired into
-the orchestrator in this loop. The partition's completeness is byte-identical
-validated in later loops (2A.5/2A.6).
-"""
+"""Stable inputs consumed at each lineage stage, excluding volatile execution details."""
 from __future__ import annotations
 
 from typing import Any
 
-# Per-stage consumed form keys. A stage absent from this map (or mapped to an
-# empty list) consumes no form keys and gets a stable, model-independent op_spec.
-# Add a future stage by adding one entry here; add to _SEED_CONSUMING_STAGES if it
-# may consume RNG.
+from ..engine.imputation_registry import imputation_settings
+from ..run_request import DESIGN_FIELDS, PREDICTION_FIELDS, TREATMENT_FIELDS
+
+
 STAGE_FORM_KEYS: dict[str, list[str]] = {
-    # Stages that consume NO form keys (stable, model_type-independent):
     "source": [],
     "cleaning": [],
     "profile": [],
@@ -59,10 +44,13 @@ STAGE_FORM_KEYS: dict[str, list[str]] = {
     ],
 }
 
-# Per-stage consumed CONFIG keys (from the WorkbenchConfig, not the form). A stage
-# that may consume RNG MUST include its seed; imputation also consumes the MICE
-# hyper-params, which therefore MUST enter its node_hash (else a hyper-param change
-# would stale-hit the materialized MICE cache — R1 cache poisoning).
+_ADDITIONAL_KEYS = {
+    "source": ("labels", "sheet_name", "transpose"),
+    "estimation": (*DESIGN_FIELDS, *TREATMENT_FIELDS, "cs_cluster_var", "honest_did", "focal_x", "primary_estimand"),
+    "diagnostics": tuple(key for key in PREDICTION_FIELDS if key not in STAGE_FORM_KEYS["diagnostics"]),
+    "report": ("statistical_tests",),
+}
+
 _STAGE_CONFIG_KEYS: dict[str, list[str]] = {
     "imputation": [
         "random_seed", "imputation_method", "imputation_m",
@@ -72,26 +60,12 @@ _STAGE_CONFIG_KEYS: dict[str, list[str]] = {
 }
 
 
-def op_spec_for_stage(
-    stage_name: str,
-    *,
-    form: dict[str, Any],
-    config: dict[str, Any],
-) -> dict[str, Any]:
-    """Return the stable structural op_spec for `stage_name`.
+def requested_imputation(form, config):
+    return imputation_settings(form.get("imputation"), config.get("imputation_method", ""), config.get("imputation_m", 5))
 
-    Args:
-        stage_name: pipeline stage identifier.
-        form: flat dict of POST-/runs form params.
-        config: dict containing at least ``random_seed``.
 
-    Rules:
-        - Only keys PRESENT in ``form`` are included (missing key -> omitted, never
-          injected as None).
-        - Seed-consuming stages additionally carry ``random_seed`` from ``config``.
-        - Volatile fields (run_id, started_at, paths/times) are NEVER included.
-        - Unknown ``stage_name`` -> ``{}`` (safe default).
-    """
+def op_spec_for_stage(stage_name: str, *, form: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """Keep historical hashes when no optional input changes stage behavior."""
     consumed_keys = STAGE_FORM_KEYS.get(stage_name)
     if consumed_keys is None:
         return {}
@@ -99,6 +73,15 @@ def op_spec_for_stage(
     op_spec: dict[str, Any] = {
         key: form[key] for key in consumed_keys if key in form
     }
+
+    for key in _ADDITIONAL_KEYS.get(stage_name, ()):
+        value = form.get(key)
+        if value or (stage_name == "diagnostics" and value is not None and value != ""):
+            op_spec[key] = value
+
+    if stage_name == "imputation" and requested_imputation(form, config)[0] == "mice":
+        op_spec.update({key: form[key] for key in ("y", "x") if key in form})
+        op_spec["cache_schema"] = 2
 
     for ckey in _STAGE_CONFIG_KEYS.get(stage_name, []):
         if ckey in config:

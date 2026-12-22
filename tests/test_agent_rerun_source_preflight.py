@@ -69,6 +69,7 @@ def test_noneditable_target_refusal_precedes_upload_reads(tmp_path, monkeypatch)
         pytest.fail('A rejected target must not read its saved data')
 
     monkeypatch.setattr(orchestration_proposals, '_require_editable_rerun_target', refuse_target)
-    monkeypatch.setattr(orchestration_proposals, 'read_run_inputs', forbid_read)
+    from workbench.services import rerun_service
+    monkeypatch.setattr(rerun_service, 'read_run_inputs', forbid_read)
     with pytest.raises(ToolVisibleError, match='MODEL_RERUN_TARGET_NOT_EDITABLE'):
         runtime._preflight_model_rerun_declarations({'target': {'run_id': 'source'}})

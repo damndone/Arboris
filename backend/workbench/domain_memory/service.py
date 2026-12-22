@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
 from .candidate_store import MemoryCandidateStore
+from .conflicts import ConflictDetector, ConflictStore
 from .contracts import DomainMemoryApprovalRecord, DomainMemoryContentRevision, DomainMemoryValidityRecord, MemoryCandidate
 from .preferences import DomainMemoryPreferences, DomainMemoryRequestOverride, EffectiveDomainMemoryPreferences, resolve_preferences
 from .retrieval import DomainMemoryRetrieval, retrieve_domain_memory
@@ -56,25 +57,85 @@ class DomainMemoryService:
             raise DomainMemoryServiceError("DOMAIN_MEMORY_DISABLED: iteration is off")
         if not candidate.scope.exact_match(self.store.scope):
             raise DomainMemoryServiceError("DOMAIN_MEMORY_SCOPE_MISMATCH")
+        if candidate.revision != 1 or candidate.status not in self.candidate_store.initial:
+            raise DomainMemoryServiceError("DOMAIN_MEMORY_APPROVAL_REQUIRED")
         return self.candidate_store.append(candidate)
 
+    def review_queue(self, requester: MemoryScope) -> tuple[MemoryCandidate, ...]:
+        if not self.store.scope.exact_match(requester) or not self.candidate_store.scope.exact_match(requester):
+            raise DomainMemoryServiceError("DOMAIN_MEMORY_SCOPE_MISMATCH")
+        with self.candidate_store.review() as (latest, _):
+            if not latest:
+                return ()
+            snapshot = self.store.snapshot()
+            queue = []
+            for key in sorted(latest):
+                item = latest[key]
+                memory_id = "memory-" + key
+                approval = snapshot.approvals.get(memory_id)
+                if item.status == "proposed" or item.status == "needs_review" and approval is None:
+                    queue.append(item)
+                elif approval and item.status in {"needs_review", "approved"}:
+                    validity = snapshot.latest_validity(memory_id)
+                    if validity is None or item.status == "needs_review" and validity.state == "active":
+                        queue.append(replace(item, status="approved"))
+            return tuple(queue)
+
     def approve_candidate(
-        self, candidate_id: str, *, expected_revision: int, approver_id: str, approved_at: str,
-        review_after: str, global_preferences: DomainMemoryPreferences, override: DomainMemoryRequestOverride | None = None,
+        self, candidate_id: str, *, expected_revision: int, approver_id: str, approved_at: str | None,
+        review_after: str | None, global_preferences: DomainMemoryPreferences, override: DomainMemoryRequestOverride | None = None,
+        conflict_store: ConflictStore | None = None, resolve_conflicts: bool = False,
     ) -> CandidateApprovalResult:
         self.effective_preferences(global_preferences, override)
-        pending = [item for item in self.candidate_store.pending(self.store.scope) if item.candidate_id == candidate_id]
-        if not pending:
-            raise DomainMemoryServiceError("DOMAIN_MEMORY_CANDIDATE_NOT_PENDING")
-        candidate = pending[0]
-        if candidate.revision != expected_revision:
-            raise DomainMemoryServiceError("DOMAIN_MEMORY_CANDIDATE_STALE")
-        if candidate.status != "needs_review":
+        with self.candidate_store.review() as (latest, decide):
+            candidate = latest.get(candidate_id)
+            if candidate is None or candidate.status in {"rejected", "expired"}:
+                raise DomainMemoryServiceError("DOMAIN_MEMORY_CANDIDATE_NOT_PENDING")
+            if not candidate.scope.exact_match(self.store.scope):
+                raise DomainMemoryServiceError("DOMAIN_MEMORY_SCOPE_MISMATCH")
+            retry = candidate.status == "approved"
+            resume = approved_at is None and review_after is None
+            if type(expected_revision) is not int or candidate.revision != expected_revision + int(retry and not resume):
+                raise DomainMemoryServiceError("DOMAIN_MEMORY_CANDIDATE_STALE")
+            if not retry and candidate.status != "needs_review":
+                raise DomainMemoryServiceError("DOMAIN_MEMORY_APPROVAL_REQUIRED")
+            with self.store.transaction() as (snapshot, append):
+                result = self._prepare_approval(candidate, snapshot, approver_id, approved_at, review_after)
+                memory_id = result.content.memory_id
+                current = snapshot.approvals.get(memory_id)
+                if (current or retry or resume) and current != result.approval:
+                    raise DomainMemoryServiceError("DOMAIN_MEMORY_CANDIDATE_STALE")
+                validity = snapshot.latest_validity(memory_id)
+                if validity:
+                    if retry or validity != result.validity:
+                        raise DomainMemoryServiceError("DOMAIN_MEMORY_CANDIDATE_STALE")
+                    decide(replace(candidate, revision=candidate.revision + 1, status="approved"))
+                    return result
+                conflicts = ConflictDetector.detect(candidate, snapshot.approved_contents(active_only=True))
+                if conflicts and (not conflict_store or not conflict_store.resolve(conflicts, confirmed=resolve_conflicts is True)):
+                    raise DomainMemoryServiceError("DOMAIN_MEMORY_CONFLICT_REVIEW_REQUIRED")
+                append(("memory_content", result.content), ("memory_approval", result.approval))
+                if not retry:
+                    decide(replace(candidate, revision=candidate.revision + 1, status="approved"))
+                append(("memory_validity", result.validity))
+                return result
+
+    @staticmethod
+    def _prepare_approval(candidate, snapshot, approver_id, approved_at, review_after):
+        memory_id = "memory-" + candidate.candidate_id
+        current = snapshot.approvals.get(memory_id)
+        latest = snapshot.latest.get(memory_id)
+        if approved_at is None and review_after is None and current:
+            approved_at, review_after = current.approved_at, latest.review_after
+        if not approved_at or not review_after:
             raise DomainMemoryServiceError("DOMAIN_MEMORY_APPROVAL_REQUIRED")
-        history = [item for item in self.store.list_content() if item.memory_id == "memory-" + candidate.candidate_id]
-        revision = max((item.revision for item in history), default=0) + 1
+        if current:
+            if latest.revision != current.content_revision:
+                raise DomainMemoryServiceError("DOMAIN_MEMORY_CANDIDATE_STALE")
+            current = snapshot.grants.get(current.supersedes_approval_ref)
+        revision = latest.revision if latest else 1
         content = DomainMemoryContentRevision(
-            memory_id="memory-" + candidate.candidate_id, revision=revision, scope=candidate.scope,
+            memory_id=memory_id, revision=revision, scope=candidate.scope,
             domain_tags=candidate.domain_tags, memory_kind=candidate.memory_kind,
             applicability_predicates=candidate.applicability_predicates, compact_lesson=candidate.compact_lesson,
             recommended_effect_kind=candidate.recommended_effect_kind, recommended_target_refs=candidate.recommended_target_refs,
@@ -83,8 +144,8 @@ class DomainMemoryService:
             apply_mode=candidate.apply_mode, vocabulary_version=candidate.vocabulary_version,
             verifier=candidate.verifier, last_validated_at=candidate.last_validated_at, expires_at=candidate.expires_at,
         )
-        self.store.append_content(content)
-        current = self.store.current_approval(content.memory_id)
+        if latest is not None and latest != content:
+            raise DomainMemoryServiceError("DOMAIN_MEMORY_CANDIDATE_STALE")
         approval = DomainMemoryApprovalRecord(
             approval_ref=f"approval-{candidate.candidate_id}-{revision}", memory_id=content.memory_id,
             content_revision=content.revision, content_hash=content.content_hash, scope=content.scope,
@@ -93,14 +154,11 @@ class DomainMemoryService:
             supersedes_approval_ref=current.approval_ref if current else None,
             grant_control_sequence=current.grant_control_sequence + 1 if current else 1,
         )
-        self.store.append_approval(approval)
         validity = DomainMemoryValidityRecord(
             approval_ref=approval.approval_ref, memory_id=content.memory_id, content_revision=content.revision,
             validity_revision=1, control_sequence=approval.grant_control_sequence, state="active",
             effective_at=approved_at, reason="explicit user approval", authority="user-review", evidence_refs=(candidate.created_from_manifest_ref,),
         )
-        self.store.append_validity(validity)
-        self.candidate_store.transition(candidate.candidate_id, expected_revision=expected_revision, status="approved")
         return CandidateApprovalResult(content, approval, validity)
 
 

@@ -139,7 +139,7 @@ def test_a_dedicated_statistical_evidence_tool_is_offered_to_the_agent(tmp_path)
     assert "inspect_statistical_evidence" in definitions
     definition = definitions["inspect_statistical_evidence"]
     assert definition.side_effect == "none"
-    assert "owner_run_id" in definition.input_schema["required"]
+    assert "run_id" in definition.input_schema["required"]
     assert "post-hoc" in str(definition.descriptor().get("description") or "").lower()
 
 

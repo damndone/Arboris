@@ -12,8 +12,10 @@ from patsy import PatsyError, dmatrices
 from statsmodels.multivariate.manova import MANOVA
 
 from workbench.contracts.model.multivariate import make_result_envelope
+from workbench.data_v2 import all_finite, complete_case_mask
+from workbench.data_v2.bitmaps import mask_summary
 
-from .common import MultivariatePackError, json_native
+from .common import MultivariatePackError, category_codes, json_native
 
 
 MANOVA_STATISTICS = frozenset(
@@ -154,7 +156,7 @@ def _factor_label(value: object, column: str) -> str:
     )
 
 
-def _prepare_frame(
+def prepare_frame(
     frame: pd.DataFrame,
     response_columns: list[str],
     factor_columns: list[str],
@@ -182,7 +184,7 @@ def _prepare_frame(
     if missing:
         raise _error("MULTIVARIATE_MISSING_COLUMN", "unknown columns: " + ", ".join(missing))
 
-    selected = frame.loc[:, all_columns].copy()
+    selected = frame.loc[:, all_columns]
     for column, role in [
         *[(column, "responses") for column in response_columns],
         *[(column, "covariates") for column in covariate_columns],
@@ -198,14 +200,11 @@ def _prepare_frame(
                 f"{role[:-1]} column {column!r} is not a real numeric column",
             )
 
-    complete_mask = selected.notna().all(axis=1)
-    all_retained_positions = np.flatnonzero(complete_mask.to_numpy())
-    retained_positions_count = int(all_retained_positions.size)
-    retained_positions = tuple(
-        all_retained_positions[:retained_positions_limit].tolist()
-    )
+    complete_mask = complete_case_mask(selected)
+    retained_positions_count, prefix = mask_summary(complete_mask, retained_positions_limit)
+    retained_positions = tuple(map(int, prefix))
     retained_positions_truncated = retained_positions_count > retained_positions_limit
-    complete = selected.loc[complete_mask].reset_index(drop=True)
+    complete = selected.iloc[complete_mask].reset_index(drop=True)
     if complete.empty:
         raise _error("MULTIVARIATE_NO_COMPLETE_CASES", "no complete-case observations remain")
     if len(complete) < 2:
@@ -222,7 +221,7 @@ def _prepare_frame(
             "MULTIVARIATE_NON_NUMERIC_COLUMN",
             "numeric response and covariate columns cannot be represented as real numbers",
         ) from exc
-    if not np.isfinite(numeric_values).all():
+    if not all_finite(numeric_values):
         raise _error(
             "MULTIVARIATE_NON_FINITE_VALUE",
             "numeric responses and covariates contain non-finite values",
@@ -231,20 +230,22 @@ def _prepare_frame(
 
     factor_levels: dict[str, list[str]] = {}
     for column in factor_columns:
-        labels = [_factor_label(value, column) for value in complete[column].tolist()]
-        if len(set(labels)) != len(set(complete[column].tolist())):
+        series = complete[column]
+        codes, levels = category_codes(series, lambda value: _factor_label(value, column))
+        scalar_dtype = isinstance(series.dtype, np.dtype) and series.dtype.kind in "iuf"
+        identities = series.nunique() if scalar_dtype or isinstance(series.dtype, pd.StringDtype) else len(set(series))
+        if len(levels) != identities:
             raise _error(
                 "MULTIVARIATE_INVALID_CATEGORY_LABEL",
                 f"factor {column!r} has ambiguous category identities",
             )
-        levels = sorted(set(labels))
         if len(levels) < 2:
             raise _error(
                 "MULTIVARIATE_TOO_FEW_CATEGORIES",
                 f"factor {column!r} must contain at least two complete-case levels",
             )
-        factor_levels[column] = levels
-        complete[column] = pd.Categorical(labels, categories=levels, ordered=True)
+        factor_levels[column] = list(levels)
+        complete[column] = pd.Categorical.from_codes(codes, categories=levels, ordered=True)
     return (
         complete,
         retained_positions,
@@ -431,7 +432,7 @@ def fit_manova(
         retained_positions_count,
         retained_positions_truncated,
         factor_levels,
-    ) = _prepare_frame(
+    ) = prepare_frame(
         frame,
         normalized_responses,
         normalized_factors,

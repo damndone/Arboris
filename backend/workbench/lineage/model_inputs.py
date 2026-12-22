@@ -14,13 +14,31 @@ def input_datasets(project_root: Path | str, run_id: str, node_id: str) -> tuple
     ``None`` when the run has no readable graph or the node is not in it.
     """
 
+    graph = _read_graph(project_root, run_id)
+    if graph is None or node_id not in graph.nodes:
+        return None
+    inputs, datasets = _sources(graph, {node_id})
+    return graph.nodes[node_id].kind, inputs, datasets
+
+
+def fitted_datasets(project_root: Path | str, run_id: str) -> tuple[list[str], list[str]]:
+    """Return the fitted and available datasets from the same graph revision."""
+    graph = _read_graph(project_root, run_id)
+    if graph is None:
+        return [], []
+    models = {key for key, node in graph.nodes.items() if node.kind == NodeKind.MODEL}
+    return _sources(graph, models)
+
+
+def _read_graph(project_root, run_id):
     try:
-        graph = GraphStore(Path(project_root) / "runs").read(run_id)
+        return GraphStore(Path(project_root) / "runs").read(run_id)
     except (FileNotFoundError, KeyError, OSError, TypeError, ValueError):
         return None
-    if node_id not in graph.nodes:
-        return None
-    datasets = sorted(key for key, node in graph.nodes.items() if node.kind == NodeKind.DATASET_STAGE)
-    inputs = sorted({edge.source_id for edge in graph.edges.values()
-                     if edge.target_id == node_id and edge.source_id in datasets})
-    return graph.nodes[node_id].kind, inputs, datasets
+
+
+def _sources(graph, targets):
+    datasets = {key for key, node in graph.nodes.items() if node.kind == NodeKind.DATASET_STAGE}
+    inputs = {edge.source_id for edge in graph.edges.values()
+              if edge.target_id in targets and edge.source_id in datasets} if targets else set()
+    return sorted(inputs), sorted(datasets)

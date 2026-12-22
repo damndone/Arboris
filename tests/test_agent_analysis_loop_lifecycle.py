@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.operation_request_fixtures import node_target
 from workbench.analysis_loop.contracts import SourceRunContract
 from workbench.agent.core import AgentCore
 from workbench.agent.chains import RerunExecutionResult
@@ -74,12 +75,7 @@ def _build(store: PlanDiffStore):
         cluster_values=["a", "a", "b", "b"],
         model_row_ids=["r1", "r2", "r3", "r4"],
         source_context_fingerprint="ctx:source-v1",
-        source_identity={
-            "run_id": "run-source",
-            "node_ref": "model:ols",
-            "node_hash": "node-hash-source",
-            "forest_node_key": "node-hash-source",
-        },
+        source_identity=node_target("run-source", "model:ols", "node-hash-source", "node-hash-source"),
         active_head_run_id="run-source",
         owner_resolution="active_head_contains_node",
     )
@@ -117,12 +113,7 @@ def _adapter_kwargs(tmp_path: Path) -> dict[str, object]:
         "cluster_values": ["a", "a", "b", "b"],
         "model_row_ids": ["r1", "r2", "r3", "r4"],
         "source_context_fingerprint": "ctx:source-v1",
-        "source_identity": {
-            "run_id": "run-source",
-            "node_ref": "model:ols",
-            "node_hash": "node-hash-source",
-            "forest_node_key": "node-hash-source",
-        },
+        "source_identity": node_target("run-source", "model:ols", "node-hash-source", "node-hash-source"),
         "active_head_run_id": "run-source",
         "owner_resolution": "active_head_contains_node",
     }
@@ -155,6 +146,26 @@ def test_create_analysis_loop_proposal_adapter_uses_existing_proposal_store_once
     assert first.preconditions["confirmed_payload_hash"]
     assert len(orchestrator.proposal_store.latest_revisions_for_session("chain-session")) == 1
     assert orchestrator.operation_store.list_records() == []
+
+
+@pytest.mark.parametrize("change", ["session", "chain", "declined", "inputs"])
+def test_retry_must_not_reopen_a_decision_or_adopt_another_reviews_identity(tmp_path, change):
+    from workbench.analysis_loop.lifecycle import AnalysisLoopProposalError
+
+    host = _orchestrator(tmp_path)
+    args = dict(_adapter_kwargs(tmp_path), orchestrator=host, chain_id="chain-a", session_id="chain-session")
+    existing = create_analysis_loop_proposal(**args)
+    if change == "declined":
+        host.proposal_store.decline(existing.proposal_id, actor_type="user")
+    if change == "session":
+        args.update(session_id="main-session")
+    if change == "chain":
+        args.update(chain_id="another")
+    if change == "inputs":
+        args.update(rerun_input_fingerprint="a" * 64)
+    with pytest.raises(AnalysisLoopProposalError):
+        create_analysis_loop_proposal(**args)
+    assert len(list(host.proposal_store.proposals_dir.glob("*.jsonl"))) == 1
 
 
 def test_create_analysis_loop_proposal_adapter_rejects_before_proposal_or_operation(
@@ -370,12 +381,7 @@ def test_build_analysis_loop_proposal_rejects_before_plan_persistence(
             cluster_values=["a", "a", "b", "b"],
             model_row_ids=["r1", "r2", "r3", "r4"],
             source_context_fingerprint="ctx:source-v1",
-            source_identity={
-                "run_id": "run-source",
-                "node_ref": "model:ols",
-                "node_hash": "node-hash-source",
-                "forest_node_key": "node-hash-source",
-            },
+            source_identity=node_target("run-source", "model:ols", "node-hash-source", "node-hash-source"),
         )
 
     assert exc_info.value.code == "ENTITY_COL_GUESS_FORBIDDEN"

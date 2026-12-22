@@ -146,13 +146,18 @@ def _result_for_downstream(model_type: str, result: dict[str, Any]) -> dict[str,
 
 def _panel_covariance_request(ctx) -> tuple[str, str | None]:
     """Covariance and cluster column for a panel or DID fit (clustered by default)."""
-    from ...cleaning import normalize_column_name
+    from ...cleaning import cleaned_column
     from ...contracts.model.ols import effective_panel_covariance
 
     covariance, cluster = effective_panel_covariance(
         ctx.artifacts.get("_covariance"), ctx.artifacts.get("_model_options") or {}
     )
-    return covariance, normalize_column_name(cluster) if cluster else None
+    if not cluster:
+        return covariance, None
+    column = cleaned_column(ctx.artifacts, cluster)
+    if not column:
+        raise ValueError(f"Choose an existing cluster column instead of {cluster!r}.")
+    return covariance, column
 
 
 def panel_effect_columns(ctx) -> tuple[str | None, str | None]:
@@ -206,7 +211,7 @@ def _fit_panel_ols(ctx, env):
 def _engine_request(ctx):
     """The estimation_engine argument, passed only when a run chose a non-default engine."""
     engine = ctx.artifacts.get("_estimation_engine")
-    return {"estimation_engine": engine} if engine else {}
+    return {"estimation_engine": engine} if engine == "fast" else {}
 
 
 def _fit_iv_2sls(ctx, env):
@@ -436,10 +441,10 @@ def _ols_covariance_plan(ctx) -> tuple[bool, str | None]:
             "clustering; that is the Driscoll-Kraay estimator, which is not implemented yet."
         )
     if covariance == "clustered":
-        from ...cleaning import normalize_column_name
+        from ...cleaning import cleaned_column
 
         entity_raw = (ctx.artifacts.get("_entity_col") or "").strip()
-        entity = normalize_column_name(entity_raw) if entity_raw else ""
+        entity = cleaned_column(ctx.artifacts, entity_raw) if entity_raw else ""
         if not entity or entity not in ctx.data.frame.columns:
             raise ValueError(
                 "OLS_CLUSTER_FIELD_MISSING: clustered covariance for OLS requires "
@@ -480,19 +485,13 @@ def _ols_weight_spec(ctx):
 def _fit_ols(ctx, env):
     model_id = _model_id(ctx, "ols_1")
     robust, cluster_col = _ols_covariance_plan(ctx)
-    from ...lineage.run_inputs import read_run_inputs
-
-    try:
-        persisted_form = (read_run_inputs(env.run_root).get("form") or {})
-    except (FileNotFoundError, OSError, ValueError):
-        persisted_form = {}
     requested_covariance = (ctx.artifacts.get("_covariance") or "").strip() or "robust"
     options = ctx.artifacts.get("_model_options") or {}
     hac_time_order = None
     if requested_covariance == "hac" and options.get("time_order"):
-        from ...cleaning import normalize_column_name
+        from ...cleaning import cleaned_column
 
-        hac_time_order = normalize_column_name(str(options["time_order"]))
+        hac_time_order = cleaned_column(ctx.artifacts, str(options["time_order"]))
     # The fit and its result contract are one long pure call: stop waiting on cancel.
     from ..interruptible import run_interruptible
 
@@ -515,8 +514,8 @@ def _fit_ols(ctx, env):
             ctx.artifacts.get(key) in (None, "")
             for key in ("_frequency_weight", "_analysis_weight", "_sampling_weight")
         ) else [str(value) for value in ctx.data.frame.index]),
-        focal_x=persisted_form.get("focal_x"),
-        primary_estimand=persisted_form.get("primary_estimand"),
+        focal_x=ctx.artifacts.get("_focal_x"),
+        primary_estimand=ctx.artifacts.get("_primary_estimand"),
         weights=_ols_weight_spec(ctx),
         fitted_sink=lambda covariance_fit: _record_fitted_kernel(
             ctx, covariance_fit, model_id=model_id, model_type="ols"

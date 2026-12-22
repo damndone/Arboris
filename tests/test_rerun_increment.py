@@ -5,56 +5,24 @@ With WORKBENCH_INCREMENTAL_CACHE on, a rerun flows through the node-level Merkle
 model branch reuses the parent's shared upstream stage-output (same node_hash) and the new
 model is a SIBLING of the old one off that shared prefix — never chained after it (spec §3.4).
 """
-import io
 import json
-import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import RunRequests
 from workbench.api import app
 from workbench.projects import create_project
 
 client = TestClient(app)
-
-
-def _csv() -> bytes:
-    rows = "\n".join(f"{1 + 2 * i},{i}" for i in range(35))
-    return ("y,x\n" + rows + "\n").encode()
-
-
-def _wait_terminal(project_root: Path, run_id: str, tries: int = 120) -> str:
-    terminal = {"completed", "failed", "cancelled", "interrupted", "partial"}
-    for _ in range(tries):
-        body = client.get(f"/runs/{run_id}", params={"project_root": str(project_root)}).json()
-        if body.get("status") in terminal:
-            return body["status"]
-        time.sleep(0.1)
-    return body.get("status")
-
-
-def _create_run(project_root: Path) -> str:
-    resp = client.post(
-        "/runs",
-        data={"project_root": str(project_root), "mode": "auto",
-              "model_type": "ols", "y": "y", "x": "x"},
-        files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-    )
-    run_id = resp.json()["run_id"]
-    _wait_terminal(project_root, run_id)
-    return run_id
-
-
-def _model_node_id(project_root: Path, run_id: str) -> str:
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": str(project_root)}).json()
-    return next(n["id"] for n in graph["nodes"].values() if n.get("stage") == "model")
+runs = RunRequests(client, tries=120)
 
 
 def test_rerun_records_from_node_and_reuses_upstream(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("WORKBENCH_INCREMENTAL_CACHE", "1")
     project = create_project(tmp_path, "demo")
-    parent = _create_run(project.root)
-    parent_model = _model_node_id(project.root, parent)
+    parent = runs.create(project.root)
+    parent_model = runs.model_node(project.root, parent)
 
     resp = client.post(
         f"/runs/{parent}/rerun",
@@ -63,7 +31,7 @@ def test_rerun_records_from_node_and_reuses_upstream(monkeypatch, tmp_path: Path
     )
     assert resp.status_code == 200
     child = resp.json()["run_id"]
-    _wait_terminal(project.root, child)
+    runs.wait(project.root, child)
 
     # (1) from_node is recorded as the replaced op node.
     inputs = json.loads((project.root / "runs" / child / "run_inputs.json").read_text())
@@ -86,15 +54,15 @@ def test_rerun_records_from_node_and_reuses_upstream(monkeypatch, tmp_path: Path
 def test_rerun_new_model_is_sibling_not_chained(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("WORKBENCH_INCREMENTAL_CACHE", "1")
     project = create_project(tmp_path, "demo")
-    parent = _create_run(project.root)
-    parent_model = _model_node_id(project.root, parent)
+    parent = runs.create(project.root)
+    parent_model = runs.model_node(project.root, parent)
     resp = client.post(
         f"/runs/{parent}/rerun",
         params={"project_root": str(project.root)},
         json={"from_node": parent_model, "op_overrides": {"covariance": "unadjusted"}},
     )
     child = resp.json()["run_id"]
-    _wait_terminal(project.root, child)
+    runs.wait(project.root, child)
 
     hs = client.get(
         f"/runs/{child}/graph",

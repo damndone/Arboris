@@ -46,8 +46,9 @@ class ReplayIncomplete(ReplayError):
 _HEADER = {"kind": "header", "schema": "workbench.model-replay", "version": 1}
 # What the provider receives; the turn key only bounds the adapter's own stall retries.
 _REQUEST_FIELDS = {field.name for field in fields(ModelRequest)} - {
-    "request_id", "abort_event", "turn_key", "check_request_budget", "on_request_start",
+    "request_id", "abort_event", "turn_key", "check_request_budget", "on_request_start", "remaining_budget_s", "progress",
 }
+_HISTORICAL_REQUEST_FIELDS = _REQUEST_FIELDS - {"expanded_tool_schemas", "full_workflow_protocol"}
 _EVENT_FIELDS = {field.name for field in fields(ModelStreamEvent)}
 
 
@@ -70,9 +71,29 @@ def _encode(value: Any) -> bytes:
                       separators=(",", ":")).encode("utf-8")
 
 
+def _journal_message(message):
+    """Bind internal evidence types in the local tape without changing the live request."""
+    from ..egress import OutcomeText, REQUEST_RESULT_REF
+
+    content = message.get("content")
+    if isinstance(content, OutcomeText):
+        message = {**message, "content": str(content), "outcome": {
+            "status": content.status, "record_id": content.record_id, "receipt": content.receipt,
+            "section": content.section._asdict() if content.section else None, "checks": content.checks,
+        }}
+    if REQUEST_RESULT_REF in message:
+        from .request_projection import reference_snapshot
+
+        message = {**message, REQUEST_RESULT_REF: reference_snapshot(message[REQUEST_RESULT_REF])}
+    return message
+
+
 def _request(request: ModelRequest) -> dict[str, Any]:
     # New semantic ModelRequest fields automatically participate in matching.
-    return _json_snapshot({name: getattr(request, name) for name in _REQUEST_FIELDS})
+    packet = {name: getattr(request, name) for name in _REQUEST_FIELDS}
+    packet["messages"] = [_journal_message(message) for message in request.messages]
+    packet["expanded_tool_schemas"] = sorted(request.expanded_tool_schemas)
+    return _json_snapshot(packet)
 
 
 def _event(value: Mapping[str, Any]) -> ModelStreamEvent:
@@ -220,6 +241,10 @@ class RecordingAdapter:
         self._active = None
 
     @property
+    def config(self):
+        return getattr(self.adapter, "config", None)
+
+    @property
     def request_wait_s(self):
         return getattr(self.adapter, "request_wait_s", 0.0)
 
@@ -351,9 +376,14 @@ def _load(raw: bytes) -> list[dict[str, Any]]:
             kind = payload.get("kind")
             if kind == "request" and current is None:
                 if (set(payload) != {"kind", "turn", "request", "request_id"}
-                        or set(payload["request"]) != _REQUEST_FIELDS or type(payload["request_id"]) is not str):
+                        or not isinstance(payload["request"], dict)
+                        or set(payload["request"]) not in (_REQUEST_FIELDS, _HISTORICAL_REQUEST_FIELDS)
+                        or type(payload["request_id"]) is not str):
                     raise RecordingError("recording request fields are invalid")
-                current = {**payload, "events": []}
+                request = payload["request"]
+                if set(request) == _HISTORICAL_REQUEST_FIELDS:
+                    request = {**request, "expanded_tool_schemas": [], "full_workflow_protocol": False}
+                current = {**payload, "request": request, "events": []}
             elif kind == "event" and current is not None:
                 if set(payload) != {"kind", "turn", "event"}:
                     raise RecordingError("recording event envelope fields are invalid")

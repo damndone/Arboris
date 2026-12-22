@@ -1,3 +1,4 @@
+import { getButton, findButton, clickButton } from "../fixtures/testControls";
 import * as React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
@@ -5,8 +6,7 @@ import { vi } from "vitest";
 import * as api from "../api";
 import * as notebookApi from "../notebook/notebookApi";
 import { DraftGraphRoute } from "./DraftGraphRoute";
-import { runDetailFixture } from "../apiFixtures";
-import { draftSourceRefFixture, runCreatedFromFixture } from "../apiFixtures";
+import { editableModelFixture, rerunDraftFixture, runCreatedFromFixture, runDetailFixture } from "../apiFixtures";
 
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual<typeof import("react-router-dom")>("react-router-dom");
@@ -25,6 +25,45 @@ vi.mock("react-router-dom", async () => {
 vi.mock("../api");
 vi.mock("../notebook/notebookApi");
 
+function mountDraft(url = "/pipeline-drafts/draft_1?project_root=/tmp/project") {
+  render(
+    <MemoryRouter initialEntries={[url]}>
+      <Routes>
+        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function validatedRerun() {
+  vi.mocked(api.validatePipelineDraft).mockResolvedValue({
+    ok: true,
+    status: "valid",
+    executable: true,
+    checks: [],
+    resolved_execution: {
+      execution_mode: "rerun_child",
+      compare_source_available: true,
+    },
+    validated_execution_mode: "rerun_child",
+    validated_draft_hash: "h1",
+    validated_at: "",
+  });
+}
+
+function validatedGenesis() {
+  vi.mocked(api.validatePipelineDraft).mockResolvedValue({
+    ok: true,
+    status: "valid",
+    executable: true,
+    checks: [],
+    resolved_execution: { execution_mode: "genesis", genesis: true },
+    validated_execution_mode: "genesis",
+    validated_draft_hash: "g1",
+    validated_at: "",
+  });
+}
+
 function makeDraftResponse({
   draftHash = "h1",
   covariance = "",
@@ -38,55 +77,17 @@ function makeDraftResponse({
 } = {}) {
   return {
     draft_hash: draftHash,
-    draft: {
-      draft_id: "draft_1",
-      schema_version: "pipeline_draft.v1",
-      created_at: "",
-      updated_at: "",
-      status: "draft",
-      created_from: runCreatedFromFixture({
-        source_run_id: "run_parent",
-        source_model_node_id: "model_parent",
-      }),
-      graph: {
-        nodes: [
-          {
-            node_id: "input_1",
-            node_type: "input.dataset",
-            source_type: "run_input",
-            run_input_id: "run_1",
-            input_fingerprint: "i",
-            schema_fingerprint: "s",
-            columns_summary: [],
-            status: "bound",
-          },
-          {
-            node_id: "model_1",
-            node_type: "model",
-            model_family: "regression",
-            model_type: "ols",
-            schema_id: "ols@v1",
-            editable_schema: editable
-              ? [
-                  {
-                    kind: "select",
-                    key: "covariance",
-                    label: "Covariance",
-                    value: covariance,
-                    options: ["", "robust", "clustered"],
-                  },
-                ]
-              : [],
-            editable_schema_hash: "schema",
-            source_ref: draftSourceRefFixture(),
-            source_params: editable ? { covariance: "" } : {},
-            params: editable ? { covariance } : {},
-          },
-        ],
-        edges: [{ from: "input_1", to: "model_1" }],
-      },
+    draft: rerunDraftFixture(editableModelFixture({
+      editable_schema: editable ? [{
+        kind: "select", key: "covariance", label: "Covariance", value: covariance,
+        options: ["", "robust", "clustered"],
+      }] : [],
+      source_params: editable ? { covariance: "" } : {},
+      params: editable ? { covariance } : {},
+    }), {
+      created_from: runCreatedFromFixture({ source_run_id: "run_parent", source_model_node_id: "model_parent" }),
       default_execution_mode: executionMode,
-    },
+    }),
   } satisfies api.PipelineDraftResponse;
 }
 
@@ -146,32 +147,14 @@ function makeGenesisDraftResponse() {
 test("loads draft and keeps execute disabled until validated current hash", async () => {
   vi.mocked(useNavigate).mockReturnValue(vi.fn());
   vi.mocked(api.getPipelineDraft).mockResolvedValue(makeDraftResponse());
-  vi.mocked(api.validatePipelineDraft).mockResolvedValue({
-    ok: true,
-    status: "valid",
-    executable: true,
-    checks: [],
-    resolved_execution: {
-      execution_mode: "rerun_child",
-      compare_source_available: true,
-    },
-    validated_execution_mode: "rerun_child",
-    validated_draft_hash: "h1",
-    validated_at: "",
-  });
+  validatedRerun();
 
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_1?project_root=/tmp/project"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft();
 
   expect(await screen.findByText("Input Dataset")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Execute Draft" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "Validate" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Execute Draft" })).toBeEnabled());
+  expect(getButton("Execute Draft")).toBeDisabled();
+  clickButton("Validate");
+  await waitFor(() => expect(getButton("Execute Draft")).toBeEnabled());
 });
 
 test("execute pending_index navigates to lineage without requiring target node id", async () => {
@@ -215,18 +198,12 @@ test("execute pending_index navigates to lineage without requiring target node i
       },
     },
   });
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_1?project_root=/tmp/project"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft();
 
   await screen.findByText("Input Dataset");
-  fireEvent.click(screen.getByRole("button", { name: "Validate" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Execute Draft" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Execute Draft" }));
+  clickButton("Validate");
+  await waitFor(() => expect(getButton("Execute Draft")).toBeEnabled());
+  clickButton("Execute Draft");
 
   await waitFor(() =>
     expect(navigate).toHaveBeenCalledWith(
@@ -240,35 +217,17 @@ test("disables validate and execute while model edits are unsaved", async () => 
   vi.mocked(api.getPipelineDraft).mockResolvedValue(
     makeDraftResponse({ draftHash: "h1", editable: true }),
   );
-  vi.mocked(api.validatePipelineDraft).mockResolvedValue({
-    ok: true,
-    status: "valid",
-    executable: true,
-    checks: [],
-    resolved_execution: {
-      execution_mode: "rerun_child",
-      compare_source_available: true,
-    },
-    validated_execution_mode: "rerun_child",
-    validated_draft_hash: "h1",
-    validated_at: "",
-  });
+  validatedRerun();
 
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_1?project_root=/tmp/project"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft();
 
   await screen.findByText("Input Dataset");
-  fireEvent.click(screen.getByRole("button", { name: /Model ols/ }));
+  clickButton(/Model ols/);
   fireEvent.change(screen.getByLabelText("Covariance"), { target: { value: "robust" } });
 
   expect(screen.getByText("Unsaved")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Validate" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Execute Draft" })).toBeDisabled();
+  expect(getButton("Validate")).toBeDisabled();
+  expect(getButton("Execute Draft")).toBeDisabled();
 });
 
 test("reloads draft and marks validation stale after draft hash conflict", async () => {
@@ -279,24 +238,18 @@ test("reloads draft and marks validation stale after draft hash conflict", async
     .mockResolvedValue(latest);
   vi.mocked(api.patchPipelineDraftParams).mockRejectedValue({ status: 409 });
 
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_1?project_root=/tmp/project"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft();
 
   await screen.findByText("Input Dataset");
-  fireEvent.click(screen.getByRole("button", { name: /Model ols/ }));
+  clickButton(/Model ols/);
   fireEvent.change(screen.getByLabelText("Covariance"), { target: { value: "robust" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  clickButton("Save changes");
 
   await waitFor(() => expect(screen.getByText("Validation stale")).toBeInTheDocument());
   expect(api.getPipelineDraft).toHaveBeenCalledWith("/tmp/project", "draft_1");
   expect(vi.mocked(api.getPipelineDraft).mock.calls.length).toBeGreaterThanOrEqual(2);
   expect(api.getPipelineDraft).toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Execute Draft" })).toBeDisabled();
+  expect(getButton("Execute Draft")).toBeDisabled();
 });
 
 test("shows an error when draft loading fails", async () => {
@@ -305,13 +258,7 @@ test("shows an error when draft loading fails", async () => {
     Object.assign(new Error("DRAFT_NOT_FOUND"), { status: 404 }),
   );
 
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_1?project_root=/tmp/project"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft();
 
   expect(await screen.findByRole("alert")).toHaveTextContent("DRAFT_NOT_FOUND");
 });
@@ -323,53 +270,29 @@ test("keeps execute disabled and surfaces validation errors", async () => {
     Object.assign(new Error("VALIDATION_REQUIRED"), { status: 409 }),
   );
 
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_1?project_root=/tmp/project"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft();
 
   await screen.findByText("Input Dataset");
-  fireEvent.click(screen.getByRole("button", { name: "Validate" }));
+  clickButton("Validate");
 
   expect(await screen.findByRole("alert")).toHaveTextContent("VALIDATION_REQUIRED");
-  expect(screen.getByRole("button", { name: "Execute Draft" })).toBeDisabled();
+  expect(getButton("Execute Draft")).toBeDisabled();
 });
 
 test("keeps the draft open and surfaces execute errors", async () => {
   vi.mocked(useNavigate).mockReturnValue(vi.fn());
   vi.mocked(api.getPipelineDraft).mockResolvedValue(makeDraftResponse({ draftHash: "h1" }));
-  vi.mocked(api.validatePipelineDraft).mockResolvedValue({
-    ok: true,
-    status: "valid",
-    executable: true,
-    checks: [],
-    resolved_execution: {
-      execution_mode: "rerun_child",
-      compare_source_available: true,
-    },
-    validated_execution_mode: "rerun_child",
-    validated_draft_hash: "h1",
-    validated_at: "",
-  });
+  validatedRerun();
   vi.mocked(api.executePipelineDraft).mockRejectedValue(
     Object.assign(new Error("VALIDATED_DRAFT_HASH_MISMATCH"), { status: 409 }),
   );
 
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_1?project_root=/tmp/project"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft();
 
   await screen.findByText("Input Dataset");
-  fireEvent.click(screen.getByRole("button", { name: "Validate" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Execute Draft" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Execute Draft" }));
+  clickButton("Validate");
+  await waitFor(() => expect(getButton("Execute Draft")).toBeEnabled());
+  clickButton("Execute Draft");
 
   expect(await screen.findByRole("alert")).toHaveTextContent("VALIDATED_DRAFT_HASH_MISMATCH");
   expect(screen.getByText("Draft Graph")).toBeInTheDocument();
@@ -380,15 +303,9 @@ test("shows a back link to the source run lineage (P6)", async () => {
   vi.mocked(useNavigate).mockReturnValue(navigate);
   vi.mocked(api.getPipelineDraft).mockResolvedValue(makeDraftResponse());
 
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_1?project_root=/tmp/project"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft();
 
-  const back = await screen.findByRole("button", { name: /back to lineage/i });
+  const back = await findButton(/back to lineage/i);
   fireEvent.click(back);
   expect(navigate).toHaveBeenCalledWith(
     "/runs/run_parent?project_root=%2Ftmp%2Fproject&tab=lineage",
@@ -399,16 +316,7 @@ test("uses the persisted Genesis execution mode and returns to the parent Graph"
   const navigate = vi.fn();
   vi.mocked(useNavigate).mockReturnValue(navigate);
   vi.mocked(api.getPipelineDraft).mockResolvedValue(makeGenesisDraftResponse());
-  vi.mocked(api.validatePipelineDraft).mockResolvedValue({
-    ok: true,
-    status: "valid",
-    executable: true,
-    checks: [],
-    resolved_execution: { execution_mode: "genesis", genesis: true },
-    validated_execution_mode: "genesis",
-    validated_draft_hash: "g1",
-    validated_at: "",
-  });
+  validatedGenesis();
   vi.mocked(api.executePipelineDraft).mockResolvedValue({
     ok: true,
     run_id: "run_genesis",
@@ -419,27 +327,21 @@ test("uses the persisted Genesis execution mode and returns to the parent Graph"
     focus: { status: "pending_index", run_id: "run_genesis", poll: { genesis: true, execution_mode: "genesis" } },
   });
 
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_genesis?project_root=/tmp/project&return_to=%2Fp%2Fproject%2Fgraph%3Fview%3Dnotebook%26notebook%3Dnb_1"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft("/pipeline-drafts/draft_genesis?project_root=/tmp/project&return_to=%2Fp%2Fproject%2Fgraph%3Fview%3Dnotebook%26notebook%3Dnb_1");
 
-  const back = await screen.findByRole("button", { name: /back to lineage/i });
+  const back = await findButton(/back to lineage/i);
   expect(back).toBeEnabled();
   fireEvent.click(back);
   expect(navigate).toHaveBeenCalledWith("/p/project/graph?view=notebook&notebook=nb_1");
 
-  fireEvent.click(screen.getByRole("button", { name: "Validate" }));
+  clickButton("Validate");
   await waitFor(() => expect(api.validatePipelineDraft).toHaveBeenCalledWith(
     "/tmp/project",
     "draft_genesis",
     "genesis",
   ));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Execute Draft" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Execute Draft" }));
+  await waitFor(() => expect(getButton("Execute Draft")).toBeEnabled());
+  clickButton("Execute Draft");
   await waitFor(() => expect(api.executePipelineDraft).toHaveBeenCalledWith(
     "/tmp/project",
     "draft_genesis",
@@ -451,16 +353,7 @@ test("reconciles a materialized Notebook option after the Draft run reaches term
   const navigate = vi.fn();
   vi.mocked(useNavigate).mockReturnValue(navigate);
   vi.mocked(api.getPipelineDraft).mockResolvedValue(makeGenesisDraftResponse());
-  vi.mocked(api.validatePipelineDraft).mockResolvedValue({
-    ok: true,
-    status: "valid",
-    executable: true,
-    checks: [],
-    resolved_execution: { execution_mode: "genesis", genesis: true },
-    validated_execution_mode: "genesis",
-    validated_draft_hash: "g1",
-    validated_at: "",
-  });
+  validatedGenesis();
   vi.mocked(api.executePipelineDraft).mockResolvedValue({
     ok: true,
     run_id: "run_genesis",
@@ -488,18 +381,12 @@ test("reconciles a materialized Notebook option after the Draft run reaches term
     trace_id: "trace_fixture",
   });
 
-  render(
-    <MemoryRouter initialEntries={["/pipeline-drafts/draft_genesis?project_root=/tmp/project"]}>
-      <Routes>
-        <Route path="/pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
-      </Routes>
-    </MemoryRouter>,
-  );
+  mountDraft("/pipeline-drafts/draft_genesis?project_root=/tmp/project");
 
   await screen.findByText("Draft Graph");
-  fireEvent.click(screen.getByRole("button", { name: "Validate" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Execute Draft" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Execute Draft" }));
+  clickButton("Validate");
+  await waitFor(() => expect(getButton("Execute Draft")).toBeEnabled());
+  clickButton("Execute Draft");
 
   await waitFor(() => expect(notebookApi.completeNotebookOptionExecution).toHaveBeenCalledWith(
     "/tmp/project",

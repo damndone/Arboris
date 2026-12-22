@@ -16,7 +16,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from workbench.canonical import sha256_canonical
+from workbench.data_v2 import finite_series
+from workbench.native_io import canonical_array_sha256
 from workbench.contracts.model.ets import (
     DEFAULT_TIME_INDEX_SEMANTICS,
     TIME_INDEX_SEMANTICS,
@@ -193,34 +194,29 @@ def prepare_ets_input(
         )
 
     values = pd.to_numeric(frame[options.value_column], errors="coerce")
-    ordered = (
-        pd.DataFrame({"time": parsed_time.to_numpy(), "value": values.to_numpy()})
-        .sort_values("time", kind="mergesort")
-        .reset_index(drop=True)
-    )
-    non_finite_mask = ~np.isfinite(ordered["value"].to_numpy(dtype=float))
-    present = np.flatnonzero(~non_finite_mask)
-    if present.size == 0:
+    ordered = pd.DataFrame({"time": parsed_time.to_numpy(), "value": values.to_numpy()})
+    if not ordered["time"].is_monotonic_increasing:
+        ordered = ordered.sort_values("time", kind="mergesort", ignore_index=True)
+    profile = finite_series(ordered["value"].to_numpy(dtype=float))
+    if not profile.count:
         _block(
             "ETS_NO_MODELLED_OBSERVATIONS",
             f"column {options.value_column!r} has no finite observation",
             evidence={"column": options.value_column, "source_rows": source_row_count},
             impact="There is nothing to smooth.",
         )
-    first, last = int(present[0]), int(present[-1])
-    interior_missing = [
-        index for index in range(first, last + 1) if bool(non_finite_mask[index])
-    ]
+    first, stop = profile.first, profile.stop
+    interior_missing = stop - first - profile.count
     if interior_missing:
         _block(
             "ETS_INTERIOR_MISSING_VALUE",
-            f"{len(interior_missing)} interior missing value(s) in "
+            f"{interior_missing} interior missing value(s) in "
             f"{options.value_column!r}",
             evidence={
                 "column": options.value_column,
-                "interior_missing_count": len(interior_missing),
+                "interior_missing_count": interior_missing,
                 "first_missing_timestamp": str(
-                    ordered["time"].iloc[interior_missing[0]]
+                    ordered["time"].iloc[profile.first_gap]
                 ),
             },
             impact=(
@@ -232,11 +228,11 @@ def prepare_ets_input(
     exclusion_reasons: dict[str, int] = {}
     if first:
         exclusion_reasons["leading_missing_value"] = first
-    trailing = len(ordered) - 1 - last
+    trailing = len(ordered) - stop
     if trailing:
         exclusion_reasons["trailing_missing_value"] = int(trailing)
 
-    modelled = ordered.iloc[first : last + 1].reset_index(drop=True)
+    modelled = ordered.iloc[first:stop].reset_index(drop=True)
     times = pd.to_datetime(modelled["time"])
     deltas = times.diff().dropna()
     step_seconds = 0.0
@@ -286,7 +282,7 @@ def prepare_ets_input(
             impact="The specification has more freedom than the sample supports.",
         )
     multiplicative = {specification.error, specification.trend, specification.seasonal}
-    if "mul" in multiplicative and float(np.min(endog)) <= 0.0:
+    if "mul" in multiplicative and (profile.zeros or profile.negatives):
         _block(
             "ETS_NONPOSITIVE_FOR_MULTIPLICATIVE",
             "a multiplicative component requires strictly positive observations",
@@ -314,14 +310,14 @@ def prepare_ets_input(
         inferred_step_seconds=step_seconds,
         time_index_semantics=options.time_index_semantics,
     )
-    fingerprint = sha256_canonical(
+    fingerprint = canonical_array_sha256(
         {
             "endog": options.value_column,
             "time": options.time_column,
             "first_timestamp": audit.first_timestamp,
             "last_timestamp": audit.last_timestamp,
             "n_obs": n_obs,
-            "values": [float(value) for value in endog],
+            "values": endog,
         }
     )
     return PreparedETSInput(

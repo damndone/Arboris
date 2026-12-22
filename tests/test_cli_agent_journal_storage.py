@@ -68,3 +68,28 @@ def test_runtime_writer_updates_same_inode_and_refuses_overwriting_complete_pref
             with journal.create_runtime(b'new evidence\n'):
                 pytest.fail('existing evidence must not be opened for writing')
         assert journal.read_runtime() == prefix == b'{"complete":true}\n'
+
+
+@pytest.mark.parametrize("at_open", [True, False])
+def test_native_journal_rejects_directory_aliases_even_with_the_same_lock(tmp_path, at_open):
+    from workbench.native_research_runtime import journal
+
+    folder = tmp_path / "logs"
+    folder.mkdir()
+    path = folder / "records.jsonl"
+    path.write_bytes(b'{"key":1}\n')
+    moved = tmp_path / "moved"
+
+    def swap():
+        folder.rename(moved)
+        folder.symlink_to(moved, target_is_directory=True)
+
+    if at_open:
+        swap()
+    with pytest.raises(OSError):
+        with journal(path) as publish:
+            if not at_open:
+                swap()
+            publish(b'{"key":2}')
+    assert (moved / path.name).read_bytes() == b'{"key":1}\n'
+    assert not at_open or list(moved.iterdir()) == [moved / path.name]

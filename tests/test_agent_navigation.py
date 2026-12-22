@@ -391,3 +391,100 @@ def test_read_only_graph_projection_does_not_create_agent_storage(tmp_path: Path
 
     assert projection.subject.available is False
     assert not (project_root / "workbench").exists()
+
+
+def test_an_event_cannot_borrow_another_sessions_operation(tmp_path):
+    fixture = build_confirmed_rerun_fixture(tmp_path)
+    view = AgentNavigationProjector(tmp_path)
+    before = view.activity_events()
+    foreign = view.events.emit("main-session", "operation_completed", {"record_id": fixture.record_id})
+    refreshed = view.activity_events()
+    assert len(refreshed) == len(before) + 1
+    event, = [item for item in refreshed if item.activity_id == foreign.event_id]
+    assert not event.links, "Only project links from the operation owned by this session"
+
+
+@pytest.mark.parametrize("kind", ["session", "chain", "fork"])
+def test_navigation_refuses_misfiled_project_records_on_every_read(tmp_path, kind):
+    fixture = build_confirmed_rerun_fixture(tmp_path)
+    view = AgentNavigationProjector(tmp_path)
+    if kind == "session":
+        get, listing = view.repository.get_metadata, view.repository.list_metadata
+        key = fixture.chain_session_id
+        path = view.repository.sessions_dir / f"{key}.meta.json"
+    else:
+        store, key = ((view.chains, fixture.child_chain_id) if kind == "chain" else (view.forks, fixture.fork_id))
+        get, listing = store.get, store.list_records
+        path = store.directory / f"{key}.json"
+    row = get(key)
+    path.write_text(json.dumps({**row, f"{kind}_id": "other"}))
+    for lookup in (lambda: get(key), listing):
+        with pytest.raises(ValueError, match="identity"):
+            lookup()
+
+
+def test_activity_rejects_contradictory_event_owners_and_keeps_historical_targets(tmp_path):
+    fixture = build_confirmed_rerun_fixture(tmp_path)
+    view = AgentNavigationProjector(tmp_path)
+    record = view.operations.get(fixture.record_id)
+    payload = {"record_id": record.record_id}
+    for extra in ({"operation_record_id": "other"}, {"proposal_id": "other"},
+                  {"proposal_id": record.proposal_id, "proposal": {"proposal_id": "other"}}):
+        event = view.events.emit(fixture.chain_session_id, "operation_completed", {**payload, **extra})
+        item = next(e for e in view.activity_events() if e.activity_id == event.event_id)
+        assert not item.links and not item.details, "Do not label a contradictory event with a trusted operation"
+    event = view.events.emit(fixture.chain_session_id, "operation_completed",
+                             {**payload, "target_run_id": "historical-output"})
+    item = next(e for e in view.activity_events() if e.activity_id == event.event_id)
+    assert any(link.kind == "run" and link.id == "historical-output" and not link.available for link in item.links)
+
+
+def test_graph_navigation_only_accepts_runs_inside_this_project(tmp_path):
+    source = tmp_path / "other"
+    _write_run(source, "detached", "n", "hash")
+    current = tmp_path / "project"
+    (current / "runs").mkdir(parents=True)
+    outside = source / "runs" / "detached"
+    (current / "runs" / "link").symlink_to(outside, target_is_directory=True)
+    view = AgentNavigationProjector(current)
+    for run in (str(outside), "link", "../../other/runs/detached"):
+        result = view.graph(run_id=run, node_ref="n", forest_node_key=None)
+        assert not result.subject.available, "Use the shared Workbench run resolver for graph links"
+
+
+def test_proposal_replay_never_borrows_another_journals_id(tmp_path):
+    fixture = build_confirmed_rerun_fixture(tmp_path)
+    view = AgentNavigationProjector(tmp_path)
+    key = view.operations.get(fixture.record_id).proposal_id
+    source = view.proposals.proposals_dir / f"{key}.jsonl"
+    source.rename(source.with_name("other.jsonl"))
+    assert not view.proposals.latest_revisions_for_session(fixture.chain_session_id)
+    for lookup in (view.proposals.latest_revision_status, view.proposals.revisions,
+                   view.proposals.latest_confirmation):
+        with pytest.raises(ValueError, match="identity"):
+            lookup("other")
+
+
+def test_transcript_shares_owned_command_links_and_refuses_ambiguous_entry_ids(tmp_path, monkeypatch):
+    from dataclasses import replace
+    fixture = build_confirmed_rerun_fixture(tmp_path)
+    view = AgentNavigationProjector(tmp_path)
+    session = fixture.chain_session_id
+    first = fixture.repository.get_branch(session)[0]
+    second = replace(first, entry_id="another")
+    inherited = replace(first, session_id="elsewhere")
+    expected = view.entry(session, first.entry_id).links
+    assert any(link.kind == "operation" and link.id == fixture.record_id for link in expected)
+    invoked = []
+    original = view.proposals.latest_revision_status
+
+    def observe(key):
+        invoked.append(key)
+        return original(key)
+
+    monkeypatch.setattr(view.proposals, "latest_revision_status", observe)
+    rows = view.entry_links(session, [first, second])
+    assert rows[first.entry_id] == rows[second.entry_id] == expected
+    assert len(invoked) == 1, "Resolve the same command once per transcript"
+    for pair in ([inherited, first], [first, inherited]):
+        assert view.entry_links(session, pair)[first.entry_id] is None

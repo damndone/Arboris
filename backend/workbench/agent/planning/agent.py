@@ -8,8 +8,8 @@ from typing import Any, Callable, Mapping, Sequence
 from ...agent.model import ModelAdapter
 from ..operations import OperationRegistry
 from ..context_compiler import NotebookPlanningContextV1
-from ..notebook.evidence import DataEvidencePackV1, INSPECTIONS, InspectionRequest
-from ..notebook.recommendation import ForecastRollingOriginProtocol, RecommendationValidator
+from ...notebook.evidence import DataEvidencePackV1, INSPECTIONS, InspectionRequest
+from ...notebook.recommendation import ForecastRollingOriginProtocol, RecommendationValidator
 from .types import (
     NotebookPlanningUnavailable,
     NotebookPlanningTimeout,
@@ -22,44 +22,22 @@ from .types import (
     ProposalValidator,
 )
 from .normalize import (
-    _BASELINE_INSPECTION_IDS,
-    _interaction_mode,
-    _has_complete_baseline_evidence,
-    _strict_mapping,
-    _strict_string,
-    _strict_int,
-    _strict_string_list,
-    _strict_typed_proposal,
-    _inspection_requests,
-    _submission,
     _canonicalize_provider_option_batch,
     _parse_submissions,
-    _parse_planning_refusal,
-    _evidence_citation_policy,
-    _append_evidence_pack,
     _execution_pins,
     _typed_operation_contracts,
     _canonicalize_server_owned_pins,
-    _canonicalize_provider_capability_id,
     _strip_unsupported_model_options,
 )
 from .provider_contract import (
     NOTEBOOK_TOOLS,
-    _notebook_tools_for,
-    _provider_workflow_steps_schema,
-    _INSPECTION_REQUEST_SCHEMA,
-    _TYPED_PROPOSAL_SCHEMA,
-    _EXPECTED_ARTIFACT_SCHEMA,
-    _EVIDENCE_REF_SCHEMA,
-    _OPTION_SUBMISSION_SCHEMA,
 )
 from .validation import (
     _published_artifact_types,
     _validate_submissions,
-    _workflow_primary_artifacts,
     _assert_user_visible_domain_language,
 )
-from .corrections import _append_contract_correction, _correction_instruction
+from .corrections import _correction_instruction
 
 
 class NotebookPlanningAgent:
@@ -117,16 +95,6 @@ class NotebookPlanningAgent:
     def _published_artifact_types(self, capability_id: str) -> Mapping[str, str]:
         return _published_artifact_types(capability_id, self._capability_artifact_types)
 
-    def _supports_named_tool_choice(self) -> bool:
-        capability = getattr(self.adapter, "supports_named_tool_choice", None)
-        if callable(capability):
-            return bool(capability())
-        if isinstance(capability, bool):
-            return capability
-        # Test doubles and provider adapters that have not declared a
-        # limitation retain the generic OpenAI-compatible behavior.
-        return True
-
     def _planning_request_config(self) -> dict[str, Any]:
         config = getattr(self.adapter, "planning_request_config", None)
         if callable(config):
@@ -134,13 +102,6 @@ class NotebookPlanningAgent:
             if isinstance(value, Mapping):
                 return dict(value)
         return {}
-
-    def _workflow_primary_artifacts(
-        self,
-        steps: Any,
-        catalog: Mapping[str, Any],
-    ) -> tuple[dict[str, str], dict[str, int], frozenset[str]]:
-        return _workflow_primary_artifacts(steps, catalog, self._capability_artifact_types)
 
     def plan(
         self,
@@ -186,16 +147,7 @@ class NotebookPlanningAgent:
             core = AgentCore(repository, AgentEventStream(temporary), self.adapter, session_id="planning")
             return await core.run_phase(phase)
 
-    _evidence_citation_policy = staticmethod(_evidence_citation_policy)
-
-    _append_evidence_pack = staticmethod(_append_evidence_pack)
-
-    _append_contract_correction = staticmethod(_append_contract_correction)
-
     _correction_instruction = staticmethod(_correction_instruction)
-
-
-
     _execution_pins = staticmethod(_execution_pins)
 
     _typed_operation_contracts = staticmethod(_typed_operation_contracts)
@@ -220,8 +172,6 @@ class NotebookPlanningAgent:
     _assert_user_visible_domain_language = staticmethod(_assert_user_visible_domain_language)
 
     _canonicalize_server_owned_pins = staticmethod(_canonicalize_server_owned_pins)
-
-    _canonicalize_provider_capability_id = staticmethod(_canonicalize_provider_capability_id)
 
     _strip_unsupported_model_options = staticmethod(_strip_unsupported_model_options)
 

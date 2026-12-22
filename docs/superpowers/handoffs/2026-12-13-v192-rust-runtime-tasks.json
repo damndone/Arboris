@@ -1,0 +1,101 @@
+{
+ "handoff_id": "2026-12-13-v192-rust-runtime",
+ "always_allowed": [
+  "docs/superpowers/plans/2026-12-12-v192-consolidation.md",
+  ".agent/devlines/v1-9-2/events.jsonl*"
+ ],
+ "tasks": [
+  {
+   "id": "Q115",
+   "priority": "P0",
+   "title": "Admit the approved serde and serde_json dependency set and register the independent Rust runtime",
+   "allowed_paths": [
+    "docs/superpowers/handoffs/2026-11-20-v1.9.2-approved-crates.json",
+    "native/research/*",
+    "native/research/src/*.rs",
+    "backend/workbench/native_build.py",
+    "scripts/build_native.py",
+    "tests/test_native_build*.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/check_native_dependencies.py && {python} -B native/research/build.py --check"
+    }
+   ]
+  },
+  {
+   "id": "Q116",
+   "priority": "P0",
+   "title": "Move MCP protocol and journal ownership into the Rust runtime and keep authority in the approved Workbench boundary",
+   "allowed_paths": [
+    "native/research/src/*.rs",
+    "native/research/tests/*.rs",
+    "native/research/Cargo.*",
+    "backend/workbench/mcp_*.py",
+    "backend/workbench/jsonl_store.py",
+    "backend/workbench/native_research_runtime.py",
+    "backend/workbench/agent/operation_records.py",
+    "backend/workbench/agent/proposals.py",
+    "backend/workbench/research_actions.py",
+    "backend/workbench/research_orchestration.py",
+    "backend/workbench/services/manual_operations.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py",
+    "tests/test_agent_operation*.py",
+    "tests/test_mcp*.py",
+    "tests/test_jsonl*.py",
+    "tests/test_research*.py",
+    "tests/test_notebook_store_append_only.py",
+    "scripts/link-shared-deps.sh"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "Q117",
+   "priority": "P1",
+   "title": "Verify Python-free protocol, integration and remaining retirement criteria separately",
+   "allowed_paths": [
+    "README.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/plans/2026-12-12-v192-consolidation.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 80d9186d7 HEAD && {python} -B scripts/repo_evidence_budget.py && {python} -B scripts/devline_control.py verify --line v1-9-2"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Q115": {
+   "status": "done",
+   "commits": [
+    "8eb4412f"
+   ],
+   "results": "Approved serde and serde_json only. Locked offline build and identity check. Native macOS library links only libSystem."
+  },
+  "Q116": {
+   "status": "done",
+   "commits": [
+    "8eb4412f",
+    "7d491e13",
+    "cc44b5c9"
+   ],
+   "results": "4 Rust tests and Clippy. 111 application checks, 44 compatibility checks, 87 review checks, overlapping. First replay stopped on two missing driver imports. Restored, guarded by lint and verified against the prior successful replay."
+  },
+  "Q117": {
+   "status": "done",
+   "commits": [
+    "8eb4412f"
+   ],
+   "results": "No live traffic. Same 8 tool lists and bytes, 7 outcomes, 3 journal state sequences vs 741fbde3. 4 replay refusals vs 2 recorded. Host, browser, full Python retirement and release remain unverified."
+  }
+ }
+}

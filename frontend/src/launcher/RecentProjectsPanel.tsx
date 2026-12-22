@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { formatRelativeTime } from "../lineage/runRail/runFormat";
 import { ApiError, fetchRuns } from "../api";
+import { CloseIcon, FolderIcon } from "../workspace/icons";
 import { listRecents, removeRecent, touchRecent } from "./recents";
 import type { RecentProject } from "./recents";
+import "./launcher.css";
 
 export interface RecentProjectsPanelProps {
   onOpenProject: (root: string) => void;
@@ -53,65 +55,45 @@ export function RecentProjectsPanel({ onOpenProject }: RecentProjectsPanelProps)
 
   return (
     <>
-      {probeError && <p className="field-error" role="alert">{probeError}</p>}
-      {recents.length === 0 ? (
-        <p className="muted">Recent projects appear here.</p>
-      ) : (
-        <ul
-          aria-label="recent projects"
-          data-testid="recent-projects-panel"
-          style={{
-            listStyle: "none",
-            margin: "16px 0 0",
-            padding: 0,
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
-            gap: 12,
-          }}
-        >
+      {probeError && <p className="launcher-notice" role="alert">{probeError}</p>}
+      {recents.length > 0 ? (
+        <ul aria-label="recent projects" data-testid="recent-projects-panel" className="launcher-recents">
           {recents.map((recent) => {
             const stale = Boolean(staleRoots[recent.root]);
+            const name = projectName(recent.root);
             return (
-              <li key={recent.root} className="panel" style={{ margin: 0 }}>
+              <li key={recent.root} className="launcher-recent" data-stale={stale || undefined}>
                 <button
                   type="button"
+                  className="launcher-recent__open"
                   onClick={() => void openRecent(recent.root)}
                   disabled={stale || probingRoot === recent.root}
-                  style={{ display: "block", width: "100%", textAlign: "left" }}
                 >
-                  <strong>{projectName(recent.root)}</strong>
-                  <span className="mono" style={{ display: "block" }}>{recent.root}</span>
-                  <span className="muted" style={{ display: "block" }}>
-                    {probingRoot === recent.root ? "Opening…" : `Last opened ${formatRelativeTime(recent.lastOpened)}`}
+                  <span className="launcher-recent__icon"><FolderIcon /></span>
+                  <span className="launcher-recent__text">
+                    <strong>{name}</strong>
+                    <span className="launcher-recent__path">{recent.root}</span>
+                  </span>
+                  <span className="launcher-recent__meta">
+                    {stale ? <span className="launcher-recent__missing">Missing</span>
+                      : probingRoot === recent.root ? "Opening…" : formatRelativeTime(recent.lastOpened)}
                   </span>
                 </button>
-                {/* Removal used to appear only once a project had gone stale,
-                    so a healthy project could never be taken off the list.
-                    The wording stays "Remove" rather than "Delete" on purpose: this
-                    clears the entry, it does not touch the files on disk. */}
-                <div
-                  style={{
-                    margin: "8px 0 0",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                  }}
+                <button
+                  type="button"
+                  className="launcher-recent__remove"
+                  aria-label="Remove"
+                  data-testid={`recent-remove-${recent.root}`}
+                  onClick={() => remove(recent.root)}
+                  title={`Remove ${name} from this list (the project files on disk are left alone)`}
                 >
-                  {stale && <span className="field-error">stale</span>}
-                  <button
-                    type="button"
-                    data-testid={`recent-remove-${recent.root}`}
-                    onClick={() => remove(recent.root)}
-                    title="Remove from the recent list (the project files on disk are left alone)"
-                  >
-                    Remove
-                  </button>
-                </div>
+                  <CloseIcon />
+                </button>
               </li>
             );
           })}
         </ul>
-      )}
+      ) : null}
     </>
   );
 }

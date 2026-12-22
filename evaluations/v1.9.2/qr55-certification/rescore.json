@@ -1,0 +1,288 @@
+{
+ "certified": [
+  "qrdata.006",
+  "qrdata.007",
+  "qrdata.008",
+  "qrdata.009",
+  "qrdata.014",
+  "qrdata.027",
+  "qrdata.028",
+  "qrdata.031",
+  "qrdata.032",
+  "qrdata.033",
+  "qrdata.054",
+  "qrdata.068",
+  "qrdata.079",
+  "qrdata.108",
+  "qrdata.109",
+  "qrdata.110",
+  "qrdata.122",
+  "qrdata.171",
+  "qrdata.226",
+  "qrdata.281",
+  "qrdata.312",
+  "qrdata.319",
+  "qrdata.352",
+  "qrdata.360",
+  "qrdata.364",
+  "qrdata.368",
+  "qrdata.374",
+  "qrdata.390",
+  "qrdata.397"
+ ],
+ "rounds": {
+  "panel-qr55-07d2913fa-20261216": {
+   "graded": 55,
+   "correct_all": 42,
+   "graded_certified": 29,
+   "correct_certified": 26,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.171",
+    "qrdata.319",
+    "qrdata.364"
+   ]
+  },
+  "panel-qr55-dffa0507-20261212": {
+   "graded": 55,
+   "correct_all": 44,
+   "graded_certified": 29,
+   "correct_certified": 27,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.352",
+    "qrdata.374"
+   ]
+  },
+  "panel-qrcert-9bad446e4-20261217": {
+   "graded": 33,
+   "correct_all": 31,
+   "graded_certified": 29,
+   "correct_certified": 29,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": []
+  },
+  "candidate-de0dfba3-qr55-20261120": {
+   "graded": 55,
+   "correct_all": 39,
+   "graded_certified": 29,
+   "correct_certified": 26,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.226",
+    "qrdata.281",
+    "qrdata.364"
+   ]
+  },
+  "panel-qr55-1e934f04-20261210": {
+   "graded": 55,
+   "correct_all": 37,
+   "graded_certified": 29,
+   "correct_certified": 25,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.122",
+    "qrdata.171",
+    "qrdata.226",
+    "qrdata.374"
+   ]
+  },
+  "panel-qr55-2e16e741-20261210": {
+   "graded": 55,
+   "correct_all": 42,
+   "graded_certified": 29,
+   "correct_certified": 26,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.171",
+    "qrdata.364",
+    "qrdata.374"
+   ]
+  },
+  "panel-qr55-4310b89d-20261210": {
+   "graded": 55,
+   "correct_all": 42,
+   "graded_certified": 29,
+   "correct_certified": 27,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.226",
+    "qrdata.281"
+   ]
+  },
+  "panel-qr55-4684a355-20261210": {
+   "graded": 55,
+   "correct_all": 43,
+   "graded_certified": 29,
+   "correct_certified": 28,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.374"
+   ]
+  },
+  "panel-qr55-6380e031-20261210": {
+   "graded": 55,
+   "correct_all": 43,
+   "graded_certified": 29,
+   "correct_certified": 26,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.122",
+    "qrdata.226",
+    "qrdata.281"
+   ]
+  },
+  "panel-qr55-728c0bfe-20261211": {
+   "graded": 55,
+   "correct_all": 43,
+   "graded_certified": 29,
+   "correct_certified": 28,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.364"
+   ]
+  },
+  "panel-qr55-7e702656-20261209": {
+   "graded": 55,
+   "correct_all": 41,
+   "graded_certified": 29,
+   "correct_certified": 26,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.226",
+    "qrdata.281",
+    "qrdata.319"
+   ]
+  },
+  "panel-qr55-80dc0464-20261211": {
+   "graded": 55,
+   "correct_all": 44,
+   "graded_certified": 29,
+   "correct_certified": 26,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.319",
+    "qrdata.364",
+    "qrdata.374"
+   ]
+  },
+  "panel-qr55-acdd6305-20261210": {
+   "graded": 55,
+   "correct_all": 42,
+   "graded_certified": 29,
+   "correct_certified": 28,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.226"
+   ]
+  },
+  "panel-qr55-bca57453-20261210": {
+   "graded": 55,
+   "correct_all": 40,
+   "graded_certified": 29,
+   "correct_certified": 25,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.226",
+    "qrdata.281",
+    "qrdata.364",
+    "qrdata.374"
+   ]
+  },
+  "panel-qr55-bcb13c27-20261209": {
+   "graded": 55,
+   "correct_all": 41,
+   "graded_certified": 29,
+   "correct_certified": 24,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.033",
+    "qrdata.226",
+    "qrdata.281",
+    "qrdata.364",
+    "qrdata.374"
+   ]
+  },
+  "panel-qr55-d011a69d-20261210": {
+   "graded": 55,
+   "correct_all": 42,
+   "graded_certified": 29,
+   "correct_certified": 27,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.226",
+    "qrdata.281"
+   ]
+  },
+  "panel-qr55-e1f0b63c-20261209": {
+   "graded": 55,
+   "correct_all": 40,
+   "graded_certified": 29,
+   "correct_certified": 25,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.028",
+    "qrdata.226",
+    "qrdata.281",
+    "qrdata.374"
+   ]
+  },
+  "panel-qr55-e6e8a150-20261211": {
+   "graded": 55,
+   "correct_all": 43,
+   "graded_certified": 29,
+   "correct_certified": 28,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.374"
+   ]
+  },
+  "panel-qrcert30-a8a64d053-20261217": {
+   "graded": 11,
+   "correct_all": 11,
+   "graded_certified": 11,
+   "correct_certified": 11,
+   "complete_on_certified": false,
+   "duplicated": [],
+   "wrong_certified": []
+  },
+  "panel-qrcert30-deepseek-58eb31e31-20261218": {
+   "graded": 30,
+   "correct_all": 29,
+   "graded_certified": 29,
+   "correct_certified": 29,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": []
+  },
+  "panel-qrcert30-deepseek-v191-de0dfba3-20261218": {
+   "graded": 30,
+   "correct_all": 29,
+   "graded_certified": 29,
+   "correct_certified": 28,
+   "complete_on_certified": true,
+   "duplicated": [],
+   "wrong_certified": [
+    "qrdata.226"
+   ]
+  }
+ }
+}

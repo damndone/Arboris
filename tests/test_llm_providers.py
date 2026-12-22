@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import assert_status
 from workbench.api import app
 from workbench.http import llm_routes
 from workbench.agent.model import ModelRequest, OpenAICompatibleModelAdapter
@@ -64,8 +65,22 @@ def _provider_payload(**overrides) -> dict:
 
 def _create(api: TestClient, **overrides) -> dict:
     response = api.post("/llm/providers", json=_provider_payload(**overrides))
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     return response.json()
+
+
+def _active_provider():
+    return ProviderRecord(
+        id="active", name="Active", base_url="https://active.example.com/v1", api_key="active-secret", model="active-model",
+    )
+
+
+def _legacy_provider(base_url, api_key):
+    return ProviderRecord(id="legacy", name="Legacy", base_url=base_url, api_key=api_key, model="legacy-model")
+
+
+def _save_providers(active, providers):
+    return save_provider_store(ProviderStore(active_provider_id=active, providers=providers))
 
 
 def test_data_location_crud_preserves_key_and_default(api, store_path):
@@ -73,7 +88,7 @@ def test_data_location_crud_preserves_key_and_default(api, store_path):
     assert created["data_location"] == "remote"
     assert api.post("/llm/providers/deepseek/activate").status_code == 200
     changed = api.put("/llm/providers/deepseek", json={"data_location": "local"})
-    assert changed.status_code == 200, changed.text
+    assert_status(changed, 200)
     assert changed.json()["data_location"] == "local"
     updated = api.put("/llm/providers/deepseek", json={"name": "Local inference"})
     assert updated.json()["data_location"] == "local"
@@ -87,7 +102,7 @@ def test_data_location_crud_preserves_key_and_default(api, store_path):
 @pytest.mark.parametrize("value", [None, "auto", "LOCAL", True, 0, []])
 def test_provider_api_rejects_invalid_data_location(api, store_path, value):
     response = api.post("/llm/providers", json=_provider_payload(data_location=value))
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert not store_path.exists()
 
 
@@ -123,7 +138,7 @@ def test_environment_provider_is_visible_and_publishes_only_its_configured_model
     monkeypatch.setenv("WORKBENCH_LLM_MODEL", "deepseek-v4-flash")
 
     listed = api.get("/llm/providers")
-    assert listed.status_code == 200, listed.text
+    assert_status(listed, 200)
     payload = listed.json()
     assert payload["active_provider_id"] == "environment"
     # The environment variables *declare* one model; listing is not a
@@ -150,7 +165,7 @@ def test_environment_provider_model_switch_materializes_local_settings(
         "/llm/providers/environment",
         json={"model": "deepseek-v4-pro"},
     )
-    assert updated.status_code == 200, updated.text
+    assert_status(updated, 200)
     assert updated.json()["model"] == "deepseek-v4-pro"
     # The partial update omits `models`, so the bootstrapped catalog survives
     # verbatim: switching the request model must not silently invent entries.
@@ -169,7 +184,7 @@ def test_update_preserves_and_can_replace_management_metadata(api, store_path):
         "/llm/providers/deepseek",
         json={"name": "DeepSeek Updated"},
     )
-    assert preserved.status_code == 200, preserved.text
+    assert_status(preserved, 200)
     assert preserved.json()["icon"] == "deepseek-mark"
     assert preserved.json()["notes"] == "Primary research provider"
 
@@ -177,7 +192,7 @@ def test_update_preserves_and_can_replace_management_metadata(api, store_path):
         "/llm/providers/deepseek",
         json={"icon": "new-mark", "notes": "Updated context"},
     )
-    assert replaced.status_code == 200, replaced.text
+    assert_status(replaced, 200)
     assert replaced.json()["icon"] == "new-mark"
     assert replaced.json()["notes"] == "Updated context"
     stored = load_provider_store(store_path).providers[0]
@@ -216,8 +231,8 @@ def test_public_urls_redact_legacy_userinfo_and_query(api, store_path, monkeypat
     providers = api.get("/llm/providers")
     config = api.get("/llm/config")
 
-    assert providers.status_code == 200, providers.text
-    assert config.status_code == 200, config.text
+    assert_status(providers, 200)
+    assert_status(config, 200)
     assert providers.json()["providers"][0]["website_url"] == "https://example.com/"
     assert providers.json()["providers"][0]["base_url"] == "https://example.com/v1"
     assert config.json()["base_url"] is None
@@ -247,7 +262,7 @@ def test_provider_validation_rejects_unsafe_website_urls(api, website_url):
         json=_provider_payload(website_url=website_url),
     )
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
 
 
 def test_bad_website_url_validation_error_hides_secret_and_query(api):
@@ -258,7 +273,7 @@ def test_bad_website_url_validation_error_hides_secret_and_query(api):
         json=_provider_payload(website_url=website_url),
     )
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert "website-secret" not in response.text
     assert "website-query" not in response.text
 
@@ -269,7 +284,7 @@ def test_provider_validation_normalizes_website_url_trailing_slash(api, store_pa
         json=_provider_payload(website_url="https://platform.deepseek.com///"),
     )
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     assert response.json()["website_url"] == "https://platform.deepseek.com"
     assert load_provider_store(store_path).providers[0].website_url == (
         "https://platform.deepseek.com"
@@ -296,7 +311,7 @@ def test_malformed_legacy_website_url_becomes_null_without_leaking_query(
 
     response = api.get("/llm/providers")
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     assert response.json()["providers"][0]["website_url"] is None
     assert "legacy-query" not in response.text
 
@@ -312,7 +327,7 @@ def test_provider_validation_rejects_bad_identity_url_and_timeout(api):
     ]
     for overrides in cases:
         response = api.post("/llm/providers", json=_provider_payload(**overrides))
-        assert response.status_code == 422, response.text
+        assert_status(response, 422)
 
 
 def test_provider_validation_rejects_timeout_above_maximum(api, store_path):
@@ -321,7 +336,7 @@ def test_provider_validation_rejects_timeout_above_maximum(api, store_path):
         json=_provider_payload(timeout_s=600.1),
     )
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
 
 
 def test_provider_validation_rejects_duplicate_request_models_before_saving(
@@ -336,7 +351,7 @@ def test_provider_validation_rejects_duplicate_request_models_before_saving(
 
     response = api.post("/llm/providers", json=payload)
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert response.json()["detail"]
     assert not store_path.exists()
 
@@ -347,7 +362,7 @@ def test_create_rejects_clear_api_key_without_persisting_api_key(api, store_path
         json=_provider_payload(clear_api_key=True),
     )
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert response.json()["error"] == {
         "code": "LLM_PROVIDER_INVALID",
         "message": "clear_api_key is only valid when updating an existing provider.",
@@ -362,7 +377,7 @@ def test_list_provider_store_invalid_file_returns_structured_error(api, store_pa
 
     response = api.get("/llm/providers")
 
-    assert response.status_code == 500, response.text
+    assert_status(response, 500)
     assert response.json()["error"] == {
         "code": "LLM_PROVIDER_STORE_INVALID",
         "message": "LLM provider store is invalid.",
@@ -375,13 +390,13 @@ def test_provider_validation_rejects_unrouteable_ids_in_create_and_update(
     api, store_path, provider_id
 ):
     create = api.post("/llm/providers", json=_provider_payload(id=provider_id))
-    assert create.status_code == 422, create.text
+    assert_status(create, 422)
 
     update = api.put(
         "/llm/providers/deepseek",
         json={"id": provider_id},
     )
-    assert update.status_code == 422, update.text
+    assert_status(update, 422)
 
 
 @pytest.mark.parametrize(
@@ -400,7 +415,7 @@ def test_provider_path_operations_reject_unrouteable_ids(api, method, suffix):
 
     response = request(f"/llm/providers/bad%3Fid{suffix}", **kwargs)
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
 
 
 @pytest.mark.parametrize(
@@ -421,7 +436,7 @@ def test_provider_path_operations_reject_unrouteable_ids(api, method, suffix):
 def test_provider_validation_rejects_unsafe_base_urls(api, base_url):
     response = api.post("/llm/providers", json=_provider_payload(base_url=base_url))
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
 
 
 @pytest.mark.parametrize("field_name", ["base_url", "website_url"])
@@ -434,7 +449,7 @@ def test_provider_validation_rejects_urls_without_hostname(
         json=_provider_payload(**{field_name: url}),
     )
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert url not in response.text
 
 
@@ -444,7 +459,7 @@ def test_provider_validation_accepts_absolute_http_base_url(api, store_path):
         json=_provider_payload(id="local", base_url="http://localhost:8000/v1"),
     )
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
 
 
 @pytest.mark.parametrize(
@@ -462,20 +477,7 @@ def test_provider_validation_accepts_absolute_http_base_url(api, store_path):
 def test_probe_rejects_unsafe_legacy_provider_base_url_at_runtime(
     api, store_path, monkeypatch, base_url
 ):
-    save_provider_store(
-        ProviderStore(
-            active_provider_id=None,
-            providers=[
-                ProviderRecord(
-                    id="legacy",
-                    name="Legacy",
-                    base_url=base_url,
-                    api_key=API_KEY,
-                    model="legacy-model",
-                )
-            ],
-        )
-    )
+    _save_providers(None, [_legacy_provider(base_url, API_KEY)])
     monkeypatch.setattr(
         llm_client,
         "_client_factory",
@@ -486,7 +488,7 @@ def test_probe_rejects_unsafe_legacy_provider_base_url_at_runtime(
 
     response = api.post("/llm/providers/legacy/probe")
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert response.json()["error"] == {
         "code": "LLM_PROVIDER_INVALID",
         "message": "Provider base_url must be an absolute http or https URL.",
@@ -500,20 +502,7 @@ def test_load_llm_config_fails_closed_for_unsafe_active_legacy_base_url(
     monkeypatch.setenv("WORKBENCH_LLM_BASE_URL", "https://env.example.com/v1")
     monkeypatch.setenv("WORKBENCH_LLM_API_KEY", "env-secret")
     monkeypatch.setenv("WORKBENCH_LLM_MODEL", "env-model")
-    save_provider_store(
-        ProviderStore(
-            active_provider_id="legacy",
-            providers=[
-                ProviderRecord(
-                    id="legacy",
-                    name="Legacy",
-                    base_url="https://legacy.example.com/v1?token=secret",
-                    api_key=API_KEY,
-                    model="legacy-model",
-                )
-            ],
-        )
-    )
+    _save_providers("legacy", [_legacy_provider('https://legacy.example.com/v1?token=secret', API_KEY)])
 
     config = load_llm_config()
 
@@ -556,20 +545,14 @@ def test_unsafe_legacy_provider_cannot_be_activated(api, store_path):
     save_provider_store(
         ProviderStore(
             providers=[
-                ProviderRecord(
-                    id="legacy",
-                    name="Legacy",
-                    base_url="https://legacy.example.com/v1?token=secret",
-                    api_key=API_KEY,
-                    model="legacy-model",
-                )
+                _legacy_provider("https://legacy.example.com/v1?token=secret", API_KEY)
             ]
         )
     )
 
     response = api.post("/llm/providers/legacy/activate")
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert response.json()["error"]["details"] == {"fields": ["base_url"]}
     assert load_provider_store(store_path).active_provider_id is None
 
@@ -580,34 +563,17 @@ def test_unsafe_legacy_provider_does_not_open_environment_fallback(
     monkeypatch.setenv("WORKBENCH_LLM_BASE_URL", "https://env.example.com/v1")
     monkeypatch.setenv("WORKBENCH_LLM_API_KEY", "environment-secret")
     monkeypatch.setenv("WORKBENCH_LLM_MODEL", "environment-model")
-    save_provider_store(
-        ProviderStore(
-            active_provider_id="active",
-            providers=[
-                ProviderRecord(
-                    id="active",
-                    name="Active",
-                    base_url="https://active.example.com/v1",
-                    api_key="active-secret",
-                    model="active-model",
-                ),
-                ProviderRecord(
-                    id="legacy",
-                    name="Legacy",
-                    base_url="https://legacy.example.com/v1?token=secret",
-                    api_key=API_KEY,
-                    model="legacy-model",
-                ),
-            ],
-        )
-    )
+    _save_providers("active", [
+        _active_provider(),
+        _legacy_provider('https://legacy.example.com/v1?token=secret', API_KEY),
+    ])
 
     deleted = api.delete("/llm/providers/active")
 
-    assert deleted.status_code == 200, deleted.text
+    assert_status(deleted, 200)
     assert api.get("/llm/providers").json()["active_provider_id"] is None
     config = api.get("/llm/config")
-    assert config.status_code == 200, config.text
+    assert_status(config, 200)
     assert config.json()["source"] == "explicit_config_unconfigured"
     assert config.json()["configured"] is False
     assert config.json()["base_url"] is None
@@ -627,20 +593,7 @@ def test_public_config_reports_whitespace_key_as_absent(
             "WORKBENCH_LLM_TIMEOUT_S",
         ):
             monkeypatch.delenv(name, raising=False)
-        save_provider_store(
-            ProviderStore(
-                active_provider_id="legacy",
-                providers=[
-                    ProviderRecord(
-                        id="legacy",
-                        name="Legacy",
-                        base_url="https://legacy.example.com/v1",
-                        api_key=" \t\n",
-                        model="legacy-model",
-                    )
-                ],
-            )
-        )
+        _save_providers("legacy", [_legacy_provider('https://legacy.example.com/v1', ' \t\n')])
     else:
         monkeypatch.setenv("WORKBENCH_LLM_BASE_URL", "https://env.example.com/v1")
         monkeypatch.setenv("WORKBENCH_LLM_API_KEY", " \t\n")
@@ -649,8 +602,8 @@ def test_public_config_reports_whitespace_key_as_absent(
     listed = api.get("/llm/providers")
     config = api.get("/llm/config")
 
-    assert listed.status_code == 200, listed.text
-    assert config.status_code == 200, config.text
+    assert_status(listed, 200)
+    assert_status(config, 200)
     if source == "legacy":
         assert listed.json()["providers"][0]["key_present"] is False
     assert config.json()["key_present"] is False
@@ -686,7 +639,7 @@ def test_update_whitespace_key_preserves_secret(api, store_path):
         json={"api_key": " \t\n"},
     )
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     assert response.json()["key_present"] is True
     assert API_KEY not in response.text
     assert load_provider_store(store_path).providers[0].api_key == API_KEY
@@ -700,7 +653,7 @@ def test_create_whitespace_key_is_empty_and_cannot_activate(api, store_path):
 
     response = api.post("/llm/providers/deepseek/activate")
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert response.json()["error"]["details"] == {"fields": ["api_key"]}
     assert api.get("/llm/providers").json()["active_provider_id"] is None
 
@@ -729,7 +682,7 @@ def test_activation_rejects_whitespace_only_configuration_fields(
 
     response = api.post("/llm/providers/candidate/activate")
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert response.json()["error"]["details"] == {"fields": [field_name]}
     assert load_provider_store(store_path).active_provider_id is None
 
@@ -784,29 +737,14 @@ def test_activation_rejects_unconfigured_provider_and_preserves_active(
         "model": "candidate-model",
     }
     candidate_values[missing_field] = ""
-    save_provider_store(
-        ProviderStore(
-            active_provider_id="active",
-            providers=[
-                ProviderRecord(
-                    id="active",
-                    name="Active",
-                    base_url="https://active.example.com/v1",
-                    api_key="active-secret",
-                    model="active-model",
-                ),
-                ProviderRecord(
-                    id="candidate",
-                    name="Candidate",
-                    **candidate_values,
-                ),
-            ],
-        )
-    )
+    _save_providers("active", [
+        _active_provider(),
+        ProviderRecord(id='candidate', name='Candidate', **candidate_values),
+    ])
 
     response = api.post("/llm/providers/candidate/activate")
 
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert response.json()["error"] == {
         "code": "LLM_PROVIDER_NOT_CONFIGURED",
         "message": "LLM provider is not fully configured.",
@@ -824,18 +762,18 @@ def test_clearing_active_provider_key_fails_closed(
     monkeypatch.setenv("WORKBENCH_LLM_MODEL", "environment-model")
     _create(api)
     activated = api.post("/llm/providers/deepseek/activate")
-    assert activated.status_code == 200, activated.text
+    assert_status(activated, 200)
 
     response = api.put(
         "/llm/providers/deepseek",
         json={"clear_api_key": True},
     )
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     assert response.json()["key_present"] is False
     assert api.get("/llm/providers").json()["active_provider_id"] is None
     config = api.get("/llm/config")
-    assert config.status_code == 200, config.text
+    assert_status(config, 200)
     assert config.json()["source"] == "explicit_config_unconfigured"
     assert config.json()["configured"] is False
     assert config.json()["base_url"] is None
@@ -850,13 +788,7 @@ def test_delete_active_provider_skips_unconfigured_remaining_provider(
         ProviderStore(
             active_provider_id="active",
             providers=[
-                ProviderRecord(
-                    id="active",
-                    name="Active",
-                    base_url="https://active.example.com/v1",
-                    api_key="active-secret",
-                    model="active-model",
-                ),
+                _active_provider(),
                 ProviderRecord(
                     id="local",
                     name="Local",
@@ -877,7 +809,7 @@ def test_delete_active_provider_skips_unconfigured_remaining_provider(
 
     deleted = api.delete("/llm/providers/active")
 
-    assert deleted.status_code == 200, deleted.text
+    assert_status(deleted, 200)
     assert api.get("/llm/providers").json()["active_provider_id"] == "configured"
 
 
@@ -887,31 +819,14 @@ def test_delete_active_provider_clears_id_fail_closed(
     monkeypatch.setenv("WORKBENCH_LLM_BASE_URL", "https://env.example.com/v1")
     monkeypatch.setenv("WORKBENCH_LLM_API_KEY", "environment-secret")
     monkeypatch.setenv("WORKBENCH_LLM_MODEL", "environment-model")
-    save_provider_store(
-        ProviderStore(
-            active_provider_id="active",
-            providers=[
-                ProviderRecord(
-                    id="active",
-                    name="Active",
-                    base_url="https://active.example.com/v1",
-                    api_key="active-secret",
-                    model="active-model",
-                ),
-                ProviderRecord(
-                    id="local",
-                    name="Local",
-                    base_url="",
-                    api_key="",
-                    model="",
-                ),
-            ],
-        )
-    )
+    _save_providers("active", [
+        _active_provider(),
+        ProviderRecord(id='local', name='Local', base_url='', api_key='', model=''),
+    ])
 
     deleted = api.delete("/llm/providers/active")
 
-    assert deleted.status_code == 200, deleted.text
+    assert_status(deleted, 200)
     listed = api.get("/llm/providers")
     assert listed.json()["active_provider_id"] is None
     config = api.get("/llm/config")
@@ -1016,7 +931,7 @@ def test_provider_store_lock_failure_returns_workbench_error(
 
     response = api.post("/llm/providers", json=_provider_payload())
 
-    assert response.status_code == 503, response.text
+    assert_status(response, 503)
     assert response.json()["error"]["code"] == "LLM_PROVIDER_STORE_UNAVAILABLE"
 
 
@@ -1027,7 +942,7 @@ def test_provider_store_invalid_file_returns_structured_error_without_overwrite(
 
     response = api.post("/llm/providers", json=_provider_payload())
 
-    assert response.status_code == 500, response.text
+    assert_status(response, 500)
     assert response.json()["error"]["code"] == "LLM_PROVIDER_STORE_INVALID"
     assert store_path.read_text(encoding="utf-8") == "{not json"
 
@@ -1039,9 +954,24 @@ def test_provider_store_unavailable_returns_structured_error_without_overwrite(
 
     response = api.post("/llm/providers", json=_provider_payload())
 
-    assert response.status_code == 503, response.text
+    assert_status(response, 503)
     assert response.json()["error"]["code"] == "LLM_PROVIDER_STORE_UNAVAILABLE"
     assert store_path.is_dir()
+
+
+def _provider_config(base_url="https://api.example.com/v1", model="test-model", **options):
+    return LLMConfig(base_url=base_url, api_key=API_KEY, model=model, **options)
+
+
+def _nvidia_config(model="nvidia/nemotron-3-ultra-550b-a55b", **options):
+    return _provider_config("https://integrate.api.nvidia.com/v1", model, **options)
+
+
+async def _adapter_events(content, *, tool=None, base_url="https://api.example.test", model="test-model"):
+    adapter = OpenAICompatibleModelAdapter(_provider_config(base_url, model))
+    fields = {"tools": [{"tool_id": tool, "input_schema": {"type": "object"}}]} if tool else {}
+    request = ModelRequest(messages=[{"role": "user", "content": content}], **fields)
+    return [event async for event in adapter.stream(request)]
 
 
 def _install_upstream(monkeypatch: pytest.MonkeyPatch, handler) -> list[httpx.Request]:
@@ -1095,7 +1025,7 @@ def test_refresh_models_uses_get_models_and_returns_public_provider(
 
     response = api.post("/llm/providers/deepseek/models/refresh")
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     assert str(seen[0].url) == "https://api.deepseek.com/v1/models"
     assert seen[0].method == "GET"
     assert seen[0].headers["Authorization"] == f"Bearer {API_KEY}"
@@ -1133,7 +1063,7 @@ def test_refresh_models_rejects_duplicate_upstream_ids_without_store_mutation(
 
     response = api.post("/llm/providers/deepseek/models/refresh")
 
-    assert response.status_code == 502, response.text
+    assert_status(response, 502)
     assert response.json()["error"]["code"] == "LLM_UPSTREAM_ERROR"
     assert "deepseek-chat" not in response.text
     assert API_KEY not in response.text
@@ -1176,7 +1106,7 @@ def test_refresh_models_preserves_provider_updates_during_fetch(
 
     response = api.post("/llm/providers/deepseek/models/refresh")
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     body = response.json()
     assert body["name"] == "Updated DeepSeek"
     assert body["website_url"] == "https://updated.example.com"
@@ -1206,8 +1136,28 @@ def test_refresh_models_preserves_provider_updates_during_fetch(
     assert stored.models[0].context_window_tokens == 256000
 
 
+@pytest.mark.parametrize("action", ["activate", "delete"])
+def test_provider_mutation_checks_the_same_snapshot_it_updates(api, store_path, monkeypatch, action):
+    _create(api)
+    load = llm_routes.load_provider_store_strict
+    reads = []
+
+    def read():
+        store = load()
+        reads.append(store)
+        return store
+
+    monkeypatch.setattr(llm_routes, "load_provider_store_strict", read)
+    path = "/llm/providers/deepseek"
+    response = api.delete(path) if action == "delete" else api.post(path + "/activate")
+    assert_status(response, 200)
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize("edit", ["endpoint", "location"])
+@pytest.mark.parametrize("action", ["refresh", "detect"])
 def test_refresh_models_rejects_provider_configuration_change_during_fetch(
-    api, store_path, monkeypatch
+    api, store_path, monkeypatch, action, edit
 ):
     _create(api)
 
@@ -1222,15 +1172,20 @@ def test_refresh_models_rejects_provider_configuration_change_during_fetch(
         models=[ModelRecord("Existing", "existing-model")],
     )
 
+    if edit == "location":
+        from dataclasses import replace
+
+        changed = replace(load_provider_store(store_path).providers[0], data_location="local")
+
     def fetch_and_change_configuration(_config):
         save_provider_store(ProviderStore(providers=[changed]))
-        return [{"id": "fetched-model", "owned_by": "provider"}]
+        return [{"id": changed.models[0].request_model, "supports_vision": True}]
 
     monkeypatch.setattr(llm_routes, "fetch_models", fetch_and_change_configuration)
 
-    response = api.post("/llm/providers/deepseek/models/refresh")
+    response = api.post(f"/llm/providers/deepseek/models/{action}")
 
-    assert response.status_code == 409, response.text
+    assert_status(response, 409)
     assert response.json()["error"]["code"] == (
         "LLM_PROVIDER_CHANGED_DURING_REFRESH"
     )
@@ -1266,15 +1221,16 @@ def test_refresh_does_not_hold_provider_lock_until_fetch_finishes(
 
     response = api.post("/llm/providers/deepseek/models/refresh")
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     assert mutation_finished.wait(1)
     assert mutation_result["response"].status_code == 200
     stored = load_provider_store(store_path).providers[0]
     assert stored.name == "Concurrent edit"
 
 
+@pytest.mark.parametrize("action", ["refresh", "detect"])
 def test_refresh_models_returns_not_found_if_provider_deleted_during_fetch(
-    api, store_path, monkeypatch
+    api, store_path, monkeypatch, action
 ):
     _create(api)
 
@@ -1284,9 +1240,9 @@ def test_refresh_models_returns_not_found_if_provider_deleted_during_fetch(
 
     monkeypatch.setattr(llm_routes, "fetch_models", fetch_and_delete)
 
-    response = api.post("/llm/providers/deepseek/models/refresh")
+    response = api.post(f"/llm/providers/deepseek/models/{action}")
 
-    assert response.status_code == 404, response.text
+    assert_status(response, 404)
     assert response.json()["error"]["code"] == "LLM_PROVIDER_NOT_FOUND"
     assert load_provider_store(store_path).providers == []
 
@@ -1332,11 +1288,7 @@ def test_async_stream_chat_completion_yields_public_text_deltas(monkeypatch) -> 
             event
             async for event in llm_client.async_stream_chat_completion(
                 [{"role": "user", "content": "stream a public answer"}],
-                LLMConfig(
-                    base_url="https://api.example.com/v1",
-                    api_key=API_KEY,
-                    model="test-model",
-                ),
+                _provider_config(),
             )
         ]
 
@@ -1368,18 +1320,14 @@ def test_async_stream_chat_completion_assembles_split_typed_tool_call(monkeypatc
             event
             async for event in llm_client.async_stream_chat_completion(
                 [{"role": "user", "content": "inspect the selected node"}],
-                LLMConfig(
-                    base_url="https://api.example.com/v1",
-                    api_key=API_KEY,
-                    model="test-model",
-                ),
+                _provider_config(),
                 tools=[{"type": "function", "function": {"name": "inspect_node"}}],
             )
         ]
 
     assert asyncio.run(scenario()) == [
-            {"type": "provider_activity", "public": True},
-            {"type": "provider_activity", "public": True},
+            {"type": "provider_activity", "public": True, "tool_id": "inspect_node"},
+            {"type": "provider_activity", "public": True, "tool_id": "inspect_node"},
         {
             "type": "tool_call",
             "tool_call": {
@@ -1410,11 +1358,7 @@ def test_async_stream_classifies_complete_invalid_tool_arguments(monkeypatch) ->
         with pytest.raises(llm_client.LLMToolCallArgumentsError):
             async for _event in llm_client.async_stream_chat_completion(
                 [{"role": "user", "content": "submit"}],
-                LLMConfig(
-                    base_url="https://api.example.com/v1",
-                    api_key=API_KEY,
-                    model="test-model",
-                ),
+                _provider_config(),
                 tools=[
                     {
                         "type": "function",
@@ -1442,30 +1386,7 @@ def test_openai_adapter_exposes_invalid_tool_arguments_without_replay(monkeypatc
 
     monkeypatch.setattr("workbench.agent.model.async_stream_chat_completion", fake_stream)
 
-    async def scenario():
-        adapter = OpenAICompatibleModelAdapter(
-            LLMConfig(
-                base_url="https://api.example.test",
-                api_key=API_KEY,
-                model="test-model",
-            )
-        )
-        return [
-            event
-            async for event in adapter.stream(
-                ModelRequest(
-                    messages=[{"role": "user", "content": "plan"}],
-                    tools=[
-                        {
-                            "tool_id": "submit_notebook_option_batch",
-                            "input_schema": {"type": "object"},
-                        }
-                    ],
-                )
-            )
-        ]
-
-    events = asyncio.run(scenario())
+    events = asyncio.run(_adapter_events('plan', tool='submit_notebook_option_batch'))
     assert attempts == 1
     assert events[-1].error == "provider_tool_arguments_invalid"
 
@@ -1487,11 +1408,7 @@ def test_async_stream_chat_completion_forwards_safe_model_request_config(monkeyp
             event
             async for event in llm_client.async_stream_chat_completion(
                 [{"role": "user", "content": "submit"}],
-                LLMConfig(
-                    base_url="https://api.example.com/v1",
-                    api_key=API_KEY,
-                    model="test-model",
-                ),
+                _provider_config(),
                 tools=[{"type": "function", "function": {"name": "submit_notebook_option_batch"}}],
                 model_config={
                     "tool_choice": {
@@ -1527,22 +1444,7 @@ def test_openai_adapter_retries_after_private_reasoning_only(monkeypatch) -> Non
 
     monkeypatch.setattr("workbench.agent.model.async_stream_chat_completion", fake_stream)
 
-    async def scenario():
-        adapter = OpenAICompatibleModelAdapter(
-            LLMConfig(
-                base_url="https://api.example.test",
-                api_key=API_KEY,
-                model="deepseek-chat",
-            )
-        )
-        return [
-            event
-            async for event in adapter.stream(
-                ModelRequest(messages=[{"role": "user", "content": "plan"}])
-            )
-        ]
-
-    events = asyncio.run(scenario())
+    events = asyncio.run(_adapter_events('plan', model='deepseek-chat'))
     assert attempts == 2
     assert events[-1].type == "done"
 
@@ -1558,22 +1460,7 @@ def test_openai_adapter_does_not_retry_after_partial_tool_call_activity(monkeypa
         ),
     )
 
-    async def scenario():
-        adapter = OpenAICompatibleModelAdapter(
-            LLMConfig(
-                base_url="https://api.example.com/v1",
-                api_key=API_KEY,
-                model="test-model",
-            )
-        )
-        return [
-            event
-            async for event in adapter.stream(
-                ModelRequest(messages=[{"role": "user", "content": "submit"}])
-            )
-        ]
-
-    events = asyncio.run(scenario())
+    events = asyncio.run(_adapter_events('submit', base_url='https://api.example.com/v1'))
     assert len(seen) == 1
     assert events[-1].type == "error"
 
@@ -1594,30 +1481,7 @@ def test_openai_adapter_retries_a_typed_agent_request_that_failed_before_any_out
 
     monkeypatch.setattr("workbench.agent.model.async_stream_chat_completion", fake_stream)
 
-    async def scenario():
-        adapter = OpenAICompatibleModelAdapter(
-            LLMConfig(
-                base_url="https://api.example.test",
-                api_key=API_KEY,
-                model="test-model",
-            )
-        )
-        return [
-            event
-            async for event in adapter.stream(
-                ModelRequest(
-                    messages=[{"role": "user", "content": "propose an analysis"}],
-                    tools=[
-                        {
-                            "tool_id": "propose_operation",
-                            "input_schema": {"type": "object"},
-                        }
-                    ],
-                )
-            )
-        ]
-
-    events = asyncio.run(scenario())
+    events = asyncio.run(_adapter_events('propose an analysis', tool='propose_operation'))
     assert attempts == 3
     assert [(event.type, event.error) for event in events] == [
         ("retry", "LLMUpstreamError:upstream_503"),
@@ -1637,13 +1501,7 @@ def test_openai_adapter_gives_up_after_two_retries(monkeypatch) -> None:
 
     monkeypatch.setattr("workbench.agent.model.async_stream_chat_completion", fake_stream)
 
-    async def scenario():
-        adapter = OpenAICompatibleModelAdapter(
-            LLMConfig(base_url="https://api.example.test", api_key=API_KEY, model="test-model")
-        )
-        return [event async for event in adapter.stream(ModelRequest(messages=[{"role": "user", "content": "x"}]))]
-
-    events = asyncio.run(scenario())
+    events = asyncio.run(_adapter_events('x'))
     assert attempts == 3
     assert [event.type for event in events] == ["retry", "retry", "error"]
 
@@ -1659,13 +1517,7 @@ def test_openai_adapter_never_retries_an_authentication_rejection(monkeypatch) -
 
     monkeypatch.setattr("workbench.agent.model.async_stream_chat_completion", fake_stream)
 
-    async def scenario():
-        adapter = OpenAICompatibleModelAdapter(
-            LLMConfig(base_url="https://api.example.test", api_key=API_KEY, model="test-model")
-        )
-        return [event async for event in adapter.stream(ModelRequest(messages=[{"role": "user", "content": "x"}]))]
-
-    events = asyncio.run(scenario())
+    events = asyncio.run(_adapter_events('x'))
     assert attempts == 1
     assert events[-1].error == "LLMUpstreamError:upstream_401"
 
@@ -1682,22 +1534,7 @@ def test_openai_adapter_retries_transient_provider_status_before_failing(monkeyp
 
     monkeypatch.setattr("workbench.agent.model.async_stream_chat_completion", fake_stream)
 
-    async def scenario():
-        adapter = OpenAICompatibleModelAdapter(
-            LLMConfig(
-                base_url="https://api.example.test",
-                api_key=API_KEY,
-                model="test-model",
-            )
-        )
-        return [
-            event
-            async for event in adapter.stream(
-                ModelRequest(messages=[{"role": "user", "content": "plan"}])
-            )
-        ]
-
-    events = asyncio.run(scenario())
+    events = asyncio.run(_adapter_events('plan'))
     assert attempts == 2
     assert events[-1].type == "done"
 
@@ -1730,22 +1567,7 @@ def test_openai_adapter_preserves_complete_non_object_tool_json_failure(monkeypa
         ),
     )
 
-    async def scenario():
-        adapter = OpenAICompatibleModelAdapter(
-            LLMConfig(
-                base_url="https://api.example.com/v1",
-                api_key=API_KEY,
-                model="test-model",
-            )
-        )
-        return [
-            event
-            async for event in adapter.stream(
-                ModelRequest(messages=[{"role": "user", "content": "submit"}])
-            )
-        ]
-
-    events = asyncio.run(scenario())
+    events = asyncio.run(_adapter_events('submit', base_url='https://api.example.com/v1'))
     assert len(seen) == 1
     assert [event.type for event in events] == ["error"]
     assert events[0].error == "provider_tool_arguments_invalid"
@@ -1852,11 +1674,7 @@ def test_deepseek_v4_adapter_does_not_advertise_named_tool_choice() -> None:
 
 
 def test_nvidia_ultra_adapter_does_not_force_the_tool_grammar() -> None:
-    adapter = OpenAICompatibleModelAdapter(LLMConfig(
-        base_url="https://integrate.api.nvidia.com/v1",
-        api_key=API_KEY,
-        model="nvidia/nemotron-3-ultra-550b-a55b",
-    ))
+    adapter = OpenAICompatibleModelAdapter(_nvidia_config())
 
     assert adapter.supports_named_tool_choice() is False
 
@@ -1868,7 +1686,7 @@ def test_deepseek_v4_behind_a_gateway_is_recognised_and_thinks_by_default() -> N
     gateway = LLMConfig(base_url="http://127.0.0.1:3425/v1", api_key=API_KEY,
                         model="workbuddy-ai/deepseek-v4.1-flash", provider_name="Magpie · WorkBuddy AI")
     official = LLMConfig(base_url="https://api.deepseek.com", api_key=API_KEY, model="deepseek-flash", provider_name="DeepSeek")
-    other = LLMConfig(base_url="https://api.example.test", api_key=API_KEY, model="gpt-4.1")
+    other = _provider_config(base_url='https://api.example.test', model='gpt-4.1')
     assert is_deepseek_v4(gateway) and is_deepseek_v4(official) and not is_deepseek_v4(other)
     messages = [{"role": "user", "content": "hi"}]
     assert _chat_request_payload(messages, gateway, None)["reasoning_effort"] == "high"
@@ -1895,7 +1713,7 @@ def test_probe_uses_models_endpoint_and_never_chat_completion(
 
     response = api.post("/llm/providers/deepseek/probe")
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     assert str(seen[0].url) == "https://api.deepseek.com/v1/models"
     assert "api_key" not in response.json()
 
@@ -1906,12 +1724,7 @@ def test_fetch_models_invalid_timeout_is_sanitized(monkeypatch):
         raise ValueError("invalid timeout detail")
 
     monkeypatch.setattr(llm_client, "_client_factory", invalid_timeout_factory)
-    config = LLMConfig(
-        base_url="https://api.example.com/v1",
-        api_key=API_KEY,
-        model="test-model",
-        timeout_s=float("nan"),
-    )
+    config = _provider_config(timeout_s=float('nan'))
 
     with pytest.raises(LLMUpstreamError) as exc_info:
         llm_client.fetch_models(config)
@@ -2015,7 +1828,7 @@ def test_probe_returns_conflict_if_provider_changes_during_fetch(
 
     response = api.post("/llm/providers/deepseek/probe")
 
-    assert response.status_code == 409, response.text
+    assert_status(response, 409)
     assert response.json()["error"]["code"] == "LLM_PROVIDER_CONFLICT"
 
 
@@ -2031,11 +1844,7 @@ def test_probe_returns_conflict_if_provider_changes_during_fetch(
 )
 def test_fetch_models_sanitizes_upstream_failures(response, monkeypatch):
     _install_upstream(monkeypatch, lambda request: response)
-    config = LLMConfig(
-        base_url="https://api.example.com/v1",
-        api_key=API_KEY,
-        model="test-model",
-    )
+    config = _provider_config()
 
     with pytest.raises(LLMUpstreamError) as exc_info:
         llm_client.fetch_models(config)
@@ -2048,11 +1857,7 @@ def test_fetch_models_rejects_whitespace_model_ids(monkeypatch):
         monkeypatch,
         lambda request: httpx.Response(200, json={"data": [{"id": " \t"}]}),
     )
-    config = LLMConfig(
-        base_url="https://api.example.com/v1",
-        api_key=API_KEY,
-        model="test-model",
-    )
+    config = _provider_config()
 
     with pytest.raises(LLMUpstreamError) as exc_info:
         llm_client.fetch_models(config)
@@ -2070,11 +1875,7 @@ def test_fetch_models_allows_missing_owned_by(monkeypatch):
             json={"data": [{"id": "deepseek-chat"}]},
         ),
     )
-    config = LLMConfig(
-        base_url="https://api.example.com/v1",
-        api_key=API_KEY,
-        model="test-model",
-    )
+    config = _provider_config()
 
     assert llm_client.fetch_models(config) == [
         {"id": "deepseek-chat", "owned_by": ""}
@@ -2117,7 +1918,7 @@ def test_refresh_models_preserves_operator_marked_vision_capability(
 
     response = api.post("/llm/providers/deepseek/models/refresh")
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     models = response.json()["models"]
     assert models[0]["request_model"] == "deepseek-chat"
     assert models[0]["supports_vision"] is True
@@ -2142,19 +1943,18 @@ def test_refresh_models_preserves_operator_marked_vision_capability(
 
 
 def test_a_silent_stream_is_given_up_after_thirty_seconds_not_the_whole_timeout() -> None:
-    config = LLMConfig(base_url="https://api.example.test", api_key=API_KEY, model="m", timeout_s=60.0)
+    config = _provider_config(base_url='https://api.example.test', model='m', timeout_s=60.0)
     timeout = llm_client._stream_timeout(config)
     assert timeout.read == 30.0
     assert timeout.connect == 60.0  # a slow TLS handshake is not a dead stream
     assert timeout.write == 60.0
-    short = LLMConfig(base_url="https://api.example.test", api_key=API_KEY, model="m", timeout_s=15.0)
+    short = _provider_config(base_url='https://api.example.test', model='m', timeout_s=15.0)
     assert llm_client._stream_timeout(short).read == 15.0
 
 
 @pytest.mark.parametrize("seconds", [15.0, 300.0])
 def test_nvidia_stream_honors_the_configured_queue_wait(monkeypatch, seconds) -> None:
-    config = LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key=API_KEY,
-                       model="nvidia/nemotron-3.5-super-vl-120b-a12b", timeout_s=seconds)
+    config = _nvidia_config(model='nvidia/nemotron-3.5-super-vl-120b-a12b', timeout_s=seconds)
     observed = []
 
     def upstream(request):
@@ -2162,7 +1962,7 @@ def test_nvidia_stream_honors_the_configured_queue_wait(monkeypatch, seconds) ->
         assert request.extensions["timeout"]["read"] == seconds
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=(
             'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":null}]}\n\n'
-            'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":1}}\n\n'
             'data: [DONE]\n\n'))
 
     monkeypatch.setattr(llm_client, "_async_client_factory", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
@@ -2192,9 +1992,9 @@ def test_agent_queue_wait_matches_provider_policy(monkeypatch, host, seconds, ov
 
     original_next = agent_model._next_stream_item_or_signal
 
-    async def observe_next(stream, abort_event, timeout):
+    async def observe_next(stream, abort_event, timeout, metering=None):
         waits.append(timeout)
-        return await original_next(stream, abort_event, timeout)
+        return await original_next(stream, abort_event, timeout, metering)
 
     monkeypatch.setattr(agent_model, "async_stream_chat_completion", upstream)
     monkeypatch.setattr(agent_model, "_next_stream_item_or_signal", observe_next)
@@ -2233,7 +2033,7 @@ def test_the_provider_connection_is_closed_when_the_answer_completes(monkeypatch
 
     async def scenario():
         adapter = OpenAICompatibleModelAdapter(
-            LLMConfig(base_url="https://api.example.com/v1", api_key=API_KEY, model="test-model")
+            _provider_config()
         )
         # Consume as AgentCore does: stop reading at ``done``.
         async for event in adapter.stream(ModelRequest(messages=[{"role": "user", "content": "q"}])):
@@ -2269,8 +2069,9 @@ def nvidia_finish_before_usage_raw():
     return (Path(__file__).parent / 'fixtures/llm/nvidia_ultra_finish_before_usage.sse').read_bytes()
 
 
+@pytest.mark.parametrize("route", ["default", "new", "declared"])
 @pytest.mark.parametrize('done_marker', [True, False])
-def test_nvidia_consumes_usage_tail_before_emitting_completed_tools(monkeypatch, nvidia_finish_before_usage_raw, done_marker):
+def test_metered_stream_reads_usage_before_emitting_completed_tools(monkeypatch, nvidia_finish_before_usage_raw, done_marker, route):
     usage = {'prompt_tokens': 20000, 'completion_tokens': 200}
     consumed = []
     closed = []
@@ -2286,8 +2087,8 @@ def test_nvidia_consumes_usage_tail_before_emitting_completed_tools(monkeypatch,
             closed.append(True)
     seen = _install_async_upstream(monkeypatch, lambda request: httpx.Response(200,
         headers={'content-type': 'text/event-stream'}, stream=ProviderStream()))
-    config = LLMConfig(base_url='https://integrate.api.nvidia.com/v1', api_key=API_KEY,
-        model='nvidia/nemotron-3-ultra-550b-a55b')
+    config = (_provider_config("https://example.test/v1", "alternate", stream_usage=True)
+              if route == "declared" else _nvidia_config("future-model") if route == "new" else _nvidia_config())
     async def scenario():
         events = []
         stream = llm_client.async_stream_chat_completion([{'role': 'user', 'content': 'offline'}], config)
@@ -2301,18 +2102,24 @@ def test_nvidia_consumes_usage_tail_before_emitting_completed_tools(monkeypatch,
         return events
     events = asyncio.run(scenario())
     assert len(seen) == 1 and closed == [True]
+    assert json.loads(seen[0].content)['stream_options'] == {'include_usage': True}
     assert len([event for event in events if event['type'] == 'tool_call']) == 1
     [done] = [event for event in events if event['type'] == 'done']
     assert done['usage'] == usage and done['finish_reason'] == 'tool_calls'
     assert done['provider_request_id'] == 'tail-id'
 
 
-@pytest.mark.parametrize('tail', ['missing_usage', 'timeout', 'cancel', 'deadline', 'line_bound'])
+@pytest.mark.parametrize('tail', ['missing_usage', 'timeout', 'cancel', 'deadline', 'line_bound', 'invalid', 'changed'])
 def test_nvidia_finish_without_completed_usage_tail_never_emits_done(monkeypatch, nvidia_finish_before_usage_raw, tail):
     closed = []
     class BrokenStream(httpx.AsyncByteStream):
         async def __aiter__(self):
             yield nvidia_finish_before_usage_raw
+            if tail in ('changed', 'invalid'):
+                if tail == 'changed':
+                    yield b'data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1}}\n\n'
+                tokens = 3 if tail == 'changed' else True
+                yield ('data: ' + json.dumps(dict(choices=[], usage=dict(prompt_tokens=tokens, completion_tokens=1))) + '\n\n').encode()
             if tail == 'timeout':
                 raise httpx.ReadTimeout('tail interrupted')
             if tail == 'cancel':
@@ -2326,8 +2133,7 @@ def test_nvidia_finish_without_completed_usage_tail_never_emits_done(monkeypatch
             closed.append(True)
     _install_async_upstream(monkeypatch, lambda request: httpx.Response(200,
         headers={'content-type': 'text/event-stream'}, stream=BrokenStream()))
-    config = LLMConfig(base_url='https://integrate.api.nvidia.com/v1', api_key=API_KEY,
-        model='nvidia/nemotron-3-ultra-550b-a55b')
+    config = _nvidia_config()
     if tail == 'deadline':
         from dataclasses import replace
         config = replace(config, timeout_s=0.01)
@@ -2343,11 +2149,11 @@ def test_nvidia_finish_without_completed_usage_tail_never_emits_done(monkeypatch
 @pytest.mark.parametrize('host,model,stream,include_usage', [
     ('https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3-ultra-550b-a55b', True, True),
     ('https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3-ultra-550b-a55b', False, False),
-    ('https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3.5-super-vl-120b-a12b', True, False),
+    ('https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3.5-super-vl-120b-a12b', True, True),
     ('https://api.example.com/v1', 'nvidia/nemotron-3-ultra-550b-a55b', True, False),
     ('https://integrate.api.nvidia.com/wrong', 'nvidia/nemotron-3-ultra-550b-a55b', True, False),
 ])
-def test_nvidia_ultra_stream_explicitly_requests_usage_on_its_exact_route(monkeypatch, host, model, stream, include_usage):
+def test_stream_usage_depends_on_endpoint_and_streaming(monkeypatch, host, model, stream, include_usage):
     config = LLMConfig(base_url=host, api_key=API_KEY, model=model)
     payload = llm_client._chat_request_payload([{'role': 'user', 'content': 'offline'}], config, None, stream=stream)
     if include_usage:
@@ -2356,12 +2162,11 @@ def test_nvidia_ultra_stream_explicitly_requests_usage_on_its_exact_route(monkey
         assert 'stream_options' not in payload
 
 
-def test_other_nvidia_models_keep_completion_without_usage(monkeypatch):
+def test_undeclared_endpoint_keeps_completion_without_usage(monkeypatch):
     _install_async_upstream(monkeypatch, lambda request: httpx.Response(200,
         headers={'content-type': 'text/event-stream'}, content=(
             b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')))
-    config = LLMConfig(base_url='https://integrate.api.nvidia.com/v1', api_key=API_KEY,
-        model='nvidia/nemotron-3.5-super-vl-120b-a12b')
+    config = _provider_config('https://example.test/v1', 'nvidia/nemotron-3.5-super-vl-120b-a12b')
     async def scenario():
         return [event async for event in llm_client.async_stream_chat_completion(
             [{'role': 'user', 'content': 'offline'}], config)]
@@ -2372,8 +2177,7 @@ def test_nvidia_usage_before_finish_cannot_certify_final_usage(monkeypatch, nvid
     early_usage = b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":1}}\n\n'
     _install_async_upstream(monkeypatch, lambda request: httpx.Response(200,
         headers={'content-type': 'text/event-stream'}, content=early_usage + nvidia_finish_before_usage_raw))
-    config = LLMConfig(base_url='https://integrate.api.nvidia.com/v1', api_key=API_KEY,
-        model='nvidia/nemotron-3-ultra-550b-a55b')
+    config = _nvidia_config()
     events = []
     async def scenario():
         with pytest.raises(LLMUpstreamError, match='valid token usage'):
@@ -2387,8 +2191,7 @@ def test_nvidia_usage_before_finish_cannot_certify_final_usage(monkeypatch, nvid
 @pytest.mark.parametrize("explicit", [None, 512, 4096, 65536])
 def test_ultra_default_output_cap_is_explicit_and_preserves_caller_limits(monkeypatch, effort, expected, explicit):
     monkeypatch.delenv("WORKBENCH_REASONING_EFFORT", raising=False)
-    config = LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key=API_KEY,
-        model="nvidia/nemotron-3-ultra-550b-a55b", reasoning_efforts=("none", "medium", "high"), reasoning_effort=effort)
+    config = _nvidia_config(reasoning_efforts=('none', 'medium', 'high'), reasoning_effort=effort)
     controls = {"max_tokens": explicit} if explicit is not None else None
     payload = llm_client._chat_request_payload([{"role": "user", "content": "offline"}], config, None, model_config=controls)
     assert payload["max_tokens"] == (expected if explicit is None else explicit)
@@ -2437,8 +2240,7 @@ def test_ultra_continuous_whitespace_does_not_extend_meaningful_idle_timeout(mon
         return httpx.Response(200, stream=WhitespaceStream())
     _install_async_upstream(monkeypatch, handler)
     async def scenario():
-        config = LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key=API_KEY,
-            model="nvidia/nemotron-3-ultra-550b-a55b")
+        config = _nvidia_config()
         adapter = OpenAICompatibleModelAdapter(config, idle_timeout_s=0.04)
         adapter.retry_delays_s = adapter.stall_retry_delays_s = (0.0, 0.0)
         return [event async for event in adapter.stream(ModelRequest(messages=[{"role": "user", "content": "offline"}]))]
@@ -2458,8 +2260,7 @@ def test_ultra_length_reports_actual_usage_without_assembling_a_tool(monkeypatch
     _install_async_upstream(monkeypatch, lambda request: httpx.Response(200, content=frame + (
         b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":8192}}\n\n'
         b'data: [DONE]\n\n')))
-    config = LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key=API_KEY,
-        model="nvidia/nemotron-3-ultra-550b-a55b")
+    config = _nvidia_config()
     async def scenario():
         adapter = OpenAICompatibleModelAdapter(config)
         return [event async for event in adapter.stream(ModelRequest(messages=[{"role": "user", "content": "offline"}]))]
@@ -2484,8 +2285,7 @@ def test_ultra_length_client_adapter_and_actual_core_stop_after_one_request(tmp_
             async for event in super().stream(request):
                 observed.append(event)
                 yield event
-    adapter = ObservedAdapter(LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key=API_KEY,
-        model="nvidia/nemotron-3-ultra-550b-a55b", timeout_s=5))
+    adapter = ObservedAdapter(_nvidia_config(timeout_s=5))
     core, _store, repository = setup(tmp_path, adapter, runtime=Runtime(tmp_path))
     asyncio.run(core.prompt("Save the result.", budget={"max_steps": 3, "timeout_s": 30}))
     messages = [entry.payload for entry in repository.get_branch("session-a")
@@ -2508,8 +2308,7 @@ def test_only_exact_ultra_whitespace_is_not_idle_progress_but_always_disables_re
         yield {"type": "done", "finish_reason": "stop"}
     monkeypatch.setattr("workbench.agent.model.async_stream_chat_completion", fake_stream)
     async def scenario():
-        adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key=API_KEY,
-            model=model), idle_timeout_s=0.04)
+        adapter = OpenAICompatibleModelAdapter(_nvidia_config(model=model), idle_timeout_s=0.04)
         adapter.retry_delays_s = adapter.stall_retry_delays_s = (0.0, 0.0)
         return [e async for e in adapter.stream(ModelRequest(messages=[{"role": "user", "content": "offline"}]))]
     events = asyncio.run(scenario())
@@ -2527,8 +2326,7 @@ def test_ultra_meaningful_tokens_refresh_idle_without_stripping_paragraph_whites
         yield {"type": "done", "finish_reason": "stop"}
     monkeypatch.setattr("workbench.agent.model.async_stream_chat_completion", fake_stream)
     async def scenario():
-        adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key=API_KEY,
-            model="nvidia/nemotron-3-ultra-550b-a55b"), idle_timeout_s=0.04)
+        adapter = OpenAICompatibleModelAdapter(_nvidia_config(), idle_timeout_s=0.04)
         return [e async for e in adapter.stream(ModelRequest(messages=[{"role": "user", "content": "offline"}]))]
     events = asyncio.run(scenario())
     assert events[-1].type == "done"
@@ -2553,8 +2351,7 @@ def test_ultra_tool_code_whitespace_is_preserved_and_invalid_prefix_never_retrie
         return httpx.Response(200, stream=ToolStream())
     _install_async_upstream(monkeypatch, handler)
     async def scenario():
-        adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url="https://integrate.api.nvidia.com/v1", api_key=API_KEY,
-            model="nvidia/nemotron-3-ultra-550b-a55b"))
+        adapter = OpenAICompatibleModelAdapter(_nvidia_config())
         adapter.retry_delays_s = (0.0, 0.0)
         request = ModelRequest(messages=[{"role": "user", "content": "offline"}])
         return ([e async for e in adapter.stream(request)], [e async for e in adapter.stream(request)])
@@ -2562,3 +2359,77 @@ def test_ultra_tool_code_whitespace_is_preserved_and_invalid_prefix_never_retrie
     calls = [event for event in valid if event.type == "tool_call_delta"]
     assert len(calls) == 1 and calls[0].tool_call["arguments"] == expected and valid[-1].type == "done"
     assert len(attempts) == 2 and [e.type for e in invalid if e.type != "activity"] == ["error"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("case", ["duplicate", "overflow", "constant", "reused_id", "object", "conflict"])
+def test_whole_tool_batch_has_one_meaning_before_any_dispatch(monkeypatch, stream, case):
+    encoded = {"duplicate": r'{"a":[{"role":1,"\u0072ole":2}]}', "overflow": '{"role":1e700}',
+               "constant": '{"role":NaN}'}.get(case, "{}")
+    calls = [{"index": i, "id": f"c{i}", "function": {"name": "inspect_node", "arguments": args}}
+             for i, args in enumerate(("{}", encoded))]
+    if case == "reused_id":
+        calls[1]["id"] = "c0"
+    if case == "object":
+        calls[1]["function"]["arguments"] = {"placeholder": 1}
+    if case == "conflict" and stream:
+        calls[1]["index"] = 0
+    message = {"tool_calls": calls}
+    body = json.dumps({"choices": [{"delta" if stream else "message": message, "finish_reason": "tool_calls"}]})
+    body = body.replace('"placeholder": 1', '"secret": 1, "secret": 2')
+    if case == "conflict" and not stream:
+        body = body.replace('"id": "c1"', '"id": "c1", "id": "c2"')
+    _install_async_upstream(monkeypatch, lambda _: httpx.Response(200, text=f"data: {body}\n\n" if stream else body))
+
+    async def run():
+        messages = [{"role": "user", "content": "offline"}]
+        config = _provider_config()
+        if not stream:
+            return await llm_client.async_chat_completion(messages, config)
+        async for event in llm_client.async_stream_chat_completion(messages, config):
+            assert event["type"] != "tool_call", "Verify the entire batch before returning its first tool"
+
+    with pytest.raises(LLMUpstreamError) as refused:
+        asyncio.run(run())
+    assert "secret" not in str(refused.value) and not refused.value.retryable
+
+
+@pytest.mark.parametrize("route", ["https://one.invalid/v1", "https://another.invalid/v1"])
+def test_metered_stream_reserves_finite_output_before_the_turn_expires(route):
+    config = LLMConfig(base_url=route, api_key=API_KEY, model="offline", stream_usage=True)
+
+    def payload(remaining, explicit=None):
+        controls = {"max_tokens": explicit} if explicit is not None else {}
+        controls["metered_output_limit"] = llm_client.metered_output_limit(remaining)
+        return llm_client._chat_request_payload([], config, None, stream=True, model_config=controls)
+
+    assert 0 < payload(10)["max_tokens"] < payload(180)["max_tokens"] < payload(600)["max_tokens"] <= 32768
+    assert payload(180, 512)["max_tokens"] == 512
+    assert payload(180, 32768)["max_tokens"] == payload(180)["max_tokens"]
+    assert payload(180)["stream_options"] == {"include_usage": True}
+    assert 0 < llm_client._chat_request_payload([], config, None, stream=True)["max_tokens"] <= 32768
+    assert "max_tokens" not in llm_client._chat_request_payload([], config, None)
+    plain = LLMConfig(base_url=route, api_key=API_KEY, model="offline")
+    assert "max_tokens" not in llm_client._chat_request_payload([], plain, None, stream=True)
+
+
+@pytest.mark.parametrize("failure,expected", [(httpx.ConnectError, 2), (httpx.ConnectTimeout, 2),
+                                               (httpx.ReadError, 1), (httpx.WriteTimeout, 1)])
+@pytest.mark.parametrize("metered", [True, False])
+def test_metered_retry_requires_failure_before_send(monkeypatch, failure, expected, fail_connection, metered):
+    attempts = []
+
+    async def handler(request):
+        attempts.append(request)
+        await fail_connection(request, failure("offline", request=request), tls=True)
+
+    _install_async_upstream(monkeypatch, handler)
+
+    async def scenario():
+        config = _provider_config("https://example.test/v1", "alternate", stream_usage=metered)
+        adapter = OpenAICompatibleModelAdapter(config)
+        adapter.retry_delays_s = (0.0,)
+        request = ModelRequest(messages=[{"role": "user", "content": "offline"}])
+        return [e.type async for e in adapter.stream(request)]
+    events = asyncio.run(scenario())
+    assert events[-1] == "error" and len(attempts) == expected

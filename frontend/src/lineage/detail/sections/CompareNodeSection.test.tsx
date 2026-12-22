@@ -4,6 +4,7 @@
 // the stored packet rather than recomputing a diff, and must name the two runs
 // it read — a comparison whose sides are invisible cannot be checked.
 
+import { expectContent, expectNoTestId, expectText } from "../../../fixtures/testControls";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -139,43 +140,43 @@ describe("CompareNodeSection", () => {
   it("renders typed predictive-research comparability from the durable packet", () => {
     renderSection(PREDICTION_TYPED_PACKET);
 
-    expect(screen.getByTestId("prediction-compare-evidence")).toHaveTextContent("Prediction research comparison");
-    expect(screen.getByTestId("prediction-compare-evidence")).toHaveTextContent("typed_same_split_plan");
-    expect(screen.getByTestId("prediction-compare-evidence")).toHaveTextContent("sha256:split");
-    expect(screen.getByTestId("prediction-compare-evidence")).toHaveTextContent("0.1");
+    expectContent("prediction-compare-evidence", "Prediction research comparison");
+    expectContent("prediction-compare-evidence", "typed_same_split_plan");
+    expectContent("prediction-compare-evidence", "sha256:split");
+    expectContent("prediction-compare-evidence", "0.1");
   });
 
   it("renders legacy predictive-research comparison as readable but non-comparable", () => {
     renderSection(PREDICTION_LEGACY_PACKET);
 
-    expect(screen.getByTestId("prediction-compare-evidence")).toHaveTextContent("legacy_only");
-    expect(screen.getByTestId("prediction-compare-evidence")).toHaveTextContent(/Legacy evaluation — split protocol was not persisted/);
+    expectContent("prediction-compare-evidence", "legacy_only");
+    expectContent("prediction-compare-evidence", /Legacy evaluation — split protocol was not persisted/);
   });
 
   it("names both runs so the comparison can be checked", () => {
     renderSection(PAYLOAD);
 
-    expect(screen.getByText("run-a")).toBeInTheDocument();
-    expect(screen.getByText("run-b")).toBeInTheDocument();
+    expectText("run-a");
+    expectText("run-b");
   });
 
   it("states the lineage relation rather than leaving it implied", () => {
     renderSection(PAYLOAD);
 
-    expect(screen.getByText(/the baseline produced the other run/)).toBeInTheDocument();
+    expectText(/the baseline produced the other run/);
   });
 
   it("says when the two runs are unrelated", () => {
     renderSection({ ...PAYLOAD, relation: "unrelated" });
 
-    expect(screen.getByText(/no lineage relation/)).toBeInTheDocument();
+    expectText(/no lineage relation/);
   });
 
   it("shows the stored integrity findings verbatim", () => {
     renderSection(PAYLOAD);
 
-    expect(screen.getByText("SPLIT_HASH_MISMATCH")).toBeInTheDocument();
-    expect(screen.getByText("SAMPLE_MISMATCH")).toBeInTheDocument();
+    expectText("SPLIT_HASH_MISMATCH");
+    expectText("SAMPLE_MISMATCH");
   });
 
   it("says loudly when the backend blocked the comparison", () => {
@@ -191,31 +192,31 @@ describe("CompareNodeSection", () => {
   it("does not claim a blocked status on a complete comparison", () => {
     renderSection(COMPLETE_PACKET);
 
-    expect(screen.queryByTestId("compare-node-blocked")).toBeNull();
-    expect(screen.getByText("COMPARABLE_WITH_NO_AUTOMATIC_WINNER")).toBeInTheDocument();
+    expectNoTestId("compare-node-blocked");
+    expectText("COMPARABLE_WITH_NO_AUTOMATIC_WINNER");
   });
 
   it("carries the packet's refusal to name a winner from metrics alone", () => {
     renderSection(COMPLETE_PACKET);
 
-    expect(screen.getByText("COMPARABLE_WITH_NO_AUTOMATIC_WINNER")).toBeInTheDocument();
-    expect(screen.getByText(/do not establish that one is more trustworthy/)).toBeInTheDocument();
+    expectText("COMPARABLE_WITH_NO_AUTOMATIC_WINNER");
+    expectText(/do not establish that one is more trustworthy/);
   });
 
   it("renders a compact human summary while retaining the stored packet", () => {
     renderSection(PRESENTATION_PACKET);
 
-    expect(screen.getByText("Same sample membership; the split contract changed.")).toBeInTheDocument();
-    expect(screen.getByText("ARMA: (1, 1) → (2, 1)")).toBeInTheDocument();
-    expect(screen.getByText(/RMSE: 7\.44 → 7\.53/)).toBeInTheDocument();
-    expect(screen.getByText(/accepted_with_warnings → accepted_with_warnings/)).toBeInTheDocument();
-    expect(screen.getByText("View raw Compare JSON")).toBeInTheDocument();
+    expectText("Same sample membership; the split contract changed.");
+    expectText("ARMA: (1, 1) → (2, 1)");
+    expectText(/RMSE: 7\.44 → 7\.53/);
+    expectText(/accepted_with_warnings → accepted_with_warnings/);
+    expectText("View raw Compare JSON");
   });
 
   it("says so when there are no findings instead of showing an empty list", () => {
     renderSection({ ...PAYLOAD, packet: { integrity_findings: [] } });
 
-    expect(screen.getByText("No integrity findings.")).toBeInTheDocument();
+    expectText("No integrity findings.");
   });
 
   it("removes the comparison and reloads the forest", async () => {

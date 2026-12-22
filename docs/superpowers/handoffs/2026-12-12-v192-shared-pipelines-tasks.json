@@ -1,0 +1,152 @@
+{
+ "handoff_id": "2026-12-12-v192-shared-pipelines",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-shared-pipelines.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "Z1",
+   "title": "Retire unused LMM and workbook helpers, test the real export and tighten only the removed comment allowance",
+   "priority": "P0",
+   "lane": "Z1",
+   "allowed_paths": [
+    "backend/workbench/engine/packs/linear_mixed_effects/runner.py",
+    "backend/workbench/engine/stages/estimation_records.py",
+    "backend/workbench/engine/stages/report.py",
+    "backend/workbench/exports.py",
+    "tests/test_reporting_exports.py",
+    "scripts/lint_baselines/comments.json"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check a36af4be HEAD -- backend/workbench/engine backend/workbench/exports.py && python3 -c 'import json,subprocess; p=\"scripts/lint_baselines/comments.json\"; old=json.loads(subprocess.check_output([\"git\",\"show\",\"a36af4be:\"+p])); old[\"backend/workbench/engine/stages/estimation_records.py\"]-=2; assert json.load(open(p))==old'"
+    }
+   ]
+  },
+  {
+   "id": "Z2",
+   "title": "Keep predictors and targets contiguous across eight native fits and reuse owned buffers on final scaling",
+   "priority": "P0",
+   "lane": "Z2",
+   "allowed_paths": [
+    "backend/workbench/native_cart.py",
+    "backend/workbench/native_cart_regression.py",
+    "backend/workbench/native_random_forest.py",
+    "backend/workbench/native_random_forest_classification.py",
+    "backend/workbench/native_ridge.py",
+    "backend/workbench/native_ridge_selection.py",
+    "tests/test_v192_data_native_column_gather.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check a36af4be HEAD -- backend/workbench/native_*.py && test -s tests/test_v192_data_native_column_gather.py"
+    }
+   ]
+  },
+  {
+   "id": "Z3",
+   "title": "Build only published step details and avoid recopying parsed contracts and collecting reply positions",
+   "priority": "P0",
+   "lane": "Z3",
+   "allowed_paths": [
+    "backend/workbench/agent/context.py",
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/agent/request_details.py",
+    "tests/test_agent_protocol_inline_signatures.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check a36af4be HEAD -- backend/workbench/agent && test -s tests/test_agent_protocol_inline_signatures.py"
+    }
+   ]
+  },
+  {
+   "id": "Z4",
+   "title": "Check live callers, byte equivalence and remaining release gates",
+   "priority": "P0",
+   "lane": "Z4",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-shared-pipelines.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-shared-pipelines.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Z1": {
+   "status": "done",
+   "commits": [
+    "f1ec4893"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_reporting_exports.py",
+     "reason": "Retire the test-only converter. Read the confidence interval back from the actual workbook, keeping every field assertion and checking that source values are intact."
+    }
+   ]
+  },
+  "Z2": {
+   "status": "done",
+   "commits": [
+    "952bb159"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_data_native_column_gather.py",
+     "reason": "Adapt the ordered-sample contract to separate features and targets. Compare the recombined sample bytes with the original reference and check buffer contiguity, isolation and refits."
+    }
+   ]
+  },
+  "Z3": {
+   "status": "done",
+   "commits": [
+    "6439f706"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_protocol_inline_signatures.py",
+     "reason": "Pass the requested detail scope into the changing registry fixture and verify it. All published policy hashes, limits and required-field checks remain unchanged."
+    }
+   ]
+  },
+  "Z4": {
+   "status": "done",
+   "commits": [
+    "cac3316c"
+   ]
+  }
+ },
+ "baseline": "a36af4befce641e05992aa62771635a1cf66baea"
+}

@@ -5,6 +5,7 @@ from pathlib import Path
 import pandas as pd
 
 from .artifacts import write_json
+from .data_v2 import is_complete_key
 from .domain import ColumnMetadata, DatasetSchema
 
 
@@ -20,7 +21,6 @@ def infer_schema(
     id_candidates: dict[str, None] = {}
     primary_key_candidates: dict[str, None] = {}
     for source_file, frame in frames.items():
-        row_count = max(len(frame), 1)
         for name in frame.columns:
             series = frame[name]
             normalized = str(name).lower()
@@ -41,8 +41,7 @@ def infer_schema(
                 confidence = 0.8
                 id_candidates.setdefault(str(name), None)
                 evidence.append("name_matches_id_token")
-            unique_ratio = float(series.nunique(dropna=True) / row_count)
-            if unique_ratio == 1.0:
+            if is_complete_key(series):
                 primary_key_candidates.setdefault(str(name), None)
                 evidence.append("unique_column")
             columns.append(

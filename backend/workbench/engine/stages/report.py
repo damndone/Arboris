@@ -1,33 +1,9 @@
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from ..context import ModelingContext, RunEnv
 from ...services.family_evidence import report_family_evidence
-
-
-def _xlsx_export_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Serialize structured public-result fields before handing them to XLSX.
-
-    The result contract legitimately carries lists such as an LMM confidence
-    interval.  Excel cells accept scalar values only; this conversion is for
-    the export view and never mutates the authoritative model result packet.
-    """
-
-    safe_rows: list[dict[str, Any]] = []
-    for row in rows:
-        safe_rows.append(
-            {
-                key: (
-                    json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-                    if isinstance(value, (dict, list, tuple))
-                    else value
-                )
-                for key, value in row.items()
-            }
-        )
-    return safe_rows
 
 
 def _refresh_artifact_checksum(run_root, artifact_id: str, path) -> None:
@@ -148,7 +124,7 @@ class ReportStage:
             value_labels=value_labels,
         )
         primary_type = model_results[0][1].get("model_type", "ols") if model_results else "ols"
-        from ...contracts.model.presentation import result_presentation
+        from ...contracts.model.presentation import poisson_dispersion, result_presentation
 
         presentation = result_presentation(primary_type)
         # Which document is a family's evidence is declared once, beside the
@@ -189,23 +165,22 @@ class ReportStage:
             )
         if imputation_summary and imputation_summary.get("status") == "completed":
             facts.append(_mice_imputation_fact(imputation_summary))
-        if presentation.overdispersion_artifact:
-            poisson_diag = diagnostic_artifacts.get(presentation.overdispersion_artifact, {})
-            overdisp = poisson_diag.get("overdispersion", {})
-            if isinstance(overdisp, dict):
-                zero_rate = overdisp.get("zero_rate")
-                if zero_rate is not None:
-                    facts.append(f"Zero rate in outcome: {float(zero_rate):.1%}")
-                zih = overdisp.get("zero_inflation_hint")
-                if zih:
-                    facts.append(zih)
-                ow = overdisp.get("warning")
-                if ow:
-                    facts.append(f"Overdispersion: {ow}")
-                else:
-                    od_ratio = overdisp.get("overdispersion_ratio")
-                    if od_ratio is not None:
-                        facts.append(f"Overdispersion: not detected (ratio={float(od_ratio):.2f})")
+        primary_id, primary_result = model_results[0] if model_results else ("", {})
+        overdisp = poisson_dispersion(primary_id, primary_result, diagnostic_artifacts)
+        if overdisp:
+            zero_rate = overdisp.get("zero_rate")
+            if zero_rate is not None:
+                facts.append(f"Zero rate in outcome: {float(zero_rate):.1%}")
+            zih = overdisp.get("zero_inflation_hint")
+            if zih:
+                facts.append(zih)
+            ow = overdisp.get("warning")
+            if ow:
+                facts.append(f"Overdispersion: {ow}")
+            else:
+                od_ratio = overdisp.get("overdispersion_ratio")
+                if od_ratio is not None:
+                    facts.append(f"Overdispersion: not detected (ratio={float(od_ratio):.2f})")
         variable_importance = _build_variable_importance(
             statistical_tests, normalized_y, normalized_x, model_results,
             cleaned, primary_type, exposure_col=effective_exposure_col,
@@ -229,11 +204,8 @@ class ReportStage:
             "diagnostics": diagnostic_artifacts,
             "model_family_evidence": family_evidence,
         }
-        if presentation.overdispersion_artifact:
-            poisson_diag = diagnostic_artifacts.get(presentation.overdispersion_artifact, {})
-            overdisp = poisson_diag.get("overdispersion", {})
-            if isinstance(overdisp, dict) and overdisp:
-                report["overdispersion"] = overdisp
+        if overdisp:
+            report["overdispersion"] = overdisp
         # Generate issue IDs for all collected issues
         for idx, issue in enumerate(issue_dicts):
             if not issue.get("issue_id"):
@@ -259,6 +231,14 @@ class ReportStage:
             coercions=coercion_actions,
             imputation=imputation_summary,
         )
+        if overdisp.get("overdispersion_ratio") is not None:
+            diagnostic_summary["model_quality"]["pearson_dispersion"] = {
+                "model_id": primary_id,
+                "source_id": f"diagnostics_{primary_id}",
+                "pearson_chi2": overdisp["pearson_chi2"],
+                "df_resid": overdisp["df_resid"],
+                "overdispersion_ratio": overdisp["overdispersion_ratio"],
+            }
         if family_evidence is not None:
             diagnostic_summary["model_family_evidence"] = family_evidence
         # Keep the deterministic report-side packets on the durable diagnostic

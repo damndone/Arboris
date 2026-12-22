@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import json
-import time
+from tests.operation_request_fixtures import RunRequests
 from pathlib import Path
 
 import numpy as np
@@ -26,13 +26,7 @@ LABELS = {
 }
 
 
-def _wait(project_root: Path, run_id: str) -> dict:
-    for _ in range(400):
-        detail = client.get(f"/runs/{run_id}", params={"project_root": str(project_root)}).json()
-        if detail.get("status") in {"completed", "failed", "blocked"}:
-            return detail
-        time.sleep(0.1)
-    raise AssertionError("run did not finish")
+_wait = RunRequests(client, 400).detail
 
 
 @pytest.fixture(scope="module")

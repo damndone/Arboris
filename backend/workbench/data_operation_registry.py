@@ -63,9 +63,12 @@ class DataOperationDeclaration:
     # artifact) rather than parameterize the operation; the executor never
     # sees them.
     binding_fields: tuple[str, ...] = ()
+    check_input: Callable[..., Any] | None = None
+    impact: Callable[["pd.DataFrame", Mapping[str, Any], "pd.DataFrame | None"], dict[str, int]] | None = None
 
     def parameters_of(self, spec: Mapping[str, Any]) -> dict[str, Any]:
-        return {key: value for key, value in spec.items() if key not in self.binding_fields}
+        return {key: value for key, value in spec.items() if key not in self.binding_fields
+                and key not in {"source", "source_artifact_fingerprint", "data_input_fingerprint"}}
 
     def run(self, frame: pd.DataFrame, spec: Mapping[str, Any], secondary: pd.DataFrame | None = None) -> pd.DataFrame:
         parameters = self.parameters_of(spec)

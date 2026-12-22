@@ -8,17 +8,19 @@ The FastAPI app now lives in ``workbench.app`` and route clusters in
 from __future__ import annotations
 
 from .app import app
-from .http.drafts_routes import _inject_focal_x_control
+from .lineage.role_inputs_from_ctx import STRUCTURAL_FOCAL_FAMILIES as _STRUCTURAL_FOCAL_FAMILIES
+from .lineage.role_layer import canonicalize_focal_x
+from .services.draft_materialization import with_focal_control as _inject_focal_x_control
 from .repository.run_repository import (
     _read_artifacts_index,
     _resolve_artifact_path,
     _resolve_run_root,
 )
-from .services.run_service import (
-    _STRUCTURAL_FOCAL_FAMILIES,
-    _parse_focal_x,
-    _parse_json_str_array,
-)
+from .services.run_service import parse_json_str_array as _parse_json_str_array
+
+def _parse_focal_x(raw: str, x_columns: list[str]) -> list[str]:
+    return canonicalize_focal_x(raw, x_columns)
+
 
 __all__ = [
     "app",

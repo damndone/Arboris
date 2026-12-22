@@ -1,7 +1,10 @@
-import { apiUrl, drawRunFigures, readResponse } from "../api";
+import { apiUrl, drawRunFigures, readResponse, jsonInit } from "../api";
 import type { RequestOf, Schema } from "../apiTypes";
+import type { JsonSchema } from "./schemaModel";
 export type Operation = Schema<"OperationCatalogEntry">;
 export type Target = NonNullable<Schema<"ManualOperationRequest">["target"]>;
+export type ResearchDesign = Schema<"ResearchDesign"> & { schema: JsonSchema };
+export type ResearchSummary = Schema<"ResearchSummary">;
 export type Outcome = Schema<"ManualOperationResponse">;
 export type Draft = Schema<"ManualReportDraft">;
 export type Report = Schema<"ManualReportRecord">;
@@ -9,12 +12,19 @@ export function manualUrl(root: string, path: string, query: Record<string, stri
     return apiUrl(`${path}?${new URLSearchParams({ project_root: root, ...query })}`);
 }
 async function request<T>(root: string, path: string, body?: unknown, query?: Record<string, string>): Promise<T> {
-    return readResponse<T>(await fetch(manualUrl(root, path, query), body === undefined ? undefined : {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    }));
+    return readResponse<T>(await fetch(manualUrl(root, path, query), body === undefined ? undefined : jsonInit("POST", body)));
 }
 export const catalog = (root: string, target?: Target) => request<Schema<"OperationCatalog">>(root, "/operations", undefined, target ? { target: JSON.stringify(target) } : undefined);
 export const execute = (root: string, body: RequestOf<"/operations/run", "post">) => request<Outcome>(root, "/operations/run", body);
+export const researchIntents = (root: string) => request<Schema<"ResearchCatalog">>(root, "/research/intents");
+export type ResearchMethod = Omit<Schema<"ResearchCapability">, "schema"> & { schema?: JsonSchema };
+export const researchCapabilities = (root: string, params: { query: string; offset: number } | { capability: string }) =>
+    request<Schema<"CapabilityPage">>(root, "/research/capabilities", undefined,
+        "capability" in params ? params : { query: params.query, offset: String(params.offset) });
+export const previewResearch = (root: string, body: RequestOf<"/research/preview", "post">) =>
+    request<Outcome>(root, "/research/preview", body);
+export const loadResearchPreview = (root: string, request_id: string) =>
+    request<Outcome>(root, "/research/preview", undefined, { request_id });
 const reportPath = (run: string) => `/runs/${encodeURIComponent(run)}/manual-reports`;
 export const reportDraft = async (root: string, run: string) => {
     await drawRunFigures(root, run);
@@ -32,4 +42,41 @@ export async function readArtifact(root: string, run: string, id: string): Promi
     return response;
 }
 const artifactPath = (run: string, id: string) => `/runs/${encodeURIComponent(run)}/artifacts/${encodeURIComponent(id)}`;
+export const htmlPolicy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; font-src data:; form-action \'none\'; base-uri \'none\'">';
 export const artifactUrl = (root: string, run: string, id: string) => manualUrl(root, artifactPath(run, id));
+
+export interface ReportAddress {
+    root: string;
+    run: string;
+    kind: "manual" | "ai";
+    id: string;
+}
+export type SourceFormat = "markdown" | "tex" | "html";
+export type SourceDocument = Schema<"SourceDocument">;
+const sourcePath = ({run, kind, id}: ReportAddress) =>
+    `/runs/${encodeURIComponent(run)}/report-sources/${kind}/${encodeURIComponent(id)}`;
+
+export const openSource = (address: ReportAddress, format: SourceFormat) =>
+    request<SourceDocument>(address.root, sourcePath(address), undefined, {format});
+export const saveSource = (address: ReportAddress, body: Schema<"SourceEditionRequest">) =>
+    request<Schema<"SourceEditionInfo">>(address.root, sourcePath(address), body);
+
+export async function compileSource(address: ReportAddress, source: string, fingerprint: string, signal: AbortSignal) {
+    const response = await fetch(manualUrl(address.root, sourcePath(address) + "/pdf/export"), {
+        method: "POST", headers: {"Content-Type": "application/json"}, signal,
+        body: JSON.stringify({source, fingerprint}),
+    });
+    if (!response.ok) await readResponse(response);
+    const pdf = await response.blob();
+    return pdf.slice(0, pdf.size, "application/pdf");
+}
+
+
+export async function sourceBundle(address: ReportAddress, source: string, fingerprint: string) {
+    const response = await fetch(manualUrl(address.root, sourcePath(address) + "/tex/export"),
+      jsonInit("POST", {source, fingerprint}));
+    if (!response.ok) await readResponse(response);
+    return response.blob();
+}
+export const checkTexCitations = (address: ReportAddress, source: string, fingerprint: string) =>
+    request<Schema<"SourceCitationReview">>(address.root, sourcePath(address) + "/citations", {source, fingerprint});

@@ -1,19 +1,9 @@
+import { jsonResponse, runResponse } from "./apiFixtures";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { RunResultView } from "./runResult";
 import type { CSDiagnostics } from "./runResult/CSDiagnosticsCard";
-
-type FetchInit = { status?: number; ok?: boolean };
-
-function jsonResponse(body: unknown, init: FetchInit = {}): Response {
-  const status = init.status ?? 200;
-  return {
-    ok: init.ok ?? (status >= 200 && status < 300),
-    status,
-    json: () => Promise.resolve(body),
-  } as unknown as Response;
-}
 
 // Sun-Abraham writes the SAME sa_did.json shape as Callaway-Sant'Anna's
 // cs_did.json (dynamic event study + nested honest_did {rm,sd}), only the
@@ -66,17 +56,7 @@ const saDiag: CSDiagnostics = {
   },
 };
 
-const detail = {
-  run_id: "run-sa",
-  status: "completed",
-  mode: "auto",
-  started_at: "2026-06-20T00:00:00+00:00",
-  y: "y",
-  x: ["x1"],
-  lineage: [],
-  artifact_counts: {},
-  errors: { issues: [] },
-};
+const detail = runResponse("run-sa", { started_at: "2026-06-20T00:00:00+00:00", x: ["x1"] });
 
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 const originalFetch = globalThis.fetch;

@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import pytest
 
+from tests.workflow_fixtures import workflow_step
+
+from workbench.agent.workflow_capability_adapters import WorkflowCapabilityExecution
+from workbench.agent.workflow_capability_registry import (
+    declared_workflow_capability_ids,
+    workflow_capability_registry,
+    WorkflowCapabilityOperation,
+    WorkflowCapabilityRegistryError,
+)
+from workbench.agent.workflow_contracts import validate_workflow_steps
+from workbench.contracts.common.errors import OperationValidationError
+
 
 def test_live_gap_declarations_have_one_generic_workflow_entry_each() -> None:
     """The denominator is derived from live capability sources, not a copied ID list."""
 
-    from workbench.agent.workflow_capability_registry import (
-        declared_workflow_capability_ids,
-        workflow_capability_registry,
-    )
     from workbench.native_research import NATIVE_RESEARCH_OPERATIONS
 
     declared = declared_workflow_capability_ids()
@@ -31,13 +39,49 @@ def test_live_gap_declarations_have_one_generic_workflow_entry_each() -> None:
         assert callable(operation.validate_result)
 
 
+def test_workflow_execution_uses_only_its_selected_declaration_until_the_registry_changes(tmp_path, monkeypatch):
+    from tests.test_read_only_analysis import _Fixture
+    from workbench.agent import workflow_capability_adapters as adapters
+    from workbench.agent import workflow_capability_registry as capabilities
+    from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS as registry
+
+    fixture = _Fixture(tmp_path)
+    built = []
+    original = capabilities._live_declarations
+
+    def observed():
+        built.append(registry.revision)
+        return original()
+
+    projected = []
+    project = adapters.workflow_capability_request_schema
+
+    def schema(adapter_key, *, operation_id=None):
+        projected.append(operation_id)
+        return project(adapter_key, operation_id=operation_id)
+
+    monkeypatch.setattr(capabilities, "_live_declarations", observed)
+    monkeypatch.setattr(adapters, "workflow_capability_request_schema", schema)
+    op = "test.evidence"
+    steps = [{"step_id": name, "operation_id": op,
+              "spec": {"input_mode": "frame", "column_bindings": {"columns": ["wage", "group"]},
+                       "options": {"reference_means": {"wage": mean}}}} for name, mean in (("lower", 2), ("upper", 8))]
+    receipt = fixture.propose(steps)
+    assert receipt["executed"] and receipt["operation"]["status"] == "completed"
+    assert len(built) == 1 and projected == [op], "Build only the selected method once per workflow"
+    live = capabilities.ExecutionCapabilities()
+    assert live.require(op) is live.require(op)
+    monkeypatch.setitem(registry, op, registry[op])
+    assert live.require(op).operation_id == op and built == [registry.revision - 1] * 2 + [registry.revision]
+    with pytest.raises(capabilities.WorkflowCapabilityRegistryError):
+        live.require("unregistered.step")
+    monkeypatch.delitem(registry, op)
+    with pytest.raises(capabilities.WorkflowCapabilityRegistryError):
+        live.require(op)
+
+
 def test_registry_rejects_an_entry_without_a_typed_adapter() -> None:
     """A declaration cannot publish a path whose runtime hook is absent."""
-
-    from workbench.agent.workflow_capability_registry import (
-        WorkflowCapabilityOperation,
-        WorkflowCapabilityRegistryError,
-    )
 
     with pytest.raises(WorkflowCapabilityRegistryError, match="adapter"):
         WorkflowCapabilityOperation(
@@ -51,8 +95,6 @@ def test_registry_rejects_an_entry_without_a_typed_adapter() -> None:
 
 def test_operation_constructor_does_not_accept_overwritten_callable_hooks() -> None:
     """Adapter behavior comes only from adapter_key, not ignored constructor hooks."""
-
-    from workbench.agent.workflow_capability_registry import WorkflowCapabilityOperation
 
     with pytest.raises(TypeError, match="validate_request"):
         WorkflowCapabilityOperation(
@@ -70,9 +112,6 @@ def test_execute_with_context_validates_request_and_result_exactly_once(monkeypa
     """The operation owns one normalization and one result-validation boundary."""
 
     from workbench.agent import workflow_capability_adapters as adapters
-    from workbench.agent.workflow_capability_adapters import WorkflowCapabilityExecution
-    from workbench.agent.workflow_capability_registry import WorkflowCapabilityOperation
-
     calls = {"request": 0, "execute": 0, "result": 0}
 
     class CountingAdapter:
@@ -115,13 +154,13 @@ def test_execute_with_context_validates_request_and_result_exactly_once(monkeypa
 
     assert normalized["operation_id"] == "test.counted"
     assert execution.payload["operation_id"] == "test.counted"
+    with pytest.raises(WorkflowCapabilityRegistryError, match="operation_id"):
+        operation.execute_with_context(object(), dict(normalized, operation_id="test.other"))
     assert calls == {"request": 1, "execute": 1, "result": 1}
 
 
 def test_generic_registry_publishes_typed_adapter_request_schema() -> None:
     """Agent vocabulary must expose the binding and option shapes each adapter accepts."""
-    from workbench.agent.workflow_capability_registry import workflow_capability_registry
-
     registry = workflow_capability_registry()
     statistical = registry.require("test.correlations").request_schema
     prediction = registry.require("prediction.prediction_ridge").request_schema
@@ -138,12 +177,6 @@ def test_generic_registry_publishes_typed_adapter_request_schema() -> None:
 def test_registry_rejects_adapter_output_that_violates_dataset_declaration(monkeypatch) -> None:
     """A producer declaration cannot be bypassed by an adapter result shape."""
     from workbench.agent import workflow_capability_adapters as adapters
-    from workbench.agent.workflow_capability_adapters import WorkflowCapabilityExecution
-    from workbench.agent.workflow_capability_registry import (
-        WorkflowCapabilityRegistryError,
-        workflow_capability_registry,
-    )
-
     operation = workflow_capability_registry().require("resample.smote")
 
     class MissingDatasetAdapter:
@@ -188,11 +221,6 @@ def test_new_workflow_declarations_project_into_agent_and_capability_surfaces() 
         WORKFLOW_STEP_SPEC_CONTRACTS,
         workflow_step_vocabulary,
     )
-    from workbench.agent.workflow_capability_registry import (
-        declared_workflow_capability_ids,
-        workflow_capability_registry,
-    )
-
     operation_id = sorted(declared_workflow_capability_ids())[0]
     entry = workflow_capability_registry().require(operation_id)
     contract = WORKFLOW_STEP_SPEC_CONTRACTS[operation_id]
@@ -209,64 +237,89 @@ def test_new_workflow_declarations_project_into_agent_and_capability_surfaces() 
     assert entry.output_schema_ref == contract.output_schema_ref
 
 
+def _resampled_steps(step_id, operation, mode, bindings, options):
+    return [
+        workflow_step("resample", "resample.smote", {
+            "input_mode": "frame", "column_bindings": {"outcome": "y", "features": ["x"]}, "options": {},
+        }),
+        workflow_step(step_id, operation, {
+            "input_mode": mode, "column_bindings": bindings, "options": options,
+            "source": {"from_step": "resample", "output": "produced_dataset"},
+        }),
+    ]
+
+
 def test_prediction_training_dataset_cannot_feed_inference_model() -> None:
     """Dataset roles are server-owned; resampling cannot become inference data."""
 
-    from workbench.contracts.common.errors import OperationValidationError
-    from workbench.agent.workflow_contracts import validate_workflow_steps
-
-    steps = [
-        {
-            "step_id": "resample",
-            "operation_id": "resample.smote",
-            "spec": {
-                "input_mode": "frame",
-                "column_bindings": {"outcome": "y", "features": ["x"]},
-                "options": {},
-            },
-        },
-        {
-            "step_id": "auto",
-            "operation_id": "model.auto",
-            "spec": {
-                "input_mode": "frame",
-                "column_bindings": {"outcome": "y", "features": ["x"]},
-                "options": {},
-                "source": {"from_step": "resample", "output": "produced_dataset"},
-            },
-        },
-    ]
+    steps = _resampled_steps("auto", "model.auto", "frame", {"outcome": "y", "features": ["x"]}, {})
 
     with pytest.raises(OperationValidationError, match="dataset role.*prediction_training_data"):
         validate_workflow_steps(steps)
 
 
+@pytest.mark.parametrize("shift", [
+    {"accepted_dataset_kinds": ()}, {"consumes_input_frame": False}, {"capability_kind": "prediction_model"},
+    {"output_schema_ref": "other"}, {"produces_dataset": True, "produced_dataset_kind": "derived_data"},
+])
+def test_live_adapter_and_declared_step_must_share_the_dataset_contract(monkeypatch, shift):
+    from dataclasses import replace
+    from workbench.contracts.workflow.registry import WORKFLOW_STEP_SPEC_CONTRACTS as steps
+    from workbench.services.workflow_capability_registry import ExecutionCapabilities
+
+    op = "model.auto"
+    live = ExecutionCapabilities()
+    original = live.require(op)
+    altered = replace(steps[op], **shift)
+    with pytest.raises(WorkflowCapabilityRegistryError, match="capability contract"):
+        steps.update({op: altered})
+    with pytest.raises(WorkflowCapabilityRegistryError, match="capability contract"):
+        steps[op] = altered
+    assert steps[op] != altered, "Reject inconsistent declarations before publishing to workflow preflight."
+    with monkeypatch.context() as changes:
+        from types import SimpleNamespace
+        from workbench.contracts.workflow import registry
+
+        stale = SimpleNamespace(revision=steps.revision + 1, get={op: altered}.get)
+        changes.setattr(registry, "WORKFLOW_STEP_SPEC_CONTRACTS", stale)
+        with pytest.raises(WorkflowCapabilityRegistryError, match="capability contract"):
+            live.require(op)
+    assert live.require(op) == original
+
+
+def test_a_validation_alias_never_adds_a_dispatcher_or_overwrites_a_builtin(monkeypatch):
+    from dataclasses import replace
+    from workbench.contracts.workflow.registry import WORKFLOW_STEP_SPEC_CONTRACTS as steps, WorkflowStepContractRegistry
+    from workbench.services.workflow_capability_registry import ExecutionCapabilities
+
+    source, alias = "model.auto", "registered.validation"
+    with pytest.raises(ValueError, match="only one operation registry"):
+        WorkflowStepContractRegistry({source: steps[source]}, include_builtins=True)
+    monkeypatch.setitem(steps, alias, steps[source])
+    assert steps.resolve(alias).adapter is steps.resolve(source).adapter
+    from workbench.research_orchestration import capability_page
+    from workbench.services.operation_catalog import operation_catalog, operation_guide
+
+    entry, = capability_page(capability=alias)["items"]
+    assert "schema" not in entry and "validation" in entry["reason"], "Only publish a method with a live dispatcher."
+    assert operation_guide(alias)[0]["execution"]["kind"] == "unavailable"
+    view, = [row for row in operation_catalog()["operations"] if row["id"] == alias]
+    assert view["availability"]["reason_code"] == "VALIDATION_ONLY"
+    spec = {"input_mode": "frame", "column_bindings": {"outcome": "y", "features": ["x"]}, "options": {}}
+    with pytest.raises(OperationValidationError, match="validation") as denied:
+        validate_workflow_steps([workflow_step("check", alias, spec)])
+    assert denied.value.refusal_fix["field"] == "operation_id" and denied.value.refusal_fix["decide"]
+    with pytest.raises(WorkflowCapabilityRegistryError, match="unknown"):
+        ExecutionCapabilities().require(alias)
+    with pytest.raises(WorkflowCapabilityRegistryError, match="capability contract"):
+        steps[alias] = replace(steps[source], accepted_dataset_kinds=())
+
+
 def test_prediction_training_dataset_can_feed_prediction_adapter() -> None:
     """The same producer is accepted by the prediction-only consumer."""
 
-    from workbench.agent.workflow_contracts import validate_workflow_steps
-
-    steps = [
-        {
-            "step_id": "resample",
-            "operation_id": "resample.smote",
-            "spec": {
-                "input_mode": "frame",
-                "column_bindings": {"outcome": "y", "features": ["x"]},
-                "options": {},
-            },
-        },
-        {
-            "step_id": "prediction",
-            "operation_id": "prediction.prediction_ridge",
-            "spec": {
-                "input_mode": "frame",
-                "column_bindings": {"outcome": "y", "features": ["x"]},
-                "options": {},
-                "source": {"from_step": "resample", "output": "produced_dataset"},
-            },
-        },
-    ]
+    steps = _resampled_steps("prediction", "prediction.prediction_ridge", "frame",
+                             {"outcome": "y", "features": ["x"]}, {})
 
     normalized = validate_workflow_steps(steps)
     assert [item["step_id"] for item in normalized] == ["resample", "prediction"]
@@ -275,30 +328,7 @@ def test_prediction_training_dataset_can_feed_prediction_adapter() -> None:
 def test_prediction_training_dataset_cannot_feed_a_p7_inference_pack() -> None:
     """Prediction-only resampling must not become P7 inference input."""
 
-    from workbench.contracts.common.errors import OperationValidationError
-    from workbench.agent.workflow_contracts import validate_workflow_steps
-
-    steps = [
-        {
-            "step_id": "resample",
-            "operation_id": "resample.smote",
-            "spec": {
-                "input_mode": "frame",
-                "column_bindings": {"outcome": "y", "features": ["x"]},
-                "options": {},
-            },
-        },
-        {
-            "step_id": "p7",
-            "operation_id": "categorical.cramers_v",
-            "spec": {
-                "input_mode": "typed",
-                "column_bindings": {"row": "x", "column": "y"},
-                "options": {"correction": False},
-                "source": {"from_step": "resample", "output": "produced_dataset"},
-            },
-        },
-    ]
+    steps = _resampled_steps("p7", "categorical.cramers_v", "typed", {"row": "x", "column": "y"}, {"correction": False})
 
     with pytest.raises(OperationValidationError, match="dataset role.*prediction_training_data"):
         validate_workflow_steps(steps)

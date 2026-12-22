@@ -7,10 +7,17 @@ derived from the primary's own specification and validated before they are
 offered; replayed on the recorded leverage project, the influence refit gave the
 generator's clean-row slope (1.2764 for 1.276) and the gate then asked only for
 the report.
-"""
+
+A refit that drops only some of the flagged rows is not the influence comparison.
+
+exp-lane-80b22207 leverage.open.2 (2026-12-08): the diagnostic flagged six rows, the Agent dropped the two
+with Cook's distance above its own 0.5, the refit counted as the leave-out comparison, and the reported slope
+was the one the other four flatten."""
+
 import asyncio
 import hashlib
 import json
+from copy import deepcopy
 
 import numpy as np
 import pandas as pd
@@ -19,7 +26,7 @@ import pytest
 from tests.operation_request_fixtures import admit_proposal
 from tests.test_agent_workflow_integration import IdleAdapter
 from workbench.agent.completion import derive_evidence, evaluate
-from workbench.agent.completion_sensitivity import influence_option, primary_specification, specification_options
+from workbench.agent.completion_sensitivity import influence_comparison, primary_specification, specification_options
 
 
 def _leverage_frame():
@@ -148,7 +155,7 @@ def test_rows_are_named_by_an_identifying_column_or_else_by_position(fitted):
             item['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
     index.write_text(json.dumps(data))
     # Without an identifying column the rows are named by position (Hy3 Auto iv_weak looped on no option).
-    option = influence_option(project, {'run_id': run_id, 'artifact_id': 'ols_1'}, {'model_id': 'ols_1'}, 0.05)
+    _, _, option = influence_comparison(project, {'run_id': run_id, 'artifact_id': 'ols_1'}, {'model_id': 'ols_1'}, 0.05, [])
     subset = option['workflow']['steps'][0]['spec']
     assert 'filters' not in subset and subset['columns'] == ['rent', 'density']
     assert {0, 1, 2} <= set(subset['exclude_row_indices']) and 'zero-based rows: 0, 1, 2' in option['label']
@@ -172,3 +179,163 @@ def test_the_offered_positional_refit_meets_the_influence_requirement(tmp_path):
     assert _run_option(project, run_id, option, tmp_path).status == 'completed'
     checked, _ = _check(project, contract)
     assert checked['missing'] == ['report:registered_nonempty'], checked['missing']
+
+
+def test_a_different_functional_form_on_the_cleaned_rows_does_not_answer_the_influence_requirement(fitted, tmp_path):
+    """leverage.open.2 (2026-12-07): a quadratic on the cleaned sample satisfied the influence requirement, so
+    the linear fit without the flagged rows was never estimated and the answer kept the flattened slope."""
+
+    project, run_id, contract = fitted
+    checked, _ = _check(project, contract)
+    option = checked['sensitivity_options'][0]
+    option['workflow']['steps'][1]['spec']['branches'][0]['polynomials'] = [{'column': 'density', 'degree': 2}]
+    assert _run_option(project, run_id, option, tmp_path).status == 'completed'
+    checked, _ = _check(project, contract)
+    assert 'ols:sensitivity:influence_sample_comparison' in checked['missing'], checked['missing']
+    assert 'ols:sensitivity:distinct_point_estimation' not in checked['missing'], checked['missing']
+    evidence, _ = derive_evidence(project, contract, None)
+    suggested = evaluate(project, contract, evidence, suggest=True, options=True)
+    repair = next(step for step in suggested['repair_steps'] if step['reason'] == 'no_distinct_sensitivity_fit')
+    assert 'same family, outcome, predictors and polynomial terms' in repair['action']
+    assert all('polynomials' not in step['spec']['branches'][0]
+               for item in suggested['sensitivity_options'] for step in item['workflow']['steps']
+               if step['operation_id'] == 'model.genesis')
+
+
+def test_a_run_that_records_the_release_engine_is_still_copyable(tmp_path):
+    """leverage.open.2 (2026-12-07): the bound primary was a robust rerun whose form records estimation_engine v1,
+    which the genesis schema does not name, so primary_specification returned None and the gate offered no refit."""
+
+    from workbench.agent.completion_sensitivity import primary_specification
+
+    run = tmp_path / 'runs' / 'run-1'
+    run.mkdir(parents=True)
+    form = {'mode': 'auto', 'model_type': 'ols', 'covariance': 'robust', 'y': 'rent', 'x': 'density',
+            'estimation_engine': 'v1', 'model_options': {'covariance': 'robust'}}
+    (run / 'run_inputs.json').write_text(json.dumps({'form': form}))
+    spec, focal = primary_specification(tmp_path, 'run-1')
+    assert spec['estimation_engine'] == 'reference' and spec['covariance'] == 'robust' and focal == []
+    assert primary_specification(tmp_path, 'run-1')[0]['branches'][0]['predictors'] == ['density']
+    form['estimation_engine'] = 'v9'
+    (run / 'run_inputs.json').write_text(json.dumps({'form': form}))
+    assert primary_specification(tmp_path, 'run-1') is None
+
+
+def test_influence_reuses_one_verified_primary_only_within_each_check(fitted, tmp_path, monkeypatch):
+    from copy import deepcopy
+    from unittest.mock import Mock
+
+    from workbench.agent import completion_sensitivity
+    from workbench.data_operations import casts
+
+    project, run_id, contract = fitted
+    option = _check(project, contract)[0]['sensitivity_options'][0]
+    for n in (1, 2):
+        partial = deepcopy(option)
+        rule = partial['workflow']['steps'][0]['spec']['filters'][0]
+        rule['value'] = rule['value'][:n]
+        assert _run_option(project, run_id, partial, tmp_path / str(n)).status == 'completed'
+    evidence, _ = derive_evidence(project, contract, None)
+    diagnostic = Mock(wraps=completion_sensitivity._flagged_rows)
+    decode = Mock(wraps=casts._read_frame)
+    monkeypatch.setattr(completion_sensitivity, '_flagged_rows', diagnostic)
+    monkeypatch.setattr(casts, '_read_frame', decode)
+    monkeypatch.setattr('workbench.data_operations._read_frame', decode)
+    for check_number in (1, 2):
+        checked = evaluate(project, contract, evidence, suggest=True, options=True)
+        repair = next(step for step in checked['repair_steps'] if step['reason'] == 'leave_out_keeps_flagged_rows')
+        assert len(repair['sensitivity']) == 2 and checked['sensitivity_options'][0] == option
+        assert diagnostic.call_count == check_number, 'Share Cook distances only within one completion check'
+        assert sum(run_id in call.args[0].parts for call in decode.call_args_list) == check_number
+        assert all(call.kwargs.get('stream') is not None for call in decode.call_args_list)
+
+
+def test_influence_uses_source_positions_across_missing_rows_and_duplicate_index_labels(monkeypatch):
+    from workbench.agent import completion_sensitivity as sensitivity
+
+    frame = _leverage_frame()
+    frame.loc[10, 'density'] = np.nan
+    frame.index = [7] * len(frame)
+    spec = {'branches': [{'outcome': 'rent', 'predictors': ['density']}]}
+    monkeypatch.setattr(sensitivity, 'primary_specification', lambda *_: (spec, []))
+    monkeypatch.setattr(sensitivity, '_model_frame', lambda *_: ('dataset', frame))
+    _, _, option = sensitivity.influence_comparison(None, {'run_id': 'primary'}, {}, 4 / len(frame), [])
+    subset = option['workflow']['steps'][0]['spec']
+    excluded = subset['filters'][0]['value']
+    assert 'city_10' not in excluded and {'city_0', 'city_1', 'city_2'} <= set(excluded)
+    assert len(excluded) < len(frame) and frame.index.is_unique is False
+
+
+def _offered(project, contract):
+    checked, _ = _check(project, contract)
+    return checked['sensitivity_options'][0]
+
+
+def _keep(option, rows):
+    option = deepcopy(option)
+    rule = option['workflow']['steps'][0]['spec']['filters'][0]
+    rule['value'] = [value for value in rule['value'] if value not in rows]
+    return option
+
+
+def test_dropping_some_flagged_rows_leaves_the_requirement_open_and_names_the_fit(fitted, tmp_path):  # noqa: F811
+    project, run_id, contract = fitted
+    option = _offered(project, contract)
+    flagged = option['workflow']['steps'][0]['spec']['filters'][0]['value']
+    assert len(flagged) > 2
+    assert _run_option(project, run_id, _keep(option, flagged[2:]), tmp_path).status == 'completed'
+    checked, _ = _check(project, contract)
+    assert 'ols:sensitivity:influence_sample_comparison' in checked['missing'], checked['missing']
+    assert 'ols:sensitivity:distinct_point_estimation' not in checked['missing'], checked['missing']
+    evidence, _ = derive_evidence(project, contract, None)
+    suggested = evaluate(project, contract, evidence, suggest=True, options=True)
+    repair = next(step for step in suggested['repair_steps'] if step['reason'] == 'leave_out_keeps_flagged_rows')
+    assert repair['sensitivity'] and 'drops every flagged row' in repair['action']
+    offered = suggested['sensitivity_options'][0]['workflow']['steps'][0]['spec']['filters'][0]['value']
+    assert sorted(offered) == sorted(flagged)
+
+
+def test_dropping_every_flagged_row_and_more_meets_the_requirement(fitted, tmp_path):  # noqa: F811
+    project, run_id, contract = fitted
+    option = _offered(project, contract)
+    rule = option['workflow']['steps'][0]['spec']['filters'][0]
+    rule['value'] = [*rule['value'], 'city_79']
+    assert _run_option(project, run_id, option, tmp_path).status == 'completed'
+    checked, _ = _check(project, contract)
+    assert checked['missing'] == ['report:registered_nonempty'], checked['missing']
+
+
+def test_a_full_refit_next_to_a_partial_one_meets_the_requirement(fitted, tmp_path):  # noqa: F811
+    project, run_id, contract = fitted
+    option = _offered(project, contract)
+    flagged = option['workflow']['steps'][0]['spec']['filters'][0]['value']
+    assert _run_option(project, run_id, _keep(option, flagged[1:]), tmp_path / 'partial').status == 'completed'
+    assert _run_option(project, run_id, option, tmp_path / 'full').status == 'completed'
+    checked, _ = _check(project, contract)
+    assert checked['missing'] == ['report:registered_nonempty'], checked['missing']
+
+
+def test_positional_partial_drop_is_found_by_row_values(tmp_path):
+    project, run_id, contract = _fit(tmp_path, _leverage_frame().drop(columns='city'))
+    option = deepcopy(_offered(project, contract))
+    spec = option['workflow']['steps'][0]['spec']
+    spec['exclude_row_indices'] = spec['exclude_row_indices'][:1]
+    assert _run_option(project, run_id, option, tmp_path).status == 'completed'
+    checked, _ = _check(project, contract)
+    assert 'ols:sensitivity:influence_sample_comparison' in checked['missing'], checked['missing']
+
+
+def test_an_unreadable_refit_sample_adds_no_requirement(fitted, tmp_path, monkeypatch):  # noqa: F811
+    from workbench.agent import completion_sensitivity
+
+    project, run_id, contract = fitted
+    option = _offered(project, contract)
+    flagged = option['workflow']['steps'][0]['spec']['filters'][0]['value']
+    assert _run_option(project, run_id, _keep(option, flagged[1:]), tmp_path).status == 'completed'
+    real = completion_sensitivity._model_frame
+
+    def unreadable_refit(project_root, run, model_id):
+        return None if run != run_id else real(project_root, run, model_id)
+    monkeypatch.setattr(completion_sensitivity, '_model_frame', unreadable_refit)
+    checked, _ = _check(project, contract)
+    assert 'ols:sensitivity:influence_sample_comparison' not in checked['missing'], checked['missing']

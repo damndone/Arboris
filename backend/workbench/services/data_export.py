@@ -14,11 +14,12 @@ label edit followed by a re-export produces a new one.
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import json
+import os
 import re
-import shutil
 import tempfile
-import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,10 +27,15 @@ from typing import Any
 
 import pandas as pd
 
-from ..artifacts import read_json, register_artifact, write_json
+from .. import __version__
+from ..artifact_index import artifact_owner, export_file, export_record
+from ..artifacts import json_output_bytes, write_bytes_durable
+from ..canonical import load_request_json
+from ..domain import ArtifactRecord
 from ..egress import export_boundary
 from ..data_operations import DataColumnCastValidationError, _execute_subset
 from ..data_operations.casts import _resolve_data_column_cast_source
+from ..data_operations.source_cache import dataset_export_fingerprint, source_generation
 from ..lineage.run_inputs import read_run_inputs
 from ..repository.run_repository import _resolve_run_root
 from ..tabular_io import (
@@ -82,7 +88,7 @@ class ExportOptions:
             raise ValueError(f"missing_codes must be one of {list(MISSING_CODE_MODES)}")
         if self.columns is not None and not self.columns:
             raise ValueError("choose at least one variable")
-        if self.filename is not None and not _FILENAME.match(self.filename):
+        if self.filename is not None and not _FILENAME.fullmatch(self.filename):
             raise ValueError("filename may not contain / \\\\ : * ? \" < > | or control characters")
 
     def to_dict(self) -> dict[str, Any]:
@@ -99,14 +105,6 @@ class ExportOptions:
 
 def _slug(node_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "-", node_id).strip("-") or "dataset"
-
-
-_PUBLISH_LOCK = threading.Lock()
-
-
-def _registered(run_root: Path, artifact_id: str) -> bool:
-    index = read_json(run_root / "artifacts_index.json")
-    return any(record.get("artifact_id") == artifact_id for record in index.get("artifacts", []))
 
 
 def _selected(frame: pd.DataFrame, options: ExportOptions) -> pd.DataFrame:
@@ -138,7 +136,9 @@ def _labels_for(labels: Mapping[str, Any], columns: Sequence[str]) -> dict[str, 
 def _prepare(project_root: Path | str, run_id: str, node_id: str, options: ExportOptions):
     options.validate()
     run_root = _resolve_run_root(str(project_root), run_id)
-    context, frame = _resolve_data_column_cast_source(project_root, source_run_id=run_id, source_node_id=node_id)
+    context, frame = _resolve_data_column_cast_source(project_root, source_run_id=run_id, source_node_id=node_id, pin=True)
+
+    context["export_fingerprint"] = dataset_export_fingerprint(run_root, context["source_sha256"], context["generation"])
     labels = (read_run_inputs(run_root).get("form") or {}).get("labels") or {}
     selected = _selected(frame, options)
     prepared = prepare_export(
@@ -191,48 +191,149 @@ def _filename(node_id: str, options: ExportOptions, digest: str) -> str:
     return f"{_slug(node_id)}{'-' + digest if digest else ''}.{extension}"
 
 
+_SPSS_MAGIC = (b"$FL2", b"$FL3")
+_SPSS_CREATION_STAMP = slice(92, 109)
+
+
+def _file_digests(stream, *, spss=True):
+    """Hash the exact bytes and the SPSS clock-independent content in one pass."""
+    header = bytearray(stream.read(_SPSS_CREATION_STAMP.stop))
+    exact = content = hashlib.sha256(header)
+    if spss and bytes(header[:4]) in _SPSS_MAGIC and len(header) == _SPSS_CREATION_STAMP.stop:
+        header[_SPSS_CREATION_STAMP] = bytes(_SPSS_CREATION_STAMP.stop - _SPSS_CREATION_STAMP.start)
+        content = hashlib.sha256(header)
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        exact.update(block)
+        if exact is not content:
+            content.update(block)
+    return content, exact.hexdigest()
+
+
+def _content_digest(path: Path):
+    with path.open("rb") as stream:
+        return _file_digests(stream)[0]
+
+
+def _report_identity(receipt):
+    return json.dumps(load_request_json(receipt), sort_keys=True, allow_nan=False).encode()
+
+
+class _StagedExport:
+    def __init__(self, path, options, payload):
+        self.path, self.options = path, options
+        self.node_id = payload["node_id"]
+        self.source = payload["source_artifact_id"]
+        self.receipt = json_output_bytes(payload)
+        self.report_sha = hashlib.sha256(self.receipt).hexdigest()
+        self.spss = options.format in {"sav", "zsav"}
+        with export_file(None, path) as stream:
+            os.fsync(stream.fileno())
+            self.content, self.exact = _file_digests(stream, spss=self.spss)
+            self.staged = os.fstat(stream.fileno())
+
+    def identities(self):
+        identity = self.content.copy()
+        identity.update((self.options.filename or "").encode("utf-8"))
+        yield identity.hexdigest()[:16]
+        identity.update(b"\x00" + _report_identity(self.receipt))
+        yield identity.hexdigest()[:16]
+
+    def matches(self, folder, item):
+        name = Path(item["path"]).name
+        with export_file(folder, name) as data, export_file(folder, name + ".report.json") as report:
+            stored, exact = _file_digests(data, spss=self.spss)
+            if item.get("sha256") != exact or stored.digest() != self.content.digest():
+                raise ValueError("The existing export data changed")
+            actual = hashlib.file_digest(report, "sha256").hexdigest()
+            if actual != item.get("report_sha256", actual):
+                raise ValueError("The stored export report changed")
+            if actual != self.report_sha:
+                report.seek(0)
+                size = len(self.receipt)
+                if os.fstat(report.fileno()).st_size != size or _report_identity(report.read(size)) != _report_identity(self.receipt):
+                    if "report_sha256" in item:
+                        return False
+                    raise ValueError("The original export report cannot be verified")
+            if item.get("inputs") != [self.source]:
+                raise ValueError("The stored export source changed")
+            return True
+
+    def publish(self, owner, directory, stage, verify):
+        with owner.transaction() as records:
+            verify()
+            for digest in self.identities():
+                artifact_id = f"data_export_{self.options.format}_{digest}"
+                name = _filename(self.node_id, self.options, digest)
+                relative = f"exports/data/{digest}/{name}"
+                item = export_record(records, artifact_id, relative, "data_export", "export")
+                if item:
+                    if self.matches(owner.directory(directory, digest), item):
+                        return artifact_id, name
+                    continue
+                entry = ArtifactRecord(artifact_id, relative, "data_export", "export", self.exact,
+                                       inputs=(self.source,), code_version=__version__).to_dict()
+                try:
+                    folder = owner.directory(directory, digest)
+                except FileNotFoundError:
+                    self.move(owner, directory, stage, digest, name)
+                else:
+                    self.matches(folder, entry)
+                records.append({**entry, "report_sha256": self.report_sha})
+                return artifact_id, name
+        raise ValueError("An existing export has a conflicting report")
+
+    def move(self, owner, directory, stage, digest, name):
+        target = self.path.rename(self.path.with_name(name))
+        write_bytes_durable(target.with_name(name + ".report.json"), self.receipt)
+        owner.verify()
+        moved = target.lstat()
+        if (not os.path.samestat(self.staged, moved) or moved.st_nlink != 1
+                or moved.st_mtime_ns != self.staged.st_mtime_ns or moved.st_size != self.staged.st_size):
+            raise ValueError("The staged export file changed")
+        os.rename(target.parent.name, digest, src_dir_fd=stage, dst_dir_fd=directory)
+        os.fsync(directory)
+
+
 @export_boundary("export.dataset")
 def export_dataset(project_root: Path | str, run_id: str, node_id: str,
-                   options: ExportOptions | str | Mapping[str, Any]) -> dict[str, Any]:
+                   options: ExportOptions | str | Mapping[str, Any], *, approved_source_fingerprint=None,
+                   approved_artifact_id=None) -> dict[str, Any]:
     options = ExportOptions.of(options)
     run_root, context, frame, prepared = _prepare(project_root, run_id, node_id, options)
-    directory = run_root / "exports" / "data"
-    directory.mkdir(parents=True, exist_ok=True)
-    # Each request writes in a folder of its own: two exports of one node at once
-    # once shared a staging file, and one published the other's columns
-    # (2026-11-06 risk review, finding 3).
-    staging_dir = Path(tempfile.mkdtemp(prefix=".staging-", dir=directory))
+
+    expected = context["source_artifact_id"], context["export_fingerprint"]
+
+    def verify():
+        from .operation_requests import export_source
+
+        if export_source(project_root, "export.dataset", run_id, node_id) != expected:
+            raise ValueError("The approved dataset export source changed. Review the dataset again.")
+
+    path, _, schema, _ = context["generation"]
+    if ((approved_artifact_id is not None and approved_artifact_id != expected[0])
+            or (approved_source_fingerprint is not None and approved_source_fingerprint != expected[1])
+            or dataset_export_fingerprint(run_root, context["source_sha256"], source_generation(path, schema)) != expected[1]):
+        raise ValueError("The approved dataset export source changed. Review the dataset again.")
     try:
-        staging = staging_dir / f"{_slug(node_id)}.{_EXTENSIONS[options.format]}"
-        report = write_prepared(prepared, staging)
-        # Content and chosen name together: the same bytes under another name are
-        # another download.
-        with staging.open("rb") as handle:
-            content_digest = hashlib.file_digest(handle, "sha256")
-        content_digest.update((options.filename or "").encode("utf-8"))
-        digest = content_digest.hexdigest()[:16]
-        # A chosen file name keeps its name; the content hash names the folder,
-        # so two different exports can share a file name without colliding.
-        folder = directory / digest
-        folder.mkdir(exist_ok=True)
-        target = folder / _filename(node_id, options, digest)
-        payload = _summary(run_id, node_id, context, frame, prepared, options)
-        report_path = staging_dir / f"{target.name}.report.json"
-        write_json(report_path, payload)
-        artifact_id = f"data_export_{options.format}_{digest}"
-        with _PUBLISH_LOCK:
-            # The digest names these exact bytes, so a concurrent identical export
-            # publishes the same file; registration happens once.
-            staging.replace(target)
-            report_path.replace(folder / report_path.name)
-            if not _registered(run_root, artifact_id):
-                register_artifact(run_root, artifact_id, target, "data_export", "export",
-                                  [context["source_artifact_id"]])
-    finally:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+        with artifact_owner(project_root, run_id) as owner:
+            exports = owner.directory(owner.fd, "exports", create=True)
+            directory = owner.directory(exports, "data", create=True)
+            private = owner.stack.enter_context(tempfile.TemporaryDirectory(prefix=".staging-", dir=owner.root))
+            stage = owner.directory(owner.fd, Path(private).name)
+            bundle = Path(private) / "bundle"
+            bundle.mkdir(mode=0o700)
+            owner.verify()
+            staging = bundle / f"dataset.{_EXTENSIONS[options.format]}"
+            report = write_prepared(prepared, staging)
+            payload = _summary(run_id, node_id, context, frame, prepared, options)
+            artifact_id, name = _StagedExport(staging, options, payload).publish(owner, directory, stage, verify)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTDIR, errno.ENOENT, errno.ELOOP, errno.EMLINK):
+            raise
+        raise ValueError("The export path is invalid or missing") from exc
     return {
         "artifact_id": artifact_id,
-        "filename": target.name,
+        "filename": name,
         "download_url": f"/runs/{run_id}/artifacts/{artifact_id}",
         "report": {**payload, "notes": report.to_dict()["notes"]},
     }

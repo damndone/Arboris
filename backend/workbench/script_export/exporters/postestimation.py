@@ -288,3 +288,76 @@ def margins(step,ctx):
         pvalue=f'2*ttail(wb_margin_df,abs({statistic}))' if distribution=='t' else f'2*normal(-abs({statistic}))'
         values['coefficients'][name]=estimate;values['std_errors'][name]=se;values['statistics'][name]={'value':statistic,'p_value':pvalue,'df':'wb_margin_df'}
     return lines+checks(step,ctx,result,values)
+
+
+def discrete_change(step, ctx):
+    p, models, result, refs, lines = prepare(step, ctx)
+    parent = ctx.model_steps[models[0]].parameters
+    variable = identifier(p.get("variable"))
+    if p.get("at", "observed_average") != "observed_average":
+        refuse("Finite probability change requires averaging over observed estimation rows.")
+    if (len(models) != 1 or parent.get("model_type") != "logit" or parent.get("weights")
+            or parent.get("categorical_x") or variable not in parent.get("x", ())):
+        refuse("A paired finite change requires an unweighted Logit with direct numeric predictors.")
+    if type(p.get("delta")) not in (int, float):
+        refuse("A finite change requires a numeric increment.")
+    delta = literal(p["delta"], ctx.language)
+    name = literal(variable, ctx.language)
+    if ctx.language == "python":
+        lines += [
+            "from scipy.special import expit",
+            f"wb_m = {refs[0]}",
+            "wb_before = wb_m['design']",
+            "wb_after = wb_before.copy()",
+            f"wb_after[:, wb_m['names'].index({name})] += {delta}",
+            "wb_beta = np.asarray(list(wb_m['beta'].values()))",
+            "wb_e0, wb_e1 = wb_before @ wb_beta, wb_after @ wb_beta",
+            "wb_p0, wb_q0 = expit(wb_e0), expit(-wb_e0)",
+            "wb_p1, wb_q1 = expit(wb_e1), expit(-wb_e1)",
+            "wb_effect = np.where(wb_e1 >= wb_e0, wb_p1*wb_q0, -wb_p0*wb_q1) * -np.expm1(-np.abs(wb_e1-wb_e0))",
+            "wb_g = ((wb_p1*wb_q1)[:,None]*wb_after - (wb_p0*wb_q0)[:,None]*wb_before).mean(axis=0)",
+            "wb_se = np.sqrt(wb_g @ wb_m['covariance'] @ wb_g)",
+            f"{result} = dict(beta={{'estimate': wb_effect.mean()}}, se={{'estimate': wb_se}})",
+        ]
+    elif ctx.language == "r":
+        lines += [
+            f"wb_m <- {refs[0]}",
+            "wb_before <- wb_m$design",
+            "wb_after <- wb_before",
+            f"wb_j <- match({name}, wb_m$names)",
+            f"wb_after[,wb_j] <- wb_after[,wb_j] + {delta}",
+            "wb_e0 <- drop(wb_before %*% wb_m$beta)",
+            "wb_e1 <- drop(wb_after %*% wb_m$beta)",
+            "wb_p0 <- plogis(wb_e0); wb_q0 <- plogis(-wb_e0)",
+            "wb_p1 <- plogis(wb_e1); wb_q1 <- plogis(-wb_e1)",
+            "wb_effect <- ifelse(wb_e1 >= wb_e0, wb_p1*wb_q0, -wb_p0*wb_q1) * -expm1(-abs(wb_e1-wb_e0))",
+            "wb_g <- colMeans((wb_p1*wb_q1)*wb_after - (wb_p0*wb_q0)*wb_before)",
+            "wb_se <- sqrt(drop(crossprod(wb_g, wb_m$covariance %*% wb_g)))",
+            f"{result} <- list(beta=list(estimate=mean(wb_effect)), se=list(estimate=wb_se))",
+        ]
+    else:
+        predictors = list(parent["x"])
+        columns = literal(" ".join(identifier(col) for col in predictors), "stata")
+        sample = ctx.model_indices[models[0]]
+        column = predictors.index(variable) + 1
+        lines += [
+            "mata:",
+            f'wb_before = st_data(., tokens({columns}), "wb_sample{sample}")',
+            "wb_before = wb_before,J(rows(wb_before),1,1)",
+            "wb_after = wb_before",
+            f"wb_after[.,{column}] = wb_after[.,{column}] :+ {delta}",
+            'wb_b = st_matrix("e(b)")\'',
+            "wb_e0 = wb_before*wb_b",
+            "wb_e1 = wb_after*wb_b",
+            "wb_p0 = invlogit(wb_e0); wb_q0 = invlogit(-wb_e0)",
+            "wb_p1 = invlogit(wb_e1); wb_q1 = invlogit(-wb_e1)",
+            "wb_effect = ((wb_e1:>=wb_e0):*wb_p1:*wb_q0 - (wb_e1:<wb_e0):*wb_p0:*wb_q1) :* -expm1(-abs(wb_e1-wb_e0))",
+            "wb_g = mean((wb_p1:*wb_q1):*wb_after - (wb_p0:*wb_q0):*wb_before)",
+            'st_numscalar("wb_change", mean(wb_effect))',
+            'st_numscalar("wb_change_se", sqrt(wb_g*st_matrix("e(V)")*wb_g\'))',
+            "end",
+        ]
+        values = {"coefficients": {"estimate": "wb_change"}, "std_errors": {"estimate": "wb_change_se"},
+                  "nobs": "e(N)"}
+        return lines + checks(step, ctx, result, values)
+    return lines + checks(step, ctx, result)

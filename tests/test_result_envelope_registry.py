@@ -12,7 +12,6 @@ interface rework.
 from __future__ import annotations
 
 import ast
-import asyncio
 import json
 import math
 from pathlib import Path
@@ -21,6 +20,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tests.operation_request_fixtures import call_tool
 from workbench.agent.context_tools import NodeOperationContextProvider
 from workbench.agent.tools import ToolRegistry
 from workbench.artifacts import read_json
@@ -157,17 +157,10 @@ def _agent_summary(project_root: Path, run_root: Path, model_type: str) -> dict:
         chain_id=f"chain:{run_root.name}", session_id="envelope-test"
     ):
         registry.register(definition)
-    result = asyncio.run(registry.execute(
-        {
-            "tool_call_id": "envelope-test",
-            "tool_id": "inspect_result_summary",
-            "arguments": {
-                "owner_run_id": run_root.name, "op_node_id": f"model:{model_type}_1",
-                "active_head_run_id": run_root.name,
-            },
-        },
-        session_id="envelope-test",
-    ))
+    result = call_tool(registry, "envelope-test", "inspect_result_summary", {
+        "owner_run_id": run_root.name, "op_node_id": f"model:{model_type}_1",
+        "active_head_run_id": run_root.name,
+    }, session_id="envelope-test")
     assert result.ok, result.error_details
     return result.output["result_summary"]
 

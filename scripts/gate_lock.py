@@ -36,7 +36,7 @@ def run_locked(command: list[str], *, lock_path: Path | str = LOCK_PATH) -> int:
             if child is not None:
                 try:
                     os.killpg(child.pid, signum)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
                     pass
 
         signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -55,6 +55,8 @@ def run_locked(command: list[str], *, lock_path: Path | str = LOCK_PATH) -> int:
                     os.killpg(child.pid, 0)
                 except ProcessLookupError:
                     break
+                except PermissionError:
+                    pass
                 time.sleep(.02)
             return 128 + received if received else (128 - status if status < 0 else status)
         finally:

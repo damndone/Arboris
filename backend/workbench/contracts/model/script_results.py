@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from types import MappingProxyType
-from collections.abc import Callable,Mapping
+from collections.abc import Callable
 
 
 def ets_packet(packet,kernel,model_id,run_id,legacy=None):

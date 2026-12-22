@@ -3,6 +3,8 @@
 // and operation open on request.
 
 import type { AgentProposal } from "./agentTypes";
+import type { AgentOperationStatus } from "./agentSurfaceHelpers";
+import { AgentOperationResult, resultLabel } from "./AgentOperationResult";
 import { proposalOutcome, proposalTitle } from "./proposalText";
 
 function clock(at: string): string {
@@ -10,7 +12,7 @@ function clock(at: string): string {
   return Number.isNaN(time.getTime()) ? "" : time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function AgentProposalReceipt({ proposal }: { proposal: AgentProposal }) {
+export function AgentProposalReceipt({ proposal, operation }: { proposal: AgentProposal; operation: AgentOperationStatus | null }) {
   const { mark, verb } = proposalOutcome(proposal.status);
   const steps = proposal.readable ?? [];
   return (
@@ -19,10 +21,12 @@ export function AgentProposalReceipt({ proposal }: { proposal: AgentProposal }) 
         <span className="wb-agent-receipt__mark" aria-hidden="true">{mark}</span>
         <span className="wb-agent-receipt__verb">{verb}</span>
         <span className="wb-agent-receipt__title">{proposalTitle(proposal)}</span>
+        {operation && resultLabel(operation) && <span className="wb-agent-receipt__result">Results</span>}
         <span className="wb-agent-receipt__time">{clock(proposal.created_at)}</span>
       </summary>
       {steps.length > 1 && <ol>{steps.map((line, index) => <li key={index}>{line}</li>)}</ol>}
       <p>{proposal.operation_id} · revision {proposal.revision} · {proposal.status}</p>
+      {operation && <AgentOperationResult operation={operation} attached />}
     </details>
   );
 }

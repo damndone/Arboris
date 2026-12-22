@@ -7,6 +7,7 @@ import pytest
 
 from workbench.analysis_loop.storage import (
     ComparePacketStore,
+    PlanDiffStore,
     TerminalPacketConflictError,
     ValidationPacketStore,
 )
@@ -49,6 +50,22 @@ def test_validation_store_reuses_terminal_and_rejects_overwrite(tmp_path: Path) 
 
     with pytest.raises(TerminalPacketConflictError):
         store.persist_terminal_packet(replace(_packet(), plan_hash="other-plan-hash"))
+
+
+def test_packet_reuse_retains_json_types_and_terminal_priority(tmp_path):
+    store = ValidationPacketStore(tmp_path)
+    first = store.persist_terminal_packet(_packet())
+    with pytest.raises(TerminalPacketConflictError):
+        store.persist_terminal_packet(replace(first, checks=(replace(first.checks[0], observed=1),)))
+    key = "pending"
+    published = _packet(logical_key=key)
+
+    def delayed():
+        ValidationPacketStore(tmp_path).persist_terminal_packet(published)
+        return _packet(status="pending", logical_key=key)
+
+    assert store.build_packet(logical_key=key, builder=delayed) == published
+    assert [item["status"] for item in store.list_build_attempts(logical_key=key)] == ["completed", "reused"]
 
 
 def test_validation_store_does_not_terminalize_pending_packets(tmp_path: Path) -> None:
@@ -98,6 +115,51 @@ def _compare_packet(*, logical_key: str = "compare:one") -> ComparePacket:
         strategy_version="ols_clustered_v1",
         schema_version="compare_packet_v1",
     )
+
+
+@pytest.mark.parametrize(("store_type", "field"), [
+    (PlanDiffStore, "plan_hash"), (ValidationPacketStore, "packet_status"), (ComparePacketStore, "compare_status"),
+])
+def test_terminal_publication_is_complete_and_retryable_across_store_instances(tmp_path, monkeypatch, store_type, field):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from tests.test_agent_analysis_loop_plan import _build_plan
+
+    store = store_type(tmp_path)
+    packet = {PlanDiffStore: _build_plan, ValidationPacketStore: _packet, ComparePacketStore: _compare_packet}[store_type]()
+    key = packet.logical_key
+
+    def interrupt(value, stream, **kwargs):
+        stream.write("{")
+        stream.flush()
+        assert store_type(tmp_path).get_terminal_packet(key) is None, "Publish only a complete JSON file"
+        raise OSError("interrupted write")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json, "dump", interrupt)
+        with pytest.raises(OSError, match="interrupted write"):
+            store.build(logical_key=key, builder=lambda: packet)
+    assert not list(store.terminals_dir.iterdir())
+    gate = Barrier(4, timeout=10)
+
+    def persist(_):
+        other = store_type(tmp_path / "workbench", create=False)
+        gate.wait()
+        return other.persist_terminal_packet(packet)
+
+    with ThreadPoolExecutor(4) as pool:
+        attempts = list(pool.map(persist, range(4)))
+    first = attempts[0]
+    assert attempts == [first] * 4 and store.list_terminal_packets() == [first]
+    records = store.list_build_attempts(logical_key=key)
+    assert [entry["status"] for entry in records] == ["failed", "completed", "reused", "reused", "reused"]
+    assert records[0][field] is None and all(row[field] for row in records[1:])
+    path, = store.terminals_dir.iterdir()
+    assert path.read_bytes() == (json.dumps(first.to_dict(), ensure_ascii=False, sort_keys=True) + "\n").encode()
+    path.rename(path.with_name("other.json"))
+    with pytest.raises(ValueError, match="key"):
+        store_type(tmp_path).get_terminal_packet("other")
 
 
 def test_compare_store_reuses_terminal_and_rejects_overwrite(tmp_path: Path) -> None:

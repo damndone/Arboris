@@ -41,7 +41,9 @@ def normalize_engine_choice(value: Any) -> str:
 
 
 def stored_choice(value: Any) -> str:
-    """The choice as a run stores it: "" for the reference, so a default run keeps its exact inputs."""
+    """Preserve explicit version pins and the legacy reference/fast wire encoding."""
+    if isinstance(value, str) and value.strip().lower() in ("v1", "v2"):
+        return value.strip().lower()
     choice = normalize_engine_choice(value)
     return "" if choice == REFERENCE else choice
 
@@ -99,9 +101,11 @@ def validate_genesis_estimation_engine(spec: Mapping[str, Any]) -> str:
     from .iv import COVERED_COVARIANCES
     from ..contracts.model.family import model_family_contract
 
-    default = model_family_contract(str(family)).default_covariance
-    covariances = [branch.get("covariance") or spec.get("covariance") or default
-                   for branch in branches if isinstance(branch, Mapping)] or [spec.get("covariance") or default]
+    from ..research_specifications import branch_covariance
+
+    contract = model_family_contract(str(family))
+    covariances = (branch_covariance(spec, branch, contract)
+                   for branch in branches or ({},) if isinstance(branch, Mapping))
     if any(not isinstance(value, str) or value not in COVERED_COVARIANCES for value in covariances):
         raise EstimationEngineError(
             "ESTIMATION_ENGINE_NOT_COVERED: fast IV requires covariance " + ", ".join(sorted(COVERED_COVARIANCES))

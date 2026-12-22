@@ -10,11 +10,32 @@ import pytest
 from tests.test_agent_eval_nvidia_guard import BASE, MODEL, USAGE, guard, available_test_storage
 from agent_eval import budget
 from agent_eval.recorder import provider_tape
+from tests.test_agent_eval_nvidia_guard import rejected_cli, low_space_guard
 from workbench.agent.model import ModelRequest, OpenAICompatibleModelAdapter
 from workbench.llm.config import LLMConfig
 
 OVERLOAD = b'data: {"error":{"message":"Service temporarily overloaded","type":"service_unavailable","code":503}}\n\ndata: [DONE]\n\n'
 SUCCESS = ('data: ' + json.dumps({'choices': [{'delta': {'content': 'offline done'}, 'finish_reason': 'stop'}], 'usage': USAGE}) + '\n\ndata: [DONE]\n\n').encode()
+
+
+def interrupted_response(monkeypatch, calls, error, *, body=None, status=200, before_headers=False):
+    class Interrupted(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            if body is not None:
+                yield body
+            raise error
+
+    def handle(request):
+        calls.append(request.content)
+        if before_headers:
+            raise httpx.ReadTimeout('not an eligible ReadError', request=request)
+        kind = 'text/event-stream' if status == 200 else 'application/json'
+        return httpx.Response(status, headers={'content-type': kind}, stream=Interrupted())
+
+    monkeypatch.setattr(httpx, 'AsyncHTTPTransport', lambda: httpx.MockTransport(handle))
+
+
+PARTIAL = b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
 
 
 def setup_recovery(tmp_path, monkeypatch, responses, *, closed=None, unanswered_reads=False, pool_closed=None, unanswered_protocols=False):
@@ -146,19 +167,9 @@ def test_recovery_ledger_binding_cannot_change_on_restart(tmp_path, monkeypatch)
 @pytest.mark.parametrize('unanswered_reads,unanswered_protocols', [(False,False),(True,False),(True,True)])
 def test_recovery_cli_requires_nvidia_opt_in_and_records_shared_ledger(tmp_path, monkeypatch, unanswered_reads, unanswered_protocols):
     import sys
-    from types import SimpleNamespace
-    from tests.test_agent_eval_nvidia_guard import run_module
-    module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('invalid recovery opt-in reached provider config'))
-    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'out'),
-        '--nvidia-overload-recovery-ledger', str(tmp_path / 'shared.json')])
-    with pytest.raises(SystemExit) as rejected: module.main()
-    assert rejected.value.code == 2
-    config = SimpleNamespace(provider_id='nvidia-nemotron-free', base_url=BASE, model=MODEL, is_configured=lambda: True)
-    monkeypatch.setattr(module, 'load_llm_config', lambda: config)
-    monkeypatch.setattr(module, 'dev_tasks', lambda: [SimpleNamespace(id='panel_fe.specific')])
-    monkeypatch.setattr(module.shutil, 'disk_usage', lambda _: SimpleNamespace(free=1))
-    monkeypatch.setattr(module, '_seed', lambda *a: pytest.fail('storage stop reached provider setup'))
+    module = rejected_cli(monkeypatch, tmp_path / 'out', '--nvidia-overload-recovery-ledger',
+                  str(tmp_path / 'shared.json'))
+    low_space_guard(module, monkeypatch, ['panel_fe.specific'])
     monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'out'), '--tasks', 'panel_fe.specific',
         '--mode', 'ask', '--nvidia-free-round', 'dev8', '--nvidia-free-ledger', str(tmp_path / 'dev.json'),
         '--nvidia-overload-recovery-ledger', str(tmp_path / 'shared.json')])
@@ -178,13 +189,7 @@ def test_recovery_cli_requires_nvidia_opt_in_and_records_shared_ledger(tmp_path,
 
 
 def test_protocol_recovery_cli_requires_explicit_read_policy(tmp_path,monkeypatch):
-    import sys
-    from tests.test_agent_eval_nvidia_guard import run_module
-    module=run_module()
-    monkeypatch.setattr(module,'load_llm_config',lambda:pytest.fail('invalid policy reached provider config'))
-    monkeypatch.setattr(sys,'argv',['agent_eval_run.py','--out',str(tmp_path/'out'),'--nvidia-recover-unanswered-protocol-error'])
-    with pytest.raises(SystemExit) as rejected:module.main()
-    assert rejected.value.code==2
+    rejected_cli(monkeypatch, tmp_path / 'out', '--nvidia-recover-unanswered-protocol-error')
 
 
 def test_read_error_before_headers_stops_without_spending_overload_recovery(tmp_path, monkeypatch):
@@ -257,15 +262,8 @@ def test_v2_third_mixed_503_read_error_attempt_stops(tmp_path, monkeypatch):
 @pytest.mark.parametrize('shape',['headers','partial_body','other_error'])
 def test_v2_refuses_read_failures_outside_unanswered_read_error(tmp_path, monkeypatch, shape):
     g,calls,waits,_=setup_recovery(tmp_path,monkeypatch,[],unanswered_reads=True)
-    class Stream(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            if shape=='partial_body': yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
-            raise httpx.ReadError('after headers')
-    def handle(request):
-        calls.append(request.content)
-        if shape=='other_error': raise httpx.ReadTimeout('not an eligible ReadError',request=request)
-        return httpx.Response(200,headers={'content-type':'text/event-stream'},stream=Stream())
-    monkeypatch.setattr(httpx,'AsyncHTTPTransport',lambda:httpx.MockTransport(handle))
+    interrupted_response(monkeypatch, calls, httpx.ReadError('after headers'),
+                         body=PARTIAL if shape == 'partial_body' else None, before_headers=shape == 'other_error')
     with pytest.raises(budget.BudgetStop): asyncio.run(run(g,tmp_path))
     assert len(calls)==1 and waits==[] and g.stopped
     assert g.overload_recovery.state['retries']==0 and len(g.state['reservations'])==1
@@ -305,14 +303,8 @@ def test_v2_does_not_implicitly_recover_protocol_disconnect(tmp_path,monkeypatch
 @pytest.mark.parametrize('partial_body',[False,True])
 def test_v3_protocol_error_after_headers_never_recovers(tmp_path,monkeypatch,partial_body):
     g,calls,waits,_=setup_recovery(tmp_path,monkeypatch,[],unanswered_protocols=True)
-    class Stream(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            if partial_body:yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
-            raise httpx.RemoteProtocolError('peer closed')
-    def handle(request):
-        calls.append(request.content)
-        return httpx.Response(200,headers={'content-type':'text/event-stream'},stream=Stream())
-    monkeypatch.setattr(httpx,'AsyncHTTPTransport',lambda:httpx.MockTransport(handle))
+    interrupted_response(monkeypatch, calls, httpx.RemoteProtocolError('peer closed'),
+                         body=PARTIAL if partial_body else None)
     with pytest.raises(budget.BudgetStop):asyncio.run(run(g,tmp_path))
     assert len(calls)==1 and waits==[] and g.overload_recovery.state['retries']==0
 

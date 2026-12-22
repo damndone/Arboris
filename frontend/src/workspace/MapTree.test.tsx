@@ -58,20 +58,52 @@ describe("MapTree", () => {
     expect(mapRows(nodes, dag).filter((row) => row.node.id === "report")).toHaveLength(1);
   });
 
+  test("collapse a linear chain and a model independently without selecting either", () => {
+    const onSelect = vi.fn();
+    render(<MapTree nodes={nodes} edges={edges} selectedKey="iv" onSelect={onSelect} />);
+    const toggle = (name: RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+    toggle(/Collapse Raw input data/);
+    toggle(/Collapse IV · distance/);
+    expect(screen.queryByText("Cleaned data")).toBeNull();
+    expect(screen.queryByText("Report")).toBeNull();
+    toggle(/^Analyses/);
+    expect(screen.queryByText("OLS baseline")).toBeNull();
+    toggle(/^Analyses/);
+    expect(screen.getByRole("button", { name: /Expand IV/ })).toHaveAttribute("aria-expanded", "false");
+    toggle(/Expand IV/);
+    expect(screen.getByText("Report")).toBeVisible();
+    expect(screen.queryByText("Cleaned data")).toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  test("a multi-step analysis folds together even when the child model is listed first", () => {
+    render(<MapTree nodes={[node("next", "model", "Later fit"), ...nodes]}
+      edges={[...edges, { id: "later", source: "iv", target: "next" }]} selectedKey={null} onSelect={vi.fn()} />);
+    expect(screen.getByText("Later fit")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /Collapse IV/ }));
+    expect(screen.queryByText("Later fit")).toBeNull();
+    expect(screen.queryByText("Report")).toBeNull();
+    expect(screen.getByText("OLS baseline")).toBeVisible();
+  });
+
   test("shows each step with its summary, marks the selection and selects on click", () => {
     const onSelect = vi.fn();
     render(<MapTree nodes={nodes} edges={edges} selectedKey="iv" onSelect={onSelect} />);
-    expect(within(screen.getByRole("list", { name: "Data steps" })).getAllByRole("button").map((b) => b.textContent)).toEqual([
+    const raw = screen.getByRole("button", { name: /^Raw input data/ });
+    const fold = screen.getByRole("button", { name: "Collapse Raw input data" });
+    expect(raw.nextElementSibling).toBe(fold);
+    expect(within(raw).getByTitle("Raw input data · 300 rows × 5 columns")).toBeVisible();
+    expect(within(screen.getByRole("list", { name: "Data steps" })).getAllByRole("button").filter(b => !b.hasAttribute("aria-expanded")).map((b) => b.textContent)).toEqual([
       "Raw input data300 rows × 5 columns",
       "Cleaned data",
     ]);
-    expect(within(screen.getByRole("list", { name: "Analyses" })).getAllByRole("button").map((b) => b.textContent)).toEqual([
+    expect(within(screen.getByRole("list", { name: "Analyses" })).getAllByRole("button").filter(b => !b.hasAttribute("aria-expanded")).map((b) => b.textContent)).toEqual([
       "OLS baselineeduc 1.043",
       expect.stringContaining("IV · distance"),
       "Report",
     ]);
-    expect(screen.getByRole("button", { name: /IV · distance/ })).toHaveAttribute("aria-current", "true");
-    expect(screen.getByRole("button", { name: /IV · distance/ })).toHaveTextContent("Needs review");
+    expect(screen.getByRole("button", { name: /^IV · distance/ })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: /^IV · distance/ })).toHaveTextContent("Needs review");
     fireEvent.click(screen.getByRole("button", { name: /OLS baseline/ }));
     expect(onSelect).toHaveBeenCalledWith("ols");
   });

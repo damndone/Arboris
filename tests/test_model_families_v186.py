@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import post_project, post_csv_run, fetch_run
 from workbench.artifacts import read_json
 from workbench.api import app
 from workbench.agent.context_tools import (
@@ -386,25 +387,19 @@ def _http_family_run(
     model_options: dict[str, object] | None = None,
 ) -> dict:
     client = TestClient(app)
-    project_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": name}
-    ).json()["project_root"]
-    response = client.post(
-        "/runs",
-        data={
-            "project_root": project_root,
-            "mode": "auto",
-            "model_type": model_type,
-            "y": y,
-            "x": x,
-            "model_options": json.dumps(model_options or {}),
-        },
-        files={"file": (f"{name}.csv", io.BytesIO(frame.to_csv(index=False).encode()), "text/csv")},
-    )
+    project_root = post_project(client, tmp_path, name).json()["project_root"]
+    response = post_csv_run(client, {
+        "project_root": project_root,
+        "mode": "auto",
+        "model_type": model_type,
+        "y": y,
+        "x": x,
+        "model_options": json.dumps(model_options or {}),
+    }, f"{name}.csv", io.BytesIO(frame.to_csv(index=False).encode()))
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
     for _ in range(240):
-        detail = client.get(f"/runs/{run_id}", params={"project_root": project_root}).json()
+        detail = fetch_run(client, run_id, project_root).json()
         if detail.get("status") in {"completed", "failed", "blocked", "partial", "interrupted"}:
             return detail
         time.sleep(0.05)

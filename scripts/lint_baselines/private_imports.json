@@ -1,19 +1,4 @@
 {
-  "backend/workbench/agent/adapter_control.py": {
-    "workbench.capability_factory.contracts._digest": 1,
-    "workbench.capability_factory.contracts._text": 1
-  },
-  "backend/workbench/agent/admission_control.py": {
-    "workbench.capability_factory.contracts._digest": 1,
-    "workbench.capability_factory.contracts._text": 1
-  },
-  "backend/workbench/agent/capability_authoring.py": {
-    "workbench.capability_factory.contracts._digest": 1,
-    "workbench.capability_factory.contracts._text": 1
-  },
-  "backend/workbench/agent/completion_sensitivity.py": {
-    "workbench.data_operations._read_frame": 1
-  },
   "backend/workbench/agent/context_tools_support/coefficients.py": {
     "workbench.services.lmm_coefficients._kernel_fixed_effects": 1,
     "workbench.services.lmm_coefficients._lmm_published_results": 1
@@ -24,14 +9,6 @@
   "backend/workbench/agent/context_tools_support/node_tools.py": {
     "workbench.lineage.node_write_validation._read_indexed_node_hash": 1,
     "workbench.model_options._resolve_model_options_handler": 1
-  },
-  "backend/workbench/agent/dependency_control.py": {
-    "workbench.capability_factory.contracts._digest": 1,
-    "workbench.capability_factory.contracts._sequence": 1,
-    "workbench.capability_factory.contracts._text": 1
-  },
-  "backend/workbench/agent/events.py": {
-    "workbench.jsonl_store._exclusive_jsonl_lock": 1
   },
   "backend/workbench/agent/notebook/materialization.py": {
     "workbench.repository.run_repository._resolve_run_root": 1
@@ -48,78 +25,23 @@
   "backend/workbench/agent/notebook/service_preparation.py": {
     "workbench.repository.run_repository._resolve_run_root": 1
   },
-  "backend/workbench/agent/operation_request_refs.py": {
-    "workbench.jsonl_store._exclusive_jsonl_lock": 1
-  },
   "backend/workbench/agent/orchestration_proposals.py": {
-    "workbench.data_operations.frames._read_frame": 1,
     "workbench.repository.run_repository._resolve_run_root": 1
   },
   "backend/workbench/agent/plan_criteria.py": {
     "workbench.native_time_series._interval_forecast": 1,
     "workbench.native_time_series._prediction_level": 1
   },
-  "backend/workbench/agent/plan_model_inputs.py": {
-    "workbench.econometrics.fit_support._ensure_numeric_x": 1,
-    "workbench.econometrics.fit_support._ensure_numeric_y": 1,
-    "workbench.econometrics.panel_iv._all_numeric": 1,
-    "workbench.econometrics.panel_iv._iv_2sls_without_incomplete_rows": 1
-  },
   "backend/workbench/agent/plan_preflight.py": {
     "workbench.data_operations.frames._schema_sidecar_path": 1
-  },
-  "backend/workbench/agent/planning/factory.py": {
-    "workbench.repository.run_repository._resolve_run_root": 3
-  },
-  "backend/workbench/agent/plans.py": {
-    "workbench.jsonl_store._exclusive_jsonl_lock": 1
-  },
-  "backend/workbench/agent/proposals.py": {
-    "workbench.jsonl_store._exclusive_jsonl_lock": 1
   },
   "backend/workbench/agent/report_tools.py": {
     "workbench.repository.run_repository._resolve_run_root": 1
   },
-  "backend/workbench/agent/session.py": {
-    "workbench.jsonl_store._exclusive_jsonl_lock": 1
-  },
-  "backend/workbench/agent/tool_receipts.py": {
-    "workbench.jsonl_store._exclusive_jsonl_lock": 1
-  },
-  "backend/workbench/agent/workflow_capability_adapters.py": {
-    "workbench.native_quant_replay._replay_ledger": 1,
-    "workbench.native_quant_replay._replay_result": 1,
-    "workbench.native_quant_replay._verified_replay": 1,
-    "workbench.prediction._make_v186_estimator_factory": 1,
-    "workbench.prediction._validate_sampling_target": 1
-  },
-  "backend/workbench/agent/workflow_runtime_parts/artifacts.py": {
-    "workbench.repository.run_repository._read_artifacts_index": 1
-  },
-  "backend/workbench/agent/workflow_runtime_parts/models.py": {
-    "workbench.repository.run_repository._read_artifacts_index": 1
-  },
-  "backend/workbench/agent/workflow_runtime_parts/operations.py": {
-    "workbench.repository.run_repository._read_artifacts_index": 1
-  },
-  "backend/workbench/agent/workflow_runtime_parts/postestimation.py": {
-    "workbench.data_operations.frames._write_frame_artifact": 1,
-    "workbench.repository.run_repository._read_artifacts_index": 1
-  },
-  "backend/workbench/agent/workflow_runtime_parts/projection.py": {
-    "workbench.repository.run_repository._read_artifacts_index": 1
-  },
-  "backend/workbench/analysis_ledger.py": {
-    "workbench.jsonl_store._exclusive_jsonl_lock": 1
-  },
   "backend/workbench/api.py": {
-    "workbench.http.drafts_routes._inject_focal_x_control": 1,
     "workbench.repository.run_repository._read_artifacts_index": 1,
     "workbench.repository.run_repository._resolve_artifact_path": 1,
-    "workbench.repository.run_repository._resolve_run_root": 1,
-    "workbench.services.run_service._STRUCTURAL_FOCAL_FAMILIES": 1,
-    "workbench.services.run_service._parse_focal_x": 1,
-    "workbench.services.run_service._parse_json_str_array": 1
+    "workbench.repository.run_repository._resolve_run_root": 1
   },
   "backend/workbench/app.py": {
     "workbench.domain_memory.trace_contracts._DOMAIN_EVENT_FIELDS": 1,
@@ -143,8 +65,7 @@
     "workbench.data_operations._mark_downstream_invalidation": 1,
     "workbench.data_operations._read_frame": 1,
     "workbench.data_operations._resolve_source": 1,
-    "workbench.data_operations._schema_fingerprint": 1,
-    "workbench.data_operations._write_frame_artifact": 1
+    "workbench.data_operations._schema_fingerprint": 1
   },
   "backend/workbench/contracts/model/presentation.py": {
     "workbench.services.lmm_coefficients._lmm_published_results": 1
@@ -281,16 +202,10 @@
   "backend/workbench/estimation_engine/iv.py": {
     "workbench.engine.iv_diagnostics._wu_control_projection": 1
   },
-  "backend/workbench/http/_deps.py": {
-    "workbench.services.draft_materialization._backfill_schema_values": 1
-  },
   "backend/workbench/http/data_operation_routes.py": {
     "workbench.data_operations._read_frame": 1,
     "workbench.data_operations._resolve_source": 1,
     "workbench.services.run_service._submit_run": 1
-  },
-  "backend/workbench/http/drafts_routes.py": {
-    "workbench.services.draft_materialization._inject_focal_x_control": 1
   },
   "backend/workbench/http/graph_routes.py": {
     "workbench.repository.run_repository._read_manifest": 1,
@@ -331,7 +246,6 @@
     "workbench.services.results_service._model_results": 1,
     "workbench.services.results_service._normalize_issue_stream": 1,
     "workbench.services.run_service._mark_interrupted_if_dead": 1,
-    "workbench.services.run_service._parse_json_str_array": 1,
     "workbench.services.run_service._read_upload_bytes": 1,
     "workbench.services.run_service._sse_frame": 1,
     "workbench.services.run_service._submit_run": 1,
@@ -339,11 +253,7 @@
   },
   "backend/workbench/http/statistical_exploration_routes.py": {
     "workbench.data_operations._ensure_registered_artifact": 1,
-    "workbench.data_operations._write_frame_artifact": 1,
     "workbench.statistical_exploration._apply_filters": 1
-  },
-  "backend/workbench/lineage/pipeline_drafts.py": {
-    "workbench.services.draft_materialization._genesis_model_editor_schema": 2
   },
   "backend/workbench/native_ar.py": {
     "workbench.checks.ar_confidence._inverse_integer": 2,
@@ -630,9 +540,6 @@
     "workbench.report_contract._SAFE_ID": 1,
     "workbench.report_contract._validate_capability_manifest": 1
   },
-  "backend/workbench/research_specifications.py": {
-    "workbench.jsonl_store._exclusive_jsonl_lock": 1
-  },
   "backend/workbench/run_request.py": {
     "workbench.services.run_service._normalize_labels": 1
   },
@@ -676,10 +583,6 @@
     "workbench.repository.run_repository._read_artifacts_index": 1,
     "workbench.repository.run_repository._resolve_artifact_path": 1,
     "workbench.repository.run_repository._resolve_run_root": 1
-  },
-  "backend/workbench/services/operation_catalog.py": {
-    "workbench.agent.postestimation_steps._load_kernel": 1,
-    "workbench.postestimation.core._require_interface": 1
   },
   "backend/workbench/services/rerun_service.py": {
     "workbench.repository.run_repository._read_manifest": 1,
@@ -740,10 +643,8 @@
     "workbench.data_operations._ensure_registered_artifact": 1,
     "workbench.data_operations._graph_store_for": 1,
     "workbench.data_operations._mark_downstream_invalidation": 1,
-    "workbench.data_operations._write_frame_artifact": 1,
     "workbench.data_operations.casts._resolve_data_column_cast_source": 1,
     "workbench.statistical_exploration_compute._apply_filters": 1,
-    "workbench.statistical_exploration_compute._derived_boolean_series": 1,
     "workbench.statistical_exploration_compute._scatter_columns": 1
   },
   "backend/workbench/statistical_test_evidence.py": {

@@ -1,4 +1,4 @@
-import { agentTurnActive } from "../../workbench/agent/AgentRunControls";
+import { agentTurnActive, stopAgentTurn } from "../../workbench/agent/AgentRunControls";
 // v1.9.0 — the Agent column's composer (design spec §8.3 #9). What the Agent
 // is about sits above the text; the text grows with what is typed; one row
 // below holds capabilities, the mode, context use, the model and send.
@@ -13,7 +13,8 @@ import { AgentCapabilityPopover } from "../../workbench/agent/AgentCapabilityPop
 import type { AgentMessage } from "../../workbench/agent/agentTypes";
 import { ContextUsageRing } from "../../workbench/agent/ContextUsageRing";
 import { SendIcon, StopIcon } from "../icons";
-import { AgentModeMenu, cycleMode } from "./AgentModeMenu";
+import { isAgentModeShortcut } from "../../workbench/agent/agentModeControls";
+import { AgentModeMenu, availableModes, cycleMode } from "./AgentModeMenu";
 import { AgentModelMenu } from "./AgentModelMenu";
 import { useAgentSlashCommands } from "../../workbench/agent/useAgentSlashCommands";
 import "./agentColumnComposer.css";
@@ -42,9 +43,9 @@ export function AgentColumnComposer() {
 
   useLayoutEffect(() => {
     const text = textRef.current;
-    if (!text) return;
-    text.style.height = "auto";
-    text.style.height = `${Math.min(MAX_TEXT_HEIGHT, text.scrollHeight)}px`;
+    if (!text || globalThis.CSS?.supports?.("field-sizing", "content")) return;
+    text.style.height = "";
+    if (prompt) text.style.height = `${Math.min(MAX_TEXT_HEIGHT, text.scrollHeight)}px`;
   }, [prompt]);
 
   if (!agent) return null;
@@ -106,9 +107,18 @@ export function AgentColumnComposer() {
           >
             Resume
           </button>
+          {agent.endTurn && ["running", "interrupted"].includes(turn.status) && (
+            <button
+              type="button"
+              title="Ends this turn without a model request. Nothing is rerun."
+              onClick={() => void agent.endTurn?.(turn.turn_id)}
+            >
+              End turn
+            </button>
+          )}
         </div>
       ))}
-      {busy && agent.queueTurnMessage && !commandDraft && (
+      {busy && agent.queueTurnMessage && canSend && !commandDraft && (
         <div className="ws-composer__queue">
           <span>{steer ? "Your message steers the current turn" : "Your message waits for this turn to finish"}</span>
           <button type="button" aria-pressed={steer} onClick={() => setSteer((value) => !value)}>
@@ -140,7 +150,21 @@ export function AgentColumnComposer() {
           <span className="ws-composer__chip" title={scopeLabel}>
             <span className="ws-composer__dot" aria-hidden="true" />
             <span className="ws-visually-hidden">About: </span>
-            {focusChipText(scopeLabel)}
+            <span className="ws-composer__focus-title">{focusChipText(scopeLabel)}</span>
+            {agent.focusPicker && (
+              <select
+                aria-label="Change Agent focus"
+                value={agent.focusPicker.current}
+                disabled={agent.focusPicker.disabled}
+                title={agent.focusPicker.disabled ? "Finish the current operation before switching focus" : "Change Agent focus"}
+                onChange={event => agent.focusPicker?.choose(event.target.value)}
+              >
+                {!agent.focusPicker.current && <option value="" disabled>{scopeLabel}</option>}
+                {agent.focusPicker.options.map(option => (
+                  <option key={option.key} value={option.key}>{option.label}</option>
+                ))}
+              </select>
+            )}
           </span>
         </div>
         {attached.length > 0 && (
@@ -181,7 +205,7 @@ export function AgentColumnComposer() {
               void abortTurn();
               return;
             }
-            if (event.key === "Tab" && event.shiftKey && !busy) {
+            if (isAgentModeShortcut(event) && availableModes(agent).length > 1) {
               event.preventDefault();
               cycleMode(agent);
               return;
@@ -212,7 +236,8 @@ export function AgentColumnComposer() {
               textRef.current?.focus();
             }}
           />
-          <AgentModeMenu agent={agent} disabled={busy} />
+          {busy && <span className="ws-composer__next">Next turn</span>}
+          <AgentModeMenu agent={agent} />
           <span className="ws-composer__spacer" />
           <ContextUsageRing
             used={contextUsedTokens}
@@ -229,7 +254,6 @@ export function AgentColumnComposer() {
           <AgentModelMenu
             model={model}
             options={modelOptions}
-            disabled={busy}
             onSelect={(value) => void setModel(value)}
             onSettings={agent.setModelSettings ? (value, patch) => void agent.setModelSettings?.(value, patch) : undefined}
           />
@@ -241,18 +265,18 @@ export function AgentColumnComposer() {
             </button>
           )}
           {busy ? (
-            <button type="button" className="ws-composer__send ws-composer__send--stop" aria-label="Stop Agent" title="Stop (Esc)" onClick={() => void abortTurn()}>
+            <button key="stop" type="button" className="ws-composer__send ws-composer__send--stop" aria-label="Stop Agent" title="Stop (Esc)" onClick={() => stopAgentTurn(abortTurn, textRef.current)}>
               <StopIcon />
             </button>
           ) : (
-            <button type="submit" className="ws-composer__send" aria-label="Send to Agent" title="Send (Enter)" disabled={!canSend}>
+            <button key="send" type="submit" className="ws-composer__send" aria-label="Send to Agent" title="Send (Enter)" disabled={!canSend}>
               <SendIcon />
             </button>
           )}
         </div>
       </form>
       {feedback && <p role={feedback.error ? "alert" : "status"} className="ws-composer__note">{feedback.text}</p>}
-      {error && (
+      {error && !agent.errorFromTurn && (
         <p role="alert" className="ws-composer__error">
           {error}
         </p>

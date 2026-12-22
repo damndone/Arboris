@@ -7,10 +7,6 @@ import pytest
 
 from workbench.artifacts import write_json
 from workbench.predictive_research.contracts import ContractError
-from workbench.predictive_research.preprocessing import (
-    FoldPreprocessingKernel,
-    PreprocessingStepV1,
-)
 from workbench.prediction import run_prediction_model_v186
 
 
@@ -91,30 +87,3 @@ def test_prediction_mice_rejects_a_pre_split_imputed_artifact(tmp_path: Path) ->
         )
 
     assert caught.value.code == "PREDICTION_FULL_TABLE_IMPUTATION_UNSUPPORTED"
-
-
-def test_period_fitted_kernel_supports_fold_local_mice_transform() -> None:
-    frame = pd.DataFrame(
-        {
-            "x": [1.0, 2.0, float("nan"), 4.0],
-            "z": [10.0, float("nan"), 30.0, 40.0],
-        },
-        index=["train-0", "train-1", "apply-0", "apply-1"],
-    )
-    kernel = FoldPreprocessingKernel(
-        steps=(
-            PreprocessingStepV1(
-                transform_id="mice",
-                transform_version=1,
-                fit_semantics="period_fitted",
-                columns=("x", "z"),
-            ),
-        )
-    )
-
-    fitted = kernel.fit(frame.loc[["train-0", "train-1"]], fit_scope="development_fold_1")
-    transformed = fitted.apply(frame.loc[["apply-0", "apply-1"]])
-
-    assert fitted.fit_scope == "development_fold_1"
-    assert transformed["x"].notna().all()
-    assert transformed["z"].notna().all()

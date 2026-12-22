@@ -62,6 +62,9 @@ class ProjectRootAdmission:
     fd: int
     validated: ValidatedProjectRoot
 
+    def require_current(self) -> None:
+        _verify_current_path_binding(self.validated.path, self.validated.path, self.fd)
+
     def __enter__(self) -> "ProjectRootAdmission":
         return self
 

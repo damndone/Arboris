@@ -1,4 +1,6 @@
-import { StrictMode } from "react";
+import { StrictMode, useEffect, useState } from "react";
+import { apiUrl } from "./api";
+import { AgentAvailability } from "./workbench/featureFlags";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
@@ -9,14 +11,40 @@ const routerFuture = { v7_startTransition: true, v7_relativeSplatPath: true };
 
 const root = document.getElementById("root");
 
-// V1.5.1 T6 — ThemeProvider lives inside <App /> (src/App.tsx) so the
-// test harness gets it for free when it renders App directly.
+function LocalWorkbench() {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let retry: ReturnType<typeof setTimeout>;
+    let attempt = 0;
+    async function loadFeatures() {
+      try {
+        const response = await fetch(apiUrl("/health"), { signal, cache: "no-store" });
+        if (response.ok) {
+          if (!signal.aborted) setEnabled(response.headers.get("X-Workbench-Agent") === "enabled");
+          return;
+        }
+      } catch {
+        if (signal.aborted) return;
+      }
+      if (!signal.aborted && ++attempt <= 3) retry = setTimeout(loadFeatures, 500 * attempt);
+    }
+    void loadFeatures();
+    return () => {
+      controller.abort();
+      clearTimeout(retry);
+    };
+  }, []);
+  return <AgentAvailability.Provider value={enabled}><App /></AgentAvailability.Provider>;
+}
+
 if (root) {
   installScrollActivity();
   createRoot(root).render(
     <StrictMode>
       <BrowserRouter future={routerFuture}>
-        <App />
+        <LocalWorkbench />
       </BrowserRouter>
     </StrictMode>
   );

@@ -25,7 +25,6 @@ import json
 from pathlib import Path
 
 import pandas as pd
-import pytest
 
 from workbench.artifacts import read_json
 from workbench.orchestrator import run_workflow
@@ -420,15 +419,13 @@ def test_low_confidence_columns_are_listed_separately_and_not_proposed():
     assert uncertain[0]["evidence"]["has_value_labels"] is False
 
 
-def test_the_agent_tool_separates_proposable_columns_from_uncertain_ones(tmp_path):
+def test_the_agent_tool_separates_proposable_columns_from_uncertain_ones():
     """The split has to reach the model, or it is a detail nothing acts on."""
-    source = (
-        Path(__file__).parent.parent / "backend/workbench/agent/context_tools_support/tool_specs.py"
-    ).read_text()
-    assert "measurement_uncertain" in source, (
+    from workbench.agent.context_tools_support.tool_specs import chain_tool_specs
+
+    description = chain_tool_specs(top_level_operation_ids=[])["inspect_design_advisories"]["description"]
+    assert "measurement_uncertain" in description, (
         "the advisory tool exposes no uncertain bucket, so a model cannot tell "
         "which columns it may declare from which it must ask about"
     )
-    start = source.index('tool_id="inspect_design_advisories"')
-    window = source[start:start + 2600].lower()
-    assert "uncertain" in window, "the tool description never mentions the split"
+    assert "ask about rather than declare" in description, "the tool description never says what to do with the split"

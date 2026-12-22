@@ -16,19 +16,18 @@ import { useForestData } from "../lineage/hooks/useForestData";
 import { forestToGraphViewModel } from "./forestModel";
 import { ForestContext } from "./ForestContext";
 import { RerunProvider, type RerunArgs, type RerunReceipt } from "../lineage/detail/RerunContext";
-import { LlmProviderManager } from "../llm/LlmProviderManager";
+import { LlmProviderManager } from "./lazyViews";
 import { draftReducer, emptyRegistry } from "../lineage/drafts/draftRegistry";
 import { mergeDraftsIntoModel } from "../lineage/drafts/mergeDraftsIntoModel";
 import { DraftActionsProvider } from "../lineage/drafts/DraftActionsContext";
 import { GenesisWizard } from "../lineage/drafts/GenesisWizard";
+import { NewAnalysisDialog } from "../lineage/drafts/NewAnalysisDialog";
 import { useDraftHandlers } from "./useDraftHandlers";
+import { runOverviewUrl } from "./projectSlug";
 import { getRunGraphHeadSet, fetchRunDetail, executePipelineDraft, deletePipelineDraft, waitForRunTerminal, type RerunResponseV1, type DraftExecutionResult } from "../api";
 import { completeNotebookOptionExecution } from "../notebook/notebookApi";
 import { usePendingRun, type PendingRun } from "./usePendingRun";
 import { ReportWorkspaceProvider } from "../report/ReportWorkspaceContext";
-// Workbench route data, providers and shared node/report window state.
-// The workspace owns the only layout; legacy run URLs enter the same shell.
-// Draft execution, selection, overlays and pending-index recovery remain here.
 
 
 export function ForestWorkbench({
@@ -53,12 +52,6 @@ export function ForestWorkbench({
   const previousSettingsRequest = useRef(settingsRequestVersion);
   const [pendingGenesisRun, setPendingGenesisRun] =
     useState<PendingRun | null>(null);
-  // v1.6.9 B1 — draft-execute rides the same index-wait layer as genesis. The
-  // produced run is a background async job (a long run indexes minutes later),
-  // so the draft node must stay on the canvas until the run actually indexes
-  // rather than vanishing the instant the execute POST returns. The focus
-  // target is captured at execute time (the forest has no produced node yet)
-  // and consumed by onIndexed once the run appears.
   const [pendingRerunRun, setPendingRerunRun] = useState<PendingRun | null>(
     null,
   );
@@ -77,12 +70,8 @@ export function ForestWorkbench({
     }
     setDraftBusy(submitting);
   };
-  // v1.6.9 B1-4 — monotonic token handed to the RUNS rail via RailRefreshContext.
-  // Bumped in the pending-run onIndexed callbacks so the rail re-fetches /runs the
-  // instant a genesis / draft-execute run indexes, rather than lagging its 30s poll.
   const [railRefreshToken, setRailRefreshToken] = useState(0);
   useEffect(() => {
-    // Leaving this run/project stops observation only; the submitted run remains owned by the backend.
     setPendingRerunRun(current => current?.confirmTerminal ? null : current);
     setRerunReceipt(null);
   }, [projectRoot, focusRunId]);
@@ -97,9 +86,6 @@ export function ForestWorkbench({
     setSettingsOpen(true);
   }, [settingsRequestVersion]);
 
-  // Notebook memory is configured from the shared Settings surface. Keep the
-  // navigation intent in the URL so a view remount cannot lose it, then remove
-  // it once consumed so back/refresh does not repeatedly reopen Settings.
   useEffect(() => {
     if (searchParams.get("memory_settings") !== "1") return;
     setSettingsOpen(true);
@@ -108,9 +94,6 @@ export function ForestWorkbench({
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
 
-  // A run can be terminal before the project forest scanner has written its
-  // head-set entry. Keep a focused deep link alive through that short window
-  // instead of making the user refresh the page manually.
   useEffect(() => {
     if (!appShellContext?.setError) return;
     if (error?.kind === "not_found") {
@@ -139,9 +122,6 @@ export function ForestWorkbench({
     refetch,
   ]);
 
-  // The run the workbench treats as "the" run when no explicit focus exists:
-  // newest head by created_at (the project forest unions families in run-id
-  // order, so array position is NOT chronological across families).
   const newestHeadRunId = useMemo(() => {
     const heads = forest?.heads ?? [];
     if (heads.length === 0) return undefined;
@@ -152,9 +132,6 @@ export function ForestWorkbench({
   const resolvedRunId =
     focusRunId && focusRunIsKnownHead ? focusRunId : newestHeadRunId;
 
-  // `?genesis=1` is a one-shot handoff instruction from project creation, not
-  // state: open the wizard, then strip the param so reloads and unrelated
-  // query updates don't reopen a wizard the user already closed.
   useEffect(() => {
     const queryGenesis =
       searchParams.get("genesis") === "1" ||
@@ -240,9 +217,6 @@ export function ForestWorkbench({
       const draftId = value.slice("draft:".length).split(":")[0];
       return draftId ? [draftId] : [];
     }));
-    // An empty set means the URL did not request a draft filter. Passing that
-    // empty set to mergeDraftsIntoModel hid every hydrated draft, including a
-    // persisted genesis draft in a zero-run project.
     return draftIds.size > 0 ? draftIds : undefined;
   }, [searchParams]);
 
@@ -260,10 +234,6 @@ export function ForestWorkbench({
     [model],
   );
 
-  // v1.6.9 B1-3 — draft fork/patch/validate/discard/ensure-loaded + genesis
-  // pure dispatches + the mount-time hydration effect live in the hook (spec
-  // §4.4 cohesion cluster). Registry + busy state stay here so handleExecuteDraft
-  // (which owns container-level pending-run state) reads them directly.
   const draftHandlers = useDraftHandlers({
     projectRoot,
     registry,
@@ -271,20 +241,10 @@ export function ForestWorkbench({
     setDraftBusy,
   });
 
-  // Reset the in-graph active head when the URL run changes (rail navigation to
-  // a different forest root). Without this, an active head set by a prior
-  // in-graph execute sticks and misleads views that follow the active head
-  // (e.g. the Table view would keep showing the executed run after the user
-  // navigates to a different run). Declared BEFORE the pending-focus effect so
-  // the deep-link pending path can still re-set activeRunId=runId afterward.
   useEffect(() => {
     setActiveRunId(null);
   }, [focusRunId]);
 
-  // Deep-link pending focus (post-draft-execute navigation). Keyed on the
-  // RESOLVED run: the pending params always travel with an explicit ?run=
-  // (the execute flow navigates to the produced run), but guard on
-  // resolvedRunId anyway — with no resolvable run there is nothing to focus.
   const pendingSourceRunId = searchParams.get("pending_source_run_id");
   const pendingSourceModelNodeId = searchParams.get("pending_source_model_node_id");
   const pendingSourceOpNodeId = searchParams.get("pending_source_op_node_id");
@@ -312,11 +272,6 @@ export function ForestWorkbench({
     });
   }, [pendingQueryKey, pendingSourceOpNodeId, resolvedRunId]);
 
-  // v1.6.9 B1 — genesis rides the shared index-wait layer. onIndexed reproduces
-  // the original inline behavior EXACTLY: activate the produced run, remove the
-  // draft node, clear pending, and close the wizard. onFailed marks the draft
-  // failed (the hook clears pending itself). The draftId travels in pending, so
-  // these inline arrows read the fresh value from pendingGenesisRun each render.
   usePendingRun({
     pending: pendingGenesisRun,
     projectRoot,
@@ -337,10 +292,6 @@ export function ForestWorkbench({
     setPending: setPendingGenesisRun,
   });
 
-  // v1.6.9 B1 — draft-execute index-wait. onIndexed activates the produced run,
-  // NOW (not at POST time) sets the pending focus, removes the draft node, and
-  // best-effort deletes the persisted draft. onFailed marks the draft failed so
-  // a terminal-failed run shows on the canvas instead of vanishing silently.
   usePendingRun({
     pending: pendingRerunRun,
     projectRoot,
@@ -414,9 +365,6 @@ export function ForestWorkbench({
       return <BlockedRunNotice projectRoot={projectRoot} runId={focusRunId} />;
     }
   }
-  // Legacy target (no node identity) → fall back to the legacy per-run
-  // workbench. Project forests normally omit legacy runs, but legacy-shaped
-  // forest fixtures and a positive deep-link probe both land here.
   if (forest.legacy && focusRunId) {
     return (
       <LegacyGraphWorkbench
@@ -437,9 +385,6 @@ export function ForestWorkbench({
       );
     }
   }
-  // Zero-head project (and no focus run) → empty canvas. familyCount>0 means
-  // all known runs predate the lineage index, so the empty state must be
-  // honest instead of claiming the project has no data.
   const draftOnlyRunId =
     model.nodes.find((node) => node.isDraft)?.draftId ?? null;
   const shellRunId =
@@ -454,11 +399,8 @@ export function ForestWorkbench({
 
   const handleRerun = (response: RerunResponseV1, context: RerunArgs["context"]) => {
     const runId = response.run_id;
-    // The project home otherwise follows the newest head before the child has finished.
     setActiveRunId(effectiveActiveRunId);
     const lineage = response.produced_lineage;
-    // The server sets no focus target on a rerun (RerunSubmitted.focus is
-    // always null); the produced lineage or the rerun source is the focus.
     const focus = {
       forest_node_key: null,
       op_node_id: lineage?.produced_op_node_id ?? response.rerun_from.op_node_id,
@@ -467,7 +409,7 @@ export function ForestWorkbench({
     pendingRerunFocus.current = focus;
     setRerunReceipt({
       runId, contextFingerprint: context.context_fingerprint, status: "submitted",
-      href: `/runs/${encodeURIComponent(runId)}?project_root=${encodeURIComponent(projectRoot)}&tab=overview`,
+      href: runOverviewUrl(projectRoot, runId),
     });
     setPendingRerunRun({runId, attempts: 0, confirmTerminal: true});
     setRailRefreshToken(token => token + 1);
@@ -503,9 +445,6 @@ export function ForestWorkbench({
       });
       const provenance = entry.draft?.notebook_provenance;
       if (provenance?.notebook_id && provenance.option_id) {
-        // The Graph editor is another execution surface for a Notebook Draft.
-        // Reconcile only after the real run reaches a terminal state; otherwise
-        // Notebook could advance its active head on a merely-dispatched run.
         void waitForRunTerminal(projectRoot, result.run_id).then((detail) => {
           if (!detail) return;
           return completeNotebookOptionExecution(
@@ -517,24 +456,12 @@ export function ForestWorkbench({
             },
           );
         }).catch(() => {
-          // The Run remains authoritative; a remounted Notebook can retry the
-          // reconciliation from the persisted Draft provenance.
         });
       }
       if (executionMode === "genesis") {
         handleGenesisDraftExecuted(result, draftId);
         return;
       }
-      // v1.6.9 B1 — the produced run is a background async job; it is NOT in the
-      // forest yet (a long run indexes minutes later). So keep the draft node on
-      // the canvas in its "executing" (pending) state — the `executing` dispatch
-      // above already set it — and hand off to the index-wait layer. Capture the
-      // focus target now (the forest has no produced node to focus yet) for
-      // onIndexed to consume. Everything the old success branch did inline —
-      // activate the run, set pending focus, remove the draft, delete the
-      // persisted draft — moves to onIndexed, gated on the run actually
-      // indexing. The old immediate `void refetch()` is dropped: usePendingRun
-      // owns refetching (it refetches every poll tick until the run indexes).
       pendingRerunFocus.current = {
         forest_node_key: null,
         op_node_id:
@@ -566,36 +493,17 @@ export function ForestWorkbench({
     void refetch();
   };
 
-  const genesisWizardDrawer = genesisWizardOpen ? (
-    <aside
-      data-testid="genesis-wizard-drawer"
-      role="dialog"
-      aria-label="New analysis"
-      style={{
-        position: "absolute",
-        top: 0,
-        right: 0,
-        bottom: 0,
-        width: "min(460px, 100%)",
-        boxSizing: "border-box",
-        borderLeft: "1px solid var(--separator)",
-        padding: 22,
-        overflowY: "auto",
-        background: "var(--bg-canvas)",
-        boxShadow: "var(--shadow-pop)",
-        zIndex: 10,
-      }}
-    >
+  const newAnalysisDialog = genesisWizardOpen ? (
+    <NewAnalysisDialog onClose={closeGenesisWizard}>
       <GenesisWizard
         projectRoot={projectRoot}
-        onClose={closeGenesisWizard}
         onDraftUpdated={draftHandlers.onGenesisDraftUpdated}
         onDraftValidated={draftHandlers.onGenesisDraftValidated}
         onDraftExecuting={draftHandlers.onGenesisDraftExecuting}
         onDraftFailed={draftHandlers.onGenesisDraftFailed}
         onDraftExecuted={handleGenesisDraftExecuted}
       />
-    </aside>
+    </NewAnalysisDialog>
   ) : null;
 
   const notebookActiveRunId = forest.heads.some((head) => head.runId === effectiveActiveRunId)
@@ -656,7 +564,6 @@ export function ForestWorkbench({
                       runId={shellRunId}
                       projectRoot={projectRoot}
                       onOpenGenesisWizard={openGenesisWizard}
-                      hasGenesisDraft={Boolean(draftOnlyRunId)}
                       pendingFocusTarget={pendingFocusTarget}
                       onPendingFocusConsumed={() => setPendingFocusTarget(null)}
                       onPendingFocusRetry={() => {
@@ -679,12 +586,12 @@ export function ForestWorkbench({
   );
 
   return (
-    <div style={{ position: "relative", height: "100%", minHeight: 0, overflow: "hidden" }}>
+    <div className="wb-forest-frame">
       <ProjectRootProvider projectRoot={projectRoot}>
         <RailRefreshContext.Provider value={railRefreshToken}>
           {body}
         </RailRefreshContext.Provider>
-        {genesisWizardDrawer}
+        {newAnalysisDialog}
       </ProjectRootProvider>
     </div>
   );

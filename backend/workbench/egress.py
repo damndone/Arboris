@@ -33,30 +33,32 @@ import json
 import os
 import re
 import threading
-from functools import wraps
+from functools import singledispatch, wraps
 from inspect import signature
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal, NamedTuple, get_args
+from itertools import islice
 from urllib.parse import urlparse
 
+from .canonical import sha256_canonical
+from .contracts.treatment_effects import TREATMENT_EFFECTS_CONTRACT
 from .formula_terms import QUOTED_COLUMN, literal_value
 
 POLICY_VERSION = 1
 
-# Ordered from least to most revealing about individual records.
 ContentClass = Literal[
-    "workbench_state",  # operations, lineage, contracts, proposals -- no dataset values
-    "schema",  # column names and types
-    "metadata",  # variable/value labels, missing codes, measurement levels
-    "aggregate",  # summary statistics, frequency tables, test statistics
-    "model_result",  # coefficients, standard errors, fit statistics
-    "rows",  # row-level records
-    "skill",  # arbitrary personal/project skill metadata and reference text; opt in remotely
-    "extension",  # admitted external metadata, requests and responses; explicit sharing only
-    "unclassified",  # not declared: handled as the most restrictive class
+    "workbench_state",
+    "schema",
+    "metadata",
+    "aggregate",
+    "model_result",
+    "rows",
+    "skill",
+    "extension",
+    "unclassified",
 ]
 CONTENT_CLASSES: tuple[ContentClass, ...] = get_args(ContentClass)
 
@@ -66,16 +68,17 @@ SENSITIVITY_LEVELS: tuple[SensitivityLevel, ...] = get_args(SensitivityLevel)
 REMOTE_DEFAULT_ALLOW = frozenset({"workbench_state", "schema", "metadata", "aggregate", "model_result"})
 LOCAL_DEFAULT_ALLOW = frozenset(CONTENT_CLASSES)
 
-# One place to review what every Agent tool can put in front of a provider.
-# tests/test_egress.py fails when a registered tool is missing from this table.
 TOOL_CONTENT_CLASSES: Mapping[str, str] = {
-    # Agent (main and chain sessions)
     "calculate": "workbench_state",
-    # What the person and the Agent said earlier; tool results are excluded.
+    "create_project": "workbench_state",
+    "inspect_request_details": "workbench_state",
     "search_project_conversations": "workbench_state",
     "read_project_conversation": "workbench_state",
     "run_operation": "workbench_state",
+    "delegate_plan_step": "model_result",
+    "propose_uploaded_fit": "workbench_state",
     "plan_analysis": "workbench_state",
+    "revalidate_notebook_option": "workbench_state",
     "update_plan": "workbench_state",
     "inspect_builtin_skills": "workbench_state",
     "inspect_custom_skills": "skill",
@@ -94,6 +97,7 @@ TOOL_CONTENT_CLASSES: Mapping[str, str] = {
     "list_project_datasets": "metadata",
     "inspect_data_schema": "metadata",
     "inspect_project_dataset_schema": "metadata",
+    "inspect_uploaded_draft": "metadata",
     "inspect_node_context": "metadata",
     "inspect_notebook_state": "workbench_state",
     "inspect_notebook_workflow_results": "aggregate",
@@ -113,18 +117,17 @@ TOOL_CONTENT_CLASSES: Mapping[str, str] = {
     "inspect_project_linear_interaction_effects": "model_result",
     "inspect_project_coefficient_transforms": "model_result",
     "show_dataset_rows": "rows",
-    # Notebook planning
     "request_notebook_inspections": "aggregate",
     "submit_notebook_option_batch": "workbench_state",
     "decline_notebook_plan": "workbench_state",
 }
 
-# Server-built evidence records travel inside user and system messages too
-# (Notebook planning puts its evidence pack in the user turn), so they are
-# classified by protocol wherever they appear.
-_INITIAL_PLAN_FACTS_PROTOCOL = "initial-plan-facts/v1"
+INITIAL_PLAN_FACTS_PROTOCOL = "initial-plan-facts/v1"
+INITIAL_PLAN_FACTS_SCHEMA = "workbench.initial_plan_facts.v1"
 EVIDENCE_PROTOCOL_CLASSES: Mapping[str, str] = {
-    _INITIAL_PLAN_FACTS_PROTOCOL: "metadata",
+    INITIAL_PLAN_FACTS_PROTOCOL: "metadata",
+    "fit-operation-contract/v1": "workbench_state",
+    "bound-research-steps/v1": "workbench_state",
     "research-review/v1": "model_result",
     "external-tool/v1": "extension",
     "profile/v1": "aggregate",
@@ -136,8 +139,6 @@ EVIDENCE_PROTOCOL_CLASSES: Mapping[str, str] = {
     "inspection-error/v1": "workbench_state",
 }
 
-# Column names that almost always identify a person. A suggestion only: the
-# project policy's explicit level for a column always wins.
 _PERSONAL_NAME_PATTERNS = (
     r"(full_?|first_?|last_?|given_?|sur|family_?|user_?|real_?)?name",
     r"姓名|名字",
@@ -155,17 +156,12 @@ _PERSONAL_NAME_RE = re.compile(r"^(?:" + "|".join(_PERSONAL_NAME_PATTERNS) + r")
 
 WITHHELD = "[withheld: sensitive column]"
 
-# Fields of a column description that say nothing about the column's values.
 _COLUMN_ENTRY_SAFE_KEYS = frozenset(
     {"name", "column", "variable", "dtype", "type", "variable_label", "label", "measurement_level",
      "missing_rate", "missing_count", "unique_count", "n", "count", "role", "sensitivity"}
 )
 _INITIAL_PLAN_COLUMN_SAFE_KEYS = _COLUMN_ENTRY_SAFE_KEYS - {"unique_count", "missing_rate"}
 _COLUMN_ENTRY_NAME_KEYS = ("name", "column", "variable")
-# A result that names its column beside the column's values: a frequency entry
-# {variable, value}, a filter {column, operator, value}, a grouped result
-# {group_by, groups: [{value}]}, a by-group test {by_group: {column, groups:
-# [{key}]}, results: [{group}]}. "name" is not one: in a row record it is data.
 _ATTRIBUTION_KEYS = ("variable", "column", "group_by")
 _LEVEL_KEYS = frozenset({"value", "values", "level", "levels", "key", "group", "category", "empty_group_values"})
 
@@ -243,8 +239,6 @@ def parse_policy(document: Mapping[str, Any], *, source: str = "project") -> Egr
 
 
 def egress_dir(project_root: Path) -> Path:
-    # Project-local Workbench metadata lives under `workbench/`, outside the
-    # runs and graph scanners' inputs.
     return Path(project_root) / "workbench" / "egress"
 
 
@@ -311,7 +305,6 @@ def current_project() -> Path | None:
     return _PROJECT_SCOPE.get()
 
 
-# Retired names are data compatibility only; never publish them as callable tools.
 RETIRED_TOOL_CONTENT_CLASSES: Mapping[str, str] = {
     "propose_operation": "workbench_state",
     "propose_analysis_loop": "workbench_state",
@@ -322,23 +315,40 @@ def tool_content_class(tool_id: str | None) -> str:
     return TOOL_CONTENT_CLASSES.get(tool_id or "", RETIRED_TOOL_CONTENT_CLASSES.get(tool_id or "", "unclassified"))
 
 
-def _tool_names_by_call_id(messages: Sequence[Mapping[str, Any]]) -> dict[str, str]:
-    names: dict[str, str] = {}
-    for message in messages:
-        for call in message.get("tool_calls") or ():
-            if not isinstance(call, Mapping):
-                continue
-            function = call.get("function")
-            name = function.get("name") if isinstance(function, Mapping) else call.get("tool_id")
-            call_id = call.get("id") or call.get("tool_call_id")
-            if call_id and name:
-                names[str(call_id)] = str(name)
+def _delegated_evidence_denial(tool_id, payload, policy, provider_id, locality, allowed):
+    if tool_id not in {"delegate_plan_step", "inspect_operation_artifact"} or not isinstance(payload, Mapping):
+        return None
+    output = payload.get("output")
+    if not isinstance(output, Mapping):
+        return None
+    if tool_id == "inspect_operation_artifact" and "results" not in output:
+        return None
+    if tool_id == "delegate_plan_step" and "interpretation" not in output:
+        return None
+    for content_class in ("workbench_state", "aggregate", "model_result"):
+        if content_class not in allowed:
+            return content_class
+    if (output.get("sharing_provider_id") != provider_id or output.get("sharing_locality") != locality
+            or output.get("sharing_policy_sha256") != sha256_canonical(policy.to_dict())):
+        return "sharing_policy"
+    return None
+
+
+def _tool_names_by_call_id(message: Mapping[str, Any]) -> dict[str, str | None]:
+    names: dict[str, str | None] = {}
+    for call in message.get("tool_calls") or ():
+        if not isinstance(call, Mapping):
+            continue
+        function = call.get("function")
+        name = function.get("name") if isinstance(function, Mapping) else call.get("tool_id")
+        call_id = call.get("id") or call.get("tool_call_id")
+        if call_id:
+            key = str(call_id)
+            names[key] = str(name) if name and key not in names else None
     return names
 
 
-def _withheld_note(tool_id: str, content_class: str, payload: Any) -> str:
-    # A tool may attach a summary it has declared safe to send (for example
-    # "Rows 1-20 of 240 ... are shown to the user in Workbench").
+def _withheld_note(tool_id: str, content_class: str, payload: Any, *, reason: str | None = None) -> str:
     summary = None
     if isinstance(payload, Mapping):
         output = payload.get("output") if isinstance(payload.get("output"), Mapping) else payload
@@ -348,7 +358,7 @@ def _withheld_note(tool_id: str, content_class: str, payload: Any) -> str:
         "egress_withheld": True,
         "tool_id": tool_id,
         "content_class": content_class,
-        "reason": (
+        "reason": reason or (
             f"The call succeeded. This project's data-sharing policy keeps {content_class} "
             "content on the user's computer, so it was not sent to the model provider."
         ),
@@ -388,16 +398,52 @@ def _column_entry_name(value: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _grouped_summary(value):
+    return (value.get("schema_version") == "statistical-exploration.v1"
+            and value.get("operation") == "summarize" and "group_by" in value)
+
+
+def _grouped_columns(value):
+    group = value.get("group_by")
+    if isinstance(group, str):
+        yield group
+    filters = value.get("filters")
+    for item in filters if isinstance(filters, list) else ():
+        if isinstance(item, dict) and isinstance(item.get("column"), str):
+            yield item["column"]
+    groups = value.get("groups")
+    for cell in groups if isinstance(groups, list) else ():
+        if isinstance(cell, dict):
+            yield from (k for k in cell if k not in {"value", "filtered_row_count", "missing_policy"})
+
+
+def _individual_summary(value):
+    groups = value.get("groups")
+    if not isinstance(groups, list):
+        return True
+    for cell in groups:
+        if not isinstance(cell, dict):
+            return True
+        for key, stats in cell.items():
+            if key in {"value", "filtered_row_count", "missing_policy"}:
+                continue
+            if not isinstance(stats, dict) or type(stats.get("obs")) is not int or stats["obs"] < 2:
+                return True
+    return False
+
+
 def _observed_columns(value: Any, into: set[str]) -> None:
     if isinstance(value, list):
         for item in value:
             _observed_columns(item, into)
     elif isinstance(value, Mapping):
+        if _grouped_summary(value):
+            into.update(_grouped_columns(value))
         name = _column_entry_name(value)
         if name is not None:
             into.add(name)
         for key, item in value.items():
-            if key == "columns" and isinstance(item, list):
+            if key in {"columns", "source_columns"} and isinstance(item, list):
                 into.update(entry for entry in item if isinstance(entry, str))
             _observed_columns(item, into)
 
@@ -416,7 +462,6 @@ class _Redactor:
         self.redacted: set[str] = set()
 
     def term(self, text: str) -> str:
-        # Categorical terms name the category: C(Q('name'))[T.Alice], name[T.Alice].
         if "[" not in text or not self.protected:
             return text
 
@@ -426,8 +471,6 @@ class _Redactor:
                 try:
                     column = literal_value(literal)
                 except ValueError:
-                    # A term naming no decodable column cannot be shown to be
-                    # unprotected: withhold its level, audited as written.
                     self.redacted.add(literal)
                     return match.group("head") + "[withheld]"
             else:
@@ -446,12 +489,16 @@ class _Redactor:
             return [self.walk(item, column_safe_keys=column_safe_keys) for item in value]
         if not isinstance(value, Mapping):
             return value
-        if value.get("protocol_version") == _INITIAL_PLAN_FACTS_PROTOCOL:
+        if value.get("protocol_version") == INITIAL_PLAN_FACTS_PROTOCOL:
             column_safe_keys = _INITIAL_PLAN_COLUMN_SAFE_KEYS
+        if _grouped_summary(value):
+            private = self.protected.intersection(_grouped_columns(value))
+            if private:
+                self.redacted.update(private)
+                return {"values_withheld": True}
         entry_name = _column_entry_name(value)
         if entry_name is not None:
             if entry_name in self.protected:
-                # Keep what the column is; drop what it contains.
                 self.redacted.add(entry_name)
                 kept = {key: item for key, item in value.items() if key in column_safe_keys}
                 kept["values_withheld"] = True
@@ -464,8 +511,6 @@ class _Redactor:
         result: dict[str, Any] = {}
         for key, item in value.items():
             if key in self.protected:
-                # Anything keyed by a protected column (value labels, frequency
-                # tables, row records) carries its values.
                 self.redacted.add(key)
                 result[key] = WITHHELD
             else:
@@ -492,8 +537,6 @@ def _without_levels(value: Any) -> Any:
     return value
 
 
-# A categorical level, quoted (`C(Q('name'))[T.Alice]`, in either quote style,
-# with any escapes) or bare (`name[T.Alice]`).
 _TERM_RE = re.compile(
     rf"(?P<head>C\({QUOTED_COLUMN}[^\[]*\)|(?P<bare>[A-Za-z_一-鿿][\w一-鿿]*))\[T\.[^\]]*\]"
 )
@@ -527,11 +570,140 @@ class _Decision:
 
 _AUDIT_LOCK = threading.Lock()
 
-# A message may carry its server-built JSON context beside its prose instead of
-# inside it (``{"role": "system", "content": "...Context packet:\n",
-# "context_packet": {...}}``). The checkpoint filters the packet as structure,
-# then sends prose and packet as one content string; the key never leaves.
 CONTEXT_PACKET_KEY = "context_packet"
+REQUEST_RESULT_REF = "_workbench_request_result_ref"
+REQUEST_TOOL_OUT_OF_SCOPE = "_workbench_tool_out_of_scope"
+SUMMARY_SCOPE = "_workbench_summary_scope"
+_MODEL_ESTIMATES_LINE = "\nmodel_estimates: "
+RESEARCH_RESULTS_LINE = "Verified research results with run:artifact references. Use the stated limits. "
+_WORKFLOW_RESULTS_LINE = ("\nResults (the same public view inspect_operation_artifact serves; answer from these, "
+                          "no need to read them again)")
+
+
+@singledispatch
+def project_guarded_reference(reference, message, **options):
+    """Only a live, server-issued reference can shorten an already filtered message."""
+    raise EgressPolicyError("Invalid result reference. Reopen the original operation.")
+
+
+class ResultSection(NamedTuple):
+    kind: str
+    prefix: str
+    body: str
+    suffix: str = ""
+
+    def render(self):
+        return self.prefix + self.body + self.suffix
+
+
+class OutcomeText(str):
+    """A wire-compatible confirmation with the exact bounded evidence supplied by its producer."""
+
+    __slots__ = ("status", "receipt", "record_id", "section", "checks")
+
+    @classmethod
+    def publish(cls, facts, lines, *, section=None, checks=None, prefix=""):
+        if section:
+            index = lines.index(section)
+            before = prefix + "".join(line + "\n" for line in islice(lines, index)) + section.prefix
+            after = section.suffix + "".join("\n" + line for line in islice(lines, index + 1, None))
+            section = ResultSection(section.kind, before, section.body, after)
+        message = cls(section.render() if section else prefix + "\n".join(lines))
+        message.status = facts.get("status")
+        message.receipt = lines[0]
+        message.record_id = facts.get("operation_record_id")
+        message.section = section
+        message.checks = checks
+        return message
+
+
+def legacy_fit_section(content):
+    """Restrict legacy read-only evidence that predates structured operation publications."""
+
+    if not isinstance(content, str):
+        return None
+    intro, marker, rest = content.partition("\n" + RESEARCH_RESULTS_LINE)
+    if marker:
+        body, newline, tail = rest.partition("\n")
+        return ResultSection("research", intro + marker, body, newline + tail)
+    intro, marker, rest = content.partition(_MODEL_ESTIMATES_LINE)
+    if marker:
+        body, newline, tail = rest.partition("\n")
+        return ResultSection("model", intro + marker, body, newline + tail)
+    intro, marker, rest = content.partition(_WORKFLOW_RESULTS_LINE)
+    if not marker:
+        intro, marker, rest = content.partition("\nResults (the same public view inspect_operation_artifact serves)")
+    line, newline, tail = rest.partition("\n")
+    if not marker:
+        return None
+    scope = ", all read_with "
+    offset = 0
+    if line.startswith(scope):
+        try:
+            _, size = json.JSONDecoder().raw_decode(line[len(scope):])
+            offset = len(scope) + size
+        except ValueError:
+            pass
+    if not line.startswith(": ", offset):
+        return ResultSection("workflow", intro, "")
+    offset += 2
+    return ResultSection("workflow", intro + marker + line[:offset], line[offset:], newline + tail)
+
+
+def _workflow_result_class(steps, allowed):
+    """Require the same sharing permissions as the readers of embedded results."""
+    level = "workbench_state"
+    for step in steps:
+        if not isinstance(step, Mapping):
+            return "unclassified"
+        if step.get("model_estimates") is not None:
+            level = tool_content_class("inspect_project_model_coefficients")
+            if level not in allowed:
+                return level
+        artifacts = step.get("artifacts")
+        if isinstance(artifacts, list) and any(
+                isinstance(item, Mapping) and item.get("result") is not None for item in artifacts):
+            reader = tool_content_class("inspect_operation_artifact")
+            if reader not in allowed:
+                return reader
+            if level == "workbench_state":
+                level = reader
+    return level
+
+
+def _protected_columns(policy, locality, payloads):
+    observed = set(policy.columns)
+    for payload in payloads:
+        _observed_columns(payload, observed)
+    return frozenset(column for column in observed if policy.protected_column(column, locality=locality))
+
+
+def project_evidence_content(content: str, packet: Mapping[str, Any], *, policy: EgressPolicy,
+                             locality: str, allowed: frozenset[str]) -> str:
+    """Project a parsed evidence message for local checks using the recipient's policy."""
+    protected = _protected_columns(policy, locality, (packet,))
+    projected, _, _ = _filter(content, packet, protected, allowed)
+    return projected
+
+
+def _summary_scope(policy, base_url, provider_id, locality):
+    return sha256_canonical({"policy": policy.to_dict(), "base_url": base_url,
+                             "provider_id": provider_id, "locality": locality})
+
+
+def project_history(messages, *, project, config):
+    """Constrain summaries and correction hints to evidence available to the same recipient."""
+    policy = load_policy(project)
+    base_url = getattr(config, "base_url", "")
+    provider_id = getattr(config, "provider_id", "")
+    locality = getattr(config, "data_location", "remote")
+    allowed = policy.allowed_classes(provider_id=provider_id, locality=locality)
+    if config is None:
+        allowed = allowed.intersection(*policy.providers.values())
+        policy = EgressPolicy(providers={locality: allowed}, columns=policy.columns)
+    scope = _summary_scope(policy, base_url, provider_id, locality)
+    filtered, _ = _project_messages(messages, policy, base_url, provider_id, locality)
+    return filtered, scope, allowed
 
 
 def guard_outgoing_messages(
@@ -546,40 +718,101 @@ def guard_outgoing_messages(
 
     project = current_project()
     policy = load_policy(project)
-    locality = data_location
+    guarded, decisions = _project_messages(messages, policy, base_url, provider_id, data_location)
+    for message in guarded:
+        if isinstance(message.get("content"), OutcomeText):
+            message["content"] = str(message["content"])
+    _audit(project, policy, data_location, provider_id, base_url, model, guarded, decisions)
+    return guarded
+
+
+def _project_messages(messages, policy, base_url, provider_id, locality):
     allowed = policy.allowed_classes(provider_id=provider_id, locality=locality)
-    tool_names = _tool_names_by_call_id(messages)
+    tool_names: dict[str, str | None] = {}
     parsed = [_expanded(message[CONTEXT_PACKET_KEY]) if message.get(CONTEXT_PACKET_KEY) is not None
               else _expanded(_parse_json(message.get("content"))) for message in messages]
-    observed: set[str] = set(policy.columns)
-    for payload in parsed:
-        _observed_columns(payload, observed)
-    protected = frozenset(column for column in observed if policy.protected_column(column, locality=locality))
+    protected = _protected_columns(policy, locality, parsed)
+    batch_start = len(messages)
+    while batch_start and messages[batch_start - 1].get("role") == "tool":
+        batch_start -= 1
     guarded: list[dict[str, Any]] = []
     decisions: list[_Decision] = []
     for index, message in enumerate(messages):
-        outgoing = dict(message)
         role = str(message.get("role", ""))
+        outgoing = dict(message)
+        request_ref = outgoing.pop(REQUEST_RESULT_REF, None)
+        outside_scope = outgoing.pop(REQUEST_TOOL_OUT_OF_SCOPE, False)
+        if role == "system" and message.get("name") == "workbench_operation_result":
+            outgoing = {key: outgoing[key] for key in ("role", "name", "content", SUMMARY_SCOPE) if key in outgoing}
         content = message.get("content")
         payload = parsed[index]
         tool_id: str | None = None
+        if role == "assistant":
+            tool_names = _tool_names_by_call_id(message)
+        elif role == "user":
+            tool_names.clear()
+        if SUMMARY_SCOPE in outgoing:
+            if outgoing.pop(SUMMARY_SCOPE) != _summary_scope(policy, base_url, provider_id, locality):
+                if role != "system":
+                    raise EgressPolicyError("Sharing settings changed during compaction. Prepare a new summary.")
+                outgoing["content"] = _withheld_note("conversation_summary", "sharing_policy", None,
+                    reason="Read original evidence again under the current sharing settings.")
+                decisions.append(_Decision(index, role, "sharing_policy", "withheld"))
+                guarded.append(outgoing)
+                continue
         if role == "tool":
-            tool_id = tool_names.get(str(message.get("tool_call_id", "")))
+            tool_id = tool_names.pop(str(message.get("tool_call_id", "")), None)
             content_class = tool_content_class(tool_id)
             if isinstance(payload, Mapping) and payload.get("ok") is False and payload.get("output") is None:
-                # A failed call returned no content, only its error. Withholding
-                # the error would let the model believe the call succeeded.
                 content_class = "workbench_state"
-            if content_class not in allowed:
-                outgoing["content"] = _withheld_note(tool_id or "unknown", content_class, payload)
+            denied = _delegated_evidence_denial(tool_id, payload, policy, provider_id, locality, allowed)
+            if (tool_id == "inspect_operation_contract" and isinstance(payload, Mapping)
+                    and isinstance(payload.get("output"), Mapping) and "data_schema" in payload["output"]
+                    and tool_content_class("inspect_data_schema") not in allowed):
+                denied = tool_content_class("inspect_data_schema")
+            if denied or content_class not in allowed:
+                scope_changed = denied == "sharing_policy"
+                if denied and not scope_changed:
+                    content_class = denied
+                outgoing["content"] = _withheld_note(tool_id or "unknown", content_class,
+                    None if denied else payload, reason=(
+                        "This delegated result is bound to its original sharing policy and provider."
+                        if scope_changed else None))
+                decisions.append(_Decision(index, role, content_class, "withheld", tool_id))
+                guarded.append(outgoing)
+                continue
+            if outside_scope:
+                outgoing["content"] = json.dumps({"request_evidence_unavailable": True,
+                    "reason": "The original tool is unavailable in the current scope."})
                 decisions.append(_Decision(index, role, content_class, "withheld", tool_id))
                 guarded.append(outgoing)
                 continue
         else:
-            # The user's words, the model's replies and server instructions.
-            # Server-built JSON in them (Workbench context, Notebook evidence)
-            # is still filtered below.
             content_class = "conversation" if role in {"user", "assistant"} else "workbench_state"
+        fit_section = publication = None
+        workflow_steps = None
+        if role == "system" and message.get("name") == "workbench_operation_result":
+            publication = content if isinstance(content, OutcomeText) else None
+            fit_section = publication.section if publication is not None else legacy_fit_section(content)
+            published = _parse_json(fit_section.body) if fit_section else None
+            if "workbench_state" not in allowed:
+                content_class = "workbench_state"
+            elif fit_section and isinstance(published, list) and fit_section.kind == "workflow":
+                content_class = _workflow_result_class(published, allowed)
+            elif fit_section and fit_section.kind == "research":
+                if not _research_summary(published):
+                    outgoing["content"] = _withheld_note("workbench_operation_result", "unclassified", None)
+                    decisions.append(_Decision(index, role, "unclassified", "withheld"))
+                    guarded.append(outgoing)
+                    continue
+                content_class = "aggregate" if published.get("includes_model") is False else "model_result"
+            elif fit_section is not None:
+                content_class = "model_result"
+            if content_class not in allowed:
+                outgoing["content"] = _withheld_note("workbench_operation_result", content_class, None)
+                decisions.append(_Decision(index, role, content_class, "withheld"))
+                guarded.append(outgoing)
+                continue
         packet = outgoing.pop(CONTEXT_PACKET_KEY, None)
         if packet is not None:
             prose, prose_columns, _ = _filter(content, None, protected, allowed)
@@ -587,21 +820,64 @@ def guard_outgoing_messages(
                 json.dumps(packet, ensure_ascii=False), payload, protected, allowed)
             outgoing["content"] = (prose or "") + packet_text
             columns = tuple(sorted({*prose_columns, *columns}))
+        elif fit_section is not None:
+            kind, intro, text, tail = fit_section
+            expected = list if kind == "workflow" else dict
+            estimates = _expanded(published)
+            if not isinstance(estimates, expected):
+                outgoing["content"] = _withheld_note("workbench_operation_result", content_class, None)
+                decisions.append(_Decision(index, role, content_class, "withheld"))
+                guarded.append(outgoing)
+                continue
+            columns_for_fit = protected | _protected_columns(policy, locality, (estimates,))
+            values, fit_columns, protocols = _filter(text, estimates, columns_for_fit, allowed)
+            outgoing["content"], prose_columns, _ = _filter(
+                intro + values + tail, None, columns_for_fit, allowed)
+            columns = tuple(sorted({*prose_columns, *fit_columns}))
+            if publication is not None and not columns and not protocols:
+                outgoing["content"] = publication
+            if expected is list and not columns and not protocols:
+                workflow_steps = published
+                scope_marker = _WORKFLOW_RESULTS_LINE + ", all read_with "
+                if publication is None and scope_marker in intro:
+                    scope = _parse_json(intro.partition(scope_marker)[2].removesuffix(": "))
+                    if isinstance(scope, dict):
+                        workflow_steps = [dict(step, read_with=scope) if isinstance(step, dict)
+                                          and "read_with" not in step else step for step in published]
         else:
             outgoing["content"], columns, protocols = _filter(content, payload, protected, allowed)
         reasoning = message.get("reasoning_content")
         if role == "assistant" and isinstance(reasoning, str):
-            # The model's private reasoning goes back to the provider that wrote
-            # it, and is filtered exactly like its reply.
             outgoing["reasoning_content"], reasoning_columns, reasoning_protocols = _filter(
                 reasoning, _parse_json(reasoning), protected, allowed)
             columns = tuple(sorted({*columns, *reasoning_columns}))
             protocols = tuple(sorted({*protocols, *reasoning_protocols}))
+        if request_ref and not protocols and not columns:
+            outgoing = project_guarded_reference(request_ref, outgoing, tool_id=tool_id, workflow_steps=workflow_steps)
+        elif tool_id == "run_operation" and not protocols and not columns:
+            from .services.operation_presentation import project_verified_research
+            outgoing["content"] = project_verified_research(outgoing.get("content"), payload)
+        if (tool_id in {"inspect_data_schema", "inspect_operation_contract"} and index >= batch_start
+                and not protocols and not columns and "aggregate" in allowed):
+            from .research_actions import project_binding_facts
+            outgoing["content"] = project_binding_facts(outgoing.get("content"), payload)
+        if (role == "system" and message.get("name") == "workbench_source_address"
+                and not columns and not protocols and "workbench_state" in allowed):
+            address = _parse_json(outgoing.get("content"))
+            if isinstance(address, dict) and address.get("protocol_version") == "fit-operation-contract/v1":
+                if tool_content_class("show_dataset_rows") not in allowed:
+                    address["row_access"] = ("show_dataset_rows displays rows only to the user. "
+                                             "Bind from the visible schema or permitted summaries.")
+                if (index + 1 == len(messages) and guarded and guarded[-1].get("name") == "workbench_data_prefetch"
+                        and {"metadata", "schema", "aggregate"} <= allowed):
+                    from .research_actions import profile_level_scope
+                    if scope := profile_level_scope(guarded[-1], address):
+                        address["level_scope"] = scope
+                outgoing["content"] = json.dumps(address, ensure_ascii=False, separators=(",", ":"))
         decision = "withheld_in_part" if protocols else "redacted" if columns else "sent"
         decisions.append(_Decision(index, role, content_class, decision, tool_id, columns, protocols))
         guarded.append(outgoing)
-    _audit(project, policy, locality, provider_id, base_url, model, guarded, decisions)
-    return guarded
+    return guarded, decisions
 
 
 def _parse_json(content: Any) -> Any:
@@ -616,6 +892,9 @@ def _parse_json(content: Any) -> Any:
         return None
 
 
+_INVALID_COLUMN_TABLE = {"available": False, "egress_withheld": True}
+
+
 def _expanded(value: Any) -> Any:
     """The payload with JSON text inside it decoded, so a value cannot hide in a string.
 
@@ -626,7 +905,14 @@ def _expanded(value: Any) -> Any:
     if isinstance(value, list):
         return [_expanded(item) for item in value]
     if isinstance(value, Mapping):
-        return {key: _expanded(item) for key, item in value.items()}
+        expanded = {key: _expanded(item) for key, item in value.items()}
+        schema = expanded.get("data_schema")
+        if isinstance(schema, dict) and "column_fields" in schema:
+            from .services.family_evidence import expand_column_table
+
+            restored = expand_column_table(schema)
+            expanded["data_schema"] = restored if restored.get("available") is True else _INVALID_COLUMN_TABLE
+        return expanded
     if isinstance(value, str):
         inner = _parse_json(value)
         if isinstance(inner, (Mapping, list)):
@@ -634,14 +920,113 @@ def _expanded(value: Any) -> Any:
     return value
 
 
-def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str]) -> Any:
+def _research_summary(value):
+    return isinstance(value, Mapping) and {"intent", "assumptions", "results"} <= value.keys()
+
+
+def _statistical_attachment(value):
+    operation = value.get("operation_id")
+    return "results" in value and isinstance(operation, str) and operation.startswith("test.")
+
+
+def _incomplete_field(value, field):
+    return any(isinstance(value.get(key), (list, Mapping)) and field in value[key]
+               for key in ("_truncated_keys", "_omitted_keys"))
+
+
+def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str], redactor: _Redactor,
+                       *, model_branches=None) -> Any:
     if isinstance(value, list):
-        return [_withhold_evidence(item, allowed, withheld) for item in value]
+        return [_withhold_evidence(item, allowed, withheld, redactor) for item in value]
     if not isinstance(value, Mapping):
         return value
+    if value is _INVALID_COLUMN_TABLE:
+        withheld.add("invalid_column_table")
+        return value
+    if value.get("role") == "summary" and "entry_id" in value and ("snippet" in value or "content" in value):
+        withheld.add("unbound_summary")
+        return {"entry_id": value["entry_id"], "role": "summary", "egress_withheld": True}
+    if "aggregate" not in allowed and "distinct_non_null" in value and _column_entry_name(value):
+        withheld.add("aggregate")
+        value = {k: v for k, v in value.items() if k != "distinct_non_null"}
+    if "models" in value:
+        from .services.model_evidence import conflicting_model_sources
+
+        if conflicting_model_sources(value, model_branches):
+            withheld.add("unverified_model_source")
+            return {"status": "unverified", "reason": "Model source references disagree. Read the named models again."}
+    if isinstance(value.get("results"), list) and ("executed" in value or "operation_id" in value and "status" in value):
+        from .services.operation_presentation import checked_workflow_step, workflow_receipt_owner
+
+        steps = value["results"]
+        owner = workflow_receipt_owner(value)
+        checked = [checked_workflow_step(step, owner) for step in steps]
+        if any(a is not b for a, b in zip(checked, steps)):
+            withheld.add("unverified_workflow_step")
+            value = {**value, "results": checked}
+    if "model_estimates" in value or "artifacts" in value:
+        level = _workflow_result_class((value,), allowed)
+        if level != "workbench_state" and level not in allowed:
+            withheld.add(level)
+            return {"egress_withheld": True, "content_class": level}
+    research = _research_summary(value)
+    treatment = value.get("contract") == TREATMENT_EFFECTS_CONTRACT
+    if research or treatment or _statistical_attachment(value):
+        required = {"aggregate", "schema", "metadata"}
+        if research:
+            if value.get("includes_model") is not False:
+                required.add("model_result")
+            minimum = value.get("minimum_cell_size")
+            if type(minimum) is not int or minimum < 2:
+                required.add("rows")
+            columns = value.get("columns")
+        elif treatment:
+            required.add("model_result")
+            columns = value.get("source_columns")
+            details = value.get("result")
+            if not isinstance(details, Mapping) or any(
+                    type(details.get(key)) is not int or details[key] < 2 for key in ("treated_rows", "control_rows")):
+                required.add("rows")
+        else:
+            columns = value.get("source_columns")
+            rows = value.get("results")
+            for row in rows if isinstance(rows, list) else ():
+                if not isinstance(row, Mapping):
+                    continue
+                if row.get("group_sizes_incomplete") or _incomplete_field(row, "group_sizes"):
+                    required.add("rows")
+                elif "group_sizes" in row:
+                    sizes = row["group_sizes"]
+                    if not isinstance(sizes, list) or not sizes or any(type(n) is not int or n < 2 for n in sizes):
+                        required.add("rows")
+        if treatment:
+            incomplete = (not isinstance(columns, list) or len(columns) != value.get("source_column_count")
+                          or len(columns) < 2)
+        else:
+            incomplete = value.get("source_columns_incomplete", not research and value.get("_omitted_item_count"))
+        bound = (isinstance(columns, list) and columns and not incomplete
+                 and not _incomplete_field(value, "columns" if research else "source_columns")
+                 and all(isinstance(col, str) and col and not col.startswith("[omitted:") for col in columns))
+        private = redactor.protected.intersection(columns) if bound else set()
+        if not bound or private or not required.issubset(allowed):
+            redactor.redacted.update(private)
+            withheld.add("research_summary" if research else "statistical_attachment")
+            return {"egress_withheld": True}
+    if _grouped_summary(value):
+        required = {"aggregate", "schema", "metadata"}
+        if _individual_summary(value):
+            required.add("rows")
+        if not required.issubset(allowed):
+            redactor.redacted.update(redactor.protected.intersection(_grouped_columns(value)))
+            withheld.add("statistical-exploration.v1")
+            return {"egress_withheld": True}
     protocol = value.get("protocol_version")
     if isinstance(protocol, str) and "observations" in value:
         content_class = EVIDENCE_PROTOCOL_CLASSES.get(protocol, "unclassified")
+        observations = value["observations"]
+        if (protocol == INITIAL_PLAN_FACTS_PROTOCOL and isinstance(observations, Mapping)
+                and "refit_read_scope" in observations and "workbench_state" not in allowed):
+            content_class = "workbench_state"
         if content_class not in allowed:
             withheld.add(protocol)
             kept = {key: item for key, item in value.items() if key not in {"observations", "metrics"}}
@@ -656,7 +1041,9 @@ def _withhold_evidence(value: Any, allowed: frozenset[str], withheld: set[str]) 
             kept["metrics"] = {}
             return kept
         return value
-    return {key: _withhold_evidence(item, allowed, withheld) for key, item in value.items()}
+    return {key: _withhold_evidence(item, allowed, withheld, redactor,
+                                    model_branches=value.get("model_branches") if key == "model_estimates" else None)
+            for key, item in value.items()}
 
 
 def _filter(
@@ -670,14 +1057,16 @@ def _filter(
             return redactor.term(content), tuple(sorted(redactor.redacted)), ()
         return content, (), ()
     withheld: set[str] = set()
-    filtered = _withhold_evidence(payload, allowed, withheld)
-    redacted: set[str] = set()
+    redactor = _Redactor(protected)
+    filtered = _withhold_evidence(payload, allowed, withheld, redactor)
     if protected:
-        redactor = _Redactor(protected)
         filtered = redactor.walk(filtered)
-        redacted = redactor.redacted
+    redacted = redactor.redacted
     if not withheld and not redacted:
         return content, (), ()
+    output = filtered.get("output") if isinstance(filtered, Mapping) else None
+    if isinstance(output, Mapping) and "artifact_evidence" in output and "selection" in output:
+        filtered = {**filtered, "output": {k: v for k, v in output.items() if k != "selection"}}
     return (
         json.dumps(filtered, ensure_ascii=False, sort_keys=True),
         tuple(sorted(redacted)),
@@ -709,7 +1098,6 @@ def _audit(
         "redacted_columns": sorted({column for item in decisions for column in item.redacted_columns}),
         "payload_bytes": len(serialized),
         "payload_sha256": hashlib.sha256(serialized).hexdigest(),
-        # Decisions for tool and redacted messages; plain conversation turns are counted only.
         "decisions": [item.to_dict() for item in decisions if item.role == "tool" or item.decision != "sent"],
     }
     _append_audit_line(audit_path(project), record)
@@ -734,8 +1122,8 @@ _EXPORT_ACTIVE = contextvars.ContextVar("workbench_export_active", default=False
 def authorize_export(project_root: Path | str, operation_id: str) -> None:
     """The actor-independent hook decision for export creation and delivery."""
     from uuid import uuid4
-    from .agent.extension_runtime import dispatch_hooks
-    from .agent.extensions import ExtensionError
+    from .services.extension_runtime import dispatch_hooks
+    from .services.extensions import ExtensionError
     if _EXPORT_ACTIVE.get():
         return
     try:

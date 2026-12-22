@@ -9,6 +9,10 @@
 //   - switching view via topbar updates URL `?view=`
 //   - selecting `table` / `pipeline` swaps WorkbenchMain content
 
+import {
+  clickButton, clickByTestId, expectButton, expectContent, expectNoTestId, expectTestId,
+  expectText, findButton, findByTestId, getButton, getByTestId, queryByTestId,
+} from "../fixtures/testControls";
 import { ThemeProvider } from "../theme";
 import type { ReactNode } from "react";
 import "@testing-library/jest-dom/vitest";
@@ -27,8 +31,7 @@ import {
   draftSummaryFixture,
   modelDraftNodeFixture,
   runCreatedFromFixture,
-  tableDraftNodeFixture,
-  uploadDraftNodeFixture,
+  sheetDraftFixture,
 } from "../apiFixtures";
 import { forestEdgeFixture, forestHeadFixture, forestNodeFixture } from "../apiFixtures";
 
@@ -121,21 +124,7 @@ function mountAt(initialPath: string) {
   // The graph view always tries the cross-run forest first; a legacy head-set makes it
   // fall back to the per-run graph (these tests exercise the shell, not the forest).
   vi.spyOn(api, "fetchProjectForest").mockResolvedValue({ legacy: true } as never);
-  return render(
-    <MemoryRouter
-      initialEntries={[initialPath]}
-      future={routerFuture}
-    >
-      <Routes>
-        <Route
-          path="*"
-          element={
-            <WorkbenchRouteContainer projectRoot="/proj" runId="r1" />
-          }
-        />
-      </Routes>
-    </MemoryRouter>,
-  );
+  return renderRunRoute(initialPath, "r1");
 }
 
 function dispatchPointerDrag(
@@ -320,12 +309,20 @@ function forkedForestResponseWithProducedOp(): HeadSetResponse {
   };
 }
 
-function mountForestAt(initialPath: string) {
-  vi.spyOn(api, "fetchRunDetail").mockResolvedValue({status: "completed"} as never);
-  vi.spyOn(api, "fetchProjectForest")
-    .mockResolvedValueOnce(forestResponse("hash_model"))
-    .mockResolvedValueOnce(forestResponse("hash_child"));
-  vi.spyOn(api, "rerunFromNode").mockResolvedValue({
+const sourcePath = "/?tab=lineage&tabs=hash_model&active=hash_model";
+
+function renderRunRoute(initialPath: string, runId = "run_a", home = false) {
+  return render(<MemoryRouter initialEntries={[initialPath]} future={routerFuture}>
+    <Routes>
+      <Route path="*" element={home
+        ? <WorkbenchHome projectRoot="/proj"/>
+        : <WorkbenchRouteContainer projectRoot="/proj" runId={runId}/>}/>
+    </Routes>
+  </MemoryRouter>);
+}
+
+function rerunReply(): api.RerunResponseV1 {
+  return {
     run_id: "run_child",
     new_run_id: "run_child",
     new_active_head_id: "run_child",
@@ -338,47 +335,67 @@ function mountForestAt(initialPath: string) {
     },
     produced_lineage: null,
     accepted_context: null,
-});
-  return render(
-    <MemoryRouter
-      initialEntries={[initialPath]}
-      future={routerFuture}
-    >
-      <Routes>
-        <Route
-          path="*"
-          element={<WorkbenchRouteContainer projectRoot="/proj" runId="run_a" />}
-        />
-      </Routes>
-    </MemoryRouter>,
-  );
+  };
+}
+
+function mountForestAt(initialPath: string,
+  snapshots = [forestResponse("hash_model"), forestResponse("hash_child")], reply = rerunReply(),
+) {
+  vi.spyOn(api, "fetchRunDetail").mockResolvedValue({status: "completed"} as never);
+  const forest = vi.spyOn(api, "fetchProjectForest");
+  for (const snapshot of snapshots) forest.mockResolvedValueOnce(snapshot);
+  vi.spyOn(api, "rerunFromNode").mockResolvedValue(reply);
+  return renderRunRoute(initialPath);
 }
 
 function confirmOperationRerun() {
-  fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-  expect(screen.getByTestId("manual-patch-preview")).toBeInTheDocument();
-  fireEvent.click(screen.getByTestId("operation-rerun-submit"));
+  clickByTestId("operation-rerun-submit");
+  expectTestId("manual-patch-preview");
+  clickByTestId("operation-rerun-submit");
 }
 
 describe("WorkbenchRouteContainer", () => {
-  it("activates a persistent Report review panel without removing node tabs", async () => {
+  it("opens Report by itself and keeps all tabs accessible when review is expanded", async () => {
     mountForestAt("/?view=graph&tabs=hash_model&active=hash_model");
-    await screen.findByTestId("detail-drawer");
+    await findByTestId("detail-drawer");
 
-    fireEvent.click(screen.getByTestId("workspace-view-report"));
-
-    expect(await screen.findByTestId("report-review-panel")).toBeInTheDocument();
+    clickByTestId("workspace-view-report");
+    expectNoTestId("detail-drawer");
+    expectNoTestId("report-review-panel");
+    clickButton("Expand report review");
+    expect(await findByTestId("report-review-panel")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Report review" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Original OLS" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Timeline" })).toBeInTheDocument();
   });
 
+  it("folds inherited details on document views while preserving the Agent and the Analysis tab", async () => {
+    mountForestAt("/?view=graph&tabs=hash_model&active=hash_model&focus=hash_model");
+    await findByTestId("detail-drawer");
+    const composer = await screen.findByRole("textbox", { name: "Ask Agent" });
+    fireEvent.change(composer, { target: { value: "Keep this draft" } });
+    for (const page of ["data", "table", "plans"]) {
+      clickByTestId("workspace-view-" + page);
+      expect(getByTestId("workbench-main")).toHaveAttribute("data-view", page);
+      expectNoTestId("detail-drawer");
+      expect(screen.getByRole("textbox", { name: "Ask Agent" })).toHaveValue("Keep this draft");
+      clickButton("Expand node panel");
+      expect(await findByTestId("detail-drawer")).toBeVisible();
+      clickButton("Collapse node panel");
+      expectNoTestId("detail-drawer");
+    }
+    clickByTestId("workspace-view-graph");
+    expect(await findByTestId("detail-drawer")).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Original OLS" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("textbox", { name: "Ask Agent" })).toHaveValue("Keep this draft");
+  });
+
   it("makes Open Report focus the top report composer even when already on Report", async () => {
     vi.spyOn(api, "fetchRunArtifacts").mockResolvedValue({ groups: [] });
     mountForestAt("/?view=report&tabs=report:review&active=report:review");
-    await screen.findByTestId("report-review-empty");
+    await findByTestId("report-review-empty");
 
-    fireEvent.click(screen.getByRole("button", { name: "Open Report" }));
+    clickButton("Open Report");
 
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "Report instruction" })).toHaveFocus(),
@@ -387,72 +404,73 @@ describe("WorkbenchRouteContainer", () => {
 
   it("keeps floating Report review above the Workbench when the view changes", async () => {
     mountForestAt("/?view=graph&tabs=hash_model&active=hash_model");
-    await screen.findByTestId("detail-drawer");
-    await screen.findByTestId("detail-drawer");
-    fireEvent.click(screen.getByTestId("workspace-view-report"));
-    await screen.findByTestId("report-review-panel");
+    await findByTestId("detail-drawer");
+    await findByTestId("detail-drawer");
+    clickByTestId("workspace-view-report");
+    clickButton("Expand report review");
+    await findByTestId("report-review-panel");
 
-    fireEvent.click(screen.getByRole("button", { name: "Float report review" }));
-    expect(screen.getByTestId("report-review-floating")).toHaveAttribute("data-pinned", "false");
-    fireEvent.click(screen.getByRole("button", { name: "Pin report review" }));
-    expect(screen.getByTestId("report-review-floating")).toHaveAttribute("data-pinned", "true");
-    expect(screen.getByRole("button", { name: "Drag report review" })).toHaveAttribute(
+    clickButton("Float report review");
+    expect(getByTestId("report-review-floating")).toHaveAttribute("data-pinned", "false");
+    clickButton("Pin report review");
+    expect(getByTestId("report-review-floating")).toHaveAttribute("data-pinned", "true");
+    expect(getButton("Drag report review")).toHaveAttribute(
       "aria-disabled",
       "true",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Collapse report review" }));
-    expect(screen.getByTestId("report-review-panel")).toHaveAttribute("data-collapsed", "true");
-    expect(screen.getByTestId("report-review-floating")).toHaveClass("report-review-floating--collapsed");
-    expect(screen.getByRole("button", { name: "Expand report review" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Expand report review" }));
-    fireEvent.click(screen.getByTestId("workspace-view-table"));
-    await waitFor(() => expect(screen.queryByTestId("table-view-loading")).not.toBeInTheDocument());
+    clickButton("Collapse report review");
+    expect(getByTestId("report-review-panel")).toHaveAttribute("data-collapsed", "true");
+    expect(getByTestId("report-review-floating")).toHaveClass("report-review-floating--collapsed");
+    expectButton("Expand report review");
+    clickButton("Expand report review");
+    clickByTestId("workspace-view-table");
+    await waitFor(() => expect(queryByTestId("table-view-loading")).not.toBeInTheDocument());
 
-    expect(screen.getByTestId("report-review-floating")).toBeInTheDocument();
+    expectTestId("report-review-floating");
     expect(
-      screen.queryByTestId("report-review-empty")
-      || screen.queryByTestId("report-review-load-error"),
+      queryByTestId("report-review-empty")
+      || queryByTestId("report-review-load-error"),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Dock report review" }));
-    expect(screen.queryByTestId("report-review-floating")).not.toBeInTheDocument();
+    await act(async () => { clickButton("Dock report review"); });
+    expect(queryByTestId("report-review-floating")).not.toBeInTheDocument();
   });
 
   it("gives node panels the same float, pin, and collapse controls as Report review", async () => {
     sessionStorage.removeItem("workbench:node-panel:/proj");
     mountForestAt("/?view=table&tabs=hash_model&active=hash_model");
-    await screen.findByTestId("detail-drawer");
-    await screen.findByTestId("detail-drawer");
+    await findByTestId("detail-drawer");
+    await findByTestId("detail-drawer");
 
-    expect(screen.getByRole("button", { name: "Float node panel" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Pin node panel" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Collapse node panel" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: /node actions/i })).toBeInTheDocument();
+    expectButton("Float node panel");
+    expectButton("Pin node panel");
+    expect(getButton("Collapse node panel")).toBeEnabled();
+    expectButton(/node actions/i);
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Close Original OLS tab" })).toBeInTheDocument();
+    expectButton("Close Original OLS tab");
 
-    fireEvent.click(screen.getByRole("button", { name: "Float node panel" }));
-    expect(screen.getByTestId("node-panel-floating")).toHaveAttribute("data-pinned", "false");
-    expect(screen.getByRole("button", { name: "Pin node panel" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /node actions/i })).toBeInTheDocument();
+    clickButton("Float node panel");
+    expect(getByTestId("node-panel-floating")).toHaveAttribute("data-pinned", "false");
+    expectButton("Pin node panel");
+    expectButton(/node actions/i);
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Close Original OLS tab" })).toBeInTheDocument();
+    expectButton("Close Original OLS tab");
 
-    fireEvent.click(screen.getByRole("button", { name: "Pin node panel" }));
-    expect(screen.getByTestId("node-panel-floating")).toHaveAttribute("data-pinned", "true");
-    fireEvent.click(screen.getByRole("button", { name: "Collapse node panel" }));
-    expect(screen.getByTestId("node-panel-floating")).toHaveAttribute("data-collapsed", "true");
-    expect(screen.queryByTestId("basic-info-section")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Expand node panel" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /node actions/i })).toBeInTheDocument();
+    clickButton("Pin node panel");
+    expect(getByTestId("node-panel-floating")).toHaveAttribute("data-pinned", "true");
+    clickButton("Collapse node panel");
+    expect(getByTestId("node-panel-floating")).toHaveAttribute("data-collapsed", "true");
+    expect(queryByTestId("basic-info-section")).not.toBeInTheDocument();
+    expectButton("Expand node panel");
+    expectButton(/node actions/i);
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Expand node panel" }));
-    fireEvent.click(screen.getByTestId("workspace-view-graph"));
-    expect(screen.getByTestId("node-panel-floating")).toBeInTheDocument();
-    expect(screen.getByTestId("basic-info-section")).toBeInTheDocument();
+    clickButton("Expand node panel");
+    clickByTestId("workspace-view-graph");
+    expectTestId("node-panel-floating");
+    expectTestId("basic-info-section");
 
-    fireEvent.click(screen.getByRole("button", { name: "Dock node panel" }));
-    expect(screen.queryByTestId("node-panel-floating")).not.toBeInTheDocument();
+    clickButton("Dock node panel");
+    expect(queryByTestId("node-panel-floating")).not.toBeInTheDocument();
     sessionStorage.removeItem("workbench:node-panel:/proj");
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -462,14 +480,14 @@ describe("WorkbenchRouteContainer", () => {
   it("provides four corner resize handles for a floating node panel", async () => {
     sessionStorage.removeItem("workbench:node-panel:/proj");
     mountForestAt("/?view=table&tabs=hash_model&active=hash_model");
-    await screen.findByTestId("detail-drawer");
+    await findByTestId("detail-drawer");
 
-    fireEvent.click(screen.getByRole("button", { name: "Float node panel" }));
-    const floating = await screen.findByTestId("node-panel-floating");
-    expect(screen.getByRole("button", { name: "Node actions" })).toHaveClass(
+    clickButton("Float node panel");
+    const floating = await findByTestId("node-panel-floating");
+    expect(getButton("Node actions")).toHaveClass(
       "node-action-menu__trigger",
     );
-    expect(screen.getByRole("button", { name: "Drag node panel" })).toHaveClass(
+    expect(getButton("Drag node panel")).toHaveClass(
       "panel-window-drag-handle",
     );
 
@@ -495,64 +513,64 @@ describe("WorkbenchRouteContainer", () => {
   it("detaches a floating node tab while keeping other docked tabs visible", async () => {
     sessionStorage.removeItem("workbench:node-panel:/proj");
     mountForestAt("/?view=table&tabs=hash_model,report:review&active=hash_model");
-    await screen.findByTestId("detail-drawer");
+    await findByTestId("detail-drawer");
 
-    const dockedTabs = screen.getByTestId("panel-host-tabs");
+    const dockedTabs = getByTestId("panel-host-tabs");
     expect(within(dockedTabs).getByRole("tab", { name: "Original OLS" })).toBeInTheDocument();
     expect(within(dockedTabs).getByRole("tab", { name: "Report review" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Float node panel" }));
+    clickButton("Float node panel");
 
     await waitFor(() => {
-      expect(screen.getByTestId("node-panel-floating")).toBeInTheDocument();
+      expectTestId("node-panel-floating");
       // The review's tab waits here; its panel opens beside the report, not over this document.
-      expect(screen.getByTestId("panel-host")).toHaveAttribute("data-active-kind", "none");
+      expect(getByTestId("panel-host")).toHaveAttribute("data-active-kind", "none");
     });
-    expect(within(screen.getByTestId("node-panel-floating")).getByRole("tab", { name: "Original OLS" })).toBeInTheDocument();
-    expect(within(screen.getByTestId("node-panel-floating")).queryByRole("tab", { name: "Report review" })).toBeNull();
+    expect(within(getByTestId("node-panel-floating")).getByRole("tab", { name: "Original OLS" })).toBeInTheDocument();
+    expect(within(getByTestId("node-panel-floating")).queryByRole("tab", { name: "Report review" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Dock node panel" }));
+    clickButton("Dock node panel");
 
     await waitFor(() => {
-      expect(screen.queryByTestId("node-panel-floating")).not.toBeInTheDocument();
-      expect(screen.getByTestId("panel-host")).toHaveAttribute("data-active-kind", "node");
+      expect(queryByTestId("node-panel-floating")).not.toBeInTheDocument();
+      expect(getByTestId("panel-host")).toHaveAttribute("data-active-kind", "node");
     });
-    expect(within(screen.getByTestId("panel-host-tabs")).getByRole("tab", { name: "Original OLS" })).toHaveAttribute(
+    expect(within(getByTestId("panel-host-tabs")).getByRole("tab", { name: "Original OLS" })).toHaveAttribute(
       "aria-current",
       "true",
     );
-    expect(within(screen.getByTestId("panel-host-tabs")).getByRole("tab", { name: "Report review" })).toBeInTheDocument();
+    expect(within(getByTestId("panel-host-tabs")).getByRole("tab", { name: "Report review" })).toBeInTheDocument();
     sessionStorage.removeItem("workbench:node-panel:/proj");
   });
 
   it("keeps project settings out of the inner workbench action bar", async () => {
     mountAt("/?tab=lineage");
-    await screen.findByTestId("graph-workbench");
+    await findByTestId("graph-workbench");
 
-    expect(screen.queryByTestId("workbench-topbar-settings")).toBeNull();
-    expect(screen.queryByTestId("topbar-action-generateReport")).toBeNull();
-    expect(screen.getByTestId("topbar-action-rerun")).toBeEnabled();
+    expectNoTestId("workbench-topbar-settings");
+    expectNoTestId("topbar-action-generateReport");
+    expectNoTestId("topbar-action-rerun");
   });
 
   it("renders the topbar with two view tabs once data loads (Pipeline retired v1.6.7)", async () => {
     mountAt("/?tab=lineage");
-    expect(await screen.findByTestId("workspace-topbar")).toBeInTheDocument();
-    expect(screen.getByTestId("workspace-view-graph")).toBeInTheDocument();
-    expect(screen.getByTestId("workspace-view-table")).toBeInTheDocument();
+    expect(await findByTestId("workspace-topbar")).toBeInTheDocument();
+    expectTestId("workspace-view-graph");
+    expectTestId("workspace-view-table");
     // v1.6.7: the Pipeline tab entry is retired (view merges into the graph).
-    expect(screen.queryByTestId("workspace-view-pipeline")).toBeNull();
+    expectNoTestId("workspace-view-pipeline");
   });
 
   it("defaults to graph view (mounts GraphView)", async () => {
     mountAt("/?tab=lineage");
-    expect(await screen.findByTestId("graph-workbench")).toBeInTheDocument();
-    expect(screen.queryByTestId("view-table")).toBeNull();
-    expect(screen.queryByTestId("view-pipeline")).toBeNull();
+    expect(await findByTestId("graph-workbench")).toBeInTheDocument();
+    expectNoTestId("view-table");
+    expectNoTestId("view-pipeline");
   });
 
   it("switches to TableView when ?view=table", async () => {
     mountAt("/?tab=lineage&view=table");
-    expect(await screen.findByTestId("view-table")).toBeInTheDocument();
+    expect(await findByTestId("view-table")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Tables" })).toHaveAttribute("aria-selected", "true");
   });
 
@@ -560,15 +578,15 @@ describe("WorkbenchRouteContainer", () => {
     // The clickable tab is gone, but the "pipeline" ViewMode + PipelineView are
     // kept as a URL deep-link fallback (see WorkbenchTopbar VIEW_TABS comment).
     mountAt("/?tab=lineage&view=pipeline");
-    expect(await screen.findByTestId("view-pipeline")).toBeInTheDocument();
-    expect(screen.getByTestId("view-pipeline")).toBeVisible();
+    expect(await findByTestId("view-pipeline")).toBeInTheDocument();
+    expect(getByTestId("view-pipeline")).toBeVisible();
   });
 
   it("active tab carries aria-selected=true", async () => {
     mountAt("/?tab=lineage&view=table");
-    const tableTab = await screen.findByTestId("workspace-view-table");
+    const tableTab = await findByTestId("workspace-view-table");
     expect(tableTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByTestId("workspace-view-graph")).toHaveAttribute(
+    expect(getByTestId("workspace-view-graph")).toHaveAttribute(
       "aria-selected",
       "false",
     );
@@ -581,7 +599,7 @@ describe("WorkbenchRouteContainer", () => {
   describe("selection / drawer / modal — P8 hoisted from GraphView", () => {
     it("renders DetailDrawer when ?tabs=...&active=... resolves to a real node", async () => {
       mountAt("/?tab=lineage&tabs=n1&active=n1");
-      expect(await screen.findByTestId("detail-drawer")).toBeInTheDocument();
+      expect(await findByTestId("detail-drawer")).toBeInTheDocument();
       expect(document.getElementById("detail-drawer-title")?.textContent).toBe(
         "Raw",
       );
@@ -590,91 +608,91 @@ describe("WorkbenchRouteContainer", () => {
     it("suppresses DetailDrawer when ?tabs= points at a node not in this run (cross-run leak guard)", async () => {
       mountAt("/?tab=lineage&tabs=ghost&active=ghost");
       // Wait for the canvas to mount so we know the load resolved.
-      await screen.findByTestId("graph-workbench");
-      expect(screen.queryByTestId("detail-drawer")).toBeNull();
+      await findByTestId("graph-workbench");
+      expectNoTestId("detail-drawer");
     });
 
     it("⌘J keydown opens RawJsonModal when a node is selected", async () => {
       mountAt("/?tab=lineage&tabs=n1&active=n1");
-      await screen.findByTestId("detail-drawer");
+      await findByTestId("detail-drawer");
       fireEvent.keyDown(window, { key: "j", metaKey: true });
-      expect(screen.getByTestId("raw-json-modal")).toBeInTheDocument();
+      expectTestId("raw-json-modal");
     });
 
     it("⌘J with no selected node is a no-op (modal does not appear)", async () => {
       mountAt("/?tab=lineage");
-      await screen.findByTestId("graph-workbench");
+      await findByTestId("graph-workbench");
       fireEvent.keyDown(window, { key: "j", metaKey: true });
-      expect(screen.queryByTestId("raw-json-modal")).toBeNull();
+      expectNoTestId("raw-json-modal");
     });
 
     it("opens the right drawer from a node click while Agent is active", async () => {
       mountAt("/?tab=lineage&panel=agent");
-      await screen.findByTestId("graph-workbench");
+      await findByTestId("graph-workbench");
 
       const [firstNode] = await screen.findAllByTestId("graph-node");
       fireEvent.click(firstNode);
 
-      const drawer = await screen.findByTestId("detail-drawer");
+      const drawer = await findByTestId("detail-drawer");
       expect(drawer).toBeInTheDocument();
-      expect(screen.getByTestId("workspace-stage")).toContainElement(drawer);
+      expect(getByTestId("workspace-stage")).toContainElement(drawer);
     });
 
     it("S1: Escape with modal open closes only the modal, NOT the selection", async () => {
       mountAt("/?tab=lineage&tabs=n1&active=n1");
-      await screen.findByTestId("detail-drawer");
+      await findByTestId("detail-drawer");
       fireEvent.keyDown(window, { key: "j", metaKey: true });
-      expect(screen.getByTestId("raw-json-modal")).toBeInTheDocument();
+      expectTestId("raw-json-modal");
       fireEvent.keyDown(window, { key: "Escape" });
-      expect(screen.queryByTestId("raw-json-modal")).toBeNull();
+      expectNoTestId("raw-json-modal");
       // Drawer still mounted = selection survived Escape.
-      expect(screen.getByTestId("detail-drawer")).toBeInTheDocument();
+      expectTestId("detail-drawer");
     });
 
     it("Escape with no modal clears the selection (drawer dismounts)", async () => {
       mountAt("/?tab=lineage&tabs=n1&active=n1");
-      await screen.findByTestId("detail-drawer");
+      await findByTestId("detail-drawer");
       fireEvent.keyDown(window, { key: "Escape" });
-      expect(screen.queryByTestId("detail-drawer")).toBeNull();
+      expectNoTestId("detail-drawer");
     });
   });
 
   describe("migrated workspace layout", () => {
     it("ignores Classic preferences and keeps one workspace with an independent Agent", async () => {
       mountAt("/?workspace=classic&tab=lineage");
-      await screen.findByTestId("workspace-shell");
-      expect(screen.queryByTestId("run-rail")).toBeNull();
-      expect(screen.getByRole("button", { name: "Analyze" })).toBeInTheDocument();
+      await findByTestId("workspace-shell");
+      expectNoTestId("run-rail");
+      expectButton("Add step");
       expect(screen.getAllByRole("textbox", { name: "Ask Agent" })).toHaveLength(1);
     });
     it("keeps Runs, Logs and Activity reachable when switching to Tables", async () => {
       mountAt("/?tab=lineage&view=table");
-      await screen.findByTestId("view-table");
+      await findByTestId("view-table");
       for (const name of ["Timeline", "Runs", "Logs", "Activity"]) expect(screen.getByRole("tab", { name })).toBeInTheDocument();
       fireEvent.click(screen.getByRole("tab", { name: "Logs" }));
       expect(screen.getByRole("tabpanel")).toBeInTheDocument();
     });
     it("folds the bottom panel while keeping its selected tab", async () => {
       mountAt("/?tab=lineage&panelOpen=0");
-      await screen.findByTestId("workspace-shell");
+      await findByTestId("workspace-shell");
       fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
-      fireEvent.click(screen.getByRole("button", { name: "Fold the bottom panel" }));
+      clickButton("Fold the bottom panel");
       expect(screen.queryByRole("tabpanel")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Open the bottom panel" }));
+      clickButton("Open the bottom panel");
       expect(screen.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true");
     });
     it("keeps a single composer available independently of the bottom panel", async () => {
       mountAt("/?tab=lineage&panel=agent");
-      await screen.findByTestId("workspace-shell");
+      await findByTestId("workspace-shell");
       expect(screen.getAllByRole("textbox", { name: "Ask Agent" })).toHaveLength(1);
       fireEvent.click(screen.getByRole("tab", { name: "Logs" }));
-      fireEvent.click(screen.getByRole("button", { name: "Fold the bottom panel" }));
+      clickButton("Fold the bottom panel");
       expect(screen.getByRole("textbox", { name: "Ask Agent" })).toBeEnabled();
     });
     it("resizes the document inspector on Tables", async () => {
       mountAt("/?tab=lineage&view=table&tabs=n1&active=n1");
-      await screen.findByTestId("detail-drawer");
-      const splitter = screen.getByTestId("panel-host-resizer");
+      await findByTestId("detail-drawer");
+      const splitter = getByTestId("panel-host-resizer");
       dispatchHorizontalPointerDrag(splitter, "pointerdown", 1000);
       dispatchHorizontalPointerDrag(splitter, "pointermove", 900);
       dispatchHorizontalPointerDrag(splitter, "pointerup", 900);
@@ -682,7 +700,7 @@ describe("WorkbenchRouteContainer", () => {
     });
     it("persists bottom panel height without moving the Agent", async () => {
       mountAt("/?tab=lineage");
-      await screen.findByTestId("workspace-shell");
+      await findByTestId("workspace-shell");
       fireEvent.click(screen.getByRole("tab", { name: "Logs" }));
       const splitter = screen.getByRole("separator", { name: "Bottom panel height" });
       fireEvent.keyDown(splitter, { key: "ArrowUp" });
@@ -692,16 +710,16 @@ describe("WorkbenchRouteContainer", () => {
     it("passes project identity to Runs on slug routes", async () => {
       vi.spyOn(api, "fetchRuns").mockResolvedValue({ runs: [{ run_id: "saved", status: "completed" } as never] });
       mountAt("/p/slug/graph?view=table");
-      await screen.findByTestId("view-table");
+      await findByTestId("view-table");
       fireEvent.click(screen.getByRole("tab", { name: "Runs" }));
-      expect(await screen.findByTestId("ws-run-saved")).toBeInTheDocument();
+      expect(await findByTestId("ws-run-saved")).toBeInTheDocument();
       expect(api.fetchRuns).toHaveBeenCalledWith("/proj");
     });
   });
 
   it("switches active head and selects focus after context-driven rerun success", async () => {
-    mountForestAt("/?tab=lineage&tabs=hash_model&active=hash_model");
-    expect(await screen.findByTestId("detail-drawer")).toBeInTheDocument();
+    mountForestAt(sourcePath);
+    expect(await findByTestId("detail-drawer")).toBeInTheDocument();
     expect(document.getElementById("detail-drawer-title")?.textContent).toBe(
       "Original OLS",
     );
@@ -710,16 +728,16 @@ describe("WorkbenchRouteContainer", () => {
     confirmOperationRerun();
 
     await waitFor(() =>
-      expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
+      expect(getByTestId("forest-head-run_child")).toHaveAttribute(
         "aria-pressed",
         "true",
       ),
       {timeout: 3000},
     );
-    expect(screen.getByTestId("forest-heads")).toHaveClass(
+    expect(getByTestId("forest-heads")).toHaveClass(
       "wb-run-version-picker",
     );
-    expect(screen.getByTestId("forest-head-run_child")).toHaveClass(
+    expect(getByTestId("forest-head-run_child")).toHaveClass(
       "wb-run-version-picker__button",
     );
     await waitFor(() =>
@@ -730,44 +748,14 @@ describe("WorkbenchRouteContainer", () => {
   });
 
   it("selects the child run node by op node when the response focus key still names the parent", async () => {
-    vi.spyOn(api, "fetchRunDetail").mockResolvedValue({status: "completed"} as never);
-    vi.spyOn(api, "fetchProjectForest")
-      .mockResolvedValueOnce(forestResponse("hash_model"))
-      .mockResolvedValueOnce(forkedForestResponse());
-    vi.spyOn(api, "rerunFromNode").mockResolvedValue({
-      run_id: "run_child",
-      new_run_id: "run_child",
-      new_active_head_id: "run_child",
-      focus: null,
-      rerun_from: {
-        owner_run_id: "run_a",
-        op_node_id: "model:ols_1",
-        node_hash: "hash_model",
-        forest_node_key: "hash_model",
-      },
-      produced_lineage: null,
-      accepted_context: null,
-});
-    render(
-      <MemoryRouter
-        initialEntries={["/?tab=lineage&tabs=hash_model&active=hash_model"]}
-        future={routerFuture}
-      >
-        <Routes>
-          <Route
-            path="*"
-            element={<WorkbenchRouteContainer projectRoot="/proj" runId="run_a" />}
-          />
-        </Routes>
-      </MemoryRouter>,
-    );
-    expect(await screen.findByTestId("detail-drawer")).toBeInTheDocument();
+    mountForestAt(sourcePath, [forestResponse("hash_model"), forkedForestResponse()]);
+    expect(await findByTestId("detail-drawer")).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("combobox", { name: "Covariance" }), { target: { value: "robust" } });
     confirmOperationRerun();
 
     await waitFor(() =>
-      expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
+      expect(getByTestId("forest-head-run_child")).toHaveAttribute(
         "aria-pressed",
         "true",
       ),
@@ -781,46 +769,15 @@ describe("WorkbenchRouteContainer", () => {
   });
 
   it("keeps polling and selects the child run node when context rerun returns focus null before the child is indexed", async () => {
-    vi.spyOn(api, "fetchRunDetail").mockResolvedValue({status: "completed"} as never);
-    vi.spyOn(api, "fetchProjectForest")
-      .mockResolvedValueOnce(forestResponse("hash_model"))
-      .mockResolvedValueOnce(forestResponse("hash_model"))
-      .mockResolvedValueOnce(forkedForestResponse());
-    vi.spyOn(api, "rerunFromNode").mockResolvedValue({
-      run_id: "run_child",
-      new_run_id: "run_child",
-      new_active_head_id: "run_child",
-      focus: null,
-      rerun_from: {
-        owner_run_id: "run_a",
-        op_node_id: "model:ols_1",
-        node_hash: "hash_model",
-        forest_node_key: "hash_model",
-      },
-      produced_lineage: null,
-      accepted_context: null,
-});
-    render(
-      <MemoryRouter
-        initialEntries={["/?tab=lineage&tabs=hash_model&active=hash_model"]}
-        future={routerFuture}
-      >
-        <Routes>
-          <Route
-            path="*"
-            element={<WorkbenchRouteContainer projectRoot="/proj" runId="run_a" />}
-          />
-        </Routes>
-      </MemoryRouter>,
-    );
-    expect(await screen.findByTestId("detail-drawer")).toBeInTheDocument();
+    mountForestAt(sourcePath, [forestResponse("hash_model"), forestResponse("hash_model"), forkedForestResponse()]);
+    expect(await findByTestId("detail-drawer")).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("combobox", { name: "Covariance" }), { target: { value: "robust" } });
     confirmOperationRerun();
 
     await waitFor(() => expect(api.fetchProjectForest).toHaveBeenCalledTimes(3), {timeout: 3000});
     await waitFor(() =>
-      expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
+      expect(getByTestId("forest-head-run_child")).toHaveAttribute(
         "aria-pressed",
         "true",
       ),
@@ -834,16 +791,10 @@ describe("WorkbenchRouteContainer", () => {
   });
 
   it("uses produced lineage pending_index to poll by rerun request id without guessing runs[0]", async () => {
-    vi.spyOn(api, "fetchRunDetail").mockResolvedValue({status: "completed"} as never);
-    vi.spyOn(api, "fetchProjectForest")
-      .mockResolvedValueOnce(forestResponse("hash_model"))
-      .mockResolvedValueOnce(forestResponse("hash_model"))
-      .mockResolvedValueOnce(forkedForestResponseWithProducedOp());
-    vi.spyOn(api, "rerunFromNode").mockResolvedValue({
-      run_id: "run_child",
-      new_run_id: "run_child",
-      new_active_head_id: "run_child",
-      focus: null,
+    mountForestAt(sourcePath, [
+      forestResponse("hash_model"), forestResponse("hash_model"), forkedForestResponseWithProducedOp(),
+    ], {
+      ...rerunReply(),
       rerun_from: {
         owner_run_id: "run_source",
         op_node_id: "model:source_ols",
@@ -864,29 +815,15 @@ describe("WorkbenchRouteContainer", () => {
           rerun_request_id: "req_focus",
         },
       },
-      accepted_context: null,
-});
-    render(
-      <MemoryRouter
-        initialEntries={["/?tab=lineage&tabs=hash_model&active=hash_model"]}
-        future={routerFuture}
-      >
-        <Routes>
-          <Route
-            path="*"
-            element={<WorkbenchRouteContainer projectRoot="/proj" runId="run_a" />}
-          />
-        </Routes>
-      </MemoryRouter>,
-    );
-    expect(await screen.findByTestId("detail-drawer")).toBeInTheDocument();
+    });
+    expect(await findByTestId("detail-drawer")).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("combobox", { name: "Covariance" }), { target: { value: "robust" } });
     confirmOperationRerun();
 
     await waitFor(() => expect(api.fetchProjectForest).toHaveBeenCalledTimes(3), {timeout: 3000});
     await waitFor(() =>
-      expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
+      expect(getByTestId("forest-head-run_child")).toHaveAttribute(
         "aria-pressed",
         "true",
       ),
@@ -903,25 +840,14 @@ describe("WorkbenchRouteContainer", () => {
     vi.spyOn(api, "fetchProjectForest")
       .mockResolvedValueOnce(forestResponse("hash_model"))
       .mockResolvedValueOnce(forkedForestResponse());
-    render(
-      <MemoryRouter
-        initialEntries={[
-          "/?tab=lineage&pending_source_run_id=run_a&pending_source_model_node_id=model:ols_1&pending_source_op_node_id=model:ols_1",
-        ]}
-        future={routerFuture}
-      >
-        <Routes>
-          <Route
-            path="*"
-            element={<WorkbenchRouteContainer projectRoot="/proj" runId="run_child" />}
-          />
-        </Routes>
-      </MemoryRouter>,
+    renderRunRoute(
+      "/?tab=lineage&pending_source_run_id=run_a&pending_source_model_node_id=model:ols_1&pending_source_op_node_id=model:ols_1",
+      "run_child",
     );
 
     await waitFor(() => expect(api.fetchProjectForest).toHaveBeenCalledTimes(2));
     await waitFor(() =>
-      expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
+      expect(getByTestId("forest-head-run_child")).toHaveAttribute(
         "aria-pressed",
         "true",
       ),
@@ -938,16 +864,7 @@ describe("WorkbenchRouteContainer", () => {
       forestResponse("hash_model"),
     );
     vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
-    render(
-      <MemoryRouter initialEntries={["/?tab=lineage"]} future={routerFuture}>
-        <Routes>
-          <Route
-            path="*"
-            element={<WorkbenchRouteContainer projectRoot="/proj" runId="run_a" />}
-          />
-        </Routes>
-      </MemoryRouter>,
-    );
+    renderRunRoute("/?tab=lineage");
     await waitFor(() =>
       expect(api.listPipelineDrafts).toHaveBeenCalledWith(expect.any(String)),
     );
@@ -988,36 +905,7 @@ describe("WorkbenchRouteContainer", () => {
     function genesisDraftResponse(): api.PipelineDraftResponse {
       return {
         draft_hash: "h_genesis",
-        draft: {
-          draft_id: "genesis_d1",
-          schema_version: "pipeline_draft.v1",
-          created_at: "t",
-          updated_at: "t",
-          status: "draft",
-          created_from: {
-            source_type: "genesis",
-            source_input_fingerprint: "sha_abc",
-          },
-          graph: {
-            nodes: [
-              uploadDraftNodeFixture({
-                upload: { sha256: "sha_abc", filename: "data.xlsx" },
-                sheet_names: ["Sheet1"],
-              }),
-              tableDraftNodeFixture({
-                params: { sheet_name: "Sheet1", transpose: false },
-                columns: ["y", "x"],
-                status: "configured",
-              }),
-              modelDraftNodeFixture({ params: { y: "y", x: ["x"] }, status: "configured" }),
-            ],
-            edges: [
-              { from: "source_1", to: "table_1" },
-              { from: "table_1", to: "model_1" },
-            ],
-          },
-          default_execution_mode: "genesis",
-        },
+        draft: sheetDraftFixture(),
       };
     }
 
@@ -1040,13 +928,11 @@ describe("WorkbenchRouteContainer", () => {
       vi.spyOn(api, "fetchProjectForest").mockResolvedValue(emptyForestBody());
       mountHome();
 
-      expect(await screen.findByTestId("genesis-cta")).toBeInTheDocument();
-      expect(screen.getByText("Start with your data")).toBeInTheDocument();
-      expect(screen.getByTestId("genesis-cta")).toHaveTextContent(
-        "Import data",
-      );
+      expect(await findByTestId("genesis-cta")).toBeInTheDocument();
+      expectText("Start with your data");
+      expectContent("genesis-cta", "Import data");
       // The empty canvas replaces the shell entirely.
-      expect(screen.queryByTestId("workbench-route")).toBeNull();
+      expectNoTestId("workbench-route");
     });
 
     it("waits for persisted genesis-draft hydration before exposing the empty canvas", async () => {
@@ -1061,7 +947,7 @@ describe("WorkbenchRouteContainer", () => {
       mountHome();
 
       await waitFor(() => expect(api.listPipelineDrafts).toHaveBeenCalledWith("/proj"));
-      expect(screen.queryByTestId("workspace-project-start")).toBeNull();
+      expectNoTestId("workspace-project-start");
 
       await act(async () => {
         resolveSummaries([
@@ -1069,17 +955,32 @@ describe("WorkbenchRouteContainer", () => {
         ]);
         await Promise.resolve();
       });
-      expect(await screen.findByTestId("graph-workbench")).toBeInTheDocument();
+      expect(await findByTestId("graph-workbench")).toBeInTheDocument();
     });
 
-    it("clicking the genesis CTA opens the genesis wizard drawer", async () => {
+    it("clicking the genesis CTA opens the New analysis dialog", async () => {
       vi.spyOn(api, "fetchProjectForest").mockResolvedValue(emptyForestBody());
       vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
       mountHome();
 
-      fireEvent.click(await screen.findByTestId("genesis-cta"));
-      expect(screen.getByTestId("genesis-wizard-drawer")).toBeInTheDocument();
-      expect(screen.getByTestId("genesis-wizard")).toBeInTheDocument();
+      fireEvent.click(await findByTestId("genesis-cta"));
+      expectTestId("new-analysis-dialog");
+      expectTestId("genesis-wizard");
+    });
+
+    it("New analysis opens as a titled modal card and Escape closes it", async () => {
+      vi.spyOn(api, "fetchProjectForest").mockResolvedValue(forestResponse());
+      vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
+      mountHome();
+
+      fireEvent.click(await findButton("New analysis"));
+      const dialog = screen.getByRole("dialog", { name: "New analysis" });
+      expect(dialog).toHaveAttribute("aria-modal", "true");
+      expect(dialog).toContainElement(getByTestId("genesis-wizard"));
+      expect(screen.getByLabelText("Dataset file")).toHaveFocus();
+
+      fireEvent.keyDown(screen.getByLabelText("Dataset file"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "New analysis" })).toBeNull());
     });
 
     it("opens the genesis wizard automatically for newly created project handoff URLs", async () => {
@@ -1087,8 +988,8 @@ describe("WorkbenchRouteContainer", () => {
       vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
       mountHome(undefined, "/p/slug/graph?genesis=1");
 
-      expect(await screen.findByTestId("genesis-wizard-drawer")).toBeInTheDocument();
-      expect(screen.getByTestId("genesis-wizard")).toBeInTheDocument();
+      expect(await findByTestId("new-analysis-dialog")).toBeInTheDocument();
+      expectTestId("genesis-wizard");
     });
 
     it("opens the genesis wizard from the handoff URL when the project already has runs", async () => {
@@ -1096,25 +997,25 @@ describe("WorkbenchRouteContainer", () => {
       vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
       mountHome(undefined, "/p/slug/graph?genesis=1");
 
-      expect(await screen.findByTestId("genesis-wizard-drawer")).toBeInTheDocument();
-      expect(screen.getByTestId("genesis-wizard")).toBeInTheDocument();
+      expect(await findByTestId("new-analysis-dialog")).toBeInTheDocument();
+      expectTestId("genesis-wizard");
     });
 
-    it("existing projects expose a visible New analysis action after the drawer closes", async () => {
+    it("existing projects expose a visible New analysis action after the dialog closes", async () => {
       vi.spyOn(api, "fetchProjectForest").mockResolvedValue(forestResponse());
       vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
       mountHome(undefined, "/p/slug/graph?open_genesis=1");
 
-      expect(await screen.findByTestId("genesis-wizard-drawer")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(await findByTestId("new-analysis-dialog")).toBeInTheDocument();
+      clickButton("Close");
       await waitFor(() =>
-        expect(screen.queryByTestId("genesis-wizard-drawer")).toBeNull(),
+        expectNoTestId("new-analysis-dialog"),
       );
 
-      const reopen = screen.getByRole("button", { name: "New analysis" });
+      const reopen = getButton("New analysis");
       fireEvent.click(reopen);
 
-      expect(screen.getByTestId("genesis-wizard-drawer")).toBeInTheDocument();
+      expectTestId("new-analysis-dialog");
     });
 
     it("consumes ?genesis=1 when the wizard closes so it does not reopen", async () => {
@@ -1144,14 +1045,14 @@ describe("WorkbenchRouteContainer", () => {
         </MemoryRouter>,
       );
 
-      expect(await screen.findByTestId("genesis-wizard-drawer")).toBeInTheDocument();
-      // Keep the handoff param while the drawer is open so route-state writes
-      // cannot race the open transition. Closing the drawer consumes it.
+      expect(await findByTestId("new-analysis-dialog")).toBeInTheDocument();
+      // Keep the handoff param while the dialog is open so route-state writes
+      // cannot race the open transition. Closing the dialog consumes it.
       expect(currentSearch).toContain("genesis");
 
-      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      clickButton("Close");
       await waitFor(() =>
-        expect(screen.queryByTestId("genesis-wizard-drawer")).toBeNull(),
+        expectNoTestId("new-analysis-dialog"),
       );
       await waitFor(() => expect(currentSearch).not.toContain("genesis"));
     });
@@ -1167,10 +1068,10 @@ describe("WorkbenchRouteContainer", () => {
       vi.spyOn(api, "getRunGraph").mockResolvedValue(legacyGraph());
       mountHome("legacy_run");
 
-      expect(await screen.findByTestId("legacy-banner")).toBeInTheDocument();
+      expect(await findByTestId("legacy-banner")).toBeInTheDocument();
       expect(api.getRunGraphHeadSet).toHaveBeenCalledWith("/proj", "legacy_run");
       expect(api.getRunGraph).toHaveBeenCalledWith("/proj", "legacy_run");
-      expect(screen.queryByTestId("workspace-project-start")).toBeNull();
+      expectNoTestId("workspace-project-start");
     });
 
     it("renders a guardrail-blocked run as blocked rather than legacy", async () => {
@@ -1183,10 +1084,10 @@ describe("WorkbenchRouteContainer", () => {
 
       mountHome("run_blocked");
 
-      expect(await screen.findByTestId("blocked-run-notice")).toHaveTextContent(
+      expect(await findByTestId("blocked-run-notice")).toHaveTextContent(
         "This analysis was blocked before lineage was recorded.",
       );
-      expect(screen.queryByTestId("legacy-banner")).toBeNull();
+      expectNoTestId("legacy-banner");
       expect(api.getRunGraph).not.toHaveBeenCalledWith("/proj", "run_blocked");
     });
 
@@ -1194,10 +1095,8 @@ describe("WorkbenchRouteContainer", () => {
       vi.spyOn(api, "fetchProjectForest").mockResolvedValue(allLegacyProjectBody());
       mountHome();
 
-      expect(await screen.findByTestId("genesis-cta")).toBeInTheDocument();
-      expect(
-        screen.getByText(/2 earlier runs predate lineage indexing/),
-      ).toBeInTheDocument();
+      expect(await findByTestId("genesis-cta")).toBeInTheDocument();
+      expectText(/2 earlier runs predate lineage indexing/);
       expect(screen.queryByText("This project has no data yet.")).toBeNull();
     });
 
@@ -1209,8 +1108,8 @@ describe("WorkbenchRouteContainer", () => {
       vi.spyOn(api, "getPipelineDraft").mockResolvedValue(genesisDraftResponse());
       mountHome();
 
-      expect(await screen.findByTestId("graph-workbench")).toBeInTheDocument();
-      expect(screen.queryByTestId("workspace-project-start")).toBeNull();
+      expect(await findByTestId("graph-workbench")).toBeInTheDocument();
+      expectNoTestId("workspace-project-start");
       expect(api.getPipelineDraft).toHaveBeenCalledWith("/proj", "genesis_d1");
     });
 
@@ -1222,13 +1121,13 @@ describe("WorkbenchRouteContainer", () => {
       vi.spyOn(api, "getPipelineDraft").mockResolvedValue(genesisDraftResponse());
       mountHome();
 
-      expect(await screen.findByTestId("graph-workbench")).toBeInTheDocument();
-      const resume = await screen.findByRole("button", { name: "Resume new analysis" });
+      expect(await findByTestId("graph-workbench")).toBeInTheDocument();
+      const resume = await findButton("New analysis");
       expect(resume).toBeEnabled();
       fireEvent.click(resume);
 
-      expect(screen.getByTestId("genesis-wizard-drawer")).toBeInTheDocument();
-      expect(await screen.findByTestId("genesis-resume")).toBeInTheDocument();
+      expectTestId("new-analysis-dialog");
+      expect(await findByTestId("genesis-resume")).toBeInTheDocument();
     });
 
     it("with runs and NO focusRunId, the newest head (by created_at) is active", async () => {
@@ -1240,7 +1139,7 @@ describe("WorkbenchRouteContainer", () => {
       // run_child (created 00:01) is newer, even though it is not the last
       // head and another head has created_at=null.
       await waitFor(() =>
-        expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
+        expect(getByTestId("forest-head-run_child")).toHaveAttribute(
           "aria-pressed",
           "true",
         ),
@@ -1254,12 +1153,12 @@ describe("WorkbenchRouteContainer", () => {
       mountHome("run_a");
 
       await waitFor(() =>
-        expect(screen.getByTestId("forest-head-run_a")).toHaveAttribute(
+        expect(getByTestId("forest-head-run_a")).toHaveAttribute(
           "aria-pressed",
           "true",
         ),
       );
-      expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
+      expect(getByTestId("forest-head-run_child")).toHaveAttribute(
         "aria-pressed",
         "false",
       );
@@ -1302,7 +1201,7 @@ describe("WorkbenchRouteContainer", () => {
       await waitFor(
         () => {
           expect(api.fetchProjectForest).toHaveBeenCalledTimes(2);
-          expect(screen.getByTestId("forest-head-run_target")).toHaveAttribute(
+          expect(getByTestId("forest-head-run_target")).toHaveAttribute(
             "aria-pressed",
             "true",
           );
@@ -1348,13 +1247,9 @@ describe("manual rerun — terminal observation", () => {
     const submit = vi.spyOn(api, "rerunFromNode").mockImplementation(async () => {
       submitted = true;
       if (deferredPost) return deferredPost;
-      return {run_id: "run_child", new_run_id: "run_child", new_active_head_id: "run_child", focus: null,
-        rerun_from: {owner_run_id: "run_a", op_node_id: "model:ols_1", node_hash: "hash_model", forest_node_key: "hash_model"},
-        produced_lineage: null, accepted_context: null} as api.RerunResponseV1;
+      return rerunReply();
     });
-    const mounted = render(<MemoryRouter initialEntries={["/?tab=lineage&tabs=hash_model&active=hash_model"]} future={routerFuture}>
-      <Routes><Route path="*" element={projectHome ? <WorkbenchHome projectRoot="/proj"/> : <WorkbenchRouteContainer projectRoot="/proj" runId="run_a"/>}/></Routes>
-    </MemoryRouter>);
+    const mounted = renderRunRoute(sourcePath, "run_a", projectHome);
     await flush();
     fireEvent.change(screen.getByRole("combobox", {name: "Covariance"}), {target: {value: "robust"}});
     confirmOperationRerun();
@@ -1376,7 +1271,7 @@ describe("manual rerun — terminal observation", () => {
     expect(submissionProbe.draft!.busy).toBe(true);
     if (deferred) await act(async () => {finish({run_id: "run_child", rerun_from: {op_node_id: "model:ols_1"}} as api.RerunResponseV1);});
     await flush(1000);
-    expect(screen.getByTestId("operation-rerun-receipt")).toHaveTextContent("running");
+    expectContent("operation-rerun-receipt", "running");
     expect(submit).toHaveBeenCalledOnce();
   });
 
@@ -1387,7 +1282,7 @@ describe("manual rerun — terminal observation", () => {
     await flush(1000);
     expect(document.getElementById("detail-drawer-title")).toHaveTextContent("Original OLS");
     expect(screen.getByRole("combobox", {name: "Covariance"})).toHaveValue("robust");
-    const receipt = screen.getByTestId("operation-rerun-receipt");
+    const receipt = getByTestId("operation-rerun-receipt");
     expect(receipt).toHaveAttribute("role", "alert");
     expect(receipt).toHaveTextContent("run_child");
     expect(receipt).toHaveTextContent("failed");
@@ -1395,14 +1290,14 @@ describe("manual rerun — terminal observation", () => {
     expect(within(receipt).getByRole("link", {name: "Open child run"})).toHaveAttribute("href", "/runs/run_child?project_root=%2Fproj&tab=overview");
     await flush(5000);
     expect(submit).toHaveBeenCalledOnce();
-    expect(screen.queryByTestId("operation-rerun-done")).toBeNull();
+    expectNoTestId("operation-rerun-done");
   });
 
   it("keeps a child with unconfirmed status visible and openable after the shared retry budget", async () => {
     const {submit} = await submitManualChild(() => "running");
     vi.mocked(api.fetchRunDetail).mockRejectedValue(new Error("Status unavailable"));
     for (let index = 0; index < 30; index++) await flush(1000);
-    const receipt = screen.getByTestId("operation-rerun-receipt");
+    const receipt = getByTestId("operation-rerun-receipt");
     expect(receipt).toHaveAttribute("role", "alert");
     expect(receipt).toHaveTextContent("unconfirmed");
     expect(receipt).toHaveTextContent("Status unavailable");
@@ -1412,7 +1307,7 @@ describe("manual rerun — terminal observation", () => {
     await flush(5000);
     expect(api.fetchRunDetail).toHaveBeenCalledTimes(polls);
     expect(submit).toHaveBeenCalledOnce();
-    expect(screen.queryByTestId("operation-rerun-done")).toBeNull();
+    expectNoTestId("operation-rerun-done");
   });
 
   it("focuses the child only after its successful terminal status is confirmed", async () => {
@@ -1421,12 +1316,12 @@ describe("manual rerun — terminal observation", () => {
     expect(document.getElementById("detail-drawer-title")).toHaveTextContent("Original OLS");
     await flush(1000);
     expect(document.getElementById("detail-drawer-title")).toHaveTextContent("Original OLS");
-    expect(screen.getByTestId("operation-rerun-receipt")).toHaveTextContent("running");
-    expect(screen.getByTestId("operation-rerun-submit")).toBeDisabled();
+    expectContent("operation-rerun-receipt", "running");
+    expect(getByTestId("operation-rerun-submit")).toBeDisabled();
     status = "completed";
     await flush(1000);
     expect(document.getElementById("detail-drawer-title")).toHaveTextContent("Child OLS");
-    expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute("aria-pressed", "true");
+    expect(getByTestId("forest-head-run_child")).toHaveAttribute("aria-pressed", "true");
     expect(submit).toHaveBeenCalledOnce();
   });
 });
@@ -1609,32 +1504,20 @@ describe("draft execute — index-wait (v1.6.9 B1)", () => {
       async () => opts.runDetail() as never,
     );
 
-    render(
-      <MemoryRouter
-        initialEntries={["/?tab=lineage&tabs=draft:d1&active=draft:d1"]}
-        future={routerFuture}
-      >
-        <Routes>
-          <Route
-            path="*"
-            element={<WorkbenchRouteContainer projectRoot="/proj" runId="run_a" />}
-          />
-        </Routes>
-      </MemoryRouter>,
-    );
+    renderRunRoute("/?tab=lineage&tabs=draft:d1&active=draft:d1");
 
     // Flush the forest load + draft hydrate so the draft node mounts and its
     // drawer (pre-selected via the URL tab) renders.
     await flush();
     await flush();
 
-    const draftNode = screen.getByTestId("graph-node-lifecycle");
+    const draftNode = getByTestId("graph-node-lifecycle");
     expect(draftNode).toBeInTheDocument();
 
     // Validate → Execute (Execute is gated on the draft being valid).
-    fireEvent.click(screen.getByRole("button", { name: "Validate" }));
+    clickButton("Validate");
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: "Execute" }));
+    clickButton("Execute");
     await flush();
 
     return { forestSpy, executeSpy, deleteSpy };
@@ -1652,7 +1535,7 @@ describe("draft execute — index-wait (v1.6.9 B1)", () => {
     expect(manual).not.toHaveBeenCalled();
     expect(executeSpy).toHaveBeenCalledOnce();
     await flush(1000);
-    expect(screen.getByTestId("graph-node-lifecycle")).toHaveAttribute("data-lifecycle", "pending");
+    expect(getByTestId("graph-node-lifecycle")).toHaveAttribute("data-lifecycle", "pending");
   });
 
   it("keeps the draft node visible while the executed run is still running", async () => {
@@ -1664,13 +1547,13 @@ describe("draft execute — index-wait (v1.6.9 B1)", () => {
     // Poll well past the OLD 4s / 20×200ms focus budget.
     for (let i = 0; i < 6; i++) await flush(1000);
 
-    const draftNode = screen.getByTestId("graph-node-lifecycle");
+    const draftNode = getByTestId("graph-node-lifecycle");
     expect(draftNode).toBeInTheDocument();
     // Executing, NOT removed and NOT failed.
     expect(draftNode).toHaveAttribute("data-lifecycle", "pending");
     expect(deleteSpy).not.toHaveBeenCalled();
     // The run never indexed → no child head became active.
-    expect(screen.queryByTestId("forest-head-run_child")).toBeNull();
+    expectNoTestId("forest-head-run_child");
   });
 
   it("reconciles a Notebook option when the Graph draft editor executes it", async () => {
@@ -1708,7 +1591,7 @@ describe("draft execute — index-wait (v1.6.9 B1)", () => {
 
     // A couple of running polls: the draft is still there.
     await flush(1000);
-    expect(screen.getByTestId("graph-node-lifecycle")).toBeInTheDocument();
+    expectTestId("graph-node-lifecycle");
 
     // The run finishes and the forest index catches up.
     forestBody = forkedForestResponse; // now includes run_child / "Child OLS"
@@ -1721,8 +1604,8 @@ describe("draft execute — index-wait (v1.6.9 B1)", () => {
     await flush(200);
 
     // Draft node gone, produced run focused, best-effort cleanup fired.
-    expect(screen.queryByTestId("graph-node-lifecycle")).toBeNull();
-    expect(screen.getByTestId("forest-head-run_child")).toHaveAttribute(
+    expectNoTestId("graph-node-lifecycle");
+    expect(getByTestId("forest-head-run_child")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
@@ -1774,7 +1657,7 @@ describe("draft execute — index-wait (v1.6.9 B1)", () => {
 
     await flush(1000); // poll → fetchRunDetail failed → onFailed
 
-    const draftNode = screen.getByTestId("graph-node-lifecycle");
+    const draftNode = getByTestId("graph-node-lifecycle");
     // Marked failed on the canvas — NOT silently removed.
     expect(draftNode).toBeInTheDocument();
     expect(draftNode).toHaveAttribute("data-lifecycle", "failed");

@@ -22,19 +22,23 @@ if TYPE_CHECKING:
 
 from ..common.errors import OperationValidationError
 from .execution_profile import ols_request_covariance, panel_request_covariance
-from .result_shapes import (
-    ResultShapeError,
-    get_result_shape,
-    is_registered,
-    register_result_shape,
-    registered_result_shapes,
-)
+from .linear_mixed_effects import LMM_FIT_METHODS, LMM_INPUT_FIELDS, LmmModelInput
+from .ols import OLS_COVARIANCE_VALUES, PANEL_COVARIANCE_VALUES
+from .result_versions import ResultVersions, poisson_versions_after_fit
+from .result_shapes import ResultShapeError, is_registered, register_result_shape
 
 # Closed values are declarations owned by the contract layer. Consumers
 # (schema projection, validation, and Agent vocabulary) must derive from these
 # tuples instead of maintaining another list of accepted strings.
 WORKFLOW_SPLIT_KINDS = ("iid", "grouped", "temporal", "panel")
-DID_MODE_VALUES = ("cohort", "two_by_two", "status")
+_IV_COLUMN_LISTS = ("iv_endog", "iv_instruments")
+_UNCLUSTERED = tuple(value for value in OLS_COVARIANCE_VALUES if value != "clustered")
+_DID_MODE_COLUMNS = {
+    "cohort": ("did_cohort_col",),
+    "two_by_two": ("did_treat_col", "did_post_col"),
+    "status": ("did_status_col",),
+}
+DID_MODE_VALUES = tuple(_DID_MODE_COLUMNS)
 
 
 ModelParameterBuilder = Callable[[Mapping[str, Any], Mapping[str, Any], list[str], str], dict[str, Any]]
@@ -66,6 +70,9 @@ class ModelFamilyContract:
     allows_polynomial_terms: bool = True
     requires_nonempty_predictors: bool = True
     allows_covariance: bool = True
+    genesis_covariances: tuple[str, ...] = OLS_COVARIANCE_VALUES
+    fixed_effect_fields: tuple[str, ...] = ()
+    serves_outcome_types: tuple[str, ...] = ()
     #: v1.8.11. The covariance a branch gets when it names none. Panel and DID
     #: fits cluster by entity, as Stata's xtreg, fe vce(robust); the others keep
     #: the conventional default.
@@ -84,18 +91,31 @@ class ModelFamilyContract:
     requires_branch_figures: bool = False
     context_spec_fields: tuple[str, ...] = ()
     column_spec_fields: tuple[str, ...] = ()
+    required_column_lists: tuple[str, ...] = ()
+    column_variants: tuple[str, tuple[tuple[str, tuple[str, ...]], ...]] | None = None
     builds_native_params: bool = False
     validate_spec: ModelFamilySpecValidator | None = None
     validate_branch_frame: ModelFamilyDataValidator | None = None
+    preflight_inputs: ModelFamilyDataValidator | None = None
     model_options_fields: tuple[str, ...] = ()
     model_options_required_fields: tuple[str, ...] = ()
+    model_options_fixed_fields: tuple[str, ...] = ()
     model_options_column_fields: tuple[str, ...] = ()
+    model_option_schema: Callable[[], dict[str, Any]] | None = None
     validate_model_options: ModelFamilySpecValidator | None = None
     #: v1.8.12. What a Notebook option of this family publishes: artifact id
     #: -> artifact kind. Each id is one of ``expected_artifacts`` or a part of
     #: one (``<artifact>.<part>``). Empty means the primary expected artifact
     #: as a ``model_result``.
     published_artifacts: tuple[tuple[str, str], ...] = ()
+    v2_resolver_default_covariance: str | None = None
+    v2_result_versions: Callable[[ResultVersions, Mapping[str, Any], str | None, Mapping[str, Any] | None],
+                                 ResultVersions] | None = None
+    clustered_rerun: bool = False
+
+    @property
+    def supports_clustering(self) -> bool:
+        return self.allows_covariance and (self.clustered_rerun or "clustered" in self.genesis_covariances)
 
     @property
     def published_artifact_types(self) -> dict[str, str]:
@@ -135,6 +155,10 @@ class ModelFamilyContract:
             raise ValueError(
                 "ModelFamilyContract model_options_required_fields must be declared"
             )
+        if not set(self.model_options_fixed_fields) <= set(self.model_options_fields):
+            raise ValueError(
+                "ModelFamilyContract model_options_fixed_fields must be declared"
+            )
         if not set(self.model_options_column_fields) <= set(self.model_options_fields):
             raise ValueError(
                 "ModelFamilyContract model_options_column_fields must be declared"
@@ -160,12 +184,14 @@ def _build_ols_model_params(
 
     options = spec.get("model_options") or {}
     hac = {key: options[key] for key in OLS_HAC_FIELDS if key in options} if covariance == "hac" else {}
+    cluster = {"entity_col": options["cluster"]} if covariance == "clustered" and options.get("cluster") else {}
     return {
         "model_type": "ols",
         "y": branch["outcome"],
         "x": list(predictors),
         "covariance": covariance,
         "model_options": {"covariance": covariance, **hac},
+        **cluster,
     }
 
 def _build_panel_ols_model_params(
@@ -242,6 +268,19 @@ def validate_family_options(
         )
     if contract.validate_model_options is not None:
         contract.validate_model_options(options)
+
+def _validate_lmm_options(options: Mapping[str, Any]) -> None:
+    try:
+        LmmModelInput.from_dict(options)
+    except ValueError as exc:
+        raise OperationValidationError(f"model.genesis linear_mixed_effects model_options: {exc}") from exc
+
+def _preflight_lmm(frame: pd.DataFrame, spec: Mapping[str, Any]) -> None:
+    from ...engine.packs.linear_mixed_effects.input import prepare_lmm_input
+
+    for branch in spec["branches"]:
+        prepare_lmm_input(frame, outcome=branch["outcome"], controls=branch.get("predictors", ()),
+                          options=spec["model_options"])
 
 def _validate_nb_options(options: Mapping[str, Any]) -> None:
     from .count_models import validate_negative_binomial_model_options
@@ -477,8 +516,7 @@ def _require_column_list(spec: Mapping[str, Any], field_name: str, family: str) 
 def _validate_iv_2sls_spec(spec: Mapping[str, Any]) -> None:
     from ...engine.iv_spec import IVSpecError, validate_iv_spec
 
-    endog = _require_column_list(spec, "iv_endog", "iv_2sls")
-    instruments = _require_column_list(spec, "iv_instruments", "iv_2sls")
+    endog, instruments = (_require_column_list(spec, field, "iv_2sls") for field in _IV_COLUMN_LISTS)
     for branch in spec["branches"]:
         try:
             validate_iv_spec(
@@ -504,13 +542,8 @@ def _validate_did_spec(spec: Mapping[str, Any]) -> None:
         raise OperationValidationError(
             "model.genesis did requires did_mode: " + ", ".join(DID_MODE_VALUES)
         )
-    if mode == "cohort":
-        _require_column(spec, "did_cohort_col", "did")
-    elif mode == "two_by_two":
-        _require_column(spec, "did_treat_col", "did")
-        _require_column(spec, "did_post_col", "did")
-    else:
-        _require_column(spec, "did_status_col", "did")
+    for field in _DID_MODE_COLUMNS[mode]:
+        _require_column(spec, field, "did")
 
 def _build_cs_did_model_params(
     spec: Mapping[str, Any], branch: Mapping[str, Any], predictors: list[str], covariance: str
@@ -553,10 +586,11 @@ def _build_dcdh_model_params(
 MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     "anova": ModelFamilyContract(
         family="anova",
+        serves_outcome_types=("continuous",),
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
-        build_model_params=lambda spec: {},
+        build_model_params=_build_model_params_with_options("anova"),
         expected_artifacts=("anova_1",),
         result_shape="anova_table",
         allows_covariance=False,
@@ -565,6 +599,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "ols": ModelFamilyContract(
         family="ols",
+        serves_outcome_types=("continuous",),
         request_contract_version="ols_result_contract_v1",
         source_eligible_covariances=("unadjusted",),
         request_covariance=ols_request_covariance,
@@ -573,19 +608,21 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
         build_model_params=_build_ols_model_params,
+        clustered_rerun=True,
         expected_artifacts=("ols_1", "diagnostic_summary"),
         result_shape="coefficient_intervals",
         forbidden_spec_fields_message="model.genesis ols does not accept panel entity_col or time_col",
         # HAC (Newey-West) takes its time order here, not as time_col: for OLS
         # time_col would mean panel time effects, which OLS does not estimate.
-        model_options_fields=("time_order", "hac_lags"),
-        model_options_column_fields=("time_order",),
+        model_options_fields=("time_order", "hac_lags", "cluster"),
+        model_options_column_fields=("time_order", "cluster"),
         allows_weights=("frequency", "analysis", "sampling"),
         supported_split_kinds=("iid", "grouped"),
         requires_branch_figures=True,
     ),
     "logit": ModelFamilyContract(
         family="logit",
+        serves_outcome_types=("binary",),
         survey_glm_family="binomial",
         allows_weights=("sampling",),
         required_spec_fields=(),
@@ -600,6 +637,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "probit": ModelFamilyContract(
         family="probit",
+        serves_outcome_types=("binary",),
         survey_glm_family="binomial",
         allows_weights=("sampling",),
         required_spec_fields=(),
@@ -614,6 +652,9 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "poisson": ModelFamilyContract(
         family="poisson",
+        serves_outcome_types=("count",),
+        v2_resolver_default_covariance="unspecified",
+        v2_result_versions=poisson_versions_after_fit,
         survey_glm_family="poisson",
         allows_weights=("sampling",),
         required_spec_fields=(),
@@ -628,6 +669,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "negative_binomial": ModelFamilyContract(
         family="negative_binomial",
+        serves_outcome_types=("count",),
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
@@ -648,6 +690,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "glm:binomial": ModelFamilyContract(
         family="glm:binomial",
+        serves_outcome_types=("binary",),
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
@@ -662,6 +705,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "glm:poisson": ModelFamilyContract(
         family="glm:poisson",
+        serves_outcome_types=("count",),
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
@@ -676,6 +720,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "glm:negative_binomial": ModelFamilyContract(
         family="glm:negative_binomial",
+        serves_outcome_types=("count",),
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
@@ -689,15 +734,19 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         validate_branch_frame=_validate_fixed_count_outcome,
         model_options_fields=("alpha",),
         model_options_required_fields=("alpha",),
+        model_options_fixed_fields=("alpha",),
         validate_model_options=_validate_glm_nb_options,
     ),
     "panel_ols": ModelFamilyContract(
         family="panel_ols",
+        serves_outcome_types=("continuous",),
         request_covariance=panel_request_covariance,
         required_spec_fields=("entity_col", "time_col"),
         required_spec_field_mode="any",
         forbidden_spec_fields=(),
         build_model_params=_build_panel_ols_model_params,
+        genesis_covariances=PANEL_COVARIANCE_VALUES,
+        fixed_effect_fields=("entity_col", "time_col"),
         expected_artifacts=("panel_ols_1",),
         result_shape="coefficient_intervals",
         missing_required_fields_message=(
@@ -713,6 +762,9 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "iv_2sls": ModelFamilyContract(
         family="iv_2sls",
+        serves_outcome_types=("continuous",),
+        genesis_covariances=_UNCLUSTERED,
+        v2_resolver_default_covariance="robust",
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
@@ -726,16 +778,19 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         result_shape="coefficient_intervals",
         forbidden_spec_fields_message="model.genesis iv_2sls does not accept panel entity_col or time_col",
         requires_nonempty_predictors=False,
-        context_spec_fields=("iv_endog", "iv_instruments"),
-        column_spec_fields=("iv_endog", "iv_instruments"),
+        context_spec_fields=_IV_COLUMN_LISTS,
+        column_spec_fields=_IV_COLUMN_LISTS,
+        required_column_lists=_IV_COLUMN_LISTS,
         builds_native_params=True,
         validate_spec=_validate_iv_2sls_spec,
     ),
     "did": ModelFamilyContract(
         family="did",
+        serves_outcome_types=("continuous",),
         request_covariance=panel_request_covariance,
         required_spec_fields=("entity_col", "time_col"),
         required_spec_field_mode="all",
+        genesis_covariances=PANEL_COVARIANCE_VALUES,
         forbidden_spec_fields=(),
         build_model_params=_build_did_model_params,
         expected_artifacts=(
@@ -766,10 +821,12 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
             "did_status_col",
         ),
         builds_native_params=True,
+        column_variants=("did_mode", tuple(_DID_MODE_COLUMNS.items())),
         validate_spec=_validate_did_spec,
     ),
     "cs_did": ModelFamilyContract(
         family="cs_did",
+        serves_outcome_types=("continuous",),
         required_spec_fields=("entity_col", "time_col", "cohort_col"),
         required_spec_field_mode="all",
         forbidden_spec_fields=(),
@@ -789,6 +846,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "sa_did": ModelFamilyContract(
         family="sa_did",
+        serves_outcome_types=("continuous",),
         required_spec_fields=("entity_col", "time_col", "cohort_col"),
         required_spec_field_mode="all",
         forbidden_spec_fields=(),
@@ -808,6 +866,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "dcdh": ModelFamilyContract(
         family="dcdh",
+        serves_outcome_types=("continuous",),
         required_spec_fields=("entity_col", "time_col", "treatment_path_col"),
         required_spec_field_mode="all",
         forbidden_spec_fields=(),
@@ -827,6 +886,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "ordinal_logit": ModelFamilyContract(
         family="ordinal_logit",
+        serves_outcome_types=("ordinal",),
         published_artifacts=(("ordinal_logit_1", "model_result"), ("diagnostics_ordinal_logit_1", "diagnostic_result")),
         required_spec_fields=(),
         required_spec_field_mode="all",
@@ -847,6 +907,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "multinomial_logit": ModelFamilyContract(
         family="multinomial_logit",
+        serves_outcome_types=("nominal",),
         published_artifacts=(
             ("multinomial_logit_1", "model_result"),
             ("diagnostics_multinomial_logit_1", "diagnostic_result"),
@@ -870,6 +931,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "survival_cox": ModelFamilyContract(
         family="survival_cox",
+        serves_outcome_types=("survival",),
         published_artifacts=(("survival_cox_1", "model_result"), ("survival_evidence", "survival_evidence")),
         required_spec_fields=(),
         required_spec_field_mode="all",
@@ -895,6 +957,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     # states, where every other family states it, which declarations it takes.
     "linear_mixed_effects": ModelFamilyContract(
         family="linear_mixed_effects",
+        serves_outcome_types=("continuous",),
         published_artifacts=(("linear_mixed_effects_1.result", "model_result_packet"),),
         required_spec_fields=(),
         required_spec_field_mode="all",
@@ -912,17 +975,21 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         allows_covariance=False,
         allows_categorical_terms=False,
         allows_polynomial_terms=False,
-        model_options_fields=(
-            "subject_id", "time", "group", "fit_method", "random_slope",
-        ),
+        model_options_fields=LMM_INPUT_FIELDS,
         # A plan without these would fit an ordinary regression and call it a
         # repeated-measures model.
-        model_options_required_fields=("subject_id", "time", "group"),
+        model_options_required_fields=LMM_INPUT_FIELDS,
         model_options_column_fields=("subject_id", "time", "group"),
+        requires_nonempty_predictors=False,
+        model_option_schema=lambda: {"fit_method": {"enum": list(LMM_FIT_METHODS)},
+                                     "random_slope": {"type": "boolean"}},
+        validate_model_options=_validate_lmm_options,
+        preflight_inputs=_preflight_lmm,
         supported_split_kinds=("grouped",),
     ),
     "quantile_regression": ModelFamilyContract(
         family="quantile_regression",
+        serves_outcome_types=("continuous",),
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),

@@ -13,9 +13,7 @@ by the reviewer, NOT fixed here). Covers review areas 1-6:
 """
 from __future__ import annotations
 
-import copy
 import json
-import math
 import os
 
 import numpy as np
@@ -170,9 +168,9 @@ def test_only_one_sigma_computation_path():
     src = inspect.getsource(honest_did_from_cs_dynamic)
     # exactly one assignment of the frozen Σ snapshot
     assert src.count("Sigma_full =") == 1
-    # exactly one accumulation into the cluster-score matrix (ignore comment text)
-    code_lines = [ln for ln in src.splitlines() if "np.add.at" in ln and "#" not in ln.split("np.add.at")[0]]
-    assert len(code_lines) == 1, code_lines
+    code = [line.split("#", 1)[0] for line in src.splitlines()]
+    accumulations = [line for line in code if "np.add.at(" in line or "grouped_sums(" in line]
+    assert len(accumulations) == 1, accumulations
 
 
 # ---------------------------------------------------------------------------

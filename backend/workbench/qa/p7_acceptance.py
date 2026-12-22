@@ -21,7 +21,7 @@ import stat
 import subprocess
 from typing import Any, Literal, Mapping, Protocol
 
-from workbench.agent.p7_pack_registry import p7_pack_registry
+from workbench.services.pack_registry import p7_pack_registry
 from workbench.qa.witness import (
     BrowserWitnessAttestation,
     WitnessChallenge,

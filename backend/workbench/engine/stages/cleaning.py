@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ...artifacts import register_artifact, write_json
-from ...cleaning import clean_frame
+from ...cleaning import clean_frame, cleaned_column
 from ..context import DataHandle, ModelingContext, RunEnv
 
 
@@ -60,6 +60,13 @@ class CleaningStage:
             )
         )
         ctx.artifacts["_actions"] = actions
+        for role in ("_iv_endog", "_iv_instruments"):
+            if ctx.artifacts.get(role):
+                ctx.artifacts[role] = [cleaned_column(ctx.artifacts, column) for column in ctx.artifacts[role]]
+        for role in ("_did_cohort_col", "_did_treat_col", "_did_post_col", "_did_status_col",
+                     "_dcdh_treatment_col", "_cs_cluster_var"):
+            if ctx.artifacts.get(role):
+                ctx.artifacts[role] = cleaned_column(ctx.artifacts, ctx.artifacts[role])
         ctx.artifacts["_raw_inputs"] = raw_inputs
         # Stash the cleaned frame separately so post-imputation stages
         # (diagnostics, reliability, report) can read it even after

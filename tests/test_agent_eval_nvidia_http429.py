@@ -3,15 +3,15 @@ import asyncio
 import hashlib
 import json
 import sys
-from types import SimpleNamespace
 
 import httpx
 import pytest
 
-from tests.test_agent_eval_nvidia_guard import BASE, MODEL, USAGE, available_test_storage, guard, run_module
+from tests.test_agent_eval_nvidia_guard import USAGE, available_test_storage, guard, run_module
 from agent_eval import budget
 from tests.test_agent_eval_nvidia_http500 import HTTP500, setup_http500
-from tests.test_agent_eval_nvidia_recovery import OVERLOAD, SUCCESS, run
+from tests.test_agent_eval_nvidia_recovery import OVERLOAD, SUCCESS, interrupted_response, run
+from tests.test_agent_eval_nvidia_guard import rejected_cli, low_space_guard
 
 HTTP429 = b'{"status":429,"title":"Too Many Requests"}'
 V5_OPTIONS = dict(unanswered_read_errors=True, unanswered_protocol_errors=True,
@@ -38,6 +38,12 @@ def test_complete_http429_retries_original_payload_60_120_without_zero_settlemen
     assert all(entry['raw_sha256'] == hashlib.sha256(HTTP429).hexdigest()
                and 'complete error-only HTTP 429' in entry['reason'] for entry in g.state['accepted_unknown_requests'])
     rows = [json.loads(line) for line in (tmp_path / 'tape.jsonl').read_text().splitlines()]
+    assert len({row["client_request_id"] for row in rows}) == 1
+    assert [row["client_attempt"] for row in rows] == list(range(1, failures + 2))
+    assert [r.get("retry_delay_s") for r in rows] == [None, *waits]
+    assert all(r["at"] <= r["transport_entered_at"] <= r["response_headers_at"] <= r["transport_ended_at"] for r in rows)
+    assert rows[-1]["response_headers_at"] <= rows[-1]["first_chunk_at"] <= rows[-1]["transport_ended_at"]
+    assert all(row["client_request_id"].encode() not in body for row, body in zip(rows, calls))
     assert all(row['status'] == 429 and row['usage'] is None and row['response_raw'] == HTTP429.decode()
                for row in rows[:-1])
 
@@ -88,16 +94,8 @@ def test_http429_incomplete_sse_or_duplicate_envelope_never_retries(tmp_path, mo
 def test_interrupted_http429_body_cannot_use_complete_response_exception(tmp_path, monkeypatch):
     g, calls, waits = setup_http429(tmp_path, monkeypatch, [])
 
-    class Interrupted(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            yield HTTP429
-            raise httpx.ReadError('after complete-looking body but before stream EOF')
-
-    def handle(request):
-        calls.append(request.content)
-        return httpx.Response(429, headers={'content-type': 'application/json'}, stream=Interrupted())
-
-    monkeypatch.setattr(httpx, 'AsyncHTTPTransport', lambda: httpx.MockTransport(handle))
+    interrupted_response(monkeypatch, calls, httpx.ReadError('after complete-looking body but before stream EOF'),
+                         status=429, body=HTTP429)
     with pytest.raises(budget.BudgetStop):
         asyncio.run(run(g, tmp_path))
     assert len(calls) == 1 and not waits and g.overload_recovery.state['retries'] == 0
@@ -172,23 +170,13 @@ def test_http429_recovery_policy_cannot_upgrade_or_downgrade_a_ledger_in_place(t
 
 
 def test_http429_cli_requires_explicit_http500_policy_before_config(tmp_path, monkeypatch, capsys):
-    module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('invalid v5 reached config'))
-    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'out'),
-                                    '--nvidia-recover-complete-http-429'])
-    with pytest.raises(SystemExit) as failure:
-        module.main()
-    assert failure.value.code == 2
+    rejected_cli(monkeypatch, tmp_path / 'out', '--nvidia-recover-complete-http-429')
     assert 'HTTP429 recovery requires' in capsys.readouterr().err
 
 
 def test_http429_cli_forwards_v5_and_480_to_real_guard_and_run_metadata(tmp_path, monkeypatch):
     module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: SimpleNamespace(provider_id='nvidia-nemotron-free',
-        base_url=BASE, model=MODEL, is_configured=lambda: True))
-    monkeypatch.setattr(module, 'dev_tasks', lambda: [SimpleNamespace(id='panel_fe.specific')])
-    monkeypatch.setattr(module.shutil, 'disk_usage', lambda _: SimpleNamespace(free=1))
-    monkeypatch.setattr(module, '_seed', lambda *a: pytest.fail('offline storage stop reached model setup'))
+    low_space_guard(module, monkeypatch, ['panel_fe.specific'])
     monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'out'), '--mode', 'auto',
         '--tasks', 'panel_fe.specific', '--nvidia-free-ledger', str(tmp_path / 'dev.json'),
         '--nvidia-free-round', 'dev8', '--nvidia-free-request-limit', '480',

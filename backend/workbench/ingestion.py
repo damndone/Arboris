@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-import shutil
+import os
 import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 
 from .artifacts import register_artifact
 from .config import WorkbenchConfig
+from .lineage.upload_store import UploadHashMismatch, copy_upload
 from .tabular_io import STATISTICAL_FORMATS, read_table
 
 
@@ -182,6 +184,8 @@ def ingest_files(
     config: WorkbenchConfig,
     sheet_name: str | None = None,
     transpose: bool = False,
+    *,
+    expected_upload_sha: str | None = None,
 ) -> dict[str, pd.DataFrame]:
     if len(paths) > config.max_upload_files:
         raise ValueError(
@@ -193,12 +197,6 @@ def ingest_files(
         size_gb = path.stat().st_size / (1024**3)
         if size_gb > config.max_single_file_gb:
             raise ValueError(f"file exceeds size limit: {path.name}")
-        if path.suffix.lower() == ".parquet":
-            if transpose or sheet_name:
-                raise ValueError("verified dataset parquet cannot apply upload table transforms")
-            frame = _read_verified_dataset_parquet(path, run_root, config)
-        else:
-            frame = _read_frame(path, config, sheet_name, transpose)
         target = run_root / "raw_snapshot" / path.name
         resolved_target = target.resolve()
         raw_snapshot_root = (run_root / "raw_snapshot").resolve()
@@ -208,9 +206,22 @@ def ingest_files(
             raise ValueError(f"raw snapshot path must stay inside raw_snapshot: {path.name}") from exc
         if resolved_target.exists():
             raise ValueError(f"raw snapshot already exists: {path.name}")
-        shutil.copy2(path, target)
-        register_artifact(
+        with TemporaryDirectory(dir=raw_snapshot_root) as scratch:
+            staged = Path(scratch) / path.name
+            copy_upload(path, staged)
+            if staged.stat().st_size > config.max_single_file_gb * 1024**3:
+                raise ValueError(f"file exceeds size limit: {path.name}")
+            if path.suffix.lower() == ".parquet":
+                if transpose or sheet_name:
+                    raise ValueError("verified dataset parquet cannot apply upload table transforms")
+                frame = _read_verified_dataset_parquet(staged, run_root, config)
+            else:
+                frame = _read_frame(staged, config, sheet_name, transpose)
+            os.link(staged, target)
+        record = register_artifact(
             run_root, f"raw_{path.name}", target, "raw_data", "ingestion", []
         )
+        if not frames and expected_upload_sha is not None and record.sha256 != expected_upload_sha:
+            raise UploadHashMismatch(f"Raw snapshot differs from the registered upload: {path.name}")
         frames[path.name] = frame
     return frames

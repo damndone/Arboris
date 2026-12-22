@@ -10,7 +10,7 @@ import hashlib
 import re
 
 from workbench.agent.protocol import (CHAIN_AGENT_PROTOCOL, INLINE_REFERENCE_STEP_IDS, INLINE_SIGNATURE_STEP_IDS,
-                                      MAIN_AGENT_PROTOCOL, step_vocabulary_lines)
+                                      MAIN_AGENT_PROTOCOL, REFERENCE_STEP_IDS, step_vocabulary_lines)
 from workbench.agent.workflow_contracts import workflow_step_vocabulary
 
 STEP_LINE = re.compile(r"^  - ([a-z_]+(?:\.[a-z_0-9]+)+) -> ")
@@ -65,7 +65,7 @@ def test_index_shorthand_is_not_a_parameter_default_or_a_complete_contract():
     text = step_vocabulary_lines()
     assert "This is not a tool parameter default" in text
     assert "does not replace the complete contract lookup" in text
-    assert len(text.encode()) < 37_000  # 24,763 with nothing inline, 53,028 with four references
+    assert len(text.encode()) < 37_220  # 24,763 with nothing inline, 53,028 with four references
 
 
 def test_index_required_shorthand_follows_changed_declarations_and_empty_exceptions(monkeypatch):
@@ -77,7 +77,12 @@ def test_index_required_shorthand_follows_changed_declarations_and_empty_excepti
     for entry in common:
         entry["required"] = ["future_required_field"]
     common[0]["required"] = []
-    monkeypatch.setattr(workflow_contracts, "workflow_step_vocabulary", lambda: vocabulary)
+
+    def changed_vocabulary(*, detailed_steps):
+        assert set(detailed_steps) == INLINE_SIGNATURE_STEP_IDS.union(REFERENCE_STEP_IDS)
+        return vocabulary
+
+    monkeypatch.setattr(workflow_contracts, "workflow_step_vocabulary", changed_vocabulary)
 
     assert _index_required(step_vocabulary_lines()) == {
         operation_id: entry["required"] for operation_id, entry in entries.items()
@@ -93,17 +98,20 @@ def test_the_agent_is_told_how_to_write_a_step_without_a_signature():
 
 
 def test_the_vocabulary_stays_within_its_size():
-    assert len(step_vocabulary_lines().encode()) < 37_000
+    """37,000 had no room left; 37,200 holds test.discrete_causal_graph (user decision 2026-12-17)."""
+    assert len(step_vocabulary_lines().encode()) < 37_220
 
 
 def test_lazy_contract_discovery_keeps_all_other_policy_text_byte_identical():
-    # Pin the policy after the intentional server-bound rerun update. Only the two
-    # contract-discovery lines and the generated vocabulary are excluded.
+    """Pins the policy text except the two contract-discovery lines and the generated vocabulary.
+
+    Last changed 2026-12-17 (user decision): the answer rules written for single panel tasks were removed.
+    """
     lines = [line for line in CHAIN_AGENT_PROTOCOL.splitlines() if line != "{step_vocabulary}"
              and not line.startswith("- Compose that workflow yourself")
              and not line.startswith("- For operation.multi_step,")]
-    assert hashlib.sha256("\n".join(lines).encode()).hexdigest() == "cde1d0cfec6c008ab52c79aee5994ab354c781a703fc0771d5708a81b6f906e0"
-    assert hashlib.sha256(MAIN_AGENT_PROTOCOL.encode()).hexdigest() == "981cb1e7beeb411a8ddbc1642dfbf54735ea27d097a8642ac2514dfb64bf1c11"
+    assert hashlib.sha256("\n".join(lines).encode()).hexdigest() == "6e89e70e137fee6e0ed529047591a05d46e3a8e25de4331e5106b6b2ad6a4d92"
+    assert hashlib.sha256(MAIN_AGENT_PROTOCOL.encode()).hexdigest() == "5b0de27b6186779c3c7f9ef8e21114cf3c9d690e8a9395de53e87afe891db033"
     assert "Each step is {step_id, operation_id, spec, depends_on}. Field names are exact and unknown fields are rejected." in CHAIN_AGENT_PROTOCOL
 
 
@@ -116,3 +124,15 @@ def test_source_capability_list_is_exactly_recoverable_from_the_index_and_except
     assert set(_lines()) - excluded == set(vocabulary["source"]["declarable_by"])
     assert excluded <= set(_lines())
     assert len(line) < 500  # old positive list repeated 143 step ids, 3,382 characters
+
+
+def test_the_index_names_one_model_as_its_family_step_and_genesis_as_several_branches():
+    lines = step_vocabulary_lines().splitlines()
+    family = next(index for index, line in enumerate(lines) if line.startswith("  - model.<family> "))
+    assert lines[family + 1].startswith("  - model.genesis -> Several model branches compared in one step.")
+    assert not any("Estimate one or more models" in line for line in lines)
+    assert any(line.startswith("  - model_options by family: ") for line in lines)
+
+
+def test_the_explore_contract_says_how_to_read_cells_of_two_columns():
+    assert "For cells of two columns filter on one, group_by the other." in step_vocabulary_lines()

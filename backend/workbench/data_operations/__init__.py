@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from .specs import (  # noqa: F401
+    StaleDataPreview,
+    BlockedDataPreview,
+    WorkflowInput,
     DataCastTarget,
     ALLOWED_CAST_TARGETS,
     DataCastOutputFormat,
@@ -33,16 +36,14 @@ from .specs import (  # noqa: F401
 from .frames import (  # noqa: F401
     _read_frame,
     _schema_sidecar_path,
-    _apply_schema_sidecar,
+    _schema_sidecar_path as schema_sidecar_path,
     _coerce_to_dtype,
     _frame_dtypes,
-    _write_frame_artifact,
+    write_frame_artifact,
     _convert_strict,
     _schema_fingerprint,
-    __all__,
 )
 from .common import (  # noqa: F401
-    _transform_source_spec,
     _growth_policy,
     _enforce_growth_policy,
     _schema_signature,
@@ -69,15 +70,17 @@ from .graph import (  # noqa: F401
     _commit_data_transform_graph_child,
 )
 from .recipes import (  # noqa: F401
+    confirm_feature_recipe,
     preview_feature_recipe,
     apply_feature_recipe_operation,
 )
 from .casts import (  # noqa: F401
+    confirm_cast,
     preview_data_column_cast,
     resolve_data_column_cast_context,
+    _resolve_data_column_cast_source as resolve_data_column_cast_source,
     data_column_cast_execution_key,
     apply_data_column_cast,
-    _resolve_batch_source,
     preview_data_columns_cast,
     data_columns_cast_execution_key,
     apply_data_columns_cast,
@@ -95,6 +98,29 @@ from .transforms import (  # noqa: F401
     _execute_lag,
     _execute_row_index,
     _execute_data_transform,
+    confirm_data_transform,
     preview_data_transform,
     apply_data_transform,
 )
+
+__all__ = [
+    "ALLOWED_CAST_TARGETS",
+    "DataColumnCastPreview",
+    "DataColumnCastSpecV1",
+    "DataColumnCastValidationError",
+    "DataColumnCastEffect",
+    "DataCastItem",
+    "DataColumnsCastSpecV1",
+    "DataColumnCastItemResult",
+    "DataColumnsCastPreview",
+    "DataColumnsCastEffect",
+    "apply_data_column_cast",
+    "apply_data_columns_cast",
+    "data_column_cast_execution_key",
+    "data_columns_cast_execution_key",
+    "preview_data_column_cast",
+    "preview_data_columns_cast",
+    "resolve_data_column_cast_context",
+]
+
+_write_frame_artifact = write_frame_artifact

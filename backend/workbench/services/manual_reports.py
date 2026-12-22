@@ -20,16 +20,23 @@ from filelock import FileLock
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import analysis_disclosure
-from ..agent.family_evidence import bounded_model_family_evidence
-from ..agent.workflow import WorkflowExecutionError
-from ..agent.workflow_runtime import collect_post_estimation_results, count_post_estimation_results
+from ..services.family_evidence import bounded_model_family_evidence
+from ..contracts.common.errors import WorkflowExecutionError
+from ..services.research_history import post_estimation_page
 from ..api_errors import WorkbenchAPIError
 from ..artifacts import read_json, register_artifact, sha256_file, write_json
 from ..graph_store import GraphStore, graph_to_json
 from ..lineage.headset import forest_node_key
 from ..predictive_research.schema import default_v1_prediction_registry
-from .manual_report_text import agent_sample_size_error, draft_text, model_sample_size_bases, render_values, resolved_ids
+from .manual_report_text import agent_sample_size_error, format_fact_value, model_sample_size_bases, render_values, resolved_ids
 from ..report_contract import validate_report_packet, validate_report_response
+from ..report_input_recipe import emit_input_recipe
+from ..report_research import probability_change_display_facts, research_draft
+from ..report_quality import validate_report_response_quality
+from ..report_source_editor import (
+    annotate_value_markers, compile_report_source, edited_tex_bundle, edited_tex_value_changes,
+    initial_report_source, list_source_revisions, save_source_revision,
+)
 from ..report_export import export_report
 from ..egress import export_boundary
 from ..report_view_model import build_regression_table
@@ -39,6 +46,7 @@ from .lmm_result_adapter import read_lmm_public_results
 REPORT_ID = re.compile(r"^mrpt_[A-Za-z0-9_-]{3,100}$")
 SAFE_FIGURE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MAX_FACTS = 5000
+MAX_SERIES_ITEMS = 64
 COEFFICIENT_FIELDS = frozenset({
     "estimate", "std_error", "p_value", "t_stat", "z_stat", "statistic",
     "ci_lower", "ci_upper", "conf_int", "confidence_interval", "ci",
@@ -230,9 +238,18 @@ def _figures(run_root: Path) -> list[dict]:
 
 
 def build_manual_report_draft(run_root: Path) -> dict:
+    """The deterministic draft; past the fact limit, long series are left to their artifacts and named in limits."""
+    try:
+        return _build_manual_report_draft(run_root)
+    except WorkbenchAPIError as exc:
+        if exc.code != "MANUAL_REPORT_EVIDENCE_LIMIT":
+            raise
+    return _build_manual_report_draft(run_root, long_series=MAX_SERIES_ITEMS)
+
+
+def _build_manual_report_draft(run_root: Path, *, long_series: int | None = None) -> dict:
     records = _source_records(run_root)
     models = _registered_models(run_root, records)
-    model_ids = {model["model_id"] for model in models}
     metrics = _registered_metrics(run_root, records)
     facts: list[dict] = []
     limits = [
@@ -241,8 +258,15 @@ def build_manual_report_draft(run_root: Path) -> dict:
         "Raw dataset rows and arbitrary artifact payloads are excluded. Missing inference fields are not inferred.",
     ]
 
+    omitted_series: list[str] = []
+
     def emit(value: Any, field: str, *, node: str, ref: str, artifacts: list[str] | None = None, _path: tuple | None = None, source_run_id: str | None = None):
         identity_path = (field,) if _path is None else _path
+        if long_series is not None and isinstance(value, (list, tuple)) and len(value) > long_series:
+            series = re.sub(r"/\d+(?=/|$)", "/*", field)
+            if series not in omitted_series:
+                omitted_series.append(series)
+            return
         if isinstance(value, dict):
             for key in sorted(value):
                 emit(value[key], f"{field}/{key}", node=node, ref=ref, artifacts=artifacts, _path=(*identity_path, key), source_run_id=source_run_id)
@@ -281,16 +305,15 @@ def build_manual_report_draft(run_root: Path) -> dict:
             return projected
         return value if value is None or isinstance(value, (str, int, float, bool)) else None
 
+    if metrics:
+        limits.append("Diagnostic-summary metrics are recorded at run level. Model fit statistics come from each fitted model artifact.")
+        emit(metrics, "metric", node="run", ref="diagnostic_summary.json")
     for node_id, node in sorted(graph["nodes"].items()):
         key = forest_node_key(node_id, index)
         for decision in node.get("decision_points", []):
             emit(public_params(decision.get("selected")), f"decision/{decision['decision_id']}/selected", node=key, ref="graph.json")
             params = (decision.get("reason") or {}).get("chosen_params", {})
             emit(public_params(params), f"decision/{decision['decision_id']}/params", node=key, ref="graph.json")
-        stats = metrics if node_id.removeprefix("model:") in model_ids and node_id.startswith("model:") else {}
-        # Coefficients are projected separately below, including stored CIs.
-        emit({k: v for k, v in stats.items() if k not in {"coefficients", "diagnostic_artifacts"}},
-             "metric", node=key, ref="diagnostic_summary.json")
     for edge_id, edge in sorted(graph["edges"].items()):
         emit(public_params(edge.get("params", {})), f"param/{edge_id}",
              node=forest_node_key(edge["target_id"], index), ref="graph.json")
@@ -321,8 +344,7 @@ def build_manual_report_draft(run_root: Path) -> dict:
 
     # Reuse the admitted workflow projection, which resolves result ownership
     # and registered artifact hashes instead of accepting arbitrary JSON files.
-    post = collect_post_estimation_results(run_root.parent.parent, run_root.name, keep_latest=True)
-    total = count_post_estimation_results(run_root.parent.parent, run_root.name)
+    post, total = post_estimation_page(run_root.parent.parent, run_root.name)
     if total > len(post):
         limits.append(f"Post-estimation projection includes the latest {len(post)} of {total} results.")
     for entry in post:
@@ -344,11 +366,17 @@ def build_manual_report_draft(run_root: Path) -> dict:
         emit(packet, "statistical_evidence", node="run", ref="statistical_tests/evidence.json",
              artifacts=[record["artifact_id"]])
 
+    emit_input_recipe(run_root, records, models, emit, _source_records, _registered_snapshot)
+    if omitted_series:
+        named = ", ".join(omitted_series[:8]) + (f" and {len(omitted_series) - 8} more" if len(omitted_series) > 8 else "")
+        limits.append(f"The full evidence exceeds the {MAX_FACTS}-fact report limit, so series longer than {long_series} "
+                      f"items are left to their registered artifacts and not listed as facts: {named}.")
     snapshot = {"run_id": run_root.name, "facts": facts, "figures": _figures(run_root), "limitations": limits}
     fingerprint = _digest({"project": str(run_root.parent.parent.resolve()), **snapshot})
+    facts.extend(probability_change_display_facts(facts, capacity=MAX_FACTS - len(facts)))
     # Reads like a results section; every number is a value marker bound to
     # its fact, so the prose can be rewritten without touching a number.
-    text = draft_text(facts, limits)
+    text = research_draft(facts, limits, snapshot["figures"])
     return {"schema_version": "workbench-manual-report-draft/v1", **snapshot,
             "source_fingerprint": fingerprint, "draft_origin": "deterministic", "title": "Analysis report", "text": text}
 
@@ -498,8 +526,31 @@ def _register_report(run_root: Path, path: Path, report_id: str) -> None:
         raise _error("MANUAL_REPORT_CONFLICT", "Stored report registration differs from the immutable revision.", 409)
 
 
+def _evidence_description(fact: dict) -> str:
+    field = fact["field"]
+    parts = field.split("/")
+    labels = {"estimate": "Estimate", "std_error": "Standard error", "ci_lower": "CI lower bound",
+              "ci_upper": "CI upper bound", "p_value": "p-value", "nobs": "Sample size",
+              "r_squared": "R²", "adjusted_r_squared": "Adjusted R²", "model_type": "Estimator"}
+    label = labels.get(parts[-1], parts[-1].replace("_", " ").capitalize())
+    if parts[0] == "coefficient" and len(parts) >= 3:
+        label = f"{'/'.join(parts[1:-1])} · {label}"
+    ref = fact["source"]["result_ref"]
+    if ref.startswith("model_results:"):
+        source = "Fitted model " + ref.removeprefix("model_results:")
+    else:
+        source = {"graph.json": "Analysis graph", "diagnostic_summary.json": "Run diagnostics",
+                  "family_evidence": "Model-family evidence",
+                  "statistical_tests/evidence.json": "Registered statistical test"}.get(ref, "Registered workflow result")
+    value = format_fact_value(fact)
+    if parts[-1] in {"p_value", "p_value_corrected"} and type(fact["value"]) is float and 0 < fact["value"] < .001:
+        value = f"{fact['value']:.4g}"
+    desc = f"{label}: {value} ({source})"
+    return re.sub(r"(?i)(?:sha256:|f_)?[a-f0-9]{64}", "registered identifier", " ".join(desc.split()))
+
+
 @export_boundary("report.export", run_root=True)
-def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[bytes, str, str]:
+def export_manual_report(run_root: Path, report_id: str, format: str, *, editor_citations: bool = False) -> tuple[bytes, str, str]:
     entries = _read_artifacts_index(run_root).get("artifacts", [])
     payload = _read_report(run_root, report_id, export_entries=entries)
     record = payload["record"]
@@ -507,24 +558,37 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
     if record["author"] == "agent":
         _validate_agent_sample_sizes(run_root, payload, by_id)
     # The text's own heading is the title when it starts with one.
-    body = render_values(record["text"], by_id)
+    render = annotate_value_markers if format == "tex" or (editor_citations and format == "html") else render_values
+    body = render(record["text"], by_id)
     markdown = body if body.lstrip().startswith("# ") else f"# {record['title']}\n\n{body}"
     # The appendix lists the facts the text shows, with their exact stored
     # values and sources; the rest of the selected evidence is counted.
     shown_ids, _unknown = resolved_ids(record["text"], by_id)
-    cited = list(dict.fromkeys(shown_ids + [m.group(1) for m in re.finditer(r"\[\[c:([^\]]+)\]\]", record["text"])]))
+    citation_ids = re.findall(r"\[\[c:([^\]]+)\]\]", record["text"])
+    cited = list(dict.fromkeys([*citation_ids, *shown_ids]))
     shown = [by_id[fact_id] for fact_id in cited if fact_id in by_id]
-    markdown += "\n\n## Evidence behind the numbers\n\n"
-    markdown += "\n".join(
-        f"- {fact['label']}: {fact['value']!r} ({fact['source']['result_ref']}; {fact['id']})" for fact in shown
+    evidence_index = {"schema_version": "workbench.report.evidence-index/v1",
+                      "report_id": record["id"], "run_id": record["run_id"],
+                      "source_fingerprint": record["source_fingerprint"],
+                      "facts": {str(i): fact for i, fact in enumerate(shown, start=1)},
+                      "source_keys": [f"{f['source']['result_ref']}; {f['id']}" for f in shown]}
+    remaining = [f for f in record["figures"] if f"[[fig:{f['artifact_id']}]]" not in body]
+    primary = remaining if len(remaining) <= 2 else [f for f in remaining if f["artifact_id"] == "coef_plot"]
+    if primary:
+        markdown += "\n\n## Figures\n\n" + "\n\n".join(f"[[fig:{f['artifact_id']}]]" for f in primary)
+    appendix = "## Evidence behind the numbers\n\n"
+    appendix += "\n".join(
+        f"- [{number}] {_evidence_description(fact)}" for number, fact in evidence_index["facts"].items()
     ) or "- The text shows no computed values."
     if len(record["facts"]) > len(shown):
-        markdown += f"\n\n{len(record['facts']) - len(shown)} further computed facts were selected as evidence and are kept with this revision."
-    markdown += "\n\n" + "\n".join(f"[[fig:{f['artifact_id']}]]" for f in record["figures"])
-    markdown += "\n\n## Evidence limits\n\n" + "\n".join(f"- {item}" for item in record["limitations"])
+        appendix += f"\n\n{len(record['facts']) - len(shown)} further computed facts were selected as evidence and are kept with this revision."
+    extra = [f for f in remaining if f not in primary]
+    if extra:
+        appendix += "\n\n## Supplementary figures\n\n" + "\n\n".join(f"[[fig:{f['artifact_id']}]]" for f in extra)
+    appendix += "\n\n## Evidence limits\n\n" + "\n".join(f"- {item}" for item in record["limitations"])
     settings = analysis_disclosure.read_settings(run_root.parent.parent)
     if settings["include_in_exports"]:
-        markdown += "\n\n" + analysis_disclosure.markdown(
+        appendix += "\n\n" + analysis_disclosure.markdown(
             analysis_disclosure.disclosure(run_root.parent.parent, run_root.name), detail=settings["detail"])
     # Pin actual bytes before invoking the existing renderer. A concurrent
     # file replacement cannot change a figure between hash check and export.
@@ -543,4 +607,145 @@ def export_manual_report(run_root: Path, report_id: str, format: str) -> tuple[b
             target.write_bytes(data)
             pinned.append({"artifact_id": figure["artifact_id"], "artifact_type": "figure", "path": target.name})
         write_json(export_root / "artifacts_index.json", {"artifacts": pinned})
-        return export_report(export_root, markdown=markdown, figures=record["figures"], format=format)
+        figures = [dict(figure, source_run_id=record["run_id"]) for figure in record["figures"]]
+        return export_report(export_root, markdown=markdown, figures=figures, format=format, appendix=appendix,
+                             evidence_index=evidence_index)
+
+
+class SourceEditionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    source: str = Field(min_length=1, max_length=2_000_000)
+    format: Literal["markdown", "tex", "html"]
+    fingerprint: str = Field(min_length=1, max_length=128)
+    request_id: str = Field(min_length=1, max_length=128)
+    parent_revision_id: str | None = Field(default=None, max_length=128)
+
+
+class TexPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    source: str = Field(min_length=1, max_length=2_000_000)
+    fingerprint: str = Field(min_length=1, max_length=128)
+
+
+def _source_document_record(run_root: Path, kind: str, report_id: str) -> dict:
+    if kind == "manual":
+        entries = _read_artifacts_index(run_root).get("artifacts", [])
+        return _read_report(run_root, report_id, export_entries=entries)["record"]
+    if kind != "ai" or not re.fullmatch(r"rpt_[A-Za-z0-9_-]{3,100}", report_id):
+        raise _error("REPORT_SOURCE_NOT_FOUND", "Unknown saved report.", 404)
+    relative = f"reports/ai_report_{report_id}.json"
+    if not (_reports_dir(run_root) / f"ai_report_{report_id}.json").is_file():
+        raise _error("REPORT_SOURCE_NOT_FOUND", "This report has no saved revision in the selected run.", 404)
+    payload = _json_object(_source_bytes(run_root, relative))
+    record = payload["record"]
+    if (payload.get("schema_version") != "workbench-ai-report/v1" or record.get("id") != report_id
+            or record.get("scope", {}).get("run_id") != run_root.name):
+        raise _error("REPORT_SOURCE_INVALID", "The saved report and selected run do not match.")
+    return record
+
+
+def _included_editor_facts(record: dict) -> tuple[list[dict], list[dict]]:
+    excluded_facts = set(record.get("excluded_fact_ids", []))
+    excluded_figures = set(record.get("excluded_figure_ids", []))
+    def visible(fact: dict) -> bool:
+        owners = set(fact.get("artifact_ids") or [])
+        for key in ("field", "node_key"):
+            value = fact.get(key, "")
+            if isinstance(value, str) and value.startswith("figure:"):
+                owners.add(value.split(":", 2)[1])
+        return fact["id"] not in excluded_facts and not owners.intersection(excluded_figures)
+    return ([fact for fact in record["facts"] if visible(fact)],
+            [figure for figure in record.get("figures", []) if figure["artifact_id"] not in excluded_figures])
+
+
+def _edition_assets(run_root: Path, kind: str, record: dict, format: str) -> bytes:
+    if kind == "manual":
+        return export_manual_report(run_root, record["id"], format, editor_citations=True)[0]
+    facts, figures = _included_editor_facts(record)
+    contract = validate_report_packet({
+        "fact_table": facts, "figures": figures, "excluded_fact_ids": record.get("excluded_fact_ids", []),
+        "report_standard": record.get("report_standard"), "required_capabilities": record.get("required_capabilities", []),
+        "capability_manifest": record.get("capability_manifest", []),
+    })
+    if not validate_report_response_quality(record["text"], contract).is_exportable:
+        raise _error("REPORT_EXPORT_NOT_ALLOWED", "Resolve the saved report's evidence issues before rendering a document.")
+    evidence = {"report_id": record["id"], "run_id": run_root.name,
+                "facts": {str(index): fact for index, fact in enumerate(facts, 1)}}
+    markdown = record["text"]
+    settings = analysis_disclosure.read_settings(run_root.parent.parent)
+    if settings["include_in_exports"]:
+        markdown += "\n\n" + analysis_disclosure.markdown(
+            analysis_disclosure.disclosure(run_root.parent.parent, run_root.name), detail=settings["detail"])
+    return export_report(run_root, markdown=markdown, figures=figures, format=format, evidence_index=evidence)[0]
+
+
+def _edition_fingerprint(record: dict) -> str:
+    return record.get("source_fingerprint") or record["fact_snapshot_hash"]
+
+
+def _match_edition(run_root: Path, kind: str, report_id: str, fingerprint: str) -> dict:
+    record = _source_document_record(run_root, kind, report_id)
+    if _edition_fingerprint(record) != fingerprint:
+        raise _error("REPORT_SOURCE_CONFLICT", "The saved evidence changed. Open this report again.", 409)
+    return record
+
+
+def _editor_evidence(run_root: Path, facts: list[dict]) -> list[dict]:
+    models = {entry["artifact_id"]: entry for entry in _read_artifacts_index(run_root).get("artifacts", [])
+              if entry.get("artifact_type") == "model_result"
+              and entry.get("path") == f"model_results/{entry.get('artifact_id')}.json"}
+    result = []
+    for fact in facts:
+        metadata = {key: val for key, val in fact.items() if key != "value"}
+        origin = fact.get("source") or {}
+        ref = origin.get("result_ref", "")
+        if origin.get("run_id") == run_root.name and isinstance(ref, str) and ref.startswith("model_results:"):
+            model = models.get(ref.removeprefix("model_results:"))
+            if model:
+                metadata["registered_model"] = {key: model[key] for key in ("artifact_id", "sha256", "path")}
+        result.append({"id": fact["id"], "field": fact.get("field", ""), "label": fact.get("label") or fact["id"],
+                       "value": fact.get("value"), "metadata": metadata})
+    return result
+
+
+def open_source_document(run_root: Path, kind: str, report_id: str, format: str) -> dict:
+    record = _source_document_record(run_root, kind, report_id)
+    revision = next((r for r in list_source_revisions(run_root, kind, report_id) if r["format"] == format), None)
+    fingerprint = _edition_fingerprint(record)
+    if revision and revision["source_fingerprint"] != fingerprint:
+        raise _error("REPORT_SOURCE_CONFLICT", "This source edition refers to a different evidence snapshot.", 409)
+    if revision:
+        source = revision["source"]
+    elif format == "tex":
+        source = initial_report_source(_edition_assets(run_root, kind, record, "tex"))
+    elif format == "html":
+        source = _edition_assets(run_root, kind, record, "html").decode("utf-8")
+    else:
+        source = record["text"]
+    facts, _ = _included_editor_facts(record)
+    return {"source": source, "fingerprint": fingerprint, "revision": _edition_info(revision) if revision else None,
+            "facts": _editor_evidence(run_root, facts)}
+
+
+def _edition_info(revision: dict) -> dict:
+    return {key: revision[key] for key in ("revision_id", "revision_number", "created_at")}
+
+
+def save_source_document(run_root: Path, kind: str, report_id: str, request: SourceEditionRequest) -> dict:
+    _match_edition(run_root, kind, report_id, request.fingerprint)
+    return _edition_info(save_source_revision(run_root, kind, report_id, request.format, request.source,
+                                              request.parent_revision_id, request.request_id, request.fingerprint))
+
+
+def preview_source_pdf(run_root: Path, kind: str, report_id: str, request: TexPreviewRequest) -> bytes:
+    record = _match_edition(run_root, kind, report_id, request.fingerprint)
+    return compile_report_source(request.source, _edition_assets(run_root, kind, record, "tex"))
+
+def export_source_tex(run_root: Path, kind: str, report_id: str, request: TexPreviewRequest) -> bytes:
+    record = _match_edition(run_root, kind, report_id, request.fingerprint)
+    return edited_tex_bundle(request.source, _edition_assets(run_root, kind, record, "tex"))
+
+
+def review_source_citations(run_root: Path, kind: str, report_id: str, request: TexPreviewRequest) -> dict:
+    record = _match_edition(run_root, kind, report_id, request.fingerprint)
+    return {"changes": edited_tex_value_changes(request.source, _edition_assets(run_root, kind, record, "tex"))}

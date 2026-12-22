@@ -1,15 +1,16 @@
 """Approved deliverables reuse producer evidence without creating execution receipts."""
 from copy import deepcopy
 from dataclasses import replace
-import asyncio
 import hashlib
 import json
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 import numpy as np
 import pandas as pd
 
+from tests.workflow_fixtures import dependent_step, workflow_step
 from tests.test_agent_completion import fixture as completion_fixture
 from workbench.agent import plans
 from workbench.agent.delivery import delivery_check
@@ -36,9 +37,9 @@ def approved_plan(root, contract, evidence, *, criteria=None, outputs=None, appr
 
 def requirement(operation=None):
     return {'id': 'fit', 'covers': [{'criterion_index': 0}, {'step_id': 'fit', 'output_index': 0}],
-        'operation': operation or {'step_id': 'fit', 'operation_id': 'model.genesis', 'spec': {
+        'operation': operation or workflow_step('fit', 'model.genesis', {
             'model_family': 'ols', 'covariance': 'unadjusted',
-            'branches': [{'branch_id': 'main', 'outcome': 'y', 'predictors': ['x']}]}},
+            'branches': [{'branch_id': 'main', 'outcome': 'y', 'predictors': ['x']}]}),
         'allow_not_applicable': False}
 
 
@@ -154,24 +155,16 @@ def actual_panel(tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sample, '_frame', lambda: frame)
         runtime = sample._Fixture(root)
-    op = {'step_id': 'fit', 'operation_id': 'model.genesis', 'spec': {
+    op = workflow_step('fit', 'model.genesis', {
         'model_family': 'panel_ols', 'entity_col': 'region', 'time_col': 'group', 'covariance': 'clustered',
-        'branches': [{'branch_id': 'main', 'outcome': 'wage', 'predictors': ['x']}]}}
+        'branches': [{'branch_id': 'main', 'outcome': 'wage', 'predictors': ['x']}]})
     alternate = deepcopy(op)
     alternate['step_id'] = 'alternate'
     alternate['spec'].pop('time_col')
-    steps = [op, alternate, {'step_id': 'report', 'operation_id': 'report.compose',
-                            'depends_on': ['fit', 'alternate'], 'spec': {'sections': ['models']}}]
+    steps = [op, alternate, dependent_step('report', 'report.compose', ['fit', 'alternate'], {'sections': ['models']})]
     pending = runtime.propose(steps)
     assert pending['requires_confirmation']
-    proposal = runtime.orchestrator.proposal_store.latest_revision(pending['proposal']['proposal_id'])
-    record = runtime.orchestrator.confirm_proposal(proposal.proposal_id, revision=proposal.revision,
-        fingerprint=proposal.fingerprint, actor_type='user', current_context_fingerprint=sample.FINGERPRINT,
-        current_active_head_run_id=runtime.run_id)
-    completed = asyncio.run(runtime.orchestrator.execute_confirmed_operation(record.record_id,
-        project_root=runtime.project_root, current_context_fingerprint=sample.FINGERPRINT,
-        current_active_head_run_id=runtime.run_id))
-    assert completed.status == 'completed', completed.error
+    completed = runtime.confirm(pending)
     # Select the actual registered model with its producer-owned workflow context.
     model_states = completed.outputs['workflow_state']['steps']
     models = [{'run_id': model_states[key]['model_branches'][0]['run_id'], 'artifact_id': 'panel_ols_1'}
@@ -235,13 +228,14 @@ def test_one_verification_reads_a_shared_record_once_and_rechecks_next_time(actu
          'workflow_step_id': op['step_id'], 'artifacts': [ref]} for op, ref in zip(ops, models)]}
     plan, _ = approved_plan(runtime.project_root, contract, evidence)
     counts = {'record': 0, 'proposal': 0}
-    for module, kind, identity in [(operation_records, 'record', record_id), (proposals, 'proposal', record.proposal_id)]:
-        original = module.read_jsonl
-        def read(path, *, _original=original, _kind=kind, _identity=identity):
-            if path.stem == _identity:
+    for module, reader, kind, identity in [(operation_records, 'latest', 'record', record_id),
+                                           (proposals, 'iter_jsonl', 'proposal', record.proposal_id)]:
+        original = getattr(module, reader)
+        def read(path, *args, _original=original, _kind=kind, _identity=identity):
+            if Path(path).stem == _identity:
                 counts[_kind] += 1
-            return _original(path)
-        monkeypatch.setattr(module, 'read_jsonl', read)
+            return _original(path, *args)
+        monkeypatch.setattr(module, reader, read)
     for round_number in (1, 2):
         checked = delivery_check(runtime.project_root, plan)['criteria_verification']
         assert checked['status'] == ('partial' if missing_record else 'requirements_met'), checked
@@ -317,13 +311,11 @@ def test_an_empty_legacy_plan_is_disclosed_as_not_machine_checked(tmp_path):
     ('zh', '分析完成。', '已有结果保留。', '批准的计划'),
 ])
 def test_final_publication_discloses_criteria_it_did_not_check(tmp_path, language, claim, kept, label):
-    from workbench.agent.completion import publication
+    from workbench.agent.completion import verification_view
     contract, evidence = completion_fixture(tmp_path)
     plan, _ = approved_plan(tmp_path, contract, evidence)
     checked = delivery_check(tmp_path, plan)
-    rendered = publication(kept + '\n' + claim, checked, language)
-    assert kept in rendered and claim in rendered
-    assert ('not checked one by one' in rendered) or ('没有逐条机器核对' in rendered)
+    assert verification_view(checked)['criteria_not_checked'] is True
 
 
 @pytest.fixture(scope='module')
@@ -336,32 +328,24 @@ def symbolic_products(tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sample, '_frame', lambda: frame)
         runtime = sample._Fixture(tmp_path_factory.mktemp('criteria-symbolic'))
-    fit = {'step_id': 'fit', 'operation_id': 'model.genesis', 'spec': {
+    fit = workflow_step('fit', 'model.genesis', {
         'model_family': 'ols', 'covariance': 'robust',
-        'branches': [{'branch_id': 'main', 'outcome': 'wage', 'predictors': ['x', 'z']}]}}
-    describe = {'step_id': 'explore', 'operation_id': 'statistical.explore', 'spec': {
-        'operation': 'summarize_detail', 'selected_columns': ['x', 'z'], 'options': {}}}
+        'branches': [{'branch_id': 'main', 'outcome': 'wage', 'predictors': ['x', 'z']}]})
+    describe = workflow_step('explore', 'statistical.explore', {
+        'operation': 'summarize_detail', 'selected_columns': ['x', 'z'], 'options': {}})
     fit['depends_on'] = ['explore']
-    subset = {'step_id': 'subset', 'operation_id': 'data.subset', 'spec': {
+    subset = workflow_step('subset', 'data.subset', {
         'columns': ['row', 'x', 'z', 'wage'],
-        'filters': [{'column': 'row', 'op': 'not_in', 'value': [0, 1, 2]}]}}
+        'filters': [{'column': 'row', 'op': 'not_in', 'value': [0, 1, 2]}]})
     alternate = deepcopy(fit)
     alternate['step_id'] = 'alternate'
     alternate['spec']['source'] = {'from_step': 'subset', 'output': 'produced_dataset'}
-    test = {'step_id': 'joint', 'operation_id': 'model.joint_f_test', 'depends_on': ['alternate', 'explore'], 'spec': {
+    test = dependent_step('joint', 'model.joint_f_test', ['alternate', 'explore'], {
         'branch_id': 'main', 'term_selectors': [{'kind': 'linear', 'column': 'x'}],
-        'source': {'from_step': 'subset', 'output': 'produced_dataset'}}}
-    report = {'step_id': 'report', 'operation_id': 'report.compose',
-              'depends_on': ['fit', 'alternate', 'joint'], 'spec': {'sections': ['models']}}
+        'source': {'from_step': 'subset', 'output': 'produced_dataset'}})
+    report = dependent_step('report', 'report.compose', ['fit', 'alternate', 'joint'], {'sections': ['models']})
     pending = runtime.propose([describe, fit, subset, alternate, test, report])
-    proposal = runtime.orchestrator.proposal_store.latest_revision(pending['proposal']['proposal_id'])
-    record = runtime.orchestrator.confirm_proposal(proposal.proposal_id, revision=proposal.revision,
-        fingerprint=proposal.fingerprint, actor_type='user', current_context_fingerprint=sample.FINGERPRINT,
-        current_active_head_run_id=runtime.run_id)
-    record = asyncio.run(runtime.orchestrator.execute_confirmed_operation(record.record_id,
-        project_root=runtime.project_root, current_context_fingerprint=sample.FINGERPRINT,
-        current_active_head_run_id=runtime.run_id))
-    assert record.status == 'completed', record.error
+    record = runtime.confirm(pending)
     state = record.outputs['workflow_state']['steps']
     references = {}
     for step_id in ['fit', 'alternate']:
@@ -414,7 +398,10 @@ def test_symbolic_source_joint_f_and_report_reuse_real_products_after_restart(sy
 
 @pytest.mark.parametrize('change,reason', [
     ('upstream_spec', 'upstream_scientific_spec_changed'),
+    ('upstream_type', 'upstream_scientific_spec_changed'),
+    ('upstream_float', 'upstream_scientific_spec_changed'),
     ('source_identity', 'model_input_source_unverified'),
+    ('source_alias', 'produced_dataset_unverified'),
     ('source_sha', 'produced_dataset_unverified'),
     ('missing_binding', 'produced_dataset_unverified'),
     ('branch', 'model_branch_ambiguous'),
@@ -435,11 +422,13 @@ def test_symbolic_binding_rejects_changed_or_missing_provenance(symbolic_product
     plan = symbolic_plan(symbolic_products)
     changed = deepcopy(record.outputs)
     states = changed['workflow_state']['steps']
-    if change == 'upstream_spec':
+    if change.startswith('upstream_'):
         def revise(contract, evidence):
-            next(d for d in contract['requirements'] if d['id'] == 'subset')['operation']['spec']['filters'][0]['value'] = [0, 1]
+            step = next(d for d in contract['requirements'] if d['id'] == 'subset')['operation']
+            values = {'upstream_spec': [0, 1], 'upstream_type': [False, 1, 2], 'upstream_float': [0.0, 1, 2]}
+            step['spec']['filters'][0]['value'] = values[change]
         plan = symbolic_plan(symbolic_products, revise)
-    elif change == 'source_identity':
+    elif change in {'source_identity', 'source_alias'}:
         # Same bytes under another registered identity cannot replace the
         # exact source the model's persisted input declaration names.
         from workbench.artifacts import read_json, register_artifact
@@ -447,7 +436,12 @@ def test_symbolic_binding_rejects_changed_or_missing_provenance(symbolic_product
         index = root / 'artifacts_index.json'
         original = index.read_bytes()
         entry = next(a for a in read_json(index)['artifacts'] if a['artifact_id'] == refs['subset']['artifact_id'])
-        register_artifact(root, 'same_bytes_other_source', root / entry['path'], 'derived_data', 'fixture', entry['inputs'])
+        original_path = root / entry['path']
+        path = original_path
+        if change == 'source_identity':
+            path = original_path.with_name('duplicate-' + original_path.name)
+            path.write_bytes(original_path.read_bytes())
+        register_artifact(root, 'same_bytes_other_source', path, 'derived_data', 'fixture', entry['inputs'])
         states['subset']['produced_dataset']['artifact_id'] = 'same_bytes_other_source'
         states['subset']['artifact_ids'].append('same_bytes_other_source')
     elif change == 'source_sha':
@@ -492,7 +486,7 @@ def test_symbolic_binding_rejects_changed_or_missing_provenance(symbolic_product
         assert checked['status'] == 'partial', checked
         assert any(reason in row['reason'] for row in checked['requirements']), checked
     finally:
-        if change == 'source_identity':
+        if change in {'source_identity', 'source_alias'}:
             index.write_bytes(original)
 
 

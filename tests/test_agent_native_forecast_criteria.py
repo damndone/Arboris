@@ -1,12 +1,11 @@
 from dataclasses import replace
-import asyncio
 import json
 
 import pandas as pd
 import pytest
 
 from tests.test_agent_execution_modes import _with_authority_runner
-from tests.test_read_only_analysis import FINGERPRINT, _Fixture
+from tests.test_read_only_analysis import _Fixture
 from workbench.agent.completion import source_receipt
 from workbench.agent.delivery import delivery_check
 from workbench.agent.plan_control import PlanControl
@@ -22,19 +21,6 @@ def forecast_frame():
     if not manifest_path(default_output(_MODULE)).is_file():
         pytest.skip("build with native/time_series/build.py to exercise forecast criteria")
     return pd.DataFrame({"t": range(120), "y": [i / 2 + i % 3 for i in range(120)]})
-
-
-def confirm_ask(fixture, receipt):
-    assert receipt['requires_confirmation'], receipt
-    proposal = receipt['proposal']
-    confirmed = fixture.orchestrator.confirm_proposal(
-        proposal['proposal_id'], revision=proposal['revision'], fingerprint=proposal['fingerprint'],
-        actor_type='user', current_context_fingerprint=FINGERPRINT, current_active_head_run_id=fixture.run_id,
-    )
-    return asyncio.run(fixture.orchestrator.execute_confirmed_operation(
-        confirmed.record_id, project_root=fixture.project_root, current_context_fingerprint=FINGERPRINT,
-        current_active_head_run_id=fixture.run_id,
-    ))
 
 
 @pytest.mark.parametrize('case,reason', [
@@ -62,7 +48,7 @@ def test_approved_native_forecast_verifies_exact_delivery(tmp_path, monkeypatch,
         diagnostic = {'step_id': 'lag_diagnostic', 'operation_id': 'time_series.correlogram',
                       'spec': {'input_mode': 'frame', 'column_bindings': {'time_col': 't', 'outcome': 'y'},
                                'options': {'max_lag': 24}}}
-        earlier = confirm_ask(fixture, fixture.propose([diagnostic]))
+        earlier = fixture.confirm(fixture.propose([diagnostic]))
         assert earlier.status == 'completed'
     options = {'ar_order': 0, 'differences': 1, 'ma_order': 0, 'deterministic': 'none',
                'forecast_periods': 6, 'holdout_periods': 40, 'confidence_level': .9}
@@ -88,7 +74,7 @@ def test_approved_native_forecast_verifies_exact_delivery(tmp_path, monkeypatch,
     receipt = fixture.propose([submitted])
     if retrospective:
         assert receipt['requires_confirmation'] and not authorities
-        record = confirm_ask(fixture, receipt)
+        record = fixture.confirm(receipt)
         assert record.status == 'completed' and record.execution['research_specification']['reason'] == 'criteria_not_fixed'
         [executed] = fixture.orchestrator.context_provider.executed_workflow_results(record)
         control.approve(fixture.orchestrator.plan_store.current('chain-session').version)

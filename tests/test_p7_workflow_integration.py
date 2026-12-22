@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pandas as pd
 
+from tests.workflow_fixtures import workflow_step
+from tests.operation_request_fixtures import node_conditions
 from workbench.lineage.run_inputs import write_run_inputs
 from workbench.lineage.upload_store import store_upload_bytes
 from tests.test_p7_adoption_calls import _cases, _hurdle_negative_binomial_success_case
@@ -29,25 +31,63 @@ def _compile_p7(
     return compile_workflow(
         workflow_id=workflow_id,
         target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
-        preconditions={
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": "sha256:p7-runtime-source",
-            "active_head_run_id": run_id,
-            "owner_resolution": "single_candidate",
-        },
+        preconditions=node_conditions(
+            "node-operation-context/v1", "sha256:p7-runtime-source", run_id, "single_candidate",
+        ),
         steps=[
-            {
-                "step_id": "categorical_association",
-                "operation_id": "categorical.cramers_v",
-                "spec": {
-                    "input_mode": "typed",
-                    "column_bindings": {"row": "row", "column": "column"},
-                    "options": {"correction": False},
-                },
-            }
+            workflow_step("categorical_association", "categorical.cramers_v", {
+                "input_mode": "typed",
+                "column_bindings": {"row": "row", "column": "column"},
+                "options": {"correction": False},
+            })
         ],
         available_columns=list(frame.columns),
     )
+
+
+def test_pack_consumes_one_normalized_request_and_rechecks_each_frame(tmp_path, monkeypatch):
+    from dataclasses import replace
+    import pytest
+    from workbench.agent.workflow import WorkflowExecutionError
+    from workbench.research_contracts import workflow_compilation
+    from workbench.services.operation_catalog import check_workflow_inputs
+    from workbench.services.pack_registry import p7_pack_registry
+
+    op = p7_pack_registry.get("categorical.cramers_v")
+    normalized, seen, executed = [], [], []
+
+    def normalize(request):
+        normalized.append(request["options"]["correction"])
+        return dict(op.validate_request(request), options=dict(request["options"]))
+
+    def check(frame, request):
+        seen.append(request)
+        op.validate_frame_request(frame, request)
+
+    def execute(frame, request):
+        executed.append(request)
+        return op.execute(frame, request)
+
+    monkeypatch.setitem(p7_pack_registry._by_id, op.operation_id,
+                        replace(op, validate_request=normalize, validate_frame_request=check, execute=execute))
+    frame = pd.DataFrame({"row": list("aaaabbbb"), "column": list("xxxyxyyy")})
+    project, run_id, artifact = _source_project(tmp_path, frame)
+    with workflow_compilation():
+        draft = _compile_p7((run_id, artifact), frame)
+        check_workflow_inputs(draft.steps, frame, [])
+        state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
+        assert state.status == "completed", state.steps["categorical_association"].error
+        replaced = replace(op, validate_request=lambda request: dict(request, options={"correction": True}))
+        def change_frame_policy(frame, request):
+            request["options"]["correction"] = True
+
+        for changed in (replaced, replace(op, validate_frame_request=change_frame_policy)):
+            monkeypatch.setitem(p7_pack_registry._by_id, op.operation_id, changed)
+            with pytest.raises(WorkflowExecutionError, match="review"):
+                build_workflow_step_executor(project, draft)(draft.steps[0], {})
+    assert len(executed) == 1 and executed[0] is seen[1], "Execute the request that passed the live frame check"
+    assert normalized == [False] and len(seen) == 2, "Share request checks while rechecking each live frame"
+    assert draft.steps[0].spec["options"] == {"correction": False}
 
 
 def test_p7_step_uses_generic_runtime_and_persists_provenance(tmp_path) -> None:
@@ -101,12 +141,11 @@ def test_real_matching_result_satisfies_only_its_own_source_bound_estimand(tmp_p
                if key not in {'treatment_column', 'outcome_column', 'covariate_columns', 'id_column'}}
     draft = compile_workflow(workflow_id='matching-target',
         target={'run_id': run_id, 'node_ref': 'stage:source', 'artifact_id': source_id},
-        preconditions={'context_version': 'node-operation-context/v1', 'context_fingerprint': 'sha256:target',
-                       'active_head_run_id': run_id, 'owner_resolution': 'single_candidate'},
-        steps=[{'step_id': 'match', 'operation_id': 'matching.att', 'spec': {
-            'input_mode': 'frame', 'column_bindings': {'treatment': 'treated', 'outcome': 'outcome',
-                                                     'covariates': ['x', 'z'], 'id': 'unit'},
-            'options': options}}], available_columns=list(frame.columns))
+        preconditions=node_conditions('node-operation-context/v1', 'sha256:target', run_id, 'single_candidate'),
+        steps=[workflow_step('match', 'matching.att', {
+        'input_mode': 'frame', 'column_bindings': {'treatment': 'treated', 'outcome': 'outcome',
+                                                 'covariates': ['x', 'z'], 'id': 'unit'},
+        'options': options})], available_columns=list(frame.columns))
     state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
     assert state.status == 'completed', state.steps['match'].error
     contract = {'scope': 'question', 'playbooks': [],
@@ -144,7 +183,7 @@ def test_p7_failed_result_fails_workflow_instead_of_false_success(
         operation_id=operation_id,
         pack_family=real_operation.pack_family,
         validate=lambda request: request,
-        preflight=lambda _frame, request: request,
+        preflight=lambda _frame, request, *, revision: request,
         extract_columns=real_operation.extract_columns,
         execute=lambda _frame, _request: failed_result,
         validate_result=lambda _result: None,
@@ -224,30 +263,23 @@ def test_runtime_preflight_refuses_an_impossible_p7_request_before_execution(
             "node_ref": "stage:source",
             "artifact_id": artifact_id,
         },
-        preconditions={
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": "sha256:p7-runtime-preflight",
-            "active_head_run_id": run_id,
-            "owner_resolution": "single_candidate",
-        },
+        preconditions=node_conditions(
+            "node-operation-context/v1", "sha256:p7-runtime-preflight", run_id, "single_candidate",
+        ),
         steps=[
-            {
-                "step_id": step_id,
-                "operation_id": operation_id,
-                "spec": {
-                    "input_mode": "typed",
-                    "column_bindings": {
-                        "outcomes": ["treated_sc", "d1", "d2", "d3"]
-                    },
-                    "options": {
-                        "treated_unit": "treated_sc",
-                        "donor_pool": ["d1", "d2", "d3"],
-                        "periods": [0, 1, 2, 3, 4, 5],
-                        "pre_periods": [0, 1, 2],
-                        "post_periods": [3, 4, 5],
-                    },
+            workflow_step(step_id, operation_id, {
+                "input_mode": "typed",
+                "column_bindings": {
+                    "outcomes": ["treated_sc", "d1", "d2", "d3"]
                 },
-            }
+                "options": {
+                    "treated_unit": "treated_sc",
+                    "donor_pool": ["d1", "d2", "d3"],
+                    "periods": [0, 1, 2, 3, 4, 5],
+                    "pre_periods": [0, 1, 2],
+                    "post_periods": [3, 4, 5],
+                },
+            })
         ],
         available_columns=list(frame.columns),
     )
@@ -327,22 +359,15 @@ def test_every_registered_p7_operation_completes_through_compiled_workflow(tmp_p
         draft = compile_workflow(
             workflow_id=f"wf-p7-{step_id}",
             target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
-            preconditions={
-                "context_version": "node-operation-context/v1",
-                "context_fingerprint": f"sha256:p7-{step_id}",
-                "active_head_run_id": run_id,
-                "owner_resolution": "single_candidate",
-            },
+            preconditions=node_conditions(
+                "node-operation-context/v1", f"sha256:p7-{step_id}", run_id, "single_candidate",
+            ),
             steps=[
-                {
-                    "step_id": step_id,
-                    "operation_id": operation_id,
-                    "spec": {
-                        "input_mode": request["input_mode"],
-                        "column_bindings": request["column_bindings"],
-                        "options": request["options"],
-                    },
-                }
+                workflow_step(step_id, operation_id, {
+                    "input_mode": request["input_mode"],
+                    "column_bindings": request["column_bindings"],
+                    "options": request["options"],
+                })
             ],
             available_columns=list(source_frame.columns),
         )
@@ -400,22 +425,16 @@ def test_hurdle_negative_binomial_success_fixture_completes_generic_workflow(
     draft = compile_workflow(
         workflow_id="wf-p7-hurdle-negative-binomial-success",
         target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
-        preconditions={
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": "sha256:p7-hurdle-negative-binomial-success",
-            "active_head_run_id": run_id,
-            "owner_resolution": "single_candidate",
-        },
+        preconditions=node_conditions(
+            "node-operation-context/v1", "sha256:p7-hurdle-negative-binomial-success", run_id,
+            "single_candidate",
+        ),
         steps=[
-            {
-                "step_id": step_id,
-                "operation_id": operation_id,
-                "spec": {
-                    "input_mode": request["input_mode"],
-                    "column_bindings": request["column_bindings"],
-                    "options": request["options"],
-                },
-            }
+            workflow_step(step_id, operation_id, {
+                "input_mode": request["input_mode"],
+                "column_bindings": request["column_bindings"],
+                "options": request["options"],
+            })
         ],
         available_columns=list(frame.columns),
     )
@@ -469,36 +488,25 @@ def test_p7_step_composes_with_model_genesis_in_one_workflow(tmp_path) -> None:
     draft = compile_workflow(
         workflow_id="wf-p7-with-model-genesis",
         target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
-        preconditions={
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": "sha256:p7-model-composition",
-            "active_head_run_id": run_id,
-            "owner_resolution": "single_candidate",
-        },
+        preconditions=node_conditions(
+            "node-operation-context/v1", "sha256:p7-model-composition", run_id, "single_candidate",
+        ),
         steps=[
-            {
-                "step_id": "association",
-                "operation_id": "categorical.cramers_v",
-                "spec": {
-                    "input_mode": "typed",
-                    "column_bindings": {"row": "row", "column": "column"},
-                    "options": {"correction": False},
-                },
-            },
-            {
-                "step_id": "estimate",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "ols",
-                    "branches": [
-                        {
-                            "branch_id": "main",
-                            "outcome": "outcome",
-                            "predictors": ["predictor"],
-                        }
-                    ],
-                },
-            },
+            workflow_step("association", "categorical.cramers_v", {
+                "input_mode": "typed",
+                "column_bindings": {"row": "row", "column": "column"},
+                "options": {"correction": False},
+            }),
+            workflow_step("estimate", "model.genesis", {
+                "model_family": "ols",
+                "branches": [
+                    {
+                        "branch_id": "main",
+                        "outcome": "outcome",
+                        "predictors": ["predictor"],
+                    }
+                ],
+            }),
         ],
         available_columns=list(frame.columns),
     )

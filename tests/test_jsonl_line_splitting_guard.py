@@ -12,10 +12,12 @@ from __future__ import annotations
 import ast
 import json
 import sys
+
+import pytest
 from pathlib import Path
 
 from workbench import analysis_ledger
-from workbench.jsonl_store import jsonl_lines, read_jsonl
+from workbench.jsonl_store import append_jsonl_atomic, jsonl_lines, read_jsonl
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -66,3 +68,62 @@ def test_stores_read_back_records_with_unicode_separators(tmp_path):
     ledger.parent.mkdir(parents=True)
     ledger.write_text(line, encoding="utf-8")
     assert analysis_ledger.read(tmp_path) == [record]
+
+
+@pytest.mark.parametrize("tail", [b'{"x":\n', b'[]\r\n \n', b'{"x":1,"x":2}\r', b'{} {}\n', b'{"x":NaN}\n'])
+def test_invalid_final_object_never_becomes_committed_history(tmp_path, tail):
+    path = tmp_path / "store"
+    path.write_bytes(b'{}\n' + tail)
+    with pytest.raises(ValueError):
+        append_jsonl_atomic(path, {"more": 1})
+    assert path.read_bytes() == b'{}\n' + tail
+
+
+@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to"])
+@pytest.mark.parametrize("name", ["store", ".store.lock"])
+def test_journal_refuses_shared_history_and_lock(tmp_path, name, link):
+    source = tmp_path / "other"
+    source.write_bytes(b"{}\n")
+    getattr(tmp_path / name, link)(source)
+    with pytest.raises(OSError):
+        append_jsonl_atomic(tmp_path / "store", {"secret": 1})
+    assert source.read_bytes() == b"{}\n"
+
+
+def test_journal_preserves_unterminated_legacy_row_and_refuses_nonfinite_updates(tmp_path):
+    path = tmp_path / "store"
+    first = {"text": SEPARATORS * 1500, "n": 2**70}
+    data = json.dumps(first, ensure_ascii=False).encode()
+    path.write_bytes(data)
+    for _ in range(2):
+        append_jsonl_atomic(path, {})
+    with pytest.raises(ValueError):
+        append_jsonl_atomic(path, {"value": float("nan")})
+    assert path.read_bytes() == data + b"\n{}\n{}\n"
+    assert read_jsonl(path) == [first, {}, {}]
+
+
+def test_readers_see_complete_old_or_new_rows_during_publication(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from workbench.native_research_runtime import latest
+
+    path = tmp_path / "store"
+    sync = Barrier(2, timeout=5)
+    def put(n):
+        append_jsonl_atomic(path, {"record_type": "state", "i": n, "items": [n] * 100})
+
+    def advance():
+        for i in range(1, 17):
+            sync.wait()
+            put(i)
+
+    put(0)
+    with ThreadPoolExecutor(1) as pool:
+        work = pool.submit(advance)
+        for i in range(1, 17):
+            sync.wait()
+            row, _ = latest(path, "state")
+            assert row["i"] in (i - 1, i) and row["items"] == [row["i"]] * 100
+        work.result()
+    assert [r["i"] for r in read_jsonl(path)] == list(range(17))

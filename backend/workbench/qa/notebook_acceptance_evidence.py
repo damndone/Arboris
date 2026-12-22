@@ -22,7 +22,7 @@ from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from ..contracts.common.errors import OperationValidationError
-from workbench.agent.workflow_contracts import validate_workflow_steps
+from workbench.contracts.workflow.graph import validate_workflow_steps
 from workbench.qa.p7_acceptance import CompletionAuthority, CompletionEvidence
 from workbench.qa.witness import (
     BrowserWitnessAttestation,

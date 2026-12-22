@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tests.workflow_fixtures import model_branch, workflow_step
 from workbench.agent.workflow_contracts import validate_model_genesis_spec, validate_workflow_steps
 from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS, ModelFamilyContract
 import pytest
@@ -8,7 +9,7 @@ import pytest
 def _ols_spec(**overrides: object) -> dict[str, object]:
     return {
         "model_family": "ols",
-        "branches": [{"branch_id": "main", "outcome": "y", "predictors": ["x"]}],
+        "branches": [model_branch("main", "y", ["x"])],
         **overrides,
     }
 
@@ -57,7 +58,7 @@ def _v186_model_spec(model_family: str, model_options: dict[str, object]) -> dic
     return {
         "model_family": model_family,
         "model_options": model_options,
-        "branches": [{"branch_id": "main", "outcome": "y", "predictors": ["x"]}],
+        "branches": [model_branch("main", "y", ["x"])],
     }
 
 
@@ -115,13 +116,9 @@ def test_v186_model_family_rejects_options_owned_by_another_family(
 def test_model_genesis_workflow_schema_admits_declared_model_options() -> None:
     steps = validate_workflow_steps(
         [
-            {
-                "step_id": "fit-main",
-                "operation_id": "model.genesis",
-                "spec": _v186_model_spec(
+            workflow_step("fit-main", "model.genesis", _v186_model_spec(
                     "survival_cox", {"event_column": "event"}
-                ),
-            }
+                ))
         ]
     )
 

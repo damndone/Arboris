@@ -15,7 +15,7 @@ from ..api_errors import ERROR_INVALID_PATH, WorkbenchAPIError
 from ..config import load_config
 from ..engine.capabilities import build_capabilities
 from ..lineage.upload_store import store_upload_bytes
-from ..projects import create_project
+from ..project_creation import ProjectRequestError, run_project_create, validate_project_request
 from ..repository.run_repository import _resolve_project_runs_dir
 from ..services.run_service import _read_upload_bytes
 from ..services.system_appearance import detect_system_appearance
@@ -50,55 +50,11 @@ def system_appearance_endpoint() -> SystemAppearance:
 
 @router.post("/projects")
 def create_project_endpoint(request: ProjectRequest) -> ProjectCreated:
-    parent_raw = request.parent.strip()
-    name = request.name.strip()
-    if not parent_raw:
-        raise WorkbenchAPIError(
-            status_code=422,
-            code=ERROR_INVALID_PATH,
-            message="Project parent path is required.",
-            details={"field": "parent"},
-        )
-    if not name:
-        raise WorkbenchAPIError(
-            status_code=422,
-            code=ERROR_INVALID_PATH,
-            message="Project name is required.",
-            details={"field": "name"},
-        )
-    if "/" in name or "\\" in name:
-        raise WorkbenchAPIError(
-            status_code=422,
-            code=ERROR_INVALID_PATH,
-            message="Project name must not contain path separators.",
-            details={"field": "name"},
-        )
-    if name in {".", ".."}:
-        # `parent / ".."` escapes the parent: create_project mkdirs with
-        # exist_ok=True and writes project.yaml/config.yml unconditionally,
-        # so it would scaffold project files into an arbitrary existing dir.
-        raise WorkbenchAPIError(
-            status_code=422,
-            code=ERROR_INVALID_PATH,
-            message="Project name must be a real directory name.",
-            details={"field": "name"},
-        )
-    parent = Path(parent_raw).expanduser()
-    if not parent.is_absolute():
-        raise WorkbenchAPIError(
-            status_code=422,
-            code=ERROR_INVALID_PATH,
-            message="Project parent path must be absolute.",
-            details={"field": "parent", "parent": parent_raw},
-        )
     try:
-        project = create_project(parent, name)
-    except OSError as exc:
+        project = run_project_create(validate_project_request(request.parent, request.name))
+    except ProjectRequestError as exc:
         raise WorkbenchAPIError(
-            status_code=422,
-            code=ERROR_INVALID_PATH,
-            message="Cannot create project at parent path.",
-            details={"parent": str(parent), "reason": str(exc)},
+            status_code=422, code=ERROR_INVALID_PATH, message=exc.message, details=exc.details,
         ) from exc
     return {"project_root": str(project.root)}
 

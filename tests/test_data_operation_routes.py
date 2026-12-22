@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pandas as pd
 from fastapi.testclient import TestClient
 
 from tests.test_data_column_cast import _source_project
+from tests.operation_request_fixtures import project_request
 from workbench.app import app
 
 
@@ -33,11 +35,8 @@ def test_column_cast_routes_preview_confirm_and_reload_readback(tmp_path: Path) 
     )
 
     with TestClient(app) as client:
-        preview_response = client.post(
-            "/data-operations/column-cast/preview",
-            params={"project_root": str(project)},
-            json=_request(run_id, artifact_id),
-        )
+        preview_response = project_request(
+            client.post, "/data-operations/column-cast/preview", project, _request(run_id, artifact_id))
         assert preview_response.status_code == 200
         preview = preview_response.json()["preview"]
         assert preview["status"] == "ready"
@@ -45,20 +44,17 @@ def test_column_cast_routes_preview_confirm_and_reload_readback(tmp_path: Path) 
         assert preview["before_dtype"] == "int64"
         assert preview["after_dtype"].startswith("string")
 
-        confirm_response = client.post(
-            "/data-operations/column-cast/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id),
-                "preview_fingerprint": preview["fingerprint"],
-                "session_id": "agent_data_ui",
-            },
-        )
+        confirm_response = project_request(client.post, "/data-operations/column-cast/confirm", project, {
+            **_request(run_id, artifact_id),
+            "preview_fingerprint": preview["fingerprint"],
+            "session_id": "agent_data_ui",
+        })
         assert confirm_response.status_code == 200
         operation = confirm_response.json()["operation"]
         assert operation["operation_id"] == "data.column.cast"
         assert operation["actor_type"] == "human_ui"
         assert operation["status"] == "completed"
+        assert not (project / "workbench/agent-sessions/agent_main.meta.json").exists()
 
         readback = client.get(
             f"/data-operations/column-cast/{operation['record_id']}",
@@ -68,7 +64,9 @@ def test_column_cast_routes_preview_confirm_and_reload_readback(tmp_path: Path) 
         assert readback.json()["operation"]["record_id"] == operation["record_id"]
 
 
-def test_feature_recipe_routes_preview_confirm_and_expose_typed_child(tmp_path: Path) -> None:
+def test_feature_recipe_routes_preview_confirm_and_expose_typed_child(tmp_path: Path, monkeypatch) -> None:
+    from workbench.data_operations import recipes
+
     project, run_id, artifact_id = _source_project(
         tmp_path,
         pd.DataFrame({"x": [2.0, 3.0], "z": [4.0, 5.0]}),
@@ -84,26 +82,28 @@ def test_feature_recipe_routes_preview_confirm_and_expose_typed_child(tmp_path: 
         "parameters": {"left": "x", "right": "z"},
     }
     with TestClient(app) as client:
-        preview_response = client.post(
-            "/data-operations/feature-recipe/preview",
-            params={"project_root": str(project)},
-            json=request,
-        )
+        preview_response = project_request(
+            client.post, "/data-operations/feature-recipe/preview", project, request)
         assert preview_response.status_code == 200
         preview = preview_response.json()["preview"]
         assert preview["status"] == "ready"
         assert "xz" in preview["output_columns"]
+        execute = Mock(wraps=recipes.apply_feature_recipe)
+        monkeypatch.setattr(recipes, "apply_feature_recipe", execute)
         confirm_response = client.post(
             "/data-operations/feature-recipe/confirm",
             params={"project_root": str(project)},
             json={**request, "preview_fingerprint": preview["fingerprint"]},
         )
     assert confirm_response.status_code == 200
+    assert execute.call_count == 1, "Use the checked output during HTTP confirmation"
     effect = confirm_response.json()["effect"]
     assert effect["child_node_id"].startswith("feature-recipe:")
 
 
-def test_data_transform_routes_preview_confirm_subset(tmp_path: Path) -> None:
+def test_data_transform_routes_preview_confirm_subset(tmp_path: Path, monkeypatch) -> None:
+    from workbench.data_operations import transforms
+
     project, run_id, artifact_id = _source_project(
         tmp_path,
         pd.DataFrame({"id": [1, 2], "value": [10, 20], "drop": [0, 1]}),
@@ -116,20 +116,19 @@ def test_data_transform_routes_preview_confirm_subset(tmp_path: Path) -> None:
         "parameters": {"columns": ["id", "value"], "equals": {"id": 2}},
     }
     with TestClient(app) as client:
-        preview_response = client.post(
-            "/data-operations/transform/preview",
-            params={"project_root": str(project)},
-            json=request,
-        )
+        preview_response = project_request(client.post, "/data-operations/transform/preview", project, request)
         assert preview_response.status_code == 200
         preview = preview_response.json()["preview"]
         assert preview["row_count_after"] == 1
+        execute = Mock(wraps=transforms._execute_data_transform)
+        monkeypatch.setattr(transforms, "_execute_data_transform", execute)
         confirm_response = client.post(
             "/data-operations/transform/confirm",
             params={"project_root": str(project)},
             json={**request, "preview_fingerprint": preview["fingerprint"]},
         )
     assert confirm_response.status_code == 200
+    assert execute.call_count == 1, "Use the checked output during HTTP confirmation"
     assert confirm_response.json()["effect"]["child_node_id"].startswith("data-subset:")
 
 
@@ -152,6 +151,10 @@ def test_column_cast_context_resolves_existing_columns_from_dataset_node(tmp_pat
     context = response.json()
     assert context["source_artifact_id"] == artifact_id
     assert context["source_node_id"] == "stage:source"
+    missing = TestClient(app).get("/data-operations/column-cast/context", params={
+        "project_root": str(project), "source_run_id": run_id, "source_node_id": "missing"})
+    assert missing.status_code == 422
+    assert missing.json()["error"]["details"]["operation_id"] == "data.column.cast"
     assert context["columns"] == [
         {"name": "age", "dtype": "int64"},
         {"name": "name", "dtype": "str"},
@@ -165,23 +168,16 @@ def test_column_cast_confirm_fails_closed_when_preview_is_stale(tmp_path: Path) 
     )
 
     with TestClient(app) as client:
-        preview_response = client.post(
-            "/data-operations/column-cast/preview",
-            params={"project_root": str(project)},
-            json=_request(run_id, artifact_id),
-        )
+        preview_response = project_request(
+            client.post, "/data-operations/column-cast/preview", project, _request(run_id, artifact_id))
         preview = preview_response.json()["preview"]
         source_path = project / "runs" / run_id / "data.csv"
         source_path.write_text(source_path.read_text() + "12\n", encoding="utf-8")
 
-        response = client.post(
-            "/data-operations/column-cast/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id),
-                "preview_fingerprint": preview["fingerprint"],
-            },
-        )
+        response = project_request(client.post, "/data-operations/column-cast/confirm", project, {
+            **_request(run_id, artifact_id),
+            "preview_fingerprint": preview["fingerprint"],
+        })
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "DATA_OPERATION_STALE"
@@ -208,25 +204,18 @@ def test_column_cast_confirm_is_idempotent_for_same_preview(tmp_path: Path) -> N
     )
 
     with TestClient(app) as client:
-        preview = client.post(
-            "/data-operations/column-cast/preview",
-            params={"project_root": str(project)},
-            json=_request(run_id, artifact_id),
-        ).json()["preview"]
+        preview = project_request(
+            client.post, "/data-operations/column-cast/preview", project, _request(run_id, artifact_id)).json()["preview"]
         body = {
             **_request(run_id, artifact_id),
             "preview_fingerprint": preview["fingerprint"],
         }
-        first = client.post(
-            "/data-operations/column-cast/confirm",
-            params={"project_root": str(project)},
-            json=body,
-        ).json()["operation"]
-        second = client.post(
-            "/data-operations/column-cast/confirm",
-            params={"project_root": str(project)},
-            json=body,
-        ).json()["operation"]
+        first = project_request(client.post, "/data-operations/column-cast/confirm", project, body).json()["operation"]
+        second = project_request(client.post, "/data-operations/column-cast/confirm", project, body).json()["operation"]
+
+        foreign = client.post("/data-operations/column-cast/confirm", params={"project_root": str(project)},
+                              json={**body, "session_id": "another_session"})
+        assert foreign.status_code == 409, "A preview fingerprint cannot transfer a review to another session"
 
     assert second["record_id"] == first["record_id"]
     assert second["execution"]["bindings"] == first["execution"]["bindings"]
@@ -243,19 +232,12 @@ def test_column_cast_record_readback_by_child_node(tmp_path: Path) -> None:
     )
 
     with TestClient(app) as client:
-        preview = client.post(
-            "/data-operations/column-cast/preview",
-            params={"project_root": str(project)},
-            json=_request(run_id, artifact_id),
-        ).json()["preview"]
-        confirmed = client.post(
-            "/data-operations/column-cast/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id),
-                "preview_fingerprint": preview["fingerprint"],
-            },
-        ).json()["operation"]
+        preview = project_request(
+            client.post, "/data-operations/column-cast/preview", project, _request(run_id, artifact_id)).json()["preview"]
+        confirmed = project_request(client.post, "/data-operations/column-cast/confirm", project, {
+            **_request(run_id, artifact_id),
+            "preview_fingerprint": preview["fingerprint"],
+        }).json()["operation"]
         child_node_id = confirmed["execution"]["bindings"]["data_child_node_id"]
 
         readback = client.get(
@@ -302,14 +284,10 @@ def test_columns_cast_routes_preview_confirm_reload_and_by_child(tmp_path: Path)
         assert pv["status"] == "ready"
         assert [i["column"] for i in pv["items"]] == ["age", "city"]
 
-        confirm = client.post(
-            "/data-operations/columns-cast/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_batch_request(run_id, artifact_id, [("age", "numeric"), ("city", "string")]),
-                "preview_fingerprint": pv["fingerprint"],
-            },
-        )
+        confirm = project_request(client.post, "/data-operations/columns-cast/confirm", project, {
+            **_batch_request(run_id, artifact_id, [("age", "numeric"), ("city", "string")]),
+            "preview_fingerprint": pv["fingerprint"],
+        })
         assert confirm.status_code == 200
         op = confirm.json()["operation"]
         assert op["operation_id"] == "data.columns.cast"
@@ -318,14 +296,10 @@ def test_columns_cast_routes_preview_confirm_reload_and_by_child(tmp_path: Path)
         assert child.startswith("data-casts:")
 
         # idempotent replay -> same record, one derived artifact
-        again = client.post(
-            "/data-operations/columns-cast/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_batch_request(run_id, artifact_id, [("age", "numeric"), ("city", "string")]),
-                "preview_fingerprint": pv["fingerprint"],
-            },
-        ).json()["operation"]
+        again = project_request(client.post, "/data-operations/columns-cast/confirm", project, {
+            **_batch_request(run_id, artifact_id, [("age", "numeric"), ("city", "string")]),
+            "preview_fingerprint": pv["fingerprint"],
+        }).json()["operation"]
         assert again["record_id"] == op["record_id"]
 
         # by-child-node readback resolves the batch record
@@ -354,14 +328,10 @@ def test_columns_cast_confirm_blocks_when_any_column_fails(tmp_path: Path) -> No
             json=_batch_request(run_id, artifact_id, [("age", "numeric"), ("city", "string")]),
         ).json()["preview"]
         assert pv["status"] == "blocked"
-        resp = client.post(
-            "/data-operations/columns-cast/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_batch_request(run_id, artifact_id, [("age", "numeric"), ("city", "string")]),
-                "preview_fingerprint": pv["fingerprint"],
-            },
-        )
+        resp = project_request(client.post, "/data-operations/columns-cast/confirm", project, {
+            **_batch_request(run_id, artifact_id, [("age", "numeric"), ("city", "string")]),
+            "preview_fingerprint": pv["fingerprint"],
+        })
     assert resp.status_code == 422
     assert resp.json()["error"]["code"] == "DATA_OPERATION_BLOCKED"
 

@@ -1,0 +1,253 @@
+{
+  "meta": {
+    "r": "R version 4.6.0 (2026-04-24)",
+    "pcalg": "2.7.12",
+    "bnlearn": "5.3",
+    "synthetic_control_loss": 52.1295712681914,
+    "synthetic_control_iterations": 200000
+  },
+  "results": {
+    "qrdata.006": {
+      "rows": 1691
+    },
+    "qrdata.007": {
+      "dtype": "categorical"
+    },
+    "qrdata.008": {
+      "dtype": "categorical"
+    },
+    "qrdata.009": {
+      "dtype": "numerical"
+    },
+    "qrdata.014": {
+      "sample_skewness": "right skewed",
+      "mean_vs_median": "right skewed"
+    },
+    "qrdata.027": {
+      "chi2_yates": "no",
+      "chi2_plain": "no",
+      "fisher": "no"
+    },
+    "qrdata.028": {
+      "difference": 0.23
+    },
+    "qrdata.031": {
+      "one_value_per_loan": "yes"
+    },
+    "qrdata.032": {
+      "share": 0.61
+    },
+    "qrdata.033": {
+      "share": 0.095
+    },
+    "qrdata.054": {
+      "bins_inside_180_185": 0.69
+    },
+    "qrdata.068": {
+      "margin_scales_with_root_n": "smaller"
+    },
+    "qrdata.070": {
+      "wald_difference_length": 0.006,
+      "raw": 0.00558986843110782,
+      "risk_ratio_log_wald_length": 0.31,
+      "odds_ratio_log_wald_length": 0.313
+    },
+    "qrdata.079": {
+      "success_failure_10": "no"
+    },
+    "qrdata.103": {
+      "new_paired": 1.63,
+      "used_paired": 2.65
+    },
+    "qrdata.104": {
+      "new_paired": 2.2,
+      "used_paired": 4.6
+    },
+    "qrdata.106": {
+      "new_paired": 0.33,
+      "used_paired": 6.88,
+      "new_raw": 0.334064148598324
+    },
+    "qrdata.108": {
+      "paired_two_sided": 0.019
+    },
+    "qrdata.109": {
+      "paired_one_sided": "Type 1 Error"
+    },
+    "qrdata.110": {
+      "paired_interval": "no"
+    },
+    "qrdata.116": {
+      "pcalg_g2": "a pair column is absent or constant",
+      "bnlearn_pc_stable": "a pair column is absent or constant",
+      "pcalg_g2_path": "a pair column is absent or constant",
+      "bnlearn_pc_stable_path": "a pair column is absent or constant"
+    },
+    "qrdata.122": {
+      "pcalg_g2": "C",
+      "bnlearn_pc_stable": "C",
+      "pcalg_g2_path": "C",
+      "bnlearn_pc_stable_path": "C"
+    },
+    "qrdata.171": {
+      "pcalg_g2": "B",
+      "bnlearn_pc_stable": "B",
+      "pcalg_g2_path": "B",
+      "bnlearn_pc_stable_path": "B"
+    },
+    "qrdata.193": {
+      "pcalg_g2": "no option",
+      "bnlearn_pc_stable": "no option",
+      "pcalg_g2_path": "no option",
+      "bnlearn_pc_stable_path": "no option"
+    },
+    "qrdata.222": {
+      "pcalg_gauss": "D",
+      "pcalg_gauss_path": "no option"
+    },
+    "qrdata.224": {
+      "pcalg_gauss": "D",
+      "pcalg_gauss_path": "no option"
+    },
+    "qrdata.226": {
+      "pcalg_gauss": "B",
+      "pcalg_gauss_path": "B"
+    },
+    "qrdata.239": {
+      "pcalg_gauss": "D",
+      "pcalg_gauss_path": "no option"
+    },
+    "qrdata.248": {
+      "malformed": "options A and B name the same variable twice"
+    },
+    "qrdata.275": {
+      "pcalg_gauss": "C",
+      "pcalg_gauss_path": "no option"
+    },
+    "qrdata.281": {
+      "pcalg_gauss": "B",
+      "pcalg_gauss_path": "B"
+    },
+    "qrdata.283": {
+      "pcalg_gauss": "A",
+      "pcalg_gauss_path": "A"
+    },
+    "qrdata.309": {
+      "pcalg_gauss": "A",
+      "pcalg_gauss_path": "A"
+    },
+    "qrdata.312": {
+      "ols_adjusted": 3.93,
+      "regression_imputation": 3.96,
+      "ipw": 4.03,
+      "aipw": 3.97
+    },
+    "qrdata.316": {
+      "ols_adjusted": 3.9,
+      "regression_imputation": 3.92,
+      "ipw": 3.88,
+      "aipw": 3.92
+    },
+    "qrdata.319": {
+      "ols_adjusted": 3.93,
+      "regression_imputation": 3.95,
+      "ipw": 3.91,
+      "aipw": 3.93
+    },
+    "qrdata.322": {
+      "ols_adjusted": 3.91,
+      "regression_imputation": 3.92,
+      "ipw": 3.85,
+      "aipw": 3.9
+    },
+    "qrdata.323": {
+      "ols_adjusted": 3.91,
+      "regression_imputation": 4.11,
+      "ipw": 4.21,
+      "aipw": 4.13
+    },
+    "qrdata.327": {
+      "ols_adjusted": 3.96,
+      "regression_imputation": 3.99,
+      "ipw": 4.13,
+      "aipw": 4.03
+    },
+    "qrdata.343": {
+      "ols_adjusted": 0.017,
+      "regression_imputation": 0.02,
+      "ipw": 0.01,
+      "aipw": 0.007
+    },
+    "qrdata.349": {
+      "ols_adjusted": 0.059,
+      "regression_imputation": 0.062,
+      "ipw": 0.06,
+      "aipw": 0.053
+    },
+    "qrdata.351": {
+      "ols_adjusted": 0.062,
+      "regression_imputation": 0.065,
+      "ipw": 0.072,
+      "aipw": 0.063
+    },
+    "qrdata.352": {
+      "ols": -4.91
+    },
+    "qrdata.354": {
+      "log_hourly_100b": "4.11%",
+      "log_hourly_exp": "4.20%",
+      "log_wage_with_hours_100b": "4.35%"
+    },
+    "qrdata.355": {
+      "predicted_hourly_at_12": 20.53,
+      "twelve_years_slope": 14.66,
+      "one_year_slope": 1.22,
+      "log_predicted_at_12": 18.74
+    },
+    "qrdata.356": {
+      "credit_limit_and_risk_score": 4.43,
+      "credit_limit": 4.41,
+      "risk_score": 2.45,
+      "unadjusted": -0.62
+    },
+    "qrdata.360": {
+      "agreement_is_post_treatment": "no"
+    },
+    "qrdata.364": {
+      "iv_wald_vs_regression": "B",
+      "regression": 27.5996711777868,
+      "iv": 3.29384012948735
+    },
+    "qrdata.368": {
+      "two_by_two": 6.52,
+      "interaction_ols": 6.52
+    },
+    "qrdata.374": {
+      "convex_weights_pre_cigsale": -19.51
+    },
+    "qrdata.380": {
+      "after_per_restaurant": 0.048,
+      "after_pooled": 0.023,
+      "before_per_restaurant": -0.013,
+      "before_pooled": -0.057
+    },
+    "qrdata.381": {
+      "after_per_restaurant": 0.031,
+      "after_pooled": 0.008,
+      "before_per_restaurant": -0.037,
+      "before_pooled": -0.067
+    },
+    "qrdata.390": {
+      "two_party_share_gap": 0.433
+    },
+    "qrdata.397": {
+      "r_squared": 0.851,
+      "rows_dropped": 1
+    },
+    "qrdata.403": {
+      "reachable_only": 0.033,
+      "unreachable_at_n": 0.022,
+      "literal_all_nodes": 0
+    }
+  }
+}

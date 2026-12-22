@@ -198,10 +198,10 @@ def _library_entries(runtime: LocalDomainMemoryRuntime, scope: MemoryScope) -> l
             return []
         raise
     entries: list[dict[str, Any]] = []
-    for content in service.store.list_content():
-        approval = service.store.current_approval(content.memory_id)
-        validity = service.store.latest_validity(content.memory_id)
-        if approval is None or validity is None or approval.content_revision != content.revision:
+    snapshot = service.store.snapshot()
+    for content in snapshot.approved_contents():
+        validity = snapshot.latest_validity(content.memory_id)
+        if validity is None:
             continue
         entries.append({
             "memory_id": content.memory_id,
@@ -224,7 +224,7 @@ def _pending_candidate_entries(runtime: LocalDomainMemoryRuntime, project_root: 
     if not runtime.preferences.project_settings(scope).library_enabled:
         return []
     try:
-        candidates = runtime.review_service_for_project(project_root, create=False).candidate_store.pending(scope)
+        candidates = runtime.review_service_for_project(project_root, create=False).memory_service.review_queue(scope)
     except (LocalDomainMemoryRuntimeError, ValueError) as error:
         raise HTTPException(
             status_code=503,
@@ -241,18 +241,6 @@ def _pending_candidate_entries(runtime: LocalDomainMemoryRuntime, project_root: 
         }
         for candidate in candidates
     ]
-
-
-def _archive_target_refs(runtime: LocalDomainMemoryRuntime, scope: MemoryScope, memory_ids: list[str]) -> tuple[str, ...]:
-    if len(set(memory_ids)) != len(memory_ids) or any(not item or len(item) > 256 for item in memory_ids):
-        raise ValueError("memory ids must be unique bounded values")
-    entries = {item["memory_id"]: item for item in _library_entries(runtime, scope) if item["state"] == "active"}
-    if set(memory_ids) != set(entries).intersection(memory_ids):
-        raise ValueError("one or more requested memories are not active")
-    return tuple(sorted(
-        f"{memory_id}@{entries[memory_id]['revision']}@{entries[memory_id]['validity_revision']}"
-        for memory_id in memory_ids
-    ))
 
 
 def _review_service(request: Request) -> MemoryReviewService:
@@ -430,10 +418,8 @@ def issue_archive_confirmation(
     runtime = _runtime(request)
     scope = _library_scope(runtime, library, project_root)
     try:
-        target_refs = _archive_target_refs(runtime, scope, body.memory_ids)
-        confirmation = runtime.confirmations.issue(
-            MemoryMutationIntent("archive_memories", scope.scope_ref, 0, target_refs)
-        )
+        review = runtime.stores.review_service_for(scope, create=False)
+        confirmation = runtime.confirmations.issue(review.archive_intent(body.memory_ids))
     except (MemoryMutationConfirmationError, ValueError) as error:
         raise HTTPException(status_code=409, detail={"code": "DOMAIN_MEMORY_ARCHIVE_INVALID", "message": str(error)}) from error
     return {
@@ -455,26 +441,11 @@ def archive_library_memories(
     runtime = _runtime(request)
     scope = _library_scope(runtime, library, project_root)
     try:
-        target_refs = _archive_target_refs(runtime, scope, body.memory_ids)
-        runtime.confirmations.consume(
-            body.confirmation_receipt,
-            MemoryMutationIntent("archive_memories", scope.scope_ref, 0, target_refs),
-        )
         review = runtime.stores.review_service_for(scope, create=False)
-        effective_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-        for memory_id in body.memory_ids:
-            approval = review.memory_service.store.current_approval(memory_id)
-            validity = review.memory_service.store.current_validity(memory_id)
-            if approval is None or validity is None:
-                raise ValueError("requested memory is no longer active")
-            review.change_memory_state(
-                memory_id,
-                expected_approval_ref=approval.approval_ref,
-                expected_validity_revision=validity.validity_revision,
-                state="archived",
-                actor_id="local-user",
-                effective_at=effective_at,
-            )
+        review.archive(
+            body.memory_ids, confirmations=runtime.confirmations, receipt=body.confirmation_receipt,
+            effective_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        )
     except MemoryMutationConfirmationError as error:
         raise HTTPException(status_code=409, detail={"code": "DOMAIN_MEMORY_CONFIRMATION_INVALID", "message": str(error)}) from error
     except (ValueError, MemoryReviewServiceError) as error:
@@ -574,8 +545,6 @@ def review_candidate(
         if body.decision == "rejected":
             result = review.reject_candidate(candidate_id, expected_revision=body.expected_revision, actor_id=body.actor_id)
             return {"review": {"candidate_id": result.candidate_id, "revision": result.revision, "status": result.status}, "automatic_execution": False}
-        if body.approved_at is None or body.review_after is None:
-            raise MemoryReviewServiceError("approved_at and review_after are required for approval")
         result = review.approve_candidate(
             candidate_id, expected_revision=body.expected_revision, actor_id=body.actor_id,
             approved_at=body.approved_at, review_after=body.review_after, resolve_conflicts=body.resolve_conflicts,

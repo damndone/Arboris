@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 from typing import Iterable
 
+from .contracts import memory_time
 from .scope import MemoryScope
 from .store import DomainMemoryStore, DomainMemoryStoreError
 
@@ -58,15 +59,7 @@ class DomainMemoryPreflight:
 
 
 def _timestamp(value: str, *, field: str) -> datetime:
-    if not isinstance(value, str) or not value:
-        raise DomainMemoryPreflightError(f"{field} is missing")
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as error:
-        raise DomainMemoryPreflightError(f"{field} is not ISO-8601") from error
-    if parsed.tzinfo is None:
-        raise DomainMemoryPreflightError(f"{field} must have a timezone")
-    return parsed.astimezone(timezone.utc)
+    return memory_time(value, field=field, error=DomainMemoryPreflightError)
 
 
 def _finding(
@@ -78,27 +71,6 @@ def _finding(
         revision=content.revision,
         code=code,
     )
-
-
-def _current_approved_contents(store: DomainMemoryStore) -> tuple[object, ...]:
-    content_ids = sorted({item.memory_id for item in store.list_content()})
-    approved: list[object] = []
-    for memory_id in content_ids:
-        approval = store.current_approval(memory_id)
-        if approval is None:
-            continue
-        try:
-            content = store.get_content(memory_id, approval.content_revision)
-        except KeyError as error:
-            raise DomainMemoryPreflightError(
-                "current approval references an unavailable content revision"
-            ) from error
-        if content.content_hash != approval.content_hash:
-            raise DomainMemoryPreflightError(
-                "current approval content hash does not match the content revision"
-            )
-        approved.append(content)
-    return tuple(approved)
 
 
 def collect_domain_memory_preflight(
@@ -120,10 +92,11 @@ def collect_domain_memory_preflight(
     now_value = _timestamp(now, field="now")
     warning_at = now_value + timedelta(seconds=warning_window_seconds)
     findings: list[DomainMemoryPreflightFinding] = []
-    approved = _current_approved_contents(store)
+    snapshot = store.snapshot()
+    approved = snapshot.approved_contents()
 
     for content in approved:
-        if store.current_validity(content.memory_id) is None:
+        if snapshot.current_validity(content.memory_id) is None:
             findings.append(_finding(content, "APPROVAL_NOT_ACTIVE"))
             continue
         try:

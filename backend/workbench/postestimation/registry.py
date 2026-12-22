@@ -3,15 +3,15 @@
 An operation needs two things before it is offered for a family: the model
 must provide the interfaces it reads (checked from the kernel at run time),
 and the pair must have been validated against a reference implementation. The
-second is recorded here, pair by pair, with the oracle case that validates it;
-tests/test_postestimation_registry.py fails when a listed pair has no passing
-oracle case. Coverage grows by adding oracle data, not by writing code.
+second is recorded here, pair by pair, with its fixture cases or a completed-run
+oracle test exercising the registered operation. Coverage grows by adding oracle data, not by writing code.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from .core import PostestimationRefusal, _require_interface, lincom, lr_test, nlcom, wald_test
@@ -30,6 +30,7 @@ class OperationSpec:
     needs_estimation_data: bool = False
     #: Kernel interfaces it reads besides the coefficients and covariance.
     requires: tuple[str, ...] = ()
+    report_effect: bool = False
 
 
 def _run_wald(kernels: Sequence[Mapping[str, Any]], spec: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
@@ -58,15 +59,38 @@ def _run_margins(kernels: Sequence[Mapping[str, Any]], spec: Mapping[str, Any], 
     )
 
 
+def _run_discrete_change(kernels: Sequence[Mapping[str, Any]], spec: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
+    from ..estimation_v2.finite_change import logit_average_change
+    from ..native_build import NativeBuildError
+
+    run_root = context.get("run_root")
+    if not isinstance(run_root, Path):
+        raise PostestimationRefusal("ESTIMATION_DATA_UNAVAILABLE", "discrete_change needs the completed model's owner run")
+    if "model_run_id" in spec and spec["model_run_id"] != run_root.name:
+        raise PostestimationRefusal("MODEL_BINDING_CHANGED", "model_run_id differs from the resolved owner run")
+    if spec.get("at", "observed_average") != "observed_average":
+        raise PostestimationRefusal("INVALID_SPEC", "discrete_change supports at=observed_average")
+    try:
+        result = logit_average_change(run_root, kernels[0], variable=spec.get("variable"), increment=spec.get("delta"))
+    except NativeBuildError as exc:
+        raise PostestimationRefusal("NATIVE_BUILD_REQUIRED", str(exc)) from exc
+    return {**result, "operation": "discrete_change", "model_run_id": run_root.name,
+            "delta": result["increment"], "at": "observed_average"}
+
+
 OPERATIONS: Mapping[str, OperationSpec] = {
     "wald": OperationSpec("wald", 1, _run_wald),
     "lincom": OperationSpec("lincom", 1, _run_lincom),
     "nlcom": OperationSpec("nlcom", 1, _run_nlcom),
     "lr": OperationSpec("lr", 2, _run_lr, requires=("loglik",)),
-    "margins": OperationSpec("margins", 1, _run_margins, needs_estimation_data=True),
+    "discrete_change": OperationSpec("discrete_change", 1, _run_discrete_change, requires=("coef_vcov",), report_effect=True),
+    "margins": OperationSpec("margins", 1, _run_margins, needs_estimation_data=True, report_effect=True),
 }
 
-#: (model_type, operation) -> oracle cases in ORACLE_FIXTURE that validate it.
+COMPLETED_RUN_ORACLES = {
+    ("logit", "discrete_change"): "tests/test_v192_engine_discrete_change.py::test_registered_contrast_matches_base_r",
+}
+
 #: A case is "<family key>.<result key>"; `ols_robust` is the OLS fit with
 #: HC1 covariance and `ols_cluster` the CR1 fit, validated separately because
 #: their covariances and degrees of freedom differ.
@@ -83,6 +107,7 @@ VALIDATED: Mapping[tuple[str, str], tuple[str, ...]] = {
     ("logit", "lincom"): ("logit.lincom",),
     ("logit", "nlcom"): ("logit.nlcom",),
     ("logit", "lr"): ("logit.lr_drop_x2_x3",),
+    **{pair: () for pair in COMPLETED_RUN_ORACLES},
     ("logit", "margins"): ("logit.margins",),
     ("probit", "wald"): ("probit.wald_joint", "probit.wald_shifted"),
     ("probit", "lincom"): ("probit.lincom",),
@@ -152,6 +177,25 @@ def require_validated(model_type: str, operation: str) -> None:
         )
 
 
+def require_supported_kernels(operation: str, kernels: Sequence[Mapping[str, Any]], *, complete=True) -> OperationSpec:
+    """Check saved interfaces before family coverage for both one selected model and a complete call."""
+    spec_def = OPERATIONS.get(operation)
+    if spec_def is None:
+        require_validated("", operation)
+    if complete and len(kernels) != spec_def.kernels:
+        raise PostestimationRefusal(
+            "WRONG_MODEL_COUNT", f"{operation} compares {spec_def.kernels} model(s), got {len(kernels)}"
+        )
+    # A model that cannot support the operation at all (2SLS has no
+    # likelihood) is told so, rather than that a check is still missing.
+    for kernel in kernels:
+        for interface in spec_def.requires:
+            _require_interface(kernel, interface, operation)
+    for kernel in kernels:
+        require_validated(str(kernel.get("model_type")), operation)
+    return spec_def
+
+
 def run_operation(
     operation: str,
     kernels: Sequence[Mapping[str, Any]],
@@ -164,20 +208,7 @@ def run_operation(
     marginal effects, the estimation ``design`` and the family's declared
     ``inverse_link``.
     """
-    spec_def = OPERATIONS.get(operation)
-    if spec_def is None:
-        require_validated("", operation)
-    if len(kernels) != spec_def.kernels:
-        raise PostestimationRefusal(
-            "WRONG_MODEL_COUNT", f"{operation} compares {spec_def.kernels} model(s), got {len(kernels)}"
-        )
-    # A model that cannot support the operation at all (2SLS has no
-    # likelihood) is told so, rather than that a check is still missing.
-    for kernel in kernels:
-        for interface in spec_def.requires:
-            _require_interface(kernel, interface, operation)
-    for kernel in kernels:
-        require_validated(str(kernel.get("model_type")), operation)
+    spec_def = require_supported_kernels(operation, kernels)
     if spec_def.needs_estimation_data and not (context or {}).get("design"):
         raise PostestimationRefusal(
             "ESTIMATION_DATA_UNAVAILABLE", f"{operation} needs the model's estimation data"

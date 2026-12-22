@@ -2,33 +2,27 @@
 from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
+from ...llm.config import load_llm_config
+from ..model import CancellableOpenAICompatibleModelAdapter
+from .types import PlanningRefusal
 from typing import Any, Mapping
-from workbench.agent.context_compiler import NotebookPlanningContextV1
-from workbench.agent.workflow_contracts import notebook_workflow_capability_ids, workflow_step_vocabulary
+from workbench.notebook.context import NotebookPlanningContextV1
+from workbench.contracts.workflow.registry import workflow_step_vocabulary
 from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
 from workbench.agent.p7_pack_registry import p7_pack_registry
-from workbench.agent.notebook import NotebookService
-from workbench.agent.notebook.evidence import DataEvidencePackV1, INSPECTIONS, InspectionRequest
-from workbench.agent.notebook.errors import OptionValidationFailed
+from workbench.notebook.service import NotebookService
+from workbench.notebook.evidence import DataEvidencePackV1, INSPECTIONS, InspectionRequest
+from workbench.notebook.errors import OptionValidationFailed
 from .agent import NotebookPlanningAgent
 from .types import NotebookNoEligibleCapability, NotebookPlanningContractError, NotebookPlanningUnavailable
-from workbench.agent.trace import TraceWriter
+from workbench.notebook.trace import TraceWriter
 from workbench.engine.capabilities import build_capabilities
-from workbench.agent.notebook.vocabulary import capability_artifact_types
-from workbench.agent.recipes.registry import build_option_vocabulary
+from workbench.notebook.artifacts import capability_artifact_types, notebook_workflow_capability_ids
+from workbench.contracts.workflow.options import build_option_vocabulary
 from workbench.capability_factory.notebook_catalog import CapabilityBindingCatalogError
 
-def _notebook_planner_manifest_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
-    """Project only fields accepted by the published model-family contract.
-
-    The general engine capability manifest is also used by the manual rerun UI,
-    where a covariance selector may be useful for a different handler.  The
-    Notebook planner emits ``model.genesis`` proposals, so its provider-facing
-    catalog must be narrower: advertising an OLS-only field to a family whose
-    contract rejects it creates a provider-visible option that can never become
-    a valid Draft.
-    """
-
+def _notebook_planner_manifest_entry(entry, option_vocabulary):
+    """Publish only fields admitted by the model family for a new analysis."""
     projected = dict(entry)
     family = MODEL_FAMILY_CONTRACTS.get(str(entry.get("key")))
     params = entry.get("params")
@@ -57,22 +51,26 @@ def _notebook_planner_manifest_entry(entry: Mapping[str, Any]) -> dict[str, Any]
         published_artifacts = capability_artifact_types(str(entry.get("key")))
         if published_artifacts and not isinstance(projected.get("artifact_types"), Mapping):
             projected["artifact_types"] = dict(published_artifacts)
-        option_vocabulary = build_option_vocabulary(str(entry.get("key")))
-        if option_vocabulary is not None:
-            fields = option_vocabulary.get("fields")
-            projected["notebook_model_options_policy"] = {
-                "supported": True,
-                "allowed_fields": sorted(fields) if isinstance(fields, Mapping) else [],
-                "forbidden_fields": [],
-                "submission_rule": "use_published_fields",
-            }
+        options = next((p for p in projected_params if p.get("key") == "model_options"), None)
+        fields = (option_vocabulary or {}).get("fields")
+        if isinstance(fields, Mapping):
+            allowed = sorted(fields)
+        elif options is not None:
+            allowed = sorted(family.model_options_fields)
         else:
-            projected["notebook_model_options_policy"] = {
-                "supported": False,
-                "allowed_fields": [],
-                "forbidden_fields": ["covariance", "model_options"],
-                "submission_rule": "omit_model_options",
-            }
+            allowed = []
+        for param in projected_params:
+            if param.get("role") == "x":
+                param["required"] = family.requires_nonempty_predictors
+        if allowed and options is not None:
+            options["required"] = bool(options.get("required") or family.model_options_required_fields)
+        forbidden = [] if family.allows_covariance else ["covariance"]
+        projected["notebook_model_options_policy"] = {
+            "supported": bool(allowed),
+            "allowed_fields": allowed,
+            "forbidden_fields": forbidden if allowed else [*forbidden, "model_options"],
+            "submission_rule": "use_published_fields" if allowed else "omit_model_options",
+        }
     return projected
 
 
@@ -91,6 +89,24 @@ def _notebook_p7_capability_catalog() -> dict[str, dict[str, Any]]:
         }
         for operation_id in p7_pack_registry.operation_ids()
     }
+
+
+NOTEBOOK_PROVIDER_TIMEOUT_S = 300.0
+
+
+def planning_provider_timeout_s(config: Any) -> float:
+    """How long one Notebook planning request waits, for the GUI and the Agent alike.
+
+    The provider's configured wait, raised to the planning floor; an offline or replay runtime keeps its own.
+    """
+    from workbench.agent.runtime_adapter import active_runtime
+
+    configured = getattr(config, "timeout_s", None)
+    if configured is None:
+        return NOTEBOOK_PROVIDER_TIMEOUT_S
+    if active_runtime() or configured >= NOTEBOOK_PROVIDER_TIMEOUT_S:
+        return float(configured)
+    return NOTEBOOK_PROVIDER_TIMEOUT_S
 
 
 def build_planner(
@@ -112,7 +128,7 @@ def build_planner(
         )
     admitted_native = set(notebook_workflow_capability_ids())
     manifest = {
-        str(entry["key"]): _notebook_planner_manifest_entry(entry)
+        str(entry["key"]): entry
         for entry in build_capabilities().get("model_types", [])
         if (
             isinstance(entry, dict)
@@ -181,25 +197,22 @@ def build_planner(
             )
         )
     )
+
+    def declaration(capability):
+        vocabulary = build_option_vocabulary(capability)
+        entry = (_notebook_planner_manifest_entry(manifest[capability], vocabulary)
+                 if capability in manifest else dict(server_manifest[capability]))
+        adapters = server_manifest.get(capability, {}).get("notebook_proposal_adapters", [])
+        entry["model_type"] = server_model_types.get(capability, capability)
+        entry["notebook_proposal_adapters"] = adapters if "model.custom" in adapters else [proposal_adapter]
+        if vocabulary:
+            entry["model_options_vocabulary"] = vocabulary
+        return entry
+
     catalog = {
-        capability: {
-            **(
-                manifest[capability]
-                if capability in manifest
-                else server_manifest[capability]
-            ),
-            "model_type": server_model_types.get(capability, capability),
-            "notebook_proposal_adapters": (
-                server_manifest[capability]["notebook_proposal_adapters"]
-                if capability in server_manifest and "model.custom" in server_manifest[capability].get("notebook_proposal_adapters", [])
-                else [proposal_adapter]),
-            **_model_options_catalog_metadata(root, context, capability),
-        }
+        capability: declaration(capability)
         for capability in candidate_capabilities
-        if (
-            capability in manifest
-            or capability in server_manifest
-        )
+        if (capability in manifest or capability in server_manifest)
         and (
             capability_artifact_types(capability)
             or capability in dynamic_artifact_types
@@ -240,61 +253,14 @@ def build_planner(
         )
 
     def validate_proposal(_context, submission) -> None:
-        """Validate the provider packet against the server-owned model contract.
-
-        The operation registry is intentionally provider-neutral. This second
-        seam resolves the actual source handler and validates the merged
-        payload, so a provider cannot turn a model-specific alias into a Draft
-        that only fails after the user confirms it.
-        """
-
-        proposal = submission.proposal
-        changes = proposal.changes
-        if proposal.operation_id == "model.rerun":
-            from workbench.lineage.run_inputs import read_run_inputs
-            from workbench.repository.run_repository import _resolve_run_root
-            from workbench.services.run_service import merge_form_overrides
-
-            source_root = _resolve_run_root(str(root), str(proposal.target["run_id"]))
-            inputs = read_run_inputs(source_root)
-            source_form = inputs.get("form") or {}
-            patch = changes.get("model_options") or {}
-            if not isinstance(source_form, Mapping):
-                raise ValueError("SOURCE_RUN_FORM_INVALID")
-            if not isinstance(patch, Mapping):
-                raise ValueError("MODEL_OPTIONS_PATCH_NOT_OBJECT")
-            merge_form_overrides(source_form, {"model_options": dict(patch)})
+        if submission.proposal.operation_id not in {"model.rerun", "model.genesis"}:
             return
-
-        if proposal.operation_id == "model.genesis":
-            from workbench.agent.recipe_contracts import recipe_contract_for_model_type
-            from workbench.model_options import bind_new_model_options
-
-            model_params = changes.get("model_params") or {}
-            if not isinstance(model_params, Mapping):
-                return
-            model_type = model_params.get("model_type")
-            payload = changes.get("model_options")
-            if payload is None:
-                payload = model_params.get("model_options")
-            if payload:
-                if not isinstance(model_type, str) or not model_type:
-                    raise ValueError("MODEL_OPTIONS_EXPLICIT_MODEL_REQUIRED")
-                recipe_contract = recipe_contract_for_model_type(model_type)
-                if recipe_contract is not None:
-                    source = _context.projection_source or {}
-                    source_hash = source.get("upload_sha256") if isinstance(source, Mapping) else None
-                    if not isinstance(source_hash, str) or not source_hash:
-                        raise ValueError("RECIPE_SOURCE_BINDING_INVALID")
-                    payload = recipe_contract.bind_server_owned_options(
-                        payload,
-                        source_reference=f"upload:{source_hash}",
-                    )
-                bind_new_model_options(model_type, payload)
-            try:
-                service.validate_dataset_recipe_preflight(notebook_id, proposal)
-            except OptionValidationFailed as error:
-                raise NotebookPlanningContractError(str(error)) from error
+        try:
+            service.validate_model_request(
+                submission.proposal, projection_source=service.get_notebook(notebook_id).projection_source,
+                strict_rerun=True)
+        except OptionValidationFailed as exc:
+            raise NotebookPlanningContractError(str(exc)) from exc
 
     return NotebookPlanningAgent(
         adapter=adapter,
@@ -374,47 +340,46 @@ def _no_eligible_capability_message(
 
 
 def _source_model_type(root: Path, context: NotebookPlanningContextV1) -> str | None:
+    """Route by source identity only. Reread and validate the form locally for each patch."""
     source = context.projection_source or {}
     if source.get("kind") != "run" or not context.active_head_run_id:
         return None
-    try:
-        from workbench.lineage.run_inputs import read_run_inputs
-        from workbench.repository.run_repository import _resolve_run_root
+    from workbench.lineage.run_inputs import read_run_inputs
+    from workbench.repository.run_repository import require_run_root
 
-        inputs = read_run_inputs(_resolve_run_root(str(root), context.active_head_run_id))
-    except (FileNotFoundError, OSError, TypeError, ValueError):
+    try:
+        inputs = read_run_inputs(require_run_root(str(root), context.active_head_run_id))
+    except (OSError, TypeError, ValueError):
         return None
-    model_type = (inputs.get("form") or {}).get("model_type")
+    form = inputs.get("form")
+    model_type = form.get("model_type") if isinstance(form, Mapping) else None
     return model_type if isinstance(model_type, str) and model_type else None
 
 
-def _model_options_catalog_metadata(
-    root: Path,
-    context: NotebookPlanningContextV1,
-    capability: str,
-) -> dict[str, Any]:
-    """Expose only bounded, server-owned option shape facts to the provider."""
+baseline_planning_evidence = _baseline_planning_evidence
 
-    metadata: dict[str, Any] = {}
-    vocabulary = build_option_vocabulary(capability)
-    if vocabulary:
-        metadata["model_options_vocabulary"] = vocabulary
-    source = context.projection_source or {}
-    if source.get("kind") == "run" and context.active_head_run_id:
-        try:
-            from workbench.lineage.run_inputs import read_run_inputs
-            from workbench.repository.run_repository import _resolve_run_root
 
-            inputs = read_run_inputs(_resolve_run_root(str(root), context.active_head_run_id))
-            form = inputs.get("form") or {}
-            if form.get("model_type") == capability and isinstance(
-                form.get("model_options"), Mapping
-            ):
-                metadata["notebook_model_options_contract"] = {
-                    "model_type": capability,
-                    "current_payload": dict(form["model_options"]),
-                    "patch_rule": "Use exact existing top-level and nested field names; server validates the merged payload.",
-                }
-        except (FileNotFoundError, OSError, TypeError, ValueError):
-            pass
-    return metadata
+def notebook_planner(root: Path, service: NotebookService, notebook_id: str,
+                    context: NotebookPlanningContextV1, trace: TraceWriter) -> NotebookPlanningAgent:
+    from ..runtime_adapter import make_adapter, resolve_config
+    config = resolve_config(load_llm_config)
+    if not config.is_configured():
+        raise NotebookPlanningUnavailable(config.configuration_error_message())
+    timeout_s = planning_provider_timeout_s(config)
+    notebook_config = config if timeout_s == config.timeout_s else replace(config, timeout_s=timeout_s)
+    adapter = make_adapter(notebook_config, default_factory=CancellableOpenAICompatibleModelAdapter)
+
+    async def run_planning_phase(phase):
+        from ..core import AgentCore
+        from ..events import AgentEventStream
+        from ..session import JsonlSessionRepository
+
+        repository = JsonlSessionRepository(root / "workbench")
+        session_id = f"notebook_planning_{phase.episode_id}"
+        repository.create_session(session_id, chain_id=notebook_id, role="planning")
+        core = AgentCore(repository, AgentEventStream(repository.root), adapter, session_id=session_id)
+        return await core.run_phase(phase)
+
+    return build_planner(root, service, notebook_id, context, trace, adapter=adapter,
+                         phase_runner=run_planning_phase, provider_timeout_s=notebook_config.timeout_s,
+                         planning_timeout_s=None)

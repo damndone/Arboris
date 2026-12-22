@@ -1,5 +1,6 @@
+import { expectContent, expectNoTestId, getByTestId } from "../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
-import { render, screen } from "@testing-library/react";
+import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { OptionCard } from "./OptionCard";
@@ -18,26 +19,20 @@ describe("OptionCard — the canonical option, rendered as the packet states it"
   ] as const)("exposes %s risk as text and a semantic styling hook", (risk, label) => {
     render(<OptionCard option={option({ risk_level: risk })} />);
 
-    expect(screen.getByTestId("option-risk")).toHaveTextContent(label);
-    expect(screen.getByTestId("option-risk")).toHaveAttribute("data-risk", risk);
+    expect(getByTestId("option-risk")).toHaveTextContent(label);
+    expect(getByTestId("option-risk")).toHaveAttribute("data-risk", risk);
   });
 
   it("renders the packet's own rationale, assumptions and pinned revisions", () => {
     render(<OptionCard option={option()} />);
 
-    expect(screen.getByTestId("option-rationale")).toHaveTextContent(
-      "The residual ACF from the ARMA fit still shows structure at lag 12",
-    );
-    expect(screen.getByTestId("option-assumptions")).toHaveTextContent(
-      "the series is observed on a regular calendar",
-    );
-    expect(screen.getByTestId("option-assumptions")).toHaveTextContent(
-      "no interior gaps after complete-case filtering",
-    );
-    expect(screen.getByTestId("option-pins")).toHaveTextContent("option opt_7f3a1c rev 2");
-    expect(screen.getByTestId("option-pins")).toHaveTextContent("proposal prop_51de90 rev 1");
-    expect(screen.getByTestId("option-pins")).toHaveTextContent("context ctx_9c21ab");
-    expect(screen.getByTestId("option-pins")).toHaveTextContent("supersedes rev 1");
+    expectContent("option-rationale", "The residual ACF from the ARMA fit still shows structure at lag 12");
+    expectContent("option-assumptions", "the series is observed on a regular calendar");
+    expectContent("option-assumptions", "no interior gaps after complete-case filtering");
+    expectContent("option-pins", "option opt_7f3a1c rev 2");
+    expectContent("option-pins", "proposal prop_51de90 rev 1");
+    expectContent("option-pins", "context ctx_9c21ab");
+    expectContent("option-pins", "supersedes rev 1");
   });
 
   it("makes a server-applied memory default visible with its immutable source", () => {
@@ -56,9 +51,7 @@ describe("OptionCard — the canonical option, rendered as the packet states it"
       />,
     );
 
-    expect(screen.getByTestId("option-memory-default-sources")).toHaveTextContent(
-      "memory-ols-covariance · rev 2 · model.genesis.ols.covariance.robust",
-    );
+    expectContent("option-memory-default-sources", "memory-ols-covariance · rev 2 · model.genesis.ols.covariance.robust");
   });
 
   it("renders server-owned target metadata and the safe restore value for a memory default", () => {
@@ -79,9 +72,7 @@ describe("OptionCard — the canonical option, rendered as the packet states it"
 
     render(<OptionCard option={memoryOption} />);
 
-    expect(screen.getByTestId("option-memory-default-sources")).toHaveTextContent(
-      "Covariance estimator · rev 4 · Medium method risk · Restore: use the model default",
-    );
+    expectContent("option-memory-default-sources", "Covariance estimator · rev 4 · Medium method risk · Restore: use the model default");
   });
 
   it("uses the batch decision instead of display rank for recommendation styling", () => {
@@ -97,16 +88,16 @@ describe("OptionCard — the canonical option, rendered as the packet states it"
         ...overrides,
       });
     const { unmount } = render(<OptionCard option={v11({ rank: 2 })} />);
-    expect(screen.getByTestId("option-rank")).toHaveTextContent("Recommended");
-    expect(screen.getByTestId("option-card-opt_7f3a1c")).toHaveAttribute(
+    expectContent("option-rank", "Recommended");
+    expect(getByTestId("option-card-opt_7f3a1c")).toHaveAttribute(
       "data-recommended",
       "true",
     );
     unmount();
 
     render(<OptionCard option={v11({ rank: 1, recommendation_status: "tied" })} />);
-    expect(screen.getByTestId("option-rank")).toHaveTextContent("Near-equivalent candidates");
-    expect(screen.getByTestId("option-card-opt_7f3a1c")).toHaveAttribute(
+    expectContent("option-rank", "Near-equivalent candidates");
+    expect(getByTestId("option-card-opt_7f3a1c")).toHaveAttribute(
       "data-recommended",
       "false",
     );
@@ -127,11 +118,9 @@ describe("OptionCard — the canonical option, rendered as the packet states it"
     // it "Recommended" claims the agent preferred it over alternatives it was
     // never asked to weigh.
     const { unmount } = render(<OptionCard option={specified} interactionMode="action" />);
-    expect(screen.getByTestId("option-rank")).toHaveTextContent(
-      "Prepared from your specification",
-    );
-    expect(screen.getByTestId("option-rank")).not.toHaveTextContent("Recommended");
-    expect(screen.getByTestId("option-card-opt_7f3a1c")).toHaveAttribute(
+    expectContent("option-rank", "Prepared from your specification");
+    expect(getByTestId("option-rank")).not.toHaveTextContent("Recommended");
+    expect(getByTestId("option-card-opt_7f3a1c")).toHaveAttribute(
       "data-recommended",
       "false",
     );
@@ -144,7 +133,7 @@ describe("OptionCard — the canonical option, rendered as the packet states it"
         interactionMode="action"
       />,
     );
-    expect(screen.getByTestId("option-rank")).toHaveTextContent("Not eligible");
+    expectContent("option-rank", "Not eligible");
   });
 
   it("does not create a primary recommendation when evidence is insufficient", () => {
@@ -161,8 +150,8 @@ describe("OptionCard — the canonical option, rendered as the packet states it"
         })}
       />,
     );
-    expect(screen.getByTestId("option-rank")).toHaveTextContent("More evidence required");
-    expect(screen.getByTestId("option-card-opt_7f3a1c")).toHaveAttribute(
+    expectContent("option-rank", "More evidence required");
+    expect(getByTestId("option-card-opt_7f3a1c")).toHaveAttribute(
       "data-recommended",
       "false",
     );
@@ -181,9 +170,9 @@ describe("OptionCard — three orthogonal status axes stay three", () => {
       />,
     );
 
-    expect(screen.getByTestId("option-axis-lifecycle")).toHaveTextContent("lifecycle deferred");
-    expect(screen.getByTestId("option-axis-freshness")).toHaveTextContent("freshness stale");
-    expect(screen.getByTestId("option-axis-validation")).toHaveTextContent("validation valid");
+    expectContent("option-axis-lifecycle", "lifecycle deferred");
+    expectContent("option-axis-freshness", "freshness stale");
+    expectContent("option-axis-validation", "validation valid");
   });
 
   it("keeps validation=valid visible even while the option is stale (it was valid for the old context)", () => {
@@ -192,10 +181,8 @@ describe("OptionCard — three orthogonal status axes stay three", () => {
         option={option({ freshness_status: "stale", validation_status: "valid" })}
       />,
     );
-    expect(screen.getByTestId("option-axis-validation")).toHaveTextContent("validation valid");
-    expect(screen.getByTestId("option-axis-validation")).toHaveTextContent(
-      "valid for the context it was generated against",
-    );
+    expectContent("option-axis-validation", "validation valid");
+    expectContent("option-axis-validation", "valid for the context it was generated against");
   });
 });
 
@@ -203,36 +190,48 @@ describe("OptionCard — a stale option is never directly executable", () => {
   it("disables execution and says revalidation is required", () => {
     render(<OptionCard option={option({ freshness_status: "stale" })} />);
 
-    expect(screen.getByTestId("option-execute")).toBeDisabled();
-    expect(screen.getByTestId("option-blocked-reason")).toHaveTextContent(
-      "Upstream context changed — this option must be revalidated by the agent before it can run",
+    expect(getByTestId("option-execute")).toBeDisabled();
+    expectContent("option-blocked-reason", "Upstream context changed — revalidate this option before it can run");
+    expect(getByTestId("option-revalidate")).toBeEnabled();
+    expectContent("option-revalidate", "Revalidate");
+    expectNoTestId("option-changed-dependencies");
+  });
+
+  it("names the premises that changed so the person can judge whether the reasoning still holds", () => {
+    render(
+      <OptionCard
+        option={option({ freshness_status: "stale" })}
+        changedDependencies={["dataset_profile", "user_focus"]}
+      />,
     );
-    expect(screen.getByTestId("option-revalidate")).toBeEnabled();
+
+    expectContent("option-changed-dependencies", "Changed: data, goal or mode");
+  });
+
+  it("does not list changed premises for a fresh option", () => {
+    render(<OptionCard option={option()} changedDependencies={["user_focus"]} />);
+    expectNoTestId("option-changed-dependencies");
   });
 
   it("does not offer execution while revalidating", () => {
     render(<OptionCard option={option({ freshness_status: "revalidating" })} />);
-    expect(screen.getByTestId("option-execute")).toBeDisabled();
-    expect(screen.getByTestId("option-blocked-reason")).toHaveTextContent(
-      "Revalidating against the current context",
-    );
+    expect(getByTestId("option-execute")).toBeDisabled();
+    expectContent("option-blocked-reason", "Revalidating against the current context");
   });
 
   it("blocks an invalid option even when it is fresh", () => {
     render(
       <OptionCard option={option({ freshness_status: "fresh", validation_status: "invalid" })} />,
     );
-    expect(screen.getByTestId("option-execute")).toBeDisabled();
-    expect(screen.getByTestId("option-blocked-reason")).toHaveTextContent(
-      "The proposal validator rejected this option",
-    );
+    expect(getByTestId("option-execute")).toBeDisabled();
+    expectContent("option-blocked-reason", "The proposal validator rejected this option");
   });
 
   it("allows execution only for a fresh, valid, proposed/selected option", () => {
     render(<OptionCard option={option()} />);
-    expect(screen.getByTestId("option-execute")).toBeEnabled();
-    expect(screen.getByTestId("option-execute")).toHaveTextContent("Review plan");
-    expect(screen.queryByTestId("option-blocked-reason")).toBeNull();
+    expect(getByTestId("option-execute")).toBeEnabled();
+    expectContent("option-execute", "Review plan");
+    expectNoTestId("option-blocked-reason");
   });
 
   it("keeps an executed option terminal even when the active head makes its old context stale", () => {
@@ -242,11 +241,9 @@ describe("OptionCard — a stale option is never directly executable", () => {
       />,
     );
 
-    expect(screen.getByTestId("option-execute")).toBeDisabled();
-    expect(screen.getByTestId("option-blocked-reason")).toHaveTextContent(
-      "This option has already been executed",
-    );
-    expect(screen.getByTestId("option-revalidate")).toBeDisabled();
+    expect(getByTestId("option-execute")).toBeDisabled();
+    expectContent("option-blocked-reason", "This option has already been executed");
+    expect(getByTestId("option-revalidate")).toBeDisabled();
   });
 });
 
@@ -254,23 +251,15 @@ describe("OptionCard — required artifact expectations", () => {
   it("lists each expected artifact with its id, type, requirement, count and step", () => {
     render(<OptionCard option={option()} />);
 
-    expect(screen.getByTestId("option-expected-ets_1")).toHaveTextContent(
-      "ets_1 · model_result · required · count 1 · step estimation",
-    );
-    expect(screen.getByTestId("option-expected-ts_residual_acf")).toHaveTextContent(
-      "ts_residual_acf · figure · optional · count 1 · step diagnostics",
-    );
+    expectContent("option-expected-ets_1", "ets_1 · model_result · required · count 1 · step estimation");
+    expectContent("option-expected-ts_residual_acf", "ts_residual_acf · figure · optional · count 1 · step diagnostics");
   });
 
   it("states which dimensions were checked and which were not evaluated", () => {
     render(<OptionCard option={option()} />);
-    expect(screen.getByTestId("option-contract-dimensions")).toHaveTextContent(
-      "Checked: artifact_id, artifact_type, count, step",
-    );
-    expect(screen.getByTestId("option-contract-dimensions")).toHaveTextContent(
-      "Not checked: payload_schema",
-    );
-    expect(screen.getByTestId("option-contract-dimensions")).not.toHaveTextContent(
+    expectContent("option-contract-dimensions", "Checked: artifact_id, artifact_type, count, step");
+    expectContent("option-contract-dimensions", "Not checked: payload_schema");
+    expect(getByTestId("option-contract-dimensions")).not.toHaveTextContent(
       "fully verified",
     );
   });
@@ -290,15 +279,9 @@ describe("OptionCard — required artifact expectations", () => {
 
     render(<OptionCard option={option({ lifecycle_status: "selected" })} outcome={outcome} />);
 
-    expect(screen.getByTestId("option-contract-outcome")).toHaveTextContent(
-      "execution succeeded · output contract failed",
-    );
-    expect(screen.getByTestId("option-observed-ets_1")).toHaveTextContent(
-      "ets_1 · expected 1 · observed 0 · not satisfied · ARTIFACT_MISSING",
-    );
-    expect(screen.getByTestId("option-observed-ts_residual_acf")).toHaveTextContent(
-      "ts_residual_acf · expected 1 · observed 1 · satisfied",
-    );
-    expect(screen.getByTestId("option-contract-outcome")).not.toHaveTextContent("RUN_FAILED");
+    expectContent("option-contract-outcome", "execution succeeded · output contract failed");
+    expectContent("option-observed-ets_1", "ets_1 · expected 1 · observed 0 · not satisfied · ARTIFACT_MISSING");
+    expectContent("option-observed-ts_residual_acf", "ts_residual_acf · expected 1 · observed 1 · satisfied");
+    expect(getByTestId("option-contract-outcome")).not.toHaveTextContent("RUN_FAILED");
   });
 });

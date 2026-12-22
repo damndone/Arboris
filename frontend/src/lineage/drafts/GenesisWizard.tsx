@@ -18,6 +18,7 @@ import {
   type PipelineDraftV1,
 } from "../../api";
 import { useCapabilities } from "../../capabilities/useCapabilities";
+import { InfoHint } from "../../theme/InfoHint";
 import { ModelTypeSelect } from "../../runForm/ModelTypeSelect";
 import {CountModelControls, isCountModelType, buildCountModelOptions,
   countModelValidationError, emptyCountOptions, type CountModelOptions} from "../../runForm/CountModelControls";
@@ -44,7 +45,7 @@ import { DIDControls, type DIDRoleValue } from "../../runForm/DIDControls";
 import { CSControls, type CSValue } from "../../runForm/CSControls";
 import { DCDHControls, type DCDHValue } from "../../runForm/DCDHControls";
 import { ColumnRolePicker } from "../../runForm/ColumnRolePicker";
-import { CovarianceSelect, covarianceDefault } from "../../runForm/CovarianceSelect";
+import { CovarianceSelect, covarianceChoices, covarianceDefault } from "../../runForm/CovarianceSelect";
 import {
   ArmaGarchControls,
   armaGarchValidationErrors,
@@ -80,7 +81,6 @@ type BusyState =
 
 export interface GenesisWizardProps {
   projectRoot: string;
-  onClose: () => void;
   onDraftUpdated?: (response: PipelineDraftResponse) => void;
   onDraftValidated?: (draftId: string, validation: DraftValidationResult) => void;
   onDraftExecuting?: (draftId: string) => void;
@@ -179,7 +179,6 @@ function hasSpecializedModelOptionsEditor(modelType: string): boolean {
 
 export function GenesisWizard({
   projectRoot,
-  onClose,
   onDraftUpdated,
   onDraftValidated,
   onDraftExecuting,
@@ -293,6 +292,8 @@ export function GenesisWizard({
     (control) => control.key === "model_options" && control.kind === "object",
   );
   const familyParams = capabilityEntry(capabilities, modelType)?.params;
+  const clusterField = familyParams?.find(param => param.role === "cluster");
+  const activeCovariance = covariance || covarianceDefault(capabilities, modelType);
   // Auto selects a family at execution; concrete families own their controls.
   const supportsCovariance = modelType === "auto" || familyParams === undefined ||
     familyParams.some((param) => param.key === "covariance");
@@ -698,7 +699,6 @@ export function GenesisWizard({
           : isDcdh
             ? xColumns.filter((col) => !dcdhRoleCols.includes(col))
             : xColumns;
-    const defaultCovariance = covariance || covarianceDefault(capabilities, modelType);
     const params: Record<string, unknown> = { model_type: modelType };
     if (!isRecipeModel) {
       params.y = y.trim();
@@ -707,8 +707,16 @@ export function GenesisWizard({
     if (!isRecipeModel && imputationMethod) {
       params.imputation = JSON.stringify({ method: imputationMethod });
     }
-    if (!isRecipeModel && !isDID && !usesCsParams && !isDcdh && supportsCovariance && defaultCovariance) {
-      params.covariance = defaultCovariance;
+    if (!isRecipeModel && !isDID && !usesCsParams && !isDcdh && supportsCovariance && activeCovariance) {
+      const choices = covarianceChoices(capabilities, modelType);
+      if (!choices.some(option => option.key === activeCovariance)) {
+        throw new Error("Choose a supported covariance for this model.");
+      }
+      params.covariance = activeCovariance;
+      if (activeCovariance === "clustered" && clusterField) {
+        if (!columnNames.includes(entityCol)) throw new Error("Choose a cluster variable.");
+        params[clusterField.key] = entityCol;
+      }
     }
     if (!isRecipeModel && modelType === "panel_ols") {
       if (entityCol) params.entity_col = entityCol;
@@ -824,6 +832,7 @@ export function GenesisWizard({
     const currentModel = findNode(draft, "model");
     const currentType =
       firstString(currentModel?.params.model_type) || currentModel?.model_type || "auto";
+    if (nextType !== modelType) setEntityCol("");
     setModelType(nextType);
     setValidation(null);
     setError(null);
@@ -1026,26 +1035,15 @@ export function GenesisWizard({
 
   return (
     <div data-testid="genesis-wizard" className="genesis-wizard">
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 16 }}>New pipeline</h2>
-          {draftId && (
-            <p className="mono" style={{ margin: "4px 0 0", fontSize: 11 }}>
-              {draftId}
-            </p>
-          )}
-        </div>
-        <button type="button" aria-label="Close" onClick={onClose}>
-          ×
-        </button>
-      </div>
 
       {resumeCandidate && !draft && (
         <section className="ios-group" data-testid="genesis-resume">
-          <div className="ios-group-label">Resume the previous pipeline</div>
-          <p className="ios-hint" style={{ marginTop: 0 }}>
-            The file is stored in the project; switching tables or re-previewing needs the local file selected again.
-          </p>
+          <div className="ios-group-label">
+            Resume the previous pipeline
+            <InfoHint label="About resuming">
+              The file is stored in the project; switching tables or re-previewing needs the local file selected again.
+            </InfoHint>
+          </div>
           <button
             type="button"
             onClick={handleResume}
@@ -1058,15 +1056,17 @@ export function GenesisWizard({
 
       <section className="ios-group">
         <div className="ios-group-label">1. Data file</div>
-        <label className="ios-field">
-          <span>Dataset file</span>
+        <label className="genesis-file" data-selected={file ? "true" : undefined}>
           <input
+            className="visually-hidden"
             aria-label="Dataset file"
             type="file"
             accept=".csv,.xlsx,.xls,.sav,.zsav,.dta"
             onChange={(event) => handleFileChange(event.currentTarget.files?.[0] ?? null)}
             disabled={busy !== null}
           />
+          <span className="genesis-file__name">{file ? file.name : "Choose a file"}</span>
+          <span className="genesis-file__formats">{file ? "Change" : "CSV · Excel · SPSS · Stata"}</span>
         </label>
         {preview && (
           <p className="ios-hint" style={{ marginBottom: 0 }}>
@@ -1078,7 +1078,7 @@ export function GenesisWizard({
       {draft && (
         <section className="ios-group">
           <div className="ios-group-label">2. Table</div>
-          <label className="ios-field">
+          {(preview?.sheetNames ?? sourceSheetNames).length > 0 && <label className="ios-field">
             <span>Sheet</span>
             <select
               aria-label="sheet selector"
@@ -1093,9 +1093,15 @@ export function GenesisWizard({
                 ),
               )}
             </select>
-          </label>
+          </label>}
           <label className="ios-row">
-            <span>Transpose</span>
+            <span>
+              Transpose
+              <InfoHint label="About transpose">
+                Treat rows as variables and columns as observations. Use this when
+                the file is stored sideways; leave it off for the usual one-row-per-observation layout.
+              </InfoHint>
+            </span>
             <input
               aria-label="transpose"
               type="checkbox"
@@ -1103,10 +1109,6 @@ export function GenesisWizard({
               onChange={(event) => setTranspose(event.target.checked)}
             />
           </label>
-          <p className="ios-hint" style={{ marginTop: -4 }}>
-            Treat rows as variables and columns as observations. Use this when
-            the file is stored sideways; leave it off for the usual one-row-per-observation layout.
-          </p>
           <button
             type="button"
             data-testid="genesis-save-table"
@@ -1208,15 +1210,19 @@ export function GenesisWizard({
           )}
           {modelType === "iv_2sls" && (
             <div className="ios-group">
-              <p className="ios-hint">
-                Add controls, endogenous variables and instruments all to X, then assign each one a role below.
-              </p>
+              <div className="ios-group-label">
+                Instrument roles
+                <InfoHint label="About instrument roles">
+                  Add controls, endogenous variables and instruments all to X, then assign each one a role below.
+                </InfoHint>
+              </div>
               <IVControls
                 columns={xColumns}
                 value={ivRole}
                 onChange={setIvRole}
               />
               <CovarianceSelect
+                modelType={modelType}
                 capabilities={capabilities}
                 value={covariance}
                 onChange={setCovariance}
@@ -1273,9 +1279,12 @@ export function GenesisWizard({
             />
           )}
           <div className="ios-group" aria-label="Weight settings">
-            <p className="ios-hint">
-              Weights are recorded in this run's evidence. A sampling weight additionally requires a complex survey design to be declared below; without one the run is refused, because a weight alone does not tell the engine how the sample was drawn.
-            </p>
+            <div className="ios-group-label">
+              Weights
+              <InfoHint label="About weights">
+                Weights are recorded in this run's evidence. A sampling weight additionally requires a complex survey design to be declared below; without one the run is refused, because a weight alone does not tell the engine how the sample was drawn.
+              </InfoHint>
+            </div>
             <label className="ios-field">
               <span>Frequency weight (optional)</span>
               <select aria-label="frequency weight" value={frequencyWeight}
@@ -1342,11 +1351,21 @@ export function GenesisWizard({
             modelType !== "sa_did" &&
             modelType !== "dcdh" && (
               <CovarianceSelect
+                modelType={modelType}
                 capabilities={capabilities}
                 value={covariance}
                 onChange={setCovariance}
               />
             )}
+          {clusterField && activeCovariance === "clustered" && (
+            <label className="ios-field">
+              <span>{clusterField.label}</span>
+              <select value={entityCol} onChange={event => setEntityCol(event.target.value)}>
+                <option value="">Choose a column</option>
+                {columnNames.map(name => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </label>
+          )}
           {modelType !== "time_series.arma_garch" && <label className="ios-field">
             <span>Dependent variable (y)</span>
             <select
@@ -1363,7 +1382,12 @@ export function GenesisWizard({
             </select>
           </label>}
           {modelType !== "time_series.arma_garch" && <label className="ios-field">
-            <span>Regressors (x, comma-separated)</span>
+            <span>
+              Regressors (x, comma-separated)
+              <InfoHint label="About regressors">
+                Use the column cards below to add or remove x variables; the text field updates with your selection.
+              </InfoHint>
+            </span>
             <input
               aria-label="independent variables"
               value={x}
@@ -1371,9 +1395,6 @@ export function GenesisWizard({
               placeholder="x1, x2"
             />
           </label>}
-          {modelType !== "time_series.arma_garch" && <p className="ios-hint" style={{ marginTop: -4 }}>
-            Use the column cards below to add or remove x variables; the text field updates with your selection.
-          </p>}
           {modelType !== "time_series.arma_garch" && <FocalSelect
             xColumns={xColumns}
             focal={focal}

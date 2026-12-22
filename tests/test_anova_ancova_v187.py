@@ -36,7 +36,7 @@ def _frame() -> pd.DataFrame:
     return pd.read_csv(FIXTURES / "anova.csv")
 
 
-def _run(tmp_path, name: str, **kwargs):
+def _run(tmp_path, name: str, *, rename=None, **kwargs):
     from workbench.orchestrator import run_workflow
     from workbench.projects import create_project
 
@@ -44,7 +44,7 @@ def _run(tmp_path, name: str, **kwargs):
     source_dir = tmp_path / f"src_{name}"
     source_dir.mkdir()
     source = source_dir / "data.csv"
-    _frame().to_csv(source, index=False)
+    _frame().rename(columns=rename or {}).to_csv(source, index=False)
     outcome = run_workflow(project.root, [source], mode="auto", **kwargs)
     return project, outcome
 
@@ -71,6 +71,19 @@ def test_anova_is_a_declared_model_family():
     )
     contract = MODEL_FAMILY_CONTRACTS["anova"]
     assert contract.result_shape, "the family must declare a result shape"
+
+
+def test_genesis_builders_take_the_runtime_arguments_and_keep_the_anova_design():
+    from inspect import signature
+    from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
+
+    options = {"sums_of_squares": 2, "categorical": ["group"]}
+    args = ({"model_options": options}, {"outcome": "score"}, ["group"], "unadjusted")
+    for declaration in MODEL_FAMILY_CONTRACTS.values():
+        signature(declaration.build_model_params).bind(*args)
+    assert MODEL_FAMILY_CONTRACTS["anova"].build_model_params(*args) == {
+        "model_type": "anova", "y": "score", "x": ["group"], "model_options": options
+    }
 
 
 def test_anova_appears_in_the_capability_projection():
@@ -142,6 +155,21 @@ def test_type_one_and_type_three_actually_differ(tmp_path):
 # --------------------------------------------------------------------------
 # 3. ANCOVA: the covariate is adjusted for, not treated as a factor
 # --------------------------------------------------------------------------
+
+def test_anova_binds_factor_and_interaction_columns_after_cleaning(tmp_path):
+    factors = ["Arm-Name", "Arm Name"]
+    project, outcome = _run(
+        tmp_path, "named", rename=dict(zip(["factor_a", "factor_b"], factors)),
+        model_type="anova", y="score", x=factors, model_options={
+            "categorical": factors, "interactions": [factors], "sums_of_squares": 2,
+        },
+    )
+    assert outcome["status"] == "completed", outcome
+    rows = _result(project, outcome, "anova_1")["anova_table"]
+    table = {r["term"].replace("arm_name_2", "factor_b").replace("arm_name", "factor_a"): r for r in rows}
+    for term, expected in _oracle()["anova"]["type_2"].items():
+        assert table[term]["sum_sq"] == pytest.approx(expected["sum_sq"], rel=SS_TOLERANCE)
+
 
 def test_ancova_matches_car_anova(tmp_path):
     project, outcome = _run(

@@ -20,16 +20,21 @@ from __future__ import annotations
 
 import json
 import hashlib
-import os
 import logging
-import threading
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from .jsonl_store import _exclusive_jsonl_lock, jsonl_lines
+from .repository.operation_records import workflow_step_states
+from .jsonl_store import append_jsonl_atomic, iter_jsonl, jsonl_writer
+
+SELECTION_REFUSAL = (
+    "Choosing observations, variables or specifications for statistical significance is prohibited. "
+    "Report the original result or compare prespecified alternatives with all results disclosed."
+)
 
 Category = Literal[
     "data_change", "metadata_change", "deletion", "model", "inferential", "descriptive", "report", "export",
@@ -206,7 +211,6 @@ class LedgerEntry:
         return value
 
 
-_LOCK = threading.Lock()
 _LOG = logging.getLogger(__name__)
 
 
@@ -215,18 +219,83 @@ def ledger_path(project_root: Path | str) -> Path:
 
 
 def record(project_root: Path | str, entry: LedgerEntry) -> dict[str, Any]:
-    """Append one entry. A ledger write never blocks the action it records;
-    a failure to write is itself surfaced by the caller's tests, not hidden."""
+    """Publish one entry, preserving the first receipt of an identified operation."""
 
     payload = entry.to_dict()
     if not payload.get("source_upload_sha256"):
         payload["source_upload_sha256"] = upload_sha(project_root, entry.run_id or entry.produced_run_id)
-    path = ledger_path(project_root)
-    line = json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
-    with _LOCK, _exclusive_jsonl_lock(path):
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(line)
+    if entry.record_id:
+        payload.pop("at")
+        return _record_event_once(project_root, entry.record_id, "operation", payload)
+    append_jsonl_atomic(ledger_path(project_root), payload)
     return payload
+
+
+def _tests_per_step(outputs: Mapping[str, Any]) -> dict[str, int]:
+    """How many tests each executed step reported (a by-group step: one per group)."""
+    counts: dict[str, int] = {}
+    for item in workflow_step_states(outputs).values():
+        if isinstance(item, Mapping) and isinstance(item.get("row_counts"), Mapping):
+            tests = item["row_counts"].get("ledger_count")
+            if isinstance(tests, int) and tests > 0:
+                counts[str(item.get("step_id"))] = tests
+    return counts
+
+
+def record_operation(project_root, operation, *, repository=None):
+    """Publish a terminal top-level operation once, including on restart after an interrupted write."""
+
+    if operation.status not in {"completed", "failed"} or operation.actor_type == "workflow":
+        return
+
+    if operation.operation_id == "operation.multi_step":
+        tests = _tests_per_step(operation.outputs or {})
+        steps = tuple(
+            LedgerStep.of(str(step.get("operation_id", "")), str(step.get("step_id", "")),
+                          tests=tests.get(str(step.get("step_id", "")), 1))
+            for step in (operation.changes.get("steps") or ())
+            if isinstance(step, dict)
+        )
+    else:
+        steps = (LedgerStep.of(operation.operation_id),)
+    outputs = operation.outputs or {}
+    source = operation.operation_id
+    if operation.actor_type in {"human_ui", "human_cli"} and repository is not None:
+        try:
+            metadata = repository.get_metadata(operation.agent_session_id)
+        except KeyError:
+            metadata = {}
+        manual_sources = {
+            "manual_operation": "POST /operations/run",
+            "manual_operation_cli": "workbench data (CLI)",
+        }
+        source = manual_sources.get(metadata.get("role"), source)
+    summary = ""
+    if operation.operation_id == "export.analysis_script":
+        summary = "Local " + operation.changes["language"] + " script export"
+    elif operation.operation_id == "export.dataset":
+        summary = json.dumps(operation.changes, ensure_ascii=False, sort_keys=True)[:300]
+    return record(
+        project_root,
+        LedgerEntry(
+            actor="user" if operation.actor_type in {"human_ui", "human_cli"} else "agent",
+            authorized_by=(
+                operation.actor_type
+                if operation.actor_type in {"read_only_policy", "approved_plan", "session_grant", "project_rule"}
+                else "user"
+            ),
+            source=source,
+            status="completed" if operation.status == "completed" else "failed",
+            steps=steps,
+            summary=summary,
+            run_id=str(operation.target.get("run_id") or "") or None,
+            node_id=str(operation.target.get("node_ref") or "") or None,
+            produced_run_id=str(outputs.get("child_run_id") or outputs.get("run_id") or "") or None,
+            session_id=operation.agent_session_id,
+            record_id=operation.record_id,
+            research_specification=operation.execution.get("research_specification"),
+        ),
+    )
 
 
 def record_plan_event_once(project_root: Path | str, *, session_id: str, event_type: str,
@@ -253,16 +322,73 @@ def record_plan_event_once(project_root: Path | str, *, session_id: str, event_t
         "plan_id": snapshot["plan_id"], "plan_version": snapshot["version"], "plan_snapshot": snapshot,
         "activation": "requires_matching_approved_plan", "summary": "Research intent recorded; no analysis executed.",
     }
+    return _record_event_once(project_root, event_id, event_type, payload)
+
+
+def record_method_choice_once(project_root, *, session_id, choice, request_sha256):
+    """Record an observed primary choice independently of plan authorization or analysis counts."""
+    from .canonical import sha256_canonical
+
+    basis = {key: value for key, value in choice.items() if key != "request_id"}
+    event_id = sha256_canonical(["agent.method_choice.v1", session_id, request_sha256, basis])
+    payload = {"record_type": "method_choice", "event_type": "method_choice", "event_id": event_id,
+               "actor": "system", "source": "agent.delivery", "status": choice["status"],
+               "session_id": session_id, "request_sha256": request_sha256, "steps": [], "inferential_steps": 0,
+               "changes_data": False, "method_choice": choice}
+    return _record_event_once(project_root, event_id, "method_choice", payload)
+
+
+def record_primary_refusal(project_root, session_id, plan, primary, attempted, exposure, reason):
+    from .canonical import sha256_canonical
+
+    kind = "primary_chain_change_refused"
+    identity = [kind, session_id, plan.plan_id, plan.version, primary, attempted, exposure]
+    event_id = sha256_canonical(identity)
+    return _record_event_once(project_root, event_id, kind, {
+        "event_id": event_id, "event_type": kind, "record_type": "research_intent",
+        "source": "agent.plan.primary", "actor": "system", "status": "refused", "session_id": session_id,
+        "plan_id": plan.plan_id, "plan_version": plan.version, "primary_run_ids": primary,
+        "attempted_run_ids": attempted, "result_entry_id": exposure, "summary": reason,
+        "steps": [], "inferential_steps": 0, "changes_data": False,
+    })
+
+
+def record_selection_refusal(project_root, *, session_id, proposal_id, fingerprint, origin, operation_ids, reason):
+    """Append an idempotent refusal without recording request prose or counting an inference."""
+    from .canonical import sha256_canonical
+
+    kind = "outcome_selection_refused"
+    event_id = sha256_canonical([kind, session_id, proposal_id, fingerprint, origin])
+    return _record_event_once(project_root, event_id, kind, {
+        "event_id": event_id, "event_type": kind, "record_type": "research_intent",
+        "source": "agent.permissions", "actor": "system", "status": "refused",
+        "session_id": session_id, "proposal_id": proposal_id,
+        "proposal_fingerprint": fingerprint, "operation_ids": operation_ids,
+        "request_origin": origin, "summary": reason,
+        "steps": [], "inferential_steps": 0, "changes_data": False,
+    })
+
+
+@contextmanager
+def ledger_transaction(project_root, *, require_terminator=False):
+    """Read one committed history and append under the same per-project lock."""
     path = ledger_path(project_root)
-    with _LOCK, _exclusive_jsonl_lock(path):
-        raw = path.read_text(encoding="utf-8") if path.exists() else ""
-        if raw and not raw.endswith("\n"):
-            raise ValueError("incomplete analysis ledger needs reconciliation")
-        entries = [json.loads(line) for line in jsonl_lines(raw) if line.strip()]
-        matches = [entry for entry in entries if entry.get("event_id") == event_id]
+    with jsonl_writer(path) as publish:
+        yield iter_jsonl(path, strict=True, require_terminator=require_terminator), publish
+
+
+def _record_event_once(project_root, event_id, event_type, payload):
+    with ledger_transaction(project_root) as (entries, publish):
+        identity = "record_id" if event_type == "operation" else "event_id"
+        matches = [item for item in entries if item.get(identity) == event_id]
         if matches:
             recorded = {k: v for k, v in matches[0].items() if k != "at"}
             expected = payload
+            if event_type == "method_choice":
+                def without_resend_id(event):
+                    return {**event, "method_choice": {
+                        k: v for k, v in event["method_choice"].items() if k != "request_id"}}
+                recorded, expected = without_resend_id(recorded), without_resend_id(expected)
             if event_type == "question_change":
                 # This event prepares a generated revision timestamp. The
                 # first snapshot owns it; return that exact snapshot to commit.
@@ -271,19 +397,16 @@ def record_plan_event_once(project_root: Path | str, *, session_id: str, event_t
                     return {**value, "plan_snapshot": {
                         key: item for key, item in value.get("plan_snapshot", {}).items() if key != "updated_at"}}
                 recorded, expected = without_generated_time(recorded), without_generated_time(expected)
-            if len(matches) != 1 or recorded != expected:
+            from .research_contracts import same_request
+            if event_type == "operation" and expected.get("source_upload_sha256") is None:
+                expected = {**expected, "source_upload_sha256": recorded.get("source_upload_sha256")}
+            if len(matches) != 1 or not same_request(recorded, expected):
+                if event_type == "operation":
+                    raise ValueError("operation conflicts with the recorded analysis")
                 raise ValueError("plan event conflicts with the recorded research intent")
             return matches[0]
         payload["at"] = datetime.now(UTC).isoformat(timespec="milliseconds")
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        publish(payload)
     return payload
 
 
@@ -304,24 +427,34 @@ def upload_sha(project_root: Path | str, run_id: str | None) -> str | None:
 
 
 def read(project_root: Path | str) -> list[dict[str, Any]]:
-    path = ledger_path(project_root)
-    if not path.is_file():
-        return []
-    entries = []
-    for line in jsonl_lines(path.read_text(encoding="utf-8")):
-        try:
-            entries.append(json.loads(line))
-        except json.JSONDecodeError:
+    return list(iter_jsonl(ledger_path(project_root), strict=True))
+
+
+_FIT_STEPS = frozenset({"model.genesis", "model.rerun", "run.submit", "run.rerun"})
+
+
+def dataset_tests(entry: Mapping[str, Any]):
+    """Count each recorded test or fitted specification once per group, never each coefficient."""
+    if entry.get("status") == "completed":
+        for step in entry.get("steps") or ():
+            if step["category"] == "inferential" or step["operation_id"] in _FIT_STEPS:
+                yield step
+
+
+def inferential_count(entries: Iterable[Mapping[str, Any]], *, session_id: str | None = None,
+                      source_upload_sha256: str | None = None) -> int:
+    """Keep the permission budget's historical units. Dataset disclosure also covers model fits."""
+    total = 0
+    for entry in entries:
+        if entry.get("status") != "completed" or session_id is not None and entry.get("session_id") != session_id:
             continue
-    return entries
-
-
-def inferential_count(entries: Iterable[Mapping[str, Any]], *, session_id: str | None = None) -> int:
-    return sum(
-        int(entry.get("inferential_steps") or 0)
-        for entry in entries
-        if entry.get("status") == "completed" and (session_id is None or entry.get("session_id") == session_id)
-    )
+        if source_upload_sha256 is not None:
+            if not source_upload_sha256 or entry.get("source_upload_sha256") != source_upload_sha256:
+                continue
+            total += sum(int(step.get("tests") or 1) for step in dataset_tests(entry)
+                         if step["category"] != "inferential")
+        total += int(entry.get("inferential_steps") or 0)
+    return total
 
 
 def record_agent_action(
@@ -389,5 +522,5 @@ def record_ui_action(
     )
     try:
         record(project_root, entry)
-    except OSError:
+    except (OSError, ValueError):
         _LOG.exception("analysis ledger write failed for %s", source)

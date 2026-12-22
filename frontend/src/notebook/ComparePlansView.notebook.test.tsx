@@ -1,11 +1,16 @@
+import {
+  clickButton, clickByTestId, expectContent, expectFieldValue, expectNoTestId, expectNoText, expectTestId,
+  expectText, findButton, findByTestId, getButton, getByTestId, queryByTestId,
+} from "../fixtures/testControls";
+import { AgentAvailability } from "../workbench/featureFlags";
 import "@testing-library/jest-dom/vitest";
 import { StrictMode } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ComparePlansView } from "./ComparePlansView";
-import { readCanonicalFixture } from "./fixtures/canonicalMocks";
+import { draftReceiptFixture, readCanonicalFixture } from "./fixtures/canonicalMocks";
 import { uploadDataset } from "../api";
 import { loadAiActivity } from "../aiActivity/aiActivityLog";
 import {
@@ -32,6 +37,7 @@ import {
   listNotebookNotes,
   saveNotebookNote,
   proposeNotebookOptions,
+  revalidateStoredNotebookOption,
   recordNotebookDecision,
   updateNotebookFocus,
   type NotebookMaterializationResponse,
@@ -41,13 +47,11 @@ import {
   listDomainMemoryCandidates,
   reviewDomainMemoryCandidate,
 } from "./domainMemoryApi";
-import {
-  candidateRejectedFixture,
+import { lessonFixture, candidateRejectedFixture,
   notebookOptionsFixture,
   notebookProjectionFixture,
   notebookViewFixture,
-  planningContextFixture,
-} from "../apiFixtures";
+  planningContextFixture, } from "../apiFixtures";
 
 vi.mock("./notebookApi", () => ({
   cancelNotebookPlanning: vi.fn(),
@@ -64,6 +68,7 @@ vi.mock("./notebookApi", () => ({
   saveNotebookNote: vi.fn(),
   proposeNotebookOptions: vi.fn(),
   recordNotebookDecision: vi.fn(),
+  revalidateStoredNotebookOption: vi.fn(),
   updateNotebookFocus: vi.fn(),
 }));
 
@@ -97,27 +102,7 @@ function genesisMaterializationResponse() {
       draft_id: "draft_genesis_01",
     } as unknown as NotebookMaterializationResponse["draft"],
     draft_hash: draftHash,
-    materialization: {
-      contract_version: "1.0",
-      materialization_id: "mat_genesis_01",
-      option_id: "opt_7f3a1c",
-      option_revision: 2,
-      proposal_id: "prop_51de90",
-      proposal_revision: 1,
-      freshness_dependency_fingerprint: "fresh1:premises",
-      generation_context_id: "ctx_1",
-      draft_id: "draft_genesis_01",
-      draft_hash: draftHash,
-      draft_execution_mode: "genesis",
-      source_run_id: null,
-      source_model_node_id: null,
-      source_op_node_id: null,
-      source_node_hash: null,
-      source_forest_node_key: null,
-      source_context_fingerprint: null,
-      dataset_upload_sha256: `sha256:${"1".repeat(64)}`,
-      run_family_id: "family_1",
-    },
+    materialization: draftReceiptFixture(),
     trace_id: "trace_materialize",
   };
 }
@@ -136,6 +121,46 @@ const context = planningContextFixture({
   },
   source_manifest: [],
 });
+
+function optionsForRun(...options: NotebookOptionsResponse["options"]) {
+  return notebookOptionsFixture({ context, options, trace_id: "trace_1" });
+}
+
+function listRunOptions(...options: NotebookOptionsResponse["options"]) {
+  vi.mocked(listNotebookOptions).mockResolvedValue(optionsForRun(...options));
+}
+
+function listSelectedOption() {
+  const selected = readCanonicalFixture("notebook_option_revision_v11");
+  selected.lifecycle_status = "selected";
+  listRunOptions(selected);
+  return selected;
+}
+
+function notebookForActiveRun() {
+  return (
+    <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
+      <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
+    </MemoryRouter>
+  );
+}
+
+function savedNotebook() {
+  return (
+    <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
+      <ComparePlansView projectRoot="/tmp/project" />
+    </MemoryRouter>
+  );
+}
+
+async function waitForEmptyNotebook() {
+  await waitFor(() => expect(getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"));
+}
+
+async function executeSelectedOption() {
+  await waitFor(() => expect(getByTestId("option-execute")).toBeEnabled());
+  await act(async () => { clickByTestId("option-execute"); });
+}
 
 describe("ComparePlansView", () => {
   beforeEach(() => {
@@ -167,13 +192,9 @@ describe("ComparePlansView", () => {
       user_focus: { goal: "Compare the available analysis options." },
     }));
     vi.mocked(compileNotebookContext).mockResolvedValue(context);
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({ context, options: [], trace_id: "trace_1" }));
+    listRunOptions();
     vi.mocked(listNotebookNotes).mockResolvedValue([]);
-    vi.mocked(proposeNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [],
-      trace_id: "trace_1",
-    }));
+    vi.mocked(proposeNotebookOptions).mockResolvedValue(optionsForRun());
     vi.mocked(getNotebookTrace).mockResolvedValue({ trace_id: "trace_1", events: [] });
     vi.mocked(listNotebooks).mockResolvedValue([]);
     vi.mocked(recordNotebookDecision).mockResolvedValue(readCanonicalFixture("notebook_option_revision"));
@@ -196,49 +217,49 @@ describe("ComparePlansView", () => {
     vi.mocked(reviewDomainMemoryCandidate).mockResolvedValue(candidateRejectedFixture());
   });
 
+  it("standalone notebooks save the goal without starting model planning", async () => {
+    vi.mocked(listNotebookOptions).mockResolvedValue({ options: [], trace_id: null } as unknown as NotebookOptionsResponse);
+    render(<MemoryRouter><AgentAvailability.Provider value={false}>
+      <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
+    </AgentAvailability.Provider></MemoryRouter>);
+    expect(await findByTestId("notebook-empty")).toBeInTheDocument();
+    expectNoTestId("notebook-propose-options");
+    expect(compileNotebookContext).toHaveBeenCalledOnce();
+    fireEvent.change(getByTestId("notebook-user-intent-input"), { target: { value: "Estimate wages" } });
+    clickButton("Save goal");
+    await waitFor(() => expect(updateNotebookFocus).toHaveBeenCalledWith("/tmp/project", "nb_1", expect.objectContaining({ goal: "Estimate wages" })));
+    expect(proposeNotebookOptions).not.toHaveBeenCalled();
+  });
+
   it("opens a saved goal without silently requesting paid planning when there are no options", async () => {
     vi.mocked(listNotebookOptions).mockResolvedValue({ options: [], trace_id: null } as unknown as NotebookOptionsResponse);
     render(<MemoryRouter><ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" /></MemoryRouter>);
-    expect(await screen.findByTestId("notebook-empty")).toBeInTheDocument();
+    expect(await findByTestId("notebook-empty")).toBeInTheDocument();
     expect(proposeNotebookOptions).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("notebook-propose-options"));
+    clickByTestId("notebook-propose-options");
     await waitFor(() => expect(proposeNotebookOptions).toHaveBeenCalledOnce());
   });
 
-  it("loads the current project's candidate queue and dispatches explicit review", async () => {
+  it("links to Settings only while the project has memory suggestions to review", async () => {
     vi.mocked(listDomainMemoryCandidates).mockResolvedValue({
-      candidates: [{
-        candidate_id: "candidate-notebook",
-        revision: 3,
-        status: "needs_review",
-        memory_kind: "workflow_lesson",
-        compact_lesson: "Use the declared time index.",
-        source_summary_refs: ["binding-1"],
-      }],
+      candidates: [lessonFixture("candidate-notebook", 3, "Use the declared time index.")],
       memory_authority: "server_owned",
     });
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
-    expect(await screen.findByTestId("domain-memory-review-queue")).toBeInTheDocument();
+    expect(await findByTestId("notebook-manage-memory")).toHaveTextContent("Review 1 memory suggestion");
     expect(listDomainMemoryCandidates).toHaveBeenCalledWith("/tmp/project");
-    fireEvent.click(screen.getByTestId("domain-memory-review-approve-candidate-notebook"));
+    expectNoTestId("domain-memory-review-queue");
+    expect(reviewDomainMemoryCandidate).not.toHaveBeenCalled();
+  });
 
-    await waitFor(() => expect(reviewDomainMemoryCandidate).toHaveBeenCalledWith(
-      "/tmp/project",
-      "candidate-notebook",
-      expect.objectContaining({
-        decision: "approved",
-        expected_revision: 3,
-        actor_id: "local-user",
-      }),
-    ));
-    await waitFor(() => expect(listDomainMemoryCandidates).toHaveBeenCalledTimes(2));
-    expect(screen.queryByTestId("domain-memory-review-status")).toBeNull();
+  it("shows no memory control when nothing waits for review", async () => {
+    render(notebookForActiveRun());
+
+    await waitFor(() => expect(listDomainMemoryCandidates).toHaveBeenCalled());
+    expectNoTestId("notebook-manage-memory");
+    expect(screen.queryByText(/Memory is managed per project/)).toBeNull();
   });
 
   it("keeps a candidate queue failure visible without inventing a local fallback", async () => {
@@ -248,16 +269,12 @@ describe("ComparePlansView", () => {
       }),
     );
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
-    expect(await screen.findByTestId("domain-memory-candidate-error")).toHaveTextContent(
+    expect(await findByTestId("domain-memory-candidate-error")).toHaveTextContent(
       "DOMAIN_MEMORY_CANDIDATES_UNAVAILABLE",
     );
-    expect(screen.queryByTestId("domain-memory-review-queue")).toBeNull();
+    expectNoTestId("domain-memory-review-queue");
   });
 
   it("does not render a former project's queue after the project changes", async () => {
@@ -265,14 +282,7 @@ describe("ComparePlansView", () => {
       if (root === "/tmp/project-a") {
         await new Promise((resolve) => setTimeout(resolve, 30));
         return {
-          candidates: [{
-            candidate_id: "candidate-old",
-            revision: 1,
-            status: "needs_review",
-            memory_kind: "workflow_lesson",
-            compact_lesson: "Old project only.",
-            source_summary_refs: [],
-          }],
+          candidates: [lessonFixture("candidate-old", 1, "Old project only.", "needs_review", [])],
           memory_authority: "server_owned",
         };
       }
@@ -296,11 +306,7 @@ describe("ComparePlansView", () => {
   });
 
   it("creates a notebook, compiles context, proposes options, and renders the real surface", async () => {
-    vi.mocked(proposeNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [readCanonicalFixture("notebook_option_revision")],
-      trace_id: "trace_1",
-    }));
+    vi.mocked(proposeNotebookOptions).mockResolvedValue(optionsForRun(readCanonicalFixture("notebook_option_revision")));
 
     render(
       <StrictMode>
@@ -310,17 +316,18 @@ describe("ComparePlansView", () => {
       </StrictMode>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("plan-comparison-view")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("notebook-propose-options"));
-    await screen.findByTestId("notebook-option-list");
-    expect(screen.getByTestId("notebook-option-list")).toBeInTheDocument();
+    await waitFor(() => expectTestId("plan-comparison-view"));
+    clickByTestId("notebook-propose-options");
+    await findByTestId("notebook-option-list");
+    expectTestId("notebook-option-list");
     expect(ensureNotebookProjection).toHaveBeenCalledOnce();
     expect(ensureNotebookProjection).toHaveBeenCalledWith("/tmp/project", {
       from_run_id: "run_head",
       created_by: "user",
       title: "Analysis Notebook",
     });
-    expect(compileNotebookContext).toHaveBeenCalledWith("/tmp/project", "nb_1");
+    expect(listNotebookOptions).toHaveBeenCalledWith("/tmp/project", "nb_1");
+    expect(compileNotebookContext).not.toHaveBeenCalled();
     expect(proposeNotebookOptions).toHaveBeenCalledWith(
       "/tmp/project",
       "nb_1",
@@ -364,19 +371,19 @@ describe("ComparePlansView", () => {
       trace_id: "trace_memory_empty",
     }));
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"),
+      expect(getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"),
     );
-    expect(screen.queryByTestId("notebook-error")).toBeNull();
+    expectNoTestId("notebook-error");
   });
 
   it("opens shared Settings through a navigation intent instead of local memory switches", async () => {
+    vi.mocked(listDomainMemoryCandidates).mockResolvedValue({
+      candidates: [lessonFixture("c", 1, "Lesson.", "needs_review", [])],
+      memory_authority: "server_owned",
+    });
     render(
       <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
         <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
@@ -384,14 +391,18 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    await screen.findByTestId("notebook-manage-memory");
-    fireEvent.click(screen.getByTestId("notebook-manage-memory"));
+    await findByTestId("notebook-manage-memory");
+    clickByTestId("notebook-manage-memory");
 
-    expect(screen.getByTestId("location-search")).toHaveTextContent('"memory_settings":"1"');
-    expect(screen.getByTestId("location-search")).not.toHaveTextContent("domain_memory_use");
+    expectContent("location-search", '"memory_settings":"1"');
+    expect(getByTestId("location-search")).not.toHaveTextContent("domain_memory_use");
   });
 
   it("opens shared Settings directly when the host provides the memory-settings action", async () => {
+    vi.mocked(listDomainMemoryCandidates).mockResolvedValue({
+      candidates: [lessonFixture("c", 1, "Lesson.", "needs_review", [])],
+      memory_authority: "server_owned",
+    });
     const onOpenMemorySettings = vi.fn();
     render(
       <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
@@ -403,8 +414,8 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    await screen.findByTestId("notebook-manage-memory");
-    fireEvent.click(screen.getByTestId("notebook-manage-memory"));
+    await findByTestId("notebook-manage-memory");
+    clickByTestId("notebook-manage-memory");
 
     expect(onOpenMemorySettings).toHaveBeenCalledOnce();
   });
@@ -414,15 +425,11 @@ describe("ComparePlansView", () => {
       Object.assign(new Error("project missing"), { code: "PROJECT_NOT_FOUND" }),
     );
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
-    await waitFor(() => expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "error"));
-    expect(screen.getByTestId("notebook-error")).toHaveTextContent("PROJECT_NOT_FOUND");
-    expect(screen.queryByTestId("notebook-empty")).toBeNull();
+    await waitFor(() => expect(getByTestId("notebook-surface")).toHaveAttribute("data-state", "error"));
+    expectContent("notebook-error", "PROJECT_NOT_FOUND");
+    expectNoTestId("notebook-empty");
   });
 
   it("does not ask the planner for options until the user has described the goal", async () => {
@@ -441,11 +448,11 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"));
+    await waitForEmptyNotebook();
     expect(proposeNotebookOptions).not.toHaveBeenCalled();
 
-    expect(screen.getByTestId("notebook-submit-intent")).toBeDisabled();
-    expect(screen.getByTestId("notebook-propose-options")).toBeDisabled();
+    expect(getByTestId("notebook-submit-intent")).toBeDisabled();
+    expect(getByTestId("notebook-propose-options")).toBeDisabled();
     expect(proposeNotebookOptions).not.toHaveBeenCalled();
   });
 
@@ -456,13 +463,9 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByTestId("notebook-dataset-start")).toBeInTheDocument();
-    expect(screen.getByTestId("notebook-dataset-start")).toHaveTextContent(
-      "same verified data store",
-    );
-    expect(screen.getByTestId("notebook-dataset-start")).toHaveTextContent(
-      "does not call a model or create a Run",
-    );
+    expectTestId("notebook-dataset-start");
+    expectContent("notebook-dataset-start", "same verified data store");
+    expectContent("notebook-dataset-start", "does not call a model or create a Run");
     fireEvent.change(screen.getByLabelText("Dataset"), {
       target: { files: [new File(["outcome,predictor\n1,2"], "data.csv", { type: "text/csv" })] },
     });
@@ -485,10 +488,10 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("plan-comparison-view")).toBeInTheDocument());
-    expect(screen.queryByTestId("notebook-source-restart")).toBeNull();
-    fireEvent.click(screen.getByTestId("notebook-new-analysis-menu"));
-    fireEvent.click(screen.getByTestId("notebook-start-from-source"));
+    await waitFor(() => expectTestId("plan-comparison-view"));
+    expectNoTestId("notebook-source-restart");
+    clickByTestId("notebook-new-analysis-menu");
+    clickByTestId("notebook-start-from-source");
 
     await waitFor(() =>
       expect(ensureNotebookDatasetProjection).toHaveBeenCalledWith("/tmp/project", {
@@ -519,23 +522,15 @@ describe("ComparePlansView", () => {
       target: { files: [new File(["outcome,predictor\n1,2"], "data.csv", { type: "text/csv" })] },
     });
 
-    await screen.findByTestId("notebook-empty");
+    await findByTestId("notebook-empty");
     expect(proposeNotebookOptions).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("notebook-propose-options"));
+    clickByTestId("notebook-propose-options");
     await waitFor(() => expect(proposeNotebookOptions).toHaveBeenCalledTimes(1));
     const proposed = readCanonicalFixture("notebook_option_revision");
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [proposed],
-      trace_id: "trace_1",
-    }));
-    resolvePlanning(notebookOptionsFixture({
-      context,
-      options: [proposed],
-      trace_id: "trace_1",
-    }));
+    listRunOptions(proposed);
+    resolvePlanning(optionsForRun(proposed));
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-option-list")).toBeInTheDocument(),
+      expectTestId("notebook-option-list"),
     );
     expect(proposeNotebookOptions).toHaveBeenCalledTimes(1);
   });
@@ -550,11 +545,7 @@ describe("ComparePlansView", () => {
         active_head_run_id: null,
       }),
     ]);
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [],
-      trace_id: "trace_1",
-    }));
+    listRunOptions();
 
     render(
       <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
@@ -562,9 +553,9 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"));
+    await waitForEmptyNotebook();
     expect(listNotebooks).toHaveBeenCalledWith("/tmp/project");
-    expect(screen.getByTestId("notebook-surface")).toHaveTextContent("Analysis");
+    expectContent("notebook-surface", "Analysis");
   });
 
   it("lets the user choose among durable Notebooks when no active Run is available", async () => {
@@ -600,14 +591,14 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("notebook-route-chooser")).toBeInTheDocument());
-    expect(screen.queryByTestId("notebook-error")).toBeNull();
-    fireEvent.click(screen.getByTestId("notebook-choice-nb_current"));
+    await waitFor(() => expectTestId("notebook-route-chooser"));
+    expectNoTestId("notebook-error");
+    clickByTestId("notebook-choice-nb_current");
 
     await waitFor(() =>
-      expect(compileNotebookContext).toHaveBeenCalledWith("/tmp/project", "nb_current"),
+      expect(listNotebookOptions).toHaveBeenCalledWith("/tmp/project", "nb_current"),
     );
-    expect(screen.getByTestId("location-search")).toHaveTextContent('"notebook":"nb_current"');
+    expectContent("location-search", '"notebook":"nb_current"');
   });
 
   it("falls back to durable Notebook choices when automatic projection is rejected", async () => {
@@ -639,8 +630,8 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("notebook-route-chooser")).toBeInTheDocument());
-    expect(screen.queryByTestId("notebook-error")).toBeNull();
+    await waitFor(() => expectTestId("notebook-route-chooser"));
+    expectNoTestId("notebook-error");
   });
 
   it("recovers a stale Notebook URL to the sole persisted project Notebook", async () => {
@@ -665,11 +656,13 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"));
+    await waitForEmptyNotebook();
     expect(listNotebooks).toHaveBeenCalledWith("/tmp/project");
-    expect(compileNotebookContext).toHaveBeenCalledWith("/tmp/project", "nb_current");
-    expect(screen.getByTestId("location-search")).toHaveTextContent('"notebook":"nb_current"');
-    expect(screen.queryByTestId("notebook-error")).toBeNull();
+    expect(listNotebookOptions).toHaveBeenCalledWith("/tmp/project", "nb_current");
+    expect(listNotebookOptions).toHaveBeenCalledTimes(1);
+    expect(compileNotebookContext).not.toHaveBeenCalled();
+    expectContent("location-search", '"notebook":"nb_current"');
+    expectNoTestId("notebook-error");
   });
 
   it("reuses the sole persisted Notebook when a Workbench remount still has an active Run", async () => {
@@ -684,43 +677,24 @@ describe("ComparePlansView", () => {
         active_head_run_id: "run_head",
       }),
     ]);
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [],
-      trace_id: "trace_1",
-    }));
+    listRunOptions();
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
-    await waitFor(() => expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"));
+    await waitForEmptyNotebook();
     expect(listNotebooks).toHaveBeenCalledWith("/tmp/project");
     expect(ensureNotebookProjection).not.toHaveBeenCalled();
-    expect(screen.getByTestId("notebook-surface")).toHaveTextContent("nb_1");
+    expectContent("notebook-surface", "nb_1");
   });
 
   it("opens Draft confirmation for an already-selected materializable option without reselecting it", async () => {
-    const selected = readCanonicalFixture("notebook_option_revision_v11");
-    selected.lifecycle_status = "selected";
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [selected],
-      trace_id: "trace_1",
-    }));
+    listSelectedOption();
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
-    await waitFor(() => expect(screen.getByTestId("option-execute")).toBeEnabled());
-    fireEvent.click(screen.getByTestId("option-execute"));
+    await executeSelectedOption();
 
-    expect(await screen.findByTestId("notebook-confirmation")).toBeInTheDocument();
+    expect(await findByTestId("notebook-confirmation")).toBeInTheDocument();
     expect(recordNotebookDecision).not.toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
@@ -732,31 +706,22 @@ describe("ComparePlansView", () => {
     const proposed = readCanonicalFixture("notebook_option_revision_v11");
     proposed.lifecycle_status = "proposed";
     const selected = { ...proposed, lifecycle_status: "selected" as const };
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [proposed],
-      trace_id: "trace_1",
-    }));
+    listRunOptions(proposed);
     vi.mocked(recordNotebookDecision).mockResolvedValue(selected);
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
-    await waitFor(() => expect(screen.getByTestId("option-execute")).toBeEnabled());
-    fireEvent.click(screen.getByTestId("option-execute"));
+    await executeSelectedOption();
     await waitFor(() =>
-      expect(screen.getByTestId(`option-card-${proposed.option_id}`)).toHaveAttribute(
+      expect(getByTestId(`option-card-${proposed.option_id}`)).toHaveAttribute(
         "data-lifecycle",
         "selected",
       ),
     );
 
     vi.mocked(recordNotebookDecision).mockClear();
-    fireEvent.click(screen.getByTestId("option-execute"));
-    expect(await screen.findByTestId("notebook-confirmation")).toBeInTheDocument();
+    await act(async () => { clickByTestId("option-execute"); });
+    expect(await findByTestId("notebook-confirmation")).toBeInTheDocument();
     expect(recordNotebookDecision).not.toHaveBeenCalled();
   });
 
@@ -766,28 +731,26 @@ describe("ComparePlansView", () => {
       risk_level: "high" as const, capability_resolution_binding_ref: "c".repeat(64),
       execution_modes: ["materialize_only", "experimental_confirm_and_execute"],
     };
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({ context, options: [option], trace_id: "trace_1" }));
+    listRunOptions(option);
     vi.mocked(recordNotebookDecision).mockResolvedValue({ ...option, lifecycle_status: "selected" });
     vi.mocked(confirmAndExecuteNotebookOption).mockRejectedValue(new Error("Dispatch test endpoint"));
-    render(<MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-      <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-    </MemoryRouter>);
-    fireEvent.click(await screen.findByTestId("option-confirm-and-execute"));
-    await screen.findByTestId("notebook-confirmation");
+    render(notebookForActiveRun());
+    fireEvent.click(await findByTestId("option-confirm-and-execute"));
+    await findByTestId("notebook-confirmation");
     if (lifecycle === "proposed") {
       expect(recordNotebookDecision).toHaveBeenCalledWith("/tmp/project", option.notebook_id, option.option_id, { decision: "selected", actor: "user" });
     } else {
       expect(recordNotebookDecision).not.toHaveBeenCalled();
     }
     expect(confirmAndExecuteNotebookOption).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("confirmation-confirm"));
+    clickByTestId("confirmation-confirm");
     await waitFor(() => expect(confirmAndExecuteNotebookOption).toHaveBeenCalledWith("/tmp/project", option.notebook_id, option.option_id, {
       option_revision: option.option_revision, proposal_id: option.typed_proposal_id,
       proposal_revision: option.typed_proposal_revision,
     }));
     await screen.findByText("Dispatch test endpoint");
-    expect(screen.getByTestId("notebook-confirmation")).toBeInTheDocument();
-    expect(screen.queryByTestId("notebook-execution-summary")).not.toBeInTheDocument();
+    expectTestId("notebook-confirmation");
+    expect(queryByTestId("notebook-execution-summary")).not.toBeInTheDocument();
   });
 
   it("does not offer execution confirmation when selecting the experimental option fails", async () => {
@@ -796,38 +759,25 @@ describe("ComparePlansView", () => {
       risk_level: "high" as const, capability_resolution_binding_ref: "c".repeat(64),
       execution_modes: ["materialize_only", "experimental_confirm_and_execute"],
     };
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({ context, options: [option], trace_id: "trace_1" }));
+    listRunOptions(option);
     vi.mocked(recordNotebookDecision).mockRejectedValue(new Error("Selection rejected"));
-    render(<MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-      <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-    </MemoryRouter>);
-    fireEvent.click(await screen.findByTestId("option-confirm-and-execute"));
+    render(notebookForActiveRun());
+    fireEvent.click(await findByTestId("option-confirm-and-execute"));
     await screen.findByText("Selection rejected");
     expect(confirmAndExecuteNotebookOption).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("notebook-confirmation")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("notebook-execution-summary")).not.toBeInTheDocument();
+    expect(queryByTestId("notebook-confirmation")).not.toBeInTheDocument();
+    expect(queryByTestId("notebook-execution-summary")).not.toBeInTheDocument();
   });
 
   it("cancels Draft confirmation without silently deferring the selected option", async () => {
-    const selected = readCanonicalFixture("notebook_option_revision_v11");
-    selected.lifecycle_status = "selected";
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [selected],
-      trace_id: "trace_1",
-    }));
+    listSelectedOption();
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
-    await waitFor(() => expect(screen.getByTestId("option-execute")).toBeEnabled());
-    fireEvent.click(screen.getByTestId("option-execute"));
-    fireEvent.click(await screen.findByTestId("confirmation-cancel"));
+    await executeSelectedOption();
+    fireEvent.click(await findByTestId("confirmation-cancel"));
 
-    await waitFor(() => expect(screen.queryByTestId("notebook-confirmation")).toBeNull());
+    await waitFor(() => expectNoTestId("notebook-confirmation"));
     expect(recordNotebookDecision).not.toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
@@ -836,13 +786,7 @@ describe("ComparePlansView", () => {
   });
 
   it("opens the prepared genesis Draft in Graph after materialization succeeds", async () => {
-    const selected = readCanonicalFixture("notebook_option_revision_v11");
-    selected.lifecycle_status = "selected";
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [selected],
-      trace_id: "trace_1",
-    }));
+    const selected = listSelectedOption();
     vi.mocked(confirmNotebookOption).mockResolvedValue(
       genesisMaterializationResponse(),
     );
@@ -861,31 +805,21 @@ describe("ComparePlansView", () => {
     );
 
     await waitFor(() =>
-      expect(screen.getByTestId("option-execute")).toHaveTextContent("Review plan"),
+      expectContent("option-execute", "Review plan"),
     );
-    fireEvent.click(screen.getByTestId("option-execute"));
-    fireEvent.click(await screen.findByTestId("confirmation-confirm"));
+    clickByTestId("option-execute");
+    fireEvent.click(await findByTestId("confirmation-confirm"));
 
     await waitFor(() =>
-      expect(screen.getByTestId("location-search")).toHaveTextContent(
-        '"view":"graph"',
-      ),
+      expectContent("location-search", '"view":"graph"'),
     );
-    expect(screen.getByTestId("location-search")).toHaveTextContent(
+    expect(getByTestId("location-search")).toHaveTextContent(
       `"notebook":"${selected.notebook_id}"`,
     );
-    expect(screen.getByTestId("location-search")).toHaveTextContent(
-      '"panel":"agent"',
-    );
-    expect(screen.getByTestId("location-search")).toHaveTextContent(
-      '"tabs":"draft:draft_genesis_01:model_1"',
-    );
-    expect(screen.getByTestId("location-search")).toHaveTextContent(
-      '"active":"draft:draft_genesis_01:model_1"',
-    );
-    expect(screen.getByTestId("location-search")).toHaveTextContent(
-      '"focus":"draft:draft_genesis_01:model_1"',
-    );
+    expectContent("location-search", '"panel":"agent"');
+    expectContent("location-search", '"tabs":"draft:draft_genesis_01:model_1"');
+    expectContent("location-search", '"active":"draft:draft_genesis_01:model_1"');
+    expectContent("location-search", '"focus":"draft:draft_genesis_01:model_1"');
     expect(confirmNotebookOption).toHaveBeenCalledWith(
       "/tmp/project",
       selected.notebook_id,
@@ -900,13 +834,7 @@ describe("ComparePlansView", () => {
   });
 
   it("submits a normal confirmation to the server-owned confirmation endpoint", async () => {
-    const selected = readCanonicalFixture("notebook_option_revision_v11");
-    selected.lifecycle_status = "selected";
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [selected],
-      trace_id: "trace_1",
-    }));
+    const selected = listSelectedOption();
     vi.mocked(confirmNotebookOption).mockResolvedValue({
       execution: {
         ...readCanonicalFixture("option_execution"),
@@ -957,9 +885,8 @@ describe("ComparePlansView", () => {
       </ForestContext.Provider>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("option-execute")).toBeEnabled());
-    fireEvent.click(screen.getByTestId("option-execute"));
-    fireEvent.click(await screen.findByTestId("confirmation-confirm"));
+    await executeSelectedOption();
+    fireEvent.click(await findByTestId("confirmation-confirm"));
 
     await waitFor(() =>
       expect(confirmNotebookOption).toHaveBeenCalledWith(
@@ -979,13 +906,7 @@ describe("ComparePlansView", () => {
   });
 
   it("keeps the selected option and confirmation visible when Draft preparation fails", async () => {
-    const selected = readCanonicalFixture("notebook_option_revision_v11");
-    selected.lifecycle_status = "selected";
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [selected],
-      trace_id: "trace_1",
-    }));
+    const selected = listSelectedOption();
     vi.mocked(confirmNotebookOption).mockRejectedValue(
       Object.assign(new Error("Draft validation rejected the proposal"), {
         code: "OPTION_MATERIALIZATION_FAILED",
@@ -1000,48 +921,36 @@ describe("ComparePlansView", () => {
     );
 
     await waitFor(() =>
-      expect(screen.getByTestId("option-execute")).toHaveTextContent("Review plan"),
+      expectContent("option-execute", "Review plan"),
     );
-    fireEvent.click(screen.getByTestId("option-execute"));
-    fireEvent.click(await screen.findByTestId("confirmation-confirm"));
+    clickByTestId("option-execute");
+    fireEvent.click(await findByTestId("confirmation-confirm"));
 
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-action-error")).toHaveTextContent(
-        "OPTION_MATERIALIZATION_FAILED",
-      ),
+      expectContent("notebook-action-error", "OPTION_MATERIALIZATION_FAILED"),
     );
-    expect(screen.getByTestId("notebook-action-error")).toHaveTextContent(
-      "Draft validation rejected the proposal",
-    );
-    expect(screen.getByTestId("notebook-surface")).toHaveAttribute(
+    expectContent("notebook-action-error", "Draft validation rejected the proposal");
+    expect(getByTestId("notebook-surface")).toHaveAttribute(
       "data-state",
       "confirmation",
     );
-    expect(screen.getByTestId(`option-card-${selected.option_id}`)).toBeInTheDocument();
-    expect(screen.getByTestId("notebook-confirmation")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("notebook-replan-after-action-error"));
+    expectTestId(`option-card-${selected.option_id}`);
+    expectTestId("notebook-confirmation");
+    clickByTestId("notebook-replan-after-action-error");
     expect(replan).toHaveBeenCalledOnce();
   });
 
   it("replans persisted options only after an explicit user action", async () => {
     const proposed = readCanonicalFixture("notebook_option_revision_v11");
     vi.mocked(proposeNotebookOptions).mockClear();
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [proposed],
-      trace_id: "trace_1",
-    }));
+    listRunOptions(proposed);
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
-    await waitFor(() => expect(screen.getByTestId("notebook-option-list")).toBeInTheDocument());
+    await waitFor(() => expectTestId("notebook-option-list"));
     expect(proposeNotebookOptions).toHaveBeenCalledTimes(0);
 
-    fireEvent.click(screen.getByTestId("notebook-submit-intent"));
+    clickByTestId("notebook-submit-intent");
 
     await waitFor(() => expect(proposeNotebookOptions).toHaveBeenCalledTimes(1));
   });
@@ -1052,11 +961,7 @@ describe("ComparePlansView", () => {
       ...readCanonicalFixture("notebook_option_revision_v11"),
       option_id: "option_late",
     };
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [current],
-      trace_id: "trace_1",
-    }));
+    listRunOptions(current);
     let resolvePlanning: (value: NotebookOptionsResponse) => void = () => {};
     vi.mocked(proposeNotebookOptions).mockImplementation(
       () =>
@@ -1065,28 +970,24 @@ describe("ComparePlansView", () => {
         }),
     );
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
-        <ComparePlansView projectRoot="/tmp/project" />
-      </MemoryRouter>,
-    );
+    render(savedNotebook());
 
     await waitFor(() =>
-      expect(screen.getByTestId(`option-card-${current.option_id}`)).toBeInTheDocument(),
+      expectTestId(`option-card-${current.option_id}`),
     );
-    fireEvent.click(screen.getByTestId("notebook-submit-intent"));
+    clickByTestId("notebook-submit-intent");
 
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-planning-progress")).toBeInTheDocument(),
+      expectTestId("notebook-planning-progress"),
     );
-    expect(screen.getByTestId(`option-card-${current.option_id}`)).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("notebook-cancel-planning"));
+    expectTestId(`option-card-${current.option_id}`);
+    clickByTestId("notebook-cancel-planning");
 
     await waitFor(() => expect(cancelNotebookPlanning).toHaveBeenCalledOnce());
     const attemptId = vi.mocked(cancelNotebookPlanning).mock.calls[0][2];
     expect(attemptId).toMatch(/^attempt_/);
-    expect(screen.queryByTestId("notebook-planning-progress")).toBeNull();
-    expect(screen.getByTestId(`option-card-${current.option_id}`)).toBeInTheDocument();
+    expectNoTestId("notebook-planning-progress");
+    expectTestId(`option-card-${current.option_id}`);
     expect(loadAiActivity("/tmp/project")).toEqual([
       expect.objectContaining({
         kind: "notebook_plan",
@@ -1096,19 +997,15 @@ describe("ComparePlansView", () => {
       }),
     ]);
 
-    resolvePlanning(notebookOptionsFixture({ context, options: [late], trace_id: "trace_1" }));
+    resolvePlanning(optionsForRun(late));
     await Promise.resolve();
-    expect(screen.queryByTestId("option-card-option_late")).toBeNull();
-    expect(screen.getByTestId(`option-card-${current.option_id}`)).toBeInTheDocument();
+    expectNoTestId("option-card-option_late");
+    expectTestId(`option-card-${current.option_id}`);
   });
 
   it("reports when backend cancellation cannot be confirmed", async () => {
     const current = readCanonicalFixture("notebook_option_revision_v11");
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [current],
-      trace_id: "trace_1",
-    }));
+    listRunOptions(current);
     vi.mocked(proposeNotebookOptions).mockImplementation(
       () => new Promise(() => {}),
     );
@@ -1118,60 +1015,42 @@ describe("ComparePlansView", () => {
       }),
     );
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
-        <ComparePlansView projectRoot="/tmp/project" />
-      </MemoryRouter>,
-    );
+    render(savedNotebook());
 
     await waitFor(() =>
-      expect(screen.getByTestId(`option-card-${current.option_id}`)).toBeInTheDocument(),
+      expectTestId(`option-card-${current.option_id}`),
     );
-    fireEvent.click(screen.getByTestId("notebook-submit-intent"));
+    clickByTestId("notebook-submit-intent");
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-planning-progress")).toBeInTheDocument(),
+      expectTestId("notebook-planning-progress"),
     );
-    fireEvent.click(screen.getByTestId("notebook-cancel-planning"));
+    clickByTestId("notebook-cancel-planning");
 
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-planning-error")).toHaveTextContent(
-        "NOTEBOOK_PLANNING_CANCEL_FAILED",
-      ),
+      expectContent("notebook-planning-error", "NOTEBOOK_PLANNING_CANCEL_FAILED"),
     );
-    expect(screen.getByTestId("notebook-planning-error")).toHaveTextContent(
-      "backend cancellation was not confirmed",
-    );
-    expect(screen.getByTestId(`option-card-${current.option_id}`)).toBeInTheDocument();
+    expectContent("notebook-planning-error", "backend cancellation was not confirmed");
+    expectTestId(`option-card-${current.option_id}`);
   });
 
   it("keeps current options usable when a replan times out", async () => {
     const current = readCanonicalFixture("notebook_option_revision_v11");
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [current],
-      trace_id: "trace_1",
-    }));
+    listRunOptions(current);
     vi.mocked(proposeNotebookOptions).mockRejectedValue(
       Object.assign(new Error("Notebook planning provider exceeded 120s"), {
         code: "NOTEBOOK_PLANNING_TIMEOUT",
       }),
     );
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
-        <ComparePlansView projectRoot="/tmp/project" />
-      </MemoryRouter>,
-    );
+    render(savedNotebook());
 
     await waitFor(() =>
-      expect(screen.getByTestId(`option-card-${current.option_id}`)).toBeInTheDocument(),
+      expectTestId(`option-card-${current.option_id}`),
     );
-    fireEvent.click(screen.getByTestId("notebook-submit-intent"));
+    clickByTestId("notebook-submit-intent");
 
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-planning-error")).toHaveTextContent(
-        "NOTEBOOK_PLANNING_TIMEOUT",
-      ),
+      expectContent("notebook-planning-error", "NOTEBOOK_PLANNING_TIMEOUT"),
     );
     expect(loadAiActivity("/tmp/project")).toEqual([
       expect.objectContaining({
@@ -1182,8 +1061,8 @@ describe("ComparePlansView", () => {
         error: "NOTEBOOK_PLANNING_TIMEOUT",
       }),
     ]);
-    expect(screen.getByTestId(`option-card-${current.option_id}`)).toBeInTheDocument();
-    expect(screen.getByTestId("notebook-retry-planning")).toHaveTextContent("Retry");
+    expectTestId(`option-card-${current.option_id}`);
+    expectContent("notebook-retry-planning", "Retry");
   });
 
   it("exits an initial provider failure without deleting the Notebook or retrying", async () => {
@@ -1205,26 +1084,20 @@ describe("ComparePlansView", () => {
       }),
     );
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
-        <ComparePlansView projectRoot="/tmp/project" />
-      </MemoryRouter>,
-    );
+    render(savedNotebook());
 
-    await screen.findByTestId("notebook-empty");
-    fireEvent.click(screen.getByTestId("notebook-propose-options"));
+    await findByTestId("notebook-empty");
+    clickByTestId("notebook-propose-options");
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-planning-error")).toHaveTextContent(
-        "NOTEBOOK_PLANNING_UNAVAILABLE",
-      ),
+      expectContent("notebook-planning-error", "NOTEBOOK_PLANNING_UNAVAILABLE"),
     );
     expect(
-      screen.getByTestId("notebook-planning-recovery-actions"),
+      getByTestId("notebook-planning-recovery-actions"),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Retry planning" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Exit planning" })).toBeVisible();
+    expect(getButton("Retry planning")).toBeVisible();
+    expect(getButton("Exit planning")).toBeVisible();
     vi.mocked(getNotebook).mockResolvedValue(idle);
-    fireEvent.click(screen.getByRole("button", { name: "Exit planning" }));
+    clickButton("Exit planning");
 
     await waitFor(() =>
       expect(updateNotebookFocus).toHaveBeenCalledWith("/tmp/project", "nb_1", {
@@ -1232,21 +1105,17 @@ describe("ComparePlansView", () => {
       }),
     );
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"),
+      expect(getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"),
     );
     expect(proposeNotebookOptions).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("nb_1 · family_1")).toBeInTheDocument();
+    expectText("nb_1 · family_1");
   });
 
   it("preserves a locally rejected option when a later replan fails", async () => {
     const proposed = readCanonicalFixture("notebook_option_revision_v11");
     proposed.lifecycle_status = "proposed";
     const rejected = { ...proposed, lifecycle_status: "rejected" as const };
-    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
-      context,
-      options: [proposed],
-      trace_id: "trace_1",
-    }));
+    listRunOptions(proposed);
     vi.mocked(recordNotebookDecision).mockResolvedValue(rejected);
     vi.mocked(proposeNotebookOptions).mockRejectedValue(
       Object.assign(new Error("Notebook planning provider rejected the payload"), {
@@ -1254,95 +1123,112 @@ describe("ComparePlansView", () => {
       }),
     );
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
-        <ComparePlansView projectRoot="/tmp/project" />
-      </MemoryRouter>,
-    );
+    render(savedNotebook());
 
-    await waitFor(() => expect(screen.getByTestId("option-reject")).toBeEnabled());
-    fireEvent.click(screen.getByTestId("option-reject"));
+    await waitFor(() => expect(getByTestId("option-reject")).toBeEnabled());
+    clickByTestId("option-reject");
     await waitFor(() =>
-      expect(screen.getByTestId(`option-card-${proposed.option_id}`)).toHaveAttribute(
+      expect(getByTestId(`option-card-${proposed.option_id}`)).toHaveAttribute(
         "data-lifecycle",
         "rejected",
       ),
     );
 
-    fireEvent.click(screen.getByTestId("notebook-submit-intent"));
+    clickByTestId("notebook-submit-intent");
     await waitFor(() =>
-      expect(screen.getByTestId("notebook-planning-error")).toHaveTextContent(
-        "NOTEBOOK_PLANNING_CONTRACT_INVALID",
-      ),
+      expectContent("notebook-planning-error", "NOTEBOOK_PLANNING_CONTRACT_INVALID"),
     );
-    expect(screen.getByTestId(`option-card-${proposed.option_id}`)).toHaveAttribute(
+    expect(getByTestId(`option-card-${proposed.option_id}`)).toHaveAttribute(
       "data-lifecycle",
       "rejected",
     );
   });
 
-  it("runs agent revalidation when a stale option requests it", async () => {
+  it.each([true, false])("revalidates a stale option without the Agent on a direct link or automatic selection (linked %s)", async (linked) => {
     const stale = readCanonicalFixture("notebook_option_revision_v11");
     stale.freshness_status = "stale";
     vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
       context,
       options: [stale],
+      stale_dependencies: { [stale.option_id]: ["dataset_profile"] },
       trace_id: "trace_1",
     }));
     vi.mocked(proposeNotebookOptions).mockClear();
-    let resolveRevalidation: (value: NotebookOptionsResponse) => void = () => {};
-    vi.mocked(proposeNotebookOptions).mockImplementation(() => new Promise((resolve) => {
-      resolveRevalidation = resolve;
-    }));
+    vi.mocked(revalidateStoredNotebookOption).mockReset();
+    vi.mocked(revalidateStoredNotebookOption).mockImplementation(async () => {
+      listRunOptions({ ...stale, freshness_status: "fresh", option_revision: stale.option_revision + 1 });
+      return { context, option: { ...stale, freshness_status: "fresh" }, trace_id: "trace_1" } as never;
+    });
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
-        <ComparePlansView projectRoot="/tmp/project" />
-      </MemoryRouter>,
+    render(linked ? savedNotebook() : <MemoryRouter><AgentAvailability.Provider value={false}>
+      <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
+    </AgentAvailability.Provider></MemoryRouter>);
+
+    await waitFor(() => expect(getByTestId("option-revalidate")).toBeEnabled());
+    expectContent("option-changed-dependencies", "Changed: data");
+    clickByTestId("option-revalidate");
+
+    await waitFor(() =>
+      expect(revalidateStoredNotebookOption).toHaveBeenCalledWith("/tmp/project", "nb_1", stale.option_id, {
+        option_revision: stale.option_revision,
+        actor: "user",
+      }),
     );
+    await waitFor(() =>
+      expect(getByTestId(`option-card-${stale.option_id}`)).toHaveAttribute("data-freshness", "fresh"),
+    );
+    expect(proposeNotebookOptions).not.toHaveBeenCalled();
+  });
 
-    await waitFor(() => expect(screen.getByTestId("option-revalidate")).toBeEnabled());
-    fireEvent.click(screen.getByTestId("option-revalidate"));
-
-    await waitFor(() => expect(proposeNotebookOptions).toHaveBeenCalledTimes(1));
-    expect(screen.getByTestId("notebook-planning-progress")).toBeInTheDocument();
-    resolveRevalidation(notebookOptionsFixture({
+  it("shows as current the batch the server names", async () => {
+    const base = readCanonicalFixture("notebook_option_revision_v11");
+    const named = { ...base, option_id: "opt_named", batch_id: "batch_named", created_at: "2026-07-22T10:00:00+00:00" };
+    const later = { ...base, option_id: "opt_later", batch_id: "batch_later", created_at: "2026-07-22T12:00:00+00:00" };
+    vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
       context,
-      options: [{ ...stale, freshness_status: "fresh", option_revision: 3 }],
+      options: [named, later],
+      current_batch_id: "batch_named",
       trace_id: "trace_1",
     }));
+    vi.mocked(proposeNotebookOptions).mockClear();
+
+    render(savedNotebook());
+
     await waitFor(() =>
-      expect(screen.getByTestId(`option-card-${stale.option_id}`)).toHaveAttribute(
-        "data-freshness",
-        "fresh",
-      ),
+      expectContent("notebook-option-batch-batch_named", "Current option batch"),
     );
+    expectContent("notebook-option-batch-batch_later", "Previous option batch");
+  });
+
+  it("shows a refused revalidation and keeps the option stale", async () => {
+    const stale = readCanonicalFixture("notebook_option_revision_v11");
+    stale.freshness_status = "stale";
+    listRunOptions(stale);
+    vi.mocked(revalidateStoredNotebookOption).mockReset();
+    vi.mocked(revalidateStoredNotebookOption).mockRejectedValue(
+      Object.assign(new Error("the proposal no longer validates"), { code: "OPTION_VALIDATION_FAILED" }),
+    );
+
+    render(savedNotebook());
+
+    await waitFor(() => expect(getByTestId("option-revalidate")).toBeEnabled());
+    clickByTestId("option-revalidate");
+
+    expect(await findByTestId("notebook-action-error")).toHaveTextContent("the proposal no longer validates");
+    expect(getByTestId(`option-card-${stale.option_id}`)).toHaveAttribute("data-freshness", "stale");
   });
 
   it("hydrates the persisted Draft handoff after the route reloads", async () => {
     const materialized = readCanonicalFixture("notebook_option_revision_v11");
     materialized.lifecycle_status = "materialized";
-    const materialization = {
-      contract_version: "1.0",
-      materialization_id: "mat_genesis_01",
+    const materialization = draftReceiptFixture({
       option_id: materialized.option_id,
       option_revision: materialized.option_revision,
       proposal_id: materialized.typed_proposal_id,
       proposal_revision: materialized.typed_proposal_revision,
       freshness_dependency_fingerprint: materialized.freshness_dependency_fingerprint,
       generation_context_id: materialized.generation_context_hash,
-      draft_id: "draft_genesis_01",
-      draft_hash: "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      draft_execution_mode: "genesis",
-      source_run_id: null,
-      source_model_node_id: null,
-      source_op_node_id: null,
-      source_node_hash: null,
-      source_forest_node_key: null,
-      source_context_fingerprint: null,
-      dataset_upload_sha256: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-      run_family_id: "family_1",
-    };
+    });
     vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
       context,
       options: [materialized],
@@ -1350,15 +1236,11 @@ describe("ComparePlansView", () => {
       trace_id: "trace_1",
     }));
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
-        <ComparePlansView projectRoot="/tmp/project" />
-      </MemoryRouter>,
-    );
+    render(savedNotebook());
 
-    await waitFor(() => expect(screen.getByTestId("notebook-draft-handoff")).toBeInTheDocument());
-    expect(screen.getByTestId("notebook-draft-handoff")).toHaveTextContent("draft_genesis_01");
-    expect(screen.getByTestId("notebook-draft-handoff")).toHaveTextContent("Draft prepared");
+    await waitFor(() => expectTestId("notebook-draft-handoff"));
+    expectContent("notebook-draft-handoff", "draft_genesis_01");
+    expectContent("notebook-draft-handoff", "Draft prepared");
   });
 
   it("hydrates the newest materialized sibling rather than the first option by id", async () => {
@@ -1372,26 +1254,12 @@ describe("ComparePlansView", () => {
     older.option_id = "opt_older";
     older.created_at = "2026-07-23T02:00:00+00:00";
     older.lifecycle_status = "materialized";
-    const materialization = (optionId: string, draftId: string) => ({
-      contract_version: "1.0",
+    const materialization = (optionId: string, draftId: string) => draftReceiptFixture({
       materialization_id: `mat_${draftId}`,
       option_id: optionId,
       option_revision: 1,
-      proposal_id: "prop_51de90",
-      proposal_revision: 1,
       freshness_dependency_fingerprint: "fresh1:x",
-      generation_context_id: "ctx_1",
       draft_id: draftId,
-      draft_hash: "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      draft_execution_mode: "genesis",
-      source_run_id: null,
-      source_model_node_id: null,
-      source_op_node_id: null,
-      source_node_hash: null,
-      source_forest_node_key: null,
-      source_context_fingerprint: null,
-      dataset_upload_sha256: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-      run_family_id: "family_1",
     });
     vi.mocked(listNotebookOptions).mockResolvedValue(notebookOptionsFixture({
       context,
@@ -1403,15 +1271,11 @@ describe("ComparePlansView", () => {
       trace_id: "trace_1",
     }));
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
-        <ComparePlansView projectRoot="/tmp/project" />
-      </MemoryRouter>,
-    );
+    render(savedNotebook());
 
-    await waitFor(() => expect(screen.getByTestId("notebook-draft-handoff")).toBeInTheDocument());
-    expect(screen.getByTestId("notebook-draft-handoff")).toHaveTextContent("draft_new");
-    expect(screen.getByTestId("notebook-draft-handoff")).not.toHaveTextContent("draft_old");
+    await waitFor(() => expectTestId("notebook-draft-handoff"));
+    expectContent("notebook-draft-handoff", "draft_new");
+    expect(getByTestId("notebook-draft-handoff")).not.toHaveTextContent("draft_old");
   });
 
   it("hydrates a generic execution result after a reload without requiring an ETS result parser", async () => {
@@ -1439,40 +1303,26 @@ describe("ComparePlansView", () => {
       trace_id: "trace_1",
     }));
 
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook&notebook=nb_1"]}>
-        <ComparePlansView projectRoot="/tmp/project" />
-      </MemoryRouter>,
-    );
+    render(savedNotebook());
 
-    await waitFor(() => expect(screen.getByTestId("notebook-execution-summary")).toBeInTheDocument());
-    expect(screen.getByTestId("notebook-execution-summary")).toHaveTextContent(
-      "run_arma_001",
-    );
-    expect(screen.getByTestId("notebook-execution-summary")).toHaveTextContent(
-      "output contract passed",
-    );
+    await waitFor(() => expectTestId("notebook-execution-summary"));
+    expectContent("notebook-execution-summary", "run_arma_001");
+    expectContent("notebook-execution-summary", "output contract passed");
   });
 
   it("turns selected narrative text into an editable next-question composer", async () => {
-    render(
-      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-        <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-      </MemoryRouter>,
-    );
+    render(notebookForActiveRun());
 
-    await waitFor(() => expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"));
+    await waitForEmptyNotebook();
     vi.spyOn(window, "getSelection").mockReturnValue({
       toString: () => "a selected claim",
     } as unknown as Selection);
-    fireEvent.mouseUp(screen.getByTestId("narrative-nb_1:title"));
+    fireEvent.mouseUp(getByTestId("narrative-nb_1:title"));
 
-    expect(screen.getByTestId("notebook-selection-actions")).toHaveTextContent("a selected claim");
-    fireEvent.click(screen.getByTestId("selection-action-more-details"));
-    expect(screen.getByTestId("notebook-selection-composer")).toBeInTheDocument();
-    expect(screen.getByLabelText("Selected text question")).toHaveValue(
-      'Explain the selected passage and cite the source:\n\n"a selected claim"\nSource: narrative:nb_1:title\n\n',
-    );
+    expectContent("notebook-selection-actions", "a selected claim");
+    clickByTestId("selection-action-more-details");
+    expectTestId("notebook-selection-composer");
+    expectFieldValue("Selected text question", 'Explain the selected passage and cite the source:\n\n"a selected claim"\nSource: narrative:nb_1:title\n\n');
     vi.restoreAllMocks();
   });
 
@@ -1484,40 +1334,38 @@ describe("ComparePlansView", () => {
       <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
     </MemoryRouter>;
     const first = render(ui);
-    await waitFor(() => expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"));
+    await waitForEmptyNotebook();
     vi.spyOn(window, "getSelection").mockReturnValue({ toString: () => selection.text } as unknown as Selection);
-    fireEvent.mouseUp(screen.getByTestId("narrative-nb_1:title"));
-    fireEvent.click(screen.getByTestId("selection-action-more"));
-    fireEvent.click(screen.getByTestId("selection-action-note"));
+    fireEvent.mouseUp(getByTestId("narrative-nb_1:title"));
+    clickByTestId("selection-action-more");
+    clickByTestId("selection-action-note");
     expect(saveNotebookNote).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("notebook-selection-composer")).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "Save note" }));
+    expect(queryByTestId("notebook-selection-composer")).not.toBeInTheDocument();
+    fireEvent.click(await findButton("Save note"));
     await waitFor(() => expect(saveNotebookNote).toHaveBeenCalledWith("/tmp/project", "nb_1", selection));
     await screen.findByText("Note saved in this Notebook.");
-    expect(screen.getByTestId("notebook-notes")).toHaveTextContent(selection.source_ref);
+    expect(getByTestId("notebook-notes")).toHaveTextContent(selection.source_ref);
     first.unmount();
     vi.mocked(listNotebookNotes).mockResolvedValue([saved]);
     render(ui);
-    await waitFor(() => expect(screen.getByTestId("notebook-notes")).toHaveTextContent(selection.text));
-    expect(screen.getByTestId("notebook-notes")).toHaveTextContent(selection.source_ref);
+    await waitFor(() => expect(getByTestId("notebook-notes")).toHaveTextContent(selection.text));
+    expect(getByTestId("notebook-notes")).toHaveTextContent(selection.source_ref);
     expect(saveNotebookNote).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
   });
 
   it("keeps an unsaved selected note and shows a write failure without claiming success", async () => {
     vi.mocked(saveNotebookNote).mockRejectedValue(new Error("Note storage unavailable"));
-    render(<MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
-      <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
-    </MemoryRouter>);
-    await waitFor(() => expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"));
+    render(notebookForActiveRun());
+    await waitForEmptyNotebook();
     vi.spyOn(window, "getSelection").mockReturnValue({ toString: () => "keep this selection" } as unknown as Selection);
-    fireEvent.mouseUp(screen.getByTestId("narrative-nb_1:title"));
-    fireEvent.click(screen.getByTestId("selection-action-more"));
-    fireEvent.click(screen.getByTestId("selection-action-note"));
-    fireEvent.click(await screen.findByRole("button", { name: "Save note" }));
+    fireEvent.mouseUp(getByTestId("narrative-nb_1:title"));
+    clickByTestId("selection-action-more");
+    clickByTestId("selection-action-note");
+    fireEvent.click(await findButton("Save note"));
     await screen.findByText("Note storage unavailable");
-    expect(screen.getByTestId("notebook-note-draft")).toHaveTextContent("keep this selection");
-    expect(screen.queryByText("Note saved in this Notebook.")).not.toBeInTheDocument();
+    expectContent("notebook-note-draft", "keep this selection");
+    expectNoText("Note saved in this Notebook.");
     vi.restoreAllMocks();
   });
 
@@ -1535,14 +1383,14 @@ describe("ComparePlansView", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"));
+    await waitForEmptyNotebook();
     vi.spyOn(window, "getSelection").mockReturnValue({
       toString: () => "a selected claim",
     } as unknown as Selection);
-    fireEvent.mouseUp(screen.getByTestId("narrative-nb_1:title"));
-    fireEvent.click(screen.getByTestId("selection-action-side-chat"));
+    fireEvent.mouseUp(getByTestId("narrative-nb_1:title"));
+    clickByTestId("selection-action-side-chat");
 
-    expect(screen.getByTestId("selected-bottom-panel")).toHaveTextContent("agent");
+    expectContent("selected-bottom-panel", "agent");
     expect(setPrompt).toHaveBeenLastCalledWith(
       'Answer this targeted follow-up about the selected passage:\n\n"a selected claim"\nSource: narrative:nb_1:title\n\n',
     );

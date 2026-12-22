@@ -1,3 +1,4 @@
+import { jsonResponse } from "../apiFixtures";
 // frontend/src/workbench/WorkbenchRouteContainer.perRun.test.tsx
 // The per-run entry (runDetail ?tab=lineage) on the classic graph shell.
 import { ThemeProvider } from "../theme";
@@ -12,17 +13,6 @@ import { WorkbenchRouteContainer } from "./WorkbenchRouteContainer";
 // ────────────────────────────────────────────────────────────────────
 // Fetch mock infra (same shape as useGraphData.test.ts)
 // ────────────────────────────────────────────────────────────────────
-
-type FetchInit = { status?: number };
-
-function jsonResponse(body: unknown, init: FetchInit = {}): Response {
-  const status = init.status ?? 200;
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    json: () => Promise.resolve(body),
-  } as unknown as Response;
-}
 
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 const originalFetch = globalThis.fetch;

@@ -71,22 +71,54 @@ class OperationCatalog(TypedDict):
 class ManualArtifactRef(TypedDict):
     run_id: str
     artifact_id: str
+    report_format: NotRequired[Literal["html", "pdf", "xlsx"]]
 
 
 class ManualNodeRef(TypedDict):
     run_id: str
     node_id: str
+    model: NotRequired[bool]
 
 
 class ManualStepStatus(TypedDict):
     step_id: str
     operation_id: str
+    display_name: NotRequired[str]
     spec: dict[str, Any]
     status: str
     artifact_refs: list[ManualArtifactRef]
     node_refs: list[ManualNodeRef]
     row_counts: dict[str, int]
     error: str | None
+
+
+class ResearchDesign(TypedDict):
+    id: str
+    title: str
+    schema: JsonSchema
+
+
+class ResearchCatalog(TypedDict):
+    intents: list[ResearchDesign]
+
+
+class ResearchResult(TypedDict):
+    label: str
+    value: float | str
+    refs: list[str]
+
+
+class ResearchInputCheck(TypedDict):
+    step_id: str
+    status: Literal["passed", "deferred"]
+    code: str
+
+
+class ResearchSummary(TypedDict):
+    intent: dict[str, Any]
+    assumptions: list[str]
+    input_checks: NotRequired[list[ResearchInputCheck]]
+    results: NotRequired[list[ResearchResult]]
 
 
 class ManualOperationResponse(TypedDict):
@@ -103,3 +135,5 @@ class ManualOperationResponse(TypedDict):
     risks: list[str]
     steps: list[ManualStepStatus]
     error: dict[str, object] | None
+    research: NotRequired[ResearchSummary]
+    next_actions: NotRequired[list[str]]

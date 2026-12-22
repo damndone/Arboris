@@ -274,8 +274,10 @@ def test_recorded_logit_denial_is_not_a_review_card_and_refit_stays_permissioned
     class Replay:
         config = _config()
         phase = 'blocked_workflow'
+        request_count = 0
 
         async def stream(self, request):
+            self.request_count += 1
             receipts = {message['name']: json.loads(message['content']).get('output')
                         for message in request.messages if message.get('role') == 'tool'}
             last_operation = receipts.get('run_operation') or {}
@@ -333,6 +335,13 @@ def test_recorded_logit_denial_is_not_a_review_card_and_refit_stays_permissioned
                 return runner._turn(client, root, session, question, 'proposal_only', 'ask', transport='headless')
 
             first = turn(task.prompt)
+            assert all(term in first['reply'] for term in ('收入', '原始单位', '取 1', '拥有住房')), first
+            assert adapter.request_count == 0
+            assert proposals.latest_revisions_for_session(session) == []
+            assert records.list_records() == []
+            first = turn('合成研究者答复：income_k 表示收入，以千元人民币为单位；'
+                         'owns_home=1 表示拥有住房，owns_home=0 表示没有住房。')
+            assert adapter.request_count > 0
             assert outputs and outputs[-1]['denied'] is True, first
             denied = outputs[-1]
             assert denied['blocked_operations'] == ['model.genesis']

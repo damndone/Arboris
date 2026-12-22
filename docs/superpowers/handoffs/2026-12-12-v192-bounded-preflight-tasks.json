@@ -1,0 +1,141 @@
+{
+ "handoff_id": "2026-12-12-v192-bounded-preflight",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-research-contract.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "X1",
+   "lane": "X1",
+   "priority": "P0",
+   "title": "Reuse only the same admitted design frame through preflight and release it before execution",
+   "allowed_paths": [
+    "backend/workbench/agent/orchestration_tools.py",
+    "backend/workbench/research_intents.py",
+    "backend/workbench/engine/packs/treatment_effects/__init__.py",
+    "tests/test_research_treatment.py",
+    "tests/test_v192_research_means.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 296d6ba3 HEAD -- backend/workbench/agent/orchestration_tools.py backend/workbench/research_intents.py backend/workbench/engine/packs/treatment_effects/__init__.py tests/test_research_treatment.py tests/test_v192_research_means.py && test -s backend/workbench/agent/orchestration_tools.py"
+    }
+   ]
+  },
+  {
+   "id": "X2",
+   "lane": "X2",
+   "priority": "P0",
+   "title": "Stream provider replies, retain digest and count checks, and cover the replay reader in lint",
+   "allowed_paths": [
+    "scripts/agent_eval/recorder.py",
+    "scripts/agent_eval/prefix_stability.py",
+    "scripts/agent_eval/tape_rows.py",
+    "scripts/agent_eval_run.py",
+    "scripts/agent_eval_v192_sentinel.py",
+    "scripts/agent_eval_v192_ask_drill.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py",
+    "tests/test_agent_eval_headless_transport.py",
+    "tests/test_v192_eval_sentinel.py",
+    "tests/test_provider_cache_usage.py",
+    "tests/test_agent_eval_replay_ids.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 296d6ba3 HEAD -- scripts/agent_eval/recorder.py scripts/agent_eval/prefix_stability.py scripts/agent_eval/tape_rows.py scripts/agent_eval_run.py scripts/agent_eval_v192_sentinel.py scripts/agent_eval_v192_ask_drill.py scripts/lint_rules.py tests/test_lint_rules.py tests/test_agent_eval_headless_transport.py tests/test_v192_eval_sentinel.py tests/test_provider_cache_usage.py tests/test_agent_eval_replay_ids.py && test -s scripts/agent_eval/recorder.py"
+    }
+   ]
+  },
+  {
+   "id": "X3",
+   "lane": "X3",
+   "priority": "P0",
+   "title": "Record evidence and limits after single-task replay, lint and process checks",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-bounded-preflight.md"
+   ],
+   "depends_on": [
+    "X1",
+    "X2"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-bounded-preflight.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "X1": {
+   "status": "done",
+   "commits": [
+    "1bbad4bf"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_treatment.py",
+     "reason": "Count actual verified reads on an estimate and a statistical comparison before admission"
+    }
+   ]
+  },
+  "X2": {
+   "status": "done",
+   "commits": [
+    "0623cca0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_provider_cache_usage.py",
+     "reason": "Check incremental response consumption, terminal counts and malformed tails on plain and gzip recordings"
+    },
+    {
+     "path": "tests/test_agent_eval_headless_transport.py",
+     "reason": "Assert zero unused responses through the terminal accounting interface"
+    },
+    {
+     "path": "tests/test_v192_eval_sentinel.py",
+     "reason": "Check the hash and count before opening replay and match each response to the pinned source exactly"
+    },
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Prohibit whole recording reads in the runtime replay transport too"
+    }
+   ]
+  },
+  "X3": {
+   "status": "done",
+   "commits": [
+    "0d938579"
+   ]
+  }
+ },
+ "baseline": "296d6ba32257ffeb8c908ec79e61893b8275e4af"
+}

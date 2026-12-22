@@ -11,25 +11,11 @@ raw parameters remain available next to it.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import json
+from ..services.operation_presentation import bounded_audit_content
 from typing import Any
 
 Labels = Mapping[str, str]
 _EXPERIMENTAL_FAST_NOTICE = " · Experimental fast IV; resource acceptance pending"
-
-
-def bounded_audit_content(payload: Mapping[str, Any]) -> str:
-    """Bound model-visible prose while retaining the complete structured audit."""
-    content = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-    if len(content) <= 24_000:
-        return content
-    summary = {key:payload[key] for key in (
-        "proposal_id", "revision", "operation_id", "fingerprint", "status"
-    ) if key in payload}
-    summary["details_omitted"] = (
-        "Details exceed the conversation budget; full content remains in the review card and audit record."
-    )
-    return json.dumps(summary, ensure_ascii=False, sort_keys=True)
 
 
 def _name(column: Any, labels: Labels) -> str:
@@ -56,23 +42,45 @@ def _explore(spec: Mapping[str, Any], labels: Labels) -> str:
     operation = str(spec.get("operation") or "explore")
     head = _EXPLORE_WORDS.get(operation, f"{operation.replace('_', ' ').capitalize()} of")
     text = f"{head} {_names(spec.get('selected_columns') or (), labels)}"
-    group = (spec.get("options") or {}).get("group_by")
+    options = spec.get("options") or {}
+    group = options.get("group_by")
     if group:
         text += f", by {_name(group, labels)}"
+    weight = options.get("frequency_weight")
+    if weight:
+        text += f", frequency weighted by {_name(weight, labels)}"
+    conditions = [f"{_name(item['column'], labels)} {item['operator']} {item['value']!r}"
+                  for item in spec.get("filters") or ()
+                  if isinstance(item, Mapping) and {"column", "operator", "value"} <= item.keys()]
+    if conditions:
+        text += " where " + " and ".join(conditions)
     return text
 
 
 def _genesis(spec: Mapping[str, Any], labels: Labels) -> str:
+    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
+
     family = str(spec.get("model_family") or "model")
+    contract = MODEL_FAMILY_CONTRACTS.get(family)
     family = family.upper() if family == "ols" else family
     branches = []
     for branch in spec.get("branches") or ():
         if not isinstance(branch, Mapping):
             continue
         predictors = list(branch.get("predictors") or ()) + [f"C({item})" for item in branch.get("categorical") or ()]
-        branches.append(f"{_name(branch.get('outcome'), labels)} on {_names(predictors, labels) or 'a constant'}")
+        outcome = _name(branch.get("outcome"), labels)
+        branches.append(f"{outcome} on {_names(predictors, labels)}" if predictors else outcome)
     covariance = spec.get("covariance")
     text = f"Estimate {family}: " + "; ".join(branches) if branches else f"Estimate {family} model"
+    design = []
+    for field in contract.column_spec_fields if contract else ():
+        value = spec.get(field)
+        columns = [value] if isinstance(value, str) else value
+        if isinstance(columns, (list, tuple)) and columns:
+            role = field.removesuffix("_col").replace("_", " ")
+            design.append(f"{role}: {_names(columns, labels)}")
+    if design:
+        text += " (" + ", ".join(design) + ")"
     return (text + (f" ({covariance} standard errors)" if covariance else "")
             + (_EXPERIMENTAL_FAST_NOTICE if spec.get("estimation_engine") == "fast" else ""))
 
@@ -166,6 +174,9 @@ def proposal_lines(proposal: Mapping[str, Any], labels: Labels | None = None) ->
         return ["Run the proposed code on a copy of the data"]
     if operation_id == "model.genesis":
         model_params = changes.get("model_params")
+        if (proposal.get("preconditions") or {}).get("genesis_draft") and isinstance(model_params, Mapping):
+            return ["Fit the selected uploaded draft: " + str(model_params.get("model_type")),
+                    *(f"{key}: {value}" for key, value in model_params.items() if key != "model_type")]
         if isinstance(model_params, Mapping) and model_params.get("estimation_engine") == "fast":
             return [operation_id + _EXPERIMENTAL_FAST_NOTICE]
     return [operation_id or "operation"]

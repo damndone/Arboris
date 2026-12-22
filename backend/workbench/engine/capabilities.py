@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ..estimation_engine import ENGINE_CHOICES
-from .imputation_registry import IMPUTATION_REGISTRY
+from .imputation_registry import registered_imputation_methods
 from .registry import MODEL_REGISTRY
 
 
@@ -397,8 +397,8 @@ _MODEL_PARAMS: dict[str, list[dict]] = {
 }
 
 
-def build_capabilities(*, bootstrap_packs: bool = True) -> dict:
-    """Build the UI capability manifest from registered backend handlers."""
+def build_capabilities(*, bootstrap_packs: bool = True, for_rerun: bool = False) -> dict:
+    """Build model controls for initial runs or for editing an existing model node."""
     # A process can query /capabilities before the first estimation. Future
     # declarations must therefore get the same idempotent pack bootstrap as
     # estimation itself rather than depend on a prior run having imported it.
@@ -430,7 +430,7 @@ def build_capabilities(*, bootstrap_packs: bool = True) -> dict:
     # New model packs contribute metadata declaratively. A declaration alone is
     # never enough to expose a selectable model: the real handler must be
     # present, otherwise the UI could offer a model the engine cannot resolve.
-    for key in registered_declared_model_types(bootstrap_packs=bootstrap_packs):
+    for key in registered_declared_model_types(bootstrap_packs=False):
         declaration = _DECLARED_CAPABILITIES[key]
         metadata = V186_MODEL_CAPABILITY_METADATA.get(key)
         if metadata is not None:
@@ -469,9 +469,19 @@ def build_capabilities(*, bootstrap_packs: bool = True) -> dict:
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
 
     for entry in model_types:
+        if for_rerun and "params" in entry:
+            entry["params"] = [*entry["params"], {
+                "key": "numerical_engine_version", "kind": "select", "label": "Numerical engine version",
+                "required": False, "options": ["v1", "v2"],
+            }]
         contract = MODEL_FAMILY_CONTRACTS.get(entry["key"])
         if contract is not None and not contract.allows_covariance:
             entry["params"] = [param for param in entry["params"] if param["key"] != "covariance"]
+        elif contract is not None and not contract.supports_clustering:
+            entry["params"] = [
+                {**param, "options": list(contract.genesis_covariances)} if param["key"] == "covariance" else param
+                for param in entry["params"]
+            ]
 
     imputation_methods = [
         {
@@ -479,7 +489,7 @@ def build_capabilities(*, bootstrap_packs: bool = True) -> dict:
             "label": method.label,
             "description": method.description,
         }
-        for method in sorted(IMPUTATION_REGISTRY.values(), key=lambda item: item.key)
+        for method in registered_imputation_methods()
     ]
 
     return {

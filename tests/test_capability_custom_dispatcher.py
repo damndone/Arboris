@@ -274,9 +274,9 @@ def test_spawn_ack_then_dispatch_reuses_one_trusted_executor_handle(tmp_path) ->
     )
     from workbench.capability_factory.execution_receipt import CapabilityDispatchCoordinator
     from workbench.native_containment.broker import ContainmentBroker
-    from workbench.native_containment.contracts import ContainmentReport, ContainmentRequest, ResourceBudget
+    from workbench.native_containment.contracts import ContainmentReport, ContainmentRequest
     from workbench.native_containment.host import CanaryResult
-    from workbench.native_containment.policy import ContainmentPolicy
+    from test_native_containment_policy import experimental_darwin_policy
 
     intent, implementation, adapter, binding = _intent_and_records()
     plan = CustomCapabilityDispatcher.prepare(
@@ -373,20 +373,7 @@ def test_spawn_ack_then_dispatch_reuses_one_trusted_executor_handle(tmp_path) ->
         reservation_idempotency_key="reservation-custom-sequence-idem",
         now=now,
     )
-    policy = ContainmentPolicy(
-        profile_id="darwin-seatbelt-experimental-v1",
-        filesystem_mode="sealed_readonly",
-        network_mode="disabled",
-        process_mode="isolated",
-        inherited_descriptors=False,
-        dependency_tree_writable=False,
-        environment_allowlist={"LANG": "C.UTF-8"},
-        locale="C.UTF-8",
-        thread_count=1,
-        budget=ResourceBudget(10_000, 8_000, 64 * 1024 * 1024, 8, 1_000_000, 100_000),
-        allow_weaker_fallback=False,
-        resource_enforcement="observed_memory",
-    )
+    policy = experimental_darwin_policy()
     request = ContainmentRequest(
         request_id="request.custom.sequence",
         attempt_id=receipt.attempt_id,

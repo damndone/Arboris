@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
 
 from ...registry import ModelHandler
 from .estimation import fit_anova, validate_anova_model_options
@@ -13,7 +12,15 @@ _ACCEPTED_OPTION_KEYS = ("sums_of_squares", "categorical", "interactions", "post
 
 
 def _fit(ctx, env):
+    from ....cleaning import cleaned_column
+
     options = dict(ctx.artifacts.get("_model_options") or {})
+    if "categorical" in options:
+        options["categorical"] = [cleaned_column(ctx.artifacts, c) for c in options["categorical"]]
+    if "interactions" in options:
+        options["interactions"] = [
+            [cleaned_column(ctx.artifacts, c) for c in term] for term in options["interactions"]
+        ]
     result = fit_anova(
         ctx.data.frame,
         y=ctx.artifacts["_normalized_y"],

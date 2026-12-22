@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import project_request
 from workbench.artifacts import sha256_file, write_json
 from workbench.graph_model import BranchRef, Graph, Node, NodeKind, Stage
 from workbench.graph_store import GraphStore
@@ -187,11 +188,7 @@ def test_grouped_statistical_exploration_confirm_exports_nested_rows_as_json(
     }
 
     with TestClient(app) as client:
-        preview = client.post(
-            "/statistical-explorations/preview",
-            params={"project_root": str(project)},
-            json=request,
-        ).json()["preview"]
+        preview = project_request(client.post, "/statistical-explorations/preview", project, request).json()["preview"]
         response = client.post(
             "/statistical-explorations/confirm",
             params={"project_root": str(project)},
@@ -222,11 +219,8 @@ def test_statistical_exploration_preview_confirm_is_durable_and_idempotent(
     )
 
     with TestClient(app) as client:
-        preview_response = client.post(
-            "/statistical-explorations/preview",
-            params={"project_root": str(project)},
-            json=_request(run_id, artifact_id),
-        )
+        preview_response = project_request(
+            client.post, "/statistical-explorations/preview", project, _request(run_id, artifact_id))
         assert preview_response.status_code == 200
         preview = preview_response.json()["preview"]
         assert preview["status"] == "ready"
@@ -237,16 +231,19 @@ def test_statistical_exploration_preview_confirm_is_durable_and_idempotent(
             **_request(run_id, artifact_id),
             "preview_fingerprint": preview["fingerprint"],
         }
-        first = client.post(
-            "/statistical-explorations/confirm",
-            params={"project_root": str(project)},
-            json=body,
-        )
-        second = client.post(
-            "/statistical-explorations/confirm",
-            params={"project_root": str(project)},
-            json=body,
-        )
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        start = Barrier(4)
+
+        def confirm(_):
+            start.wait(timeout=20)
+            return project_request(client.post, "/statistical-explorations/confirm", project, body)
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            first, *others = workers.map(confirm, range(4))
+        second = project_request(client.post, "/statistical-explorations/confirm", project, body)
+        assert all(response.status_code == 200 and response.json() == first.json() for response in others)
 
     assert first.status_code == 200, first.text
     assert second.status_code == 200, second.text
@@ -267,8 +264,9 @@ def test_statistical_exploration_preview_confirm_is_durable_and_idempotent(
     assert len([item for item in records if item["artifact_type"] == "table_export"]) == 1
 
 
+@pytest.mark.parametrize("during_publish", [False, True])
 def test_statistical_exploration_confirm_fails_closed_when_source_changes(
-    tmp_path: Path,
+    tmp_path: Path, during_publish, monkeypatch,
 ) -> None:
     project, run_id, artifact_id = _source_project(
         tmp_path,
@@ -282,17 +280,27 @@ def test_statistical_exploration_confirm_fails_closed_when_source_changes(
             json={**_request(run_id, artifact_id), "selected_columns": ["bdsnew"]},
         ).json()["preview"]
         source_path = project / "runs" / run_id / "data.csv"
-        source_path.write_text(source_path.read_text() + "3,3,0\n", encoding="utf-8")
-        response = client.post(
-            "/statistical-explorations/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id),
-                "selected_columns": ["bdsnew"],
-                "preview_fingerprint": preview["fingerprint"],
-            },
-        )
+        def change_source():
+            source_path.write_text(source_path.read_text() + "3,3,0\n", encoding="utf-8")
 
+        if during_publish:
+            from workbench import artifact_index
+            original = artifact_index.artifact_index_transaction
+
+            def replace(path, *, read_owners=()):
+                change_source()
+                return original(path, read_owners=read_owners)
+
+            monkeypatch.setattr(artifact_index, "artifact_index_transaction", replace)
+        else:
+            change_source()
+        response = project_request(client.post, "/statistical-explorations/confirm", project, {
+            **_request(run_id, artifact_id),
+            "selected_columns": ["bdsnew"],
+            "preview_fingerprint": preview["fingerprint"],
+        })
+
+    assert source_path.read_text().endswith("3,3,0\n"), "Exercise the actual source change before rejecting publication"
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "STATISTICAL_EXPLORATION_STALE"
 
@@ -317,25 +325,17 @@ def test_raw_node_graph_decoration_exposes_compact_exploration_metadata(tmp_path
         pd.DataFrame({"year": [1998, 2002], "bdsnew": [1, 2]}),
     )
     with TestClient(app) as client:
-        preview = client.post(
-            "/statistical-explorations/preview",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id),
-                "selected_columns": ["bdsnew"],
-                "filters": [],
-            },
-        ).json()["preview"]
-        client.post(
-            "/statistical-explorations/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id),
-                "selected_columns": ["bdsnew"],
-                "filters": [],
-                "preview_fingerprint": preview["fingerprint"],
-            },
-        )
+        preview = project_request(client.post, "/statistical-explorations/preview", project, {
+            **_request(run_id, artifact_id),
+            "selected_columns": ["bdsnew"],
+            "filters": [],
+        }).json()["preview"]
+        project_request(client.post, "/statistical-explorations/confirm", project, {
+            **_request(run_id, artifact_id),
+            "selected_columns": ["bdsnew"],
+            "filters": [],
+            "preview_fingerprint": preview["fingerprint"],
+        })
 
     entries = _dataset_artifacts(project / "runs", run_id, "stage:source")
     exploration = [item for item in entries or [] if item.get("artifact_id", "").startswith("statistical_exploration_")]

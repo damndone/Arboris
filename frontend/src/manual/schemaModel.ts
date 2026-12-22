@@ -1,5 +1,6 @@
 /** Form semantics shared by every declared operation; numerical validation stays server-owned. */
 export type JsonSchema = {
+  "x-column"?: boolean; "x-model"?: boolean;
   type?: string | string[]; title?: string; description?: string; enum?: unknown[];
   default?: unknown; const?: unknown; properties?: Record<string, JsonSchema>;
   required?: string[]; items?: JsonSchema; additionalProperties?: boolean | JsonSchema;
@@ -20,6 +21,20 @@ export function resolveSchema(schema: JsonSchema, root: JsonSchema): JsonSchema 
 }
 export const valueType = (value: unknown): string => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
 export function variants(schema: JsonSchema): JsonSchema[] | undefined {
+  if (schema.properties && schema.oneOf?.every(branch => branch.required && branch.properties
+      && Object.values(branch.properties).every(item => item.const !== undefined))) {
+    return schema.oneOf.map(branch => ({
+      ...schema, oneOf: undefined, title: Object.values(branch.properties!).map(item => item.const).join(" + "),
+      properties: { ...schema.properties, ...branch.properties },
+      required: [...new Set([...(schema.required ?? []), ...(branch.required ?? [])])],
+    }));
+  }
+  if (schema.properties && schema.anyOf?.every(branch => branch.required && Object.keys(branch).length === 1)) {
+    return schema.anyOf.map(branch => ({
+      ...schema, anyOf: undefined, title: branch.required?.join(" + "),
+      required: [...new Set([...(schema.required ?? []), ...(branch.required ?? [])])],
+    }));
+  }
   const declared = schema.oneOf ?? schema.anyOf;
   const choices = declared ?? (Array.isArray(schema.type) ? schema.type.map(type => ({...schema, type})) : undefined);
   if (schema.nullable) return [...(choices ?? [schema]).map(s => ({...s, nullable: false})), {type: 'null'}];

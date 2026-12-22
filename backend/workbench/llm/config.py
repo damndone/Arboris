@@ -83,6 +83,11 @@ class LLMConfig:
     #: The efforts the model accepts; None: decided by the model id (DeepSeek V4).
     reasoning_efforts: tuple[str, ...] | None = None
     reasoning_effort: str | None = None
+    stream_usage: bool = False
+
+    @property
+    def requires_stream_usage(self) -> bool:
+        return self.stream_usage or self.base_url.rstrip("/") == "https://integrate.api.nvidia.com/v1"
 
     def is_configured(self) -> bool:
         return all(value.strip() for value in (self.base_url, self.api_key, self.model))

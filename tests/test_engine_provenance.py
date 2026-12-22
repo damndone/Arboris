@@ -10,7 +10,8 @@ from workbench import estimation_engine
 from workbench.agent.context_tools import InspectResultSummaryRequest
 from workbench.agent.tools import _bounded_tool_output
 from workbench.services.results_service import _model_results, read_model_results
-from tests.test_agent_context_tools import _load_provider_type, _write_project_run
+from tests.operation_request_fixtures import write_project_run as _write_project_run
+from workbench.agent.context_tools import NodeOperationContextProvider
 
 
 BUILD_SHA = "a" * 64
@@ -86,7 +87,7 @@ def test_agent_selected_third_model_uses_owner_receipt_without_raw_build(tmp_pat
                 "requested": "fast", "used": "reference", "reason": "sibling must not substitute"}}))
     other = project / "runs" / "run-b" / "model_results" / "ols_1.json"
     other.write_text(json.dumps({**raw, "engine_selection": {"requested": "fast", "used": "reference", "reason": "wrong owner"}}))
-    provider = _load_provider_type()(project)
+    provider = NodeOperationContextProvider(project)
     output = provider.inspect_result_summary(InspectResultSummaryRequest(
         request_id="receipt", owner_run_id="run-a", op_node_id="model:ols_1", active_head_run_id="run-a"))
     expected = expected_fast() if actual["used"] == "arboris-engine" else actual
@@ -110,6 +111,6 @@ def test_agent_selected_third_model_uses_owner_receipt_without_raw_build(tmp_pat
 def test_agent_default_summary_adds_no_provenance(tmp_path):
     project = tmp_path / "project"
     _write_project_run(project)
-    output = _load_provider_type()(project).inspect_result_summary(InspectResultSummaryRequest(
+    output = NodeOperationContextProvider(project).inspect_result_summary(InspectResultSummaryRequest(
         request_id="default", owner_run_id="run-a", op_node_id="model:ols_1", active_head_run_id="run-a"))
     assert "engine_provenance" not in output["result_summary"]

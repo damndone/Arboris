@@ -52,7 +52,3 @@ export const bottomPanelRegistry: BottomPanelEntry[] = [
     shouldRender: () => true,
   },
 ];
-
-export function panelById(id: BottomPanelId): BottomPanelEntry | null {
-  return bottomPanelRegistry.find((p) => p.id === id) ?? null;
-}

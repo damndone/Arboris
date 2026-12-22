@@ -167,7 +167,6 @@ export type CasRef = Schema<"CasRef">;
  *  annotation, keyed in the response by its dedup key (node_hash, or the bare
  *  node_id for non-cacheable nodes like the raw upload). */
 export type HeadSetNodeRaw = Schema<"ForestNodeView">;
-export type HeadSetEdgeRaw = Schema<"ForestEdge">;
 export type HeadRaw = Schema<"ForestHead">;
 export type HeadSetFamilyRaw = Schema<"ForestFamily">;
 export type HeadSetResponse = Schema<"ForestGraph">;

@@ -558,9 +558,16 @@ def _cases() -> dict[str, tuple[pd.DataFrame | None, dict[str, object]]]:
 def test_every_registered_p7_operation_completes_through_its_adapter() -> None:
     """This is the live-call guard: the denominator comes from the registry."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
+    from workbench.services.pack_registry import p7_pack_registry, pack_result_status
 
     cases = _cases()
+    known_failure = "glm.hurdle_negative_binomial"
+    failed = p7_pack_registry.get(known_failure)
+    rejected = failed.execute(*cases[known_failure])
+    failed.validate_result(rejected)
+    state, details = pack_result_status(rejected)
+    assert (state, details["reason_code"]) == ("failed", "GLM_NONCONVERGENCE")
+    cases[known_failure] = _hurdle_negative_binomial_success_case()
     operation_ids = set(p7_pack_registry.operation_ids())
     assert {key for key in cases if ":" not in key} == operation_ids
     failures: list[str] = []
@@ -572,10 +579,111 @@ def test_every_registered_p7_operation_completes_through_its_adapter() -> None:
             result = operation.execute(frame, request)
             operation.validate_result(result)
             assert result["operation_id"] == operation_id
-            assert result.get("status") in {None, "completed"}
+            status, details = pack_result_status(result)
+            assert status in {None, "completed"}, details.get("reason_code")
         except Exception as exc:  # report all missing calls in one red test
             failures.append(f"{operation_id}: {type(exc).__name__}: {exc}")
     assert not failures, "P7 adapter calls failed:\n" + "\n".join(failures)
+
+
+def test_disagreeing_pack_status_cannot_count_as_success():
+    from workbench.services.pack_registry import P7PackRegistryError, pack_result_status
+
+    with pytest.raises(P7PackRegistryError, match="consistent"):
+        pack_result_status({"status": "completed", "result": {"status": "rejected"}})
+
+
+def test_pack_preflight_checks_dependent_defaults_before_fitting():
+    cases = _cases()
+    from workbench.services.pack_registry import p7_pack_registry
+
+    invalid = {
+        "iv.gmm": ("intercept_column",), "diagnostics.vif": ("intercept_column",),
+        "multivariate.clustering": ("n_clusters", "random_state"), "glm.beta": ("maxiter",),
+        "roc.calibration": ("max_bins",), "roc.curve": ("max_thresholds",),
+    }
+    failures = []
+    for name, fields in invalid.items():
+        frame, request = cases[name]
+        entry = p7_pack_registry.get(name)
+        for key in fields:
+            try:
+                entry.preflight_inputs(frame, dict(request, options={**request["options"], key: None}))
+            except ValueError as exc:
+                assert key in str(exc)
+            else:
+                failures.append((name, key))
+        if "intercept_column" in fields:
+            options = dict(request["options"], intercept=False, intercept_column=None)
+            entry.preflight_inputs(frame, dict(request, options=options))
+    assert not failures, "Check conditional and non-null options before fitting: " + str(failures)
+
+
+def test_optional_null_must_be_accepted_by_the_declared_method_before_execution():
+    from workbench.services.pack_registry import P7RequestError, p7_pack_registry
+
+    cases = _cases()
+    for operation in p7_pack_registry.operation_ids():
+        entry = p7_pack_registry.get(operation)
+        _, request = cases[operation]
+        schema = entry.request_schema
+        fields = schema.field_schemas()["options"]["properties"]
+        for name in fields.keys() - set(schema.required_options) - schema.option_enums.keys():
+            candidate = dict(request, options={**request["options"], name: None})
+            field = fields[name]
+            if field.get("nullable") or "null" in field.get("type", ()):
+                schema.validate(candidate)
+            else:
+                with pytest.raises(P7RequestError, match=name):
+                    schema.validate(candidate)
+    for operation, key in (
+        ("time_series.acf", "confidence_level"), ("multivariate.mca", "n_dimensions"),
+        ("multiple_comparisons.games_howell", "alpha"), ("diagnostics.vif", "intercept"),
+    ):
+        frame, request = cases[operation]
+        entry = p7_pack_registry.get(operation)
+        for check in (entry.validate, lambda payload: entry.preflight(frame, payload)):
+            with pytest.raises(P7RequestError, match=f"{key}.*omit"):
+                check(dict(request, options={**request["options"], key: None}))
+        entry.preflight(frame, dict(request, options={k: v for k, v in request["options"].items() if k != key}))
+
+
+def test_frame_binding_preserves_array_roles_and_rejects_drift_before_dispatch():
+    from workbench.services.pack_adapters.base import P7PackAdapterError, frame_call
+
+    def collect(source, **values):
+        return values
+
+    op = "multivariate.cronbach_alpha"
+    defaults = dict(reverse_scored=None, reverse_bounds=None, missing_policy="complete_case_v1")
+    roles = {"columns": ["b", "a"]}
+    bind = frame_call(collect, {"columns": "items"}, **defaults)
+    assert bind(op, None, roles, {"reverse_scored": []}) == {**defaults, "reverse_scored": [], "items": ("b", "a")}
+    with pytest.raises(P7PackAdapterError, match="defaults"):
+        frame_call(collect)(op, None, roles, {})
+    with pytest.raises(P7PackAdapterError, match="distinct argument"):
+        frame_call(collect, {"columns": "reverse_scored"}, **defaults)(op, None, roles, {})
+
+
+def test_bound_studies_keep_integer_identity_across_floating_effects_and_check_size_first():
+    from workbench.agent.p7_pack_registry import p7_pack_registry
+    from workbench.engine.packs.meta_analysis import MAX_STUDIES, MetaAnalysisPackError
+
+    ids = [2**53, 2**53 + 1]
+    frame = pd.DataFrame({"study": ids, "effect": [0.2, 0.8], "variance": [0.04, 0.09]}, index=[4, 4])
+    request = _request("meta.combine", "typed", {"study_id": "study", "effect": "effect", "variance": "variance"},
+                       {"effect_measure": "direct", "method": "fixed_effect", "alpha": 0.05})
+    operation = p7_pack_registry.get("meta.combine")
+    result = operation.execute(frame, request)
+    operation.validate_result(result)
+    assert [row["study_id"] for row in result["result"]["studies"]] == list(map(str, ids))
+    with pytest.raises(MetaAnalysisPackError, match="META_DUPLICATE_STUDY_ID"):
+        operation.execute(frame.assign(study=ids[0]), request)
+    with pytest.raises(MetaAnalysisPackError, match="META_INVALID_STUDY_ID"):
+        operation.execute(frame.assign(study=["id", None]), request)
+    oversized = pd.DataFrame({"study": range(MAX_STUDIES + 1), "effect": "unused", "variance": 1})
+    with pytest.raises(MetaAnalysisPackError, match="META_STUDY_COUNT_EXCEEDED"):
+        operation.execute(oversized, request)
 
 
 def test_vif_completes_from_a_design_frame_without_a_fake_model_payload() -> None:

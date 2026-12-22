@@ -1,23 +1,3 @@
-// frontend/src/lineage/graph/NodeActionMenu.tsx
-//
-// V1.5.2 P6 — refactored to consume actionRegistry (plan §11).
-//
-// Renders the actions registered for the `drawer-header-menu` surface.
-// V1.5.0 hardcoded 4 items inline; that's replaced with a registry
-// loop so new actions (or disabled placeholders for AI / rerun /
-// mark-review) appear automatically.
-//
-// When mounted outside WorkbenchStateProvider (legacy test harness),
-// the menu degrades to V1.5.0's read-only invokes — copyNodeId,
-// copyAsJson, copyLineagePath, plus the "View Raw JSON" item that
-// is NOT in the registry (it's drawer-internal — owned by the
-// drawer, not a node-scoped action). This keeps the existing
-// RawJsonModal flow intact.
-//
-// Popup is rendered via createPortal into document.body and positioned
-// against the trigger's getBoundingClientRect() with `position: fixed`.
-// Closes on outside-click + Escape + scroll (V1.4.1 MoreMenu pattern
-// hardened in V1.5.0 REV-3 F1+F2).
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -35,11 +15,7 @@ import { useWorkbenchOptional } from "../../workbench/WorkbenchStateProvider";
 import { useResolvedNodeOperationContext } from "../detail/NodeOperationContextProvider";
 import { useDraftActions } from "../drafts/DraftActionsContext";
 import { useProjectRootOptional } from "../../workbench/ProjectRootContext";
-import { useAgentNavigationOptional } from "../../workbench/agent/agentNavigation";
-import {
-  createAgentForkProposal,
-  getAgentGraphNavigation,
-} from "../../workbench/agent/agentApi";
+import { loadNavigationApi, useAgentNavigationOptional } from "../../workbench/agent/agentNavigation";
 import type { AgentNavigationRef } from "../../workbench/agent/agentTypes";
 import { useAskAgentAboutNode } from "../../workspace/agent/askAgent";
 import "../tokens/lineage.css";
@@ -82,8 +58,6 @@ export function NodeActionMenu({
   const openAgentNavigation = useAgentNavigationOptional();
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<PopupCoords | null>(null);
-  // Visible failure state for actions that settle after the menu closes
-  // (e.g. fork draft hitting a 409 context_stale). Cleared on re-open.
   const [forkError, setForkError] = useState<string | null>(null);
   const [agentForkBusy, setAgentForkBusy] = useState(false);
   const [agentForkError, setAgentForkError] = useState<string | null>(null);
@@ -134,10 +108,6 @@ export function NodeActionMenu({
     };
   }, [open]);
 
-  // Build the action context. When the provider is absent the
-  // registry's dispatch-dependent actions (openDetail, pinTab,
-  // pinUpstream, focusUpstream) gracefully no-op via the stub
-  // dispatch below — V1.5.0/1.5.1 test harnesses keep working.
   const askAgent = useAskAgentAboutNode(wb?.dispatch.selectByCanvasClick ?? NO_SELECT);
   const ctx: ActionContext = {
     node,
@@ -149,7 +119,6 @@ export function NodeActionMenu({
       openDetail: wb?.dispatch.selectByCanvasClick ?? (() => {}),
       pinTab: wb?.dispatch.selectByCanvasClick ?? (() => {}),
       pinUpstream: wb?.dispatch.pinFocus ?? (() => {}),
-      // F1: focus-only (see ContextMenu) — don't move selection.
       focusUpstream: wb?.dispatch.setFocusOnly ?? (() => {}),
       askAgent,
     },
@@ -177,11 +146,11 @@ export function NodeActionMenu({
     let cancelled = false;
     setAgentNavigationBusy(true);
     setAgentNavigationError(null);
-    getAgentGraphNavigation(effectiveProjectRoot, {
+    loadNavigationApi().then(api => api.getAgentGraphNavigation(effectiveProjectRoot, {
       runId: navigationRunId,
       nodeRef: navigationNodeRef,
       forestNodeKey: navigationForestNodeKey,
-    })
+    }))
       .then((result) => {
         if (cancelled) return;
         const links = result?.projection?.links;
@@ -229,8 +198,6 @@ export function NodeActionMenu({
       });
       (onForkDraft ?? draftActions?.onForkDraft)?.(result);
     } catch (e) {
-      // Fail closed AND visibly: the menu has already closed by the time the
-      // request settles, so a console-only failure looks like a silent no-op.
       setForkError(e instanceof Error ? e.message : String(e));
       console.error("fork draft failed", e);
     }
@@ -250,6 +217,7 @@ export function NodeActionMenu({
     setAgentForkBusy(true);
     setAgentForkError(null);
     try {
+      const { createAgentForkProposal } = await loadNavigationApi();
       const result = await createAgentForkProposal(effectiveProjectRoot, {
         source_run_id: context.operation_target.owner_run_id,
         source_node_ref: context.operation_target.op_node_id,

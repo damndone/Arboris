@@ -8,6 +8,7 @@ same immutable preview is recomputed immediately before deletion.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import ExitStack
 from dataclasses import dataclass
 import hashlib
 import json
@@ -18,7 +19,9 @@ from typing import Any
 from ..artifacts import read_json
 from ..lineage.family import scan_family
 from ..repository.run_repository import _resolve_run_root
-from ..jsonl_store import jsonl_lines
+from ..jsonl_store import confirmed_log_removal, jsonl_lines
+from ..repository.session_events import AgentEventStream
+from ..repository.sessions import session_tree_update
 
 
 class RunDeletionConfirmationError(ValueError):
@@ -89,6 +92,8 @@ class RunDeletionService:
         family = scan_family(self.runs_root, run_id)
         descendants = tuple(family.descendants)
         blocking_status = status if status in {"running", "cancelling"} else None
+        if any(path.is_symlink() for path in (self._workbench_root, self._agent_sessions_dir, self._agent_events_dir)):
+            raise RunDeletionConfirmationError("session directory changed; review it again")
         sessions = self._run_scoped_sessions(run_id)
         event_sessions = tuple(
             session_id
@@ -147,12 +152,23 @@ class RunDeletionService:
             raise RunDeletionConfirmationError("run is active and cannot be deleted")
 
         run_root = _resolve_run_root(str(self.project_root), run_id)
-        self._remove_run_tree(run_root)
-        for session_id in preview.agent_session_ids:
-            self._unlink_if_file(self._agent_sessions_dir / f"{session_id}.jsonl")
-            self._unlink_if_file(self._agent_sessions_dir / f"{session_id}.meta.json")
-        for session_id in preview.agent_event_session_ids:
-            self._unlink_if_file(self._agent_events_dir / f"{session_id}.jsonl")
+        with ExitStack() as logs:
+            try:
+                events = AgentEventStream(self._workbench_root, create=False)
+                for session_id in preview.agent_event_session_ids:
+                    logs.enter_context(events.confirmed_removal(session_id))
+                if self._agent_sessions_dir.is_dir():
+                    logs.enter_context(session_tree_update(self._agent_sessions_dir, preview.agent_session_ids))
+                for session_id in preview.agent_session_ids:
+                    path = self._agent_sessions_dir / f"{session_id}.jsonl"
+                    logs.enter_context(confirmed_log_removal(path, metadata=True))
+                    if path.with_suffix(".append-once.intent.json").exists():
+                        raise ValueError("Recover pending conversation writes first")
+            except (OSError, ValueError) as error:
+                raise RunDeletionConfirmationError("session history changed; review it again") from error
+            if self.preview(run_id).fingerprint != expected_fingerprint:
+                raise RunDeletionConfirmationError("deletion preview changed; review it again")
+            self._remove_run_tree(run_root)
         for proposal_id in preview.proposal_ids:
             self._unlink_if_file(self._proposals_dir / f"{proposal_id}.jsonl")
         for record_id in preview.operation_record_ids:

@@ -3,10 +3,10 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, expect, test, vi } from "vitest";
 import { RunsTable } from "./RunsTable";
 import { RailRefreshContext } from "../workbench/RailRefreshContext";
-import { fetchRuns } from "../api";
+import { cancelRun, fetchRuns } from "../api";
 import { runDetailFixture } from "../apiFixtures";
 
-vi.mock("../api", async (original) => ({ ...await original<typeof import("../api")>(), fetchRuns: vi.fn() }));
+vi.mock("../api", async (original) => ({ ...await original<typeof import("../api")>(), fetchRuns: vi.fn(), cancelRun: vi.fn() }));
 vi.mock("../workbench/ForestContext", () => ({ useForest: () => ({ activeRunId: "new" }) }));
 
 function Probe() {
@@ -21,6 +21,7 @@ function mount(token = 0) {
 }
 beforeEach(() => {
   vi.mocked(fetchRuns).mockReset();
+  vi.mocked(cancelRun).mockReset();
   vi.mocked(fetchRuns).mockResolvedValue({ runs: [
     runDetailFixture({ run_id: "old", y: "wage", x: ["educ", "age"], started_at: "2026-10-19T01:00:00Z", status: "completed" }),
     runDetailFixture({ run_id: "new", started_at: "2026-10-21T01:00:00Z", status: "completed" }),
@@ -65,4 +66,31 @@ test("refreshes immediately after a newly indexed run without waiting for pollin
   rerender(renderTree(1));
   await waitFor(() => expect(fetchRuns).toHaveBeenCalledTimes(2));
   expect(await screen.findByTestId("ws-run-indexed")).toBeInTheDocument();
+});
+test("a stopped run reads Stopping until the worker leaves running, then the row updates", async () => {
+  const busy = (status: string) => ({ runs: [
+    runDetailFixture({ run_id: "busy", started_at: "2026-10-22T01:00:00Z", status }),
+    runDetailFixture({ run_id: "new", started_at: "2026-10-21T01:00:00Z", status: "completed" }),
+  ] });
+  vi.mocked(fetchRuns).mockResolvedValue(busy("running"));
+  vi.mocked(cancelRun).mockResolvedValue({ run_id: "busy", status: "cancelling" });
+  mount();
+  const stop = await screen.findByRole("button", { name: "Stop" });
+  expect(screen.getByTestId("ws-run-busy")).toContainElement(stop);
+  expect(screen.getByTestId("ws-run-new")).not.toHaveTextContent("Stop");
+  fireEvent.click(stop);
+  expect(cancelRun).toHaveBeenCalledWith("/proj", "busy");
+  expect(await screen.findByRole("button", { name: "Stopping…" })).toBeDisabled();
+  await waitFor(() => expect(fetchRuns).toHaveBeenCalledTimes(2));
+  vi.mocked(fetchRuns).mockResolvedValue(busy("interrupted"));
+  await waitFor(() => expect(screen.getByTestId("ws-run-busy")).toHaveTextContent("interrupted"), { timeout: 5_000 });
+  expect(screen.queryByRole("button", { name: /Stop/ })).not.toBeInTheDocument();
+}, 10_000);
+test("a refused stop stays visible", async () => {
+  vi.mocked(fetchRuns).mockResolvedValue({ runs: [runDetailFixture({ run_id: "busy", status: "running" })] });
+  vi.mocked(cancelRun).mockRejectedValue(new Error("worker unavailable"));
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The run could not be stopped: worker unavailable");
+  expect(await screen.findByRole("button", { name: "Stop" })).toBeEnabled();
 });

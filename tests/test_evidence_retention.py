@@ -19,6 +19,13 @@ import pytest
 import evidence_retention
 from evidence_retention import EvidenceStore
 
+REAL_PROCESS_ALIVE = evidence_retention._process_alive
+
+
+@pytest.fixture(autouse=True)
+def _sessions_named_here_have_ended(monkeypatch):
+    monkeypatch.setattr(evidence_retention, "_process_alive", lambda pid: False)
+
 
 def _session(root, number: int) -> EvidenceStore:
     return EvidenceStore(root, stamp=f"20261007T{number:06d}-{1000 + number}")
@@ -146,3 +153,43 @@ def test_evidence_writers_use_the_managed_root():
 def test_run_directories_are_private(tmp_path):
     path = _session(tmp_path, 1).run_dir("script-adapter-raw-logs")
     assert path.stat().st_mode & 0o077 == 0
+
+
+def test_sessions_pruning_the_same_category_at_once_do_not_fail_on_a_run_the_other_removed(tmp_path, monkeypatch):
+    """Sharded suite 2026-12-16: two shards removed the same old run; the second rmtree raised at teardown."""
+    stores = [_session(tmp_path, number) for number in range(1, 6)]
+    for store in stores:
+        store.run_dir("oracle")
+    removed_first = []
+    real = evidence_retention.shutil.rmtree
+
+    def raced(path, *args, **kwargs):
+        real(path)
+        removed_first.append(path)
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(evidence_retention.shutil, "rmtree", raced)
+    removed = stores[-1].prune()
+    assert removed == removed_first and len(removed) == 2
+    assert _runs(tmp_path, "oracle") == [f"20261007T{n:06d}-{1000 + n}" for n in (3, 4, 5)]
+
+
+
+def test_a_run_another_live_session_is_still_writing_is_never_pruned(tmp_path, monkeypatch):
+    """verify_batch 2026-12-18: a finishing shard pruned an older run another shard was writing, whose next write
+    then failed with FileNotFoundError."""
+    stores = [_session(tmp_path, number) for number in range(1, 6)]
+    for store in stores:
+        store.run_dir("oracle")
+    monkeypatch.setattr(evidence_retention, "_process_alive", lambda pid: pid == 1001)
+    stores[-1].prune()
+    assert _runs(tmp_path, "oracle") == [f"20261007T{n:06d}-{1000 + n}" for n in (1, 3, 4, 5)]
+
+
+def test_liveness_reads_the_real_process_table(monkeypatch):
+    import subprocess
+    monkeypatch.setattr(evidence_retention, "_process_alive", REAL_PROCESS_ALIVE)
+    finished = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+    assert REAL_PROCESS_ALIVE(os.getpid())
+    assert not REAL_PROCESS_ALIVE(int(finished.stdout))
+    assert not evidence_retention._written_by_another_live_session(f"20261007T000001-{os.getpid()}")

@@ -264,3 +264,42 @@ def test_native_test_statistics_and_their_definitions_are_retained(evidence, tmp
     (models/'checks_iv_2sls_1.json').write_text(json.dumps(evidence_packet))
     _, tests = evidence.major_results(tmp_path)
     assert tests['native_checks']['checks_iv_2sls_1'] == evidence_packet
+
+
+def test_two_rounds_share_representative_and_record_registered_input_hash(evidence, tmp_path):
+    local = tmp_path / 'local'
+    source = local / 'perf-inputs' / 'tiny' / 'data.csv'
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b'x\n7\n')
+    sha = evidence.digest(source)
+    archive = None
+    for name in ('round-one', 'round-two'):
+        campaign = local / name
+        active = campaign / 'active'
+        run = active / 'run'
+        (run / 'raw_snapshot').mkdir(parents=True)
+        (run / 'raw_snapshot' / 'renamed.csv').write_bytes(source.read_bytes())
+        (run / 'other.csv').write_bytes(b'x\n9\n')
+        result = evidence.finalize_active(active, ledger=campaign / 'records.jsonl', record_id=name,
+            metadata={'run_root': str(run)}, archive_dir=campaign / 'representatives',
+            version='v1.9.2', case='tiny')
+        if archive:
+            assert result['representative_origin'] == 'existing_release_sample'
+            assert Path(result['representative']) == archive
+        archive = Path(result['representative'])
+    assert list(local.rglob('*.tar.gz')) == [archive]
+    with evidence.tarfile.open(archive) as tar:
+        assert set(tar.getnames()) == {'other.csv', 'registered-inputs.json'}
+        assert tar.extractfile('other.csv').read() == b'x\n9\n'
+        assert json.load(tar.extractfile('registered-inputs.json')) == {'raw_snapshot/renamed.csv': sha}
+    assert evidence.digest(source) == sha
+
+
+def test_migration_uses_supplied_release_labels_and_keeps_recorded_attribution(evidence):
+    project = Path('iv/A1/benchmark')
+    report = {'revisions': {'baseline': 'a' * 40, 'candidate': 'b' * 40}}
+    labels = ('v1.9.1', 'v1.9.2', 'a' * 40)
+    assert evidence._version(Path('fixed-ab-3'), project, report, *labels) == ('v1.9.1', 'a' * 40, 'ab_report')
+    report['versions'] = {'baseline': 'pre-native-123456'}
+    assert evidence._version(Path('fixed-ab-3'), project, report, *labels)[0] == 'pre-native-123456'
+    assert evidence._version(Path('profile-baseline'), Path('baseline/project'), {}, *labels)[:2] == ('v1.9.1', 'a' * 40)

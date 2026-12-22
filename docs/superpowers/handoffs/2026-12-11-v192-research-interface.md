@@ -1,0 +1,3 @@
+# Research interface, 2026-12-11
+
+Scoped extension to the accuracy handoff, base b3699a15. The earlier ledger and open release obligations remain unchanged. Use the same devline, no change to evaluation or approval gates. The user requested a three-layer interface, MCP server and client, and evidence-led improvements to accuracy, calls, tokens, refusals and speed. Each independent writer uses a separate worktree. The coordinator records progress and integrates reviewed changes locally. Use the existing workflow compiler and authorization boundary. Test on synthetic inputs, no special benchmark routes. Independent manual review precedes external execution. Record browser, replay, live panel and resource results separately in the evaluation.

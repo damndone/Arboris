@@ -4,8 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 from ...artifacts import read_json
-from ..bounds import _public_positive_int, _public_stat_number
-from ..context_compiler import model_evidence_ref
+from ...contracts.model.ols import verified_coefficient_id
+from ..bounds import _public_positive_int, _public_stat_number, head
+from ...services.model_evidence import factorial_estimates, model_evidence_ref
 from .requests import (
     _MAX_PUBLIC_MODEL_PREDICTORS,
 )
@@ -35,22 +36,33 @@ def _public_requested_model_coefficients(
     coefficients = result.get("coefficients")
     if not isinstance(model_id, str) or not model_id or not isinstance(coefficients, dict):
         return None
+    available_terms, available_omitted = head(coefficients, _MAX_AVAILABLE_TERMS)
 
+    rounded_iv = (result.get("schema_version") == 1 and result.get("engine") == "linearmodels"
+                  and result.get("model_type") == "iv_2sls" and not result.get("multiple_imputation"))
     public_coefficients: list[dict[str, Any]] = []
+    selectors = []
+    needs_target = result.get("source_eligible") is True and result.get("primary_estimand") is None
     missing_terms: list[str] = []
     for term in requested_terms:
         coefficient = coefficients.get(term)
         if not isinstance(coefficient, dict):
             missing_terms.append(term)
             continue
+        if needs_target and (result_id := verified_coefficient_id(result, model_id, term)):
+            if coefficient.get("result_id") == result_id:
+                selectors.append({"term": term, "result_id": result_id})
         label = labeler.label(term) if labeler is not None else term
+        p_value = _public_stat_number(coefficient.get("p_value"))
         public_coefficients.append(
             {
                 "term": term,
                 **({"label": label} if label != term else {}),
                 "estimate": _public_stat_number(coefficient.get("estimate")),
                 "std_error": _public_stat_number(coefficient.get("std_error")),
-                "p_value": _public_stat_number(coefficient.get("p_value")),
+                "p_value": p_value,
+                **({"p_value_display": "< 0.001"} if p_value == 0 and (
+                    rounded_iv or coefficient.get("p_value_display") == "< 0.001") else {}),
                 "ci_lower": _public_stat_number(coefficient.get("ci_lower")),
                 "ci_upper": _public_stat_number(coefficient.get("ci_upper")),
                 "source_id": (
@@ -81,9 +93,13 @@ def _public_requested_model_coefficients(
     confidence_level = _public_probability(covariance_evidence.get("confidence_level"))
     cluster_variable = covariance_evidence.get("cluster_variable")
     cluster_count = _public_positive_int(covariance_evidence.get("cluster_count"))
+    table = factorial_estimates(result, public_coefficients) if run_root is not None and (
+        getattr(result, "owner", None) == (run_root, model_id) and run_root.name == run_id) else None
     return {
         "run_id": run_id,
+        **({"factorial_estimates": table} if table else {}),
         "model_id": model_id,
+        **({"coefficient_selectors": selectors} if selectors else {}),
         "model_type": result.get("model_type") if isinstance(result.get("model_type"), str) else None,
         "nobs": _public_positive_int(result.get("nobs")),
         **_fit_statistics(result),
@@ -128,15 +144,16 @@ def _public_requested_model_coefficients(
         "by_group": _bounded_by_group(result),
         "coefficients": public_coefficients,
         "missing_terms": missing_terms,
-        **({"omitted_terms": _omitted_terms(result)} if _omitted_terms(result) else {}),
+        **_omitted_terms(result),
         # When a requested term is absent, name the terms that do exist, so a
         # request for `region` can find C(Q('region'))[T.2] instead of guessing.
         **(
             {
                 "available_terms": [
                     {"term": str(term), "label": labeler.label(str(term)) if labeler is not None else str(term)}
-                    for term in list(coefficients)[:_MAX_AVAILABLE_TERMS]
-                ]
+                    for term in available_terms
+                ],
+                **({"available_terms_omitted": available_omitted} if available_omitted else {}),
             }
             if missing_terms
             else {}
@@ -173,19 +190,23 @@ def _bounded_declared_metadata(labels: dict[str, Any]) -> dict[str, Any] | None:
     for field in ("variable_labels", "measurement_level", "user_missing_values"):
         mapping = labels.get(field)
         if isinstance(mapping, dict) and mapping:
-            keys = sorted(mapping)[:_MAX_METADATA_COLUMNS]
-            if len(mapping) > len(keys):
+            ordered = sorted(mapping)
+            keys = ordered[:_MAX_METADATA_COLUMNS]
+            if len(ordered) > len(keys):
                 omitted.append(field)
             out[field] = {key: mapping[key] for key in keys}
     value_labels = labels.get("value_labels")
     if isinstance(value_labels, dict) and value_labels:
         bounded: dict[str, Any] = {}
-        for column in sorted(value_labels)[:_MAX_METADATA_COLUMNS]:
+        labelled, unlisted = head(sorted(value_labels), _MAX_METADATA_COLUMNS)
+        if unlisted:
+            omitted.append("value_labels")
+        for column in labelled:
             mapping = value_labels[column]
             if not isinstance(mapping, dict):
                 continue
-            keys = sorted(mapping)[:_MAX_VALUE_LABELS_PER_COLUMN]
-            if len(mapping) > len(keys):
+            keys, more = head(sorted(mapping), _MAX_VALUE_LABELS_PER_COLUMN)
+            if more:
                 omitted.append(f"value_labels.{column}")
             bounded[column] = {key: mapping[key] for key in keys}
         if bounded:

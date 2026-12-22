@@ -107,12 +107,20 @@ def test_a_plan_binding_both_requested_estimands_is_saved(tmp_path):
 
 @pytest.mark.parametrize("fields,message", [
     ({"targets": [{"estimand": "ATT", "outcome": "wage", "treatment": "group"},
-                  {"estimand": "ATC", "outcome": "wage", "treatment": "group"}]}, "ATC was not requested"),
+                  {"estimand": "ATC", "outcome": "wage", "treatment": "group"}]}, "requested_estimand_unbound"),
     ({"target": {"estimand": "ATT", "outcome": "wage", "treatment": "group"}}, "requested_estimand_unbound"),
 ])
 def test_a_plan_narrowing_or_changing_the_requested_estimands_is_refused(tmp_path, fields, message):
     output = _plan(tmp_path, fields)
     assert output.get("saved") is False and message in output["error"]
+
+
+def test_an_unrequested_target_beside_the_requested_one_is_left_out(tmp_path):
+    output = _plan(tmp_path, {"targets": [{"estimand": "ATT", "outcome": "wage", "treatment": "group"},
+                                          {"estimand": "ATC", "outcome": "wage", "treatment": "group"}]},
+                   request="Estimate the ATT of group on wage.")
+    assert output.get("saved") is not False and "error" not in output
+    assert any("ATC was not requested" in note for note in output["workbench_notes"])
 
 
 def test_a_single_outcome_plan_is_refused_for_an_explicit_two_outcome_request(tmp_path):
@@ -123,6 +131,16 @@ def test_a_single_outcome_plan_is_refused_for_an_explicit_two_outcome_request(tm
 def test_a_plan_can_bind_the_two_outcomes_for_the_same_estimand(tmp_path):
     output = _plan(tmp_path, {"targets": [ATT, REGION_ATT]}, request=MULTI_OUTCOME_REQUEST)
     assert output.get("saved") is not False and "error" not in output
+
+
+@pytest.mark.parametrize("multiple", [False, True])
+def test_unsatisfiable_target_is_located_before_it_can_be_saved(tmp_path, multiple):
+    invalid = dict(ATT, outcome=ATT["treatment"])
+    fields = {"targets": [ATE, invalid]} if multiple else {"target": invalid}
+    result = _plan(tmp_path, fields, "Estimate ATT and ATE." if multiple else "Estimate ATT.")
+    assert result.get("saved") is False, "A target cannot use one column as both outcome and treatment"
+    path = "completion.targets[1]" if multiple else "completion.target"
+    assert path in result["error"] and "distinct" in result["error"] and "group" not in result["error"]
 
 
 def test_missing_outcome_cannot_be_completed_by_a_result_for_the_same_estimand(tmp_path):
@@ -199,3 +217,31 @@ def test_explicit_treatment_controls_which_outcomes_match(tmp_path):
     completed = {"scope": "question", "status": "requirements_met", "missing": [],
                  "targets": [ATT, {**REGION_ATT, "treatment": "other_group"}]}
     assert enforce(completed, requirement)["status"] == "partial"
+
+
+def test_one_proof_per_result_rechecks_the_source_before_delivery(tmp_path):
+    from tests.test_agent_completion import artifact
+    from workbench.agent.completion import CompletionReview, derive_evidence, evaluate
+
+    class Review(CompletionReview):
+        walks = 0
+
+        def ancestor_entries(self, ref):
+            self.walks += 1
+            return super().ancestor_entries(ref)
+
+    contract = {**question_contract(tmp_path), "targets": [ATT, ATE]}
+    artifact(tmp_path, "q", "derived", "processed_data", {"derived": True}, ["data"])
+    ref = capability_result(tmp_path, inputs=("derived",))
+    operation_record(tmp_path, "s1", outputs={"post_estimation_results": [ref]})
+    review = Review(tmp_path)
+    evidence, _ = derive_evidence(tmp_path, contract, {}, session_id="s1", _products=review)
+    assert evidence["results"] == [ref]
+    checked = evaluate(tmp_path, contract, evidence, _products=review, options=True, target_source=contract["source"])
+    assert checked["unbound_targets"] == [ATT, ATE]
+    assert checked["missing"] == ["target:computed_estimand_not_bound"]
+    assert review.walks == 1, "Reuse verified lineage for binding, every target and repair advice"
+    contract.pop("targets")
+    assert evaluate(tmp_path, contract, evidence, _products=review)["status"] == "requirements_met"
+    (tmp_path / "runs/q/derived.json").write_text("{}")
+    assert "source:changed_or_unavailable" in evaluate(tmp_path, contract, evidence, _products=review)["missing"]

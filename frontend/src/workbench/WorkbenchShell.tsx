@@ -1,3 +1,4 @@
+import { useAgentEnabled } from "./featureFlags";
 import "../lineage/tokens/lineage.css";
 import "./panelHost.css";
 import { NODE_PANEL_FLOATING_WIDTH, type NodePanelResizeState, type NodePanelUiState, PENDING_FOCUS_RETRY_DELAY_MS, PENDING_FOCUS_RETRY_LIMIT, type PanelPosition, type PendingFocusTarget, REPORT_REVIEW_FLOATING_WIDTH, RESIZE_HANDLES, type ReportReviewUiState, type ResizeCorner, findDockedFallbackTabId, persistNodePanelUiState, persistReportReviewUiState, readNodePanelUiState, readReportReviewUiState } from "./workbenchPanelUi";
@@ -24,9 +25,6 @@ import { PanelWindowControls, PanelWindowDragHandle } from "./PanelWindowControl
 import { REPORT_REVIEW_TAB_ID } from "./state/tabsSchema";
 import { ReportReviewPanel } from "../report/ReportReviewPanel";
 import { AgentNavigationContext, applyAgentNavigationRef } from "./agent/agentNavigation";
-// Workbench route data, providers and shared node/report window state.
-// The workspace owns the only layout; legacy run URLs enter the same shell.
-// Draft execution, selection, overlays and pending-index recovery remain here.
 
 
 function resolvePendingFocusKey(
@@ -64,7 +62,6 @@ export function WorkbenchShell({
   runId,
   projectRoot,
   onOpenGenesisWizard,
-  hasGenesisDraft = false,
   pendingFocusTarget = null,
   onPendingFocusConsumed,
   onPendingFocusRetry,
@@ -73,7 +70,6 @@ export function WorkbenchShell({
   runId: string;
   projectRoot: string;
   onOpenGenesisWizard?: () => void;
-  hasGenesisDraft?: boolean;
   pendingFocusTarget?: PendingFocusTarget | null;
   onPendingFocusConsumed?: () => void;
   onPendingFocusRetry?: () => void;
@@ -82,6 +78,7 @@ export function WorkbenchShell({
   const { model, selectedKey, select } = useLineage();
   const { state, dispatch } = useWorkbench();
   const navigate = useNavigate();
+  const agentEnabled = useAgentEnabled();
   const [navigationParams, setNavigationParams] = useSearchParams();
   const [rawJsonOpen, setRawJsonOpen] = useState(false);
   const [reportReviewUi, setReportReviewUi] = useState<ReportReviewUiState>(() => readReportReviewUiState(projectRoot));
@@ -445,10 +442,6 @@ export function WorkbenchShell({
     [model.nodes, navigationParams, runId, setNavigationParams],
   );
 
-  // Selected-node lookup with the V1.5.0 cross-run leak guard
-  // (see V1.5.0 GraphWorkbench REV-3 #3). selectedKey may point at a
-  // node from a previous run if the user navigated /runs/A?node=x
-  // → /runs/B; suppress the drawer entirely in that case.
   const nodeIndex = useMemo(
     () => new Map(model.nodes.map((n) => [n.id, n])),
     [model.nodes],
@@ -466,9 +459,6 @@ export function WorkbenchShell({
     ? (nodeIndex.get(floatingNodeTabId) ?? null)
     : null;
 
-  // Older session entries predate the detached-tab id. Recover that id from
-  // the remembered selected node once the forest has loaded, without changing
-  // the user's visible node selection.
   useEffect(() => {
     if (nodePanelLayout !== "floating" || nodePanelUi.floatingTabId !== null || selectedNode === null) return;
     setNodePanelUi((current) => (
@@ -478,8 +468,6 @@ export function WorkbenchShell({
     ));
   }, [nodePanelLayout, nodePanelUi.floatingTabId, selectedNode]);
 
-  // If the detached tab is closed from its own floating tab strip, remove the
-  // floating shell as well instead of silently replacing it with another node.
   useEffect(() => {
     if (floatingNodeTabId === null || state.tabs.some((tab) => tab.id === floatingNodeTabId)) return;
     setNodePanelUi((current) => ({
@@ -511,21 +499,16 @@ export function WorkbenchShell({
     select,
   ]);
 
-  // REV-3 H1: external selection clear must close the modal.
   useEffect(() => {
     if (selectedNode === null && rawJsonOpen) setRawJsonOpen(false);
   }, [selectedNode, rawJsonOpen]);
 
-  // ⌘J / Escape — selection-scoped, not view-scoped. Living at
-  // container level means the shortcut works identically in
-  // Graph / Table / Pipeline views.
   useGraphKeyboard({
     onToggleRawJson: () => {
       if (selectedNode === null) return;
       setRawJsonOpen((v) => !v);
     },
     onEscape: () => {
-      // REV-3 S1: modal owns its own Escape; skip when modal open.
       if (rawJsonOpen) return;
       select(null);
     },
@@ -535,8 +518,6 @@ export function WorkbenchShell({
     enabled: state.view !== "home",
   });
 
-  // F6: global action-registry shortcut dispatcher (e.g. ⌘⇧C copy id).
-  // Reuses F4's editable-target guard; acts on the selected node.
   useGlobalShortcuts({ enabled: state.view !== "home" });
 
   const reportReviewPanel = (
@@ -667,6 +648,7 @@ export function WorkbenchShell({
               <DetailDrawerTabs
                 tabs={[floatingNodeTab]}
                 nodes={model.nodes}
+                edges={model.edges}
                 activeTabId={floatingNodeTabId}
                 onActive={() => undefined}
                 onClose={closeFloatingNodeTab}
@@ -705,6 +687,7 @@ export function WorkbenchShell({
     <DetailDrawerTabs
       tabs={dockedTabs}
       nodes={model.nodes}
+      edges={model.edges}
       activeTabId={dockedActiveTabId}
       onActive={dispatch.selectByTabSwitch}
       onClose={dispatch.closeTab}
@@ -714,7 +697,7 @@ export function WorkbenchShell({
 
   return (
     <ReportPreviewSelectionProvider key={projectRoot}>
-      <AgentNavigationContext.Provider value={openAgentNavigation}>
+      <AgentNavigationContext.Provider value={agentEnabled ? openAgentNavigation : null}>
         <AgentSurfaceProvider projectRoot={projectRoot} runId={runId}>
           <WorkbenchWorkspace
             runId={runId}
@@ -723,7 +706,7 @@ export function WorkbenchShell({
             stagePanelKind={reportReviewTabActive && reportReviewLayout === "docked" ? "report-review" : nodePanelTabActive ? "node" : null}
             stagePanel={reportReviewTabActive && reportReviewLayout === "docked" ? reportReviewPanel : nodePanelTabActive ? nodePanelContent : null}
             reportFocusRequest={reportFocusRequest}
-            newAnalysis={onOpenGenesisWizard ? { label: hasGenesisDraft ? "Resume new analysis" : "New analysis", open: onOpenGenesisWizard } : undefined}
+            newAnalysis={onOpenGenesisWizard ? { label: "New analysis", open: onOpenGenesisWizard } : undefined}
             onOpenSettings={onOpenSettings}
             overlays={overlays}
           />

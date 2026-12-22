@@ -597,19 +597,6 @@ def _read_history_index(control: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _read_optional_json(path: Path, label: str, default: Any) -> Any:
-    if not _path_exists(path):
-        return default
-    raw = _read_regular_file(path, label)
-    return _parse_json(raw, label)
-
-
-def _read_optional_jsonl(path: Path, label: str) -> list[dict[str, Any]]:
-    if not _path_exists(path):
-        return []
-    return _parse_jsonl(_read_regular_file(path, label), label)
-
-
 def _path_exists(path: Path) -> bool:
     try:
         os.lstat(path)

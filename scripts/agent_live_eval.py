@@ -44,6 +44,10 @@ from workbench.projects import create_project  # noqa: E402
 from workbench.agent.turn_messages import detect_language  # noqa: E402
 
 
+def local_client(*, raise_server_exceptions: bool = True) -> TestClient:
+    return TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=raise_server_exceptions)
+
+
 def _dataset(path: Path, seed: int = 20260925) -> Path:
     rng = np.random.default_rng(seed)
     n = 400
@@ -737,14 +741,18 @@ def _score(record: dict, checks: dict, root: Path, run_id: str) -> list[dict]:
     return results
 
 
-def _run_case(client, root: Path, run_id: str, case: dict, *, confirm: bool) -> dict:
+def new_chain_session(client, root: Path, run_id: str, context_packet: dict | None = None) -> str:
     created = client.post(
         "/agent/sessions",
         params={"project_root": str(root)},
-        json={"role": "chain", "chain_id": f"run:{run_id}", "run_id": run_id, "context_packet": case.get("context_packet") or {}},
+        json={"role": "chain", "chain_id": f"run:{run_id}", "run_id": run_id, "context_packet": context_packet or {}},
     )
     created.raise_for_status()
-    session_id = created.json()["session_id"]
+    return created.json()["session_id"]
+
+
+def _run_case(client, root: Path, run_id: str, case: dict, *, confirm: bool) -> dict:
+    session_id = new_chain_session(client, root, run_id, case.get("context_packet"))
     started = time.monotonic()
     turns = case.get("turns") or [case["request"]]
     replies, response, body = [], None, {}
@@ -874,7 +882,7 @@ def main() -> int:
         except Exception as exc:
             base_root = out / "project"
             seed_error = f"{type(exc).__name__}: {exc}"
-    client = TestClient(app)
+    client = local_client()
     results = []
     for case in cases:
         for attempt in range(1, args.repeat + 1):

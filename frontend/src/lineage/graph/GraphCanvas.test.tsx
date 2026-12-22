@@ -1,10 +1,11 @@
 import "@testing-library/jest-dom/vitest";
-import { createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
   GRAPH_MIN_ZOOM,
   GraphCanvas,
+  legendStages,
   waitingReviewsCount,
 } from "./GraphCanvas";
 import { adaptRunGraph } from "../api/graphAdapter";
@@ -104,6 +105,18 @@ function mixedVariantGraph(): GraphResponse {
   };
 }
 
+function canvas(view: ReturnType<typeof model>, selected: string | null, expanded: Set<string>) {
+  return (
+    <GraphCanvas
+      model={view}
+      selectedNodeId={selected}
+      expandedGroups={expanded}
+      onSelect={vi.fn()}
+      onExpandGroup={vi.fn()}
+    />
+  );
+}
+
 function StatefulVariableGraph() {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   return (
@@ -131,30 +144,14 @@ describe("GraphCanvas", () => {
 
   it("does not place graph cleanup controls over the canvas", () => {
     sessionStorage.clear();
-    render(
-      <GraphCanvas
-        model={model(graph())}
-        selectedNodeId="stage:cleaned"
-        expandedGroups={new Set()}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(graph()), "stage:cleaned", new Set()));
 
     expect(screen.queryByTestId("canvas-hide-selected")).toBeNull();
     expect(screen.queryByTestId("canvas-restore-hidden")).toBeNull();
   });
 
   it("does not place a global run-and-review card over the lineage canvas", () => {
-    render(
-      <GraphCanvas
-        model={model(graph())}
-        selectedNodeId={null}
-        expandedGroups={new Set()}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(graph()), null, new Set()));
 
     expect(screen.queryByTestId("canvas-status")).toBeNull();
   });
@@ -281,15 +278,7 @@ describe("GraphCanvas", () => {
   });
 
   it("maps selected variable members back to the visible variable panel", async () => {
-    render(
-      <GraphCanvas
-        model={model(graph())}
-        selectedNodeId="var:x1:cleaned"
-        expandedGroups={new Set(["group:variables:stage:cleaned"])}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(graph()), "var:x1:cleaned", new Set(["group:variables:stage:cleaned"])));
 
     const box = await screen.findByTestId("var-container");
     expect(box).toHaveAttribute("data-state", "selected");
@@ -303,15 +292,7 @@ describe("GraphCanvas", () => {
   });
 
   it("expanded variable panels expose React Flow handles so grouped edges stay attached", async () => {
-    render(
-      <GraphCanvas
-        model={model(graph())}
-        selectedNodeId={null}
-        expandedGroups={new Set(["group:variables:stage:cleaned"])}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(graph()), null, new Set(["group:variables:stage:cleaned"])));
 
     const box = await screen.findByTestId("var-container");
     expect(box.querySelector(".react-flow__handle-left")).not.toBeNull();
@@ -337,15 +318,7 @@ describe("GraphCanvas", () => {
   });
 
   it("wraps an expanded variable group in a titled container (fold-back affordance)", async () => {
-    render(
-      <GraphCanvas
-        model={model(graph())}
-        selectedNodeId={null}
-        expandedGroups={new Set(["group:variables:stage:cleaned"])}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(graph()), null, new Set(["group:variables:stage:cleaned"])));
 
     // v1.6.5: the stray "▼ Variables (expanded)" marker node is replaced by a
     // titled container box drawn behind the variables.
@@ -355,15 +328,7 @@ describe("GraphCanvas", () => {
   });
 
   it("renders an expanded variable group as a contained variable panel with readable names", async () => {
-    render(
-      <GraphCanvas
-        model={model(graph())}
-        selectedNodeId={null}
-        expandedGroups={new Set(["group:variables:stage:cleaned"])}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(graph()), null, new Set(["group:variables:stage:cleaned"])));
 
     const panel = await screen.findByTestId("var-group-panel");
     expect(panel).toHaveTextContent("Variables (4)");
@@ -378,15 +343,7 @@ describe("GraphCanvas", () => {
     // group node should still appear as a folded summary while the cleaned
     // variant gets a fold-back marker. Regression guard for the post-review
     // hotfixes 88dcf70 + c7bd35e which introduced the synthesized marker.
-    render(
-      <GraphCanvas
-        model={model(mixedVariantGraph())}
-        selectedNodeId={null}
-        expandedGroups={new Set(["group:variables:stage:cleaned"])}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(mixedVariantGraph()), null, new Set(["group:variables:stage:cleaned"])));
 
     // Cleaned group is expanded → all 4 cleaned variables visible.
     expect(await screen.findByText("x1 (cleaned)")).toBeInTheDocument();
@@ -461,15 +418,7 @@ describe("GraphCanvas", () => {
     }
 
     it("DoD: select middle node → in/out neighbours related, unrelated dim", () => {
-      render(
-        <GraphCanvas
-          model={model(fourNodeGraph())}
-          selectedNodeId={"B"}
-          expandedGroups={new Set()}
-          onSelect={vi.fn()}
-          onExpandGroup={vi.fn()}
-        />,
-      );
+      render(canvas(model(fourNodeGraph()), "B", new Set()));
 
       const ofId = (id: string) =>
         document
@@ -495,15 +444,7 @@ describe("GraphCanvas", () => {
     });
 
     it("no selection → all nodes default to related (full opacity)", () => {
-      render(
-        <GraphCanvas
-          model={model(fourNodeGraph())}
-          selectedNodeId={null}
-          expandedGroups={new Set()}
-          onSelect={vi.fn()}
-          onExpandGroup={vi.fn()}
-        />,
-      );
+      render(canvas(model(fourNodeGraph()), null, new Set()));
 
       const allNodes = document.querySelectorAll<HTMLElement>(
         '[data-testid="graph-node"]',
@@ -517,15 +458,7 @@ describe("GraphCanvas", () => {
 
   describe("canvas chrome (T8.6a)", () => {
     function renderCanvas() {
-      return render(
-        <GraphCanvas
-          model={model(graph())}
-          selectedNodeId={null}
-          expandedGroups={new Set()}
-          onSelect={vi.fn()}
-          onExpandGroup={vi.fn()}
-        />,
-      );
+      return render(canvas(model(graph()), null, new Set()));
     }
 
     it("renders distinct layout modes and equal-width view controls without a redundant Restore action", () => {
@@ -776,15 +709,7 @@ describe("GraphCanvas", () => {
       // Pure-function spot check: 1 needed (N1.d1) + 1 failed (N2.d3) = 2.
       expect(waitingReviewsCount(vm)).toBe(2);
 
-      render(
-        <GraphCanvas
-          model={vm}
-          selectedNodeId={null}
-          expandedGroups={new Set()}
-          onSelect={vi.fn()}
-          onExpandGroup={vi.fn()}
-        />,
-      );
+      render(canvas(vm, null, new Set()));
       // Each affected node retains its own review badge; there is no global
       // status card obscuring the lineage canvas.
       expect(screen.getAllByTestId("node-badge")).toHaveLength(2);
@@ -877,46 +802,29 @@ describe("GraphCanvas", () => {
       expect(waitingReviewsCount(model(g))).toBe(1);
     });
 
-    it("renders all 8 stage swatches in the legend (collapsed by default)", () => {
-      renderCanvas();
+    it("the legend lists only the stages on this graph, in pipeline order, with the words the nodes use", () => {
+      const { unmount } = render(
+        <GraphCanvas
+          model={{ ...model(graph()), nodes: (["report", "source", "model", "transform", "unknown"] as const).map((stage, index) => ({
+            ...model(graph()).nodes[0], id: `n${index}`, nodeKey: `n${index}`, stage,
+          })) }}
+          selectedNodeId={null}
+          expandedGroups={new Set()}
+          onSelect={vi.fn()}
+          onExpandGroup={vi.fn()}
+        />,
+      );
       const legend = screen.getByTestId("canvas-legend");
-      expect(legend).toBeInTheDocument();
-      // 8 swatches always rendered; expanded toggles their visibility
-      // via CSS (display:none on the wrapping list).
-      for (const s of [
-        "source",
-        "eda",
-        "clean",
-        "transform",
-        "model",
-        "diag",
-        "viz",
-        "report",
-      ]) {
-        expect(screen.getByTestId(`legend-swatch-${s}`)).toBeInTheDocument();
-      }
       expect(legend.className).not.toContain("--expanded");
+      expect([...legend.querySelectorAll("[data-testid^=legend-swatch-]")].map((el) => el.getAttribute("data-stage")))
+        .toEqual(["source", "transform", "model", "report"]);
+      for (const label of ["Data", "Transform", "Model", "Result"]) expect(within(legend).getByText(label)).toBeInTheDocument();
+      expect(within(legend).queryByText("Explore")).toBeNull();
+      unmount();
     });
 
-    // REV-2: confirm the Chinese label text from uiux/panels.jsx
-    // stageLabel actually renders. Drift in our STAGE_LABEL constant
-    // (typo, missing entry) breaks user-visible copy silently.
-    it("renders the Chinese stage labels from uiux/panels.jsx [REV-2]", () => {
-      renderCanvas();
-      // Mapping per uiux/panels.jsx::stageLabel (L301-304).
-      const expected: Record<string, string> = {
-        source: "Source",
-        eda: "Explore",
-        clean: "Clean",
-        transform: "Transform",
-        model: "Model",
-        diag: "Diagnostics",
-        viz: "Visualise",
-        report: "Report",
-      };
-      for (const [, label] of Object.entries(expected)) {
-        expect(screen.getByText(label)).toBeInTheDocument();
-      }
+    it("legendStages ignores stages the graph does not draw", () => {
+      expect(legendStages({ ...model(graph()), nodes: [] })).toEqual([]);
     });
 
     // REV-2: the synthetic "unknown" stage (used for group + marker
@@ -929,7 +837,7 @@ describe("GraphCanvas", () => {
     });
 
     it("legend expands on mouse enter, collapses on leave", () => {
-      renderCanvas();
+      render(canvas({ ...model(graph()), nodes: [{ ...model(graph()).nodes[0], stage: "model" }] }, null, new Set()));
       const legend = screen.getByTestId("canvas-legend");
       fireEvent.mouseEnter(legend);
       expect(legend.className).toContain("ln-canvas-legend--expanded");
@@ -984,15 +892,7 @@ describe("GraphCanvas", () => {
     // expandedGroups contains a group id whose `parent_stage_id` is no longer
     // present in graph.nodes (e.g. user navigated, URL state survived). The
     // marker should be suppressed — dagre has nowhere to anchor it.
-    render(
-      <GraphCanvas
-        model={model(graph())}
-        selectedNodeId={null}
-        expandedGroups={new Set(["group:variables:stage:does_not_exist"])}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(graph()), null, new Set(["group:variables:stage:does_not_exist"])));
     expect(screen.queryByText(/expanded/i)).not.toBeInTheDocument();
   });
 
@@ -1005,15 +905,7 @@ describe("GraphCanvas", () => {
   // drag-persistence in the real browser.
   it("preserves RF node positions across a selection change [HF5]", async () => {
     const m = model(graph());
-    const { rerender } = render(
-      <GraphCanvas
-        model={m}
-        selectedNodeId={null}
-        expandedGroups={new Set()}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    const { rerender } = render(canvas(m, null, new Set()));
 
     const stageNode = await screen.findByText("Cleaned data");
     const stageRfWrapper = stageNode.closest(".react-flow__node") as HTMLElement;
@@ -1025,13 +917,7 @@ describe("GraphCanvas", () => {
     // must NOT re-run, so the transform on stage:cleaned stays the
     // same byte-for-byte.
     rerender(
-      <GraphCanvas
-        model={m}
-        selectedNodeId="stage:cleaned"
-        expandedGroups={new Set()}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
+      canvas(m, "stage:cleaned", new Set()),
     );
     const afterSelection = stageNode.closest(".react-flow__node") as HTMLElement;
     expect(afterSelection.style.transform).toBe(initialTransform);
@@ -1090,15 +976,7 @@ describe("GraphCanvas — v1.6.5 variable roles", () => {
   }
 
   it("stamps role badges on variable nodes from their role edges", () => {
-    render(
-      <GraphCanvas
-        model={model(roleGraph())}
-        selectedNodeId={null}
-        expandedGroups={new Set()}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(roleGraph()), null, new Set()));
     const badges = Array.from(
       document.querySelectorAll('[data-testid="node-role-badge"]'),
     );
@@ -1112,15 +990,7 @@ describe("GraphCanvas — v1.6.5 variable roles", () => {
 
 describe("GraphCanvas — v1.6.5 variable container", () => {
   it("wraps an expanded variable cluster in a titled container, no stray marker", () => {
-    render(
-      <GraphCanvas
-        model={model(graph())}
-        selectedNodeId={null}
-        expandedGroups={new Set(["group:variables:stage:cleaned"])}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(graph()), null, new Set(["group:variables:stage:cleaned"])));
     const box = document.querySelector('[data-testid="var-container"]');
     expect(box).not.toBeNull();
     expect(box?.textContent ?? "").toMatch(/Variables/);
@@ -1184,41 +1054,17 @@ describe("GraphCanvas — v1.6.5 model roles tag", () => {
   }
 
   it("tags the model node 'unspecified' when RHS is only the explanatory fallback", () => {
-    render(
-      <GraphCanvas
-        model={model(tagGraph({ roleEdges: true, unspecified: true }))}
-        selectedNodeId={null}
-        expandedGroups={new Set()}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(tagGraph({ roleEdges: true, unspecified: true })), null, new Set()));
     expect(tagOf()).toMatch(/roles: unspecified/);
   });
 
   it("tags the model node 'legacy_unspecified' when the run has no role edges", () => {
-    render(
-      <GraphCanvas
-        model={model(tagGraph({ roleEdges: false, unspecified: false }))}
-        selectedNodeId={null}
-        expandedGroups={new Set()}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(tagGraph({ roleEdges: false, unspecified: false })), null, new Set()));
     expect(tagOf()).toMatch(/roles: legacy_unspecified/);
   });
 
   it("shows no roles tag when a focal/covariate split is declared", () => {
-    render(
-      <GraphCanvas
-        model={model(tagGraph({ roleEdges: true, unspecified: false }))}
-        selectedNodeId={null}
-        expandedGroups={new Set()}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(model(tagGraph({ roleEdges: true, unspecified: false })), null, new Set()));
     expect(tagOf()).toBeNull();
   });
 });
@@ -1266,15 +1112,7 @@ describe("GraphCanvas — v1.6.5 forest (headset) role rendering", () => {
   }
 
   it("renders role badges in the forest projection (hash-prefixed ids + edge op)", () => {
-    render(
-      <GraphCanvas
-        model={forestModel()}
-        selectedNodeId={null}
-        expandedGroups={new Set()}
-        onSelect={vi.fn()}
-        onExpandGroup={vi.fn()}
-      />,
-    );
+    render(canvas(forestModel(), null, new Set()));
     const byRole = new Map(
       Array.from(document.querySelectorAll('[data-testid="node-role-badge"]')).map(
         (b) => [b.getAttribute("data-role"), b.textContent],

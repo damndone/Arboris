@@ -43,13 +43,14 @@ def filter_expr(series, op, value, l):
 
 def subset(step,ctx):
     p,d,lines = setup(step,ctx); l=ctx.language
-    if not p.get('columns'): refuse('subset.columns must be a non-empty list')
-    columns = [identifier(c) for c in p['columns']]
+    if p.get('columns') is not None and not p['columns']: refuse('subset.columns must be a non-empty list')
+    columns = [identifier(c) for c in p['columns']] if p.get('columns') is not None else None
     filters = list(p.get('filters') or []) + [{'column':k,'op':'eq','value':v} for k,v in p.get('equals',{}).items()]
     for f in filters:
         expression = filter_expr(column(d,f['column'],l),f['op'],f.get('value'),l)
         lines.append(f'{d} = {d}.loc[{expression}].copy()' if l=='python' else (f'{d} <- {d}[which({expression}), , drop=FALSE]' if l=='r' else f'keep if {expression}'))
-    if l=='python': lines.append(f'{d} = {d}.loc[:, {columns!r}]')
+    if columns is None: pass
+    elif l=='python': lines.append(f'{d} = {d}.loc[:, {columns!r}]')
     elif l=='r': lines.append(f'{d} <- {d}[, {literal(columns,l)}, drop=FALSE]')
     else: lines += ['keep ' + ' '.join(columns), 'order ' + ' '.join(columns)]
     if p.get('row_indices') is not None:
@@ -115,8 +116,68 @@ def rename(step,ctx):
     return lines
 
 
+def _grouped_fill(parameters, target, language):
+    from ...data_operation_registry import get_data_operation
+
+    try:
+        get_data_operation("fill_missing").validate(parameters)
+    except ValueError as exc:
+        refuse(str(exc))
+    keys = [identifier(key) for key in parameters["group_by"]]
+    if language == "python":
+        lines = [f"if {target}[{keys!r}].isna().any().any(): raise ValueError('Missing group key')"]
+    elif language == "r":
+        lines = [f"wb_keys <- {target}[, {literal(keys, language)}, drop=FALSE]",
+                 "stopifnot(!anyNA(wb_keys))",
+                 "wb_ids <- do.call(paste, unname(lapply(wb_keys, function(k) match(k, unique(k)))))"]
+    else:
+        lines = [f"assert !missing({key})" for key in keys]
+        lines.extend(["tempvar wb_order", "generate long `wb_order' = _n"])
+    for item in parameters["strategies"]:
+        name, method = identifier(item["column"]), item["strategy"]
+        series = column(target, name, language)
+        if language == "python":
+            reducer = "lambda x: x.mode(dropna=True).iloc[0]" if method == "mode" else repr(method)
+            lines.extend([
+                f"wb_groups = {target}.groupby({keys!r}, observed=True, sort=False, dropna=False)[{name!r}]",
+                "if wb_groups.count().eq(0).any(): raise ValueError('Empty group for imputation')",
+                f"{series} = {series}.fillna(wb_groups.transform({reducer}))",
+                f"if {series}.isna().any(): raise ValueError('Unresolved within-group missing values')",
+            ])
+        elif language == "r":
+            reducer = ("sort(unique(wb_x))[which.max(tabulate(match(wb_x, sort(unique(wb_x)))))]"
+                       if method == "mode" else f"{method}(wb_x)")
+            lines.extend([
+                "for (wb_i in split(seq_along(wb_ids), wb_ids)) {",
+                f"  wb_x <- {series}[wb_i]",
+                "  wb_missing <- is.na(wb_x)",
+                "  wb_x <- wb_x[!wb_missing]",
+                "  if (!length(wb_x)) stop('Empty group for imputation')",
+                f"  {series}[wb_i[wb_missing]] <- {reducer}",
+                "}",
+                f"stopifnot(!anyNA({series}))",
+            ])
+        else:
+            suffix = ", minmode" if method == "mode" else ""
+            kind = "" if method == "mode" else "double "
+            lines.extend([
+                "tempvar wb_value",
+                f"bysort {' '.join(keys)}: egen {kind}`wb_value' = {method}({series}){suffix}",
+                "assert !missing(`wb_value')",
+                f"replace {series} = `wb_value' if missing({series})",
+                "drop `wb_value'",
+            ])
+    if language == "stata":
+        lines.extend(["sort `wb_order'", "drop `wb_order'"])
+    elif language == "python":
+        lines.append(f"{target} = {target}.reset_index(drop=True)")
+    return lines
+
+
 def fill_missing(step,ctx):
     p,d,lines=setup(step,ctx);l=ctx.language
+    if "group_by" in p:
+        return lines + _grouped_fill(p, d, l)
     for item in p['strategies']:
         s=column(d,item['column'],l);kind=item['strategy']
         if kind=='drop_rows':

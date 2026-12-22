@@ -14,6 +14,11 @@ export const BUBBLE = 48;
 
 export const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(n, Math.max(low, high)));
 
+export function panelHeight(bounds: Bounds, canDock: boolean) {
+  const room = Math.max(0, bounds.height - bounds.top - 2 * MARGIN);
+  return canDock ? Math.min(540, Math.max(120, room * 0.82)) : room;
+}
+
 export function keepInside(point: Point, size: Size, bounds: Bounds): Point {
   return {
     x: clamp(point.x, MARGIN, bounds.width - size.width - MARGIN),

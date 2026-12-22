@@ -118,6 +118,11 @@ def _metadata(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
+
+def checked_model_metadata(value: Any) -> dict[str, Any]:
+    """The model metadata a diagnostics request carries, held to the same contract the pack applies."""
+    return _metadata(value)
+
 @dataclass(frozen=True)
 class ModelDiagnosticsInput:
     operation_id: str

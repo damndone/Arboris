@@ -37,8 +37,13 @@ squares equals the DYN variance.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
+
 import numpy as np
 import pandas as pd
+
+from ..data_v2 import complete_case_mask, stable_groups
+from .cs_attgt import entity_clusters, entity_positions
 
 
 class DCDHEstimatorError(ValueError):
@@ -55,15 +60,19 @@ def estimate_dcdh_dynamic(norm) -> dict:
     frame = norm.frame
     ent, time, y = norm.entity, norm.time, norm.y
 
-    f = frame.copy()
+    f = frame.copy(deep=False)
     f[time] = pd.to_numeric(f[time], errors="coerce")
 
     # Wide views: outcome and treatment path keyed by (unit, period).
     Y = f.pivot(index=ent, columns=time, values=y)
-    D = f.pivot(index=ent, columns=time, values="_dcdh_D")
-    years = sorted(int(c) for c in Y.columns)
+    periods = Y.columns.sort_values()
+    years = [int(c) for c in periods]
     Y.columns = [int(c) for c in Y.columns]
-    D.columns = [int(c) for c in D.columns]
+    N = len(Y)
+    first_active = np.full(N, len(years), dtype=np.intp)
+    active = f["_dcdh_D"] == 1
+    np.minimum.at(first_active, entity_positions(Y.index, f.loc[active, ent].to_numpy()),
+                  entity_positions(periods, f.loc[active, time].to_numpy()))
 
     per_unit = f.groupby(ent).agg(
         base=("_dcdh_baseline", "first"),
@@ -82,38 +91,40 @@ def estimate_dcdh_dynamic(norm) -> dict:
     L = 3
     P = 2
 
-    ids = list(Y.index)
-    N = len(ids)
-    idx = {i: k for k, i in enumerate(ids)}
+    base0 = entity_positions(Y.index, base0_units)
+    first_active = first_active[base0]
+    eligible_rows = entity_positions(Y.index, eligible.index)
+    dtype = Y.dtypes.iloc[0]
+    numeric = isinstance(dtype, np.dtype) and dtype.kind in "fiu" and Y.columns.is_unique
 
     # same_switchers set per cohort: observed at F-1 AND all effect horizons.
-    def cohort_switchers(F):
-        ref = F - 1
-        need = [ref] + [F + k for k in range(L) if (F + k) in years]
-        members = eligible[eligible["fs"] == F].index
-        keep = []
-        for i in members:
-            row = Y.loc[i, need]
-            if not row.isna().any():
-                keep.append(i)
-        return keep
+    switchers = {}
+    for key, positions in stable_groups(eligible["fs"].to_numpy()):
+        if pd.isna(key) or key != int(key):
+            continue
+        F = int(key)
+        if F - 1 not in Y.columns:
+            continue
+        need = [F - 1] + [F + k for k in range(L) if F + k in Y.columns]
+        rows = eligible_rows[positions]
+        switchers[F] = rows[complete_case_mask(Y.iloc[rows, Y.columns.get_indexer_for(need)])]
 
-    def controls(ref, tgt, filter_period):
-        """baseline=0, never treated through `filter_period`, obs at ref and tgt."""
-        cols_upto = [yy for yy in years if yy <= filter_period]
-        out = []
-        for i in base0_units:
-            if D.loc[i, cols_upto].sum() != 0:
-                continue
-            if np.isnan(Y.loc[i, ref]) or np.isnan(Y.loc[i, tgt]):
-                continue
-            out.append(i)
-        return out
+    def observed(rows, first, second):
+        if numeric:
+            valid = ~np.isnan(Y[first].to_numpy()[rows]) & ~np.isnan(Y[second].to_numpy()[rows])
+            return rows[valid]
+        return np.fromiter((i for i in rows if not np.isnan(Y.loc[Y.index[i], first])
+                            and not np.isnan(Y.loc[Y.index[i], second])), dtype=np.intp)
+
+    def differences(rows, ref, tgt):
+        if numeric:
+            return Y[tgt].to_numpy()[rows] - Y[ref].to_numpy()[rows]
+        return np.array([Y.loc[Y.index[i], tgt] - Y.loc[Y.index[i], ref] for i in rows])
 
     def build_cell(F, ell, kind):
         """Return (ref, tgt, switchers, controls, filter_period) or None."""
         ref = F - 1
-        if ref not in years:
+        if F not in switchers:
             return None
         if kind == "effect":
             tgt = F + ell            # event_time = ell (0-based) => Effect_(ell+1)
@@ -121,14 +132,14 @@ def estimate_dcdh_dynamic(norm) -> dict:
         else:                        # placebo: ell is the 1-based placebo index
             tgt = F - 1 - ell        # symmetric pre period
             filter_period = F - 1 + ell   # EFFECT-horizon control filter
-        if tgt not in years:
+        if tgt not in Y.columns:
             return None
-        sw = cohort_switchers(F)
-        sw = [i for i in sw if not np.isnan(Y.loc[i, tgt]) and not np.isnan(Y.loc[i, ref])]
-        if not sw:
+        sw = switchers[F] if numeric and kind == "effect" else observed(switchers[F], tgt, ref)
+        if not len(sw):
             return None
-        ct = controls(ref, tgt, filter_period)
-        if not ct:
+        untreated = base0[first_active >= bisect_right(years, filter_period)]
+        ct = observed(untreated, ref, tgt)
+        if not len(ct):
             return None
         return ref, tgt, sw, ct, filter_period
 
@@ -156,18 +167,19 @@ def estimate_dcdh_dynamic(norm) -> dict:
             ns = len(sw)
             nc = len(ct)
             w = ns / totsw
-            ds = np.array([Y.loc[i, tgt] - Y.loc[i, ref] for i in sw])
-            dc = np.array([Y.loc[i, tgt] - Y.loc[i, ref] for i in ct])
-            est += w * (ds.mean() - dc.mean())
+            ds = differences(sw, ref, tgt)
+            dc = differences(ct, ref, tgt)
+            ms, mc = ds.mean(), dc.mean()
+            est += w * (ms - mc)
             # within-cell Bessel correction on each demeaned subgroup (DYN口径).
             bs = np.sqrt(ns / (ns - 1)) if ns > 1 else 0.0
             bc = np.sqrt(nc / (nc - 1)) if nc > 1 else 0.0
-            sw_dm = ds - ds.mean()
-            ct_dm = dc - dc.mean()
-            for j, i in enumerate(sw):
-                IF[idx[i]] += w * sw_dm[j] / ns * bs
-            for j, i in enumerate(ct):
-                IF[idx[i]] += -w * ct_dm[j] / nc * bc
+            for rows, centered, weight, correction in ((sw, ds - ms, w, bs), (ct, dc - mc, -w, bc)):
+                if numeric:
+                    IF[rows] += weight * centered / len(rows) * correction
+                else:
+                    for row, value in zip(rows, centered):
+                        IF[row] += weight * value / len(rows) * correction
         return est, IF, totsw, len(n_ctrl_repr)
 
     effect_estimate = []
@@ -218,13 +230,13 @@ def estimate_dcdh_dynamic(norm) -> dict:
         key=lambda c: c["ell"])
 
     internals = {
-        "if_columns": [col.tolist() for col in if_columns],
+        "if_columns": if_columns,
         "event_time": list(event_time_axis),
         "n_total": int(N),
         # entity ids as-is (may be strings) — used downstream only for IF row order
         # and cluster alignment, never JSON-serialized. Do NOT float()-coerce (breaks
         # string ids like "u00").
-        "unit_ids": list(ids),
+        "unit_ids": list(Y.index),
         "n_placebo": len(placebo_estimate),
         "n_effect": len(effect_estimate),
     }
@@ -260,7 +272,8 @@ def dcdh_influence(res):
         return np.zeros((N, 0)), np.arange(N), N
     # _internals stores the per-unit *contribution* IFs (carry 1/n_sw etc.). The
     # project SE helper divides by N, so N-scale here: column * N.
-    IF = np.array(cols, dtype=float).T * N
+    IF = np.array(cols, dtype=float).T
+    IF *= N
     row_cluster = np.arange(N)
     return IF, row_cluster, N
 
@@ -287,23 +300,7 @@ def estimate_dcdh(norm, *, cluster_var=None):
     units_all = np.asarray(res["_internals"]["unit_ids"])   # IF row order
 
     clustered = bool(cluster_var and cluster_var != entity)
-    if clustered:
-        if cluster_var not in frame.columns:
-            raise DCDHSpecError(f"DCDH_CLUSTER_COL_MISSING: '{cluster_var}' is not a column.")
-        try:
-            cl_by_unit = frame.drop_duplicates(entity).set_index(entity)[cluster_var]
-            cl = cl_by_unit.loc[units_all]
-        except (KeyError, TypeError) as exc:
-            raise DCDHSpecError(f"DCDH_CLUSTER_COL_BAD: could not resolve cluster column "
-                                f"'{cluster_var}': {exc}") from exc
-        if cl.isna().any():
-            raise DCDHSpecError("DCDH_CLUSTER_COL_NAN: cluster column has missing values.")
-        cl = cl.to_numpy().astype(str)
-        if len(np.unique(cl)) < 2:
-            raise DCDHSpecError("DCDH_CLUSTER_SINGLE: need >= 2 clusters for cluster-robust SE.")
-        row_cluster = np.asarray(cl)
-    else:
-        row_cluster = np.asarray(units_all)
+    row_cluster = entity_clusters(frame, entity, cluster_var, units_all, DCDHSpecError, "DCDH")
 
     diagnostics = {
         "risk_set_by_ell": res["risk_set_by_ell"],

@@ -79,19 +79,6 @@ def is_registered(name: str) -> bool:
         return name in _REGISTRY
 
 
-def get_result_shape(name: str) -> ResultShapeDeclaration:
-    with _LOCK:
-        try:
-            return _REGISTRY[name]
-        except KeyError as exc:
-            raise ResultShapeError(f"result shape {name!r} is not declared") from exc
-
-
-def registered_result_shapes() -> dict[str, ResultShapeDeclaration]:
-    with _LOCK:
-        return dict(_REGISTRY)
-
-
 # The three shapes that used to be the whole enum.  They are declarations now,
 # on exactly the same footing as anything registered later -- which is what makes
 # "one declaration per family" true rather than aspirational.

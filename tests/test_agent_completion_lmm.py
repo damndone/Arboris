@@ -19,6 +19,13 @@ from workbench.model_options import ModelOptionsBinding, canonical_options_hash
 from workbench.services.pinned_run_directory import (
     _new_test_lmm_execution_admission, open_pinned_run_directory, seal_executed_input_v1,
 )
+from workbench.agent.completion import _model
+from workbench.agent.context_compiler import read_completion_artifact
+from workbench.engine.packs.linear_mixed_effects.analysis_evidence import (
+    build_analysis_evidence,
+    residual_arrays,
+)
+from workbench.services.completion_products import array_fingerprint, sample_metadata
 
 DATA = Path(__file__).parent / 'fixtures/postestimation/lmm_v1811/random_slope.csv'
 
@@ -67,8 +74,6 @@ def test_native_lmm_has_explicit_residuals_and_actual_retained_row_positions(tmp
     assert evidence['status'] == 'complete'
     assert evidence['execution_binding'] == result['payload']['execution_binding']
     assert evidence['terminal_sha256'] == hashlib.sha256((run / 'artifacts/model_results/linear_mixed_effects_1.result.json').read_bytes()).hexdigest()
-    from workbench.engine.packs.linear_mixed_effects.analysis_evidence import residual_arrays
-    from workbench.services.completion_products import sample_metadata, array_fingerprint
     arrays = residual_arrays(fitted)
     positions = np.array([i for i in range(len(frame)) if i != 3])
     assert evidence['sample'] == sample_metadata(positions, len(frame))
@@ -87,8 +92,6 @@ def test_native_lmm_has_explicit_residuals_and_actual_retained_row_positions(tmp
 
 
 def test_lmm_completion_reads_native_packet_and_bounded_evidence_after_reopen(tmp_path):
-    from workbench.agent.context_compiler import read_completion_artifact
-    from workbench.agent.completion import _model
     run, _, result, _ = native_run(tmp_path)
     terminal = read_completion_artifact(run, 'linear_mixed_effects_1.result')
     model = _model(terminal)
@@ -104,8 +107,6 @@ def test_lmm_completion_reads_native_packet_and_bounded_evidence_after_reopen(tm
 
 
 def test_lmm_missing_or_tampered_companion_cannot_complete_native_model(tmp_path):
-    from workbench.agent.context_compiler import read_completion_artifact
-    from workbench.agent.completion import _model
     run, _, _, _ = native_run(tmp_path)
     path = evidence_file(run)
     assert path.is_file(), 'source/diagnostic companion is required'
@@ -141,9 +142,8 @@ def test_native_lmm_completes_only_with_distinct_fitted_sensitivity_and_linked_r
     assert any('lmm:diagnostics:' in m for m in evaluate(tmp_path, contract, evidence)['missing'])
 
 
-@pytest.mark.parametrize('mutation', ['source', 'terminal', 'seal', 'row_mapping', 'definition'])
+@pytest.mark.parametrize('mutation', ['source', 'terminal', 'seal', 'row_mapping', 'definition', 'terminal_id'])
 def test_lmm_companion_rejects_changed_dependencies_even_with_reindexed_companion(tmp_path, mutation):
-    from workbench.agent.context_compiler import read_completion_artifact
     run, _, _, _ = native_run(tmp_path)
     path = evidence_file(run)
     assert path.is_file()
@@ -156,12 +156,16 @@ def test_lmm_companion_rejects_changed_dependencies_even_with_reindexed_companio
         (run / 'artifacts/execution/executed_input_v1.json').write_text('{}')
     elif mutation == 'row_mapping':
         packet['payload']['sample']['positions_sha256'] = '0'*64
-    else:
+    elif mutation == 'definition':
         packet['payload']['residual_definitions']['conditional'] = 'not actual conditional residuals'
     path.write_text(json.dumps(packet))
     index_path = run / 'artifacts_index.json'
     index = json.loads(index_path.read_text())
-    next(a for a in index['artifacts'] if a['artifact_id'] == 'linear_mixed_effects_1.analysis_evidence')['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for record in index["artifacts"]:
+        if record["artifact_id"] == "linear_mixed_effects_1.analysis_evidence":
+            record["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        if mutation == "terminal_id" and record["artifact_type"] == "model_result_packet":
+            record["artifact_id"] = "unrelated.result"
     index_path.write_text(json.dumps(index))
     assert read_completion_artifact(run, 'linear_mixed_effects_1.analysis_evidence') is None
     assert read_completion_artifact(run, 'linear_mixed_effects_1.result') is None
@@ -169,7 +173,6 @@ def test_lmm_companion_rejects_changed_dependencies_even_with_reindexed_companio
 
 @pytest.mark.parametrize('setting', ['intercept_reml', 'intercept_ml', 'slope_reml', 'slope_ml', 'unbalanced_missing'])
 def test_native_residuals_agree_with_independent_lme4_producer(setting):
-    from workbench.engine.packs.linear_mixed_effects.analysis_evidence import build_analysis_evidence
     oracle = json.loads(gzip.decompress((Path(__file__).parent / 'fixtures/agent_completion/lmm/residuals_r.json.gz').read_bytes()))
     record = oracle['cases'][setting]
     path = Path(record['source'])
@@ -183,8 +186,6 @@ def test_native_residuals_agree_with_independent_lme4_producer(setting):
                    execution_binding={}, result_identity='diagnostic-only', status='complete', nobs=int(fitted.nobs))
     evidence = build_analysis_evidence(source={'artifact_id': 'data', 'sha256': record['source_sha256'], 'row_count': len(frame)}, prepared=prepared,
                                        result={'payload': payload}, fitted=fitted)['payload']
-    from workbench.services.completion_products import sample_metadata
-    from workbench.engine.packs.linear_mixed_effects.analysis_evidence import residual_arrays
     assert evidence['sample'] == sample_metadata(record['source_row_positions'], len(frame))
     arrays = residual_arrays(fitted)
     arrays['conditional_fitted'] = fitted.model.endog-arrays['conditional']
@@ -256,7 +257,6 @@ def test_failed_fit_cannot_publish_successful_residual_evidence(tmp_path, monkey
     assert evidence['status'] == 'unavailable'
     assert evidence['reason'] == 'fit_incomplete'
     assert evidence['sample'] is None and 'rows' not in evidence
-    from workbench.agent.context_compiler import read_completion_artifact
     assert read_completion_artifact(run, 'linear_mixed_effects_1.result') is None
 
 
@@ -267,20 +267,20 @@ def test_retained_row_positions_do_not_depend_on_dataframe_labels():
     frame.iloc[7, frame.columns.get_loc('x')] = np.nan
     prepared = prepare_lmm_input(frame, outcome='y', controls=['x'], options=dict(
         subject_id='g', time='time', group='arm', fit_method='reml', random_slope=True))
-    assert prepared.source_row_positions == tuple(i for i in range(len(frame)) if i != 7)
+    positions = prepared.source_row_positions
+    assert tuple(positions) == tuple(i for i in range(len(frame)) if i != 7)
+    assert positions.readonly and positions.c_contiguous
+    assert np.shares_memory(np.asarray(positions, dtype="<i8"), positions), "Use the retained index buffer directly for the sample fingerprint"
 
 
 def test_legacy_dictionary_cannot_impersonate_native_lmm_result(tmp_path):
     from tests.test_agent_completion import artifact
-    from workbench.agent.context_compiler import read_completion_artifact
-    from workbench.agent.completion import _model
     artifact(tmp_path, 'r', 'fake', 'model_result', {'model_id': 'linear_mixed_effects_1',
         'model_type': 'linear_mixed_effects', 'nobs': 30, 'coefficients': {'x': {'estimate': 1, 'std_error': .1}}})
     assert _model(read_completion_artifact(tmp_path / 'runs/r', 'fake')) is None
 
 
 def test_source_artifact_rename_cannot_count_as_different_estimation():
-    from workbench.engine.packs.linear_mixed_effects.analysis_evidence import build_analysis_evidence
     frame = pd.read_csv(DATA, float_precision='round_trip')
     prepared = prepare_lmm_input(frame, outcome='y', controls=['x'], options=dict(
         subject_id='g', time='time', group='arm', fit_method='reml', random_slope=True))
@@ -295,7 +295,6 @@ def test_source_artifact_rename_cannot_count_as_different_estimation():
 
 
 def test_native_executable_payload_is_verified_and_conflicting_executed_metadata_is_rejected(tmp_path):
-    from workbench.agent.context_compiler import read_completion_artifact
     run, _, _, _ = native_run(tmp_path)
     path = run / 'run_inputs.json'
     snapshot = json.loads(path.read_text())
@@ -319,7 +318,6 @@ def test_numeric_reference_manifest_binds_commands_versions_inputs_and_raw_outpu
 
 
 def test_changing_unused_source_values_cannot_count_as_lmm_sensitivity():
-    from workbench.engine.packs.linear_mixed_effects.analysis_evidence import build_analysis_evidence
     frame = pd.read_csv(DATA, float_precision='round_trip')
     frame['unused'] = 0
     options = dict(subject_id='g', time='time', group='arm', fit_method='reml', random_slope=True)
@@ -336,7 +334,6 @@ def test_changing_unused_source_values_cannot_count_as_lmm_sensitivity():
 
 
 def test_failed_fit_with_nonfinite_inputs_keeps_its_failure_evidence():
-    from workbench.engine.packs.linear_mixed_effects.analysis_evidence import build_analysis_evidence
     frame = pd.read_csv(DATA)
     frame.loc[0, 'y'] = np.inf
     prepared = prepare_lmm_input(frame, outcome='y', controls=['x'], options=dict(
@@ -349,8 +346,6 @@ def test_failed_fit_with_nonfinite_inputs_keeps_its_failure_evidence():
 
 
 def test_historical_row_evidence_remains_readable(tmp_path):
-    from workbench.agent.context_compiler import read_completion_artifact
-    from workbench.engine.packs.linear_mixed_effects.analysis_evidence import residual_arrays
     run, frame, _, fitted = native_run(tmp_path, random_slope=False)
     path = evidence_file(run)
     packet = json.loads(path.read_text())
@@ -377,3 +372,18 @@ def test_historical_row_evidence_remains_readable(tmp_path):
     next(r for r in index['artifacts'] if r['artifact_id']=='linear_mixed_effects_1.analysis_evidence')['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
     index_path.write_text(json.dumps(index))
     assert read_completion_artifact(run, 'linear_mixed_effects_1.result') is not None
+
+
+def test_historical_sample_digest_keeps_exact_order_across_batches():
+    from workbench.services.lmm_result_adapter import _legacy_positions_match
+
+    positions = list(range(0, 8202, 2))
+    sample = memoryview(np.asarray(positions, dtype=np.int64)).toreadonly()
+    rows = [{"source_row_position": value} for value in positions]
+    digest = sha256_canonical(positions)
+    assert _legacy_positions_match(rows, sample, 8202, digest)
+    assert not _legacy_positions_match(rows, sample, 8202, "0" * 64)
+    assert not _legacy_positions_match(rows, sample, 8200, digest)
+    rows[4095], rows[4096] = rows[4096], rows[4095]
+    reordered = sha256_canonical([row["source_row_position"] for row in rows])
+    assert not _legacy_positions_match(rows, sample, 8202, reordered)

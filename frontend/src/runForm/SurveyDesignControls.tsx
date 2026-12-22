@@ -1,3 +1,4 @@
+import { InfoHint } from "../theme/InfoHint";
 import type { SurveyDesignCapability } from "../capabilities/types";
 
 /**
@@ -148,7 +149,14 @@ export function SurveyDesignControls(props: {
       </label>
 
       <label className="ios-field">
-        <span>Subpopulation condition</span>
+        <span>
+          Subpopulation condition
+          <InfoHint label="About subpopulations">
+            A subpopulation is taken on the full design. Filtering the data first understates
+            the standard errors while leaving the coefficients unchanged, so the result gives
+            no sign that anything went wrong.
+          </InfoHint>
+        </span>
         <input
           aria-label="Survey subpopulation"
           type="text"
@@ -158,7 +166,13 @@ export function SurveyDesignControls(props: {
         />
       </label>
       <label className="ios-field">
-        <span>Coefficient test degrees of freedom</span>
+        <span>
+          Coefficient test degrees of freedom
+          <InfoHint label="About degrees of freedom">
+            Choose before looking at results; the convention is recorded with them. The two differ
+            only when the design has few PSUs.
+          </InfoHint>
+        </span>
         <select
           aria-label="Survey degrees of freedom"
           value={props.value.survey_df}
@@ -172,16 +186,6 @@ export function SurveyDesignControls(props: {
           ))}
         </select>
       </label>
-      <p className="ios-hint">
-        Choose before looking at results; the convention is recorded with them. The two differ
-        only when the design has few PSUs.
-      </p>
-
-      <p className="ios-hint">
-        A subpopulation is taken on the full design. Filtering the data first understates
-        the standard errors while leaving the coefficients unchanged, so the result gives
-        no sign that anything went wrong.
-      </p>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { useAgentEnabled } from "../workbench/featureFlags";
 import { useEffect, useState } from "react";
 import { AppearanceSettings } from "../workspace/AppearanceSettings";
 import { LlmProviderEditor } from "./LlmProviderEditor";
@@ -62,6 +63,7 @@ const settingsSectionButtonStyle = (active: boolean): React.CSSProperties => ({
 });
 
 export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerProps) {
+  const enabled = useAgentEnabled();
   const [providers, setProviders] = useState<LlmProvider[]>([]);
   const [activeProviderId, setActiveProviderId] = useState<string | null>(null);
   const [editingProvider, setEditingProvider] = useState<LlmProvider | null | undefined>(undefined);
@@ -71,7 +73,8 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [probeStates, setProbeStates] = useState<Record<string, ProbeState>>({});
-  const [settingsSection, setSettingsSection] = useState<"providers" | "instructions" | "permissions" | "memory" | "extensions" | "appearance">("providers");
+  const [section, setSettingsSection] = useState<"providers" | "instructions" | "permissions" | "memory" | "extensions" | "appearance">(enabled ? "providers" : "appearance");
+  const settingsSection = !enabled && ["providers", "instructions", "extensions"].includes(section) ? "appearance" : section;
 
   async function refreshProviders() {
     setLoading(true);
@@ -88,8 +91,8 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
   }
 
   useEffect(() => {
-    void refreshProviders();
-  }, []);
+    if (enabled) void refreshProviders();
+  }, [enabled]);
 
   async function activate(providerId: string) {
     setBusyId(providerId);
@@ -186,7 +189,7 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
     });
   }
 
-  if (editingProvider !== undefined) {
+  if (enabled && editingProvider !== undefined) {
     return (
       <LlmProviderEditor
         provider={editingProvider}
@@ -221,11 +224,11 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
       </header>
 
       <nav aria-label="Settings sections" style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "0 0 20px" }}>
-        <button type="button" aria-pressed={settingsSection === "providers"} onClick={() => setSettingsSection("providers")} style={settingsSectionButtonStyle(settingsSection === "providers")}>LLM providers</button>
-        {projectRoot ? <button type="button" aria-pressed={settingsSection === "instructions"} onClick={() => setSettingsSection("instructions")} style={settingsSectionButtonStyle(settingsSection === "instructions")}>Agent instructions</button> : null}
+        {enabled && <button type="button" aria-pressed={settingsSection === "providers"} onClick={() => setSettingsSection("providers")} style={settingsSectionButtonStyle(settingsSection === "providers")}>LLM providers</button>}
+        {enabled && projectRoot ? <button type="button" aria-pressed={settingsSection === "instructions"} onClick={() => setSettingsSection("instructions")} style={settingsSectionButtonStyle(settingsSection === "instructions")}>Agent instructions</button> : null}
         {projectRoot ? <button type="button" aria-pressed={settingsSection === "permissions"} onClick={() => setSettingsSection("permissions")} style={settingsSectionButtonStyle(settingsSection === "permissions")}>Agent permissions</button> : null}
         {projectRoot ? <button type="button" aria-pressed={settingsSection === "memory"} onClick={() => setSettingsSection("memory")} style={settingsSectionButtonStyle(settingsSection === "memory")}>Memory</button> : null}
-        {projectRoot ? <button type="button" aria-pressed={settingsSection === "extensions"} onClick={() => setSettingsSection("extensions")} style={settingsSectionButtonStyle(settingsSection === "extensions")}>Tools and hooks</button> : null}
+        {enabled && projectRoot ? <button type="button" aria-pressed={settingsSection === "extensions"} onClick={() => setSettingsSection("extensions")} style={settingsSectionButtonStyle(settingsSection === "extensions")}>Tools and hooks</button> : null}
         <button type="button" aria-pressed={settingsSection === "appearance"} onClick={() => setSettingsSection("appearance")} style={settingsSectionButtonStyle(settingsSection === "appearance")}>Appearance</button>
       </nav>
 

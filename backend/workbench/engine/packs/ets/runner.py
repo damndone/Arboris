@@ -7,12 +7,13 @@ from typing import Any
 
 import pandas as pd
 
+from .. import ETS_RESULT_ID as MODEL_ID
+
 from .estimation import ETSFitOutcome, estimate_ets
 from .errors import ETSInputError
 from .input import ETSModelOptions, prepare_ets_input
 
 
-MODEL_ID = "ets_1"
 
 
 def fit_ets(frame: pd.DataFrame, options: Mapping[str, Any]) -> ETSFitOutcome:

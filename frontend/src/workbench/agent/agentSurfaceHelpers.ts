@@ -1,6 +1,66 @@
 import { type PostEstimationResult } from "../../api";
-import type { AgentContextPacket, AgentOperationRecord } from "./agentTypes";
+import { updateActiveToolCalls, type ActiveToolCall } from "./toolActivity";
+import type { AgentContextPacket, AgentEvent, AgentOperationRecord } from "./agentTypes";
 import type { ForestViewModel } from "../../lineage/api/graphViewTypes";
+
+export interface AgentProgress {
+  eventCursor: number;
+  providerSteps: AgentEvent[];
+  lastEventType: string | null;
+  activeToolCalls: ActiveToolCall[];
+  liveResponseText: string;
+  liveThought: string;
+  preparingTool: string;
+}
+
+export const emptyProgress: AgentProgress = {
+  eventCursor: 0, providerSteps: [], lastEventType: null, activeToolCalls: [], liveResponseText: "", liveThought: "", preparingTool: "",
+};
+
+export function createAgentFeed() {
+  let current = emptyProgress;
+  const subscribers = new Set<() => void>();
+  const publish = (next: AgentProgress) => {
+    current = next;
+    subscribers.forEach(notify => notify());
+  };
+  return {
+    snapshot: () => current,
+    subscribe(listener: () => void) {
+      subscribers.add(listener);
+      return () => { subscribers.delete(listener); };
+    },
+    reset: () => publish(emptyProgress),
+    start: () => publish({ ...current, activeToolCalls: [], liveResponseText: "", liveThought: "", preparingTool: "" }),
+    append(events: AgentEvent[], sessionId: string, preview?: {reasoning?: string; preparing?: string}) {
+      const next = { ...current, liveThought: preview?.reasoning ?? "", preparingTool: preview?.preparing ?? "" };
+      const unseen = events.filter(event => event.seq > current.eventCursor && (!event.session_id || event.session_id === sessionId))
+        .sort((a, b) => a.seq - b.seq).filter((event, index, all) => !index || all[index - 1].seq !== event.seq);
+      if (!unseen.length) {
+        if (next.liveThought !== current.liveThought || next.preparingTool !== current.preparingTool) publish(next);
+        return unseen;
+      }
+      next.activeToolCalls = updateActiveToolCalls(current.activeToolCalls, unseen);
+      const steps: AgentEvent[] = [];
+      for (const event of unseen) {
+        next.eventCursor = event.seq;
+        if (event.event_type === "provider_step") {
+          steps.push(event);
+          continue;
+        }
+        next.lastEventType = event.event_type;
+        if (event.event_type === "message_update") {
+          if (typeof event.payload.delta === "string") next.liveResponseText += event.payload.delta;
+        } else if (["message_start", "message_end", "aborted", "error"].includes(event.event_type)) {
+          next.liveResponseText = "";
+        }
+      }
+      if (steps.length) next.providerSteps = current.providerSteps.concat(steps);
+      publish(next);
+      return unseen;
+    },
+  };
+}
 
 /** Terminal operation-record states — reconcile polling stops here. */
 export const TERMINAL_OPERATION_STATUSES = new Set([
@@ -8,10 +68,14 @@ export const TERMINAL_OPERATION_STATUSES = new Set([
   "failed",
   "stale",
   "cancelled",
+  "partial",
+  "interrupted",
+  "blocked",
 ]);
 
 export interface AgentOperationStatus {
   record_id: string;
+  proposal?: { proposal_id: string; session_id: string; revision: number; fingerprint: string };
   operation_id: string;
   status: string;
   target_run_id: string | null;
@@ -47,6 +111,12 @@ export function toOperationStatus(
   const rawVerification = record.verification;
   return {
     record_id: record.record_id,
+    proposal: record.proposal_id ? {
+      proposal_id: record.proposal_id,
+      session_id: record.agent_session_id,
+      revision: record.proposal_revision,
+      fingerprint: record.proposal_fingerprint,
+    } : undefined,
     operation_id: record.operation_id,
     status: record.status,
     target_run_id: typeof target === "string" ? target : null,
@@ -57,6 +127,7 @@ export function toOperationStatus(
             entry !== null &&
             typeof entry === "object" &&
             typeof (entry as PostEstimationResult).operation_id === "string" &&
+            (entry as PostEstimationResult).result !== null &&
             typeof (entry as PostEstimationResult).result === "object",
         ) as PostEstimationResult[])
       : [],
@@ -73,12 +144,17 @@ export function toOperationStatus(
 export const MAX_GLOBAL_PROJECT_NODES = 120;
 export const MAX_GLOBAL_PROJECT_RUNS = 200;
 
+function fitOverview<T>(items: T[], characters: number) {
+  const end = items.findIndex(item => (characters -= JSON.stringify(item).length + 1) < 0);
+  return end < 0 ? items : items.slice(0, end);
+}
+
 export function boundedGlobalProjectContext(
-  projectRoot: string,
-  forest: { forest: ForestViewModel; activeRunId: string },
+  projectRoot: string | null,
+  forest: { forest: ForestViewModel; activeRunId: string | null },
 ): AgentContextPacket {
   const view = forest.forest;
-  const nodes = view.nodes.slice(0, MAX_GLOBAL_PROJECT_NODES).map((node) => ({
+  const candidates = view.nodes.slice(0, MAX_GLOBAL_PROJECT_NODES).map((node) => ({
     node_key: node.nodeKey,
     kind: node.kind,
     stage: node.stage,
@@ -86,22 +162,33 @@ export function boundedGlobalProjectContext(
     summary: node.summary ?? null,
     runs: node.runs.slice(0, 12),
   }));
-  const runs = Array.from(new Set(view.nodes.flatMap((node) => node.runs)))
-    .slice(0, MAX_GLOBAL_PROJECT_RUNS);
-  const heads = view.heads.map((head) => ({
+  const knownRuns = new Set<string>();
+  for (const node of view.nodes) {
+    for (const run of node.runs) {
+      knownRuns.add(run);
+      if (knownRuns.size > MAX_GLOBAL_PROJECT_RUNS) break;
+    }
+    if (knownRuns.size > MAX_GLOBAL_PROJECT_RUNS) break;
+  }
+  const selectedHeads = view.heads.slice(0, MAX_GLOBAL_PROJECT_RUNS);
+  const headRows = selectedHeads.map((head) => ({
     run_id: head.runId,
     head_node_hash: head.headNodeHash,
     status: head.status,
     rerun_of: head.rerunOf,
     created_at: head.createdAt,
   }));
-  const headFingerprint = view.heads
+  const runIds = Array.from(knownRuns).slice(0, MAX_GLOBAL_PROJECT_RUNS);
+  const nodes = projectRoot === null ? fitOverview(candidates, 12000) : candidates;
+  const heads = projectRoot === null ? fitOverview(headRows, 6000) : headRows;
+  const runs = projectRoot === null ? fitOverview(runIds, 4000) : runIds;
+  const headFingerprint = projectRoot === null ? null : selectedHeads
     .map((head) => `${head.runId}:${head.headNodeHash ?? "none"}:${head.status ?? "unknown"}`)
     .join("|");
 
   return {
     packet_version: "agent-project-context/v1",
-    context_fingerprint: `project:${projectRoot}:heads:${headFingerprint}:nodes:${view.nodes.length}`,
+    ...(projectRoot === null ? {} : {context_fingerprint: `project:${projectRoot}:heads:${headFingerprint}:nodes:${view.nodes.length}`}),
     scope: "global_project",
     project_overview: {
       family_count: view.familyCount,
@@ -111,8 +198,8 @@ export function boundedGlobalProjectContext(
       runs,
       nodes,
       truncation: {
-        nodes_truncated: view.nodes.length > MAX_GLOBAL_PROJECT_NODES,
-        runs_truncated: runs.length >= MAX_GLOBAL_PROJECT_RUNS,
+        nodes_truncated: view.nodes.length > nodes.length,
+        runs_truncated: knownRuns.size > runs.length || view.heads.length > heads.length,
         raw_datasets_included: false,
         full_artifacts_included: false,
       },

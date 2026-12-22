@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from itertools import islice, product
 import math
 from pathlib import Path
 import re
@@ -14,7 +15,9 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .artifacts import register_artifact, write_json
+from .artifacts import durable_file, register_artifact, write_json
+from .native_canonical import analysis_row_positions
+from .data_v2 import bounded_distinct_count, complete_cases, first_group_positions
 
 # Cap how many panels a grid figure shows, so a wide dataset can't produce a
 # gigantic unreadable (and slow) figure.
@@ -164,9 +167,10 @@ def _classify_columns(
     are dropped from both (nothing meaningful to plot)."""
     continuous: list[str] = []
     categorical: list[str] = []
+    limit = max(2, cat_max_levels + 1) if type(cat_max_levels) is int else None
     for col in columns:
-        series = frame[col].dropna()
-        distinct = series.nunique()
+        series = frame[col]
+        distinct = bounded_distinct_count(series, limit=limit) if limit is not None else series.nunique()
         if distinct <= 1:
             continue  # constant / empty — skip
         if pd.api.types.is_numeric_dtype(series) and distinct > cat_max_levels:
@@ -234,6 +238,10 @@ def _save(fig, path: Path, run_root: Path, artifact_id: str, figures: dict[str, 
     figures[artifact_id] = record.path
 
 
+def _plot_rows(x: pd.Series, y: pd.Series) -> pd.DataFrame:
+    return complete_cases(pd.DataFrame({"x": x, "y": y}, index=x.index, copy=False))
+
+
 def write_statistical_scatter(
     frame: pd.DataFrame,
     path: Path,
@@ -247,13 +255,8 @@ def write_statistical_scatter(
     source-bound exploration can use the same idempotent artifact helper as
     its JSON result.
     """
-    aligned = pd.concat(
-        [
-            pd.to_numeric(frame[x_column], errors="coerce").rename("x"),
-            pd.to_numeric(frame[y_column], errors="coerce").rename("y"),
-        ],
-        axis=1,
-    ).dropna()
+    aligned = _plot_rows(pd.to_numeric(frame[x_column], errors="coerce"),
+                         pd.to_numeric(frame[y_column], errors="coerce"))
     if aligned.empty:
         raise ValueError("scatter requires at least one complete x/y row")
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
@@ -262,9 +265,11 @@ def write_statistical_scatter(
     ax.set_ylabel(_label_for(frame, y_column))
     ax.set_title(f"{_label_for(frame, y_column)} versus {_label_for(frame, x_column)} (N={len(aligned)})")
     fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path)
-    _close_figure(fig)
+    try:
+        with durable_file(path, binary=True, require_identical=True) as output:
+            fig.savefig(output, format=path.suffix.lstrip(".") or "png")
+    finally:
+        _close_figure(fig)
     return int(len(aligned))
 
 
@@ -420,15 +425,10 @@ def _plot_scatter(frame, outcome, x_continuous, mt, figures_dir, run_root, figur
     add_regline = _is_linear(mt)
     fig, axes, rows, cols = _new_grid(len(x_continuous))
     drew = False
+    response = pd.to_numeric(frame[outcome], errors="coerce")
     for i, xcol in enumerate(x_continuous):
         ax = axes[i // cols][i % cols]
-        aligned = pd.concat(
-            [
-                pd.to_numeric(frame[xcol], errors="coerce").rename("x"),
-                pd.to_numeric(frame[outcome], errors="coerce").rename("y"),
-            ],
-            axis=1,
-        ).dropna()
+        aligned = _plot_rows(pd.to_numeric(frame[xcol], errors="coerce"), response)
         if len(aligned) > 0:
             ax.scatter(aligned["x"], aligned["y"], alpha=0.6, s=14, color="#54a24b")
             drew = True
@@ -450,13 +450,12 @@ def _plot_group_boxplots(frame, outcome, x_categorical, figures_dir, run_root, f
         return
     fig, axes, rows, cols = _new_grid(len(x_categorical))
     drew = False
+    response = pd.to_numeric(frame[outcome], errors="coerce")
     for i, xcol in enumerate(x_categorical):
         ax = axes[i // cols][i % cols]
-        sub = frame[[xcol, outcome]].copy()
-        sub[outcome] = pd.to_numeric(sub[outcome], errors="coerce")
-        sub = sub.dropna()
-        levels = sub[xcol].value_counts().head(_MAX_CATEGORY_LEVELS).index.tolist()
-        groups = [sub.loc[sub[xcol] == lvl, outcome].to_numpy() for lvl in levels]
+        sub = _plot_rows(frame[xcol], response)
+        levels = sub["x"].value_counts().head(_MAX_CATEGORY_LEVELS).index.tolist()
+        groups = [sub.loc[sub["x"] == lvl, "y"].to_numpy() for lvl in levels]
         groups = [(str(lvl), g) for lvl, g in zip(levels, groups) if len(g) > 0]
         if groups:
             ax.boxplot([g for _, g in groups])
@@ -474,7 +473,8 @@ def _plot_group_boxplots(frame, outcome, x_categorical, figures_dir, run_root, f
 def _plot_time_trend(frame, continuous, time_column, figures_dir, run_root, figures) -> None:
     if not time_column or time_column not in frame.columns or not continuous:
         return
-    plot_frame = frame.sort_values(time_column)
+    columns = list(dict.fromkeys([time_column, *continuous]))
+    plot_frame = frame.loc[:, columns].sort_values(time_column)
     fig, ax = plt.subplots()
     for column in continuous:
         ax.plot(plot_frame[time_column], plot_frame[column], label=_label_for(frame, column))
@@ -549,12 +549,13 @@ def _plot_predictor_diagnostics(
     n = min(len(residuals), len(fitted), len(frame))
     if n == 0:
         return
-    aligned = _align_model_preview_frame(frame, model_result, n)
+    predictors = [key for key in dict.fromkeys(regressors) if key in frame.columns]
+    if not predictors:
+        return
+    aligned = _align_model_preview_frame(frame.loc[:, predictors], model_result, n)
     residual_values = residuals[:n]
     fitted_values = fitted[:n]
-    for predictor in dict.fromkeys(regressors):
-        if predictor not in aligned.columns:
-            continue
+    for predictor in predictors:
         values = pd.to_numeric(aligned[predictor], errors="coerce")
         plot_frame = pd.DataFrame(
             {
@@ -597,22 +598,10 @@ def _align_model_preview_frame(
     sample = model_result.get("analysis_sample")
     row_order = sample.get("row_order") if isinstance(sample, dict) else None
     if isinstance(row_order, list) and len(row_order) >= n:
-        if type(frame.index) is pd.RangeIndex:
-            selected = []
-            for value in row_order[:n]:
-                key = str(value)
-                try:
-                    label = int(key)
-                    # Match the original string keys, including rejection of "01".
-                    position = frame.index.get_loc(label) if str(label) == key else None
-                except (ValueError, KeyError):
-                    position = None
-                selected.append(position)
-        else:
-            positions = {str(value): position for position, value in enumerate(frame.index)}
-            selected = [positions.get(str(value)) for value in row_order[:n]]
-        if all(position is not None for position in selected):
-            return frame.iloc[[int(position) for position in selected]]
+        # Match the original string keys, including rejection of "01".
+        selected = analysis_row_positions(frame.index, row_order, n)
+        if selected is not None:
+            return frame.iloc[selected]
     return frame.iloc[:n]
 
 
@@ -692,12 +681,22 @@ def _plot_pred_prob_by_class(frame, outcome, model_results, figures_dir, run_roo
     fitted = _model_numeric_list(model_result, "fitted_values_preview", "fitted_values")
     if not fitted:
         return
-    actual = pd.to_numeric(frame[outcome], errors="coerce").tolist()
-    n = min(len(fitted), len(actual))
-    if n == 0:
+    n = min(len(frame), len(fitted))
+    if not n:
         return
-    probs = np.asarray(fitted[:n], dtype=float)
-    labels = np.asarray(actual[:n], dtype=float)
+    sample = model_result.get("analysis_sample")
+    order = sample.get("row_order") if isinstance(sample, dict) else None
+    rows = slice(n) if order is None else (
+        analysis_row_positions(frame.index, order, n) if isinstance(order, list) else None
+    )
+    if rows is None:
+        import warnings
+        warnings.warn("Cannot align class labels to the fitted sample. Refit before plotting probabilities.",
+                      RuntimeWarning, stacklevel=2)
+        return
+    actual = pd.to_numeric(frame[outcome].iloc[rows], errors="coerce")
+    probs = np.asarray(fitted if n == len(fitted) else fitted[:n], dtype=float)
+    labels = actual.to_numpy(dtype=float, copy=False, na_value=np.nan)
     pos = probs[labels == 1.0]
     neg = probs[labels == 0.0]
     if len(pos) == 0 and len(neg) == 0:
@@ -733,16 +732,16 @@ def _plot_entity_trends(frame, outcome, entity_column, time_column, figures_dir,
         return
     if not {outcome, entity_column, time_column}.issubset(frame.columns):
         return
-    sub = frame[[entity_column, time_column, outcome]].copy()
+    sub = frame[[entity_column, time_column, outcome]].copy(deep=False)
     sub[outcome] = pd.to_numeric(sub[outcome], errors="coerce")
     sub = sub.dropna()
     if sub.empty:
         return
-    entities = sub[entity_column].drop_duplicates().head(20).tolist()
+    entities = first_group_positions(sub[entity_column], limit=20)
     fig, ax = plt.subplots()
     drew = False
-    for ent in entities:
-        line = sub.loc[sub[entity_column] == ent].sort_values(time_column)
+    for positions in entities:
+        line = sub.iloc[positions].sort_values(time_column)
         if len(line) >= 2:
             ax.plot(line[time_column], line[outcome], alpha=0.5, linewidth=0.9)
             drew = True
@@ -760,18 +759,13 @@ def _plot_iv_first_stage(frame, iv_endog, iv_instruments, figures_dir, run_root,
     instruments = [c for c in (iv_instruments or []) if c in frame.columns]
     if not endog or not instruments:
         return
-    pairs = [(instr, en) for en in endog for instr in instruments][:_MAX_GRID_COLUMNS]
+    pairs = list(islice(product(endog, instruments), _MAX_GRID_COLUMNS))
     fig, axes, rows, cols = _new_grid(len(pairs))
     drew = False
-    for i, (instr, en) in enumerate(pairs):
+    for i, (en, instr) in enumerate(pairs):
         ax = axes[i // cols][i % cols]
-        aligned = pd.concat(
-            [
-                pd.to_numeric(frame[instr], errors="coerce").rename("x"),
-                pd.to_numeric(frame[en], errors="coerce").rename("y"),
-            ],
-            axis=1,
-        ).dropna()
+        aligned = _plot_rows(pd.to_numeric(frame[instr], errors="coerce"),
+                             pd.to_numeric(frame[en], errors="coerce"))
         if len(aligned) > 0:
             ax.scatter(aligned["x"], aligned["y"], alpha=0.6, s=14, color="#54a24b")
             drew = True

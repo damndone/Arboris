@@ -29,8 +29,8 @@ class _Recorder:
         pass
 
 
-def _source(n: int = 200) -> pd.DataFrame:
-    rng = np.random.default_rng(4242)
+def _source(n: int = 200, *, seed: int = 4242) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
     values = np.zeros(n)
     errors = np.zeros(n)
     variances = np.ones(n)
@@ -41,10 +41,10 @@ def _source(n: int = 200) -> pd.DataFrame:
     return pd.DataFrame({"when": pd.bdate_range("2020-01-01", periods=n), "value": values})
 
 
-def _run(tmp_path: Path):
+def _run(tmp_path: Path, *, seed=4242, upload_hash="d" * 64):
     from workbench.engine.packs.arma_garch.runner import fit_from_context
 
-    source = _source()
+    source = _source(seed=seed)
     run_root = tmp_path / "run"
     run_root.mkdir()
     (run_root / "artifacts_index.json").write_text(json.dumps({"artifacts": []}), encoding="utf-8")
@@ -73,7 +73,7 @@ def _run(tmp_path: Path):
                 "random_seed": 1,
             },
             "_frames": {"input.csv": source},
-            "_upload_hash": "d" * 64,
+            "_upload_hash": upload_hash,
             "_raw_inputs": ["raw.csv"],
         }
     )

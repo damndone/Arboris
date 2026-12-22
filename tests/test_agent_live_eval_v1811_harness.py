@@ -37,7 +37,7 @@ def test_invalid_selection_precedes_provider(monkeypatch, tmp_path, cases_path, 
 def stub_run(monkeypatch, fail=False, exception=False):
     config = SimpleNamespace(is_configured=lambda: True, base_url="offline", model="stub")
     monkeypatch.setattr(harness, "load_llm_config", lambda: config)
-    monkeypatch.setattr(harness, "TestClient", lambda app: object())
+    monkeypatch.setattr(harness, "local_client", lambda: object())
     monkeypatch.setattr(harness, "_dataset", lambda path: path)
     monkeypatch.setattr(harness, "create_project", lambda parent, name: (parent / name).mkdir())
     monkeypatch.setattr(harness, "_seed_source_run", lambda *a, **k: "seed")
@@ -164,7 +164,7 @@ def test_legacy_37_unchanged_and_17_exact_bound_packets():
 def test_public_family_fixture_owner_and_native_fields(tmp_path, family):
     packet = load_packets()[family]
     root = harness.create_project(tmp_path, "public").root
-    with harness.TestClient(harness.app) as client:
+    with harness.local_client() as client:
         if family == "linear_mixed_effects":
             # Actual public canary may be blocked under nested containment. A
             # blocker is evidence of truthful refusal, never a live-family PASS.
@@ -242,11 +242,24 @@ def test_seed_failure_persists_all_case_failures(monkeypatch, tmp_path, cases_pa
     assert all(not row["passed"] and "source seed failed" in row["error"] for row in report["results"])
 
 
-def test_real_public_confirmation_terminal_result_binding_without_llm(tmp_path):
+def test_open_chain_session_on_default_loopback_without_a_test_host(tmp_path, monkeypatch):
+    from tests.test_agent_routes import _project_with_run
+
+    monkeypatch.delenv("WORKBENCH_ALLOWED_HOSTS", raising=False)
+    project = _project_with_run(tmp_path)
+    with harness.local_client(raise_server_exceptions=False) as client:
+        session = harness.new_chain_session(client, project, "run-a")
+        response = client.get(f"/agent/sessions/{session}", params={"project_root": str(project)})
+    assert response.status_code == 200
+    assert response.json()["chain_id"] == "run:run-a"
+
+
+def test_real_public_confirmation_terminal_result_binding_without_llm(tmp_path, monkeypatch):
+    monkeypatch.delenv("WORKBENCH_ALLOWED_HOSTS", raising=False)
     from workbench.dev_fixtures.agent_navigation import seed_agent_rerun_smoke_fixture
     source = harness._dataset(tmp_path / "wages.csv")
     fixture = seed_agent_rerun_smoke_fixture(tmp_path / "public-confirm", input_file=source, timeout_s=40)
-    client = harness.TestClient(harness.app)
+    client = harness.local_client()
     # The legacy seeder registers an in-memory chain. Real /sessions establishes
     # its durable active head, exactly as _run_case does before planning.
     initialized = client.post("/agent/sessions", params={"project_root": str(fixture.project_root)},
@@ -371,7 +384,7 @@ def repair_completed_public_owner_fixture(tmp_path_factory):
     directory = tmp_path_factory.mktemp("repair-fresh-public-owner")
     root = harness.create_project(directory, "confirmed-public").root
     packet = load_packets()["poisson"]
-    with harness.TestClient(harness.app) as client:
+    with harness.local_client() as client:
         source = harness._seed_family(client, root, packet)
         node = _model_node_ref(root, source)
         context = build_rerun_operation_context(root / "runs", request_id="repair-context", owner_run_id=source, op_node_id=node, active_head_run_id=source)
@@ -431,7 +444,7 @@ def test_repair_real_completed_public_owner_end_to_end(monkeypatch, tmp_path, re
     monkeypatch.setattr(harness, "_run_case", turn)
     monkeypatch.setattr(harness, "_confirm_and_wait", lambda *a: {**fixture["result"], "operation": operation})
     directory = tmp_path / "stages"; directory.mkdir()
-    with harness.TestClient(harness.app) as client:
+    with harness.local_client() as client:
         record = harness._run_family_case(client, root, source, case, packet, directory, confirm=True)
     checks = harness._score(record, case["checks"], root, run)+record["family_checks"]
     (tmp_path / "repair-real-owner-record.json").write_text(json.dumps({"scope": "OFFLINE_ANSWER_SEAM_REAL_PUBLIC_COMPLETED_OWNER_NOT_LIVE_PROVIDER", "attack": attack, "record": record, "checks": checks}, ensure_ascii=False, indent=2, allow_nan=False))

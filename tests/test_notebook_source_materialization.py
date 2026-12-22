@@ -24,8 +24,9 @@ from workbench.services.notebook_source_materialization import (
 )
 
 
+@pytest.mark.parametrize("deny", [False, True])
 def test_upload_only_notebook_materializes_its_source_only_after_confirmation(
-    tmp_path: Path,
+    tmp_path: Path, deny: bool,
 ) -> None:
     """A normal upload can plan and execute P7 without a user-created model Run."""
 
@@ -129,6 +130,12 @@ def test_upload_only_notebook_materializes_its_source_only_after_confirmation(
         params=params,
         json={"decision": "selected", "actor": "ui"},
     )
+    if deny:
+        from workbench.operation_approvals import PermissionClass
+
+        (project / "workbench").mkdir(exist_ok=True)
+        rules = {"deny": [{"class": kind.value} for kind in PermissionClass]}
+        (project / "workbench/agent-permissions.json").write_text(json.dumps(rules))
     confirmed = client.post(
         f"/notebooks/{notebook_id}/options/{option_id}/confirm",
         params=params,
@@ -139,10 +146,27 @@ def test_upload_only_notebook_materializes_its_source_only_after_confirmation(
         },
     )
 
+    if deny:
+        assert not source_run_root.exists(), "Check project denies before creating the reserved run"
+        assert confirmed.status_code == 403, confirmed.text
+        assert confirmed.json()["error"]["code"] == "OPERATION_PERMISSION_DENIED"
+        assert service.store.read_option(notebook_id, option_id).lifecycle_status == "selected"
+        return
     assert confirmed.status_code == 200, confirmed.text
     result = client.post(
         f"/notebooks/{notebook_id}/options", params=params
     ).json()["execution_results"][option_id]
+    operation = confirmed.json()["operation"]
+    state = operation["outputs"]["workflow_state"]
+    fingerprint = state["plan_fingerprint"]
+    recorded = service.store.read_option(notebook_id, option_id)
+    from workbench.jsonl_store import read_jsonl
+
+    executions = [row for row in read_jsonl(service.store._option_path(notebook_id, option_id))
+                  if row.get("workflow_id") == state["workflow_id"] and "workflow_plan_fingerprint" in row]
+    assert [row["workflow_plan_fingerprint"] for row in executions] == [fingerprint], "Compile once from the registered source"
+    assert recorded.lifecycle_status == "executed"
+    assert operation["preconditions"]["source_artifact_fingerprint"] == workflow_source.source_sha256
     source_index = json.loads((source_run_root / "artifacts_index.json").read_text())
     projected_analysis_ids = result["workflow_execution"][
         "post_estimation_artifact_ids"

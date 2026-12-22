@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import project_get, project_request
 from workbench.domain_memory.local_runtime import bootstrap_local_domain_memory_runtime
 from workbench.domain_memory.scope import MemoryScope
 from workbench.http.memory_routes import router
@@ -160,16 +161,12 @@ def test_retrieve_uses_persisted_project_opt_in_not_a_request_body_switch(tmp_pa
         params={"project_root": str(project)},
         json={"action": "enable_project_library", "expected_revision": 0, "target_refs": []},
     )
-    enabled = client.put(
-        "/domain-memory/settings/project",
-        params={"project_root": str(project)},
-        json={
-            "setting": "library_enabled",
-            "enabled": True,
-            "expected_revision": 0,
-            "confirmation_receipt": confirmation.json()["receipt"],
-        },
-    )
+    enabled = project_request(client.put, "/domain-memory/settings/project", project, {
+        "setting": "library_enabled",
+        "enabled": True,
+        "expected_revision": 0,
+        "confirmation_receipt": confirmation.json()["receipt"],
+    })
     assert enabled.status_code == 200
 
     response = client.post(
@@ -179,11 +176,7 @@ def test_retrieve_uses_persisted_project_opt_in_not_a_request_body_switch(tmp_pa
     )
     assert response.status_code == 422
 
-    response = client.post(
-        "/domain-memory/retrieve",
-        params={"project_root": str(project)},
-        json={"facts": {}},
-    )
+    response = project_request(client.post, "/domain-memory/retrieve", project, {"facts": {}})
     assert response.status_code == 200
     assert response.json()["reason"] == "no_eligible_memory"
 
@@ -199,7 +192,7 @@ def test_local_settings_are_server_scoped_and_require_a_one_time_confirmation(tm
     app.include_router(router)
     client = TestClient(app)
 
-    initial = client.get("/domain-memory/settings", params={"project_root": str(project)})
+    initial = project_get(client, "/domain-memory/settings", project)
     assert initial.status_code == 200
     assert initial.json()["global"]["library_enabled"] is False
     assert initial.json()["project"]["library_enabled"] is False
@@ -250,16 +243,12 @@ def test_project_settings_cannot_be_written_with_a_confirmation_for_another_proj
     )
     assert issued.status_code == 200
 
-    response = client.put(
-        "/domain-memory/settings/project",
-        params={"project_root": str(second)},
-        json={
-            "setting": "library_enabled",
-            "enabled": True,
-            "expected_revision": 0,
-            "confirmation_receipt": issued.json()["receipt"],
-        },
-    )
+    response = project_request(client.put, "/domain-memory/settings/project", second, {
+        "setting": "library_enabled",
+        "enabled": True,
+        "expected_revision": 0,
+        "confirmation_receipt": issued.json()["receipt"],
+    })
 
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "DOMAIN_MEMORY_CONFIRMATION_INVALID"
@@ -280,29 +269,21 @@ def test_enabled_project_library_fails_closed_when_its_store_is_corrupt(tmp_path
         params={"project_root": str(project)},
         json={"action": "enable_project_library", "expected_revision": 0, "target_refs": []},
     )
-    enabled = client.put(
-        "/domain-memory/settings/project",
-        params={"project_root": str(project)},
-        json={
-            "setting": "library_enabled",
-            "enabled": True,
-            "expected_revision": 0,
-            "confirmation_receipt": confirmation.json()["receipt"],
-        },
-    )
+    enabled = project_request(client.put, "/domain-memory/settings/project", project, {
+        "setting": "library_enabled",
+        "enabled": True,
+        "expected_revision": 0,
+        "confirmation_receipt": confirmation.json()["receipt"],
+    })
     assert enabled.status_code == 200
     runtime.service_for_project(project).store.journal_path.write_text("not valid json\n", encoding="utf-8")
 
-    response = client.get("/domain-memory/libraries/project", params={"project_root": str(project)})
+    response = project_get(client, "/domain-memory/libraries/project", project)
 
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "DOMAIN_MEMORY_LIBRARY_UNAVAILABLE"
 
-    retrieval = client.post(
-        "/domain-memory/retrieve",
-        params={"project_root": str(project)},
-        json={"facts": {}},
-    )
+    retrieval = project_request(client.post, "/domain-memory/retrieve", project, {"facts": {}})
     assert retrieval.status_code == 503
     assert retrieval.json()["detail"]["code"] == "DOMAIN_MEMORY_UNAVAILABLE"
 
@@ -319,7 +300,7 @@ def test_archive_removes_memory_from_future_use_without_erasing_its_provenance(t
     app.include_router(router)
     client = TestClient(app)
 
-    library = client.get("/domain-memory/libraries/global", params={"project_root": str(project)})
+    library = project_get(client, "/domain-memory/libraries/global", project)
     assert library.status_code == 200
     assert library.json()["entries"] == [{
         "memory_id": memory_id,
@@ -332,11 +313,8 @@ def test_archive_removes_memory_from_future_use_without_erasing_its_provenance(t
         "apply_mode": "inform_only",
     }]
 
-    confirmation = client.post(
-        "/domain-memory/libraries/global/archive/confirmations",
-        params={"project_root": str(project)},
-        json={"memory_ids": [memory_id]},
-    )
+    confirmation = project_request(
+        client.post, "/domain-memory/libraries/global/archive/confirmations", project, {"memory_ids": [memory_id]})
     assert confirmation.status_code == 200
     archived = client.post(
         "/domain-memory/libraries/global/archive",
@@ -348,8 +326,25 @@ def test_archive_removes_memory_from_future_use_without_erasing_its_provenance(t
     assert runtime.service.store.active_contents() == ()
     assert runtime.service.store.get_content(memory_id, 1).compact_lesson.startswith("Inspect")
 
-    after = client.get("/domain-memory/libraries/global", params={"project_root": str(project)})
+    after = project_get(client, "/domain-memory/libraries/global", project)
     assert after.json()["entries"][0]["state"] == "archived"
+
+
+def test_archive_confirmation_cannot_follow_a_restored_grant(tmp_path):
+    client = _client(tmp_path)
+    runtime = client.app.state.domain_memory_runtime
+    project = tmp_path / "project"
+    memory_id = _seed_active_memory(runtime)
+    body = {"memory_ids": [memory_id]}
+    path = "/domain-memory/libraries/global/archive"
+    receipt = project_request(client.post, path + "/confirmations", project, body).json()["receipt"]
+    review = runtime.review_service
+    review.change_memory_state(memory_id, expected_approval_ref="approval-delete-me", expected_validity_revision=1,
+                               state="archived", actor_id="user-a", effective_at="2026-08-02T00:00:00Z")
+    restored = review.restore_memory(memory_id, actor_id="user-a", approved_at="2026-08-03T00:00:00Z", evidence_ref="review-2")
+    response = project_request(client.post, path, project, {**body, "confirmation_receipt": receipt})
+    assert response.status_code == 409, "Bind confirmation receipts to the approval, even when content is unchanged"
+    assert runtime.service.store.current_validity(memory_id) == restored.validity
 
 
 def _candidate_payload(runtime, project: Path, candidate_id: str) -> dict[str, object]:
@@ -394,11 +389,7 @@ def test_legacy_candidate_mutations_are_project_bound_and_require_project_settin
     missing_project = client.post("/domain-memory/candidates", json=payload)
     assert missing_project.status_code == 422
 
-    disabled = client.post(
-        "/domain-memory/candidates",
-        params={"project_root": str(project)},
-        json=payload,
-    )
+    disabled = project_request(client.post, "/domain-memory/candidates", project, payload)
     assert disabled.status_code == 403
     assert disabled.json()["detail"]["code"] == "DOMAIN_MEMORY_PROJECT_LIBRARY_DISABLED"
 
@@ -410,11 +401,7 @@ def test_legacy_candidate_mutations_are_project_bound_and_require_project_settin
         inherit_global=False,
         candidate_generation_enabled=False,
     )
-    generation_disabled = client.post(
-        "/domain-memory/candidates",
-        params={"project_root": str(project)},
-        json=payload,
-    )
+    generation_disabled = project_request(client.post, "/domain-memory/candidates", project, payload)
     assert generation_disabled.status_code == 403
     assert generation_disabled.json()["detail"]["code"] == "DOMAIN_MEMORY_CANDIDATE_GENERATION_DISABLED"
 
@@ -439,14 +426,10 @@ def test_legacy_candidate_create_uses_project_store_and_server_setting_not_body_
     app.include_router(router)
     client = TestClient(app)
 
-    response = client.post(
-        "/domain-memory/candidates",
-        params={"project_root": str(project)},
-        json={
-            "candidate": _candidate_payload(runtime, project, "candidate-project-store"),
-            "preferences": {"cross_project_domain_memory_iteration": False},
-        },
-    )
+    response = project_request(client.post, "/domain-memory/candidates", project, {
+        "candidate": _candidate_payload(runtime, project, "candidate-project-store"),
+        "preferences": {"cross_project_domain_memory_iteration": False},
+    })
 
     assert response.status_code == 200
     assert response.json()["candidate"]["scope"] == scope.to_dict()
@@ -454,6 +437,46 @@ def test_legacy_candidate_create_uses_project_store_and_server_setting_not_body_
         "candidate-project-store"
     ]
     assert runtime.candidate_store.pending(runtime.scope_resolver.global_scope) == ()
+
+
+def test_incomplete_approval_stays_visible_and_resumes_the_same_grant(tmp_path, monkeypatch):
+    from workbench.domain_memory.contracts import MemoryCandidate
+
+    client = _client(tmp_path)
+    runtime = client.app.state.domain_memory_runtime
+    project = tmp_path / "project"
+    scope = runtime.project_scope(project)
+    runtime.preferences.update_project(scope, expected_revision=0, library_enabled=True, inherit_global=False,
+                                       candidate_generation_enabled=False)
+    review = runtime.review_service_for_project(project, create=True)
+    candidate = MemoryCandidate.from_dict(_candidate_payload(runtime, project, "candidate-retry"))
+    review.candidate_store.append(candidate)
+    store = review.memory_service.store
+    original = store._publish_locked
+
+    def fail_activation(fd, events):
+        if any(kind == "memory_validity" for kind, _ in events):
+            raise OSError("interrupted activation")
+        return original(fd, events)
+
+    path = f"/domain-memory/review/candidates/{candidate.candidate_id}"
+    body = dict(expected_revision=1, decision="approved", actor_id="local-user")
+    with monkeypatch.context() as fault:
+        fault.setattr(store, "_publish_locked", fail_activation)
+        response = project_request(client.post, path, project, dict(body, approved_at="2026-08-01T00:00:00Z",
+                                                                   review_after="2026-11-01T00:00:00Z"))
+        assert response.status_code == 409
+    assert store.active_contents() == ()
+
+    def queue():
+        return project_get(client, "/domain-memory/candidates", project).json()["candidates"]
+
+    assert [(c["status"], c["revision"]) for c in queue()] == [("approved", 2)]
+    body["expected_revision"] = 2
+    assert project_request(client.post, path, project, dict(body, actor_id="other")).status_code == 409
+    result = project_request(client.post, path, project, body)
+    assert result.status_code == 200 and result.json()["approval"]["approved_at"] == "2026-08-01T00:00:00Z"
+    assert queue() == [] and len(store.active_contents()) == 1
 
 
 def test_legacy_candidate_approval_uses_selected_project_store_even_after_generation_is_disabled(tmp_path: Path) -> None:
@@ -480,10 +503,8 @@ def test_legacy_candidate_approval_uses_selected_project_store_even_after_genera
     app.include_router(router)
     client = TestClient(app)
 
-    response = client.post(
-        f"/domain-memory/candidates/{candidate.candidate_id}/approve",
-        params={"project_root": str(project)},
-        json={
+    response = project_request(
+        client.post, f"/domain-memory/candidates/{candidate.candidate_id}/approve", project, {
             "expected_revision": 1,
             "approver_id": "local-user",
             "approved_at": "2026-08-01T01:00:00Z",

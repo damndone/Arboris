@@ -40,13 +40,13 @@ class PhaseDriverMixin:
             self._final_status = "cancelled" if self._abort_requested else "failed"
             raise
         finally:
-            self._core_phase = None
             self._end()
 
-    def _provider_events(self, request, *, timeout_s=None, provider_step=None):
+    def _provider_events(self, request, *, timeout_s=None, provider_step=None, measured=None):
         """Core owns the provider call; observations own no command or budget."""
         return observe_provider(
-            lambda: self.adapter.stream(request), request=request, events=self.events,
+            lambda: self.adapter.stream(request, measured=measured) if measured else self.adapter.stream(request),
+            request=request, events=self.events,
             session_id=self.session_id, command_id=self._active_command_id,
             provider_step=self._steps_used if provider_step is None else provider_step,
             phase_episode_id=self._core_phase.episode_id if self._core_phase is not None else None,
@@ -57,9 +57,7 @@ class PhaseDriverMixin:
         writer = self.repository.append_once if self.turn_journal else self.repository.append
         stage = f"phase:{phase.episode_id}:{self._steps_used}:{status}"
         if self.turn_journal:
-            original = next((entry for entry in self.repository.get_branch(self.session_id)
-                if entry.idempotency and entry.idempotency["key"] == self._active_command_id
-                and entry.idempotency["stage"] == stage), None)
+            original = self.repository.branch_stage(self.session_id, self._active_command_id, stage)
             if original is not None:
                 return writer(self.session_id, "phase_state", original.payload,
                     key=self._active_command_id, stage=stage)
@@ -73,13 +71,11 @@ class PhaseDriverMixin:
 
     async def _consume_phase(self, phase, events, error, *, tool_context, replay=False):
         if not replay:
-            self.repository.append(self.session_id, "phase_provider_result", {
-                "episode_id": phase.episode_id, "events": [asdict(event) for event in events],
-                "error": type(error).__name__ if error is not None else None,
-            })
+            payload = {"episode_id": phase.episode_id, "events": [asdict(event) for event in events],
+                       "error": type(error).__name__ if error is not None else None}
+            self.repository.append(self.session_id, "phase_provider_result", payload)
             if self.turn_journal:
-                self.turn_journal.save(self, "phase_received", phase_events=[asdict(event) for event in events],
-                    phase_error=type(error).__name__ if error else None)
+                self.turn_journal.save(self, "phase_received", phase_events=payload["events"], phase_error=payload["error"])
         if self._abort_requested:
             self._phase_checkpoint(phase, "interrupted")
             return self._persist_terminal_error("agent_timeout" if self._timeout_requested else "agent_aborted")
@@ -117,8 +113,7 @@ class PhaseDriverMixin:
                 "episode_id": episode_id, "message": message,
             }, **({"key":self._active_command_id, "stage":f"phase_message:{episode_id}:{self._steps_used}:{index}"}
                   if self.turn_journal else {}))
-        self._active_request_id = None
-        self._active_message_started = False
+        self._finish_request()
         if phase is not None:
             self._phase_checkpoint(phase, step.next)
         if step.next == "continue":
@@ -130,6 +125,7 @@ class PhaseDriverMixin:
             return ""
         if step.public_result.get("requires_confirmation") is True:
             self._ready_proposal = step.public_result["proposal"]
+            self._ready_recheck = None
             return self._finish_proposal_ready("", self._active_command_id)
         terminal = step.public_result.get("terminal_assistant")
         if terminal is not None:

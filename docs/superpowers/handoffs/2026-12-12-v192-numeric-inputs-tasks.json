@@ -1,0 +1,109 @@
+{
+ "handoff_id": "2026-12-12-v192-numeric-inputs",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-numeric-inputs.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "Y1",
+   "title": "Gather selected numeric columns inside Rust and verify time grids with constant scratch space",
+   "priority": "P0",
+   "lane": "Y1",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/native_ridge.py",
+    "backend/workbench/native_time_series.py",
+    "native/data_core/src/lib.rs",
+    "tests/test_v192_data_native_column_gather.py",
+    "tests/test_v192_data_native_time_columns.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": ".venv/bin/python -B native/data_core/build.py --check && git diff --check 6d789561 HEAD -- native/data_core backend/workbench/native_ridge.py backend/workbench/native_time_series.py"
+    }
+   ]
+  },
+  {
+   "id": "Y2",
+   "title": "Reuse selected columns and paired samples for exploration and charts",
+   "priority": "P0",
+   "lane": "Y2",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/statistical_exploration_compute.py",
+    "backend/workbench/statistical_exploration_persist.py",
+    "backend/workbench/visualization.py",
+    "tests/test_v192_data_native_exploration_projections.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 6d789561 HEAD -- backend/workbench/statistical_exploration_compute.py backend/workbench/visualization.py && test -s tests/test_v192_data_native_exploration_projections.py"
+    }
+   ]
+  },
+  {
+   "id": "Y3",
+   "title": "Bind evidence to actual callers and preserve measurement limits",
+   "priority": "P0",
+   "lane": "Y3",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-numeric-inputs.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-numeric-inputs.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y1": {
+   "status": "done",
+   "commits": [
+    "3ef9e4db"
+   ]
+  },
+  "Y2": {
+   "status": "done",
+   "commits": [
+    "00d14378"
+   ]
+  },
+  "Y3": {
+   "status": "done",
+   "commits": [
+    "2dd119b8"
+   ]
+  }
+ },
+ "baseline": "6d789561f55ce977379b2dccbed5bd3a986be590"
+}

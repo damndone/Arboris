@@ -15,7 +15,7 @@
 [![中文官网](https://img.shields.io/badge/%E4%B8%AD%E6%96%87%E5%AE%98%E7%BD%91-arboris--ai.pages.dev%2Fzh-1f2328?style=for-the-badge)](https://arboris-ai.pages.dev/zh/)
 [![Website](https://img.shields.io/badge/Website-English-1f2328?style=for-the-badge)](https://arboris-ai.pages.dev/)
 [![使用手册](https://img.shields.io/badge/%E4%BD%BF%E7%94%A8%E6%89%8B%E5%86%8C-docs%2Fmanual-1f2328?style=for-the-badge)](docs/manual/README.md)
-[![Releases](https://img.shields.io/badge/Releases-v1.9.1-1f2328?style=for-the-badge)](https://github.com/damndone/Arboris/releases)
+[![Releases](https://img.shields.io/badge/Releases-v1.9.2.1-1f2328?style=for-the-badge)](https://github.com/damndone/Arboris/releases)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp">
@@ -104,7 +104,8 @@ de Chaisemartin–D'Haultfœuille，加 Honest-DiD 敏感性分析、匹配、�
 |---|---|---|
 | Python | 3.11 或更新 | 后端和 `workbench` 命令行 |
 | Node.js | 20.19 或更新（22.13+、24） | 网页界面 |
-| Rust（`cargo`）和 C++ 编译器 | 较新版本即可 | *可选*：原生数值核心 |
+| Rust 和 Cargo | 1.89 或更新 | macOS 或 Linux 上的本地日志与 MCP 运行时 |
+| C++ 编译器 | 较新版本即可 | 可选的数值核心 |
 | macOS | — | `run-local-contained.sh`，它会做一次 macOS 沙箱检查 |
 
 以下步骤在 macOS（Apple 芯片）、Python 3.14、Node.js 24 上核对过。
@@ -116,6 +117,8 @@ git clone https://github.com/damndone/Arboris.git
 cd Arboris
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
+cargo fetch --locked --manifest-path native/research/Cargo.toml
+.venv/bin/python native/research/build.py
 (cd frontend && npm ci)
 ```
 
@@ -174,16 +177,14 @@ Agent 在右侧面板里，可以这样问：*“把到大学的距离当工具�
 
 ## 结果如何验证
 
-每个估计量都在各种设置下与至少两个独立的参考实现对照，一般在 1e-10 或更小的误差内一致。默认路径上的数字如有变化，只会作为有说明的行为变化发布。
-v1.9.1 发布前完整 gate 通过：后端 14,280 项测试，golden、invariant、snapshot 共 23 项零漂移，前端 2,336 项测试，
-TypeScript 检查和 ESLint。各版本证据在 [`docs/superpowers/evaluations/`](docs/superpowers/evaluations/)。
+v1.9.2.1 在干净工作区完成发布检查。默认数值路径的 23 项黄金值、不变量及快照检查零漂移。后端 18,996 项和前端 2,534 项测试通过，TypeScript 与 ESLint 通过。60 项跳过的测试及待完成的外部统计对照详见[发布说明](docs/releases/v1.9.2.1-release-notes.md)。
 
 ## 版本状态
 
 | | |
 |---|---|
-| **已发布：v1.9.1**（2026-11-20） | Agent 运行模式、可见可编辑的计划、插话纠正与回退、项目权限规则、原生数值核心（100 万行导入 + OLS：3.67 秒，v1.9.0 约 26 秒）。本版预注册的正式 Agent 评测**没有**跑完，不宣称达标。[发布说明](docs/releases/v1.9.1-release-notes.md) |
-| **开发中：v1.9.2** | 以下是目标，不是已发布功能：统计专用 Agent，并与通用 Agent 对比测量；分版本的推断默认（例如 OLS 的 HC0–HC3）；新分析使用 Rust 数值引擎（engine v2），engine v1 保持逐位一致。 |
+| **已发布 v1.9.2.1**（2026-12-22） | 本阶段版让多个入口共用研究操作校验，改进 Agent 中断恢复、结果归属与可复现回放。[发布说明](docs/releases/v1.9.2.1-release-notes.md) |
+| **开发中** | Agent 正式对照、推断策略外部验证和更多 Rust 引擎支持。已保存的分析继续沿用原计算路径。 |
 | **规划中** | 量化金融研究包：因子研究与策略验证。见 [路线图笔记](docs/superpowers/roadmap/)。 |
 
 各版本：[发布说明](docs/releases/) · [GitHub Releases](https://github.com/damndone/Arboris/releases) ·

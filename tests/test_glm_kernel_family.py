@@ -24,3 +24,13 @@ def test_glm_kernel_names_its_family_and_prediction(tmp_path, family, y, link) -
     kernel = read_json(project.root / "runs" / outcome["run_id"] / kernel_relative_path("glm_1"))
     assert kernel["model_type"] == f"glm:{family}"
     assert declaration_for(kernel["model_type"]).inverse_link == link
+
+    from workbench.contracts.model.family import model_family_contract
+    from workbench.contracts.common.errors import WorkflowExecutionError
+    from workbench.services.workflow_runtime_parts.models import branch_evidence
+
+    directory = project.root / "runs" / outcome["run_id"]
+    branch_evidence(directory, model_family_contract(kernel["model_type"]), {}, ["x1", "x2"], "fit")
+    wrong = "glm:binomial" if family == "poisson" else "glm:poisson"
+    with pytest.raises(WorkflowExecutionError, match="family"):
+        branch_evidence(directory, model_family_contract(wrong), {}, ["x1", "x2"], "fit")

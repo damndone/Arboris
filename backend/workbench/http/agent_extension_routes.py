@@ -4,7 +4,7 @@ from typing_extensions import TypedDict
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..agent.extensions import ExtensionStore, ExtensionError, validate_manifest
+from ..services.extensions import ExtensionStore, ExtensionError, validate_manifest
 from ..canonical import sha256_canonical
 from ..api_errors import WorkbenchAPIError
 from .typed_routes import TypedAPIRoute

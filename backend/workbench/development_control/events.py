@@ -92,13 +92,6 @@ class EventValidationError(ValueError):
     """Raised before an invalid event or an untrustworthy log is used."""
 
 
-def redact_sensitive_text(value: str) -> str:
-    """Return a diagnostic-safe rendering without accepting raw sensitive input."""
-
-    value = _SECRET.sub("[REDACTED_SECRET]", value)
-    return _ABSOLUTE_PATH.sub("[REDACTED_ABSOLUTE_PATH]/", value)
-
-
 def canonical_event_bytes(event: Mapping[str, Any]) -> bytes:
     """Encode an event with a deterministic UTF-8 JSON representation."""
 

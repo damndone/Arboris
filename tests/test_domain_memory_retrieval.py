@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
+
+import pytest
 
 from workbench.domain_memory.contracts import DomainMemoryApprovalRecord, DomainMemoryContentRevision, SourceSummaryRef, DomainMemoryValidityRecord
 from workbench.domain_memory.preferences import DomainMemoryPreferences, resolve_preferences
@@ -65,6 +68,53 @@ def test_predicate_scope_and_source_revocation_fail_closed(tmp_path: Path) -> No
     revoked = retrieve_domain_memory(store, requester=SCOPE, preferences=enabled, facts={"analysis_family": "ols"}, now="2026-07-27T00:00:00Z")
     assert revoked.entries == ()
     assert any(item.reason == "source_access_unavailable" for item in revoked.omissions)
+
+
+def test_read_approval_binding_and_validity_once_and_count_the_json_array(tmp_path, monkeypatch):
+    from workbench.domain_memory.preflight import collect_domain_memory_preflight
+
+    store = _store(tmp_path)
+    reads = []
+    load = store._read_locked
+
+    def observe(fd):
+        reads.append(fd)
+        return load(fd)
+
+    monkeypatch.setattr(store, "_read_locked", observe)
+    enabled = resolve_preferences(SCOPE, DomainMemoryPreferences(cross_project_domain_memory_use=True))
+    now = "2026-07-27T00:00:00Z"
+
+    def retrieve(size):
+        return retrieve_domain_memory(store, requester=SCOPE, preferences=enabled,
+                                      facts={"analysis_family": "ols"}, now=now, max_bytes=size)
+
+    result = retrieve(4096)
+    assert len(reads) == 1, "Read grants and sources from one snapshot per retrieval"
+    collect_domain_memory_preflight(store, now=now)
+    assert len(reads) == 2, "Reuse the approval snapshot throughout preflight"
+    size = len(json.dumps(result.to_context_projection()["entries"], ensure_ascii=False, separators=(",", ":")).encode())
+    assert retrieve(size).entries == result.entries and not retrieve(size - 1).entries
+    assert len(reads) == 4, "Recheck grants after every request"
+
+
+@pytest.mark.parametrize("change", ["approval", "restored", "bad_validity"])
+def test_replay_cannot_activate_unbound_content_or_restore_access(tmp_path, change):
+    from workbench.domain_memory.store import DomainMemoryStoreError
+
+    store = _store(tmp_path)
+    rows = [json.loads(row) for row in store.journal_path.read_bytes().split(b"\n") if row]
+    if change == "approval":
+        rows[-2]["record"]["content_hash"] = "b" * 64
+    elif change == "bad_validity":
+        rows[-1]["record"]["control_sequence"] += 1
+    else:
+        for n, state in ((2, "revoked"), (3, "valid")):
+            rows.append(dict(rows[1], record=dict(rows[1]["record"], validity_revision=n, control_sequence=n, state=state)))
+    store.journal_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(DomainMemoryStoreError):
+        retrieve_domain_memory(store, requester=SCOPE, facts={"analysis_family": "ols"}, now="2026-07-27T00:00:00Z",
+                               preferences=resolve_preferences(SCOPE, DomainMemoryPreferences(cross_project_domain_memory_use=True)))
 
 
 def test_cross_namespace_request_cannot_read_same_store(tmp_path: Path) -> None:

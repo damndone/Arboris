@@ -15,7 +15,7 @@ AI Agent, every step traceable back to the data, and every capability available 
 [![Website](https://img.shields.io/badge/Website-arboris--ai.pages.dev-1f2328?style=for-the-badge)](https://arboris-ai.pages.dev/)
 [![中文官网](https://img.shields.io/badge/%E4%B8%AD%E6%96%87%E5%AE%98%E7%BD%91-zh-1f2328?style=for-the-badge)](https://arboris-ai.pages.dev/zh/)
 [![Manual](https://img.shields.io/badge/Manual-docs%2Fmanual-1f2328?style=for-the-badge)](docs/manual/README.md)
-[![Releases](https://img.shields.io/badge/Releases-v1.9.1-1f2328?style=for-the-badge)](https://github.com/damndone/Arboris/releases)
+[![Releases](https://img.shields.io/badge/Releases-v1.9.2.1-1f2328?style=for-the-badge)](https://github.com/damndone/Arboris/releases)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp">
@@ -111,7 +111,8 @@ Model: <code>nvidia/nemotron-3-ultra-550b-a55b</code> on NVIDIA's free API; 13 s
 |---|---|---|
 | Python | 3.11 or newer | the backend and the `workbench` CLI |
 | Node.js | 20.19 or newer (22.13+, 24) | the web interface |
-| Rust (`cargo`) and a C++ compiler | any recent | *optional*: the native numerical cores |
+| Rust and Cargo | 1.89 or newer | the local journal and MCP runtime on macOS or Linux |
+| C++ compiler | any recent | optional numerical cores |
 | macOS | — | `run-local-contained.sh`, which runs a macOS sandbox check |
 
 These steps were checked on macOS (Apple silicon) with Python 3.14 and Node.js 24.
@@ -123,6 +124,8 @@ git clone https://github.com/damndone/Arboris.git
 cd Arboris
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
+cargo fetch --locked --manifest-path native/research/Cargo.toml
+.venv/bin/python native/research/build.py
 (cd frontend && npm ci)
 ```
 
@@ -188,18 +191,17 @@ More in the manual: [Getting started](docs/manual/user/01-getting-started.md) ·
 
 ## How results are validated
 
-Each estimator is checked against at least two independent reference implementations across its
-settings, typically to 1e-10 or better. A change to a
-default-path number ships only as a documented behaviour change. Before v1.9.1 shipped, the full gate passed: 14,280 backend tests,
-23 golden, invariant and snapshot suites at zero drift, 2,336 frontend tests, the TypeScript check and
-ESLint. Evidence for each release is in [`docs/superpowers/evaluations/`](docs/superpowers/evaluations/).
+The v1.9.2.1 release checks passed on a clean checkout. All 23 golden, invariant and snapshot checks
+matched the default numerical path exactly. The suite passed 18,996 backend tests and 2,534 frontend
+tests, plus TypeScript and ESLint. The [release notes](docs/releases/v1.9.2.1-release-notes.md)
+list 60 skipped tests and the outstanding external statistical comparisons.
 
 ## Status
 
 | | |
 |---|---|
-| **Released — v1.9.1** (2026-11-20) | The Agent's run modes, visible and editable plans, steering and rewind, project permission rules, native numerical cores (1M-row import + OLS: 3.67 s, about 26 s in v1.9.0). The pre-registered formal Agent evaluation was **not** completed for this release and is not claimed. [Release notes](docs/releases/v1.9.1-release-notes.md) |
-| **In development — v1.9.2** | Goals, not released features: a statistics-specialised Agent measured against a general one; versioned inference defaults (such as HC0–HC3 for OLS); a Rust numerical engine (engine v2) for new analyses, with engine v1 kept bit-identical. |
+| **Released v1.9.2.1** (2026-12-22) | This milestone shares research operation checks across entry points and improves Agent recovery, result attribution and reproducible replay. [Release notes](docs/releases/v1.9.2.1-release-notes.md) |
+| **In development** | Formal Agent comparisons, wider external validation of inference policies and broader Rust engine coverage. Saved analyses retain their original numerical path. |
 | **Planned** | A research pack for quantitative finance: factor research and strategy validation. See the [roadmap notes](docs/superpowers/roadmap/). |
 
 Every version: [release notes](docs/releases/) · [GitHub Releases](https://github.com/damndone/Arboris/releases) ·

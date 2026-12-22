@@ -48,6 +48,10 @@ from .statistical_test_pairs import (
     _summary_row,
 )
 from .statistical_test_proportions import check_groups, check_roles, proportion_columns, two_proportions
+from .statistical_test_causal_direction import (CAUSAL_DIRECTION_PARAMETERS, CAUSAL_DIRECTION_SUMMARY,
+                                                MIN_COLUMNS, MIN_DISTINCT, MIN_ROWS, DiscreteInputs,
+                                                causal_directions, check_frame, left_out_candidates)
+from . import statistical_test_discrete_causal_graph as discrete_causal_graph
 from .statistical_test_evidence import (
     _statistics_evidence_payload,
     _build_advanced_evidence_results,
@@ -64,6 +68,10 @@ class TestFamilyContract:
     a description kept next to the consumer is a second copy that drifts the
     first time a family changes what it computes. This is the declaration, and
     the inventory reads it.
+
+    effect_from_source, when declared, states what the source table holds beyond
+    the analysis columns that the family's result depends on; its fields join
+    every result row's effect.
     """
 
     artifact_filename: str
@@ -74,11 +82,49 @@ class TestFamilyContract:
     automatic: bool = True
     # The family's own data checks, run on the source frame before the person approves a plan;
     # None for a family whose checks only the run itself can make.
-    preflight: Callable[[pd.DataFrame, dict[str, Any]], None] | None = None
+    preflight: Callable[[pd.DataFrame, dict[str, Any]], str | dict | None] | None = None
+    effect_from_source: Callable[[pd.DataFrame, list[str]], dict[str, Any]] | None = None
+    source_check: Callable[[pd.DataFrame, Mapping[str, Any]], str | None] | None = None
+    input_limits: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def request(self) -> StatisticalTestRequest:
         return StatisticalTestRequest(self.parameters)
+
+
+def _direction_refusal(frame, columns, focus, error, categorical, binary):
+    try:
+        discrete_causal_graph.check_columns(frame, columns, focus)
+        graph = True
+    except StatisticalTestContractError:
+        graph = False
+    return error.refusal(columns, focus, categorical, binary, discrete_graph=graph)
+
+
+def _direction_preflight(frame, options):
+    def diagnosis(error):
+        columns = list(frame.columns)
+        _, categorical, binary, _ = _statistical_columns(frame, columns)
+        return _direction_refusal(frame, columns, options.get("focus"), error, categorical, binary)
+
+    return check_frame(frame, options, on_refusal=diagnosis)
+
+
+def _welch_outcome(columns, group):
+    if len(columns) != 2 or group not in columns or columns[0] == columns[1]:
+        raise StatisticalTestContractError("Select one declared group_column and one numeric outcome.")
+    return next(name for name in columns if name != group)
+
+
+def _preflight_welch(frame, spec):
+    options = spec.get("options") or {}
+    if "group_column" in options:
+        if options.get("reference_means") or options.get("paired_columns"):
+            raise StatisticalTestContractError("Use test.evidence for reference means or paired measurements.")
+        group = options["group_column"]
+        columns = spec["column_bindings"]["columns"]
+        check_welch_columns(frame, _welch_outcome(columns, group), group)
+        return "Two distinct groups each have at least two complete observations."
 
 
 TEST_FAMILIES: dict[str, TestFamilyContract] = {
@@ -90,11 +136,22 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         "rank_correlations.json",
         "Spearman and Kendall rank correlation, for monotonic association that "
         "is not linear.",
+        {**DEFAULT_TEST_PARAMETERS, "numerical_engine_version": TestParameter(
+            "Numerical engine for the Spearman and Kendall rows. Omitted selects v1.",
+            "string", {"type": "string", "enum": ["v1", "v2"]},
+            automatic_argument="rank_correlation_engine_version",
+        )},
     ),
     "t_tests": TestFamilyContract(
         "t_tests.json",
         "Welch two-sample t-test of a numeric outcome across a binary group. "
         "Two paired measurements are test.evidence with options.paired_columns.",
+        {**DEFAULT_TEST_PARAMETERS, "group_column": TestParameter(
+            "For one named Welch test, bind the grouping column. The other column is the outcome. "
+            "Multiple testing correction covers this comparison only.",
+            "string", {"type": "string", "minLength": 1}, column_role="column", named_only=True,
+        )},
+        source_check=_preflight_welch,
     ),
     "anova": TestFamilyContract(
         "anova.json",
@@ -109,6 +166,11 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
     "chi_square": TestFamilyContract(
         "chi_square.json",
         "Chi-square test of independence between two categorical columns.",
+        {**DEFAULT_TEST_PARAMETERS, "numerical_engine_version": TestParameter(
+            "Numerical engine for the chi-square row. Omitted selects v1.",
+            "string", {"type": "string", "enum": ["v1", "v2"]},
+            automatic_argument="chi_square_engine_version",
+        )},
     ),
     "fisher_exact": TestFamilyContract(
         "fisher_exact.json",
@@ -124,6 +186,25 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         automatic=False,
         preflight=check_groups,
     ),
+    "causal_direction": TestFamilyContract(
+        "causal_direction.json",
+        CAUSAL_DIRECTION_SUMMARY,
+        CAUSAL_DIRECTION_PARAMETERS,
+        automatic=False,
+        preflight=_direction_preflight,
+        effect_from_source=left_out_candidates,
+        input_limits=dict(min_complete_rows=MIN_ROWS, min_columns=MIN_COLUMNS, min_distinct=MIN_DISTINCT),
+    ),
+    "discrete_causal_graph": TestFamilyContract(
+        "discrete_causal_graph.json",
+        discrete_causal_graph.DISCRETE_CAUSAL_GRAPH_SUMMARY,
+        discrete_causal_graph.DISCRETE_CAUSAL_GRAPH_PARAMETERS,
+        automatic=False,
+        preflight=discrete_causal_graph.check_frame,
+        effect_from_source=discrete_causal_graph.left_out_candidates,
+        input_limits=dict(min_complete_rows=discrete_causal_graph.MIN_ROWS,
+                          min_columns=discrete_causal_graph.MIN_COLUMNS),
+    ),
     "evidence": TestFamilyContract(
         "evidence.json",
         "Advanced evidence packet: effect sizes, ANOVA post-hoc comparisons, "
@@ -135,6 +216,18 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
 # Candidate cutover: 100k has functional coverage, not performance acceptance.
 # Full workflow resource gates must accept this scheduling candidate separately.
 _STATISTICS_PARALLEL_MIN_ROWS = 100_000
+
+
+def assess_test_inputs(frame: pd.DataFrame, request: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Assess a normalized request. Invalid arguments raise, valid method refusals remain reportable."""
+    family = TEST_FAMILIES.get(request["operation_id"].removeprefix("test."))
+    if not family or not family.preflight:
+        return None
+    columns = list(request["column_bindings"]["columns"])
+    if any(column not in frame.columns for column in columns):
+        return None
+    refusal = family.preflight(frame.loc[:, columns], family.request.kernel_arguments(request["options"], named=True))
+    return {"reason": refusal} if isinstance(refusal, str) else refusal
 
 
 def _statistical_columns(frame, analysis_columns):
@@ -149,10 +242,16 @@ def _statistical_columns(frame, analysis_columns):
     return numeric, categorical, binary, multi
 
 
+@dataclass(frozen=True)
+class _CoreKernels:
+    rank_correlations: Callable | None = None
+    chi_square: Callable | None = None
+
+
 def _serial_statistics_for_columns(frame, numeric, categorical, binary, multi,
                                    dataset_sha256, lineage_parent, reference_means,
-                                   paired_columns, check_cancel):
-    results = _build_core_results(frame, numeric, categorical, binary, multi, check_cancel)
+                                   paired_columns, check_cancel, kernels=_CoreKernels()):
+    results = _build_core_results(frame, numeric, categorical, binary, multi, check_cancel, kernels)
     if check_cancel is not None:
         check_cancel()
     _apply_multiple_testing_correction(results)
@@ -168,13 +267,14 @@ def _run_statistical_tests_serial(
     reference_means: Mapping[str, float] | None = None,
     paired_columns: Sequence[tuple[str, str]] | None = None,
     check_cancel: Callable[[], None] | None = None,
+    kernels=_CoreKernels(),
 ) -> dict[str, dict[str, Any]]:
     """Direct serial reference, also used by ordinary small default workloads."""
     if check_cancel is not None:
         check_cancel()
     return _serial_statistics_for_columns(
         frame, *_statistical_columns(frame, analysis_columns), dataset_sha256, lineage_parent,
-        reference_means, paired_columns, check_cancel)
+        reference_means, paired_columns, check_cancel, kernels)
 
 
 def _log_statistics_secondary(primary, name, secondary):
@@ -187,7 +287,7 @@ def _log_statistics_secondary(primary, name, secondary):
 
 
 def _run_statistics_lanes(frame, numeric, categorical, binary, multi,
-                          reference_means, paired_columns, check_cancel):
+                          reference_means, paired_columns, check_cancel, kernels=_CoreKernels()):
     """Own exactly the core and advanced pure computations until both exit.
 
     Each lane has its own shallow manager/cache and copied Context. Observation
@@ -202,7 +302,7 @@ def _run_statistics_lanes(frame, numeric, categorical, binary, multi,
         try:
             if index == 0:
                 values[0] = _build_core_results(
-                    core_frame, numeric, categorical, binary, multi, check_cancel)
+                    core_frame, numeric, categorical, binary, multi, check_cancel, kernels)
             else:
                 values[1] = _build_advanced_evidence_results(
                     advanced_frame, numeric=numeric,
@@ -262,12 +362,27 @@ def run_statistical_tests(
     reference_means: Mapping[str, float] | None = None,
     paired_columns: Sequence[tuple[str, str]] | None = None,
     check_cancel: Callable[[], None] | None = None,
+    rank_correlation_engine_version: str = "v1",
+    chi_square_engine_version: str = "v1",
 ) -> dict[str, dict[str, Any]]:
+    rank_kernel = None
+    chi_kernel = None
+    if rank_correlation_engine_version == "v2":
+        from .stats_v2 import rank_correlations
+        rank_kernel = rank_correlations
+    elif rank_correlation_engine_version != "v1":
+        raise StatisticalTestContractError("unknown rank correlation engine version")
+    if chi_square_engine_version == "v2":
+        from .stats_v2 import chi_square
+        chi_kernel = chi_square
+    elif chi_square_engine_version != "v1":
+        raise StatisticalTestContractError("unknown chi-square engine version")
+    kernels = _CoreKernels(rank_kernel, chi_kernel)
     if len(frame) < _STATISTICS_PARALLEL_MIN_ROWS:
         return _run_statistical_tests_serial(
             frame, analysis_columns=analysis_columns, dataset_sha256=dataset_sha256,
             lineage_parent=lineage_parent, reference_means=reference_means,
-            paired_columns=paired_columns, check_cancel=check_cancel)
+            paired_columns=paired_columns, check_cancel=check_cancel, kernels=kernels)
     if check_cancel is not None:
         check_cancel()
     numeric, categorical, binary, multi = _statistical_columns(frame, analysis_columns)
@@ -281,9 +396,9 @@ def run_statistical_tests(
     if not core_work or not advanced_work:
         return _serial_statistics_for_columns(
             frame, numeric, categorical, binary, multi, dataset_sha256, lineage_parent,
-            reference_means, paired_columns, check_cancel)
+            reference_means, paired_columns, check_cancel, kernels)
     results, advanced, advanced_failure = _run_statistics_lanes(
-        frame, numeric, categorical, binary, multi, reference_means, paired_columns, check_cancel)
+        frame, numeric, categorical, binary, multi, reference_means, paired_columns, check_cancel, kernels)
     try:
         if check_cancel is not None:
             check_cancel()
@@ -304,6 +419,7 @@ def _build_core_results(
     binary: Sequence[str],
     multi: Sequence[str],
     check_cancel: Callable[[], None] | None = None,
+    kernels=_CoreKernels(),
 ) -> dict[str, dict[str, Any]]:
     if check_cancel is not None:
         check_cancel()
@@ -325,10 +441,10 @@ def _build_core_results(
     # order at the end. On small frames each count is mostly Python, so a thread only adds GIL
     # handoffs (750-row survey table: 8.18 s -> 8.54 s, 2026-11-03), and they stay inline.
     if len(frame) < _STATISTICS_PARALLEL_MIN_ROWS:
-        return _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, None)
+        return _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, None, kernels)
     kendall_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="workbench-statistics-kendall")
     try:
-        _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool)
+        _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool, kernels)
         rank_rows = results["rank_correlations"]["results"]
         rank_rows[:] = [_resolved(row, check_cancel) for row in rank_rows]
     finally:
@@ -347,7 +463,7 @@ def _resolved(row, check_cancel):
     return row
 
 
-def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool):
+def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_cancel, kendall_pool, kernels=_CoreKernels()):
     rank_cache: dict[str, Any] = {}
     complete_constancy: dict[str, bool] = {}
     for left, right in combinations(numeric, 2):
@@ -358,7 +474,7 @@ def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_
         if row is not None:
             results["correlations"]["results"].append(row)
         rank_rows = _rank_correlations(frame, left, right, check_cancel=check_cancel,
-                                       rank_cache=rank_cache, kendall_pool=kendall_pool, prepared=prepared)
+                                       rank_cache=rank_cache, kendall_pool=kendall_pool, prepared=prepared, rank_kernel=kernels.rank_correlations)
         results["rank_correlations"]["results"].extend(rank_rows)
         del prepared
 
@@ -401,7 +517,7 @@ def _build_core_rows(results, frame, numeric, categorical, binary, multi, check_
         if check_cancel is not None:
             check_cancel()
         table = _prepare_contingency_table(frame, left, right)
-        row = _chi_square(table, left, right)
+        row = _chi_square(table, left, right, kernel=kernels.chi_square)
         if row is not None:
             results["chi_square"]["results"].append(row)
         if check_cancel is not None:
@@ -436,6 +552,55 @@ def _finish_statistical_results(results, advanced, dataset_sha256, lineage_paren
     return results
 
 
+def _welch_groups(frame, outcome, group):
+    from .data_v2 import missing_count
+
+    if not _is_numeric(frame[outcome]) or pd.api.types.is_bool_dtype(frame[outcome]):
+        raise StatisticalTestContractError("Select a numeric outcome for the mean comparison.")
+    return frame[group][frame[outcome].notna()] if missing_count(frame[outcome]) else frame[group]
+
+
+def _require_two_groups(levels):
+    if levels != 2:
+        raise StatisticalTestContractError("Select two groups among complete observations. " + (
+            "More than two remain. Use an explicit subset only for a requested pair, otherwise clarify the comparison."
+            if levels > 2 else "Fewer than two remain. Check missing values and the grouping column."))
+
+
+def check_welch_columns(frame, outcome, group):
+    from .data_v2 import bounded_distinct_count, numeric_group_sizes
+
+    groups = _welch_groups(frame, outcome, group)
+    sizes = numeric_group_sizes(groups, max_groups=2)
+    if sizes is None:
+        _require_two_groups(bounded_distinct_count(groups))
+        counts = groups.value_counts(sort=False)
+        counts = counts[counts > 0]
+        if len(counts) != 2 or str(counts.index[0]) == str(counts.index[1]):
+            raise StatisticalTestContractError("Select two distinct group labels among complete observations.")
+        minimum = counts.min()
+    else:
+        _require_two_groups(sizes[0] if sizes else 3)
+        minimum = sizes[1]
+    if minimum < 2:
+        raise StatisticalTestContractError("Welch's test needs two or more complete observations in each group.")
+
+
+def _bound_welch(frame, columns, group):
+    from .data_v2 import bounded_distinct_count
+
+    outcome = _welch_outcome(columns, group)
+    _require_two_groups(bounded_distinct_count(_welch_groups(frame, outcome, group)))
+    prepared = _PreparedGroups(frame, outcome, group)
+    if len(prepared.labels) != 2 or str(prepared.labels[0]) == str(prepared.labels[1]):
+        raise StatisticalTestContractError("Select two distinct group labels among complete observations.")
+    row = _welch_t_test(frame, outcome, group, prepared=prepared)
+    if row is None:
+        raise StatisticalTestContractError("Welch's test needs two or more complete observations in each group.")
+    row["group_sizes"] = [len(prepared.sample(i)) for i in (0, 1)]
+    return row
+
+
 def run_named_statistical_test(
     frame: pd.DataFrame,
     *,
@@ -445,9 +610,14 @@ def run_named_statistical_test(
     lineage_parent: str | None = None,
     reference_means: Mapping[str, float] | None = None,
     paired_columns: Sequence[tuple[str, str]] | None = None,
+    numerical_engine_version: str = "v1",
+    source_frame: pd.DataFrame | None = None,
     **family_options: Any,
 ) -> dict[str, Any]:
     """Run exactly one explicitly named statistical family.
+
+    source_frame is the whole table the step reads when frame holds only the analysis columns;
+    a family that declares effect_from_source states from it what the analysis left out.
 
     The automatic stage remains dtype-driven and broad. This entry point is a
     separate evidence mode: its source columns are explicit, its family is
@@ -455,21 +625,38 @@ def run_named_statistical_test(
     borrow p-values from unrelated automatic families.
     """
 
+    rank_kernel = None
+    chi_kernel = None
+    if numerical_engine_version == "v2" and family == "nonparametric":
+        from .stats_v2 import rank_test
+        rank_kernel = rank_test
+    elif numerical_engine_version == "v2" and family == "rank_correlations":
+        from .stats_v2 import rank_correlations
+        rank_kernel = rank_correlations
+    elif numerical_engine_version == "v2" and family == "chi_square":
+        from .stats_v2 import chi_square
+        chi_kernel = chi_square
+    elif numerical_engine_version != "v1":
+        raise StatisticalTestContractError(f"unsupported numerical engine {numerical_engine_version!r} for {family}")
+
     if family not in TEST_FAMILIES:
         raise StatisticalTestContractError(
             f"unknown named statistical family: {family!r}; "
             "use a family published by TEST_FAMILIES"
         )
     columns = _named_analysis_columns(frame, analysis_columns)
-    numeric, categorical, binary, multi = _statistical_columns(frame, columns)
-    unclassified = [column for column in columns if column not in {*numeric, *categorical}]
-    # A family run by declared roles checks its own columns (a one-valued group column says so there);
-    # the dtype classification would call it an "unsupported semantic type" (QRData 070, 3724e8b2 round).
-    if unclassified and TEST_FAMILIES[family].automatic:
-        raise StatisticalTestContractError(
-            f"named {family} analysis columns have unsupported semantic type(s): "
-            + ", ".join(unclassified)
-        )
+    bound_welch = family == "t_tests" and "group_column" in family_options
+    if not bound_welch:
+        numeric, categorical, binary, multi = _statistical_columns(frame, columns)
+        classified = set(numeric).union(categorical)
+        unclassified = [column for column in columns if column not in classified]
+        # A family run by declared roles checks its own columns (a one-valued group column says so there);
+        # the dtype classification would call it an "unsupported semantic type" (QRData 070, 3724e8b2 round).
+        if unclassified and TEST_FAMILIES[family].automatic:
+            raise StatisticalTestContractError(
+                f"named {family} analysis columns have unsupported semantic type(s): "
+                + ", ".join(unclassified)
+            )
 
     payload: dict[str, Any] = {
         "schema_version": 1,
@@ -481,7 +668,11 @@ def run_named_statistical_test(
             f"Benjamini-Hochberg only across p-values returned by named:{family}."
         ),
     }
-    if family in {"correlations", "rank_correlations"}:
+    if bound_welch:
+        if reference_means or paired_columns:
+            raise StatisticalTestContractError("Use test.evidence for reference means or paired measurements.")
+        payload["results"].append(_bound_welch(frame, columns, family_options["group_column"]))
+    elif family in {"correlations", "rank_correlations"}:
         if len(numeric) < 2 or any(column not in numeric for column in columns):
             raise StatisticalTestContractError(
                 f"named {family} requires at least two numeric analysis columns "
@@ -493,7 +684,8 @@ def run_named_statistical_test(
                 if row is not None:
                     payload["results"].append(row)
             else:
-                payload["results"].extend(_rank_correlations(frame, left, right))
+                rows = _rank_correlations(frame, left, right, rank_kernel=rank_kernel)
+                payload["results"].extend(rows)
     elif family == "t_tests":
         _require_named_group_shape(family, numeric, categorical)
         for outcome in numeric:
@@ -513,9 +705,13 @@ def run_named_statistical_test(
         binary_groups = set(binary)
         for outcome in numeric:
             for group in categorical:
+                if numerical_engine_version == "v2" and outcome == group:
+                    continue
                 test = _mann_whitney_u if group in binary_groups else _kruskal_wallis
-                row = test(frame, outcome, group)
+                row = test(frame, outcome, group, rank_kernel=rank_kernel)
                 if row is not None:
+                    if rank_kernel is not None:
+                        row["numerical_engine_version"] = numerical_engine_version
                     payload["results"].append(row)
     elif family in {"chi_square", "fisher_exact"}:
         if len(categorical) < 2 or any(column not in categorical for column in columns):
@@ -523,9 +719,10 @@ def run_named_statistical_test(
                 f"named {family} requires at least two categorical analysis columns "
                 "and no numeric columns"
             )
-        test = _chi_square if family == "chi_square" else _fisher_exact
         for left, right in combinations(categorical, 2):
-            row = test(_prepare_contingency_table(frame, left, right), left, right)
+            table = _prepare_contingency_table(frame, left, right)
+            row = (_chi_square(table, left, right, kernel=chi_kernel) if family == "chi_square"
+                   else _fisher_exact(table, left, right))
             if row is not None:
                 payload["results"].append(row)
     elif family == "proportions":
@@ -537,6 +734,14 @@ def run_named_statistical_test(
                 f"({', '.join(declared) or 'none declared'}); got {', '.join(columns)}"
             )
         payload["results"].append(two_proportions(frame, family_options))
+    elif family == "causal_direction":
+        try:
+            payload["results"].extend(causal_directions(frame, columns, family_options))
+        except DiscreteInputs as exc:
+            payload["results"].append(_direction_refusal(
+                frame, columns, family_options.get("focus"), exc, categorical, binary))
+    elif family == "discrete_causal_graph":
+        payload["results"].extend(discrete_causal_graph.discrete_causal_graphs(frame, columns, family_options))
     elif family == "evidence":
         if not numeric and not reference_means and not paired_columns:
             raise StatisticalTestContractError(
@@ -570,6 +775,12 @@ def run_named_statistical_test(
             f"Benjamini-Hochberg only across p-values returned by named:{family}."
         )
 
+    source_effect = TEST_FAMILIES[family].effect_from_source
+    if source_effect is not None and any(isinstance(row.get("effect"), dict) for row in payload["results"]):
+        stated = source_effect(frame if source_frame is None else source_frame, columns)
+        for row in payload["results"]:
+            if isinstance(row.get("effect"), dict):
+                row["effect"].update(stated)
     corrected = _apply_multiple_testing_correction({family: payload})
     payload["correction_method"] = "fdr_bh" if corrected else "not_applicable"
     return payload

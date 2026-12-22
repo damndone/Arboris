@@ -2,12 +2,17 @@
 
 ## Starting Arboris
 
-Arboris is a backend server and a web interface, both on your own computer.
+Start the local backend and web interface together from the project checkout.
 
 ```bash
-./scripts/run-local-contained.sh        # backend on http://127.0.0.1:8000
-cd frontend && npm run dev               # interface on http://localhost:5173
+.venv/bin/python scripts/run_local_demo.py
 ```
+
+Open the loopback URL printed after **Arboris ready**. The launcher verifies
+both processes and checks the API through the frontend port. Keep the terminal
+open during the demo. Ctrl+C stops both servers. To choose other ports, pass
+`--api-port 8190 --ui-port 5190`. The backend can also run on its own with
+`./scripts/run-local-contained.sh`.
 
 `run-local-contained.sh` starts the backend in the profile that allows
 sandboxed code (`code.execute`) and linear mixed models; the plain
@@ -32,8 +37,10 @@ found* with **Back to Home**, which shows the project as stale with a
 
 ## Importing data
 
-**Import data and create analysis** opens the **New pipeline** panel. It has
-four steps, done in order.
+**New analysis** in the top bar (or **Import data** in a project with no
+analyses yet) opens the **New analysis** card in the middle of the page. Each
+analysis is a new chain on the project's graph, and this card sets up its
+first steps. It has four steps, done in order.
 
 **1. Data file.** Choose a file:
 
@@ -44,7 +51,7 @@ four steps, done in order.
 | SPSS (`.sav`, `.zsav`) | variable labels, value labels, user-missing codes, measurement levels |
 | Stata (`.dta`) | variable labels, value labels |
 
-The panel reports the rows and columns found, and shows one card per variable
+The card reports the rows and columns found, and shows one card per variable
 with its type, number of distinct values, mean and standard deviation. For
 SPSS and Stata files, the codes the file declares as missing (in the GSS,
 −100 "inapplicable", −99 "no answer", −98 "don't know" ...) are left out of
@@ -93,5 +100,8 @@ missing codes are treated as missing and reported per variable.
 | **Notebook** | Plan an analysis in words; Arboris proposes evidence-backed options. |
 
 At the bottom: **Agent**, **Logs** and **AI activity**. At the top right:
-**New analysis** (a new first run from a new file) and **Rerun** (run the
-current analysis again with changes).
+**New analysis** (a new chain on the graph, starting from a data file) and
+**Add step** (continue from the selected node: a cleaning step, a test, a
+model or a post-estimation). To change a step and run it again, click its node
+and use **Rerun source with changes**, or right-click it and choose **Rerun
+from here**.

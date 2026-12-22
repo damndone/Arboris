@@ -330,10 +330,6 @@ class CapabilityAdmissionController:
             )
         )
 
-    def invalidate_admission(self, admission_id: str, *, reason_ref: str) -> ScopedAdmissionRecord:
-        current = self.latest(admission_id)
-        return self._append(current.transition(status="revoked", reason_ref=reason_ref))
-
     def expire(self, admission_id: str, *, reason_ref: str) -> ScopedAdmissionRecord:
         current = self.latest(admission_id)
         return self._append(current.transition(status="expired", reason_ref=reason_ref))

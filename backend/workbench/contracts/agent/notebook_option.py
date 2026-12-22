@@ -66,6 +66,7 @@ FEASIBILITY_OUTCOMES = ("feasible", "blocked")
 
 # DEC-ART-001: only dimensions the artifact registry actually persists.
 ARTIFACT_MATCH_DIMENSIONS = ("artifact_id", "artifact_type", "count", "step")
+ARTIFACT_NOT_EVALUATED_DIMENSIONS = ("payload_schema",)
 
 
 class NotebookContractError(ContractError):
@@ -125,7 +126,7 @@ def _require_optional_int(value: Any, field: str) -> int | None:
     return _require_int(value, field, minimum=1)
 
 
-def _candidate_cohort_hash(option_ids: tuple[str, ...]) -> str:
+def cohort_digest(option_ids: tuple[str, ...]) -> str:
     return sha256_canonical({"candidate_option_ids": sorted(option_ids)})
 
 
@@ -149,28 +150,14 @@ class ExpectedArtifact:
             raise NotebookContractError("required must be a bool")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "artifact_id": self.artifact_id,
-            "artifact_type": self.artifact_type,
-            "required": self.required,
-            "count": self.count,
-            "step": self.step,
-        }
+        return {key: getattr(self, key) for key in self._FIELDS}
+
+    _FIELDS = ("artifact_id", "artifact_type", "required", "count", "step")
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "ExpectedArtifact":
-        require_exact_keys(
-            value,
-            {"artifact_id", "artifact_type", "required", "count", "step"},
-            "expected_artifact",
-        )
-        return cls(
-            artifact_id=value["artifact_id"],
-            artifact_type=value["artifact_type"],
-            required=value["required"],
-            count=value["count"],
-            step=value["step"],
-        )
+        require_exact_keys(value, set(cls._FIELDS), "expected_artifact")
+        return cls(**value)
 
 
 @dataclass(frozen=True)
@@ -190,6 +177,7 @@ class ArtifactContract:
             raise NotebookContractError(
                 f"contract_version must be {ARTIFACT_CONTRACT_VERSION}"
             )
+        object.__setattr__(self, "expected", tuple(self.expected))
         if not self.expected:
             raise NotebookContractError(
                 "artifact_contract must contain at least one expected artifact"
@@ -207,7 +195,7 @@ class ArtifactContract:
             "contract_version": self.contract_version,
             "expected": [item.to_dict() for item in self.expected],
             "checked_dimensions": list(ARTIFACT_MATCH_DIMENSIONS),
-            "not_evaluated_dimensions": ["payload_schema"],
+            "not_evaluated_dimensions": list(ARTIFACT_NOT_EVALUATED_DIMENSIONS),
         }
 
     @classmethod
@@ -222,6 +210,10 @@ class ArtifactContract:
             },
             "artifact_contract",
         )
+        for field, dimensions in (("checked_dimensions", ARTIFACT_MATCH_DIMENSIONS),
+                                  ("not_evaluated_dimensions", ARTIFACT_NOT_EVALUATED_DIMENSIONS)):
+            if not isinstance(value[field], (tuple, list)) or tuple(value[field]) != dimensions:
+                raise NotebookContractError(f"{field} differs from the declared artifact contract")
         return cls(
             contract_version=value["contract_version"],
             expected=tuple(ExpectedArtifact.from_dict(item) for item in value["expected"]),
@@ -481,29 +473,16 @@ class NotebookOptionRevision:
             raise NotebookContractError(
                 f"notebook_option_revision is missing required field(s): {', '.join(missing)}"
             )
-        return cls(
-            option_id=payload["option_id"],
-            option_revision=payload["option_revision"],
-            notebook_id=payload["notebook_id"],
-            run_family_id=payload["run_family_id"],
-            generation_context_id=payload["generation_context_id"],
-            generation_context_hash=payload["generation_context_hash"],
-            freshness_dependency_fingerprint=payload["freshness_dependency_fingerprint"],
-            typed_proposal_id=payload["typed_proposal_id"],
-            typed_proposal_revision=payload["typed_proposal_revision"],
-            artifact_contract=ArtifactContract.from_dict(payload["artifact_contract"]),
-            rationale=payload.get("rationale", ""),
-            assumptions=_require_string_tuple(payload.get("assumptions", ()), "assumptions"),
-            risk_level=payload["risk_level"],
-            lifecycle_status=payload["lifecycle_status"],
-            freshness_status=payload["freshness_status"],
-            validation_status=payload["validation_status"],
-            rank=payload["rank"],
-            batch_id=payload["batch_id"],
-            created_at=payload["created_at"],
-            supersedes_option_revision=payload.get("supersedes_option_revision"),
-            contract_version=payload.get("contract_version", NOTEBOOK_OPTION_LEGACY_CONTRACT_VERSION),
-        )
+        payload.setdefault("rationale", "")
+        payload.setdefault("assumptions", ())
+        return cls(**_option_fields(payload))
+
+
+def _option_fields(value):
+    fields = {k: value[k] for k in _OPTION_BASE_REQUIRED_KEYS | _OPTION_BASE_OPTIONAL_KEYS if k in value}
+    fields["artifact_contract"] = ArtifactContract.from_dict(fields["artifact_contract"])
+    fields["assumptions"] = _require_string_tuple(fields["assumptions"], "assumptions")
+    return fields
 
 
 @dataclass(frozen=True)
@@ -552,6 +531,9 @@ class NotebookOptionRevisionV11:
     def __post_init__(self) -> None:
         if self.contract_version != NOTEBOOK_OPTION_CONTRACT_VERSION:
             raise NotebookContractError(f"contract_version must be {NOTEBOOK_OPTION_CONTRACT_VERSION}")
+        self._validate_common()
+
+    def _validate_common(self) -> None:
         _validate_option_fields(self, LIFECYCLE_STATUSES)
         _require_str(self.rationale, "rationale")
         object.__setattr__(self, "assumptions", _require_string_tuple(self.assumptions, "assumptions"))
@@ -591,38 +573,23 @@ class NotebookOptionRevisionV11:
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "NotebookOptionRevisionV11":
         require_exact_keys(value, cls._V11_KEYS, "notebook_option_revision")
-        evidence_refs = value["evidence_refs"]
-        if not isinstance(evidence_refs, (tuple, list)):
-            raise NotebookContractError("evidence_refs must be a tuple or list")
-        return cls(
-            option_id=value["option_id"],
-            option_revision=value["option_revision"],
-            notebook_id=value["notebook_id"],
-            run_family_id=value["run_family_id"],
-            generation_context_id=value["generation_context_id"],
-            generation_context_hash=value["generation_context_hash"],
-            freshness_dependency_fingerprint=value["freshness_dependency_fingerprint"],
-            typed_proposal_id=value["typed_proposal_id"],
-            typed_proposal_revision=value["typed_proposal_revision"],
-            artifact_contract=ArtifactContract.from_dict(value["artifact_contract"]),
-            rationale=value["rationale"],
-            assumptions=_require_string_tuple(value["assumptions"], "assumptions"),
-            risk_level=value["risk_level"],
-            lifecycle_status=value["lifecycle_status"],
-            freshness_status=value["freshness_status"],
-            validation_status=value["validation_status"],
-            rank=value["rank"],
-            batch_id=value["batch_id"],
-            created_at=value["created_at"],
-            evidence_refs=tuple(EvidenceRef.from_dict(item) for item in evidence_refs),
-            comparative_claims=_require_string_tuple(
-                value["comparative_claims"], "comparative_claims"
-            ),
+        _checked_refs(value)
+        return cls(**cls._revision_fields(value))
+
+    @staticmethod
+    def _revision_fields(value):
+        return dict(
+            _option_fields(value),
+            evidence_refs=tuple(EvidenceRef.from_dict(item) for item in value["evidence_refs"]),
+            comparative_claims=_require_string_tuple(value["comparative_claims"], "comparative_claims"),
             recommendation_decision_id=value["recommendation_decision_id"],
             recommendation_status=value["recommendation_status"],
-            supersedes_option_revision=value["supersedes_option_revision"],
-            contract_version=value["contract_version"],
         )
+
+
+def _checked_refs(value):
+    if not isinstance(value["evidence_refs"], (tuple, list)):
+        raise NotebookContractError("evidence_refs must be a tuple or list")
 
 
 @dataclass(frozen=True)
@@ -650,9 +617,7 @@ class NotebookOptionRevisionV12(NotebookOptionRevisionV11):
             raise NotebookContractError(
                 f"contract_version must be {NOTEBOOK_OPTION_V12_CONTRACT_VERSION}"
             )
-        _validate_option_fields(self, LIFECYCLE_STATUSES)
-        _require_str(self.rationale, "rationale")
-        object.__setattr__(self, "assumptions", _require_string_tuple(self.assumptions, "assumptions"))
+        self._validate_common()
         object.__setattr__(
             self,
             "capability_resolution_binding_ref",
@@ -681,68 +646,45 @@ class NotebookOptionRevisionV12(NotebookOptionRevisionV11):
                 "include confirm_and_execute or experimental_confirm_and_execute"
             )
         object.__setattr__(self, "execution_modes", modes)
-        object.__setattr__(
-            self,
-            "comparative_claims",
-            _require_string_tuple(self.comparative_claims, "comparative_claims"),
-        )
-        _require_str(self.recommendation_decision_id, "recommendation_decision_id")
-        _require_choice(self.recommendation_status, RECOMMENDATION_OUTCOMES, "recommendation_status")
-        _require_optional_int(self.supersedes_option_revision, "supersedes_option_revision")
 
     @property
     def execution_allowed(self) -> bool:
         return False
 
     def to_dict(self) -> dict[str, Any]:
-        payload = _option_wire_dict(self)
-        payload.update(
-            {
-                "evidence_refs": [item.to_dict() for item in self.evidence_refs],
-                "comparative_claims": list(self.comparative_claims),
-                "recommendation_decision_id": self.recommendation_decision_id,
-                "recommendation_status": self.recommendation_status,
-                "capability_resolution_binding_ref": self.capability_resolution_binding_ref,
-                "execution_modes": list(self.execution_modes),
-            }
-        )
-        return payload
+        return {**super().to_dict(), "capability_resolution_binding_ref": self.capability_resolution_binding_ref,
+                "execution_modes": list(self.execution_modes)}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "NotebookOptionRevisionV12":
         require_exact_keys(value, cls._V12_KEYS, "notebook_option_revision")
-        evidence_refs = value["evidence_refs"]
-        if not isinstance(evidence_refs, (tuple, list)):
-            raise NotebookContractError("evidence_refs must be a tuple or list")
-        return cls(
-            option_id=value["option_id"],
-            option_revision=value["option_revision"],
-            notebook_id=value["notebook_id"],
-            run_family_id=value["run_family_id"],
-            generation_context_id=value["generation_context_id"],
-            generation_context_hash=value["generation_context_hash"],
-            freshness_dependency_fingerprint=value["freshness_dependency_fingerprint"],
-            typed_proposal_id=value["typed_proposal_id"],
-            typed_proposal_revision=value["typed_proposal_revision"],
-            artifact_contract=ArtifactContract.from_dict(value["artifact_contract"]),
-            rationale=value["rationale"],
-            assumptions=_require_string_tuple(value["assumptions"], "assumptions"),
-            risk_level=value["risk_level"],
-            lifecycle_status=value["lifecycle_status"],
-            freshness_status=value["freshness_status"],
-            validation_status=value["validation_status"],
-            rank=value["rank"],
-            batch_id=value["batch_id"],
-            created_at=value["created_at"],
-            evidence_refs=tuple(EvidenceRef.from_dict(item) for item in evidence_refs),
-            comparative_claims=_require_string_tuple(value["comparative_claims"], "comparative_claims"),
-            recommendation_decision_id=value["recommendation_decision_id"],
-            recommendation_status=value["recommendation_status"],
-            supersedes_option_revision=value["supersedes_option_revision"],
-            capability_resolution_binding_ref=value["capability_resolution_binding_ref"],
-            execution_modes=_require_string_tuple(value["execution_modes"], "execution_modes"),
-            contract_version=value["contract_version"],
-        )
+        _checked_refs(value)
+        return cls(**cls._revision_fields(value),
+                   capability_resolution_binding_ref=value["capability_resolution_binding_ref"],
+                   execution_modes=_require_string_tuple(value["execution_modes"], "execution_modes"))
+
+
+def _validate_defaults(option, *, display):
+    if not isinstance(option.memory_default_sources, (tuple, list)) or not option.memory_default_sources:
+        raise NotebookContractError("memory_default_sources must be a non-empty tuple or list")
+    sources = tuple(option.memory_default_sources)
+    if any(not isinstance(item, MemoryDefaultSource) for item in sources):
+        raise NotebookContractError("memory_default_sources must contain MemoryDefaultSource records")
+    if display and any(not item.has_display_metadata for item in sources):
+        raise NotebookContractError("v1.4 memory_default_sources require display metadata")
+    if len({(item.memory_id, item.revision, item.target_ref) for item in sources}) != len(sources):
+        raise NotebookContractError("memory_default_sources must be unique")
+    object.__setattr__(option, "memory_default_sources", sources)
+
+
+def _from_defaults(cls, value, keys):
+    require_exact_keys(value, keys, "notebook_option_revision")
+    _checked_refs(value)
+    sources = value["memory_default_sources"]
+    if not isinstance(sources, (tuple, list)):
+        raise NotebookContractError("memory_default_sources must be a tuple or list")
+    return cls(**cls._revision_fields(value),
+               memory_default_sources=tuple(MemoryDefaultSource.from_dict(item) for item in sources))
 
 
 @dataclass(frozen=True)
@@ -759,80 +701,15 @@ class NotebookOptionRevisionV13(NotebookOptionRevisionV11):
             raise NotebookContractError(
                 f"contract_version must be {NOTEBOOK_OPTION_V13_CONTRACT_VERSION}"
             )
-        _validate_option_fields(self, LIFECYCLE_STATUSES)
-        _require_str(self.rationale, "rationale")
-        object.__setattr__(self, "assumptions", _require_string_tuple(self.assumptions, "assumptions"))
-        if not isinstance(self.evidence_refs, (tuple, list)):
-            raise NotebookContractError("evidence_refs must be a tuple or list")
-        evidence_refs = tuple(self.evidence_refs)
-        if any(not isinstance(item, EvidenceRef) for item in evidence_refs):
-            raise NotebookContractError("evidence_refs must contain EvidenceRef records")
-        object.__setattr__(self, "evidence_refs", evidence_refs)
-        object.__setattr__(
-            self, "comparative_claims", _require_string_tuple(self.comparative_claims, "comparative_claims")
-        )
-        _require_str(self.recommendation_decision_id, "recommendation_decision_id")
-        _require_choice(self.recommendation_status, RECOMMENDATION_OUTCOMES, "recommendation_status")
-        _require_optional_int(self.supersedes_option_revision, "supersedes_option_revision")
-        if not isinstance(self.memory_default_sources, (tuple, list)) or not self.memory_default_sources:
-            raise NotebookContractError("memory_default_sources must be a non-empty tuple or list")
-        sources = tuple(self.memory_default_sources)
-        if any(not isinstance(item, MemoryDefaultSource) for item in sources):
-            raise NotebookContractError("memory_default_sources must contain MemoryDefaultSource records")
-        if len({(item.memory_id, item.revision, item.target_ref) for item in sources}) != len(sources):
-            raise NotebookContractError("memory_default_sources must be unique")
-        object.__setattr__(self, "memory_default_sources", sources)
+        self._validate_common()
+        _validate_defaults(self, display=False)
 
     def to_dict(self) -> dict[str, Any]:
-        payload = _option_wire_dict(self)
-        payload.update(
-            {
-                "evidence_refs": [item.to_dict() for item in self.evidence_refs],
-                "comparative_claims": list(self.comparative_claims),
-                "recommendation_decision_id": self.recommendation_decision_id,
-                "recommendation_status": self.recommendation_status,
-                "memory_default_sources": [item.to_dict() for item in self.memory_default_sources],
-            }
-        )
-        return payload
+        return {**super().to_dict(), "memory_default_sources": [item.to_dict() for item in self.memory_default_sources]}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "NotebookOptionRevisionV13":
-        require_exact_keys(value, cls._V13_KEYS, "notebook_option_revision")
-        evidence_refs = value["evidence_refs"]
-        sources = value["memory_default_sources"]
-        if not isinstance(evidence_refs, (tuple, list)):
-            raise NotebookContractError("evidence_refs must be a tuple or list")
-        if not isinstance(sources, (tuple, list)):
-            raise NotebookContractError("memory_default_sources must be a tuple or list")
-        return cls(
-            option_id=value["option_id"],
-            option_revision=value["option_revision"],
-            notebook_id=value["notebook_id"],
-            run_family_id=value["run_family_id"],
-            generation_context_id=value["generation_context_id"],
-            generation_context_hash=value["generation_context_hash"],
-            freshness_dependency_fingerprint=value["freshness_dependency_fingerprint"],
-            typed_proposal_id=value["typed_proposal_id"],
-            typed_proposal_revision=value["typed_proposal_revision"],
-            artifact_contract=ArtifactContract.from_dict(value["artifact_contract"]),
-            rationale=value["rationale"],
-            assumptions=_require_string_tuple(value["assumptions"], "assumptions"),
-            risk_level=value["risk_level"],
-            lifecycle_status=value["lifecycle_status"],
-            freshness_status=value["freshness_status"],
-            validation_status=value["validation_status"],
-            rank=value["rank"],
-            batch_id=value["batch_id"],
-            created_at=value["created_at"],
-            evidence_refs=tuple(EvidenceRef.from_dict(item) for item in evidence_refs),
-            comparative_claims=_require_string_tuple(value["comparative_claims"], "comparative_claims"),
-            recommendation_decision_id=value["recommendation_decision_id"],
-            recommendation_status=value["recommendation_status"],
-            supersedes_option_revision=value["supersedes_option_revision"],
-            memory_default_sources=tuple(MemoryDefaultSource.from_dict(item) for item in sources),
-            contract_version=value["contract_version"],
-        )
+        return _from_defaults(cls, value, cls._V13_KEYS)
 
 
 @dataclass(frozen=True)
@@ -849,85 +726,23 @@ class NotebookOptionRevisionV14(NotebookOptionRevisionV11):
             raise NotebookContractError(
                 f"contract_version must be {NOTEBOOK_OPTION_V14_CONTRACT_VERSION}"
             )
-        _validate_option_fields(self, LIFECYCLE_STATUSES)
-        _require_str(self.rationale, "rationale")
-        object.__setattr__(self, "assumptions", _require_string_tuple(self.assumptions, "assumptions"))
-        if not isinstance(self.evidence_refs, (tuple, list)):
-            raise NotebookContractError("evidence_refs must be a tuple or list")
-        evidence_refs = tuple(self.evidence_refs)
-        if any(not isinstance(item, EvidenceRef) for item in evidence_refs):
-            raise NotebookContractError("evidence_refs must contain EvidenceRef records")
-        object.__setattr__(self, "evidence_refs", evidence_refs)
-        object.__setattr__(
-            self, "comparative_claims", _require_string_tuple(self.comparative_claims, "comparative_claims")
-        )
-        _require_str(self.recommendation_decision_id, "recommendation_decision_id")
-        _require_choice(self.recommendation_status, RECOMMENDATION_OUTCOMES, "recommendation_status")
-        _require_optional_int(self.supersedes_option_revision, "supersedes_option_revision")
-        if not isinstance(self.memory_default_sources, (tuple, list)) or not self.memory_default_sources:
-            raise NotebookContractError("memory_default_sources must be a non-empty tuple or list")
-        sources = tuple(self.memory_default_sources)
-        if any(not isinstance(item, MemoryDefaultSource) for item in sources):
-            raise NotebookContractError("memory_default_sources must contain MemoryDefaultSource records")
-        if any(not item.has_display_metadata for item in sources):
-            raise NotebookContractError("v1.4 memory_default_sources require display metadata")
-        if len({(item.memory_id, item.revision, item.target_ref) for item in sources}) != len(sources):
-            raise NotebookContractError("memory_default_sources must be unique")
-        object.__setattr__(self, "memory_default_sources", sources)
+        self._validate_common()
+        _validate_defaults(self, display=True)
 
     def to_dict(self) -> dict[str, Any]:
-        payload = _option_wire_dict(self)
-        payload.update(
-            {
-                "evidence_refs": [item.to_dict() for item in self.evidence_refs],
-                "comparative_claims": list(self.comparative_claims),
-                "recommendation_decision_id": self.recommendation_decision_id,
-                "recommendation_status": self.recommendation_status,
-                "memory_default_sources": [item.to_dict() for item in self.memory_default_sources],
-            }
-        )
-        return payload
+        return {**super().to_dict(), "memory_default_sources": [item.to_dict() for item in self.memory_default_sources]}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "NotebookOptionRevisionV14":
-        require_exact_keys(value, cls._V14_KEYS, "notebook_option_revision")
-        evidence_refs = value["evidence_refs"]
-        sources = value["memory_default_sources"]
-        if not isinstance(evidence_refs, (tuple, list)):
-            raise NotebookContractError("evidence_refs must be a tuple or list")
-        if not isinstance(sources, (tuple, list)):
-            raise NotebookContractError("memory_default_sources must be a tuple or list")
-        return cls(
-            option_id=value["option_id"],
-            option_revision=value["option_revision"],
-            notebook_id=value["notebook_id"],
-            run_family_id=value["run_family_id"],
-            generation_context_id=value["generation_context_id"],
-            generation_context_hash=value["generation_context_hash"],
-            freshness_dependency_fingerprint=value["freshness_dependency_fingerprint"],
-            typed_proposal_id=value["typed_proposal_id"],
-            typed_proposal_revision=value["typed_proposal_revision"],
-            artifact_contract=ArtifactContract.from_dict(value["artifact_contract"]),
-            rationale=value["rationale"],
-            assumptions=_require_string_tuple(value["assumptions"], "assumptions"),
-            risk_level=value["risk_level"],
-            lifecycle_status=value["lifecycle_status"],
-            freshness_status=value["freshness_status"],
-            validation_status=value["validation_status"],
-            rank=value["rank"],
-            batch_id=value["batch_id"],
-            created_at=value["created_at"],
-            evidence_refs=tuple(EvidenceRef.from_dict(item) for item in evidence_refs),
-            comparative_claims=_require_string_tuple(value["comparative_claims"], "comparative_claims"),
-            recommendation_decision_id=value["recommendation_decision_id"],
-            recommendation_status=value["recommendation_status"],
-            supersedes_option_revision=value["supersedes_option_revision"],
-            memory_default_sources=tuple(MemoryDefaultSource.from_dict(item) for item in sources),
-            contract_version=value["contract_version"],
-        )
+        return _from_defaults(cls, value, cls._V14_KEYS)
 
 
-LegacyNotebookOptionRevision = NotebookOptionRevision
+def _decision_fields(record, **nested):
+    fields = {}
+    for key in record._WIRE_FIELDS:
+        value = nested[key] if key in nested else getattr(record, key)
+        fields[key] = list(value) if isinstance(value, tuple) else value
+    return fields
 
 
 @dataclass(frozen=True)
@@ -944,21 +759,12 @@ class RecommendationDecision:
     reason_refs: tuple[str, ...]
     contract_version: str = RECOMMENDATION_DECISION_CONTRACT_VERSION
 
-    _KEYS = frozenset(
-        {
-            "contract_version",
-            "recommendation_decision_id",
-            "batch_id",
-            "generation_context_hash",
-            "freshness_dependency_fingerprint",
-            "evidence_pack_hashes",
-            "comparison_protocol_refs",
-            "candidate_option_ids",
-            "outcome",
-            "recommended_option_id",
-            "reason_refs",
-        }
+    _WIRE_FIELDS = (
+        "contract_version", "recommendation_decision_id", "batch_id", "generation_context_hash",
+        "freshness_dependency_fingerprint", "evidence_pack_hashes", "comparison_protocol_refs",
+        "candidate_option_ids", "outcome", "recommended_option_id", "reason_refs",
     )
+    _KEYS = frozenset(_WIRE_FIELDS)
 
     def __post_init__(self) -> None:
         if self.contract_version != RECOMMENDATION_DECISION_CONTRACT_VERSION:
@@ -992,36 +798,12 @@ class RecommendationDecision:
             )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "contract_version": self.contract_version,
-            "recommendation_decision_id": self.recommendation_decision_id,
-            "batch_id": self.batch_id,
-            "generation_context_hash": self.generation_context_hash,
-            "freshness_dependency_fingerprint": self.freshness_dependency_fingerprint,
-            "evidence_pack_hashes": list(self.evidence_pack_hashes),
-            "comparison_protocol_refs": list(self.comparison_protocol_refs),
-            "candidate_option_ids": list(self.candidate_option_ids),
-            "outcome": self.outcome,
-            "recommended_option_id": self.recommended_option_id,
-            "reason_refs": list(self.reason_refs),
-        }
+        return _decision_fields(self)
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "RecommendationDecision":
         require_exact_keys(value, cls._KEYS, "recommendation_decision")
-        return cls(
-            recommendation_decision_id=value["recommendation_decision_id"],
-            batch_id=value["batch_id"],
-            generation_context_hash=value["generation_context_hash"],
-            freshness_dependency_fingerprint=value["freshness_dependency_fingerprint"],
-            evidence_pack_hashes=value["evidence_pack_hashes"],
-            comparison_protocol_refs=value["comparison_protocol_refs"],
-            candidate_option_ids=value["candidate_option_ids"],
-            outcome=value["outcome"],
-            recommended_option_id=value["recommended_option_id"],
-            reason_refs=value["reason_refs"],
-            contract_version=value["contract_version"],
-        )
+        return cls(**{key: value[key] for key in cls._WIRE_FIELDS})
 
 
 @dataclass(frozen=True)
@@ -1036,17 +818,11 @@ class FeasibilityCandidateDecision:
     outcome: str
     reason_code: str
 
-    _KEYS = frozenset(
-        {
-            "option_id",
-            "protocol_id",
-            "protocol_version",
-            "inspection_refs",
-            "evidence_refs",
-            "outcome",
-            "reason_code",
-        }
+    _WIRE_FIELDS = (
+        "option_id", "protocol_id", "protocol_version", "inspection_refs", "evidence_refs", "outcome",
+        "reason_code",
     )
+    _KEYS = frozenset(_WIRE_FIELDS)
 
     def __post_init__(self) -> None:
         _require_str(self.option_id, "option_id")
@@ -1064,28 +840,12 @@ class FeasibilityCandidateDecision:
         _require_str(self.reason_code, "reason_code")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "option_id": self.option_id,
-            "protocol_id": self.protocol_id,
-            "protocol_version": self.protocol_version,
-            "inspection_refs": list(self.inspection_refs),
-            "evidence_refs": list(self.evidence_refs),
-            "outcome": self.outcome,
-            "reason_code": self.reason_code,
-        }
+        return _decision_fields(self)
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "FeasibilityCandidateDecision":
         require_exact_keys(value, cls._KEYS, "feasibility_candidate")
-        return cls(
-            option_id=value["option_id"],
-            protocol_id=value["protocol_id"],
-            protocol_version=value["protocol_version"],
-            inspection_refs=value["inspection_refs"],
-            evidence_refs=value["evidence_refs"],
-            outcome=value["outcome"],
-            reason_code=value["reason_code"],
-        )
+        return cls(**{key: value[key] for key in cls._WIRE_FIELDS})
 
 
 @dataclass(frozen=True)
@@ -1107,20 +867,12 @@ class FeasibilityDecision:
     validator_revision: str
     contract_version: str = FEASIBILITY_DECISION_CONTRACT_VERSION
 
-    _KEYS = frozenset(
-        {
-            "contract_version",
-            "feasibility_decision_id",
-            "batch_id",
-            "generation_context_hash",
-            "freshness_dependency_fingerprint",
-            "evidence_pack_hashes",
-            "candidate_option_ids",
-            "candidate_cohort_hash",
-            "candidates",
-            "validator_revision",
-        }
+    _WIRE_FIELDS = (
+        "contract_version", "feasibility_decision_id", "batch_id", "generation_context_hash",
+        "freshness_dependency_fingerprint", "evidence_pack_hashes", "candidate_option_ids",
+        "candidate_cohort_hash", "candidates", "validator_revision",
     )
+    _KEYS = frozenset(_WIRE_FIELDS)
 
     def __post_init__(self) -> None:
         if self.contract_version != FEASIBILITY_DECISION_CONTRACT_VERSION:
@@ -1150,7 +902,7 @@ class FeasibilityDecision:
         if len(set(candidate_option_ids)) != len(candidate_option_ids):
             raise NotebookContractError("candidate_option_ids must be unique")
         _require_digest(self.candidate_cohort_hash, "candidate_cohort_hash")
-        if self.candidate_cohort_hash != _candidate_cohort_hash(candidate_option_ids):
+        if self.candidate_cohort_hash != cohort_digest(candidate_option_ids):
             raise NotebookContractError(
                 "candidate_cohort_hash does not cover the complete candidate cohort"
             )
@@ -1168,18 +920,7 @@ class FeasibilityDecision:
         object.__setattr__(self, "candidates", candidates)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "contract_version": self.contract_version,
-            "feasibility_decision_id": self.feasibility_decision_id,
-            "batch_id": self.batch_id,
-            "generation_context_hash": self.generation_context_hash,
-            "freshness_dependency_fingerprint": self.freshness_dependency_fingerprint,
-            "evidence_pack_hashes": list(self.evidence_pack_hashes),
-            "candidate_option_ids": list(self.candidate_option_ids),
-            "candidate_cohort_hash": self.candidate_cohort_hash,
-            "candidates": [item.to_dict() for item in self.candidates],
-            "validator_revision": self.validator_revision,
-        }
+        return _decision_fields(self, candidates=[item.to_dict() for item in self.candidates])
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "FeasibilityDecision":
@@ -1187,18 +928,9 @@ class FeasibilityDecision:
         candidates = value["candidates"]
         if not isinstance(candidates, (tuple, list)):
             raise NotebookContractError("candidates must be a tuple or list")
-        return cls(
-            feasibility_decision_id=value["feasibility_decision_id"],
-            batch_id=value["batch_id"],
-            generation_context_hash=value["generation_context_hash"],
-            freshness_dependency_fingerprint=value["freshness_dependency_fingerprint"],
-            evidence_pack_hashes=value["evidence_pack_hashes"],
-            candidate_option_ids=value["candidate_option_ids"],
-            candidate_cohort_hash=value["candidate_cohort_hash"],
-            candidates=tuple(FeasibilityCandidateDecision.from_dict(item) for item in candidates),
-            validator_revision=value["validator_revision"],
-            contract_version=value["contract_version"],
-        )
+        fields = {key: value[key] for key in cls._WIRE_FIELDS}
+        fields["candidates"] = tuple((FeasibilityCandidateDecision.from_dict(item) for item in candidates))
+        return cls(**fields)
 
 
 @dataclass(frozen=True)
@@ -1219,23 +951,13 @@ class RecommendationDecisionV11:
     reason_refs: tuple[str, ...]
     contract_version: str = RECOMMENDATION_DECISION_V11_CONTRACT_VERSION
 
-    _KEYS = frozenset(
-        {
-            "contract_version",
-            "recommendation_decision_id",
-            "batch_id",
-            "generation_context_hash",
-            "freshness_dependency_fingerprint",
-            "evidence_pack_hashes",
-            "candidate_option_ids",
-            "candidate_cohort_hash",
-            "outcome",
-            "recommended_option_id",
-            "feasibility_decision_ref",
-            "comparison_decision_ref",
-            "reason_refs",
-        }
+    _WIRE_FIELDS = (
+        "contract_version", "recommendation_decision_id", "batch_id", "generation_context_hash",
+        "freshness_dependency_fingerprint", "evidence_pack_hashes", "candidate_option_ids",
+        "candidate_cohort_hash", "outcome", "recommended_option_id", "feasibility_decision_ref",
+        "comparison_decision_ref", "reason_refs",
     )
+    _KEYS = frozenset(_WIRE_FIELDS)
 
     def __post_init__(self) -> None:
         if self.contract_version != RECOMMENDATION_DECISION_V11_CONTRACT_VERSION:
@@ -1258,7 +980,7 @@ class RecommendationDecisionV11:
         if len(set(self.candidate_option_ids)) != len(self.candidate_option_ids):
             raise NotebookContractError("candidate_option_ids must be unique")
         _require_digest(self.candidate_cohort_hash, "candidate_cohort_hash")
-        if self.candidate_cohort_hash != _candidate_cohort_hash(self.candidate_option_ids):
+        if self.candidate_cohort_hash != cohort_digest(self.candidate_option_ids):
             raise NotebookContractError("candidate_cohort_hash does not match candidates")
         _require_choice(self.outcome, RECOMMENDATION_OUTCOMES, "outcome")
         if self.outcome == "recommended":
@@ -1281,40 +1003,12 @@ class RecommendationDecisionV11:
             )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "contract_version": self.contract_version,
-            "recommendation_decision_id": self.recommendation_decision_id,
-            "batch_id": self.batch_id,
-            "generation_context_hash": self.generation_context_hash,
-            "freshness_dependency_fingerprint": self.freshness_dependency_fingerprint,
-            "evidence_pack_hashes": list(self.evidence_pack_hashes),
-            "candidate_option_ids": list(self.candidate_option_ids),
-            "candidate_cohort_hash": self.candidate_cohort_hash,
-            "outcome": self.outcome,
-            "recommended_option_id": self.recommended_option_id,
-            "feasibility_decision_ref": self.feasibility_decision_ref,
-            "comparison_decision_ref": self.comparison_decision_ref,
-            "reason_refs": list(self.reason_refs),
-        }
+        return _decision_fields(self)
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "RecommendationDecisionV11":
         require_exact_keys(value, cls._KEYS, "recommendation_decision_v11")
-        return cls(
-            recommendation_decision_id=value["recommendation_decision_id"],
-            batch_id=value["batch_id"],
-            generation_context_hash=value["generation_context_hash"],
-            freshness_dependency_fingerprint=value["freshness_dependency_fingerprint"],
-            evidence_pack_hashes=value["evidence_pack_hashes"],
-            candidate_option_ids=value["candidate_option_ids"],
-            candidate_cohort_hash=value["candidate_cohort_hash"],
-            outcome=value["outcome"],
-            recommended_option_id=value["recommended_option_id"],
-            feasibility_decision_ref=value["feasibility_decision_ref"],
-            comparison_decision_ref=value["comparison_decision_ref"],
-            reason_refs=value["reason_refs"],
-            contract_version=value["contract_version"],
-        )
+        return cls(**{key: value[key] for key in cls._WIRE_FIELDS})
 
 
 @dataclass(frozen=True)
@@ -1347,29 +1041,12 @@ class OptionMaterialization:
         "source_forest_node_key",
         "source_context_fingerprint",
     )
-    _KEYS = frozenset(
-        {
-            "contract_version",
-            "materialization_id",
-            "option_id",
-            "option_revision",
-            "proposal_id",
-            "proposal_revision",
-            "freshness_dependency_fingerprint",
-            "generation_context_id",
-            "draft_id",
-            "draft_hash",
-            "draft_execution_mode",
-            "source_run_id",
-            "source_model_node_id",
-            "source_op_node_id",
-            "source_node_hash",
-            "source_forest_node_key",
-            "source_context_fingerprint",
-            "dataset_upload_sha256",
-            "run_family_id",
-        }
+    _WIRE_FIELDS = (
+        "contract_version", "materialization_id", "option_id", "option_revision", "proposal_id",
+        "proposal_revision", "freshness_dependency_fingerprint", "generation_context_id",
+        "draft_id", "draft_hash", "draft_execution_mode", *_SOURCE_PIN_FIELDS, "dataset_upload_sha256", "run_family_id",
     )
+    _KEYS = frozenset(_WIRE_FIELDS)
 
     def __post_init__(self) -> None:
         if self.contract_version != OPTION_MATERIALIZATION_CONTRACT_VERSION:
@@ -1408,27 +1085,7 @@ class OptionMaterialization:
                 raise NotebookContractError("genesis forbids all run/node source pins")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "contract_version": self.contract_version,
-            "materialization_id": self.materialization_id,
-            "option_id": self.option_id,
-            "option_revision": self.option_revision,
-            "proposal_id": self.proposal_id,
-            "proposal_revision": self.proposal_revision,
-            "freshness_dependency_fingerprint": self.freshness_dependency_fingerprint,
-            "generation_context_id": self.generation_context_id,
-            "draft_id": self.draft_id,
-            "draft_hash": self.draft_hash,
-            "draft_execution_mode": self.draft_execution_mode,
-            "source_run_id": self.source_run_id,
-            "source_model_node_id": self.source_model_node_id,
-            "source_op_node_id": self.source_op_node_id,
-            "source_node_hash": self.source_node_hash,
-            "source_forest_node_key": self.source_forest_node_key,
-            "source_context_fingerprint": self.source_context_fingerprint,
-            "dataset_upload_sha256": self.dataset_upload_sha256,
-            "run_family_id": self.run_family_id,
-        }
+        return {key: getattr(self, key) for key in self._WIRE_FIELDS}
 
     @classmethod
     def from_dict(
@@ -1480,11 +1137,7 @@ class OptionMaterializationV11(OptionMaterialization):
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "OptionMaterializationV11":
         require_exact_keys(value, cls._V11_KEYS, "option_materialization_v11")
-        payload = {key: value[key] for key in OptionMaterialization._KEYS}
-        payload["capability_resolution_binding_ref"] = value[
-            "capability_resolution_binding_ref"
-        ]
-        return cls(**payload)
+        return cls(**value)
 
 
 @dataclass(frozen=True)
@@ -1500,18 +1153,11 @@ class OptionExecution:
     run_id: str | None = None
     contract_version: str = OPTION_EXECUTION_LEGACY_CONTRACT_VERSION
 
-    _KEYS = frozenset(
-        {
-            "contract_version",
-            "option_id",
-            "option_revision",
-            "proposal_id",
-            "proposal_revision",
-            "freshness_dependency_fingerprint",
-            "generation_context_id",
-            "run_id",
-        }
+    _WIRE_FIELDS = (
+        "contract_version", "option_id", "option_revision", "proposal_id", "proposal_revision",
+        "freshness_dependency_fingerprint", "generation_context_id", "run_id",
     )
+    _KEYS = frozenset(_WIRE_FIELDS)
 
     def __post_init__(self) -> None:
         if self.contract_version != OPTION_EXECUTION_LEGACY_CONTRACT_VERSION:
@@ -1530,16 +1176,7 @@ class OptionExecution:
         _require_optional_str(self.run_id, "run_id")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "contract_version": self.contract_version,
-            "option_id": self.option_id,
-            "option_revision": self.option_revision,
-            "proposal_id": self.proposal_id,
-            "proposal_revision": self.proposal_revision,
-            "freshness_dependency_fingerprint": self.freshness_dependency_fingerprint,
-            "generation_context_id": self.generation_context_id,
-            "run_id": self.run_id,
-        }
+        return {key: getattr(self, key) for key in self._WIRE_FIELDS}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "OptionExecution | OptionExecutionV11":
@@ -1578,9 +1215,12 @@ class OptionExecutionV11:
     run_id: str
     contract_version: str = OPTION_EXECUTION_CONTRACT_VERSION
 
-    _KEYS = OptionExecution._KEYS | frozenset(
-        {"materialization_id", "draft_id", "draft_hash", "source_run_id"}
+    _WIRE_FIELDS = (
+        "contract_version", "option_id", "option_revision", "proposal_id", "proposal_revision",
+        "freshness_dependency_fingerprint", "generation_context_id", "materialization_id", "draft_id",
+        "draft_hash", "source_run_id", "run_id",
     )
+    _KEYS = frozenset(_WIRE_FIELDS)
 
     def __post_init__(self) -> None:
         if self.contract_version != OPTION_EXECUTION_CONTRACT_VERSION:
@@ -1601,20 +1241,7 @@ class OptionExecutionV11:
         _require_int(self.proposal_revision, "proposal_revision", minimum=1)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "contract_version": self.contract_version,
-            "option_id": self.option_id,
-            "option_revision": self.option_revision,
-            "proposal_id": self.proposal_id,
-            "proposal_revision": self.proposal_revision,
-            "freshness_dependency_fingerprint": self.freshness_dependency_fingerprint,
-            "generation_context_id": self.generation_context_id,
-            "materialization_id": self.materialization_id,
-            "draft_id": self.draft_id,
-            "draft_hash": self.draft_hash,
-            "source_run_id": self.source_run_id,
-            "run_id": self.run_id,
-        }
+        return {key: getattr(self, key) for key in self._WIRE_FIELDS}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "OptionExecutionV11":
@@ -1622,12 +1249,14 @@ class OptionExecutionV11:
         return cls(**{key: value[key] for key in cls._KEYS})
 
 
+LegacyNotebookOptionRevision = NotebookOptionRevision
 LegacyOptionExecution = OptionExecution
 
 
 __all__ = [
     "ARTIFACT_CONTRACT_VERSION",
     "ARTIFACT_MATCH_DIMENSIONS",
+    "ARTIFACT_NOT_EVALUATED_DIMENSIONS",
     "ArtifactContract",
     "EvidenceRef",
     "ExpectedArtifact",

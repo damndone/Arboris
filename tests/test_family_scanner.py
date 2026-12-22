@@ -85,3 +85,16 @@ def test_family_unknown_run_returns_singleton(tmp_path: Path) -> None:
     assert fam.descendants == []
     assert fam.siblings == []
     assert fam.members["run_404"].legacy is True
+
+
+def test_family_ignores_redirected_runs_and_parent_metadata(tmp_path):
+    runs = tmp_path / "runs"
+    _make_run(runs, "source", rerun_of=None, node_index=True)
+    _make_run(tmp_path, "foreign", rerun_of="source", node_index=True)
+    (runs / "linked").symlink_to(tmp_path / "foreign", target_is_directory=True)
+    (runs / "child").mkdir()
+    (runs / "child/run_inputs.json").symlink_to(tmp_path / "foreign/run_inputs.json")
+    family = scan_family(runs, "source")
+    assert set(family.members) == {"source", "child"}
+    assert not family.descendants
+    assert family.members["child"].rerun_of is None

@@ -14,7 +14,7 @@ const SRC = "src";
 const TOKENS = "src/theme/tokens.css";
 // Only goes down (v1.9.0: 934 -> 856). When a change removes inline styles,
 // lower this to the new count so the saving is kept.
-const INLINE_STYLE_CEILING = 750;
+const INLINE_STYLE_CEILING = 717;
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -183,6 +183,13 @@ const PAIRS: Array<[string, string]> = [
 ];
 
 describe("design tokens", () => {
+  test("the light canvas and content surfaces use a white background", () => {
+    for (const name of ["--bg-canvas", "--bg-card", "--bg-card-2"]) {
+      expect(resolve("light", name)).toBe("#FFFFFF");
+      expect(resolve("dark", name)).not.toBe("#FFFFFF");
+    }
+  });
+
   test("light and dark define the same tokens", () => {
     expect([...themes.dark.keys()].sort()).toEqual([...themes.light.keys()].sort());
   });

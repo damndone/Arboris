@@ -41,17 +41,8 @@ FAMILY_LITERAL = re.compile(
 )
 
 BASELINE = {
-    "agent/context_tools_support/model_tools.py": 2,
-    "agent/context_tools_support/summaries_diagnostics.py": 1,
-    "agent/notebook/materialization.py": 3,
-    "agent/notebook/service_preparation.py": 1,
-    "agent/notebook/vocabulary.py": 1,
     "agent/planner_evaluation.py": 2,
-    "agent/recipe_contracts.py": 2,
     "agent/recipes/lmm_public_result_view.py": 2,
-    "agent/workflow_capability_adapters.py": 2,
-    "agent/workflow_runtime_parts/models.py": 2,
-    "agent/workflow_runtime_parts/postestimation.py": 1,
     "analysis_loop/resolver.py": 1,
     "diagnostic_preview/guidance.py": 1,
     "engine/recommended_actions.py": 5,
@@ -60,12 +51,11 @@ BASELINE = {
     "figure_context.py": 1,
     "lineage/role_inputs_from_ctx.py": 2,
     "model_options.py": 1,
-    "orchestrator/__init__.py": 3,
     "prediction.py": 5,
     "repository/run_repository.py": 3,
     "services/draft_materialization.py": 2,
     "services/lmm_result_adapter.py": 1,
-    "services/run_service.py": 3
+    "services/run_service.py": 1
 }
 
 

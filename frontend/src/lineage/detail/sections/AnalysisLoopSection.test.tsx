@@ -1,3 +1,4 @@
+import { expectContent, expectNoTestId, expectTestId } from "../../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -150,23 +151,17 @@ describe("AnalysisLoopSection", () => {
     fetchPackets.mockResolvedValue(response() as never);
     renderSection();
 
-    expect(screen.getByTestId("analysis-loop-loading")).toBeInTheDocument();
+    expectTestId("analysis-loop-loading");
     expect(await screen.findByTestId("analysis-loop-section")).toBeInTheDocument();
     expect(fetchPackets).toHaveBeenCalledWith("/tmp/project", "run-child");
-    expect(screen.getByTestId("analysis-loop-run-facts")).toHaveTextContent(
-      "OLS contract ols_result_contract_v1",
-    );
-    expect(screen.getByTestId("analysis-loop-source-facts")).toHaveTextContent(
-      "conventional",
-    );
-    expect(screen.getByTestId("analysis-loop-plan-diff")).toHaveTextContent("company_id");
-    expect(screen.getByTestId("analysis-loop-validation")).toHaveTextContent("warning");
-    expect(screen.getByTestId("analysis-loop-validation")).toHaveTextContent(
-      "SMALL_CLUSTER_COUNT",
-    );
-    expect(screen.getByTestId("analysis-loop-compare")).toHaveTextContent("complete");
-    expect(screen.getByTestId("analysis-loop-compare")).toHaveTextContent("SIGNIFICANCE_LOST");
-    expect(screen.getByTestId("analysis-loop-compare")).toHaveTextContent("run-source");
+    expectContent("analysis-loop-run-facts", "OLS contract ols_result_contract_v1");
+    expectContent("analysis-loop-source-facts", "conventional");
+    expectContent("analysis-loop-plan-diff", "company_id");
+    expectContent("analysis-loop-validation", "warning");
+    expectContent("analysis-loop-validation", "SMALL_CLUSTER_COUNT");
+    expectContent("analysis-loop-compare", "complete");
+    expectContent("analysis-loop-compare", "SIGNIFICANCE_LOST");
+    expectContent("analysis-loop-compare", "run-source");
   });
 
   it("keeps an absent packet visible without inventing a target or result", async () => {
@@ -179,11 +174,9 @@ describe("AnalysisLoopSection", () => {
     renderSection();
 
     expect(await screen.findByTestId("analysis-loop-section")).toBeInTheDocument();
-    expect(screen.getByTestId("analysis-loop-status")).toHaveTextContent("absent");
-    expect(screen.getByTestId("analysis-loop-primary-target")).toHaveTextContent(
-      "Not selected",
-    );
-    expect(screen.queryByTestId("analysis-loop-compare")).toBeNull();
+    expectContent("analysis-loop-status", "absent");
+    expectContent("analysis-loop-primary-target", "Not selected");
+    expectNoTestId("analysis-loop-compare");
   });
 
   it("does not mislabel a non-OLS run as an OLS contract", async () => {

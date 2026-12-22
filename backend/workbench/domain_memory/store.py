@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 import fcntl
 import json
 import os
 from threading import RLock
-from typing import Iterator, Any
+from typing import Iterator
 
 from .contracts import (
     DomainMemoryApprovalRecord,
@@ -18,7 +19,9 @@ from .contracts import (
 )
 from .scope import MemoryScope
 from .source_access import SourceAccessBinding, SourceAccessValidityRecord
-from ..jsonl_store import jsonl_lines
+from ..canonical import load_request_json
+from ..jsonl_store import journal_generation
+from ..native_research_runtime import append_locked
 
 
 class DomainMemoryStoreError(DomainMemoryContractError):
@@ -29,289 +32,361 @@ class DomainMemoryStoreConflict(DomainMemoryStoreError):
     """An append-only identity, CAS, or lifecycle transition was violated."""
 
 
-_JOURNAL_NAME = "domain-memory.jsonl"
-_LOCK_NAME = ".domain-memory.lock"
-_MAX_JOURNAL_BYTES = 16 * 1024 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 
 
-def _strict_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key")
-        result[key] = value
-    return result
+@contextmanager
+def _opened(name, flags, directory=None):
+    fd = os.open(name, flags | _O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
 
 
-class DomainMemoryStore:
-    """A single explicit scope's content, access, approval, and validity journal."""
+class RecordJournal:
+    """A descriptor-bound history. Each owner declares its wire types, byte limit and error type."""
 
-    def __init__(self, root: Path | str, scope: MemoryScope, *, create: bool = True) -> None:
+    key = "record"
+    limit = 4 * 1024 * 1024
+    name: str
+    error: type[ValueError]
+    records: dict[str, type]
+
+    def __init__(self, root: Path | str, *, create: bool = True) -> None:
         if not _O_DIRECTORY or not _O_NOFOLLOW:
-            raise DomainMemoryStoreError("safe directory descriptors are unavailable")
-        if not isinstance(scope, MemoryScope):
-            raise DomainMemoryStoreError("store scope is required")
+            raise self.error("safe directory descriptors are unavailable")
         self.root = Path(root).expanduser()
         if not self.root.is_absolute():
-            raise DomainMemoryStoreError("store root must be absolute")
+            raise self.error("store root must be absolute")
         if not self.root.exists():
             if not create:
-                raise DomainMemoryStoreError("store root is unavailable")
+                raise self.error("store root is unavailable")
             self.root.mkdir(parents=True, exist_ok=True)
         if self.root.is_symlink() or not self.root.is_dir():
-            raise DomainMemoryStoreError("store root must be a real directory")
-        self.scope = scope
-        self.journal_path = self.root / _JOURNAL_NAME
+            raise self.error("store root must be a real directory")
+        self.journal_path = self.root / f"{self.name}.jsonl"
         self._lock = RLock()
-
-    def append_content(self, content: DomainMemoryContentRevision) -> DomainMemoryContentRevision:
-        if not isinstance(content, DomainMemoryContentRevision) or not content.scope.exact_match(self.scope):
-            raise DomainMemoryStoreError("content scope does not match the store")
-        with self._locked_directory() as directory_fd:
-            records = self._read_locked(directory_fd)
-            existing = [item for kind, item in records if kind == "memory_content" and item.memory_id == content.memory_id]
-            if existing:
-                current = max(existing, key=lambda item: item.revision)
-                if current.revision == content.revision:
-                    if current.content_hash != content.content_hash:
-                        raise DomainMemoryStoreConflict("content revision is bound to another hash")
-                    return current
-                if content.revision != current.revision + 1 or content.supersedes_revision != current.revision:
-                    raise DomainMemoryStoreConflict("content revisions must be contiguous and superseding")
-            elif content.revision != 1 or content.supersedes_revision is not None:
-                raise DomainMemoryStoreConflict("a new content stream must start at revision one")
-            self._append_locked(directory_fd, "memory_content", content.to_dict())
-            return content
-
-    def append_binding(self, binding: SourceAccessBinding) -> SourceAccessBinding:
-        if not isinstance(binding, SourceAccessBinding) or not binding.scope.exact_match(self.scope):
-            raise DomainMemoryStoreError("source binding scope does not match the store")
-        with self._locked_directory() as directory_fd:
-            records = self._read_locked(directory_fd)
-            existing = [item for kind, item in records if kind == "source_access_binding" and item.binding_ref == binding.binding_ref]
-            if existing:
-                if existing[-1] != binding:
-                    raise DomainMemoryStoreConflict("source binding identity was reused")
-                return existing[-1]
-            self._append_locked(directory_fd, "source_access_binding", binding.to_dict())
-            return binding
-
-    def append_source_validity(self, validity: SourceAccessValidityRecord) -> SourceAccessValidityRecord:
-        if not isinstance(validity, SourceAccessValidityRecord):
-            raise DomainMemoryStoreError("source validity is invalid")
-        with self._locked_directory() as directory_fd:
-            records = self._read_locked(directory_fd)
-            bindings = {item.binding_ref: item for kind, item in records if kind == "source_access_binding"}
-            if validity.binding_ref not in bindings:
-                raise DomainMemoryStoreConflict("source validity references an unknown binding")
-            if bindings[validity.binding_ref].source_tombstone_ref is not None and validity.state == "valid":
-                raise DomainMemoryStoreConflict("a tombstoned source cannot become valid")
-            history = [item for kind, item in records if kind == "source_access_validity" and item.binding_ref == validity.binding_ref]
-            if history:
-                current = max(history, key=lambda item: item.validity_revision)
-                if current.validity_revision == validity.validity_revision:
-                    if current != validity:
-                        raise DomainMemoryStoreConflict("source validity revision was reused")
-                    return current
-                if validity.validity_revision != current.validity_revision + 1 or validity.control_sequence <= current.control_sequence:
-                    raise DomainMemoryStoreConflict("source validity revisions must be contiguous and monotonic")
-                if current.state != "valid" or validity.state == "valid":
-                    raise DomainMemoryStoreConflict("source access cannot be silently restored")
-            elif validity.validity_revision != 1 or validity.control_sequence != 1 or validity.state != "valid":
-                raise DomainMemoryStoreConflict("source access must begin with a valid grant")
-            self._append_locked(directory_fd, "source_access_validity", validity.to_dict())
-            return validity
-
-    def append_approval(self, approval: DomainMemoryApprovalRecord) -> DomainMemoryApprovalRecord:
-        if not isinstance(approval, DomainMemoryApprovalRecord) or not approval.scope.exact_match(self.scope):
-            raise DomainMemoryStoreError("approval scope does not match the store")
-        with self._locked_directory() as directory_fd:
-            records = self._read_locked(directory_fd)
-            contents = {
-                (item.memory_id, item.revision): item
-                for kind, item in records if kind == "memory_content"
-            }
-            content = contents.get((approval.memory_id, approval.content_revision))
-            if content is None or content.content_hash != approval.content_hash or not content.scope.exact_match(approval.scope):
-                raise DomainMemoryStoreConflict("approval is not bound to the exact content revision")
-            existing_by_ref = [item for kind, item in records if kind == "memory_approval" and item.approval_ref == approval.approval_ref]
-            if existing_by_ref:
-                if existing_by_ref[-1] != approval:
-                    raise DomainMemoryStoreConflict("approval identity was reused")
-                return existing_by_ref[-1]
-            history = [item for kind, item in records if kind == "memory_approval" and item.memory_id == approval.memory_id]
-            current = max(history, key=lambda item: item.grant_control_sequence) if history else None
-            expected = current.approval_ref if current else None
-            sequence = current.grant_control_sequence + 1 if current else 1
-            if approval.expected_current_approval_ref != expected or approval.supersedes_approval_ref != expected or approval.grant_control_sequence != sequence:
-                raise DomainMemoryStoreConflict("approval CAS or grant sequence failed")
-            self._append_locked(directory_fd, "memory_approval", approval.to_dict())
-            return approval
-
-    def append_validity(self, validity: DomainMemoryValidityRecord) -> DomainMemoryValidityRecord:
-        if not isinstance(validity, DomainMemoryValidityRecord):
-            raise DomainMemoryStoreError("memory validity is invalid")
-        with self._locked_directory() as directory_fd:
-            records = self._read_locked(directory_fd)
-            approvals = {item.approval_ref: item for kind, item in records if kind == "memory_approval"}
-            approval = approvals.get(validity.approval_ref)
-            if approval is None or approval.memory_id != validity.memory_id or approval.content_revision != validity.content_revision:
-                raise DomainMemoryStoreConflict("validity is not bound to its approval")
-            if validity.control_sequence != approval.grant_control_sequence:
-                raise DomainMemoryStoreConflict("validity control sequence does not match approval")
-            current_approval = self._current_approval(records, validity.memory_id)
-            history = [item for kind, item in records if kind == "memory_validity" and item.approval_ref == validity.approval_ref]
-            if history:
-                current = max(history, key=lambda item: item.validity_revision)
-                if current.validity_revision == validity.validity_revision:
-                    if current != validity:
-                        raise DomainMemoryStoreConflict("validity revision was reused")
-                    return current
-                if validity.validity_revision != current.validity_revision + 1:
-                    raise DomainMemoryStoreConflict("validity revisions must be contiguous")
-                if current.state != "active" or validity.state == "active":
-                    raise DomainMemoryStoreConflict("validity cannot be restored in place")
-            elif validity.validity_revision != 1:
-                raise DomainMemoryStoreConflict("a validity stream must start at revision one")
-            if validity.state == "active" and (current_approval is None or current_approval.approval_ref != approval.approval_ref):
-                raise DomainMemoryStoreConflict("only the current approval may become active")
-            self._append_locked(directory_fd, "memory_validity", validity.to_dict())
-            return validity
-
-    def get_content(self, memory_id: str, revision: int) -> DomainMemoryContentRevision:
-        records = self._read()
-        for kind, item in reversed(records):
-            if kind == "memory_content" and item.memory_id == memory_id and item.revision == revision:
-                return item
-        raise KeyError((memory_id, revision))
-
-    def list_content(self) -> tuple[DomainMemoryContentRevision, ...]:
-        records = self._read()
-        return tuple(item for kind, item in records if kind == "memory_content")
-
-    def list_bindings(self) -> tuple[SourceAccessBinding, ...]:
-        return tuple(item for kind, item in self._read() if kind == "source_access_binding")
-
-    def current_source_validity(self, binding_ref: str) -> SourceAccessValidityRecord | None:
-        history = [item for kind, item in self._read() if kind == "source_access_validity" and item.binding_ref == binding_ref]
-        return max(history, key=lambda item: item.validity_revision) if history else None
-
-    def current_approval(self, memory_id: str) -> DomainMemoryApprovalRecord | None:
-        return self._current_approval(self._read(), memory_id)
-
-    def current_validity(self, memory_id: str) -> DomainMemoryValidityRecord | None:
-        latest = self.latest_validity(memory_id)
-        return latest if latest is not None and latest.state == "active" else None
-
-    def latest_validity(self, memory_id: str) -> DomainMemoryValidityRecord | None:
-        """Return the current approval's lifecycle state, including archived records."""
-
-        records = self._read()
-        approval = self._current_approval(records, memory_id)
-        if approval is None:
-            return None
-        history = [item for kind, item in records if kind == "memory_validity" and item.approval_ref == approval.approval_ref]
-        if not history:
-            return None
-        return max(history, key=lambda item: item.validity_revision)
-
-    def active_contents(self) -> tuple[DomainMemoryContentRevision, ...]:
-        records = self._read()
-        current_approvals: dict[str, DomainMemoryApprovalRecord] = {}
-        for kind, item in records:
-            if kind == "memory_approval" and (item.memory_id not in current_approvals or item.grant_control_sequence > current_approvals[item.memory_id].grant_control_sequence):
-                current_approvals[item.memory_id] = item
-        active: list[DomainMemoryContentRevision] = []
-        for memory_id, approval in current_approvals.items():
-            validity = self.current_validity(memory_id)
-            if validity is None:
-                continue
-            content = next((item for kind, item in records if kind == "memory_content" and item.memory_id == memory_id and item.revision == approval.content_revision), None)
-            if content is not None:
-                active.append(content)
-        return tuple(sorted(active, key=lambda item: (item.memory_id, item.revision)))
-
-    def _read(self) -> list[tuple[str, Any]]:
-        with self._locked_directory() as directory_fd:
-            return self._read_locked(directory_fd)
-
-    @staticmethod
-    def _current_approval(records: list[tuple[str, Any]], memory_id: str) -> DomainMemoryApprovalRecord | None:
-        approvals = [item for kind, item in records if kind == "memory_approval" and item.memory_id == memory_id]
-        return max(approvals, key=lambda item: item.grant_control_sequence) if approvals else None
 
     @contextmanager
     def _locked_directory(self) -> Iterator[int]:
-        with self._lock:
-            try:
-                directory_fd = os.open(os.fspath(self.root), os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW)
-            except OSError as error:
-                raise DomainMemoryStoreError("memory store root could not be safely opened") from error
-            lock_fd: int | None = None
-            try:
-                lock_fd = os.open(_LOCK_NAME, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600, dir_fd=directory_fd)
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
-                yield directory_fd
-            except OSError as error:
-                raise DomainMemoryStoreError("memory store lock or I/O failed") from error
-            finally:
-                if lock_fd is not None:
-                    try:
-                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                    finally:
-                        os.close(lock_fd)
-                os.close(directory_fd)
-
-    def _read_locked(self, directory_fd: int) -> list[tuple[str, Any]]:
+        lock_name = f".{self.name}.lock"
         try:
-            journal_fd = os.open(_JOURNAL_NAME, os.O_RDONLY | _O_NOFOLLOW, dir_fd=directory_fd)
+            with self._lock, _opened(self.root, os.O_RDONLY | _O_DIRECTORY) as directory, _opened(
+                lock_name, os.O_RDWR | os.O_CREAT, directory
+            ) as lock:
+                journal_generation(os.fstat(lock))
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if journal_generation(os.fstat(lock)) != journal_generation(os.stat(lock_name, dir_fd=directory, follow_symlinks=False)):
+                    raise self.error("store lock changed")
+                if not os.path.samestat(self.root.lstat(), os.fstat(directory)):
+                    raise self.error("store root changed")
+                yield directory
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, ValueError) and type(exc) is not ValueError:
+                raise
+            raise self.error(f"{self.name} lock or I/O failed") from exc
+
+    def _events(self, directory):
+        try:
+            os.stat(self.journal_path.name, dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:
-            return []
-        except OSError as error:
-            raise DomainMemoryStoreError("memory journal could not be opened") from error
-        try:
-            with os.fdopen(journal_fd, "rb") as handle:
-                raw = handle.read(_MAX_JOURNAL_BYTES + 1)
-        except OSError as error:
-            raise DomainMemoryStoreError("memory journal could not be read") from error
-        if len(raw) > _MAX_JOURNAL_BYTES or (raw and not raw.endswith(b"\n")):
-            raise DomainMemoryStoreError("memory journal is truncated or too large")
-        decoders = {
-            "memory_content": DomainMemoryContentRevision.from_dict,
-            "source_access_binding": SourceAccessBinding.from_dict,
-            "source_access_validity": SourceAccessValidityRecord.from_dict,
-            "memory_approval": DomainMemoryApprovalRecord.from_dict,
-            "memory_validity": DomainMemoryValidityRecord.from_dict,
-        }
-        records: list[tuple[str, Any]] = []
-        for line_number, line in enumerate(jsonl_lines(raw), start=1):
-            try:
-                event = json.loads(line.decode("utf-8"), object_pairs_hook=_strict_pairs)
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
-                raise DomainMemoryStoreError(f"memory journal line {line_number} is invalid") from error
-            if not isinstance(event, dict) or set(event) != {"record_type", "record"} or event["record_type"] not in decoders:
-                raise DomainMemoryStoreError(f"memory journal line {line_number} has invalid fields")
-            try:
-                record = decoders[event["record_type"]](event["record"])
-            except (DomainMemoryContractError, TypeError, KeyError, ValueError) as error:
-                raise DomainMemoryStoreError(f"memory journal line {line_number} is invalid") from error
-            if hasattr(record, "scope") and not record.scope.exact_match(self.scope):
-                raise DomainMemoryStoreError("memory journal contains an invalid scope")
-            records.append((event["record_type"], record))
-        return records
+            self._generation = None
+            return
+        with _opened(self.journal_path.name, os.O_RDONLY, directory) as fd:
+            generation = journal_generation(os.fstat(fd))
+            if generation[2] > self.limit:
+                raise self.error("journal is too large")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                for offset, row in enumerate(stream, 1):
+                    try:
+                        if not row.endswith(b"\n"):
+                            raise ValueError("truncated journal")
+                        event = load_request_json(row.decode("utf-8"))
+                        if not isinstance(event, dict) or event.keys() != {"record_type", self.key}:
+                            raise ValueError("invalid journal fields")
+                        kind = event["record_type"]
+                        record = self.records[kind].from_dict(event[self.key])
+                        if hasattr(record, "scope") and not record.scope.exact_match(self.scope):
+                            raise ValueError("journal scope mismatch")
+                    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+                        raise self.error(f"{self.name} journal line {offset} is invalid") from exc
+                    yield kind, record
+            if generation != journal_generation(self.journal_path.lstat()):
+                raise self.error("journal changed during read")
+            self._generation = generation
 
-    @staticmethod
-    def _append_locked(directory_fd: int, record_type: str, record: dict[str, Any]) -> None:
-        line = (json.dumps({"record_type": record_type, "record": record}, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-        try:
-            journal_fd = os.open(_JOURNAL_NAME, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _O_NOFOLLOW, 0o600, dir_fd=directory_fd)
-            with os.fdopen(journal_fd, "ab") as handle:
-                handle.write(line); handle.flush(); os.fsync(handle.fileno())
-            os.fsync(directory_fd)
-        except OSError as error:
-            raise DomainMemoryStoreError("memory journal append failed") from error
+    def _read_locked(self, directory):
+        return [item for _, item in self._events(directory)]
+
+    def _read(self):
+        with self._locked_directory() as directory:
+            return self._read_locked(directory)
+
+    def _append_locked(self, directory, record):
+        self._publish_locked(directory, [(next(iter(self.records)), record)])
+
+    def _publish_locked(self, directory, events):
+        raw = b"\n".join(
+            json.dumps({"record_type": kind, self.key: item.to_dict()}, ensure_ascii=False,
+                       sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+            for kind, item in events
+        )
+        flags = os.O_RDWR | os.O_APPEND
+        if self._generation is None:
+            flags |= os.O_CREAT | os.O_EXCL
+        with _opened(self.journal_path.name, flags, directory) as fd:
+            current = journal_generation(os.fstat(fd))
+            if self._generation is not None and current != self._generation:
+                raise self.error("journal changed before append")
+            append_locked(fd, self.journal_path, current[2], self.limit, raw)
+            self._generation = journal_generation(os.fstat(fd))
+            if journal_generation(self.journal_path.lstat()) != self._generation:
+                raise self.error("journal changed during append")
+        os.fsync(directory)
+
+
+class ScopedJournal(RecordJournal):
+    def __init__(self, root: Path | str, scope: MemoryScope, *, create: bool = True) -> None:
+        if not isinstance(scope, MemoryScope):
+            raise self.error("store scope is required")
+        self.scope = scope
+        super().__init__(root, create=create)
+
+
+class ReviewJournal(ScopedJournal):
+    identity: str
+    transitions: dict
+    initial: set
+    conflict: type[ValueError]
+
+    def _advance(self, latest, record):
+        key = getattr(record, self.identity)
+        current = latest.get(key)
+        if current is None:
+            if record.revision != 1 or record.status not in self.initial:
+                raise self.conflict(f"{self.key} stream must start pending")
+        elif (record.revision != current.revision + 1 or record.status not in self.transitions.get(current.status, ())
+              or replace(current, revision=record.revision, status=record.status) != record):
+            raise self.conflict(f"{self.key} revision was reused or transition is invalid")
+        latest[key] = record
+
+    def _read_locked(self, directory):
+        latest = {}
+        for _, record in self._events(directory):
+            self._advance(latest, record)
+        return latest
+
+    @contextmanager
+    def review(self):
+        with self._locked_directory() as directory:
+            latest = self._read_locked(directory)
+
+            def append(record):
+                if not isinstance(record, next(iter(self.records.values()))) or not record.scope.exact_match(self.scope):
+                    raise self.error(f"{self.key} scope does not match store")
+                if latest.get(getattr(record, self.identity)) != record:
+                    self._advance(latest, record)
+                    self._append_locked(directory, record)
+                return record
+
+            yield latest, append
+
+    def append(self, record):
+        with self.review() as (_, append):
+            return append(record)
+
+    def _transition(self, key, expected_revision, status):
+        with self.review() as (latest, append):
+            current = latest[key]
+            if type(expected_revision) is not int or current.revision != expected_revision:
+                raise self.conflict(f"{self.key} revision is stale")
+            return append(replace(current, revision=current.revision + 1, status=status))
+
+
+class MemorySnapshot:
+    """One consistent set of approvals, content revisions and source access decisions."""
+
+    def __init__(self):
+        self.contents = {}
+        self.latest = {}
+        self.bindings = {}
+        self.sources = {}
+        self.grants = {}
+        self.restorations = set()
+        self.approvals = {}
+        self.validity = {}
+
+    def content(self, item):
+        current = self.latest.get(item.memory_id)
+        if current and current.revision == item.revision:
+            if current.content_hash != item.content_hash:
+                raise DomainMemoryStoreConflict("content revision is bound to another hash")
+            return current
+        if item.revision != (current.revision + 1 if current else 1) or item.supersedes_revision != (current.revision if current else None):
+            raise DomainMemoryStoreConflict("content revisions must be contiguous and superseding")
+        self.contents[item.memory_id, item.revision] = self.latest[item.memory_id] = item
+
+    def binding(self, item):
+        current = self.bindings.get(item.binding_ref)
+        if current and current != item:
+            raise DomainMemoryStoreConflict("source binding identity was reused")
+        self.bindings[item.binding_ref] = item
+        return current
+
+    def source_validity(self, item):
+        binding = self.bindings.get(item.binding_ref)
+        if binding is None:
+            raise DomainMemoryStoreConflict("source validity references an unknown binding")
+        if binding.source_tombstone_ref is not None and item.state == "valid":
+            raise DomainMemoryStoreConflict("a tombstoned source cannot become valid")
+        current = self.sources.get(item.binding_ref)
+        if current:
+            if current == item:
+                return current
+            if item.validity_revision != current.validity_revision + 1 or item.control_sequence <= current.control_sequence:
+                raise DomainMemoryStoreConflict("source validity revisions must be contiguous and monotonic")
+            if current.state != "valid" or item.state == "valid":
+                raise DomainMemoryStoreConflict("source access cannot be silently restored")
+        elif (item.validity_revision, item.control_sequence, item.state) != (1, 1, "valid"):
+            raise DomainMemoryStoreConflict("source access must begin with a valid grant")
+        self.sources[item.binding_ref] = item
+
+    def approve(self, item):
+        content = self.contents.get((item.memory_id, item.content_revision))
+        if content is None or content.content_hash != item.content_hash or not content.scope.exact_match(item.scope):
+            raise DomainMemoryStoreConflict("approval is not bound to the exact content revision")
+        existing = self.grants.get(item.approval_ref)
+        if existing:
+            if existing != item:
+                raise DomainMemoryStoreConflict("approval identity was reused")
+            return existing
+        current = self.approvals.get(item.memory_id)
+        expected = current.approval_ref if current else None
+        sequence = current.grant_control_sequence + 1 if current else 1
+        if (item.expected_current_approval_ref, item.supersedes_approval_ref, item.grant_control_sequence) != (expected, expected, sequence):
+            raise DomainMemoryStoreConflict("approval CAS or grant sequence failed")
+        self.grants[item.approval_ref] = self.approvals[item.memory_id] = item
+
+    def update_validity(self, item):
+        approval = self.grants.get(item.approval_ref)
+        if approval is None or approval.memory_id != item.memory_id or approval.content_revision != item.content_revision:
+            raise DomainMemoryStoreConflict("validity is not bound to its approval")
+        if item.control_sequence != approval.grant_control_sequence:
+            raise DomainMemoryStoreConflict("validity control sequence does not match approval")
+        current = self.validity.get(item.approval_ref)
+        if current == item:
+            return current
+        if item.validity_revision != (current.validity_revision + 1 if current else 1):
+            raise DomainMemoryStoreConflict("validity revisions must be contiguous")
+        if current and (current.state != "active" or item.state == "active"):
+            raise DomainMemoryStoreConflict("validity cannot be restored in place")
+        if item.state == "active" and self.approvals.get(item.memory_id) != approval:
+            raise DomainMemoryStoreConflict("only the current approval may become active")
+        if item.state == "active" and approval.supersedes_approval_ref:
+            self.restorations.update((item.memory_id, ref) for ref in item.evidence_refs)
+        self.validity[item.approval_ref] = item
+
+    def latest_validity(self, memory_id):
+        grant = self.approvals.get(memory_id)
+        return self.validity.get(grant.approval_ref) if grant else None
+
+    def current_validity(self, memory_id):
+        latest = self.latest_validity(memory_id)
+        return latest if latest and latest.state == "active" else None
+
+    def approved_contents(self, *, active_only=False):
+        return tuple(self.contents[key, self.approvals[key].content_revision] for key in sorted(self.approvals)
+                     if not active_only or self.current_validity(key))
+
+
+class DomainMemoryStore(ScopedJournal):
+    """A single explicit scope's content, access, approval, and validity journal."""
+
+    name = "domain-memory"
+    limit = 16 * 1024 * 1024
+    error = DomainMemoryStoreError
+    _handlers = {
+        "memory_content": (DomainMemoryContentRevision, MemorySnapshot.content),
+        "source_access_binding": (SourceAccessBinding, MemorySnapshot.binding),
+        "source_access_validity": (SourceAccessValidityRecord, MemorySnapshot.source_validity),
+        "memory_approval": (DomainMemoryApprovalRecord, MemorySnapshot.approve),
+        "memory_validity": (DomainMemoryValidityRecord, MemorySnapshot.update_validity),
+    }
+    records = {kind: model for kind, (model, _) in _handlers.items()}
+
+    def _read_locked(self, directory):
+        snapshot = MemorySnapshot()
+        for kind, item in self._events(directory):
+            self._handlers[kind][1](snapshot, item)
+        return snapshot
+
+    @contextmanager
+    def transaction(self):
+        with self._locked_directory() as directory:
+            snapshot = self._read_locked(directory)
+
+            def append(*events):
+                pending = []
+                for kind, item in events:
+                    if not isinstance(item, self.records[kind]) or hasattr(item, "scope") and not item.scope.exact_match(self.scope):
+                        raise DomainMemoryStoreError(f"{kind} type or scope does not match the store")
+                    existing = self._handlers[kind][1](snapshot, item)
+                    if existing is None:
+                        pending.append((kind, item))
+                if pending:
+                    self._publish_locked(directory, pending)
+                if len(events) == 1:
+                    return existing if existing is not None else item
+
+            yield snapshot, append
+
+    def _append(self, kind, item):
+        with self.transaction() as (_, append):
+            return append((kind, item))
+
+    def append_content(self, content: DomainMemoryContentRevision) -> DomainMemoryContentRevision:
+        return self._append("memory_content", content)
+
+    def append_binding(self, binding: SourceAccessBinding) -> SourceAccessBinding:
+        return self._append("source_access_binding", binding)
+
+    def append_source_validity(self, validity: SourceAccessValidityRecord) -> SourceAccessValidityRecord:
+        return self._append("source_access_validity", validity)
+
+    def append_approval(self, approval: DomainMemoryApprovalRecord) -> DomainMemoryApprovalRecord:
+        return self._append("memory_approval", approval)
+
+    def append_validity(self, validity: DomainMemoryValidityRecord) -> DomainMemoryValidityRecord:
+        return self._append("memory_validity", validity)
+
+    def snapshot(self) -> MemorySnapshot:
+        return self._read()
+
+    def get_content(self, memory_id: str, revision: int) -> DomainMemoryContentRevision:
+        return self.snapshot().contents[memory_id, revision]
+
+    def list_content(self) -> tuple[DomainMemoryContentRevision, ...]:
+        return tuple(self.snapshot().contents.values())
+
+    def list_bindings(self) -> tuple[SourceAccessBinding, ...]:
+        return tuple(self.snapshot().bindings.values())
+
+    def current_source_validity(self, binding_ref: str) -> SourceAccessValidityRecord | None:
+        return self.snapshot().sources.get(binding_ref)
+
+    def current_approval(self, memory_id: str) -> DomainMemoryApprovalRecord | None:
+        return self.snapshot().approvals.get(memory_id)
+
+    def current_validity(self, memory_id: str) -> DomainMemoryValidityRecord | None:
+        return self.snapshot().current_validity(memory_id)
+
+    def latest_validity(self, memory_id: str) -> DomainMemoryValidityRecord | None:
+        return self.snapshot().latest_validity(memory_id)
+
+    def active_contents(self) -> tuple[DomainMemoryContentRevision, ...]:
+        return self.snapshot().approved_contents(active_only=True)
 
 
 __all__ = ["DomainMemoryStore", "DomainMemoryStoreConflict", "DomainMemoryStoreError"]

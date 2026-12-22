@@ -1,0 +1,110 @@
+{
+ "handoff_id": "2026-12-12-v192-dispatch-recovery",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-dispatch-recovery.md",
+ "integration_branch": "codex/v192-agent-reliability",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "V1",
+   "lane": "V1",
+   "priority": "P0",
+   "title": "Keep B02 findings and a reversible compressed full table",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-11-20-v1.9.2-inference-sim-results.md",
+    "docs/superpowers/evaluations/2026-11-20-v1.9.2-inference-sim-results.md.gz"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-20-v1.9.2-inference-sim-results.md.gz && test -s docs/superpowers/evaluations/2026-11-20-v1.9.2-inference-sim-results.md"
+    }
+   ]
+  },
+  {
+   "id": "V2",
+   "lane": "V2",
+   "priority": "P0",
+   "title": "Separate invalid forms from execution failures and locate missing step fields",
+   "allowed_paths": [
+    "backend/workbench/agent/tool_batches.py",
+    "backend/workbench/agent/tools.py",
+    "backend/workbench/agent/progressive.py",
+    "backend/workbench/agent/refusal_workflow.py",
+    "backend/workbench/agent/contract_help.py",
+    "tests/test_dispatch_recovery.py",
+    "tests/test_v192_agent_recovery_counts_effects.py",
+    "tests/test_progressive_disclosure.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s tests/test_dispatch_recovery.py && git diff --check 221d1b46 HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "V3",
+   "lane": "V3",
+   "priority": "P0",
+   "title": "Verify outbound guidance and scoped refusal accounting",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-dispatch-recovery.md"
+   ],
+   "depends_on": [
+    "V1",
+    "V2"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-dispatch-recovery.md && git diff --check 221d1b46 HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "V1": {
+   "status": "done",
+   "commits": [
+    "6f456e06"
+   ]
+  },
+  "V2": {
+   "status": "done",
+   "commits": [
+    "7fb13811"
+   ]
+  },
+  "V3": {
+   "status": "done",
+   "commits": [
+    "d835432c"
+   ]
+  }
+ },
+ "baseline": "221d1b46f6052a4f73de9dc87b1cab212d7b60b6"
+}

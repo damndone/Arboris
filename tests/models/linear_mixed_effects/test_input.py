@@ -15,6 +15,36 @@ from workbench.engine.packs.linear_mixed_effects.input import (
 ROOT = Path(__file__).parents[2] / "fixtures" / "models" / "linear_mixed_effects"
 
 
+def _prepare_with_slope(frame):
+    return prepare_lmm_input(
+        frame,
+        outcome="score",
+        controls=["baseline_score"],
+        options={
+ "subject_id": "participant_id",
+ "time": "week",
+ "group": "arm",
+ "fit_method": "reml",
+ "random_slope": True,
+        },
+    )
+
+
+def _prepare_intercept(frame):
+    return prepare_lmm_input(
+        frame,
+        outcome="score",
+        controls=[],
+        options={
+ "subject_id": "participant_id",
+ "time": "week",
+ "group": "arm",
+ "fit_method": "reml",
+ "random_slope": False,
+        },
+    )
+
+
 def test_formula_uses_quoted_columns_and_the_locked_group_time_interaction() -> None:
     assert build_lmm_formula(
         outcome="score",
@@ -32,18 +62,7 @@ def test_complete_case_filter_keeps_subject_identity_and_counts_exclusions() -> 
     frame = pd.read_csv(ROOT / "known_truth.csv")
     frame.loc[0, "baseline_score"] = None
 
-    prepared = prepare_lmm_input(
-        frame,
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-    )
+    prepared = _prepare_with_slope(frame)
 
     assert len(prepared.frame) == 479
     assert prepared.exclusion_counts == {"baseline_score": 1}
@@ -54,18 +73,7 @@ def test_complete_case_filter_keeps_subject_identity_and_counts_exclusions() -> 
 def test_prepared_input_exposes_locked_fixed_and_random_effects_facts() -> None:
     frame = pd.read_csv(ROOT / "known_truth.csv")
 
-    prepared = prepare_lmm_input(
-        frame,
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-    )
+    prepared = _prepare_with_slope(frame)
 
     assert prepared.formula == (
         "Q('score') ~ C(Q('arm'), Treatment(reference='control')) * Q('week') "
@@ -107,18 +115,7 @@ def test_binary_numeric_group_uses_numeric_reference_in_the_formula() -> None:
     frame = pd.read_csv(ROOT / "known_truth.csv")
     frame["arm"] = frame["arm"].map({"control": 0, "treated": 1})
 
-    prepared = prepare_lmm_input(
-        frame,
-        outcome="score",
-        controls=[],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": False,
-        },
-    )
+    prepared = _prepare_intercept(frame)
 
     assert prepared.reference_group == "0"
     assert prepared.comparison_group == "1"
@@ -130,18 +127,7 @@ def test_null_subject_blocks_before_complete_case_filter() -> None:
     frame.loc[0, "participant_id"] = None
 
     with pytest.raises(LmmInputError, match="LMM_SUBJECT_ID_MISSING") as error:
-        prepare_lmm_input(
-            frame,
-            outcome="score",
-            controls=[],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": False,
-            },
-        )
+        _prepare_intercept(frame)
     assert error.value.code == "LMM_SUBJECT_ID_MISSING"
 
 
@@ -151,18 +137,7 @@ def test_non_numeric_time_blocks_before_fit() -> None:
     frame.loc[0, "week"] = "not-a-number"
 
     with pytest.raises(LmmInputError, match="LMM_TIME_NOT_NUMERIC") as error:
-        prepare_lmm_input(
-            frame,
-            outcome="score",
-            controls=[],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": False,
-            },
-        )
+        _prepare_intercept(frame)
 
     assert error.value.code == "LMM_TIME_NOT_NUMERIC"
 
@@ -172,18 +147,7 @@ def test_non_binary_group_blocks_before_fit() -> None:
     frame.loc[0, "arm"] = "third"
 
     with pytest.raises(LmmInputError, match="LMM_GROUP_NOT_BINARY") as error:
-        prepare_lmm_input(
-            frame,
-            outcome="score",
-            controls=[],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": False,
-            },
-        )
+        _prepare_intercept(frame)
 
     assert error.value.code == "LMM_GROUP_NOT_BINARY"
 
@@ -193,18 +157,7 @@ def test_group_that_varies_within_subject_blocks_before_fit() -> None:
     frame.loc[1, "arm"] = "treated"
 
     with pytest.raises(LmmInputError, match="LMM_GROUP_VARIES_WITHIN_SUBJECT") as error:
-        prepare_lmm_input(
-            frame,
-            outcome="score",
-            controls=[],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": False,
-            },
-        )
+        _prepare_intercept(frame)
 
     assert error.value.code == "LMM_GROUP_VARIES_WITHIN_SUBJECT"
 
@@ -216,18 +169,7 @@ def test_fewer_than_four_retained_subjects_blocks_before_fit() -> None:
     with pytest.raises(
         LmmInputError, match="LMM_INSUFFICIENT_REPEATED_OBSERVATIONS"
     ) as error:
-        prepare_lmm_input(
-            frame,
-            outcome="score",
-            controls=[],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": False,
-            },
-        )
+        _prepare_intercept(frame)
 
     assert error.value.code == "LMM_INSUFFICIENT_REPEATED_OBSERVATIONS"
 
@@ -238,18 +180,7 @@ def test_single_observation_per_subject_blocks_before_fit() -> None:
     with pytest.raises(
         LmmInputError, match="LMM_INSUFFICIENT_REPEATED_OBSERVATIONS"
     ) as error:
-        prepare_lmm_input(
-            frame,
-            outcome="score",
-            controls=[],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": False,
-            },
-        )
+        _prepare_intercept(frame)
 
     assert error.value.code == "LMM_INSUFFICIENT_REPEATED_OBSERVATIONS"
 
@@ -260,18 +191,7 @@ def test_random_slope_requires_time_to_vary_within_every_subject() -> None:
     with pytest.raises(
         LmmInputError, match="LMM_INVALID_RANDOM_SLOPE_CONFIGURATION"
     ) as error:
-        prepare_lmm_input(
-            frame,
-            outcome="score",
-            controls=["baseline_score"],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": True,
-            },
-        )
+        _prepare_with_slope(frame)
 
     assert error.value.code == "LMM_INVALID_RANDOM_SLOPE_CONFIGURATION"
 
@@ -302,18 +222,7 @@ def test_non_numeric_outcome_fails_closed_before_formula_construction() -> None:
     frame.loc[0, "score"] = "not-a-number"
 
     with pytest.raises(LmmInputError, match="LMM_INVALID_CONFIGURATION") as error:
-        prepare_lmm_input(
-            frame,
-            outcome="score",
-            controls=[],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": False,
-            },
-        )
+        _prepare_intercept(frame)
 
     assert error.value.code == "LMM_INVALID_CONFIGURATION"
 
@@ -364,15 +273,16 @@ def test_missing_subject_column_blocks_instead_of_filtering() -> None:
     frame = pd.read_csv(ROOT / "missing_subject_id.csv")
 
     with pytest.raises(LmmInputError, match="LMM_SUBJECT_ID_MISSING"):
-        prepare_lmm_input(
-            frame,
-            outcome="score",
-            controls=[],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": False,
-            },
-        )
+        _prepare_intercept(frame)
+
+
+def test_a_control_that_repeats_a_structural_column_is_told_what_the_model_already_estimates() -> None:
+    frame = pd.read_csv(ROOT / "known_truth.csv")
+    options = {"subject_id": "participant_id", "time": "week", "group": "arm", "fit_method": "reml",
+               "random_slope": False}
+
+    with pytest.raises(LmmInputError, match="LMM_INVALID_CONFIGURATION") as error:
+        prepare_lmm_input(frame, outcome="score", controls=["week"], options=options)
+
+    assert "already estimates 'arm', 'week' and their interaction" in str(error.value)
+    assert error.value.evidence == {"column": "week"}

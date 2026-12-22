@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from threading import RLock
+
 from .dependency_contract import BundleAdmission
 from .contracts import _digest
+
+
+Publish = Callable[[BundleAdmission, tuple[BundleAdmission, ...]], BundleAdmission]
 
 
 class AdmissionError(ValueError):
@@ -12,9 +18,12 @@ class AdmissionError(ValueError):
 
 class BundleAdmissionController:
     def __init__(self) -> None:
+        self._lock = RLock()
         self._history: dict[str, list[BundleAdmission]] = {}
 
-    def quarantine(self, *, bundle_ref: str) -> BundleAdmission:
+    def quarantine(
+        self, *, bundle_ref: str, publish: Publish | None = None,
+    ) -> BundleAdmission:
         bundle_ref = _digest(bundle_ref, "bundle_ref")
         if self._history.get(bundle_ref):
             raise AdmissionError("bundle already has an admission history")
@@ -25,10 +34,13 @@ class BundleAdmissionController:
                 scope="project",
                 validity_ref=bundle_ref,
                 reason_code="quarantine_created",
-            )
+            ),
+            publish,
         )
 
-    def mark_validated(self, *, bundle_ref: str, validation_ref: str) -> BundleAdmission:
+    def mark_validated(
+        self, *, bundle_ref: str, validation_ref: str, publish: Publish | None = None,
+    ) -> BundleAdmission:
         latest = self._latest(bundle_ref)
         if latest.status != "quarantined":
             raise AdmissionError("only quarantined bundles can be validated")
@@ -39,10 +51,13 @@ class BundleAdmissionController:
                 scope=latest.scope,
                 validity_ref=_digest(validation_ref, "validation_ref"),
                 reason_code="offline_validation_passed",
-            )
+            ),
+            publish,
         )
 
-    def admit(self, *, bundle_ref: str, scope: str, validity_ref: str) -> BundleAdmission:
+    def admit(
+        self, *, bundle_ref: str, scope: str, validity_ref: str, publish: Publish | None = None,
+    ) -> BundleAdmission:
         latest = self._latest(bundle_ref)
         if latest.status != "validated":
             raise AdmissionError("only validated bundles can be admitted")
@@ -53,10 +68,13 @@ class BundleAdmissionController:
                 scope=scope,
                 validity_ref=validity_ref,
                 reason_code="scope_admission_granted",
-            )
+            ),
+            publish,
         )
 
-    def revoke(self, *, bundle_ref: str, validity_ref: str) -> BundleAdmission:
+    def revoke(
+        self, *, bundle_ref: str, validity_ref: str, publish: Publish | None = None,
+    ) -> BundleAdmission:
         latest = self._latest(bundle_ref)
         if latest.status in {"revoked", "rejected"}:
             raise AdmissionError("bundle is already terminal")
@@ -67,7 +85,8 @@ class BundleAdmissionController:
                 scope=latest.scope,
                 validity_ref=validity_ref,
                 reason_code="admission_revoked",
-            )
+            ),
+            publish,
         )
 
     def history(self, bundle_ref: str) -> tuple[BundleAdmission, ...]:
@@ -104,10 +123,11 @@ class BundleAdmissionController:
                 raise AdmissionError(
                     f"invalid persisted transition {previous.status} -> {current.status}"
                 )
-        existing = self._history.get(bundle_ref)
-        if existing is not None and tuple(existing) != records:
-            raise AdmissionError("bundle admission history is already bound differently")
-        self._history[bundle_ref] = list(records)
+        with self._lock:
+            existing = self._history.get(bundle_ref)
+            if existing is not None and tuple(existing) != records:
+                raise AdmissionError("bundle admission history is already bound differently")
+            self._history[bundle_ref] = list(records)
 
     def _latest(self, bundle_ref: str) -> BundleAdmission:
         reference = _digest(bundle_ref, "bundle_ref")
@@ -116,9 +136,13 @@ class BundleAdmissionController:
         except (KeyError, IndexError) as error:
             raise AdmissionError("bundle is not quarantined") from error
 
-    def _append(self, record: BundleAdmission) -> BundleAdmission:
-        self._history.setdefault(record.bundle_ref, []).append(record)
-        return record
+    def _append(self, record: BundleAdmission, publish: Publish | None) -> BundleAdmission:
+        with self._lock:
+            history = self._history.setdefault(record.bundle_ref, [])
+            if publish is not None and publish(record, tuple(history)) != record:
+                raise AdmissionError("the persisted decision changed")
+            history.append(record)
+            return record
 
 
 __all__ = ["AdmissionError", "BundleAdmissionController"]

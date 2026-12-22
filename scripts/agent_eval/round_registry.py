@@ -7,7 +7,9 @@ nothing asked what each round could change. A round now registers in
 - a round without a reason (what changed since the compared round, and which result it can move);
 - a round without a compared round (``none`` only for the first round of a question);
 - a repeat of an identical round (same product tree, tasks, mode, suite, model and replay source)
-  unless ``--repeat-reason`` says why the repeat can tell something new;
+  that left a result (a task ``record.json`` under its ``out``) unless ``--repeat-reason`` says why the
+  repeat can tell something new; an attempt stopped before any task finished has no result to reuse, so
+  it does not block its own rerun;
 - a paid route (any CNY budget) without ``--paid-approval`` quoting the user's request for it;
 - a live round (any route but replay; the sealed held-out suite has its own admission) that names neither a
   fixed retest panel (``--panel``, scripts/agent_eval/retest_panels.py) nor ``--exploratory-reason``
@@ -17,8 +19,10 @@ nothing asked what each round could change. A round now registers in
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -53,6 +57,18 @@ def add_registry_arguments(parser: argparse.ArgumentParser) -> None:
                         help="why this live round runs outside a panel; it cannot be cited as progress")
 
 
+def product_diff(root: Path, paths: tuple[str, ...] = ("backend", "frontend")) -> str:
+    """Uncommitted product changes, new untracked files included, as one SHA-256."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False).stdout
+    digest = hashlib.sha256(git("diff", "HEAD", "--", *paths).encode())
+    for name in sorted(git("ls-files", "--others", "--exclude-standard", "--", *paths).splitlines()):
+        file = root / name
+        if file.is_file():
+            digest.update(f"\0{name}\0".encode() + hashlib.sha256(file.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def route_of(args: argparse.Namespace) -> str:
     if getattr(args, "replay_round", None) is not None:
         return "replay"
@@ -70,6 +86,15 @@ def _entries(registry: Path) -> list[dict]:
         return []
     with registry.open(encoding="utf-8") as handle:
         return [json.loads(line) for line in handle if line.strip()]
+
+
+def has_result(checkout: Path, entry: dict) -> bool:
+    """The round's output holds at least one finished task record."""
+    out = Path(str(entry.get("out") or ""))
+    if not str(out).strip() or str(out) == ".":
+        return True
+    out = out if out.is_absolute() else checkout / out
+    return any(out.glob("tasks/*/record.json")) or any(out.glob("*/tasks/*/record.json"))
 
 
 def _panel_fields(entry: dict, panel: str, panel_round: str, exploratory_reason: str) -> dict:
@@ -107,7 +132,8 @@ def register(checkout: Path, entry: dict, *, reason: str, compare_round: str,
     panel_fields = _panel_fields(entry, panel, panel_round, exploratory_reason)
     registry = checkout / REGISTRY
     identity = {key: entry.get(key) for key in IDENTITY}
-    earlier = [item for item in _entries(registry) if {key: item.get(key) for key in IDENTITY} == identity]
+    earlier = [item for item in _entries(registry)
+               if {key: item.get(key) for key in IDENTITY} == identity and has_result(checkout, item)]
     if earlier and len(repeat_reason.strip()) < MIN_REASON:
         raise RegistrationRefused(
             f"an identical round is already registered ({earlier[-1].get('out')}); reuse its result, or state "

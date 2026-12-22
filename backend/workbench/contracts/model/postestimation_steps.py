@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from ..common.field_semantics import CONFIDENCE, level_schema
+
 MODEL_REF = (
     "Model node to read, as shown in the graph (`model:logit_1`, or its forest key); "
     "the model must belong to `model_run_id`, or to the workflow's target run when that is omitted. "
@@ -19,6 +21,7 @@ MODEL_REF = (
 )
 MODEL_RUN = "Run that owns `model_ref`; omit it for the workflow's target run."
 LEVEL = "Confidence level, default 0.95."
+FIELD_SCHEMAS: Mapping[str, Mapping[str, object]] = {"level": {"type": "number", **level_schema(CONFIDENCE)}}
 
 # operation -> (summary, fields, required, field types)
 STEP_SHAPES: Mapping[str, tuple[str, Mapping[str, str], tuple[str, ...], Mapping[str, str]]] = {
@@ -84,6 +87,20 @@ STEP_SHAPES: Mapping[str, tuple[str, Mapping[str, str], tuple[str, ...], Mapping
             "model_ref": "string", "model_run_id": "string",
             "restricted_model_ref": "string", "restricted_model_run_id": "string",
         },
+    ),
+    "discrete_change": (
+        "Average the change in predicted response probability after adding a finite numeric "
+        "delta to one regressor on every observed estimation row of an unweighted binary Logit "
+        "model. Returns a paired probability difference and its delta-method standard error.",
+        {
+            "model_ref": MODEL_REF,
+            "model_run_id": MODEL_RUN,
+            "variable": "Raw numeric predictor entering the fitted model as a direct additive term.",
+            "delta": "Amount added to that predictor, in the source column's own units.",
+            "at": "Evaluation population: `observed_average` (default and only supported value).",
+        },
+        ("model_ref", "variable", "delta"),
+        {"model_ref": "string", "model_run_id": "string", "variable": "string", "delta": "number", "at": "string"},
     ),
     "margins": (
         "Marginal effects of regressors on the predicted outcome: averaged over the estimation "

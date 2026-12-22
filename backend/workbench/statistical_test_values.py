@@ -24,3 +24,6 @@ def _safe_float(value: Any) -> float | None:
     if not math.isfinite(parsed):
         return None
     return parsed
+
+
+finite_or_none = _safe_float

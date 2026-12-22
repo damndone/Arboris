@@ -53,6 +53,61 @@ def _findings(run_root: Path, kind: str) -> list[dict]:
 # A2b-1 -- a design that was never declared
 # ---------------------------------------------------------------------------
 
+def test_assignment_advice_reaches_the_saved_design_check(tmp_path):
+    frame = pd.DataFrame({"school": np.repeat(range(8), 8), "arm": np.repeat([0, 1], 32),
+                          "score": np.random.default_rng(2).normal(size=64)})
+    root = _run(tmp_path, "assignment", frame, model_type="ols", y="score", x=["arm"])
+    [item] = _findings(root, "possible_group_assignment")
+    assert item["column"] == "school" and "clustering standard errors by school" in item["message"]
+    assert "Was treatment assigned" in item["message"] and item["evidence"]["units"] == 8
+
+
+@pytest.mark.parametrize("smaller", [1, 3])
+@pytest.mark.parametrize("labels", [(0, 1), ("private_arm", "second_arm")])
+def test_group_assignment_counts_units_per_arm_independently_of_row_weights(smaller, labels):
+    from workbench.design_precheck import collect_design_findings
+
+    codes = np.repeat(range(6), [13, 3, 2, 4, 7, 5])
+    frame = pd.DataFrame({"site": codes, "arm": np.where(codes < smaller, labels[0], labels[1])})
+    [item] = collect_design_findings(frame.sample(frac=1, random_state=1),
+                                     declared={"assignment_col": "site", "treatment_column": "arm"})
+    assert item["evidence"]["units_per_arm"] == [smaller, 6 - smaller]
+    assert f"{smaller} and {6 - smaller}" in item["message"]
+    assert ("no within-arm replication" in item["message"]) == (smaller == 1)
+    assert "private_arm" not in str(item)
+
+
+@pytest.mark.parametrize("assignment,arm,expected", [
+    (["x", "x", "z", "z"], [1, 1, 0, 0], True),
+    (["x", "x", "z", "z"], [1, 0, 0, 0], False),
+    (["x", "x", "z", "z"], [1, None, 0, 0], False),
+    (["x", "x", "z", "z"], [1, 1, 1, 1], False),
+    (list("abcd"), [1, 1, 0, 0], False),
+])
+def test_assignment_requires_repeated_units_with_distinct_stable_arms(assignment, arm, expected):
+    from workbench.design_precheck import collect_design_findings
+
+    frame = pd.DataFrame({"unit": assignment, "arm": arm})
+    findings = collect_design_findings(frame, declared={"assignment_col": "unit", "treatment_column": "arm"})
+    assert bool(findings) == expected
+    if expected:
+        assert findings[0]["column"] == "unit" and findings[0]["evidence"]["indicator"] == "arm"
+
+
+@pytest.mark.parametrize("level,expected", [("site", True), ("absent", False), ("period", False)])
+def test_design_advice_uses_only_bound_assignment_levels(level, expected):
+    from workbench.design_advisor import advise_design
+
+    facts = {"source": {"run_id": "r", "node_ref": "n", "artifact_id": "a", "sha256": "1" * 64},
+             "model": {"outcome": "score"}, "panel": {"entity_col": "person", "time_col": "period"},
+             "dataset": {"row_count": 60, "columns": [{"name": c, "unique_count": k} for c, k in
+                         zip(["score", "person", "period", "site", "arm", "post"], [55, 15, 4, 5, 2, 2])]},
+             "design": {"outcome_type": "continuous", "kind": "panel", "treatment_timing": "common",
+                        "did_treat_col": "arm", "did_post_col": "post", "assignment_col": level}}
+    text = " ".join(advise_design(facts)["needs_confirmation"])
+    assert ("clustering standard errors by site" in text) == expected
+
+
 def test_undeclared_but_plausible_design_columns_are_raised(tmp_path):
     """The committed survey fixture, analysed as if it were a simple sample.
 
@@ -226,30 +281,22 @@ def test_every_quoted_number_exists_in_a_backend_artifact(tmp_path):
 # the Agent has to be able to reach this, or it may as well not exist
 # ---------------------------------------------------------------------------
 
-def test_the_agent_has_a_tool_that_reads_these_findings():
-    """v1.8.6 shipped code nothing called; v1.8.7 shipped a form nobody opened.
-
-    Producing an artifact no tool exposes would be the same mistake a third time.
-    Tool choice is name-driven in practice, so this is its own tool rather than a
-    field buried in a general context call.
-    """
+def _advisory_tool(project):
     from workbench.agent.context_tools import NodeOperationContextProvider
 
-    assert hasattr(NodeOperationContextProvider, "inspect_design_advisories")
+    provider = NodeOperationContextProvider(project)
+    assert hasattr(provider, "inspect_design_advisories")
+    [tool] = [t for t in provider.tool_definitions(session_id="s1", chain_id="c1")
+              if t.tool_id == "inspect_design_advisories"]
+    return tool
 
-    source = (
-        Path(__file__).parent.parent
-        / "backend/workbench/agent/context_tools_support/tool_specs.py"
-    ).read_text()
-    # The tool's static descriptor (id, schema, description) lives in tool_specs.py.
-    assert 'tool_id="inspect_design_advisories"' in source, (
-        "the method exists but no ToolDefinition exposes it to a model"
-    )
-    # The description has to carry the boundary, since that is all the model sees.
-    start = source.index('tool_id="inspect_design_advisories"')
-    window = source[start:start + 2600].lower()
-    assert "quote these values" in window or "quote these figures" in window
-    assert "never as a verdict" in window
+
+def test_the_agent_has_a_tool_that_reads_these_findings(tmp_path):
+    descriptor = _advisory_tool(tmp_path).descriptor()
+    assert descriptor["tool_id"] == "inspect_design_advisories"
+    description = descriptor["description"].lower()
+    assert "quote these values" in description or "quote these figures" in description
+    assert "never as a verdict" in description
 
 
 def test_the_advisory_tool_actually_returns_the_findings(tmp_path):
@@ -260,8 +307,6 @@ def test_the_advisory_tool_actually_returns_the_findings(tmp_path):
     import made every live call raise TypeError. A DeepSeek turn hit it twice and
     worked around it; nothing in the suite noticed, because nothing called it.
     """
-    from workbench.agent.context_tools import NodeOperationContextProvider
-
     frame = pd.read_csv(FIXTURES / "design.csv")
     source = tmp_path / "advisory_tool.csv"
     frame.to_csv(source, index=False)
@@ -279,12 +324,7 @@ def test_the_advisory_tool_actually_returns_the_findings(tmp_path):
     # argument to a two-argument helper. The handler is the path an Agent takes.
     from workbench.agent.tools import ToolContext
 
-    provider = NodeOperationContextProvider(project.root)
-    definition = next(
-        tool
-        for tool in provider.tool_definitions(session_id="s1", chain_id="c1")
-        if tool.tool_id == "inspect_design_advisories"
-    )
+    definition = _advisory_tool(project.root)
     payload = definition.handler(
         {
             "owner_run_id": run_id,

@@ -5,26 +5,16 @@ import json
 from pathlib import Path
 from typing import Any
 from ..agent.chains import ChainHeadConflict, ChainHeadUnavailable, ChainStore, ensure_chain_root
+from ..agent.context import latest_workbench_context
 from ..agent.context_tools import NodeOperationContextProvider
 from ..agent.context_tools import InspectNodeContextRequest
 from ..agent.events import AgentEventStream
 from ..agent.session import JsonlSessionRepository
 from ..api_errors import WorkbenchAPIError
+from ..repository.run_repository import require_project_root as _project_root
 from ..agent.protocol import MAIN_AGENT_PROTOCOL, ensure_current_global_protocol
 from ..lineage.node_index import NODE_INDEX_FILENAME
 from .agent_route_runtime import (MAX_CONTEXT_CHARS)
-
-def _project_root(raw: str) -> Path:
-    root = Path(raw).expanduser().resolve()
-    if not root.is_dir():
-        raise WorkbenchAPIError(
-            status_code=404,
-            code="PROJECT_NOT_FOUND",
-            message="Workbench project was not found.",
-            details={"project_root": str(root)},
-        )
-    return root
-
 
 def _stores(root: Path) -> tuple[JsonlSessionRepository, AgentEventStream]:
     # Design §10.1: all Agent-managed metadata (sessions, events, and later
@@ -308,16 +298,16 @@ def _refresh_main_context(
     told when); the newest one is last, and says it supersedes the others.
     """
 
+    if "genesis_draft" in packet:
+        from ..agent.genesis_upload import canonical_packet
+        packet = canonical_packet(repository.root.parent, packet)
     serialized, fingerprint = _context_serialized(packet)
     # Compare what the Agent was told, not the packet's declared fingerprint:
     # the panel derives that from family heads only, so a new run inside an
     # existing family left it unchanged while run_count and the active head moved.
-    latest = None
-    for entry in repository.get_branch(session_id):
-        payload = entry.payload
-        if entry.entry_type == "custom_message" and payload.get("name") == "workbench_context":
-            content = str(payload.get("content") or "")
-            latest = content.split("\n", 1)[1] if "\n" in content else content
+    branch = repository.get_branch(session_id, payload_entry_types=frozenset({"custom_message"}))
+    content = str(latest_workbench_context(branch).get("content") or "")
+    latest = content.split("\n", 1)[-1]
     if latest == serialized:
         return
     repository.append(

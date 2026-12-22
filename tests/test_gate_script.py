@@ -1,3 +1,4 @@
+import ast
 import os
 import shutil
 import subprocess
@@ -8,6 +9,27 @@ from pathlib import Path
 
 GATE_SCRIPT = Path(__file__).parents[1] / "scripts" / "gate.sh"
 VITE_CONFIG = Path(__file__).parents[1] / "frontend" / "vite.config.ts"
+
+
+def _script_import_closure(names: tuple[str, ...]) -> list[Path]:
+    """The named gate helpers and every module under scripts/ they import, transitively, as paths under scripts/."""
+    scripts = GATE_SCRIPT.parent
+    pending = [scripts / name for name in names]
+    found: dict[Path, None] = {}
+    while pending:
+        path = pending.pop()
+        if path in found:
+            continue
+        found[path] = None
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                modules = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
+            for module in modules:
+                candidate = scripts.joinpath(*module.split(".")).with_suffix(".py")
+                if candidate.is_file():
+                    pending.append(candidate)
+    return [path.relative_to(scripts) for path in found]
 
 
 def _write_executable(path: Path, source: str) -> None:
@@ -74,8 +96,10 @@ def _run_gate(
     (worktree / "scripts").mkdir(parents=True)
     (worktree / "frontend").mkdir()
     shutil.copy2(GATE_SCRIPT, worktree / "scripts" / "gate.sh")
-    for helper_name in ("gate_metrics.py", "evidence_identity.py", "storage_guard.py", "perf_host.py", "rules_sync.py"):
-        shutil.copy2(GATE_SCRIPT.with_name(helper_name), worktree / "scripts" / helper_name)
+    for helper in _script_import_closure(
+            ("gate_metrics.py", "evidence_identity.py", "storage_guard.py", "perf_host.py", "rules_sync.py")):
+        (worktree / "scripts" / helper).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(GATE_SCRIPT.parent / helper, worktree / "scripts" / helper)
     if storage_guard_exit:
         (worktree / "scripts/storage_guard.py").write_text(f"raise SystemExit({storage_guard_exit})\n")
     helper = GATE_SCRIPT.with_name("gate_lock.py")

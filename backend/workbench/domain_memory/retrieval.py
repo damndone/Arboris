@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import json
 from typing import Any, Literal
 
-from .contracts import ApplicabilityPredicate, ApplyMode, DomainMemoryContentRevision
+from .contracts import ApplicabilityPredicate, ApplyMode, DomainMemoryContentRevision, memory_time
 from .preferences import EffectiveDomainMemoryPreferences
 from .scope import MemoryScope
 from .store import DomainMemoryStore
@@ -115,10 +115,7 @@ def _predicate_matches(predicate: ApplicabilityPredicate, facts: Mapping[str, An
 
 
 def _valid_timestamp(value: str) -> datetime:
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (TypeError, ValueError) as error:
-        raise DomainMemoryRetrievalError("timestamp must be ISO-8601") from error
+    return memory_time(value, error=DomainMemoryRetrievalError)
 
 
 def _optional_vocabulary_version(value: str | None) -> str | None:
@@ -163,23 +160,24 @@ def retrieve_domain_memory(
         raise DomainMemoryRetrievalError("max_entries budget is invalid")
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or not 256 <= max_bytes <= 32768:
         raise DomainMemoryRetrievalError("max_bytes budget is invalid")
-    _valid_timestamp(now)
+    now_value = _valid_timestamp(now)
     vocabulary_version = _optional_vocabulary_version(vocabulary_version)
     retrieval_ref = "retrieval-" + preferences.preference_ref[:40]
     if not preferences.use:
         return DomainMemoryRetrieval(retrieval_ref, requester.scope_ref, "not_used", "DOMAIN_MEMORY_DISABLED", (), (), True, preferences.preference_ref)
     if not store.scope.can_read(requester):
         return DomainMemoryRetrieval(retrieval_ref, requester.scope_ref, "blocked", "DOMAIN_MEMORY_SCOPE_MISMATCH", (), (), True, preferences.preference_ref)
-    now_value = _valid_timestamp(now)
     omissions: list[RetrievalOmission] = []
     candidates: list[tuple[DomainMemoryContentRevision, tuple[str, ...], str, str]] = []
-    active = store.active_contents()
+    snapshot = store.snapshot()
+    active = snapshot.approved_contents(active_only=True)
     identities = {f"{item.memory_id}@{item.revision}" for item in active}
-    conflict_map = {
-        f"{item.memory_id}@{item.revision}": set(item.conflicts_with)
-        for item in active
-    }
-    bindings = {item.binding_ref: item for item in store.list_bindings()}
+    conflicts = set()
+    for item in active:
+        targets = identities.intersection(item.conflicts_with)
+        if targets:
+            conflicts.add(f"{item.memory_id}@{item.revision}")
+            conflicts.update(targets)
     for content in active:
         if content.scope.visibility_scope == "private" and content.scope.owner_id != requester.owner_id:
             omissions.append(RetrievalOmission(content.memory_id, content.revision, "scope_acl")); continue
@@ -194,8 +192,8 @@ def retrieve_domain_memory(
                 raise ValueError("vocabulary_mismatch")
             source_refs: list[str] = []
             for source in content.source_summary_refs:
-                binding = bindings.get(source.source_access_binding_ref)
-                validity = store.current_source_validity(source.source_access_binding_ref)
+                binding = snapshot.bindings.get(source.source_access_binding_ref)
+                validity = snapshot.sources.get(source.source_access_binding_ref)
                 if binding is None or validity is None or validity.state != "valid":
                     raise ValueError("source_access_unavailable")
                 if not binding.scope.can_read(requester) or not binding.scope.exact_match(content.scope):
@@ -205,18 +203,16 @@ def retrieve_domain_memory(
                 if binding.source_namespace_id != content.scope.namespace_id or binding.source_profile_id != content.scope.profile_id:
                     raise ValueError("source_namespace_mismatch")
                 source_refs.append(source.source_access_binding_ref)
+            apply_mode, apply_mode_reason = _effective_apply_mode(content, now_value)
         except ValueError as error:
             omissions.append(RetrievalOmission(content.memory_id, content.revision, str(error))); continue
         identity = f"{content.memory_id}@{content.revision}"
-        conflicts = (set(content.conflicts_with) & identities) | {
-            other_identity for other_identity, other_conflicts in conflict_map.items() if identity in other_conflicts
-        }
-        if conflicts:
+        if identity in conflicts:
             omissions.append(RetrievalOmission(content.memory_id, content.revision, "conflict")); continue
-        apply_mode, apply_mode_reason = _effective_apply_mode(content, now_value)
         candidates.append((content, tuple(source_refs), apply_mode, apply_mode_reason))
     candidates.sort(key=lambda item: (-len(item[0].applicability_predicates), item[0].memory_id, item[0].revision))
     selected: list[RetrievedMemoryHint] = []
+    entry_bytes = 2
     for content, source_refs, apply_mode, apply_mode_reason in candidates:
         if len(selected) >= max_entries:
             omissions.append(RetrievalOmission(content.memory_id, content.revision, "entry_budget")); continue
@@ -230,8 +226,11 @@ def retrieve_domain_memory(
             source_scope_ref=content.scope.scope_ref,
         )
         encoded = json.dumps(hint.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        if len(encoded) > max_bytes or (selected and len(json.dumps([item.to_dict() for item in selected], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")) + len(encoded) > max_bytes):
-            omissions.append(RetrievalOmission(content.memory_id, content.revision, "byte_budget")); continue
+        size = len(encoded) + int(bool(selected))
+        if entry_bytes + size > max_bytes:
+            omissions.append(RetrievalOmission(content.memory_id, content.revision, "byte_budget"))
+            continue
+        entry_bytes += size
         selected.append(hint)
     return DomainMemoryRetrieval(
         retrieval_ref=retrieval_ref, scope_ref=requester.scope_ref, outcome="used" if selected else "empty",

@@ -49,6 +49,7 @@ from typing import Any, Literal
 import pandas as pd
 
 from .artifacts import read_json, sha256_file, write_json
+from .data_operations.specs import DataOperationEffect, source_binding, validate_operation_source
 from .data_operations import (
     PreviewStatus,
     ALLOWED_OUTPUT_FORMATS,
@@ -60,7 +61,7 @@ from .data_operations import (
     _mark_downstream_invalidation,
     _read_frame,
     _schema_fingerprint,
-    _write_frame_artifact,
+    write_frame_artifact,
 )
 from .graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
 from .sandbox import (
@@ -104,10 +105,7 @@ class CodeExecuteSpecV1:
     operation_version: str = "v1"
 
     def __post_init__(self) -> None:
-        for field_name in ("source_run_id", "source_node_id", "source_artifact_id"):
-            value = getattr(self, field_name)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{field_name} must be a non-empty string")
+        validate_operation_source(self)
         if not isinstance(self.code, str) or not self.code.strip():
             raise ValueError("code must be a non-empty string")
         if len(self.code) > MAX_CODE_CHARS:
@@ -125,11 +123,7 @@ class CodeExecuteSpecV1:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "operation_id": self.operation_id,
-            "operation_version": self.operation_version,
-            "source_run_id": self.source_run_id,
-            "source_node_id": self.source_node_id,
-            "source_artifact_id": self.source_artifact_id,
+            **source_binding(self),
             "language": self.language,
             "code": self.code,
             "code_sha256": self.code_sha256,
@@ -172,15 +166,7 @@ class CodeExecutePreview:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "operation_id": self.spec.operation_id,
-            "operation_version": self.spec.operation_version,
-            "source_run_id": self.spec.source_run_id,
-            "source_node_id": self.spec.source_node_id,
-            "source_artifact_id": self.spec.source_artifact_id,
-            "language": self.spec.language,
-            "code": self.spec.code,
-            "code_sha256": self.spec.code_sha256,
-            "output_format": self.spec.output_format,
+            **self.spec.to_dict(),
             "source_sha256": self.source_sha256,
             "row_count_before": self.row_count_before,
             "row_count_after": self.row_count_after,
@@ -200,23 +186,8 @@ class CodeExecutePreview:
 
 
 @dataclass(frozen=True)
-class CodeExecuteEffect:
-    execution_key: str
-    artifact_id: str
-    artifact_path: str
-    recipe_artifact_id: str
-    recipe_path: str
-    child_node_id: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {
-            "execution_key": self.execution_key,
-            "artifact_id": self.artifact_id,
-            "artifact_path": self.artifact_path,
-            "recipe_artifact_id": self.recipe_artifact_id,
-            "recipe_path": self.recipe_path,
-            "child_node_id": self.child_node_id,
-        }
+class CodeExecuteEffect(DataOperationEffect):
+    pass
 
 
 @dataclass(frozen=True)
@@ -592,7 +563,7 @@ def apply_code_execute(
             "not a deterministic transform, so nothing was written"
         )
 
-    _write_frame_artifact(artifact_path, frame, spec.output_format)
+    write_frame_artifact(artifact_path, frame, spec.output_format)
 
     recipe = {
         "schema_version": "code-execute.v1",

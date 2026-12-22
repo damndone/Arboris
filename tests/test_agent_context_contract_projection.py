@@ -8,7 +8,8 @@ import json
 
 import pytest
 
-from tests.test_agent_context_tools import _load_provider_type, _write_project_run
+from tests.operation_request_fixtures import write_project_run as _write_project_run
+from workbench.agent.context_tools import NodeOperationContextProvider
 from workbench.agent import context as context_module
 from workbench.agent.context import ContextBuilder
 from workbench.agent.context_tools import InspectOperationContractRequest, InspectResultSummaryRequest
@@ -36,7 +37,7 @@ def _published_protocol(registry):
 def _fixture(tmp_path, operations, mutate=None, *, published=False):
     project = tmp_path / "project"
     _write_project_run(project)
-    provider = _load_provider_type()(project)
+    provider = NodeOperationContextProvider(project)
     registry = OperationRegistry()
     arguments = {"request_id": "contract", "owner_run_id": "run-a", "op_node_id": "model:ols_1",
                  "active_head_run_id": "run-a", "operation_id": "operation.multi_step",

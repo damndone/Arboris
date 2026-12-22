@@ -40,6 +40,8 @@ def create_run(project_root: Path, mode: str) -> Run:
     config_path = project_root / "config.yml"
     config = load_config(config_path)
     runs_root = project_root / "runs"
+    if runs_root.is_symlink():
+        raise ValueError("Use the project's own runs directory.")
     runs_root.mkdir(parents=True, exist_ok=True)
     while True:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")

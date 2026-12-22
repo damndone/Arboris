@@ -1,0 +1,159 @@
+{
+ "handoff_id": "2026-12-12-v192-research-lineage",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-research-lineage.md",
+ "integration_branch": "codex/v192-agent-alignment",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "C1",
+   "lane": "C1",
+   "priority": "P0",
+   "title": "Bind the terminal dataset of one explicit lineage and refuse unresolved siblings",
+   "allowed_paths": [
+    "backend/workbench/research_orchestration.py",
+    "tests/test_research_orchestration.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 615fe56f HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "C2",
+   "lane": "C2",
+   "priority": "P0",
+   "title": "Preflight derived inputs against their declared dependencies and retain direct role types",
+   "allowed_paths": [
+    "backend/workbench/agent/plan_preflight.py",
+    "backend/workbench/agent/workflow_contract_parts/graph.py",
+    "backend/workbench/agent/workflow_runtime_parts/inputs.py",
+    "tests/test_research_frame_handoff.py",
+    "tests/test_agent_plan_preflight.py"
+   ],
+   "depends_on": [
+    "C1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 615fe56f HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "C3",
+   "lane": "C3",
+   "priority": "P0",
+   "title": "Share bounded treatment sample validation without exposing observed values",
+   "allowed_paths": [
+    "backend/workbench/agent/p7_pack_adapters/handlers.py",
+    "backend/workbench/agent/p7_pack_adapters/models.py",
+    "backend/workbench/research_intents.py",
+    "tests/test_research_treatment.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "tests/test_p7_adoption_calls.py"
+   ],
+   "depends_on": [
+    "C1",
+    "C2"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 615fe56f HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "C4",
+   "lane": "C4",
+   "priority": "P0",
+   "title": "Verify compiled research submissions and compare previously explored tapes",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-research-lineage.md"
+   ],
+   "depends_on": [
+    "C1",
+    "C2",
+    "C3"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-research-lineage.md && git diff --check 615fe56f HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "C1": {
+   "status": "done",
+   "commits": [
+    "7b79081c"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_orchestration.py",
+     "reason": "Cover both reference orders, refused siblings and confirmed sample size."
+    }
+   ]
+  },
+  "C2": {
+   "status": "done",
+   "commits": [
+    "641601f7"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_frame_handoff.py",
+     "reason": "Verify a declared recipe through a summary with original types and typo rejection."
+    }
+   ]
+  },
+  "C3": {
+   "status": "done",
+   "commits": [
+    "dc79866e",
+    "a62a759a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_treatment.py",
+     "reason": "Require one complete sample check and private errors on direct and derived frames."
+    }
+   ]
+  },
+  "C4": {
+   "status": "done",
+   "commits": [
+    "5010cd15"
+   ]
+  }
+ },
+ "baseline": "615fe56fea198e3b08f0d854b0395dcb030da122"
+}

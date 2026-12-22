@@ -21,7 +21,7 @@ from ..agent.core import AgentCore
 from ..agent.events import AgentEventStream
 from ..agent.navigation import AgentNavigationProjector
 from ..agent.orchestrator import WorkbenchOrchestrator
-from ..agent.operation_requests import OperationRequest
+from ..contracts.common.envelope import OperationRequest
 from ..agent.session import JsonlSessionRepository
 from ..artifacts import read_json, write_json
 from ..events import get_event_manager

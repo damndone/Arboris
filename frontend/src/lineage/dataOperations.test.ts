@@ -184,7 +184,7 @@ describe("data column cast API", () => {
 });
 
 
-it.each([confirmDataColumnCast, confirmDataColumnsCast, confirmFeatureRecipe, confirmDataTransform])("binds every manual data confirmation to its source run", async confirm => {
+it.each([confirmDataColumnCast, confirmDataColumnsCast])("binds each cast session to its source run", async confirm => {
   const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response("{}", {status: 200})));
   vi.stubGlobal("fetch", fetchMock);
   for (const source_run_id of ["run-a", "run-b", "run-a"]) {
@@ -192,4 +192,14 @@ it.each([confirmDataColumnCast, confirmDataColumnsCast, confirmFeatureRecipe, co
   }
   const bodies = fetchMock.mock.calls.map(([, request]) => JSON.parse(request.body));
   expect(bodies.map(body => body.session_id)).toEqual(["agent_data_ui_run-a", "agent_data_ui_run-b", "agent_data_ui_run-a"]);
+});
+
+it.each([confirmFeatureRecipe, confirmDataTransform])("sends only the preview binding to a direct data confirmation", async confirm => {
+  const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
+  vi.stubGlobal("fetch", fetchMock);
+  for (const source_run_id of ["run-a", "run-b", "run-a"]) {
+    const binding = { source_run_id, source_node_id: "stage:source", source_artifact_id: "raw", preview_fingerprint: "fp" };
+    await confirm("/project", binding as never);
+    expect(JSON.parse(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][1].body)).toEqual(binding);
+  }
 });

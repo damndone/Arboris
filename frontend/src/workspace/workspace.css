@@ -180,6 +180,30 @@
   min-width: 0;
 }
 
+.ws-shell[data-narrow="true"] {
+  grid-template-columns: 0 minmax(0, 1fr) 0;
+}
+
+.ws-shell[data-narrow="true"] .ws-map {
+  grid-column: 2;
+}
+
+.ws-shell[data-narrow="true"][data-stage="open"]:not([data-map="none"]) {
+  grid-template-rows: auto minmax(0, 1fr) minmax(0, 2fr) auto;
+}
+
+.ws-shell[data-narrow="true"][data-stage="open"]:not([data-map="none"]) .ws-stage {
+  grid-row: 3;
+}
+
+.ws-shell[data-narrow="true"] .ws-bottom {
+  grid-row: -2;
+}
+
+.ws-shell[data-narrow="true"] .ws-stage {
+  padding-inline: var(--space-2);
+}
+
 /* Shared chrome controls */
 
 .ws-icon-button {
@@ -339,12 +363,9 @@
 }
 
 .ws-stage-host__tabs .detail-tabs__strip {
-  min-height: 42px;
   padding: 0 var(--space-2);
 }
 
-/* Regions that step aside: a folded map column, a closed stage. */
-.ws-map[hidden],
 .ws-stage[hidden] {
   display: none;
 }
@@ -356,8 +377,27 @@
   flex-direction: column;
 }
 
+.ws-map[hidden] {
+  grid-column: 1 / -1;
+}
+
+.ws-map[hidden],
 .ws-map__graph[hidden] {
-  display: none;
+  display: flex;
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+
+.ws-map__graph[hidden] * {
+  visibility: hidden !important;
+}
+
+.ws-map__graph .ln-canvas-flow {
+  min-width: 1px;
+  min-height: 1px;
 }
 
 /* Something is open but the stage was folded away: one click brings it back. */
@@ -379,6 +419,8 @@
   font-family: var(--font-sans);
   font-size: var(--text-ui);
 }
+
+.ws-shell > .ws-page__body { grid-column: 2; grid-row: 2 / 4; min-width: 0; }
 
 .ws-page__body {
   min-height: 0;
@@ -449,44 +491,6 @@
    with an edge; the open one is raised. */
 .ws-stage-host__tabs .detail-tabs__item {
   max-width: 240px;
-  border: var(--hairline) solid var(--separator);
-  border-radius: var(--radius-sm);
-  background: var(--bg-card-2);
-}
-
-.ws-stage-host__tabs .detail-tabs__item:hover {
-  background: var(--bg-elev);
-}
-
-.ws-stage-host__tabs .detail-tabs__item[data-active="true"] {
-  background: var(--bg-card);
-  border-color: var(--separator);
-  box-shadow: var(--shadow-1);
-}
-
-.ws-stage-host__tabs .detail-tabs__tab,
-.ws-stage-host__tabs .detail-tabs__close {
-  min-height: 0;
-  background: transparent;
-  color: var(--label-secondary);
-  font-size: var(--text-small);
-  font-weight: 500;
-}
-
-.ws-stage-host__tabs .detail-tabs__item[data-active="true"] .detail-tabs__tab,
-.ws-stage-host__tabs .detail-tabs__item[data-active="true"] .detail-tabs__close {
-  color: var(--label);
-  font-weight: 600;
-}
-
-.ws-stage-host__tabs .detail-tabs__item[data-active="true"] .detail-tabs__tab:hover,
-.ws-stage-host__tabs .detail-tabs__item[data-active="true"] .detail-tabs__close:hover {
-  color: var(--label);
-  background: var(--bg-elev);
-}
-
-.ws-stage-host__tabs .detail-tabs__close {
-  border-left: 0;
 }
 
 .ws-stage-host__tabs .detail-tabs__tab {
@@ -514,77 +518,6 @@
   background: transparent;
 }
 
-.ws-launcher {
-  width: min(64rem, 100%);
-  margin: 0 auto;
-  padding: var(--space-10) var(--space-6);
-  overflow: auto;
-}
-
-.ws-launcher__head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--space-4);
-  margin-bottom: var(--space-6);
-}
-
-.ws-launcher__title {
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 600;
-  letter-spacing: var(--tracking-tight);
-}
-
-.ws-launcher__lead {
-  margin: var(--space-1) 0 0;
-  color: var(--label-secondary);
-}
-
-.ws-launcher [data-testid="recent-projects-panel"] > li.panel {
-  padding: var(--space-4);
-  border: var(--hairline) solid var(--separator);
-  border-radius: var(--radius-lg);
-  background: var(--bg-card);
-  box-shadow: none;
-}
-
-.ws-launcher [data-testid="recent-projects-panel"] > li.panel > button:first-child {
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font-weight: 400;
-}
-
-.ws-launcher [data-testid="recent-projects-panel"] > li.panel > button:first-child strong {
-  display: block;
-  font-size: var(--text-section);
-  font-weight: 600;
-  color: var(--label);
-}
-
-.ws-launcher [data-testid="recent-projects-panel"] .mono {
-  margin-top: var(--space-1);
-  font-size: var(--text-caption);
-  color: var(--label-tertiary);
-  overflow-wrap: anywhere;
-}
-
-.ws-launcher [data-testid="recent-projects-panel"] .muted {
-  margin-top: var(--space-2);
-  font-size: var(--text-small);
-  color: var(--label-secondary);
-}
-
-.ws-launcher [data-testid^="recent-remove-"] {
-  min-height: 0;
-  height: 26px;
-  padding: 0 var(--space-2);
-  font-size: var(--text-small);
-  color: var(--label-secondary);
-}
-
 /* The outer shell steps aside for the workspace on every page it owns. */
 .workbench-shell.workbench-shell--workspace {
   padding: 0;
@@ -596,6 +529,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overflow: clip;
 }
 
 .workbench-shell.workbench-shell--workspace > .workbench-outlet {
@@ -603,6 +537,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
+  overflow: clip;
 }
 
 .workbench-shell.workbench-shell--workspace > .workbench-outlet > * {
@@ -654,6 +589,15 @@
 /* Not enough width for a document and a panel side by side: the panel goes below, so neither is crushed. */
 @container stage (max-width: 820px) {
   .ws-document-inspector { flex-direction: column; }
+  .ws-document-inspector > [data-collapsed="true"] {
+    align-self: center;
+    border-left: 0 !important;
+  }
+  .ws-document-inspector > [data-collapsed="true"] > button {
+    min-height: 28px !important;
+    padding: 0 6px !important;
+    transform: rotate(90deg);
+  }
   .ws-document-inspector > [data-testid="panel-host"]:not([data-active-kind="none"]):not([data-collapsed="true"]) {
     flex: 0 0 50% !important; width: 100% !important; max-width: none !important;
     border-left: 0 !important; border-top: 1px solid var(--separator);

@@ -6,8 +6,9 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
+from ..research_contracts import same_request
 from .canonical import sha256_canonical
 
 PacketStatus = Literal["pending", "complete", "blocked", "failed"]
@@ -97,8 +98,49 @@ def _require_non_empty_string(value: Any, field_name: str) -> None:
         raise ValueError(f"{field_name} must not be empty")
 
 
+class _PacketFields:
+    """An explicit wire order shared by serialization and strict reconstruction."""
+
+    _required: tuple[str, ...]
+    _optional: tuple[str, ...] = ()
+    _nested = MappingProxyType({})
+    _sequences = MappingProxyType({})
+    _mapping_name: str
+    _field_name: str
+
+    def to_dict(self) -> dict[str, Any]:
+        result = {}
+        for key in self._required + self._optional:
+            value = getattr(self, key)
+            if key in self._sequences:
+                result[key] = [item.to_dict() for item in value]
+            else:
+                result[key] = value.to_dict() if key in self._nested and value is not None else _thaw(value)
+        return result
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> Self:
+        if not isinstance(value, Mapping):
+            raise TypeError(f"{cls._mapping_name} must be a mapping")
+        extra = set(value) - set(cls._required) - set(cls._optional)
+        if extra:
+            raise ValueError(f"extra {cls._field_name} field(s): " + ", ".join(sorted(extra)))
+        missing = set(cls._required) - set(value)
+        if missing:
+            raise KeyError(f"missing {cls._field_name} field(s): " + ", ".join(sorted(missing)))
+        fields = dict(value)
+        for key, contract in cls._nested.items():
+            if fields[key] is not None:
+                fields[key] = contract.from_dict(fields[key])
+        for key, contract in cls._sequences.items():
+            if not isinstance(fields[key], (list, tuple)):
+                raise TypeError(f"{key} must be a list or tuple")
+            fields[key] = tuple(contract.from_dict(item) for item in fields[key])
+        return cls(**fields)
+
+
 @dataclass(frozen=True)
-class SourceRunContract:
+class SourceRunContract(_PacketFields):
     """The immutable source facts accepted by the v1.7.2 golden flow.
 
     This is deliberately a value object rather than a view over a run directory.  A
@@ -157,60 +199,15 @@ class SourceRunContract:
 
         return self.model
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "run_id": self.run_id,
-            "status": self.status,
-            "model": self.model,
-            "covariance": self.covariance,
-            "result_artifact": _thaw(self.result_artifact),
-            "run_inputs": _thaw(self.run_inputs),
-            "lineage": _thaw(self.lineage),
-            "contract_version": self.contract_version,
-            "result_ids": list(self.result_ids),
-            "primary_estimand": _thaw(self.primary_estimand),
-            "result_labels": _thaw(self.result_labels),
-            "dataset_schema": _thaw(self.dataset_schema),
-            "analysis_row_ids": list(self.analysis_row_ids),
-        }
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "SourceRunContract":
-        if not isinstance(value, Mapping):
-            raise TypeError("source run contract must be a mapping")
-        required = {
-            "run_id",
-            "status",
-            "model",
-            "covariance",
-            "result_artifact",
-            "run_inputs",
-            "lineage",
-            "contract_version",
-            "result_ids",
-        }
-        optional = {"primary_estimand", "result_labels", "dataset_schema", "analysis_row_ids"}
-        extra = set(value) - required - optional
-        if extra:
-            raise ValueError("extra source contract field(s): " + ", ".join(sorted(extra)))
-        missing = required - set(value)
-        if missing:
-            raise KeyError("missing source contract field(s): " + ", ".join(sorted(missing)))
-        return cls(
-            run_id=value["run_id"],
-            status=value["status"],
-            model=value["model"],
-            covariance=value["covariance"],
-            result_artifact=value["result_artifact"],
-            run_inputs=value["run_inputs"],
-            lineage=value["lineage"],
-            contract_version=value["contract_version"],
-            result_ids=value["result_ids"],
-            primary_estimand=value.get("primary_estimand"),
-            result_labels=value.get("result_labels", {}),
-            dataset_schema=value.get("dataset_schema", {}),
-            analysis_row_ids=value.get("analysis_row_ids", ()),
-        )
+    _required = (
+        "run_id", "status", "model", "covariance", "result_artifact", "run_inputs", "lineage",
+        "contract_version", "result_ids",
+    )
+    _optional = (
+        "primary_estimand", "result_labels", "dataset_schema", "analysis_row_ids",
+    )
+    _mapping_name = "source run contract"
+    _field_name = "source contract"
 
 
 @dataclass(frozen=True)
@@ -273,7 +270,7 @@ class ComparisonTarget:
 
 
 @dataclass(frozen=True)
-class SourceValidationResult:
+class SourceValidationResult(_PacketFields):
     valid: bool
     status: ValidationStatus
     severity: str
@@ -297,39 +294,15 @@ class SourceValidationResult:
         )
         object.__setattr__(self, "reason_codes", reason_codes)
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "valid": self.valid,
-            "status": self.status,
-            "severity": self.severity,
-            "code": self.code,
-            "evidence": _thaw(self.evidence),
-            "reason_codes": list(self.reason_codes),
-        }
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "SourceValidationResult":
-        if not isinstance(value, Mapping):
-            raise TypeError("source validation result must be a mapping")
-        required = {"valid", "status", "severity", "code", "evidence", "reason_codes"}
-        extra = set(value) - required
-        missing = required - set(value)
-        if extra:
-            raise ValueError("extra source validation field(s): " + ", ".join(sorted(extra)))
-        if missing:
-            raise KeyError("missing source validation field(s): " + ", ".join(sorted(missing)))
-        return cls(
-            valid=value["valid"],
-            status=value["status"],
-            severity=value["severity"],
-            code=value["code"],
-            evidence=value.get("evidence", {}),
-            reason_codes=value["reason_codes"],
-        )
+    _required = (
+        "valid", "status", "severity", "code", "evidence", "reason_codes",
+    )
+    _mapping_name = "source validation result"
+    _field_name = "source validation"
 
 
 @dataclass(frozen=True)
-class ClusterPreflightResult:
+class ClusterPreflightResult(_PacketFields):
     valid: bool
     status: ValidationStatus
     severity: str
@@ -378,73 +351,17 @@ class ClusterPreflightResult:
         )
         object.__setattr__(self, "reason_codes", reason_codes)
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "valid": self.valid,
-            "status": self.status,
-            "severity": self.severity,
-            "code": self.code,
-            "cluster_variable": self.cluster_variable,
-            "wire_field": self.wire_field,
-            "cluster_count": self.cluster_count,
-            "row_count": self.row_count,
-            "missing_count": self.missing_count,
-            "singleton_cluster_count": self.singleton_cluster_count,
-            "all_singleton_clusters": self.all_singleton_clusters,
-            "value_type": self.value_type,
-            "reason_codes": list(self.reason_codes),
-            "evidence": _thaw(self.evidence),
-            "invariants": _thaw(self.invariants),
-        }
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ClusterPreflightResult":
-        if not isinstance(value, Mapping):
-            raise TypeError("cluster preflight result must be a mapping")
-        required = {
-            "valid",
-            "status",
-            "severity",
-            "code",
-            "cluster_variable",
-            "wire_field",
-            "cluster_count",
-            "row_count",
-            "missing_count",
-            "singleton_cluster_count",
-            "all_singleton_clusters",
-            "value_type",
-            "reason_codes",
-            "evidence",
-            "invariants",
-        }
-        extra = set(value) - required
-        missing = required - set(value)
-        if extra:
-            raise ValueError("extra cluster preflight field(s): " + ", ".join(sorted(extra)))
-        if missing:
-            raise KeyError("missing cluster preflight field(s): " + ", ".join(sorted(missing)))
-        return cls(
-            valid=value["valid"],
-            status=value["status"],
-            severity=value["severity"],
-            code=value["code"],
-            cluster_variable=value["cluster_variable"],
-            wire_field=value.get("wire_field", "entity_col"),
-            cluster_count=value.get("cluster_count", 0),
-            row_count=value.get("row_count", 0),
-            missing_count=value.get("missing_count", 0),
-            singleton_cluster_count=value.get("singleton_cluster_count", 0),
-            all_singleton_clusters=value.get("all_singleton_clusters", False),
-            value_type=value.get("value_type"),
-            reason_codes=value["reason_codes"],
-            evidence=value.get("evidence", {}),
-            invariants=value.get("invariants", {}),
-        )
+    _required = (
+        "valid", "status", "severity", "code", "cluster_variable", "wire_field", "cluster_count",
+        "row_count", "missing_count", "singleton_cluster_count", "all_singleton_clusters",
+        "value_type", "reason_codes", "evidence", "invariants",
+    )
+    _mapping_name = "cluster preflight result"
+    _field_name = "cluster preflight"
 
 
 @dataclass(frozen=True)
-class IntentValidationResult:
+class IntentValidationResult(_PacketFields):
     valid: bool
     status: ValidationStatus
     severity: str
@@ -467,12 +384,7 @@ class IntentValidationResult:
             raise TypeError("valid must be a bool")
         if type(self.message) is not str:
             raise TypeError("message must be a string")
-        nested_contracts = {
-            "comparison_target": ComparisonTarget,
-            "source_validation": SourceValidationResult,
-            "cluster_preflight": ClusterPreflightResult,
-        }
-        for field_name, contract_type in nested_contracts.items():
+        for field_name, contract_type in self._nested.items():
             value = getattr(self, field_name)
             if value is not None and not isinstance(value, contract_type):
                 raise TypeError(f"{field_name} must be {contract_type.__name__} or None")
@@ -495,84 +407,18 @@ class IntentValidationResult:
         )
         object.__setattr__(self, "reason_codes", reason_codes)
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "valid": self.valid,
-            "status": self.status,
-            "severity": self.severity,
-            "code": self.code,
-            "action_id": self.action_id,
-            "operation_id": self.operation_id,
-            "canonical_patch": _thaw(self.canonical_patch),
-            "wire_patch": _thaw(self.wire_patch),
-            "comparison_target": self.comparison_target.to_dict() if self.comparison_target else None,
-            "source_validation": self.source_validation.to_dict() if self.source_validation else None,
-            "cluster_preflight": self.cluster_preflight.to_dict() if self.cluster_preflight else None,
-            "evidence": _thaw(self.evidence),
-            "invariants": _thaw(self.invariants),
-            "side_effects": _thaw(self.side_effects),
-            "reason_codes": list(self.reason_codes),
-            "message": self.message,
-        }
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "IntentValidationResult":
-        if not isinstance(value, Mapping):
-            raise TypeError("intent validation result must be a mapping")
-        required = {
-            "valid",
-            "status",
-            "severity",
-            "code",
-            "action_id",
-            "operation_id",
-            "canonical_patch",
-            "wire_patch",
-            "comparison_target",
-            "source_validation",
-            "cluster_preflight",
-            "evidence",
-            "invariants",
-            "side_effects",
-            "reason_codes",
-            "message",
-        }
-        extra = set(value) - required
-        missing = required - set(value)
-        if extra:
-            raise ValueError("extra intent validation field(s): " + ", ".join(sorted(extra)))
-        if missing:
-            raise KeyError("missing intent validation field(s): " + ", ".join(sorted(missing)))
-        return cls(
-            valid=value["valid"],
-            status=value["status"],
-            severity=value["severity"],
-            code=value["code"],
-            action_id=value["action_id"],
-            operation_id=value["operation_id"],
-            canonical_patch=value.get("canonical_patch", {}),
-            wire_patch=value.get("wire_patch", {}),
-            comparison_target=(
-                ComparisonTarget.from_dict(value["comparison_target"])
-                if value.get("comparison_target") is not None
-                else None
-            ),
-            source_validation=(
-                SourceValidationResult.from_dict(value["source_validation"])
-                if value.get("source_validation") is not None
-                else None
-            ),
-            cluster_preflight=(
-                ClusterPreflightResult.from_dict(value["cluster_preflight"])
-                if value.get("cluster_preflight") is not None
-                else None
-            ),
-            evidence=value.get("evidence", {}),
-            invariants=value.get("invariants", {}),
-            side_effects=value.get("side_effects", {}),
-            reason_codes=value["reason_codes"],
-            message=value.get("message", ""),
-        )
+    _required = (
+        "valid", "status", "severity", "code", "action_id", "operation_id", "canonical_patch",
+        "wire_patch", "comparison_target", "source_validation", "cluster_preflight", "evidence",
+        "invariants", "side_effects", "reason_codes", "message",
+    )
+    _mapping_name = "intent validation result"
+    _field_name = "intent validation"
+    _nested = MappingProxyType({
+        "comparison_target": ComparisonTarget,
+        "source_validation": SourceValidationResult,
+        "cluster_preflight": ClusterPreflightResult,
+    })
 
 
 ProposalRejection = IntentValidationResult
@@ -632,7 +478,7 @@ def _validate_envelope(
 
 
 @dataclass(frozen=True)
-class PacketEnvelope:
+class PacketEnvelope(_PacketFields):
     packet_type: str
     schema_version: str
     status: PacketStatus
@@ -680,66 +526,22 @@ class PacketEnvelope:
             )
         object.__setattr__(self, "reasons", tuple(self.reasons))
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "packet_type": self.packet_type,
-            "schema_version": self.schema_version,
-            "status": self.status,
-            "source": _thaw(self.source),
-            "child": _thaw(self.child),
-            "operation": _thaw(self.operation),
-            "execution": _thaw(self.execution),
-            "logical_key": self.logical_key,
-            "input_fingerprints": _thaw(self.input_fingerprints),
-            "policy_versions": _thaw(self.policy_versions),
-            "timestamps": _thaw(self.timestamps),
-            "reasons": list(self.reasons),
-            "payload": _thaw(self.payload),
-        }
+    _required = (
+        "packet_type", "schema_version", "status", "source", "child", "operation", "execution",
+        "logical_key", "input_fingerprints", "policy_versions", "timestamps", "reasons", "payload",
+    )
 
     @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "PacketEnvelope":
+    def from_dict(cls, value: Mapping[str, Any]) -> Self:
         if not isinstance(value, Mapping):
             raise TypeError("envelope must be a mapping")
-        required = (
-            "packet_type",
-            "schema_version",
-            "status",
-            "source",
-            "child",
-            "operation",
-            "execution",
-            "logical_key",
-            "input_fingerprints",
-            "policy_versions",
-            "timestamps",
-            "reasons",
-            "payload",
-        )
-        allowed = set(required)
-        extra = [key for key in value if key not in allowed]
+        extra = [key for key in value if key not in cls._required]
         if extra:
-            rendered = ", ".join(repr(key) for key in extra)
-            raise ValueError(f"extra envelope field(s): {rendered}")
-        missing = [field for field in required if field not in value]
+            raise ValueError("extra envelope field(s): " + ", ".join(repr(key) for key in extra))
+        missing = [name for name in cls._required if name not in value]
         if missing:
-            raise KeyError(f"missing envelope field(s): {', '.join(missing)}")
-
-        return cls(
-            packet_type=value["packet_type"],
-            schema_version=value["schema_version"],
-            status=value["status"],
-            source=value["source"],
-            child=value["child"],
-            operation=value["operation"],
-            execution=value["execution"],
-            logical_key=value["logical_key"],
-            input_fingerprints=value["input_fingerprints"],
-            policy_versions=value["policy_versions"],
-            timestamps=value["timestamps"],
-            reasons=value["reasons"],
-            payload=value["payload"],
-        )
+            raise KeyError("missing envelope field(s): " + ", ".join(missing))
+        return cls(**value)
 
 
 @dataclass(frozen=True)
@@ -816,11 +618,11 @@ def ensure_packet_idempotent(
         raise PacketConflictError("packet identity does not match")
     if existing.status == "pending":
         if incoming.status == "pending":
-            if existing.to_dict() == incoming.to_dict():
+            if same_request(existing.to_dict(), incoming.to_dict()):
                 return existing
             raise PacketConflictError("pending packet content conflicts")
         return incoming
-    if existing.to_dict() == incoming.to_dict():
+    if same_request(existing.to_dict(), incoming.to_dict()):
         return existing
     if existing.status in TERMINAL_PACKET_STATUSES:
         raise PacketConflictError(

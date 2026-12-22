@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from workbench.agent.numeric_grounding import check, correction_message, unverified_note
+from workbench.agent.numeric_grounding import check, unverified_note
 
 TOOL_RESULT = {
     "persisted_models": [
@@ -40,7 +40,7 @@ def test_comparing_groups_without_the_test_is_a_finding() -> None:
     findings = _comparisons("female 的教育回报 0.0812 比 male 的 0.0634 更高。")
     assert len(findings) == 1 and findings[0].text == "female, male"
     assert "0.0143" in findings[0].closest
-    assert "group-difference test" in correction_message(findings)
+    assert "group-difference test" in unverified_note(findings, "en")
     assert "组间差异检验" in unverified_note(findings, "zh")
 
 
@@ -70,4 +70,4 @@ def test_groups_of_a_by_group_test_without_a_difference_test_must_not_be_compare
     messages = [{"role": "tool", "name": "x", "content": json.dumps(_public_test_by_group(result))}]
     findings = [f for f in check("east 的效果显著（p = 0.0052），比 west 更强。", messages) if f.kind == "group_comparison"]
     assert findings and findings[0].closest == ()
-    assert "No group-difference test was run" in correction_message(findings)
+    assert "without citing the group-difference test" in unverified_note(findings, "en")

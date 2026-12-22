@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import io
 import json
@@ -12,25 +13,24 @@ import pandas as pd
 from scipy import stats
 from types import MappingProxyType
 from collections.abc import Mapping
-from contextlib import ExitStack
 import os
 import stat
 
-from ..artifacts import read_json
 from ..lineage.rerun_provenance import dataset_source
-from ..jsonl_store import read_jsonl
-from ..agent.workflow import WorkflowStep, WorkflowStepResult, WorkflowExecutionError
-from ..agent.postestimation_steps import _resolve_model_binding
-from ..config import load_config
+from ..jsonl_store import parse_jsonl
+from ..services.workflow import WorkflowStep, WorkflowStepResult, WorkflowExecutionError
+from ..postestimation.comparison_data import resolve_model_owner as _resolve_model_binding
+from ..config import load_config, parse_config
 from ..contracts.model.inference_kernel import kernel_relative_path, validate_inference_kernel
 from ..contracts.model.result_envelope_registry import declaration_for
+from ..contracts.model.result_versions import POISSON_HC0_POLICY, ResultVersionError, ResultVersions, VERSIONS_KEY
 from ..contracts.model.script_inputs import SCRIPT_INPUT_OPTION_BINDINGS
 from ..contracts.model.script_results import SCRIPT_RESULT_LAYOUTS, DEFAULT_SCRIPT_RESULT_LAYOUT
 from ..data_operation_registry import get_data_operation
 from ..data_operations import (_coerce_to_dtype, _schema_fingerprint, _schema_sidecar_path,
                                DataColumnCastSpecV1, DataColumnsCastSpecV1, DataCastItem)
-from ..graph_store import GraphStore
-from ..identity.root import open_validated_project_root
+from ..graph_store import GraphStore, graph_from_json
+from ..artifact_index import artifact_owner
 from ..ingestion import _read_frame as read_ingested_frame
 from ..lineage.hashing import dag_hash
 from ..postestimation.comparison_data import _bound_bytes, assert_completed_kernel, assert_lr_comparable
@@ -43,13 +43,9 @@ from ..survey.fields import DESIGN_FIELDS
 from ..tabular_io import read_table
 from .plan import ScriptPlan, ScriptSource, ScriptStep, ScriptSnapshot, ScriptExportRefusal
 from .result_snapshot import result_snapshot_binding, validate_result_snapshot, RESULT_SNAPSHOT_CONTRACT
-from .storage import _directory, _same
+from .storage import ScriptSourceReview, refuse
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}")
-
-
-def refuse(message):
-    raise ScriptExportRefusal("EXPORT_PROVENANCE_UNAVAILABLE", message)
 
 
 def _digest(raw):
@@ -94,17 +90,10 @@ def _schema_bytes(project, run_id, relative):
     if not parts or Path(relative).is_absolute() or any(part in {'.','..'} for part in parts):
         refuse('Invalid owner schema path')
     try:
-        with open_validated_project_root(project) as admission, ExitStack() as stack:
-            parents = []
-            def directory(parent,name):
-                fd = _directory(parent,name)
-                stack.callback(os.close,fd)
-                parents.append((parent,name,fd))
-                return fd
-            owner = directory(directory(admission.fd,'runs'),run_id)
-            parent = owner
+        with artifact_owner(project, run_id) as owner:
+            parent = owner.fd
             for name in parts[:-1]:
-                parent = directory(parent,name)
+                parent = owner.directory(parent, name)
             try:
                 fd = os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
             except FileNotFoundError:
@@ -115,13 +104,108 @@ def _schema_bytes(project, run_id, relative):
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                         refuse('Data schema must be a singly linked regular file')
                     raw = stream.read()
-            for parent,name,bound in parents:
-                _same(parent,name,bound)
             return raw
     except ScriptExportRefusal:
         raise
     except (OSError,ValueError) as exc:
         raise ScriptExportRefusal('EXPORT_PROVENANCE_UNAVAILABLE','Data schema cannot be read through its admitted owner directory') from exc
+
+
+@dataclass(frozen=True)
+class ScriptApprovalSources:
+    target_artifact_id: str
+    fingerprint: str
+    digests: Mapping[tuple[str, ...], str | None]
+
+
+def script_approval_sources(project: Path, run_id: str, target: str) -> ScriptApprovalSources:
+    """Bind owner metadata and registered input generations without reading observation files."""
+    project = Path(project).resolve()
+    pending = [(run_id, target)]
+    visited = set()
+    review = ScriptSourceReview()
+    review.document(("project", "config.yml"), project / "config.yml")
+    while pending:
+        owner, node_id = pending.pop()
+        if not isinstance(owner, str) or not _ID.fullmatch(owner) or owner in {".", ".."}:
+            refuse("Invalid script approval owner.")
+        if not isinstance(node_id, str) or not _ID.fullmatch(node_id):
+            refuse("Invalid script approval node.")
+        if (owner, node_id) in visited:
+            continue
+        visited.add((owner, node_id))
+        if len(visited) > 256:
+            refuse("Excessive script approval path.")
+        root = review.owned(project / "runs" / owner)
+        graph, inputs, records = review.owner(root)
+        if (owner, node_id) == (run_id, target):
+            target_artifact_id = review.target(root, target)
+        node = graph.get("nodes", {}).get(node_id, {})
+        select = partial(review.select, root, records)
+
+        if node_id.startswith("artifact:"):
+            file = select(artifact_id=node_id.removeprefix("artifact:"))
+            if file is None:
+                refuse("Post-estimation export target is unavailable.")
+            payload = json.loads(_bound_bytes(root, file))
+            source, result = payload["source"], payload["result"]
+            workflow = source["workflow_id"]
+            if not isinstance(workflow, str) or not _ID.fullmatch(workflow):
+                refuse("Invalid workflow identity for script approval.")
+            review.document(("workflow", workflow), project / "workbench" / "workflows" / (workflow + ".jsonl"))
+            model_owner = source["model_run_id"]
+            pending.extend([(model_owner, "model:" + source["model_artifact_id"]), (model_owner, source["node_ref"])])
+            if result.get("restricted_model_run_id"):
+                pending.append((result["restricted_model_run_id"], "model:" + result["restricted"]["model_id"]))
+        elif node_id.startswith("model:"):
+            if not node.get("payload_ref"):
+                refuse("Model export payload is unavailable.")
+            packet = select(path=node["payload_ref"])
+            select(path=kernel_relative_path(node_id.removeprefix("model:")))
+            select(path="diagnostic_summary.json")
+            family = (inputs.get("executed_payload") or inputs.get("form") or {}).get("model_type")
+            declaration = declaration_for(family)
+            if declaration:
+                for path in [declaration.evidence_document, *declaration.sidecars.values()]:
+                    if path:
+                        select(path=path)
+            layout = SCRIPT_RESULT_LAYOUTS.get(family, DEFAULT_SCRIPT_RESULT_LAYOUT)
+            if layout.reference_field:
+                if packet is None:
+                    refuse("Model export references are unavailable.")
+                references = json.loads(_bound_bytes(root, packet))[layout.reference_field]
+                for role, path in references.items():
+                    if path.endswith(".json"):
+                        select(path=path, artifact_id=role)
+            pending.append((owner, "stage:cleaned"))
+        elif node_id == "stage:raw":
+            for record in records:
+                if record.get("artifact_type") == "raw_data":
+                    select(artifact_id=record["artifact_id"])
+            bridge = dataset_source(inputs)
+            if bridge:
+                pending.append((bridge["source_run_id"], bridge["op_node_id"]))
+            elif inputs.get("rerun_of"):
+                pending.append((inputs["rerun_of"], "stage:raw"))
+        elif node_id == "stage:cleaned":
+            if node.get("payload_ref"):
+                select(path=node["payload_ref"], tabular=True)
+            select(artifact_id="cleaning_actions")
+            pending.append((owner, "stage:raw"))
+        elif node.get("payload_ref"):
+            select(path=node["payload_ref"], tabular=True)
+            pending.append((owner, node["parent_stage_id"]))
+            for annotation in node.get("annotations", ()):
+                if annotation.get("type") == "data_operation":
+                    path = select(path=annotation["recipe_path"])
+                    if path is None:
+                        refuse("Dataset export recipe is unavailable.")
+                    spec = json.loads(_bound_bytes(root, path)).get("spec", {})
+                    if spec.get("secondary_run_id"):
+                        pending.append((spec["secondary_run_id"], spec["secondary_node_id"]))
+    identity = [[*key, value, review.generations.get(key)] for key, value in sorted(review.digests.items())]
+    return ScriptApprovalSources(target_artifact_id, "script-export-v2:" + _digest(_json_bytes(identity)),
+                                 MappingProxyType(review.digests))
 
 
 @dataclass(frozen=True)
@@ -168,7 +252,7 @@ def _post_values(payload):
     return values
 
 
-def _export_covariance(executed, packet, form, kernel, layout, *, request_summary=None):
+def _export_covariance(executed, packet, form, kernel, layout, *, request_summary=None, version_receipt=None):
     from ..contracts.model.execution_profile import family_takes_covariance
 
     summary = request_summary or {}
@@ -189,6 +273,22 @@ def _export_covariance(executed, packet, form, kernel, layout, *, request_summar
     if transport_default_only:
         executed = {**executed, "covariance": None}
     covariance = executed.get("covariance") or packet.get('covariance') or form.get('covariance') or None
+    if kernel.get("model_type") == "poisson" and (
+            kernel.get("covariance_estimator") == "HC0" or packet.get("covariance_estimator") == "HC0"
+            or isinstance(version_receipt, Mapping) and version_receipt.get("inference_policy_version") == POISSON_HC0_POLICY):
+        try:
+            selection = ResultVersions.for_result(version_receipt, packet)
+        except ResultVersionError as exc:
+            refuse(str(exc))
+        if (form.get("covariance") != "robust" or covariance != "robust"
+                or packet.get("covariance") not in (None, "robust")
+                or kernel.get("covariance_estimator") != "HC0"
+                or kernel.get("vcov_scope") != "full" or kernel.get("reference_distribution") != "z"
+                or kernel.get("weights") != "none" or packet.get("survey_design")
+                or selection.policy != POISSON_HC0_POLICY
+                or packet.get(VERSIONS_KEY) != version_receipt):
+            refuse("Poisson HC0 requires matching execution, version and inference-kernel evidence")
+        return "HC0"
     if covariance is None:
         if kernel["covariance_estimator"] in {"nonrobust", "unadjusted"}:
             covariance = "unadjusted"
@@ -210,7 +310,8 @@ def _export_covariance(executed, packet, form, kernel, layout, *, request_summar
 
 
 class _Builder:
-    def __init__(self, project, run_id):
+    def __init__(self, project, run_id, *, approved_sources=None):
+        self.approved_sources = approved_sources
         self.project = Path(project).resolve()
         self.run_id = run_id
         self.owners = {}; self.steps = []; self.sources = []; self.files = {}; self.frames = {}
@@ -225,7 +326,16 @@ class _Builder:
         root = (self.project / "runs" / run_id).resolve()
         if root.parent != (self.project / "runs").resolve():
             refuse("Owner run escapes project")
-        manifest = read_json(root / "run_manifest.json")
+        document_hashes = {}
+        def parsed_document(filename):
+            path = root / filename
+            if filename == "graph.json" and path.stat().st_size > GraphStore.MAX_GRAPH_BYTES:
+                refuse("Script lineage graph exceeds its size limit.")
+            raw = path.read_bytes()
+            document_hashes[filename] = _digest(raw)
+            return json.loads(raw)
+
+        manifest = parsed_document("run_manifest.json")
         if manifest.get("run_id") != run_id or manifest.get("status") != "completed":
             refuse("Script export requires an identified completed owner run")
         records = read_server_owned_run_artifacts(self.project, run_id, required=True)
@@ -233,17 +343,17 @@ class _Builder:
             identities = [item.get(field) for item in records]
             if any(not isinstance(item, str) or not item for item in identities) or len(identities) != len(set(identities)):
                 refuse("Duplicate or missing registered artifact identity")
-        inputs = read_json(root / "run_inputs.json")
+        inputs = parsed_document("run_inputs.json")
         if inputs.get("run_input_schema_version") != 1 or inputs.get("dag_hash") != dag_hash(inputs["upload"]["sha256"], inputs["form"]):
             refuse("Executed inputs do not match the recorded input hash")
-        graph = GraphStore(self.project / "runs").read(run_id)
+        graph = graph_from_json(parsed_document("graph.json"))
         if graph.run_id != run_id or not graph.nodes or graph.legacy:
             refuse("Owner has no complete executable lineage graph")
         # The artifact index is verified by the owner reader. Only consumed
         # records enter the path digest: registering an unrelated export must
         # not change the same completed analysis path's identity.
         for filename in ("run_manifest.json", "run_inputs.json", "graph.json"):
-            self.provenance.append([run_id, filename, _digest((root / filename).read_bytes())])
+            self.provenance.append([run_id, filename, document_hashes[filename]])
         self.owners[run_id] = root, records, inputs, graph
         return self.owners[run_id]
 
@@ -261,7 +371,11 @@ class _Builder:
         _, raw = self.record(run_id, path=path)
         frame = read_table(io.BytesIO(raw), suffix=Path(path).suffix)
         sidecar = _schema_sidecar_path(root / path)
-        schema_raw = _schema_bytes(self.project,run_id,sidecar.relative_to(root).as_posix())
+        relative = sidecar.relative_to(root).as_posix()
+        schema_raw = _schema_bytes(self.project, run_id, relative)
+        if self.approved_sources is not None:
+            if self.approved_sources.digests[(run_id, relative)] != (_digest(schema_raw) if schema_raw is not None else None):
+                refuse("The schema used for script export differs from its approval.")
         if schema_raw is not None:
             schema = json.loads(schema_raw)
             if not isinstance(schema.get("dtypes"), dict) or set(schema["dtypes"]) != set(frame.columns):
@@ -272,6 +386,16 @@ class _Builder:
                 refuse("Data schema conversion cannot be reproduced")
             self.provenance.append([run_id, sidecar.relative_to(root).as_posix(), _digest(schema_raw)])
         return frame
+
+    def ingestion_config(self):
+        path = self.project / "config.yml"
+        if self.approved_sources is None:
+            return load_config(path)
+        raw = path.read_bytes() if path.exists() else None
+        digest = _digest(raw) if raw is not None else None
+        if digest != self.approved_sources.digests[("project", "config.yml")]:
+            refuse("Script ingestion configuration differs from its approval.")
+        return parse_config(raw or b"", path=path)
 
     def step_id(self, run_id, node_id):
         return "step_" + _digest(_json_bytes([run_id, node_id]))[:24]
@@ -339,7 +463,7 @@ class _Builder:
                     options["transpose"] = True
                 self.sources.append(ScriptSource(result, fmt, name, _digest(raw), options))
                 self.files[name] = raw
-                self.frames[result] = read_ingested_frame(_VerifiedSource(raw, record['path']), load_config(self.project / "config.yml"), options.get("sheet_name"), options.get("transpose", False))
+                self.frames[result] = read_ingested_frame(_VerifiedSource(raw, record['path']), self.ingestion_config(), options.get("sheet_name"), options.get("transpose", False))
                 self.source_columns.update(map(str, self.frames[result].columns))
                 if fmt == "xlsx":
                     # The bundle retains the entire original workbook, including
@@ -542,7 +666,8 @@ class _Builder:
                 refuse('Model standard error and inference kernel disagree')
         evidence = packet.get('covariance_evidence') or {}
         covariance = _export_covariance(executed, packet, form, kernel, layout,
-            request_summary=inputs.get("contract_summary"))
+            request_summary=inputs.get("contract_summary"),
+            version_receipt=inputs.get(VERSIONS_KEY, {}).get(model_id))
         cluster = options.get('cluster') or executed.get('entity_col') or form.get('entity_col') or None
         if covariance == 'clustered' and evidence:
             if (evidence.get('cluster_variable') != cluster or evidence.get('cluster_count') != kernel['n_clusters']
@@ -670,7 +795,11 @@ class _Builder:
         if not isinstance(workflow_id, str) or _ID.fullmatch(workflow_id) is None:
             refuse("Invalid workflow identity")
         state_path = self.project / "workbench" / "workflows" / (workflow_id + ".jsonl")
-        states = [item for item in read_jsonl(state_path) if item.get("record_type") == "workflow_state"]
+        workflow_bytes = state_path.read_bytes()
+        workflow_digest = _digest(workflow_bytes)
+        if self.approved_sources is not None and self.approved_sources.digests[("workflow", workflow_id)] != workflow_digest:
+            refuse("Script workflow state differs from its approval.")
+        states = [item for item in parse_jsonl(workflow_bytes) if item.get("record_type") == "workflow_state"]
         if not states:
             refuse("Post-estimation has no durable execution state")
         state = states[-1]; executed = state["steps"][source["workflow_step_id"]]
@@ -720,7 +849,7 @@ class _Builder:
                     refuse('Completed restricted model owner differs from its original compiled request')
         except WorkflowExecutionError as exc:
             refuse('Original compiled model binding is unavailable: '+str(exc))
-        self.provenance.append(["workflow", workflow_id, _digest(state_path.read_bytes())])
+        self.provenance.append(["workflow", workflow_id, workflow_digest])
         operation = result["operation"]
         if result.get("schema_version") != "workbench.postestimation.result/v1" or record["step"] != "postestimation." + operation:
             refuse("Post-estimation result operation differs from its recorded owner")
@@ -737,7 +866,8 @@ class _Builder:
             refuse("Post-estimation model identity differs from its kernel")
         parameters = {"models": [model_step]}
         fields = {"wald": ("constraints",), "lincom": ("terms", "constant"),
-            "nlcom": ("expression",), "margins": ("at",), "lr": ()}
+            "nlcom": ("expression",), "margins": ("at",), "lr": (),
+            "discrete_change": ("variable", "delta", "at")}
         if operation not in fields:
             refuse("Recorded post-estimation has no export parameter adapter")
         for field in fields[operation]:
@@ -750,7 +880,7 @@ class _Builder:
             parameters["models"].append(self.model(result["restricted_model_run_id"], "model:" + result["restricted"]["model_id"]))
             assert_lr_comparable(self.owner(run_id)[0], self.kernels[model_step],
                 self.owner(result["restricted_model_run_id"])[0], self.kernels[parameters["models"][1]])
-        context = {}
+        context = {"run_root": self.owner(run_id)[0]} if operation == "discrete_change" else {}
         if OPERATIONS[operation].needs_estimation_data:
             declaration = declaration_for(self.kernels[model_step]["model_type"])
             context = {"design": estimation_design(self.owner(run_id)[0], self.kernels[model_step]),
@@ -770,10 +900,17 @@ class _Builder:
         self.result_sources[step_id] = record, raw, "workbench.workflow.post-estimation/v1", _post_values
 
 
-def build_script_plan(project_root: Path, run_id: str, target: str) -> BuiltScriptPlan:
+def build_script_plan(project_root: Path, run_id: str, target: str, *,
+                      approved_sources: ScriptApprovalSources | None = None) -> BuiltScriptPlan:
     """Read only; callers cannot supply numbers, paths, parameters or projectors."""
     try:
-        return _Builder(project_root, run_id).build(target)
+        builder = _Builder(project_root, run_id, approved_sources=approved_sources)
+        built = builder.build(target)
+        if approved_sources is not None:
+            for *key, digest in builder.provenance:
+                if approved_sources.digests.get(tuple(key)) != digest:
+                    refuse("A consumed script export source differs from the approved source.")
+        return built
     except ScriptExportRefusal:
         raise
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:

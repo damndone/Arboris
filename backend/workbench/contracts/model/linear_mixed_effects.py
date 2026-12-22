@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from workbench.canonical import sha256_canonical
-from workbench.model_options import ModelOptionsBinding, ModelOptionsError, verify_bound_model_options
+from workbench.model_options import ModelOptionsError, verify_bound_model_options
 from workbench.contracts.agent.repeated_measures import (
     LMM_BLOCKING_CODES,
     LMM_RECOVERY_ACTION_ID,
@@ -32,13 +32,14 @@ LMM_MISSING_POLICY = "complete_case_v1"
 LMM_PRIMARY_RESULT_ID = "group_time_interaction"
 LMM_INFERENCE_METHOD = "asymptotic_wald_z_v1"
 
-_LMM_INPUT_FIELDS = {
+LMM_FIT_METHODS = ("reml", "ml")
+LMM_INPUT_FIELDS = (
     "subject_id",
     "time",
     "group",
     "fit_method",
     "random_slope",
-}
+)
 _LMM_RESULT_IDENTITY_FIELDS = {
     "dataset_fingerprint",
     "analysis_unit",
@@ -81,7 +82,7 @@ class LmmModelInput:
     def __post_init__(self) -> None:
         for field_name in ("subject_id", "time", "group"):
             _require_non_empty_string(getattr(self, field_name), field_name)
-        if type(self.fit_method) is not str or self.fit_method not in {"reml", "ml"}:
+        if type(self.fit_method) is not str or self.fit_method not in LMM_FIT_METHODS:
             raise ContractError("fit_method must be reml or ml")
         if type(self.random_slope) is not bool:
             raise ContractError("random_slope must be a bool")
@@ -97,7 +98,7 @@ class LmmModelInput:
 
     @classmethod
     def from_dict(cls, value: Mapping[str, object]) -> "LmmModelInput":
-        require_exact_keys(value, _LMM_INPUT_FIELDS, "LMM input")
+        require_exact_keys(value, set(LMM_INPUT_FIELDS), "LMM input")
         return cls(
             subject_id=value["subject_id"],
             time=value["time"],

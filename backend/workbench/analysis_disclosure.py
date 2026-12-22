@@ -56,6 +56,69 @@ def write_settings(project_root: Path | str, *, include_in_exports: bool, detail
     return value
 
 
+class _Disclosure(dict):
+    """Keep report rendering inputs out of the public JSON response."""
+
+    def __init__(self, fields, siblings):
+        super().__init__(fields)
+        self.sibling_tests = siblings
+
+
+def _run_outcome(root, run):
+    from .lineage.run_inputs import read_run_inputs
+
+    try:
+        inputs = read_run_inputs(root / "runs" / run)
+    except (OSError, ValueError):
+        return None
+    return (inputs.get("form") or {}).get("y")
+
+
+def _tested_runs(root, entry):
+    tests = list(analysis_ledger.dataset_tests(entry))
+    if not tests:
+        return
+    record = None
+    if entry.get("record_id") and entry.get("source") == "operation.multi_step":
+        from .repository.operation_records import OperationRecordStore
+
+        try:
+            record = OperationRecordStore(root / "workbench", create=False).get(entry["record_id"])
+        except (KeyError, OSError, ValueError):
+            pass
+    states = analysis_ledger.workflow_step_states(record.outputs) if record else {}
+    specs = {s["step_id"]: s.get("spec") or {} for s in record.changes.get("steps", ())} if record else {}
+    for step in tests:
+        key = step.get("detail")
+        branches = (states.get(key) or {}).get("model_branches")
+        if branches:
+            for branch in branches:
+                yield branch.get("run_id"), (branch.get("branch_spec") or {}).get("outcome"), step["operation_id"], 1
+        else:
+            spec = specs.get(key, {})
+            yield (entry.get("produced_run_id") or entry.get("run_id"), spec.get("outcome") or spec.get("y"),
+                   step["operation_id"], step.get("tests") or 1)
+
+
+def _sibling_tests(root, run_id, source, completed):
+    outcome = _run_outcome(root, run_id) if source else None
+    if not outcome:
+        return {}
+    outcomes = {}
+    siblings = {}
+    for entry in completed:
+        if entry.get("source_upload_sha256") not in (None, source):
+            continue
+        for run, explicit, operation, count in _tested_runs(root, entry):
+            if not run or run == run_id:
+                continue
+            if not explicit and run not in outcomes:
+                outcomes[run] = _run_outcome(root, run)
+            if (explicit or outcomes.get(run)) == outcome:
+                siblings.setdefault(run, Counter())[operation] += count
+    return siblings
+
+
 def disclosure(project_root: Path | str, run_id: str) -> dict[str, Any]:
     root = Path(project_root)
     source = analysis_ledger.upload_sha(root, run_id)
@@ -97,7 +160,7 @@ def disclosure(project_root: Path | str, run_id: str) -> dict[str, Any]:
             "agent_confirmed_by_user" if entry.get("actor") == "agent" else "user"
         )
         tests_by_authority[who] += int(entry.get("inferential_steps") or 0)
-    return {
+    return _Disclosure({
         "run_id": run_id,
         "source_upload_sha256": source,
         "first_at": entries[0]["at"] if entries else None,
@@ -117,7 +180,7 @@ def disclosure(project_root: Path | str, run_id: str) -> dict[str, Any]:
         "entries_omitted": max(len(entries) - _FULL_LIST_LIMIT, 0),
         "research_specifications": research_sections(entries),
         "settings": read_settings(root),
-    }
+    }, _sibling_tests(root, run_id, source, completed))
 
 
 def research_sections(entries, *, current=()):
@@ -241,6 +304,11 @@ def markdown(value: Mapping[str, Any], *, detail: Detail) -> str:
         "Every test run on this data is counted, whether or not its result appears in this report. "
         "The more tests bear on one question, the likelier it is that one of them is significant by chance.",
     ]
+    siblings = getattr(value, "sibling_tests", None)
+    if siblings:
+        lines += ["", "### Other runs testing the same outcome on this data", ""]
+        for run, tests in siblings.items():
+            lines.append(f"- {run} — " + ", ".join(f"{op} × {n}" for op, n in tests.items()))
     if "research_specifications" in value:
         lines += research_markdown(value["research_specifications"])
     changes = value.get("changes") or []

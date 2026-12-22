@@ -7,15 +7,28 @@ import pandas as pd
 import pytest
 
 from tests.test_data_column_cast import _source_project
+from tests.workflow_fixtures import workflow_step, dependent_step, model_branch
 from workbench.agent.operations import OperationRegistry
 from workbench.contracts.common.errors import OperationValidationError
 from workbench.agent.workflow_contracts import (
     WORKFLOW_STEP_OPERATIONS,
     WORKFLOW_STEP_SPEC_CONTRACTS,
     _validate_step_spec,
+    validate_workflow_steps,
 )
 from workbench.agent.workflow import WorkflowExecutor, compile_workflow
 from workbench.agent.workflow_runtime import build_workflow_step_executor
+
+
+def test_agent_requests_inference_while_the_server_binds_the_analysis_loop():
+    registry = OperationRegistry()
+    stored = registry.require("model.rerun").proposal_schema
+    branch, = (item["properties"] for item in registry.proposal_tool_schema()["oneOf"]
+               if item["properties"]["operation_id"]["const"] == "model.rerun")
+    patch, = (item for item in branch["changes"]["oneOf"] if set(item["properties"]) == {"covariance", "entity_col"})
+    assert "server binds preconditions.analysis_loop" in patch["description"]
+    assert "Required without a source primary" in branch["target"]["properties"]["result_id"]["description"]
+    assert patch not in stored["properties"]["changes"]["oneOf"], "Keep the persisted proposal contract separate"
 
 
 def _frame() -> pd.DataFrame:
@@ -30,75 +43,71 @@ def _frame() -> pd.DataFrame:
     )
 
 
+def _compile_example(workflow_id, steps, columns):
+    return compile_workflow(
+        workflow_id=workflow_id, target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
+        preconditions={"context_fingerprint": "fp"}, steps=steps, available_columns=columns,
+    )
+
+
+def _compile_source(workflow_id, run_id, artifact_id, steps, columns):
+    return compile_workflow(
+        workflow_id=workflow_id, target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
+        preconditions={"context_fingerprint": "fp"}, steps=steps, available_columns=columns,
+    )
+
+
 def _plan() -> list[dict]:
     """Not this repo's reference exercise: 2 groups, a decile split, 3 models."""
     return [
-        {
-            "step_id": "describe",
-            "operation_id": "statistical.explore",
-            "spec": {
-                "operation": "summarize",
-                "selected_columns": ["revenue", "headcount", "rnd_share", "export_share"],
-                "options": {"group_by": "region", "group_values": ["north", "south"]},
-            },
-        },
-        {
-            "step_id": "detail",
-            "operation_id": "statistical.explore",
-            "spec": {
-                "operation": "summarize_detail",
-                "selected_columns": ["headcount"],
-                "options": {"quantile_method": "stata_summarize_detail_v1"},
-            },
-        },
-        {
-            "step_id": "split",
-            "operation_id": "statistical.derive_boolean",
-            "depends_on": ["detail"],
-            "spec": {
-                "operation": "derive_boolean",
-                "recipes": [
-                    {"source_column": "headcount", "percentile": 90, "comparison": "gte", "output_name": "top_decile"},
-                ],
-            },
-        },
-        {
-            "step_id": "compare",
-            "operation_id": "statistical.derived_group_summarize",
-            "depends_on": ["split", "detail"],
-            "spec": {
-                "groups": [
-                    {"source_column": "headcount", "percentile": 90, "comparison": "gte", "output_name": "top_decile"},
-                ],
-                "summarize_columns": ["revenue"],
-            },
-        },
-        {
-            "step_id": "models",
-            "operation_id": "model.genesis",
-            "depends_on": ["describe", "compare"],
-            "spec": {
-                "model_family": "ols",
-                "covariance": "unadjusted",
-                "branches": [
-                    {"branch_id": "m1", "outcome": "revenue", "predictors": ["rnd_share"]},
-                    {"branch_id": "m2", "outcome": "revenue", "predictors": ["rnd_share", "export_share"]},
-                    {"branch_id": "m3", "outcome": "revenue", "predictors": ["rnd_share", "export_share", "headcount"]},
-                ],
-            },
-        },
+        workflow_step("describe", "statistical.explore", {
+            "operation": "summarize",
+            "selected_columns": ["revenue", "headcount", "rnd_share", "export_share"],
+            "options": {"group_by": "region", "group_values": ["north", "south"]},
+        }),
+        workflow_step("detail", "statistical.explore", {
+            "operation": "summarize_detail",
+            "selected_columns": ["headcount"],
+            "options": {"quantile_method": "stata_summarize_detail_v1"},
+        }),
+        dependent_step("split", "statistical.derive_boolean", ["detail"], {
+            "operation": "derive_boolean",
+            "recipes": [
+                {"source_column": "headcount", "percentile": 90, "comparison": "gte", "output_name": "top_decile"},
+            ],
+        }),
+        dependent_step("compare", "statistical.derived_group_summarize", ["split", "detail"], {
+            "groups": [
+                {"source_column": "headcount", "percentile": 90, "comparison": "gte", "output_name": "top_decile"},
+            ],
+            "summarize_columns": ["revenue"],
+        }),
+        dependent_step("models", "model.genesis", ["describe", "compare"], {
+            "model_family": "ols",
+            "covariance": "unadjusted",
+            "branches": [
+                model_branch("m1", "revenue", ["rnd_share"]),
+                model_branch("m2", "revenue", ["rnd_share", "export_share"]),
+                model_branch("m3", "revenue", ["rnd_share", "export_share", "headcount"]),
+            ],
+        }),
     ]
+
+
+def test_declared_branch_reader_needs_one_matching_direct_producer_before_approval():
+    model = dict(_plan()[-1], depends_on=[])
+    other = dict(model, step_id="other")
+    check = workflow_step("check", "model.white_test", {"branch_id": "m2"})
+    linked = dict(check, depends_on=["models"])
+    assert validate_workflow_steps([model, other, linked])[-1]["depends_on"] == ["models"]
+    for invalid in (check, dict(linked, spec={"branch_id": "absent"}), dict(check, depends_on=["models", "other"])):
+        with pytest.raises(OperationValidationError, match="exactly one direct"):
+            validate_workflow_steps([model, other, invalid])
 
 
 def test_an_arbitrary_agent_composed_plan_compiles(tmp_path):
     project, run_id, artifact_id = _source_project(tmp_path, _frame())
-    draft = compile_workflow(
-        workflow_id="wf-generic",
-        target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
-        preconditions={"context_fingerprint": "fp"},
-        steps=_plan(),
-        available_columns=list(_frame().columns),
-    )
+    draft = _compile_source("wf-generic", run_id, artifact_id, _plan(), list(_frame().columns))
 
     assert [step.step_id for step in draft.steps] == [
         "describe", "detail", "split", "compare", "models",
@@ -110,13 +119,7 @@ def test_an_arbitrary_agent_composed_plan_compiles(tmp_path):
 def test_the_arbitrary_plan_executes_its_exploration_steps(tmp_path):
     project, run_id, artifact_id = _source_project(tmp_path, _frame())
     steps = [item for item in _plan() if item["operation_id"] != "model.genesis"]
-    draft = compile_workflow(
-        workflow_id="wf-generic-run",
-        target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
-        preconditions={"context_fingerprint": "fp"},
-        steps=steps,
-        available_columns=list(_frame().columns),
-    )
+    draft = _compile_source("wf-generic-run", run_id, artifact_id, steps, list(_frame().columns))
 
     state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
 
@@ -126,26 +129,15 @@ def test_the_arbitrary_plan_executes_its_exploration_steps(tmp_path):
 
 def test_a_derived_column_is_available_to_later_steps(tmp_path):
     """`top_decile` exists only because an earlier step creates it."""
-    compile_workflow(
-        workflow_id="wf-produced",
-        target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
-        preconditions={"context_fingerprint": "fp"},
-        steps=[
-            _plan()[1],
-            _plan()[2],
-            {
-                "step_id": "use",
-                "operation_id": "statistical.explore",
-                "depends_on": ["split"],
-                "spec": {
-                    "operation": "summarize",
-                    "selected_columns": ["revenue"],
-                    "filters": [{"column": "top_decile", "operator": "eq", "value": True}],
-                },
-            },
-        ],
-        available_columns=list(_frame().columns),
-    )
+    _compile_example("wf-produced", [
+        _plan()[1],
+        _plan()[2],
+        dependent_step("use", "statistical.explore", ["split"], {
+            "operation": "summarize",
+            "selected_columns": ["revenue"],
+            "filters": [{"column": "top_decile", "operator": "eq", "value": True}],
+        }),
+    ], list(_frame().columns))
 
 
 def test_numeric_derived_columns_are_typed_and_available_to_later_steps(tmp_path):
@@ -153,38 +145,24 @@ def test_numeric_derived_columns_are_typed_and_available_to_later_steps(tmp_path
 
     project, run_id, artifact_id = _source_project(tmp_path, _frame())
     steps = [
-        {
-            "step_id": "transform",
-            "operation_id": "statistical.derive_numeric",
-            "spec": {
-                "recipes": [
-                    {
-                        "operator": "natural_log",
-                        "input_columns": ["headcount"],
-                        "output_name": "log_headcount",
-                    },
-                    {
-                        "operator": "multiply",
-                        "input_columns": ["rnd_share", "export_share"],
-                        "output_name": "rnd_export_product",
-                    },
-                ]
-            },
-        },
-        {
-            "step_id": "describe_transform",
-            "operation_id": "statistical.explore",
-            "depends_on": ["transform"],
-            "spec": {"operation": "summarize", "selected_columns": ["log_headcount", "rnd_export_product"]},
-        },
+        workflow_step("transform", "statistical.derive_numeric", {
+            "recipes": [
+                {
+                    "operator": "natural_log",
+                    "input_columns": ["headcount"],
+                    "output_name": "log_headcount",
+                },
+                {
+                    "operator": "multiply",
+                    "input_columns": ["rnd_share", "export_share"],
+                    "output_name": "rnd_export_product",
+                },
+            ]
+        }),
+        dependent_step("describe_transform", "statistical.explore", ["transform"],
+            {"operation": "summarize", "selected_columns": ["log_headcount", "rnd_export_product"]}),
     ]
-    draft = compile_workflow(
-        workflow_id="wf-numeric-derived",
-        target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
-        preconditions={"context_fingerprint": "fp"},
-        steps=steps,
-        available_columns=list(_frame().columns),
-    )
+    draft = _compile_source("wf-numeric-derived", run_id, artifact_id, steps, list(_frame().columns))
 
     state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
 
@@ -236,46 +214,26 @@ def test_numeric_derived_columns_are_typed_and_available_to_later_steps(tmp_path
 )
 def test_numeric_derivation_contract_refuses_code_and_unsafe_shapes(recipe, message):
     with pytest.raises(OperationValidationError, match=message):
-        compile_workflow(
-            workflow_id="wf-numeric-contract-rejection",
-            target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
-            preconditions={"context_fingerprint": "fp"},
-            steps=[
-                {
-                    "step_id": "transform",
-                    "operation_id": "statistical.derive_numeric",
-                    "spec": {"recipes": [recipe]},
-                }
-            ],
-            available_columns=list(_frame().columns),
-        )
+        _compile_example("wf-numeric-contract-rejection", [
+            workflow_step("transform", "statistical.derive_numeric", {"recipes": [recipe]})
+        ], list(_frame().columns))
 
 
 def test_numeric_derivation_fails_closed_for_invalid_observed_values(tmp_path):
     frame = _frame()
     frame.loc[0, "headcount"] = 0
     project, run_id, artifact_id = _source_project(tmp_path, frame)
-    draft = compile_workflow(
-        workflow_id="wf-numeric-domain-rejection",
-        target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
-        preconditions={"context_fingerprint": "fp"},
-        steps=[
-            {
-                "step_id": "transform",
-                "operation_id": "statistical.derive_numeric",
-                "spec": {
-                    "recipes": [
-                        {
-                            "operator": "natural_log",
-                            "input_columns": ["headcount"],
-                            "output_name": "log_headcount",
-                        }
-                    ]
-                },
-            }
-        ],
-        available_columns=list(frame.columns),
-    )
+    draft = _compile_source("wf-numeric-domain-rejection", run_id, artifact_id, [
+        workflow_step("transform", "statistical.derive_numeric", {
+            "recipes": [
+                {
+                    "operator": "natural_log",
+                    "input_columns": ["headcount"],
+                    "output_name": "log_headcount",
+                }
+            ]
+        })
+    ], list(frame.columns))
 
     state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
 
@@ -300,13 +258,7 @@ def test_a_malformed_plan_fails_closed(tmp_path, mutate, message):
     plan = _plan()
     mutate(plan)
     with pytest.raises(OperationValidationError, match=message):
-        compile_workflow(
-            workflow_id="wf-bad",
-            target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
-            preconditions={"context_fingerprint": "fp"},
-            steps=plan,
-            available_columns=list(_frame().columns),
-        )
+        _compile_example("wf-bad", plan, list(_frame().columns))
 
 
 def test_a_dependency_cycle_is_refused_rather_than_looping():
@@ -316,10 +268,10 @@ def test_a_dependency_cycle_is_refused_rather_than_looping():
             target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
             preconditions={"context_fingerprint": "fp"},
             steps=[
-                {"step_id": "a", "operation_id": "statistical.explore",
-                 "depends_on": ["b"], "spec": {"operation": "misstable", "selected_columns": ["revenue"]}},
-                {"step_id": "b", "operation_id": "statistical.explore",
-                 "depends_on": ["a"], "spec": {"operation": "misstable", "selected_columns": ["revenue"]}},
+                dependent_step("a", "statistical.explore", ["b"],
+                    {"operation": "misstable", "selected_columns": ["revenue"]}),
+                dependent_step("b", "statistical.explore", ["a"],
+                    {"operation": "misstable", "selected_columns": ["revenue"]}),
             ],
         )
 
@@ -336,23 +288,15 @@ def test_percentile_evidence_is_found_through_an_intermediate_step(tmp_path):
         target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
         preconditions={"context_fingerprint": "fp"},
         steps=[
-            {
-                "step_id": "step_detail",
-                "operation_id": "statistical.explore",
-                "spec": {"operation": "summarize_detail", "selected_columns": ["headcount"]},
-            },
-            {
-                "step_id": "step_derive",
-                "operation_id": "statistical.derive_boolean",
-                "depends_on": ["step_detail"],
-                "spec": {
-                    "operation": "derive_boolean",
-                    "recipes": [
-                        {"source_column": "headcount", "percentile": 75,
-                         "comparison": "gte", "output_name": "large"},
-                    ],
-                },
-            },
+            workflow_step("step_detail", "statistical.explore",
+                {"operation": "summarize_detail", "selected_columns": ["headcount"]}),
+            dependent_step("step_derive", "statistical.derive_boolean", ["step_detail"], {
+                "operation": "derive_boolean",
+                "recipes": [
+                    {"source_column": "headcount", "percentile": 75,
+                     "comparison": "gte", "output_name": "large"},
+                ],
+            }),
             {
                 "step_id": "step_group",
                 "operation_id": "statistical.derived_group_summarize",
@@ -476,19 +420,9 @@ def test_post_estimation_specs_fail_closed(
     message: str,
 ) -> None:
     with pytest.raises(OperationValidationError, match=message):
-        compile_workflow(
-            workflow_id="wf-post-estimation-invalid",
-            target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
-            preconditions={"context_fingerprint": "fp"},
-            steps=[
-                {
-                    "step_id": "post_estimation",
-                    "operation_id": operation_id,
-                    "spec": spec,
-                }
-            ],
-            available_columns=list(_frame().columns),
-        )
+        _compile_example("wf-post-estimation-invalid", [
+            workflow_step("post_estimation", operation_id, spec)
+        ], list(_frame().columns))
 
 
 def test_step_vocabulary_and_validator_share_one_source_of_truth() -> None:
@@ -534,30 +468,20 @@ def test_a_branch_with_dummies_and_a_polynomial_validates_and_expands(tmp_path):
     """Composing dummies and powers must survive the proposal validator."""
     frame = _frame().assign(wave=[1998, 2002, 2006, 2010] * 10)
     plan = [
-        {
-            "step_id": "models",
-            "operation_id": "model.genesis",
-            "spec": {
-                "model_family": "ols",
-                "branches": [
-                    {
-                        "branch_id": "with_terms",
-                        "outcome": "revenue",
-                        "predictors": ["rnd_share", "headcount"],
-                        "categorical": ["wave", "region"],
-                        "polynomials": [{"column": "headcount", "degree": 2}],
-                    }
-                ],
-            },
-        }
+        workflow_step("models", "model.genesis", {
+            "model_family": "ols",
+            "branches": [
+                {
+                    "branch_id": "with_terms",
+                    "outcome": "revenue",
+                    "predictors": ["rnd_share", "headcount"],
+                    "categorical": ["wave", "region"],
+                    "polynomials": [{"column": "headcount", "degree": 2}],
+                }
+            ],
+        })
     ]
-    draft = compile_workflow(
-        workflow_id="wf-terms",
-        target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
-        preconditions={"context_fingerprint": "fp"},
-        steps=plan,
-        available_columns=list(frame.columns),
-    )
+    draft = _compile_example("wf-terms", plan, list(frame.columns))
 
     from workbench.model_terms import expand_branch_terms
 
@@ -575,54 +499,34 @@ def test_a_branch_with_dummies_and_a_polynomial_validates_and_expands(tmp_path):
 def test_a_dummy_column_typo_is_caught_by_the_schema_check():
     """Derived-term sources are real columns and must be checked as such."""
     with pytest.raises(OperationValidationError, match="missing column"):
-        compile_workflow(
-            workflow_id="wf-typo",
-            target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
-            preconditions={"context_fingerprint": "fp"},
-            steps=[
-                {
-                    "step_id": "models",
-                    "operation_id": "model.genesis",
-                    "spec": {
-                        "model_family": "ols",
-                        "branches": [
-                            {
-                                "branch_id": "b",
-                                "outcome": "revenue",
-                                "predictors": ["rnd_share"],
-                                "categorical": ["reigon"],
-                            }
-                        ]
-                    },
-                }
-            ],
-            available_columns=list(_frame().columns),
-        )
+        _compile_example("wf-typo", [
+            workflow_step("models", "model.genesis", {
+                "model_family": "ols",
+                "branches": [
+                    {
+                        "branch_id": "b",
+                        "outcome": "revenue",
+                        "predictors": ["rnd_share"],
+                        "categorical": ["reigon"],
+                    }
+                ]
+            })
+        ], list(_frame().columns))
 
 
 def test_the_validator_refuses_a_branch_the_executor_could_not_build():
     """Validation and construction share one module, so this cannot drift."""
     with pytest.raises(OperationValidationError, match="both a linear predictor"):
-        compile_workflow(
-            workflow_id="wf-conflict",
-            target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
-            preconditions={"context_fingerprint": "fp"},
-            steps=[
-                {
-                    "step_id": "models",
-                    "operation_id": "model.genesis",
-                    "spec": {
-                        "model_family": "ols",
-                        "branches": [
-                            {
-                                "branch_id": "b",
-                                "outcome": "revenue",
-                                "predictors": ["rnd_share", "region"],
-                                "categorical": ["region"],
-                            }
-                        ]
-                    },
-                }
-            ],
-            available_columns=list(_frame().columns),
-        )
+        _compile_example("wf-conflict", [
+            workflow_step("models", "model.genesis", {
+                "model_family": "ols",
+                "branches": [
+                    {
+                        "branch_id": "b",
+                        "outcome": "revenue",
+                        "predictors": ["rnd_share", "region"],
+                        "categorical": ["region"],
+                    }
+                ]
+            })
+        ], list(_frame().columns))

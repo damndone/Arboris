@@ -8,18 +8,14 @@ the durable receipt before they create any external side effect.
 
 from __future__ import annotations
 
-import fcntl
-import json
-import os
-import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Mapping
 
-from ..jsonl_store import read_jsonl
+from ..jsonl_store import exclusive_jsonl_lock, iter_jsonl, jsonl_writer
 from ..custom_capability.canonical import domain_digest
 
 
@@ -242,53 +238,20 @@ class OptionExecutionAuthorization:
 
     _APPROVAL_KEYS = frozenset({"approval_id", "approval_proposal_id", "approval_fingerprint", "approval_execution_key"})
 
-    _KEYS = frozenset(
-        {
-            "contract_version",
-            "authorization_id",
-            "notebook_id",
-            "option_id",
-            "option_revision",
-            "binding_revision",
-            "capability_resolution_binding_ref",
-            "materialization_id",
-            "draft_id",
-            "draft_hash",
-            "run_intent_id",
-            "capability_ref",
-            "bundle_ref",
-            "evidence_ref",
-            "admission_ref",
-            "runtime_policy_ref",
-            "freshness_cursor_ref",
-            "input_graph_fingerprint",
-            "freshness_dependency_fingerprint",
-            "operation_id",
-            "execution_mode",
-            "risk_level",
-            "artifact_contract_ref",
-            "consumer_projection_ref",
-            "idempotency_key",
-            "issued_at",
-            "expires_at",
-            "status",
-            "claim_owner_id",
-            "lease_epoch",
-            "lease_expires_at",
-            "rejection_reason",
-            "transition_id",
-            "prior_receipt_digest",
-            "transition_metadata",
-            "payload_digest",
-            "receipt_digest",
-        }
+    _INPUTS = (
+        "notebook_id", "option_id", "option_revision", "binding_revision", "capability_resolution_binding_ref",
+        "materialization_id", "draft_id", "draft_hash", "run_intent_id", "capability_ref", "bundle_ref",
+        "evidence_ref", "admission_ref", "runtime_policy_ref", "freshness_cursor_ref", "input_graph_fingerprint",
+        "freshness_dependency_fingerprint", "operation_id", "execution_mode", "risk_level", "artifact_contract_ref",
+        "consumer_projection_ref", "idempotency_key",
     )
-    _LEGACY_KEYS = _KEYS - {
-        "transition_id",
-        "prior_receipt_digest",
-        "transition_metadata",
-        "receipt_digest",
-    }
+    _LEGACY_KEYS = frozenset({
+        *_INPUTS, "contract_version", "authorization_id", "issued_at", "expires_at", "status", "claim_owner_id",
+        "lease_epoch", "lease_expires_at", "rejection_reason", "payload_digest",
+    })
+    _KEYS = _LEGACY_KEYS | {"transition_id", "prior_receipt_digest", "transition_metadata", "receipt_digest"}
+    _RECEIPT_DOMAIN = "workbench.capability_factory.option_execution_authorization_receipt/v1"
+    _PAYLOAD_DOMAIN = "workbench.capability_factory.option_execution_authorization/v1"
 
     def __post_init__(self) -> None:
         if any(getattr(self, key) is not None for key in self._APPROVAL_KEYS):
@@ -408,40 +371,19 @@ class OptionExecutionAuthorization:
         return {
             **({key:getattr(self, key) for key in self._APPROVAL_KEYS} if self.approval_id is not None else {}),
             "contract_version": self.contract_version,
-            "notebook_id": self.notebook_id,
-            "option_id": self.option_id,
-            "option_revision": self.option_revision,
-            "binding_revision": self.binding_revision,
-            "capability_resolution_binding_ref": self.capability_resolution_binding_ref,
-            "materialization_id": self.materialization_id,
-            "draft_id": self.draft_id,
-            "draft_hash": self.draft_hash,
-            "run_intent_id": self.run_intent_id,
-            "capability_ref": self.capability_ref,
-            "bundle_ref": self.bundle_ref,
-            "evidence_ref": self.evidence_ref,
-            "admission_ref": self.admission_ref,
-            "runtime_policy_ref": self.runtime_policy_ref,
-            "freshness_cursor_ref": self.freshness_cursor_ref,
-            "input_graph_fingerprint": self.input_graph_fingerprint,
-            "freshness_dependency_fingerprint": self.freshness_dependency_fingerprint,
-            "operation_id": self.operation_id,
-            "execution_mode": self.execution_mode,
-            "risk_level": self.risk_level,
-            "artifact_contract_ref": self.artifact_contract_ref,
-            "consumer_projection_ref": self.consumer_projection_ref,
-            "idempotency_key": self.idempotency_key,
+            **{key: getattr(self, key) for key in self._INPUTS},
             "issued_at": _time_text(self.issued_at),
             "expires_at": _time_text(self.expires_at),
         }
 
     @property
     def payload_digest(self) -> str:
-        return domain_digest("workbench.capability_factory.option_execution_authorization/v1", self._payload())
+        return domain_digest(self._PAYLOAD_DOMAIN, self._payload())
 
     def _receipt_payload(self) -> dict[str, Any]:
+        payload = self._payload()
         return {
-            **self._payload(),
+            **payload,
             "authorization_id": self.authorization_id,
             "status": self.status,
             "claim_owner_id": self.claim_owner_id,
@@ -451,85 +393,35 @@ class OptionExecutionAuthorization:
             "transition_id": self.transition_id,
             "prior_receipt_digest": self.prior_receipt_digest,
             "transition_metadata": dict(self.transition_metadata),
-            "payload_digest": self.payload_digest,
+            "payload_digest": domain_digest(self._PAYLOAD_DOMAIN, payload),
         }
 
     @property
     def receipt_digest(self) -> str:
-        return domain_digest(
-            "workbench.capability_factory.option_execution_authorization_receipt/v1",
-            self._receipt_payload(),
-        )
+        return domain_digest(self._RECEIPT_DOMAIN, self._receipt_payload())
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            **self._payload(),
-            "authorization_id": self.authorization_id,
-            "status": self.status,
-            "claim_owner_id": self.claim_owner_id,
-            "lease_epoch": self.lease_epoch,
-            "lease_expires_at": None if self.lease_expires_at is None else _time_text(self.lease_expires_at),
-            "rejection_reason": self.rejection_reason,
-            "transition_id": self.transition_id,
-            "prior_receipt_digest": self.prior_receipt_digest,
-            "transition_metadata": dict(self.transition_metadata),
-            "payload_digest": self.payload_digest,
-            "receipt_digest": self.receipt_digest,
-        }
+        receipt = self._receipt_payload()
+        return {**receipt, "receipt_digest": domain_digest(self._RECEIPT_DOMAIN, receipt)}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "OptionExecutionAuthorization":
         if not isinstance(value, Mapping) or set(value) not in {cls._KEYS, cls._LEGACY_KEYS, cls._KEYS | cls._APPROVAL_KEYS}:
             raise ExecutionAuthorizationError("option execution authorization has an unknown or missing field")
-        if value["contract_version"] not in {OPTION_EXECUTION_AUTHORIZATION_CONTRACT_VERSION, "OptionExecutionAuthorization@1.1"}:
+        fields = dict(value)
+        version = fields.pop("contract_version")
+        payload = fields.pop("payload_digest")
+        receipt = fields.pop("receipt_digest", None)
+        for key in ("issued_at", "expires_at", "lease_expires_at"):
+            if key != "lease_expires_at" or fields[key] is not None:
+                fields[key] = _parse_time(fields[key], key)
+        result = cls(**fields)
+        if version != result.contract_version or ("approval_id" in fields and result.approval_id is None):
             raise ExecutionAuthorizationError("contract_version is unsupported")
-        result = cls(
-            approval_id=value.get("approval_id"),
-            approval_proposal_id=value.get("approval_proposal_id"),
-            approval_fingerprint=value.get("approval_fingerprint"),
-            approval_execution_key=value.get("approval_execution_key"),
-            authorization_id=value["authorization_id"],
-            notebook_id=value["notebook_id"],
-            option_id=value["option_id"],
-            option_revision=value["option_revision"],
-            binding_revision=value["binding_revision"],
-            capability_resolution_binding_ref=value["capability_resolution_binding_ref"],
-            materialization_id=value["materialization_id"],
-            draft_id=value["draft_id"],
-            draft_hash=value["draft_hash"],
-            run_intent_id=value["run_intent_id"],
-            capability_ref=value["capability_ref"],
-            bundle_ref=value["bundle_ref"],
-            evidence_ref=value["evidence_ref"],
-            admission_ref=value["admission_ref"],
-            runtime_policy_ref=value["runtime_policy_ref"],
-            freshness_cursor_ref=value["freshness_cursor_ref"],
-            input_graph_fingerprint=value["input_graph_fingerprint"],
-            freshness_dependency_fingerprint=value["freshness_dependency_fingerprint"],
-            operation_id=value["operation_id"],
-            execution_mode=value["execution_mode"],
-            risk_level=value["risk_level"],
-            artifact_contract_ref=value["artifact_contract_ref"],
-            consumer_projection_ref=value["consumer_projection_ref"],
-            idempotency_key=value["idempotency_key"],
-            issued_at=_parse_time(value["issued_at"], "issued_at"),
-            expires_at=_parse_time(value["expires_at"], "expires_at"),
-            status=value["status"],
-            claim_owner_id=value["claim_owner_id"],
-            lease_epoch=value["lease_epoch"],
-            lease_expires_at=(
-                None
-                if value["lease_expires_at"] is None
-                else _parse_time(value["lease_expires_at"], "lease_expires_at")
-            ),
-            rejection_reason=value["rejection_reason"],
-            transition_id=value.get("transition_id"),
-            prior_receipt_digest=value.get("prior_receipt_digest"),
-            transition_metadata=value.get("transition_metadata", {}),
-        )
-        if value["payload_digest"] != result.payload_digest:
+        expected = result.to_dict()
+        if payload != expected["payload_digest"]:
             raise ExecutionAuthorizationError("option execution authorization payload digest mismatch")
-        if "receipt_digest" in value and value["receipt_digest"] != result.receipt_digest:
+        if "receipt_digest" in value and receipt != expected["receipt_digest"]:
             raise ExecutionAuthorizationError("option execution authorization receipt digest mismatch")
         return result
 
@@ -557,7 +449,7 @@ class OptionExecutionAuthorizationStore:
             raise ExecutionAuthorizationError("authorization must be OptionExecutionAuthorization")
         if authorization.status != "issued":
             raise ExecutionAuthorizationError("only issued authorizations can be stored")
-        with self._lock, self._journal_lock():
+        with self._writer() as append:
             now = _utc(self._clock(), "clock")
             if authorization.issued_at > now or authorization.expires_at <= now:
                 raise ExecutionAuthorizationRejected("authorization is outside its validity window")
@@ -584,7 +476,7 @@ class OptionExecutionAuthorizationStore:
                         "authorization id is already bound to another payload"
                     )
                 return existing
-            self._append_locked(authorization)
+            append(authorization)
             return authorization
 
     def read(self, authorization_id: str) -> OptionExecutionAuthorization:
@@ -613,6 +505,7 @@ class OptionExecutionAuthorizationStore:
         current_freshness_cursor_ref: str,
         owner_id: str,
         lease_seconds: int,
+        require_issued: bool = False,
     ) -> OptionExecutionAuthorization:
         identifier = _identifier(authorization_id, "authorization_id")
         key = _text(idempotency_key, "idempotency_key")
@@ -621,45 +514,21 @@ class OptionExecutionAuthorizationStore:
         owner = _identifier(owner_id, "owner_id")
         lease = _positive_int(lease_seconds, "lease_seconds")
 
-        with self._lock, self._journal_lock():
+        with self._writer() as append:
             current = self._latest_by_id(self._records()).get(identifier)
             if current is None:
                 raise ExecutionAuthorizationRejected("authorization was not found")
             if current.idempotency_key != key:
                 raise ExecutionAuthorizationReplay("idempotency key does not match authorization")
-            if current.status == "claimed":
-                if binding != current.capability_resolution_binding_ref:
-                    invalidated = replace(
-                        current,
-                        status="invalidated",
-                        rejection_reason="binding",
-                        transition_id=_derived_transition_id(
-                            current.authorization_id,
-                            "invalidated",
-                            current.receipt_digest,
-                        ),
-                        prior_receipt_digest=current.receipt_digest,
-                    )
-                    self._append_locked(invalidated)
-                    raise ExecutionAuthorizationInvalidated(
-                        "authorization claim invalidated: binding"
-                    )
-                if freshness != current.freshness_cursor_ref:
-                    invalidated = replace(
-                        current,
-                        status="invalidated",
-                        rejection_reason="freshness",
-                        transition_id=_derived_transition_id(
-                            current.authorization_id,
-                            "invalidated",
-                            current.receipt_digest,
-                        ),
-                        prior_receipt_digest=current.receipt_digest,
-                    )
-                    self._append_locked(invalidated)
-                    raise ExecutionAuthorizationInvalidated(
-                        "authorization claim invalidated: freshness"
-                    )
+            mismatch = ("binding" if binding != current.capability_resolution_binding_ref else
+                        "freshness" if freshness != current.freshness_cursor_ref else None)
+            if current.status == "claimed" and not require_issued:
+                if mismatch:
+                    prior = current.receipt_digest
+                    append(replace(current, status="invalidated", rejection_reason=mismatch,
+                                   transition_id=_derived_transition_id(identifier, "invalidated", prior),
+                                   prior_receipt_digest=prior))
+                    raise ExecutionAuthorizationInvalidated(f"authorization claim invalidated: {mismatch}")
                 self.require_operation_approval(current)
                 return current
             if current.status == "rejected":
@@ -670,14 +539,10 @@ class OptionExecutionAuthorizationStore:
                 raise ExecutionAuthorizationInvalidated(
                     f"authorization was invalidated: {current.rejection_reason}"
                 )
+            if current.status != "issued":
+                raise ExecutionAuthorizationRejected(f"authorization is not claimable in status {current.status}")
             now = _utc(self._clock(), "clock")
-            reason = None
-            if now >= current.expires_at:
-                reason = "expired"
-            elif binding != current.capability_resolution_binding_ref:
-                reason = "binding"
-            elif freshness != current.freshness_cursor_ref:
-                reason = "freshness"
+            reason = "expired" if now >= current.expires_at else mismatch
             if reason is not None:
                 rejected = replace(
                     current,
@@ -690,7 +555,7 @@ class OptionExecutionAuthorizationStore:
                     ),
                     prior_receipt_digest=current.receipt_digest,
                 )
-                self._append_locked(rejected)
+                append(rejected)
                 raise ExecutionAuthorizationRejected(
                     f"authorization claim rejected: {reason}"
                 )
@@ -708,7 +573,7 @@ class OptionExecutionAuthorizationStore:
                 ),
                 prior_receipt_digest=current.receipt_digest,
             )
-            self._append_locked(claimed)
+            append(claimed)
             return claimed
 
     def require_operation_approval(self, authorization):
@@ -724,6 +589,31 @@ class OptionExecutionAuthorizationStore:
         except OperationApprovalError as exc:
             raise ExecutionAuthorizationRejected(str(exc)) from exc
 
+
+    @contextmanager
+    def spawn_permit(self, authorization, owner_id):
+        """Keep claim, revocation and launch in the same lock order."""
+        from ..operation_approvals import OperationApprovalStore
+
+        with self._lock, exclusive_jsonl_lock(self.journal):
+            current = self.read(authorization.authorization_id)
+            if current.status != "dispatch_reserved" or current.receipt_digest != authorization.receipt_digest:
+                raise ExecutionAuthorizationRejected("dispatch reservation changed before spawn")
+            if current.claim_owner_id != owner_id:
+                raise ExecutionAuthorizationRejected("dispatch lease owner does not match")
+            if not current.approval_id:
+                raise ExecutionAuthorizationRejected("capability execution requires a common operation approval")
+            with OperationApprovalStore(self.root / "workbench", clock=self._clock).dispatch_permit(
+                current.approval_id, execution_key=current.approval_execution_key, credential_digest=current.payload_digest,
+            ) as approval:
+                if (approval.get("approval_id") != current.approval_id
+                        or approval.get("proposal_id") != current.approval_proposal_id
+                        or approval.get("fingerprint") != current.approval_fingerprint):
+                    raise ExecutionAuthorizationRejected("dispatch approval binding changed")
+                now = _utc(self._clock(), "clock")
+                if current.lease_expires_at is None or now >= min(current.lease_expires_at, current.expires_at):
+                    raise ExecutionAuthorizationRejected("dispatch lease or approval expired before spawn")
+                yield
 
     def transition(
         self,
@@ -767,7 +657,7 @@ class OptionExecutionAuthorizationStore:
                 f"{target} transition requires a bounded reason"
             )
 
-        with self._lock, self._journal_lock():
+        with self._writer() as append:
             records = self._records()
             current = self._latest_by_id(records).get(identifier)
             if current is None:
@@ -830,7 +720,7 @@ class OptionExecutionAuthorizationStore:
                 prior_receipt_digest=prior,
                 transition_metadata=normalized_metadata,
             )
-            self._append_locked(next_record)
+            append(next_record)
             return next_record
 
     def take_over_lease(
@@ -849,7 +739,7 @@ class OptionExecutionAuthorizationStore:
         transition = _identifier(transition_id, "transition_id")
         lease = _positive_int(lease_seconds, "lease_seconds")
         bounded_reason = _text(reason, "reason", maximum=_MAX_REASON)
-        with self._lock, self._journal_lock():
+        with self._writer() as append:
             records = self._records()
             current = self._latest_by_id(records).get(identifier)
             if current is None:
@@ -891,20 +781,38 @@ class OptionExecutionAuthorizationStore:
                 rejection_reason=None,
                 transition_metadata={"reason": bounded_reason},
             )
-            self._append_locked(next_record)
+            append(next_record)
             return next_record
 
     def _records(self) -> list[OptionExecutionAuthorization]:
         if not self.journal.exists():
             return []
-        values = read_jsonl(self.journal)
+        values = iter_jsonl(self.journal, strict=True, require_terminator=True)
         records: list[OptionExecutionAuthorization] = []
+        latest = {}
         for value in values:
             if set(value) != {"record_type", "authorization"}:
                 raise ExecutionAuthorizationError("authorization journal record shape is invalid")
             if value["record_type"] != _RECORD_TYPE:
                 raise ExecutionAuthorizationError("authorization journal record type is invalid")
-            records.append(OptionExecutionAuthorization.from_dict(value["authorization"]))
+            wire = value["authorization"]
+            record = OptionExecutionAuthorization.from_dict(wire)
+            previous = latest.get(record.authorization_id)
+            if previous is None:
+                if record.status != "issued" and "receipt_digest" in wire:
+                    raise ExecutionAuthorizationError("authorization journal must start at issue")
+            else:
+                prior, digest, payload = previous
+                takeover = (record.status == prior.status and prior.status in {"claimed", "dispatch_reserved", "running"}
+                            and record.lease_epoch == prior.lease_epoch + 1)
+                same_owner = prior.lease_epoch is None or (prior.lease_epoch, prior.claim_owner_id) == (record.lease_epoch, record.claim_owner_id)
+                if (wire["payload_digest"] != payload
+                        or (not takeover and (record.status not in _TRANSITIONS[prior.status] or not same_owner))
+                        or ("receipt_digest" in wire and record.prior_receipt_digest != (digest or prior.receipt_digest))
+                        or ("receipt_digest" not in wire and digest is not None)):
+                    raise ExecutionAuthorizationError("authorization journal has a broken transition chain")
+            latest[record.authorization_id] = record, wire.get("receipt_digest"), wire["payload_digest"]
+            records.append(record)
         return records
 
     @staticmethod
@@ -916,32 +824,10 @@ class OptionExecutionAuthorizationStore:
             latest[record.authorization_id] = record
         return latest
 
-    def _append_locked(self, authorization: OptionExecutionAuthorization) -> None:
-        existing = self.journal.read_bytes() if self.journal.exists() else b""
-        value = {"record_type": _RECORD_TYPE, "authorization": authorization.to_dict()}
-        line = (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-        temporary: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=self.directory, delete=False) as handle:
-                temporary = Path(handle.name)
-                handle.write(existing)
-                handle.write(line)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.journal)
-        finally:
-            if temporary is not None and temporary.exists():
-                temporary.unlink()
-
     @contextmanager
-    def _journal_lock(self) -> Iterator[None]:
-        lock_path = self.directory / f".{_JOURNAL_NAME}.lock"
-        with lock_path.open("a+", encoding="utf-8") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    def _writer(self):
+        with self._lock, jsonl_writer(self.journal) as publish:
+            yield lambda authorization: publish({"record_type": _RECORD_TYPE, "authorization": authorization.to_dict()})
 
 
 __all__ = [

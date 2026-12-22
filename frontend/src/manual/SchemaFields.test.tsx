@@ -1,9 +1,41 @@
+import { changeField, clickButton, getButton } from "../fixtures/testControls";
 import { useState } from 'react';
 import { fireEvent, render, screen, cleanup, within } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { SchemaField } from './SchemaFields';
 import { initialValue, validateValue, type JsonSchema } from './schemaModel';
 afterEach(cleanup);
+it("preserves common model fields when one of several roles is required", () => {
+  const column = { type: "string", minLength: 1 };
+  const schema: JsonSchema = {
+    type: "object", required: ["outcome"], additionalProperties: false,
+    properties: { outcome: column, entity: column, time: column },
+    anyOf: [{ required: ["entity"] }, { required: ["time"] }],
+  };
+  expect(validateValue(schema, { entity: "id" }, schema)).not.toEqual([]);
+  expect(validateValue(schema, { outcome: "y" }, schema)).not.toEqual([]);
+  expect(validateValue(schema, { outcome: "y", time: "year" }, schema)).toEqual([]);
+});
+it("keeps shared fields and initializes the selected column variant without choosing a design", () => {
+  const text = { type: "string", minLength: 1 };
+  const schema: JsonSchema = {
+    type: "object", required: ["mode", "outcome"], additionalProperties: false,
+    properties: { outcome: text, mode: text, date: text, flag: text },
+    oneOf: [
+      { properties: { mode: { const: "by_date" } }, required: ["date"] },
+      { properties: { mode: { const: "by_flag" } }, required: ["flag"] },
+    ],
+  };
+  render(<Form schema={schema} />);
+  expect(screen.queryByLabelText("Parameters.outcome")).toBeNull();
+  changeField("Parameters value type", "1");
+  changeField("Parameters.outcome", "y");
+  changeField("Parameters.flag", "active");
+  const fields = JSON.parse(screen.getByTestId("value").textContent!);
+  expect(fields).toEqual({ mode: "by_flag", outcome: "y", flag: "active" });
+  expect(validateValue(schema, fields)).toEqual([]);
+  expect(validateValue(schema, { ...fields, mode: "by_date" })).not.toEqual([]);
+});
 function Form({schema,initial}:{schema:JsonSchema;initial?:unknown}) {
   const [value,setValue]=useState(initial ?? initialValue(schema));
   return <><SchemaField schema={schema} label="Parameters" value={value} onChange={setValue} required/><output data-testid="value">{JSON.stringify(value)}</output></>;
@@ -17,32 +49,32 @@ it('builds nested weight maps and restriction arrays without JSON syntax',()=>{
     }}},
   };
   render(<Form schema={schema}/>);
-  fireEvent.click(screen.getByRole('button',{name:'Add Parameters.constraints item'}));
-  fireEvent.change(screen.getByLabelText('Parameters.constraints[1].terms new field name'),{target:{value:'x'}});
-  fireEvent.click(screen.getByRole('button',{name:'Add Parameters.constraints[1].terms field'}));
-  fireEvent.change(screen.getByLabelText('Parameters.constraints[1].terms.x'),{target:{value:'1'}});
-  fireEvent.change(screen.getByLabelText('Parameters.constraints[1].value'),{target:{value:'0'}});
+  clickButton('Add Parameters.constraints item');
+  changeField('Parameters.constraints[1].terms new field name', 'x');
+  clickButton('Add Parameters.constraints[1].terms field');
+  changeField('Parameters.constraints[1].terms.x', '1');
+  changeField('Parameters.constraints[1].value', '0');
   expect(JSON.parse(screen.getByTestId('value').textContent!)).toEqual({constraints:[{terms:{x:1},value:0}]});
   expect(document.querySelector('textarea')).toBeNull();
 });
 it('distinguishes an omitted field from explicit null, false and zero',()=>{
   render(<Form schema={{type:'object',additionalProperties:false,properties:{option:{type:['number','null']},flag:{type:'boolean'}}}}/>);
   expect(screen.getByTestId('value')).toHaveTextContent('{}');
-  fireEvent.change(screen.getByLabelText('Parameters optional field'),{target:{value:'option'}});
-  fireEvent.change(screen.getByLabelText('Parameters.option value type'),{target:{value:'1'}});
+  changeField('Parameters optional field', 'option');
+  changeField('Parameters.option value type', '1');
   expect(screen.getByTestId('value')).toHaveTextContent('{"option":null}');
-  fireEvent.change(screen.getByLabelText('Parameters.option value type'),{target:{value:'0'}});
+  changeField('Parameters.option value type', '0');
   expect(screen.getByTestId('value')).toHaveTextContent('{"option":0}');
-  fireEvent.change(screen.getByLabelText('Parameters optional field'),{target:{value:'flag'}});
+  changeField('Parameters optional field', 'flag');
   expect(screen.getByTestId('value')).toHaveTextContent('{"option":0,"flag":false}');
-  fireEvent.click(screen.getByRole('button',{name:'Remove Parameters.option'}));
+  clickButton('Remove Parameters.option');
   expect(screen.getByTestId('value')).toHaveTextContent('{"flag":false}');
 });
 it('reorders values without changing their type or losing nested fields',()=>{
   render(<Form schema={{type:'array'}} initial={[{x:1},'two',null]}/>);
-  fireEvent.click(screen.getByRole('button',{name:'Move Parameters item 2 up'}));
+  clickButton('Move Parameters item 2 up');
   expect(screen.getByTestId('value')).toHaveTextContent('["two",{"x":1},null]');
-  fireEvent.click(screen.getByRole('button',{name:'Remove Parameters item 1'}));
+  clickButton('Remove Parameters item 1');
   expect(screen.getByTestId('value')).toHaveTextContent('[{"x":1},null]');
   expect(screen.getByLabelText('Parameters[1].x')).toHaveValue(1);
 });
@@ -56,11 +88,11 @@ it('enforces declared limits and resolves references without silently widening v
 });
 it('refuses duplicate map keys and preserves unusual literal names',()=>{
   render(<Form schema={{type:'object',additionalProperties:{type:'string'}}} initial={{"a'b":'original'}}/>);
-  fireEvent.change(screen.getByLabelText('Parameters new field name'),{target:{value:"a'b"}});
-  expect(screen.getByRole('button',{name:'Add Parameters field'})).toBeDisabled();
-  fireEvent.change(screen.getByLabelText('Parameters new field name'),{target:{value:'__proto__'}});
-  fireEvent.click(screen.getByRole('button',{name:'Add Parameters field'}));
-  fireEvent.change(screen.getByLabelText('Parameters.__proto__'),{target:{value:'literal'}});
+  changeField('Parameters new field name', "a'b");
+  expect(getButton('Add Parameters field')).toBeDisabled();
+  changeField('Parameters new field name', '__proto__');
+  clickButton('Add Parameters field');
+  changeField('Parameters.__proto__', 'literal');
   expect(JSON.parse(screen.getByTestId('value').textContent!)).toEqual(JSON.parse('{"a\'b":"original","__proto__":"literal"}'));
 });
 
@@ -76,11 +108,11 @@ it('reads as words, hides a field with one allowed value, and edits name lists a
   expect(screen.queryByText('Step 1')).toBeNull();
   const group=screen.getByRole('group',{name:'Columns in this dataset for Columns'});
   fireEvent.click(within(group).getByRole('button',{name:'wage'}));
-  fireEvent.change(screen.getByLabelText('Step 1.column_bindings.columns new item'),{target:{value:'age'}});
+  changeField('Step 1.column_bindings.columns new item', 'age');
   fireEvent.keyDown(screen.getByLabelText('Step 1.column_bindings.columns new item'),{key:'Enter'});
   expect(JSON.parse(screen.getByTestId('value').textContent!)).toEqual({input_mode:'frame',column_bindings:{columns:['wage','age']}});
   expect(within(group).getByRole('button',{name:'age'})).toHaveAttribute('aria-pressed','true');
-  fireEvent.click(screen.getByRole('button',{name:'Remove Step 1.column_bindings.columns item 1'}));
+  clickButton('Remove Step 1.column_bindings.columns item 1');
   expect(JSON.parse(screen.getByTestId('value').textContent!).column_bindings.columns).toEqual(['age']);
 });
 

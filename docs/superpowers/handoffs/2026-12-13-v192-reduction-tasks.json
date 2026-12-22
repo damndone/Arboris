@@ -1,0 +1,230 @@
+{
+ "handoff_id": "2026-12-13-v192-reduction",
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/events.jsonl*",
+  "docs/superpowers/plans/2026-12-12-v192-consolidation.md"
+ ],
+ "tasks": [
+  {
+   "id": "Q110",
+   "priority": "P0",
+   "title": "Consolidate closed evaluation notes without losing original paths or bytes in the archive",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-11-*-v1.9.2-*.md",
+    "docs/superpowers/evaluations/2026-12-0*-v1.9.2-*.md",
+    "docs/superpowers/evaluations/2026-12-13-v192-history.tar.gz"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check d042b64fb HEAD && {python} -B scripts/repo_evidence_budget.py"
+    }
+   ]
+  },
+  {
+   "id": "Q111",
+   "priority": "P0",
+   "title": "Bound tool publication across turns and retain explicitly requested forms and read scopes",
+   "allowed_paths": [
+    "backend/workbench/agent/progressive.py",
+    "backend/workbench/agent/context.py",
+    "backend/workbench/agent/core.py",
+    "backend/workbench/agent/model.py",
+    "backend/workbench/agent/turn_journal.py",
+    "backend/workbench/agent/recovery.py",
+    "backend/workbench/agent/runner.py",
+    "backend/workbench/agent/request_details.py",
+    "backend/workbench/agent/core_parts/turn_loop.py",
+    "backend/workbench/agent/core_parts/tool_batches.py",
+    "tests/test_progressive_disclosure.py",
+    "tests/test_agent*recovery*.py",
+    "backend/workbench/agent/core_parts/*.py",
+    "backend/workbench/agent/compaction.py",
+    "backend/workbench/agent/toolsets.py",
+    "tests/test_agent_context*.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "Q112",
+   "priority": "P1",
+   "title": "Resolve input and dependency checks for the previously deferred research declarations",
+   "allowed_paths": [
+    "backend/workbench/research_*.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "backend/workbench/agent/plan_model_inputs.py",
+    "backend/workbench/agent/p7_pack_registry.py",
+    "backend/workbench/agent/workflow_capability_adapters.py",
+    "backend/workbench/agent/postestimation_steps.py",
+    "backend/workbench/agent/workflow_contracts.py",
+    "backend/workbench/agent/workflow_runtime.py",
+    "backend/workbench/agent/workflow_contract_parts/*.py",
+    "backend/workbench/agent/p7_pack_adapters/*.py",
+    "backend/workbench/data_operation_registry.py",
+    "backend/workbench/statistical_exploration.py",
+    "backend/workbench/data_operation_declarations.py",
+    "backend/workbench/data_operations/*.py",
+    "backend/workbench/services/manual_operations.py",
+    "backend/workbench/engine/packs/power_analysis/*.py",
+    "tests/test_research*.py",
+    "tests/test_agent_plan_preflight.py",
+    "tests/test_p7_frame_preflight.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py",
+    "backend/workbench/data_operation_catalog.py",
+    "backend/workbench/agent/workflow.py",
+    "backend/workbench/agent/operation_requests.py",
+    "backend/workbench/agent/workflow*.py",
+    "backend/workbench/engine/packs/multivariate/*.py",
+    "backend/workbench/contracts/model/family.py",
+    "backend/workbench/agent/plan*.py",
+    "backend/workbench/statistical_*.py",
+    "backend/workbench/services/operation_catalog.py",
+    "backend/workbench/engine/packs/survival_analysis/*.py",
+    "backend/workbench/engine/packs/repeated_measures_anova/*.py",
+    "backend/workbench/engine/packs/missing_data/*.py",
+    "backend/workbench/engine/packs/categorical/*.py",
+    "backend/workbench/engine/packs/matching/*.py",
+    "backend/workbench/engine/packs/nonparametric/*.py",
+    "tests/test_agent_workflow*.py",
+    "tests/test_p7_*preflight*.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/devline_control.py verify --line v1-9-2"
+    }
+   ]
+  },
+  {
+   "id": "Q113",
+   "priority": "P1",
+   "title": "Use native scans and borrowed buffers across research operations without changing numerical conventions",
+   "allowed_paths": [
+    "native/data_core/src/*.rs",
+    "native/data_core/tests/*.rs",
+    "backend/workbench/data_v2/*.py",
+    "backend/workbench/research_intents.py",
+    "backend/workbench/agent/playbook_chains.py",
+    "backend/workbench/agent/plan_model_inputs.py",
+    "backend/workbench/agent/p7_pack_adapters/*.py",
+    "backend/workbench/engine/packs/multiple_comparisons/*.py",
+    "backend/workbench/engine/packs/nonparametric/*.py",
+    "backend/workbench/statistical_tests.py",
+    "tests/test_v192_data_native_traits.py",
+    "tests/test_research*.py",
+    "tests/test_p7_frame_preflight.py",
+    "tests/test_p7_adoption_calls.py",
+    "tests/test_v192_agent_chain_two_period.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "backend/workbench/agent/p7_pack_registry.py",
+    "backend/workbench/agent/workflow_contract_parts/*.py",
+    "tests/test_v192_data*.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -B native/data_core/build.py --check"
+    }
+   ]
+  },
+  {
+   "id": "Q114",
+   "priority": "P1",
+   "title": "Remove redundant operation state, event reads and proposal rules at Workbench boundaries",
+   "allowed_paths": [
+    "backend/workbench/agent/operation_records.py",
+    "backend/workbench/agent/operation_outcome.py",
+    "backend/workbench/agent/operations.py",
+    "backend/workbench/agent/orchestration_tools.py",
+    "backend/workbench/agent/orchestration_operation_handler.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "backend/workbench/agent/plans.py",
+    "backend/workbench/agent/workflow_runtime.py",
+    "backend/workbench/agent/orchestration_permissions.py",
+    "backend/workbench/agent/proposal_binding.py",
+    "backend/workbench/agent/plan_binding.py",
+    "backend/workbench/research_actions.py",
+    "backend/workbench/research_orchestration.py",
+    "backend/workbench/mcp_server.py",
+    "backend/workbench/jsonl_store.py",
+    "backend/workbench/services/manual_operations.py",
+    "tests/test_agent_operation*.py",
+    "tests/test_agent_plan*.py",
+    "tests/test_manual_operations.py",
+    "tests/test_mcp_research*.py",
+    "tests/test_research*.py",
+    "tests/test_jsonl*.py",
+    "backend/workbench/agent/core_parts/*.py",
+    "backend/workbench/agent/session.py",
+    "backend/workbench/agent/plan_*.py",
+    "backend/workbench/agent/proposals.py",
+    "backend/workbench/agent/orchestration_*.py",
+    "backend/workbench/agent/context_tools_support/workflow_results.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check d042b64fb HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Q110": {
+   "status": "done",
+   "commits": [
+    "92f2b48a"
+   ],
+   "results": "39 original files and hashes recovered exactly. 181172 to 84869 bytes. No raw evidence retired."
+  },
+  "Q111": {
+   "status": "done",
+   "commits": [
+    "36359935"
+   ],
+   "results": "30 checks. Matched continuation 35 to 14 tools on the full offline tape. Unchanged 7 outcomes, including 4 refusals."
+  },
+  "Q112": {
+   "status": "done",
+   "commits": [
+    "2784c70f"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_p7_frame_preflight.py",
+     "reason": "Substitute real owner, matrix, invalid frame and parameter checks for formerly deferred operations."
+    },
+    {
+     "path": "tests/test_research_orchestration.py",
+     "reason": "Verify the full published input routes and both bound and unavailable sources."
+    },
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Guard unused private facade imports and duplicate orchestration bodies."
+    }
+   ],
+   "results": "192 unchanged public routes and binding schemas. All 49 deferred declarations now have checks. Evidence that has yet to be produced remains pending."
+  },
+  "Q113": {
+   "status": "done",
+   "commits": [
+    "419b3d50"
+   ],
+   "results": "Native selected counts agree with reference, including excluded levels. Native scans reused in binary and pack preparation."
+  },
+  "Q114": {
+   "status": "done",
+   "commits": [
+    "2784c70f",
+    "741fbde3"
+   ],
+   "results": "57 lifecycle, approval, journal and MCP checks. One read and one atomic writer scope per claim, single review snapshot."
+  }
+ }
+}

@@ -3,12 +3,34 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import numpy as np
 import pandas as pd
+
+from .data_v2 import duplicate_count, missing_count
 
 
 def normalize_column_name(name: str) -> str:
     cleaned = re.sub(r"[^0-9a-zA-Z]+", "_", name.strip().lower())
     return re.sub(r"_+", "_", cleaned).strip("_")
+
+
+def cleaned_column(artifacts, name: str) -> str:
+    """Resolve a selected source header through this run's recorded, collision-free mapping."""
+    if not name:
+        return ""
+    actions = artifacts.get("_actions") or ()
+    if not actions or actions[0].get("action") != "normalize_column_names":
+        return normalize_column_name(name)
+    mapping = actions[0]["details"]
+    if name in mapping:
+        return mapping[name]
+    normalized = normalize_column_name(name)
+    if normalized and name == normalized and name in mapping.values():
+        return name
+    collisions = actions[1]["details"] if len(actions) > 1 and actions[1].get("action") == "deduplicate_column_names" else ()
+    if not normalized or any(normalize_column_name(item["from"]) == normalized for item in collisions):
+        raise ValueError(f"Choose an exact source column for {name!r} before fitting.")
+    return normalized
 
 
 def _unique_normalized_column_names(columns: pd.Index) -> tuple[list[str], list[dict[str, str]]]:
@@ -54,8 +76,8 @@ def _coerce_numeric_like_columns(
         is_likely_numeric = any(pat in col.lower() for pat in _NUMERIC_HEURISTIC_PATTERNS)
         threshold = 0.80 if is_likely_numeric else 0.90
         numeric = pd.to_numeric(frame[col], errors="coerce")
-        good = numeric.notna().sum()
-        total = numeric.notna().sum() + numeric.isna().sum()
+        total = np.int64(len(numeric))
+        good = total - missing_count(numeric)
         if total > 0 and (good / total) >= threshold:
             frame[col] = numeric
             actions.append({
@@ -97,7 +119,7 @@ def clean_frame(frame: pd.DataFrame, date_candidates: list[str]) -> tuple[pd.Dat
     # observations (two respondents with the same answers), and dropping them
     # silently changed the sample. Removing true duplicates is an explicit
     # data.dedupe the user chooses, recorded in the analysis ledger.
-    duplicates = int(cleaned.duplicated().sum())
+    duplicates = duplicate_count(cleaned)
     if duplicates:
         actions.append({"action": "duplicate_rows_found", "rows": duplicates, "kept": True})
     return cleaned, actions

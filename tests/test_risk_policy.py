@@ -75,6 +75,14 @@ def _grant(store, *, ttl_seconds: int = 300):
     )
 
 
+def _consume_grant(store, grant, head, execution_key):
+    return store.consume(
+        grant.authorization_id, token=grant.token, operation_id="test.high_risk", operation_version="v1",
+        proposal_id="proposal-high-1", revision=1, fingerprint="fingerprint-high-1", session_id="session-1",
+        chain_id="chain-1", active_head_run_id=head, execution_key=execution_key,
+    )
+
+
 def test_high_risk_authorization_binds_operation_and_active_head(tmp_path: Path) -> None:
     from workbench.agent.risk import RiskAuthorizationStore
 
@@ -88,6 +96,32 @@ def test_high_risk_authorization_binds_operation_and_active_head(tmp_path: Path)
     assert grant.active_head_run_id == "run-1"
     assert grant.expires_at > grant.issued_at
     assert "token" not in store.read(grant.authorization_id)
+
+
+@pytest.mark.parametrize("corruption", ["duplicate_key", "other_id", "unknown_status", "reissued", "other_key", "actor"])
+def test_ambiguous_grants_cannot_be_consumed_or_reopened(tmp_path, corruption):
+    import json
+    from workbench.repository.risk import RiskAuthorizationError, RiskAuthorizationStore
+
+    store = RiskAuthorizationStore(tmp_path)
+    grant = _grant(store)
+    path = store.authorizations_dir / f"{grant.authorization_id}.jsonl"
+    issue = path.read_text()
+    if corruption in {"reissued", "other_key"}:
+        _consume_grant(store, grant, "run-1", "first")
+        damaged = path.read_text() + issue if corruption == "reissued" else path.read_text().replace(
+            '"execution_key": "first"', '"execution_key": "other"').replace('"actor_type": "user"', '"actor_type": "human_cli"', 1)
+    elif corruption == "duplicate_key":
+        damaged = issue.replace("{", '{"revision":5,', 1)
+    else:
+        name, value = {"other_id": ("authorization_id", "other"), "unknown_status": ("status", "invalid"),
+                       "actor": ("actor_type", "agent")}[corruption]
+        damaged = json.dumps(json.loads(issue) | {name: value}) + "\n"
+    assert damaged != path.read_text()
+    path.write_text(damaged)
+    with pytest.raises(RiskAuthorizationError):
+        _consume_grant(store, grant, "run-1", "other")
+    assert path.read_text() == damaged, "Reject ambiguous grant history without reopening its execution slot"
 
 
 def test_registry_exposes_explicit_policy_only_for_high_risk_operations() -> None:
@@ -120,52 +154,16 @@ def test_risk_authorization_expires_and_replay_is_rejected(
         lambda: expires_after,
     )
     with pytest.raises(RiskAuthorizationExpired):
-        store.consume(
-            expired.authorization_id,
-            token=expired.token,
-            operation_id="test.high_risk",
-            operation_version="v1",
-            proposal_id="proposal-high-1",
-            revision=1,
-            fingerprint="fingerprint-high-1",
-            session_id="session-1",
-            chain_id="chain-1",
-            active_head_run_id="run-1",
-            execution_key="exec-expired",
-        )
+        _consume_grant(store, expired, "run-1", "exec-expired")
 
     monkeypatch.setattr(
         "workbench.agent.risk._now",
         lambda: datetime.now(timezone.utc),
     )
     grant = _grant(store)
-    store.consume(
-        grant.authorization_id,
-        token=grant.token,
-        operation_id="test.high_risk",
-        operation_version="v1",
-        proposal_id="proposal-high-1",
-        revision=1,
-        fingerprint="fingerprint-high-1",
-        session_id="session-1",
-        chain_id="chain-1",
-        active_head_run_id="run-1",
-        execution_key="exec-one",
-    )
+    _consume_grant(store, grant, "run-1", "exec-one")
     with pytest.raises(RiskAuthorizationReplay):
-        store.consume(
-            grant.authorization_id,
-            token=grant.token,
-            operation_id="test.high_risk",
-            operation_version="v1",
-            proposal_id="proposal-high-1",
-            revision=1,
-            fingerprint="fingerprint-high-1",
-            session_id="session-1",
-            chain_id="chain-1",
-            active_head_run_id="run-1",
-            execution_key="exec-two",
-        )
+        _consume_grant(store, grant, "run-1", "exec-two")
 
 
 def test_separate_authorization_stores_allow_only_one_concurrent_consume(
@@ -226,19 +224,7 @@ def test_risk_authorization_rejects_active_head_change(tmp_path: Path) -> None:
     store = RiskAuthorizationStore(tmp_path)
     grant = _grant(store)
     with pytest.raises(RiskAuthorizationStale):
-        store.consume(
-            grant.authorization_id,
-            token=grant.token,
-            operation_id="test.high_risk",
-            operation_version="v1",
-            proposal_id="proposal-high-1",
-            revision=1,
-            fingerprint="fingerprint-high-1",
-            session_id="session-1",
-            chain_id="chain-1",
-            active_head_run_id="run-2",
-            execution_key="exec-stale-head",
-        )
+        _consume_grant(store, grant, "run-2", "exec-stale-head")
 
 
 def test_same_execution_key_reconsume_is_idempotent(tmp_path: Path) -> None:
@@ -377,21 +363,9 @@ def test_generic_lifecycle_rejects_high_risk_without_authorization(tmp_path: Pat
     assert handler.execute_calls == 0
 
 
-def test_generic_lifecycle_consumes_authorization_before_effect(tmp_path: Path) -> None:
-    from workbench.agent.execution import OperationEffect, WorkbenchOperationLifecycle, execution_key
+def _consume_high_risk_grant(tmp_path):
+    from workbench.agent.execution import execution_key
     from workbench.agent.risk import RiskAuthorizationStore
-
-    class Handler:
-        def __init__(self) -> None:
-            self.execute_calls = 0
-
-        async def execute(self, record, *, execution_key, failpoint):
-            self.execute_calls += 1
-            return OperationEffect(outputs={"effect": True})
-
-        async def reconcile(self, record, *, execution_key, failpoint):
-            return OperationEffect(outputs={"effect": True})
-
     from dataclasses import replace
     from workbench.operation_approvals import OperationApprovalStore
     confirmation = replace(_high_confirmation(), confirmed_at=datetime.now(timezone.utc).isoformat())
@@ -421,6 +395,24 @@ def test_generic_lifecycle_consumes_authorization_before_effect(tmp_path: Path) 
         active_head_run_id="run-1",
         execution_key=key,
     )
+    return record_store, risk_store, record, grant, key
+
+
+def test_generic_lifecycle_consumes_authorization_before_effect(tmp_path: Path) -> None:
+    from workbench.agent.execution import OperationEffect, WorkbenchOperationLifecycle
+
+    class Handler:
+        def __init__(self) -> None:
+            self.execute_calls = 0
+
+        async def execute(self, record, *, execution_key, failpoint):
+            self.execute_calls += 1
+            return OperationEffect(outputs={"effect": True})
+
+        async def reconcile(self, record, *, execution_key, failpoint):
+            return OperationEffect(outputs={"effect": True})
+
+    record_store, risk_store, record, grant, _ = _consume_high_risk_grant(tmp_path)
     handler = Handler()
     lifecycle = WorkbenchOperationLifecycle(
         operation_store=record_store,
@@ -442,9 +434,7 @@ def test_high_risk_failpoint_recovery_does_not_repeat_effect(tmp_path: Path) -> 
         InjectedOperationCrash,
         OperationEffect,
         WorkbenchOperationLifecycle,
-        execution_key,
     )
-    from workbench.agent.risk import RiskAuthorizationStore
 
     class CrashOnce:
         triggered = False
@@ -465,35 +455,7 @@ def test_high_risk_failpoint_recovery_does_not_repeat_effect(tmp_path: Path) -> 
         async def reconcile(self, record, *, execution_key, failpoint):
             return OperationEffect(outputs={"effect": True})
 
-    from dataclasses import replace
-    from workbench.operation_approvals import OperationApprovalStore
-    confirmation = replace(_high_confirmation(), confirmed_at=datetime.now(timezone.utc).isoformat())
-    record_store = OperationRecordStore(tmp_path)
-    record = record_store.create_pending(confirmation)
-    approval = OperationApprovalStore(tmp_path).issue(confirmation)
-    record = record_store.append_status(record.record_id, record.status,
-        execution={**record.execution, "approval_id":approval["approval_id"]})
-    risk_store = RiskAuthorizationStore(tmp_path)
-    grant = _grant(risk_store)
-    record = record_store.bind_risk_authorization(record.record_id, grant.authorization_id)
-    key = execution_key(
-        proposal_id=confirmation.proposal_id,
-        revision=confirmation.revision,
-        fingerprint=confirmation.fingerprint,
-    )
-    risk_store.consume(
-        grant.authorization_id,
-        token=grant.token,
-        operation_id=confirmation.operation_id,
-        operation_version=confirmation.operation_version,
-        proposal_id=confirmation.proposal_id,
-        revision=confirmation.revision,
-        fingerprint=confirmation.fingerprint,
-        session_id=confirmation.session_id,
-        chain_id=confirmation.chain_id,
-        active_head_run_id="run-1",
-        execution_key=key,
-    )
+    record_store, risk_store, record, _, key = _consume_high_risk_grant(tmp_path)
     handler = Handler()
     crashed = WorkbenchOperationLifecycle(
         operation_store=record_store,

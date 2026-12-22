@@ -2,7 +2,6 @@
 from __future__ import annotations
 import asyncio
 from pathlib import Path
-import queue
 from typing import Any
 from ..agent.context_tools import NodeOperationContextProvider
 from ..operation_approvals import OperationApprovalStore, OperationApprovalError
@@ -20,6 +19,7 @@ from ..agent.execution import OperationClaimConflict
 from ..agent.orchestrator import WorkbenchOrchestrator
 from ..agent.proposals import ProposalConfirmationError, ProposalStaleError, ProposalStore
 from ..api_errors import WorkbenchAPIError
+from ..data_operations.casts import cast_confirmation
 from .responses.agent import AgentOperationProjection, OperationReconciled, ProposalConfirmed, ProposalDeclined, ProposalStatus
 from .agent_route_context import (_authoritative_active_head, _ensure_main_session, _get_session, _project_root)
 from .agent_route_permissions import _grant_for_session, _session_grant_class
@@ -49,7 +49,9 @@ def get_agent_operation_projection(
             message="Agent operation projection was not found.",
             details={"record_id": record_id},
         ) from exc
-    if record.agent_session_id != session_id or not session_owns_chain(repository, session_id=session_id, chain_id=record.chain_id):
+    from ..agent.genesis_upload import is_bound
+    main_upload = is_bound(record) and metadata["role"] == "main" and record.chain_id == f"project:{root}"
+    if record.agent_session_id != session_id or (not main_upload and not session_owns_chain(repository, session_id=session_id, chain_id=record.chain_id)):
         raise WorkbenchAPIError(
             status_code=404,
             code="AGENT_NAVIGATION_NOT_FOUND",
@@ -208,40 +210,30 @@ async def _run_read_only_proposal(root: Path, orchestrator: WorkbenchOrchestrato
         # Preserve the real pending receipt for explicit takeover. Without a
         # bound child there is no run event this caller is authorized to await.
         return record
-    from ..events import get_event_manager
-    from ..services.rerun_service import TERMINAL_RUN_STATUSES
+    from ..events import get_event_manager, run_key, terminal_status
+    from ..services.run_lifecycle import follow_run
 
     manager = get_event_manager()
-    manager.register_run(child_run_id, root / "runs" / child_run_id / "workflow_log.jsonl")
-    subscriber, history = manager.subscribe(child_run_id)
+    key = run_key(child_run_id, root / "runs" / child_run_id)
+    subscriber, history = manager.subscribe(key)
     try:
-        # Subscribe first: an already finished child or a completion racing
-        # subscription must still pass the same immutable-provenance checks.
         record = await orchestrator.execute_confirmed_operation(
             record.record_id, **execution, allow_recovery=True)
-        pending_events = iter(history)
-        while record.status not in OUTCOME_TERMINAL:
-            try:
-                event = next(pending_events)
-            except StopIteration:
-                try:
-                    event = subscriber.get_nowait()
-                except queue.Empty:
-                    # No blocked executor thread survives Stop or the existing
-                    # command timeout. Events stay local and never enter context.
-                    await asyncio.sleep(.1)
-                    continue
-            if event is None or event.get("status") in TERMINAL_RUN_STATUSES:
-                # A run event wakes observation; only the original reconciler
-                # may commit the parent, publish its receipt and activate forks.
-                record = await orchestrator.execute_confirmed_operation(
+        if record.status in OUTCOME_TERMINAL:
+            return record
+        for event in follow_run(manager, key, subscriber, history):
+            if event is None:
+                await asyncio.sleep(.1)
+            elif terminal_status(event):
+                return await orchestrator.execute_confirmed_operation(
                     record.record_id, **execution, allow_recovery=True)
         return record
     finally:
-        manager.unsubscribe(child_run_id, subscriber)
+        manager.unsubscribe(key, subscriber)
 
 
 @router.post("/agent/sessions/{session_id}/proposals/{proposal_id}/confirm")
+@cast_confirmation()
 async def confirm_agent_proposal(
     request: Request,
     session_id: str,
@@ -260,18 +252,27 @@ async def confirm_agent_proposal(
         session_id=session_id,
         chain_id=metadata.get("chain_id") if metadata["role"] == "chain" else None,
     )
-    authoritative_active_head_run_id = _authoritative_active_head(
-        root,
-        chain_id=str(proposal.chain_id),
-        requested_active_head_run_id=body.active_head_run_id,
-    )
+    from ..agent.genesis_upload import binding as draft_binding, is_bound as is_draft_fit
     from .notebook_runtime import notebook_service_from_state
     notebook_service = notebook_service_from_state(root, request.app.state)
-    current_context_fingerprint = _current_proposal_context_fingerprint(
-        root,
-        proposal,
-        active_head_run_id=authoritative_active_head_run_id, notebook_service=notebook_service,
-    )
+    if is_draft_fit(proposal):
+        if body.active_head_run_id is not None or body.grant_session:
+            raise WorkbenchAPIError(status_code=409, code="AGENT_GENESIS_SCOPE",
+                                    message="Confirm this selected upload individually without a run head.")
+        try:
+            draft_binding(repository, session_id, proposal)
+        except (ValueError, KeyError, OSError) as exc:
+            raise WorkbenchAPIError(status_code=409, code="AGENT_PROPOSAL_STALE", message=str(exc)) from exc
+        authoritative_active_head_run_id = None
+        current_context_fingerprint = proposal.preconditions["context_fingerprint"]
+    else:
+        if not body.active_head_run_id:
+            raise WorkbenchAPIError(status_code=422, code="AGENT_ACTIVE_HEAD_REQUIRED",
+                                    message="This proposal requires an active run head.")
+        authoritative_active_head_run_id = _authoritative_active_head(
+            root, chain_id=str(proposal.chain_id), requested_active_head_run_id=body.active_head_run_id)
+        current_context_fingerprint = _current_proposal_context_fingerprint(
+            root, proposal, active_head_run_id=authoritative_active_head_run_id, notebook_service=notebook_service)
     orchestrator = WorkbenchOrchestrator(
         repository,
         events,
@@ -355,21 +356,12 @@ async def confirm_agent_proposal(
         ) from exc
     if grant_class is not None:
         _grant_for_session(repository, session_id, grant_class)
-    # Design §8.2: the user confirmation IS the execution gate. The registry
-    # selects the request-independent operation handler; no model text
-    # participates in execution.
     try:
         from ..agent.notebook.agent_bridge import find_binding, execute_binding
-        from ..agent.notebook import NotebookService
-        import asyncio
 
         binding = find_binding(repository, proposal)
-        if binding is not None and record.status not in {"completed", "failed", "stale", "cancelled"}:
-            result = await asyncio.to_thread(execute_binding, notebook_service, binding, record)
-            record = orchestrator.operation_store.get(record.record_id)
-            if record.status == "pending" and isinstance(result, dict) and result["outcome"]["execution_status"] == "failed":
-                record = orchestrator._fail_operation(record, error={
-                    "type":"NotebookWorkflowPreparation", "phase":"prepare", "code":"WORKFLOW_EXECUTION_FAILED"})
+        if binding is not None and record.status not in OUTCOME_TERMINAL:
+            record = await asyncio.to_thread(execute_binding, notebook_service, orchestrator, binding, record)
         else:
             record = await orchestrator.execute_confirmed_operation(
                 record.record_id,
@@ -377,6 +369,8 @@ async def confirm_agent_proposal(
                 current_context_fingerprint=current_context_fingerprint,
                 current_active_head_run_id=authoritative_active_head_run_id,
             )
+    except PermissionError as exc:
+        raise WorkbenchAPIError(status_code=403, code="OPERATION_PERMISSION_DENIED", message=str(exc)) from exc
     except ProposalStaleError as exc:
         raise WorkbenchAPIError(
             status_code=409,
@@ -428,21 +422,28 @@ def _tell_agent_the_outcome(root: Path, session_id: str, record: Any) -> None:
 
     from ..agent.operation_outcome import outcome_extras
 
+    if getattr(record, "agent_session_id", session_id) != session_id:
+        return
     if isinstance(record, dict):  # a stored receipt only: tell what it says
+        if record.get("agent_session_id", session_id) != session_id:
+            return
         facts = operation_outcome(root, record)
     else:
         facts = operation_outcome(root, record.to_dict())
         if hasattr(record, "changes") and facts.get("status") in OUTCOME_TERMINAL:
-            facts.update(outcome_extras(root, session_id, record))
+            facts.update(outcome_extras(root, session_id, record, receipt=facts))
     try:
         repository, _events, _metadata = _get_session(root, session_id)
-        repository.append(session_id, "custom_message", {
+        terminal = facts["status"] in OUTCOME_TERMINAL
+        repository.append_once(session_id, "custom_message", {
             "message_type": "agent_operation_result",
             "audience": "model",
             "name": OUTCOME_NAME,
             "content": operation_outcome_text(facts),
             "metadata": facts,
-        })
+        }, key=facts["operation_record_id"],
+            stage="operation_outcome:terminal" if terminal else f"operation_outcome:{facts['status']}",
+            closed_by=None if terminal else "operation_outcome:terminal")
     except (WorkbenchAPIError, KeyError, OSError, ValueError):
         # The execution is recorded in the ledger either way; the message is a courtesy.
         return
@@ -480,14 +481,21 @@ async def reconcile_agent_operation(
             message="Agent operation record was not found in this session.",
             details={"record_id": record_id, "session_id": session_id},
         )
-    orchestrator = WorkbenchOrchestrator(
-        repository,
-        events,
-        main_session_id=session_id if metadata["role"] == "main" else _ensure_main_session(repository, root),
-        context_provider=NodeOperationContextProvider(root),
-    )
-    from .notebook_runtime import notebook_service_from_state
-    if record.operation_id != "graph.fork" and record.status not in {"completed", "failed", "stale", "cancelled"}:
+    if record.status in OUTCOME_TERMINAL:
+        from ..analysis_ledger import record_operation
+        try:
+            record_operation(root, record, repository=repository)
+        except ValueError as exc:
+            raise WorkbenchAPIError(status_code=409, code="OPERATION_AUDIT_CONFLICT",
+                message="Review the analysis ledger before reconciling this operation.") from exc
+    elif record.operation_id != "graph.fork":
+        orchestrator = WorkbenchOrchestrator(
+            repository,
+            events,
+            main_session_id=session_id if metadata["role"] == "main" else _ensure_main_session(repository, root),
+            context_provider=NodeOperationContextProvider(root),
+        )
+        from .notebook_runtime import notebook_service_from_state
         record = await orchestrator.execute_confirmed_operation(
             record_id,
             current_context_fingerprint=record.preconditions.get("context_fingerprint"),

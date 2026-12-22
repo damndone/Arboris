@@ -1,25 +1,12 @@
-import { apiUrl, readResponse } from "../api";
+import { apiUrl, readResponse, jsonInit } from "../api";
 import type { RequestOf, ResponseOf } from "../apiTypes";
 import type { DomainMemoryCandidate } from "./domainMemoryContracts";
 
 type Library = "global" | "project";
 
-const jsonHeaders = { "Content-Type": "application/json" };
-
 function memoryPath(path: string, projectRoot: string): string {
   const separator = path.includes("?") ? "&" : "?";
   return apiUrl(`${path}${separator}project_root=${encodeURIComponent(projectRoot)}`);
-}
-
-export async function retrieveDomainMemory(
-  projectRoot: string,
-  input: RequestOf<"/domain-memory/retrieve", "post">,
-): Promise<ResponseOf<"/domain-memory/retrieve", "post">> {
-  return readResponse(await fetch(memoryPath("/domain-memory/retrieve", projectRoot), {
-    method: "POST", headers: jsonHeaders, body: JSON.stringify({
-      facts: {}, max_entries: 8, max_bytes: 8192, ...input,
-    }),
-  }));
 }
 
 export async function reviewDomainMemoryCandidate(
@@ -27,9 +14,8 @@ export async function reviewDomainMemoryCandidate(
   candidateId: string,
   input: RequestOf<"/domain-memory/review/candidates/{candidate_id}", "post">,
 ): Promise<ResponseOf<"/domain-memory/review/candidates/{candidate_id}", "post">> {
-  return readResponse(await fetch(memoryPath(`/domain-memory/review/candidates/${encodeURIComponent(candidateId)}`, projectRoot), {
-    method: "POST", headers: jsonHeaders, body: JSON.stringify(input),
-  }));
+  return readResponse(await fetch(memoryPath(`/domain-memory/review/candidates/${encodeURIComponent(candidateId)}`, projectRoot),
+    jsonInit("POST", input)));
 }
 
 export async function listDomainMemoryCandidates(
@@ -50,27 +36,22 @@ export async function issueMemorySettingsConfirmation(
   projectRoot: string,
   input: RequestOf<"/domain-memory/settings/confirmations", "post">,
 ): Promise<ResponseOf<"/domain-memory/settings/confirmations", "post">> {
-  return readResponse(await fetch(memoryPath("/domain-memory/settings/confirmations", projectRoot), {
-    method: "POST", headers: jsonHeaders, body: JSON.stringify(input),
-  }));
+  return readResponse(await fetch(memoryPath("/domain-memory/settings/confirmations", projectRoot),
+    jsonInit("POST", input)));
 }
 
 export async function updateGlobalMemorySettings(
   projectRoot: string,
   input: RequestOf<"/domain-memory/settings/global", "put">,
 ): Promise<ResponseOf<"/domain-memory/settings/global", "put">> {
-  return readResponse(await fetch(memoryPath("/domain-memory/settings/global", projectRoot), {
-    method: "PUT", headers: jsonHeaders, body: JSON.stringify(input),
-  }));
+  return readResponse(await fetch(memoryPath("/domain-memory/settings/global", projectRoot), jsonInit("PUT", input)));
 }
 
 export async function updateProjectMemorySetting(
   projectRoot: string,
   input: RequestOf<"/domain-memory/settings/project", "put">,
 ): Promise<ResponseOf<"/domain-memory/settings/project", "put">> {
-  return readResponse(await fetch(memoryPath("/domain-memory/settings/project", projectRoot), {
-    method: "PUT", headers: jsonHeaders, body: JSON.stringify(input),
-  }));
+  return readResponse(await fetch(memoryPath("/domain-memory/settings/project", projectRoot), jsonInit("PUT", input)));
 }
 
 export async function listDomainMemoryLibrary(
@@ -85,9 +66,8 @@ export async function issueArchiveMemoryConfirmation(
   library: Library,
   memoryIds: string[],
 ): Promise<ResponseOf<"/domain-memory/libraries/{library}/archive/confirmations", "post">> {
-  return readResponse(await fetch(memoryPath(`/domain-memory/libraries/${library}/archive/confirmations`, projectRoot), {
-    method: "POST", headers: jsonHeaders, body: JSON.stringify({ memory_ids: memoryIds }),
-  }));
+  return readResponse(await fetch(memoryPath(`/domain-memory/libraries/${library}/archive/confirmations`, projectRoot),
+    jsonInit("POST", { memory_ids: memoryIds })));
 }
 
 export async function archiveMemoryLibraryEntries(
@@ -95,9 +75,8 @@ export async function archiveMemoryLibraryEntries(
   library: Library,
   input: RequestOf<"/domain-memory/libraries/{library}/archive", "post">,
 ): Promise<ResponseOf<"/domain-memory/libraries/{library}/archive", "post">> {
-  return readResponse(await fetch(memoryPath(`/domain-memory/libraries/${library}/archive`, projectRoot), {
-    method: "POST", headers: jsonHeaders, body: JSON.stringify(input),
-  }));
+  return readResponse(await fetch(memoryPath(`/domain-memory/libraries/${library}/archive`, projectRoot),
+    jsonInit("POST", input)));
 }
 
 export type { DomainMemoryCandidate };

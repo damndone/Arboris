@@ -13,6 +13,13 @@ from workbench.domain_memory.local_runtime import (
 )
 
 
+def test_session_cannot_lock_the_users_preference_directory(tmp_path_factory):
+    from workbench.domain_memory.local_runtime import default_local_domain_memory_base_dir
+
+    root = default_local_domain_memory_base_dir()
+    assert root.is_relative_to(tmp_path_factory.getbasetemp()), "Give the test session a private domain memory store"
+
+
 def test_bootstrap_creates_an_empty_private_local_memory_store(tmp_path: Path) -> None:
     runtime = bootstrap_local_domain_memory_runtime(tmp_path / "memory")
 
@@ -287,9 +294,7 @@ def test_pending_candidate_route_derives_only_the_current_project_scope_and_reje
     assert client.get("/domain-memory/candidates", params={"project_root": str(project)}).json()["candidates"] == []
 
 
-def test_pending_candidate_route_maps_an_unreadable_candidate_store_to_a_controlled_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_pending_candidate_route_maps_an_unreadable_candidate_store_to_a_controlled_error(tmp_path: Path) -> None:
     from workbench.http.memory_routes import router
 
     project = tmp_path / "project-a"
@@ -305,10 +310,7 @@ def test_pending_candidate_route_maps_an_unreadable_candidate_store_to_a_control
     )
     review = runtime.review_service_for_project(project, create=True)
 
-    def unreadable_pending(_scope):
-        raise ValueError("candidate journal is unreadable")
-
-    monkeypatch.setattr(review.candidate_store, "pending", unreadable_pending)
+    review.candidate_store.journal_path.write_bytes(b'{"record_type":"memory_candidate",')
     app = FastAPI()
     app.state.domain_memory_runtime = runtime
     app.state.domain_memory_service = runtime.service

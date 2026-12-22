@@ -1,0 +1,434 @@
+"""Missing-data and regression-diagnostic pack adapters."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from types import MappingProxyType
+from typing import cast
+
+import numpy as np
+import pandas as pd
+
+from .base import (
+    P7PackAdapterError, Request, Result, _binding, _binding_columns, intercept_options, _frame, _option,
+    _request_parts, _require_columns, _row_matrix, _values,
+)
+
+
+def validate_missing_profile(frame, request):
+    from workbench.engine.packs.missing_data.diagnostics import ordered_columns
+
+    ordered_columns(frame)
+
+
+def validate_rubin_inputs(frame, request):
+    from workbench.engine.packs.missing_data.rubin import prepare_rubin
+
+    prepare_rubin(**_request_parts(request)[2])
+
+
+def execute_missing(frame: pd.DataFrame | None, request: Request) -> Result:
+    source = _frame(frame)
+    operation_id, _bindings, options = _request_parts(request)
+    try:
+        return _MISSING_EXECUTORS[operation_id](source, options)
+    except KeyError as exc:
+        raise P7PackAdapterError(
+            f"missing-data adapter received unsupported operation: {operation_id}"
+        ) from exc
+
+
+def _execute_missing_profile(
+    source: pd.DataFrame, _options: Mapping[str, object]
+) -> Result:
+    from workbench.engine.packs.missing_data import profile_missingness
+
+    return profile_missingness(source)
+
+
+def _execute_missing_rubin_pool(
+    _source: pd.DataFrame, options: Mapping[str, object]
+) -> Result:
+    from workbench.engine.packs.missing_data import rubin_pool
+
+    model_results = cast(Sequence[Mapping[str, object]], options["model_results"])
+    kwargs = {
+        name: options[name]
+        for name in ("alpha", "null_value", "complete_data_degrees_of_freedom")
+        if name in options
+    }
+    return rubin_pool(model_results, **kwargs)
+
+
+_MISSING_EXECUTORS: Mapping[
+    str, Callable[[pd.DataFrame, Mapping[str, object]], Result]
+] = MappingProxyType(
+    {
+        "missingness.profile": _execute_missing_profile,
+        "missing_data.rubin_pool": _execute_missing_rubin_pool,
+    }
+)
+
+
+def validate_diagnostics_request(request: Request) -> Request:
+    """Preserve the published diagnostics API using its registered family handler."""
+    from .handlers import p7_family_adapter
+
+    return p7_family_adapter("model_diagnostics").validate_request(request)
+
+
+def _diagnostic_intercept(bindings, options):
+    enabled, column = intercept_options(options)
+    if enabled and column in _binding_columns(bindings, "design"):
+        raise P7PackAdapterError("diagnostics design already contains the declared intercept column")
+    return enabled, column
+
+
+def check_diagnostic_metadata(operation_id, bindings, options):
+    _diagnostic_intercept(bindings, options)
+    if "model_metadata" in options:
+        _check_given_metadata(options["model_metadata"])
+
+
+def _check_given_metadata(metadata: object) -> None:
+    """Metadata given by the caller is held to the pack's contract when the plan is checked, not after it runs."""
+    from ...contracts.common.envelope import ContractError
+    from ...contracts.model.model_diagnostics import checked_model_metadata
+
+    try:
+        checked_model_metadata(metadata)
+    except ContractError as exc:
+        raise P7PackAdapterError(
+            f"options.model_metadata: {exc}. Leave model_metadata out: the Workbench computes it from the OLS fit "
+            "of these column_bindings."
+        ) from exc
+
+
+_ROW_ORDER_DIAGNOSTICS = frozenset({"diagnostics.influence", "diagnostics.breusch_godfrey"})
+
+
+def _complete_rows(
+    source: pd.DataFrame,
+    operation_id: str,
+    bindings: Mapping[str, object],
+) -> tuple[pd.Series | None, dict[str, object] | None]:
+    """Select complete response and design rows without materializing a filtered frame."""
+    _require_columns(source, bindings)
+    design_columns = _binding_columns(bindings, "design")
+    columns = [*design_columns]
+    if "response" in bindings and (response := _binding(bindings, "response")) not in columns:
+        columns.append(response)
+    complete = None
+    counts = {}
+    for column in columns:
+        missing = source[column].isna()
+        if count := int(missing.sum()):
+            counts[column] = count
+            complete = ~missing if complete is None else complete & ~missing
+    if complete is None:
+        return None, None
+    named = ", ".join(f"{column}: {count}" for column, count in counts.items())
+    if operation_id in _ROW_ORDER_DIAGNOSTICS:
+        raise P7PackAdapterError(
+            f"{operation_id} depends on row positions, so missing rows are not dropped here. "
+            f"Missing values: {named}. Remove those rows in a data step first."
+        )
+    rows_used = int(complete.sum())
+    if rows_used <= len(design_columns):
+        raise P7PackAdapterError(
+            f"{operation_id} needs more complete rows than design columns: "
+            f"{rows_used} of {len(source)} rows are complete. Missing values: {named}."
+        )
+    return complete, {"rows_total": len(source), "rows_used": rows_used, "missing_by_column": counts}
+
+
+def validate_diagnostics_inputs(frame: pd.DataFrame | None, request: Request) -> None:
+    operation_id, bindings, _ = _request_parts(request)
+    _complete_rows(_frame(frame), operation_id, bindings)
+
+
+def _diagnostic_design(
+    source: pd.DataFrame,
+    bindings: Mapping[str, object],
+    options: Mapping[str, object],
+) -> tuple[np.ndarray, list[str], bool, str | None, np.ndarray | None, np.ndarray | None, np.ndarray | None, dict[str, object]]:
+    design_columns = _binding_columns(bindings, "design")
+    intercept, intercept_column = _diagnostic_intercept(bindings, options)
+    matrix = _row_matrix(source, design_columns)
+    names = list(design_columns)
+    if intercept:
+        matrix = np.column_stack((np.ones(len(matrix)), matrix))
+        names.insert(0, intercept_column)
+    if "response" not in bindings:
+        return matrix, names, intercept, cast(str | None, intercept_column), None, None, None, {}
+    response = _values(source, _binding(bindings, "response"))
+    import statsmodels.api as sm
+
+    fitted = sm.OLS(response, matrix).fit()
+    residuals = np.asarray(fitted.resid, dtype=float)
+    fitted_values = np.asarray(fitted.fittedvalues, dtype=float)
+    metadata = {
+        "model_type": "ols",
+        "parameter_count": int(fitted.df_model + 1),
+        "residual_df": int(fitted.df_resid),
+        "residual_variance": float(fitted.mse_resid),
+        "covariance": "unadjusted",
+        "parameter_names": names,
+    }
+    return matrix, names, intercept, cast(str | None, intercept_column), response, residuals, fitted_values, metadata
+
+
+def _design_only_vif_metadata(design_columns: Sequence[str], observation_count: int) -> dict[str, object]:
+    """Build the neutral metadata envelope required by the frozen VIF engine.
+
+    VIF is a design-matrix diagnostic and does not need a response or fitted
+    residuals.  The shared frozen diagnostics contract still requires OLS
+    metadata, so provide only algebraic dimensions; never fabricate
+    coefficients, residuals, or a model-validity claim.
+    """
+
+    parameter_count = len(design_columns)
+    residual_df = observation_count - parameter_count
+    if residual_df < 1:
+        raise P7PackAdapterError(
+            "diagnostics.vif requires more observations than design columns"
+        )
+    return {
+        "model_type": "ols",
+        "parameter_count": parameter_count,
+        "residual_df": residual_df,
+        "residual_variance": 0.0,
+        "covariance": "unadjusted",
+        "parameter_names": list(design_columns),
+    }
+
+
+def _diagnostics_metadata_passthrough(
+    metadata: object,
+    _design_columns: Sequence[str],
+    _observation_count: int,
+) -> object:
+    return metadata
+
+
+def _diagnostics_metadata_vif(
+    metadata: object,
+    design_columns: Sequence[str],
+    observation_count: int,
+) -> object:
+    return (
+        _design_only_vif_metadata(design_columns, observation_count)
+        if not metadata
+        else metadata
+    )
+
+
+_DIAGNOSTIC_METADATA_PREPARERS: Mapping[
+    str, Callable[[object, Sequence[str], int], object]
+] = MappingProxyType(
+    {
+        "diagnostics.vif": _diagnostics_metadata_vif,
+        "diagnostics.breusch_pagan": _diagnostics_metadata_passthrough,
+        "diagnostics.white": _diagnostics_metadata_passthrough,
+        "diagnostics.breusch_godfrey": _diagnostics_metadata_passthrough,
+        "diagnostics.reset": _diagnostics_metadata_passthrough,
+        "diagnostics.influence": _diagnostics_metadata_passthrough,
+    }
+)
+
+
+def execute_diagnostics(frame: pd.DataFrame | None, request: Request) -> Result:
+    source = _frame(frame)
+    operation_id, bindings, options = _request_parts(request)
+    complete, missing_rows = _complete_rows(source, operation_id, bindings)
+    if complete is not None:
+        source = source.loc[complete]
+    (
+        design,
+        design_columns,
+        intercept,
+        intercept_column,
+        response,
+        residuals,
+        fitted_values,
+        generated_metadata,
+    ) = _diagnostic_design(source, bindings, options)
+    metadata = _DIAGNOSTIC_METADATA_PREPARERS[operation_id](
+        options.get("model_metadata", generated_metadata),
+        design_columns,
+        len(design),
+    )
+    if not isinstance(metadata, Mapping):
+        raise P7PackAdapterError("diagnostics model_metadata must be an object")
+    common: dict[str, object] = {
+        "design_columns": design_columns,
+        "intercept": intercept,
+        "intercept_column": intercept_column,
+        "model_metadata": dict(metadata),
+    }
+    try:
+        result = _DIAGNOSTIC_EXECUTORS[operation_id](
+            response, design, residuals, fitted_values, common, options
+        )
+    except KeyError as exc:
+        raise P7PackAdapterError(
+            f"diagnostics adapter received unsupported operation: {operation_id}"
+        ) from exc
+    if missing_rows is None:
+        return result
+    return {**result, "result": {**cast(Mapping[str, object], result["result"]), "missing_rows": missing_rows}}
+
+
+def _diagnostics_fitted_inputs(
+    response: np.ndarray | None,
+    residuals: np.ndarray | None,
+    fitted_values: np.ndarray | None,
+    common: Mapping[str, object],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, object]]:
+    if response is None or residuals is None or fitted_values is None:
+        raise P7PackAdapterError("diagnostics operation requires a response column")
+    return response, residuals, fitted_values, {**common, "fitted_values": fitted_values}
+
+
+def _execute_diagnostics_vif(
+    _response: np.ndarray | None,
+    design: np.ndarray,
+    _residuals: np.ndarray | None,
+    _fitted_values: np.ndarray | None,
+    common: Mapping[str, object],
+    options: Mapping[str, object],
+) -> Result:
+    from workbench.engine.packs.model_diagnostics import run_vif
+
+    return run_vif(
+        design,
+        max_output_rows=cast(int | None, options.get("max_output_rows")),
+        **dict(common),
+    )
+
+
+def _execute_diagnostics_breusch_pagan(
+    response: np.ndarray | None,
+    design: np.ndarray,
+    residuals: np.ndarray | None,
+    fitted_values: np.ndarray | None,
+    common: Mapping[str, object],
+    _options: Mapping[str, object],
+) -> Result:
+    from workbench.engine.packs.model_diagnostics import run_breusch_pagan
+
+    response, residuals, _fitted, common = _diagnostics_fitted_inputs(
+        response, residuals, fitted_values, common
+    )
+    return run_breusch_pagan(response, design, residuals, **common)
+
+
+def _execute_diagnostics_white(
+    response: np.ndarray | None,
+    design: np.ndarray,
+    residuals: np.ndarray | None,
+    fitted_values: np.ndarray | None,
+    common: Mapping[str, object],
+    _options: Mapping[str, object],
+) -> Result:
+    from workbench.engine.packs.model_diagnostics import run_white
+
+    response, residuals, _fitted, common = _diagnostics_fitted_inputs(
+        response, residuals, fitted_values, common
+    )
+    return run_white(response, design, residuals, **common)
+
+
+def _execute_diagnostics_breusch_godfrey(
+    response: np.ndarray | None,
+    design: np.ndarray,
+    residuals: np.ndarray | None,
+    fitted_values: np.ndarray | None,
+    common: Mapping[str, object],
+    options: Mapping[str, object],
+) -> Result:
+    from workbench.engine.packs.model_diagnostics import run_breusch_godfrey
+
+    response, residuals, _fitted, common = _diagnostics_fitted_inputs(
+        response, residuals, fitted_values, common
+    )
+    return run_breusch_godfrey(
+        response,
+        design,
+        residuals,
+        lag=int(_option(options, "lag")),
+        time_order=str(_option(options, "time_order")),
+        **common,
+    )
+
+
+def _execute_diagnostics_reset(
+    response: np.ndarray | None,
+    design: np.ndarray,
+    residuals: np.ndarray | None,
+    fitted_values: np.ndarray | None,
+    common: Mapping[str, object],
+    options: Mapping[str, object],
+) -> Result:
+    from workbench.engine.packs.model_diagnostics import run_reset
+
+    response, residuals, _fitted, common = _diagnostics_fitted_inputs(
+        response, residuals, fitted_values, common
+    )
+    powers = _option(options, "reset_powers")
+    if not isinstance(powers, Sequence) or isinstance(powers, (str, bytes)):
+        raise P7PackAdapterError("diagnostics reset_powers must be an array")
+    return run_reset(
+        response,
+        design,
+        residuals,
+        reset_powers=tuple(int(value) for value in powers),
+        **common,
+    )
+
+
+def _execute_diagnostics_influence(
+    response: np.ndarray | None,
+    design: np.ndarray,
+    residuals: np.ndarray | None,
+    fitted_values: np.ndarray | None,
+    common: Mapping[str, object],
+    options: Mapping[str, object],
+) -> Result:
+    from workbench.engine.packs.model_diagnostics import run_influence
+
+    response, residuals, _fitted, common = _diagnostics_fitted_inputs(
+        response, residuals, fitted_values, common
+    )
+    return run_influence(
+        response,
+        design,
+        residuals,
+        max_output_rows=cast(int | None, options.get("max_output_rows")),
+        **common,
+    )
+
+
+_DIAGNOSTIC_EXECUTORS: Mapping[
+    str,
+    Callable[
+        [
+            np.ndarray | None,
+            np.ndarray,
+            np.ndarray | None,
+            np.ndarray | None,
+            Mapping[str, object],
+            Mapping[str, object],
+        ],
+        Result,
+    ],
+] = MappingProxyType(
+    {
+        "diagnostics.vif": _execute_diagnostics_vif,
+        "diagnostics.breusch_pagan": _execute_diagnostics_breusch_pagan,
+        "diagnostics.white": _execute_diagnostics_white,
+        "diagnostics.breusch_godfrey": _execute_diagnostics_breusch_godfrey,
+        "diagnostics.reset": _execute_diagnostics_reset,
+        "diagnostics.influence": _execute_diagnostics_influence,
+    }
+)

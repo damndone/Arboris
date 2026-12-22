@@ -18,7 +18,9 @@ export function DomainMemoryReviewQueue({ candidates, onReview }: DomainMemoryRe
             <li key={`${candidate.candidate_id}@${candidate.revision}`}>
               <p>{candidate.compact_lesson}</p>
               <small>{`${candidate.memory_kind} · sources ${candidate.source_summary_refs.join(", ")}`}</small>
-              {candidate.status === "needs_review" ? (
+              {candidate.status === "approved" ? (
+                <button type="button" onClick={() => onReview(candidate.candidate_id, "approved", candidate.revision)}>Finish approval</button>
+              ) : candidate.status === "needs_review" ? (
                 <div>
                   <button type="button" data-testid={`domain-memory-review-approve-${candidate.candidate_id}`} onClick={() => onReview(candidate.candidate_id, "approved", candidate.revision)}>Approve memory</button>
                   <button type="button" data-testid={`domain-memory-review-reject-${candidate.candidate_id}`} onClick={() => onReview(candidate.candidate_id, "rejected", candidate.revision)}>Reject</button>

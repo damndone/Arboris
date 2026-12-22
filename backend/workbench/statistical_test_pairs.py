@@ -9,6 +9,7 @@ from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
 from . import native_kendall, native_math
+from .data_v2 import bounded_distinct_count, complete_cases, group_positions, missing_count, numeric_crosstab
 from .statistical_test_values import CATEGORY_MAX_UNIQUE, _safe_float
 from .statistical_test_kernels import _welch_t_statistics
 
@@ -17,14 +18,15 @@ def _is_numeric(series: pd.Series) -> bool:
     return bool(pd.api.types.is_numeric_dtype(series))
 
 
-def _non_null_unique(series: pd.Series) -> int:
-    return int(series.nunique())  # dropna=True already; no copy of the column
+def _non_null_unique(series: pd.Series, *, limit: int = 2) -> int:
+    """Stop once the constancy or category decision is known."""
+    return bounded_distinct_count(series, limit=limit)  # dropna=True already; no copy of the column
 
 
 def _categorical_cardinality(series: pd.Series) -> int | None:
-    unique = _non_null_unique(series)
+    unique = _non_null_unique(series, limit=CATEGORY_MAX_UNIQUE + 1)
     if 2 <= unique <= CATEGORY_MAX_UNIQUE and (
-        not _is_numeric(series) or unique < int(series.count())
+        not _is_numeric(series) or unique < len(series) - missing_count(series)
     ):
         return unique
     return None
@@ -33,7 +35,7 @@ def _categorical_cardinality(series: pd.Series) -> int | None:
 def _pairwise(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     deduped = list(dict.fromkeys(columns))
     available = [c for c in deduped if c in frame.columns]
-    return frame.loc[:, available].dropna()
+    return complete_cases(frame, available)
 
 
 def _as_series(df: pd.DataFrame, column: str) -> pd.Series | None:
@@ -59,18 +61,24 @@ class _PreparedGroups:
         self.pair = _pairwise(frame, [outcome, group])
         self.group_series = _as_series(self.pair, group)
         self.labels = ([] if self.group_series is None else
-                       sorted(self.group_series.dropna().unique().tolist(), key=str))
+                       sorted(self.group_series.unique().tolist(), key=str))
         self.outcome = outcome
         # Index by label position; raw labels with equal str() forms stay distinct.
+        self._positions = None
         self._numeric: dict[int, pd.Series] = {}
         self._samples: dict[int, pd.Series] = {}
 
     def numeric(self, index: int) -> pd.Series:
         if index not in self._numeric:
-            self._numeric[index] = pd.to_numeric(
-                self.pair.loc[self.group_series == self.labels[index], self.outcome],
-                errors="coerce",
-            )
+            if not self._numeric:
+                self._positions = group_positions(self.group_series, self.labels, False)
+            if self._positions is None:
+                values = self.pair.loc[self.group_series == self.labels[index], self.outcome]
+            else:
+                values = self.pair[self.outcome].iloc[self._positions[index]]
+            self._numeric[index] = pd.to_numeric(values, errors="coerce")
+            if len(self._numeric) == len(self.labels):
+                self._positions = None
         return self._numeric[index]
 
     def sample(self, index: int) -> pd.Series:
@@ -129,7 +137,7 @@ def _pearson(
 
 
 def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_cancel=None,
-                       rank_cache: dict | None = None, kendall_pool=None,
+                       rank_cache: dict | None = None, kendall_pool=None, rank_kernel=None,
                        prepared: tuple[pd.DataFrame, bool] | None = None) -> list[Any]:
     """Spearman and Kendall rows of a pair.
 
@@ -149,6 +157,9 @@ def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_canc
     if constant_input:
         statistic, p_value = None, None
         spearman_computation = {"engine": "not-computed", "reason": "constant-input"}
+    elif rank_kernel is not None:
+        (statistic, p_value), (tau, tau_p) = rank_kernel(pair[left], pair[right])
+        spearman_computation = {"engine": "rust-stats-core", "reason": None}
     else:
         whole_columns = len(pair) == len(frame) and frame.columns.is_unique and left != right
         spearman_outcome = native_math.evaluate_spearman(
@@ -174,6 +185,9 @@ def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_canc
         check_cancel()
     if constant_input:
         rows.append(_kendall_row(left, right, len(pair), warning_codes, None))
+    elif rank_kernel is not None:
+        outcome = native_kendall.KendallOutcome(tau, tau_p, "rust-stats-core", None)
+        rows.append(_kendall_row(left, right, len(pair), warning_codes, outcome))
     elif kendall_pool is None:
         rows.append(_kendall_row(left, right, len(pair), warning_codes, native_kendall.evaluate(
             pair[left].to_numpy(copy=False), pair[right].to_numpy(copy=False))))
@@ -182,6 +196,9 @@ def _rank_correlations(frame: pd.DataFrame, left: str, right: str, *, check_canc
                                         pair[left].to_numpy(copy=False), pair[right].to_numpy(copy=False)))
     if check_cancel is not None:
         check_cancel()
+    if rank_kernel is not None:
+        for row in rows:
+            row["numerical_engine_version"] = "v2"
     return rows
 
 
@@ -258,7 +275,7 @@ def _welch_input(values: pd.Series) -> list[Any] | Any:
 
 
 def _mann_whitney_u(
-    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None,
+    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None, rank_kernel=None,
 ) -> dict[str, Any] | None:
     if prepared is None:
         prepared = _PreparedGroups(frame, outcome, group)
@@ -270,7 +287,10 @@ def _mann_whitney_u(
     left, right = prepared.sample(0), prepared.sample(1)
     if len(left) < 2 or len(right) < 2:
         return None
-    statistic, p_value = stats.mannwhitneyu(left, right, alternative="two-sided")
+    if rank_kernel is None:
+        statistic, p_value = stats.mannwhitneyu(left, right, alternative="two-sided")
+    else:
+        statistic, p_value = rank_kernel([left, right])
     median_left = float(left.median())
     median_right = float(right.median())
     return {
@@ -323,7 +343,7 @@ def _anova(
 
 
 def _kruskal_wallis(
-    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None,
+    frame: pd.DataFrame, outcome: str, group: str, *, prepared: _PreparedGroups | None = None, rank_kernel=None,
 ) -> dict[str, Any] | None:
     if prepared is None:
         prepared = _PreparedGroups(frame, outcome, group)
@@ -333,7 +353,10 @@ def _kruskal_wallis(
     samples = [prepared.sample(index) for index in range(len(group_values))]
     if len(samples) < 2 or any(len(sample) < 2 for sample in samples):
         return None
-    statistic, p_value = stats.kruskal(*samples)
+    if rank_kernel is None:
+        statistic, p_value = stats.kruskal(*samples)
+    else:
+        statistic, p_value = rank_kernel(samples, kruskal_wallis=True)
     group_medians = {
         str(value): float(prepared.numeric(index).median())
         for index, value in enumerate(group_values)
@@ -353,17 +376,25 @@ def _kruskal_wallis(
 
 
 def _prepare_contingency_table(frame: pd.DataFrame, left: str, right: str) -> pd.DataFrame | None:
+    if frame.columns.is_unique and frame.columns.nlevels == 1 and left in frame and right in frame:
+        table = numeric_crosstab(frame[left], frame[right], max_levels=CATEGORY_MAX_UNIQUE)
+        if table is not None:
+            return table if table.to_numpy().sum() >= 2 else None
     pair = _pairwise(frame, [left, right])
     if len(pair) < 2:
         return None
     return pd.crosstab(pair[left], pair[right])
 
 
-def _chi_square(table: pd.DataFrame | None, left: str, right: str) -> dict[str, Any] | None:
+def _chi_square(table: pd.DataFrame | None, left: str, right: str, *, kernel=None) -> dict[str, Any] | None:
     if table is None or table.shape[0] < 2 or table.shape[1] < 2:
         return None
-    statistic, p_value, dof, _expected = stats.chi2_contingency(table)
+    if kernel is None:
+        statistic, p_value, dof, _expected = stats.chi2_contingency(table)
+    else:
+        statistic, p_value, dof = kernel(table.to_numpy())
     return {
+        **({"numerical_engine_version": "v2"} if kernel is not None else {}),
         "test_id": f"chi_square:{left}:{right}",
         "test_type": "chi_square",
         "variables": [left, right],

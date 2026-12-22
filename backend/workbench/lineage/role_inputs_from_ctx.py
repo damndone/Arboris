@@ -9,12 +9,6 @@ from .role_layer import ResolvedRoleInputs
 
 # estimator_key (model_id minus trailing "_N") -> estimator_family
 _FAMILY: dict[str, str] = {
-    "ols": "regression",
-    "logit": "regression",
-    "probit": "regression",
-    "poisson": "regression",
-    "negative_binomial": "regression",
-    "glm": "regression",
     "panel_ols": "panel",
     "iv_2sls": "iv",
     "did": "did",
@@ -24,10 +18,7 @@ _FAMILY: dict[str, str] = {
 }
 
 
-def _family(key: str) -> str:
-    if key.startswith("glm"):
-        return "regression"
-    return _FAMILY.get(key, "regression")
+STRUCTURAL_FOCAL_FAMILIES = frozenset(key for key, role in _FAMILY.items() if role in {"iv", "did"})
 
 
 def build_resolved_inputs(ctx) -> ResolvedRoleInputs:
@@ -35,7 +26,7 @@ def build_resolved_inputs(ctx) -> ResolvedRoleInputs:
     model_results = art.get("_model_results") or []
     model_id = model_results[0][0] if model_results else "ols_1"
     key = model_id.rsplit("_", 1)[0]          # "cs_did_1" -> "cs_did"
-    family = _family(key)
+    family = _FAMILY.get(key, "regression")
 
     normalized_x = list(art.get("_normalized_x", []))
     # regression RHS is the exposure-stripped _poisson_x (== normalized_x when no

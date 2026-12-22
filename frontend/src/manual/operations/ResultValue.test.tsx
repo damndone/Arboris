@@ -1,3 +1,4 @@
+import { expectText, expectVisibleText } from "../../fixtures/testControls";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { formatScalar, ResultValue } from "./ResultValue";
@@ -5,15 +6,15 @@ import { formatScalar, ResultValue } from "./ResultValue";
 it("reads a saved result as fields and tables, with the exact JSON one click away", () => {
   const value = { test_statistic: 12.3456789, p_value: 0.000123456, df: 2, groups: [{ level: "a", n: 10 }, { level: "b", n: 12 }], method: "kruskal_wallis" };
   render(<ResultValue value={value} />);
-  expect(screen.getByText("Test statistic")).toBeInTheDocument();
-  expect(screen.getByText("12.3457")).toBeInTheDocument();
+  expectText("Test statistic");
+  expectText("12.3457");
   expect(screen.getByRole("columnheader", { name: "Level" })).toBeInTheDocument();
   expect(screen.getAllByRole("row")).toHaveLength(3);
   expect(screen.queryByText(/"p_value": 0.000123456/)).toBeNull();
   const exact = screen.getByText("Exact JSON").parentElement as HTMLDetailsElement;
   exact.open = true;
   fireEvent(exact, new Event("toggle"));
-  expect(screen.getByText(/"p_value": 0.000123456/)).toBeVisible();
+  expectVisibleText(/"p_value": 0.000123456/);
 });
 
 it("formats scalars for reading", () => {
@@ -52,7 +53,7 @@ it("compares held-out probabilities and inspects a saved classification tree", (
         nodes: [{ node_id: 0, feature_index: -1, training_rows: 8, probability }],
       })) } },
   }} />);
-  expect(screen.getByText("Training-prevalence baseline")).toBeVisible();
+  expectVisibleText("Training-prevalence baseline");
   const details = screen.getByText("Inspect individual trees").parentElement as HTMLDetailsElement;
   details.open = true;
   fireEvent(details, new Event("toggle"));
@@ -70,7 +71,7 @@ it("shows Johansen hypotheses by rank with the interpretation boundary", () => {
   }} />);
   expect(screen.getByRole("columnheader", { name: "Trace statistic" })).toBeVisible();
   expect(screen.getByRole("cell", { name: "45.4" })).toBeVisible();
-  expect(screen.getByText(/Critical values and rank selection/)).toBeVisible();
+  expectVisibleText(/Critical values and rank selection/);
 });
 
 it("shows jointly fitted smoothing and the held-out comparison", () => {
@@ -80,8 +81,8 @@ it("shows jointly fitted smoothing and the held-out comparison", () => {
       policy: { season_period: 4, confidence_level: 0.99 },
       holdout: { training_steps: 152, metrics: { rmse: 1.2, mae: 1.0, naive_rmse: 2.3, naive_mae: 2.0 } } },
   }} />);
-  expect(screen.getByText("Jointly fitted additive Holt-Winters")).toBeVisible();
-  expect(screen.getByText("Seasonal smoothing (gamma)")).toBeVisible();
+  expectVisibleText("Jointly fitted additive Holt-Winters");
+  expectVisibleText("Seasonal smoothing (gamma)");
   expect(screen.getByRole("cell", { name: "Seasonal naive" })).toBeVisible();
 });
 
@@ -92,7 +93,7 @@ it("shows validation selection separately from final held-out Ridge errors", () 
       candidates: [{ alpha: 1, validation_rmse: 0.8 }, { alpha: 6, validation_rmse: 0 }] },
     metrics: { rmse: 0.5 }, mean_baseline: { rmse: 1.5 }, split: { train_rows: 8, test_rows: 2 },
   } }} />);
-  expect(screen.getByText("Selected penalty")).toBeVisible();
+  expectVisibleText("Selected penalty");
   expect(screen.getByRole("columnheader", { name: "Validation RMSE" })).toBeVisible();
   expect(screen.getByRole("cell", { name: "Training-mean baseline" })).toBeVisible();
 });
@@ -129,8 +130,8 @@ it("puts the result before its provenance and tabulates rows with one level of n
   render(<ResultValue value={saved} />);
   expect(screen.getByRole("columnheader", { name: "Effect r" })).toBeInTheDocument();
   expect(screen.queryByRole("columnheader", { name: "Warnings" })).toBeNull();
-  expect(screen.getByText("a, b")).toBeInTheDocument();
-  expect(screen.getByText("2.4E-17")).toBeInTheDocument();
+  expectText("a, b");
+  expectText("2.4E-17");
   expect(screen.getByText("Request fingerprint")).not.toBeVisible();
 });
 
@@ -153,7 +154,7 @@ it("shows a local portfolio curve and keeps its rows out of provenance", () => {
   expect(detail).toHaveTextContent("0.75");
   expect(detail).toHaveTextContent("5.25%");
   expect(detail).toHaveTextContent("1.25%");
-  expect(screen.getByText("2 of 3 periods displayed. Metrics use all periods.")).toBeVisible();
+  expectVisibleText("2 of 3 periods displayed. Metrics use all periods.");
   expect(screen.getByRole("columnheader", { name: "Ending equity" })).toBeVisible();
   expect(screen.queryByText("Local detail")).toBeNull();
 });
@@ -204,7 +205,7 @@ it("shows the requested prediction level without rounding it to 100%", () => {
     result: { operation_id: "time_series.local_level", policy: { confidence_level: 0.9999999 } },
     local_detail: { forecast: { time: [1], mean: [2], lower: [0], upper: [4] } },
   }} />);
-  expect(screen.getByText("99.99999% prediction interval")).toBeVisible();
+  expectVisibleText("99.99999% prediction interval");
 });
 
 it("compares walk-forward portfolios on the same end dates and exposes the stored decision cutoff", () => {
@@ -238,8 +239,8 @@ it("distinguishes the fitted forecast from the supplied FIGARCH coefficients and
     local_detail: { variance_forecast: { time: [65, 66], variance: [0.8, 1.1] },
       lag_weights: { first_lag: 1, values: [0.1, 0.075] } },
   }} />);
-  expect(screen.getByText("FIGARCH with fixed coefficients")).toBeVisible();
-  expect(screen.getByText("Undefined for the infinite-lag model")).toBeVisible();
+  expectVisibleText("FIGARCH with fixed coefficients");
+  expectVisibleText("Undefined for the infinite-lag model");
   const details = screen.getByText("Retained fractional lag weights").parentElement as HTMLDetailsElement;
   expect(screen.queryByRole("columnheader", { name: "Weight" })).toBeNull();
   details.open = true;
@@ -273,8 +274,8 @@ it("presents the selected training alpha and lets the reader inspect each traini
       estimation: { method: "training_prefix_alpha_grid", training_steps: 16, training_sse: 2.5 } },
     local_detail: { alpha_grid_sse: [2.5, 3] },
   }} />);
-  expect(screen.getByText("Selected alpha")).toBeVisible();
-  expect(screen.getByText("Training periods")).toBeVisible();
+  expectVisibleText("Selected alpha");
+  expectVisibleText("Training periods");
   const details = screen.getByText("Training alpha search").parentElement as HTMLDetailsElement;
   details.open = true;
   fireEvent(details, new Event("toggle"));
@@ -305,7 +306,7 @@ it("renders a learned tree split by predictor name and preserves the smoothed pr
     local_detail: { prediction_basis: { predictor_order: ["income"],
       nodes: [{ node_id: 0, feature_index: 0, threshold: 5.3, left_id: 1, right_id: 2, training_rows: 10, probability: 0.5 }] } },
   }} />);
-  expect(screen.getByText("Training-prevalence baseline")).toBeVisible();
+  expectVisibleText("Training-prevalence baseline");
   const tree = screen.getByText("Tree splits and leaf probabilities").parentElement as HTMLDetailsElement;
   tree.open = true;
   fireEvent(tree, new Event("toggle"));
@@ -338,9 +339,9 @@ it("shows portfolio weights and keeps sample and objective covariances distinct"
       objective_covariance: { columns: ["asset_a"], matrix: [[0.006]] }, cutoff: { last_period: 8, as_of_time: "2026-11-05" } },
   }} />);
   expect(screen.getByRole("cell", { name: "70%" })).toBeVisible();
-  expect(screen.getByText("Sample covariance")).toBeVisible();
-  expect(screen.getByText("Objective covariance")).toBeVisible();
-  expect(screen.getByText("2026-11-05")).toBeVisible();
+  expectVisibleText("Sample covariance");
+  expectVisibleText("Objective covariance");
+  expectVisibleText("2026-11-05");
 });
 
 it("shows the ACF and PACF by lag with their exact values and no invented significance bands", () => {
@@ -367,9 +368,9 @@ it("compares held-out logistic metrics against training prevalence and explains 
     prevalence_baseline: { probability: 0.5, log_loss: 0.693, brier_score: 0.25, accuracy: 0, roc_auc: null },
     roc_auc_reason: "single_class_test_outcome",
   } }} />);
-  expect(screen.getByText("Training-prevalence baseline")).toBeVisible();
+  expectVisibleText("Training-prevalence baseline");
   expect(screen.getByRole("columnheader", { name: "Log loss" })).toBeVisible();
-  expect(screen.getByText("ROC AUC needs both classes in the holdout.")).toBeVisible();
+  expectVisibleText("ROC AUC needs both classes in the holdout.");
   expect(screen.queryByText("RMSE")).toBeNull();
 });
 
@@ -379,8 +380,8 @@ it("shows signed historical loss and the exact portfolio window", () => {
       metrics: { value_at_risk: -0.004, expected_shortfall: 0.006, confidence_bps: 9500, window: 20 } },
     local_detail: { tail_window: { first_period: 2, as_of_period: 21, as_of_end_time: "2025-01-10" } },
   }} />);
-  expect(screen.getByText("-0.4%")).toBeVisible();
-  expect(screen.getByText("0.6%")).toBeVisible();
-  expect(screen.getByText("95%")).toBeVisible();
-  expect(screen.getByText("2025-01-10")).toBeVisible();
+  expectVisibleText("-0.4%");
+  expectVisibleText("0.6%");
+  expectVisibleText("95%");
+  expectVisibleText("2025-01-10");
 });

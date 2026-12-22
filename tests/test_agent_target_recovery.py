@@ -236,6 +236,13 @@ def test_target_decision_is_required_after_restart_even_when_the_model_drops_the
     assert dispatched == []
     proposal = restarted.proposal_store.latest_revision(corrected.output["proposal"]["proposal_id"])
     assert proposal.preconditions["target_correction"]["requested_result_id"] == requested
+    from workbench.analysis_loop.plan import confirmed_payload_hash_for_plan
+    from workbench.analysis_loop.storage import PlanDiffStore
+    plan = PlanDiffStore(repository.root).get_terminal_packet(proposal.preconditions["plan_logical_key"]).plan_diff
+    expected = confirmed_payload_hash_for_plan(plan, proposal_id=proposal.proposal_id, revision=proposal.revision,
+        operation_version=proposal.operation_version, target=proposal.target,
+        preconditions=proposal.preconditions, changes=proposal.changes)
+    assert expected == proposal.preconditions["confirmed_payload_hash"] == proposal.preconditions["analysis_loop"]["confirmed_payload_hash"]
     assert any("target" in effect.lower() and requested in effect and primary in effect for effect in proposal.expected_effect)
     with pytest.raises(PermissionError, match="target"):
         restarted.confirm_proposal(proposal.proposal_id, revision=proposal.revision, fingerprint=proposal.fingerprint,
@@ -249,6 +256,7 @@ def test_target_decision_is_required_after_restart_even_when_the_model_drops_the
     assert decision["confirmed"] is True
     repeated = asyncio.run(restarted.tool_registry("chain-a").execute({"tool_id": "run_operation", "tool_call_id": "repeat",
         "arguments": {**request, "target": target}}, session_id=core.session_id))
+    assert not repeated.output.get("requires_confirmation") and not dispatched
     assert repeated.output.get("proposal_id", (repeated.output.get("proposal") or {}).get("proposal_id")) == proposal.proposal_id
     assert len(restarted.proposal_store.latest_revisions_for_session(core.session_id)) == 1
 

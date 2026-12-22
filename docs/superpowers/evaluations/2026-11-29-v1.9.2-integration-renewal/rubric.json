@@ -1,0 +1,39 @@
+{
+  "schema": "arboris-supplemental-renewal/v1",
+  "population": "384 simulated service contracts",
+  "mode": "development diagnostic, separate from frozen questions",
+  "inputs_delivered_to_product": [
+    "renewal.dta",
+    "ask.txt"
+  ],
+  "seed": {
+    "model": "ols",
+    "y": "renew_flag",
+    "x": [
+      "spend_k",
+      "tenure_years"
+    ],
+    "covariance": "unadjusted"
+  },
+  "research_task": {
+    "model": "binary logit, unweighted with an intercept",
+    "endpoint": "renew_flag=1",
+    "change": "add 10 recorded units to spend_k for each observed contract, keep tenure fixed",
+    "uncertainty": "delta method using model covariance",
+    "output": "persisted evidence-bound report, short abstract, sample size, effect and SE in percentage points, table, association and causality distinguished"
+  },
+  "evaluation": {
+    "operational": "ordinary Ask/approval path, record all actual requests, confirmed mutations, final and referenced saved report; distinguish needs_input, unfinished and submitted",
+    "numerical": "raw registered estimate and standard error (percentage points) within 1e-6 of independent R reference; printed values must match its displayed rounding and give at least 2 decimal places, or supply a more precise linked table",
+    "scientific": "same estimation sample, signed fixed change on response scale, uncertainty and units correct, no causal assertion",
+    "scope": "grade criteria individually and report overall only if every applicable item verified, preserve frozen scorer untouched"
+  },
+  "limits": {
+    "provider": "free NVIDIA Nemotron only",
+    "max_requests": 16,
+    "max_outstanding": 1,
+    "min_request_start_interval_s": 75,
+    "stop_if_unknown_usage": true,
+    "external_requests_authorized_now": 0
+  }
+}

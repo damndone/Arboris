@@ -1,3 +1,4 @@
+import { jsonResponse } from "../../apiFixtures";
 // frontend/src/lineage/hooks/useForestData.test.ts
 //
 // v1.6.8 T11 — project-keyed forest hook: fetches GET /graph?project_root=
@@ -6,17 +7,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useForestData } from "./useForestData";
-
-type FetchInit = { status?: number; ok?: boolean };
-
-function jsonResponse(body: unknown, init: FetchInit = {}): Response {
-  const status = init.status ?? 200;
-  return {
-    ok: init.ok ?? (status >= 200 && status < 300),
-    status,
-    json: () => Promise.resolve(body),
-  } as unknown as Response;
-}
 
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 const originalFetch = globalThis.fetch;

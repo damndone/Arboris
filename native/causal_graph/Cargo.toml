@@ -1,0 +1,10 @@
+[package]
+name = "arboris-causal-graph"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "arboris_causal_graph"
+crate-type = ["cdylib"]
+
+[dependencies]

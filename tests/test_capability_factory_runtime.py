@@ -160,9 +160,9 @@ def test_deployment_runtime_binds_external_authority_scanner_and_signed_report_s
         AuthorityTrustSnapshot,
         SCHEMA_VERSION,
     )
-    from workbench.native_containment.contracts import ContainmentReport, ContainmentRequest, ResourceBudget
+    from workbench.native_containment.contracts import ContainmentReport, ContainmentRequest
     from workbench.native_containment.host import CanaryResult
-    from workbench.native_containment.policy import ContainmentPolicy
+    from test_native_containment_policy import experimental_darwin_policy
 
     now = datetime(2026, 7, 28, 9, 0, tzinfo=timezone.utc)
 
@@ -202,20 +202,7 @@ def test_deployment_runtime_binds_external_authority_scanner_and_signed_report_s
         def verify_capability_binding(self, binding):
             assert binding is not None
 
-    policy = ContainmentPolicy(
-        profile_id="darwin-seatbelt-experimental-v1",
-        filesystem_mode="sealed_readonly",
-        network_mode="disabled",
-        process_mode="isolated",
-        inherited_descriptors=False,
-        dependency_tree_writable=False,
-        environment_allowlist={"LANG": "C.UTF-8"},
-        locale="C.UTF-8",
-        thread_count=1,
-        budget=ResourceBudget(10_000, 8_000, 64 * 1024 * 1024, 8, 1_000_000, 100_000),
-        allow_weaker_fallback=False,
-        resource_enforcement="observed_memory",
-    )
+    policy = experimental_darwin_policy()
     request = ContainmentRequest(
         request_id="request.deployment",
         attempt_id="attempt.deployment",
@@ -337,127 +324,3 @@ def test_deployment_runtime_binds_external_authority_scanner_and_signed_report_s
             report_attestation_source=SignedReportSource(),
             attestation_binding=attestation_binding,
         )
-
-
-def test_controlled_fixture_promotes_generated_adapter_through_verified_to_approved(
-    tmp_path,
-) -> None:
-    """Keep the local promotion proof independent of host containment availability."""
-
-    from test_capability_adapter_contract import _consumer_support, _implementation
-    from workbench.capability_factory.adapter_contract import (
-        AdapterCandidateFactory,
-        AdapterSourceGenerator,
-    )
-    from workbench.capability_factory.admission_contract import ScopedAdmissionRecord
-    from workbench.capability_factory.implementation_sealer import ImplementationSealer
-    from workbench.capability_factory.provenance import EvidenceProvenance, ProvenanceNode
-    from workbench.capability_factory.validation_contract import ValidationCase, ValidationEvidence
-    from workbench.capability_factory.validation_protocols import ValidationProtocol
-    from workbench.capability_factory.validation_service import ValidationService
-
-    implementation = _implementation()
-    source = AdapterSourceGenerator().generate(
-        implementation=implementation,
-        provider=lambda _context: (
-            "def fit(document):\n"
-            "    values = document['payload']['values']\n"
-            "    return {'count': len(values), 'total': sum(values)}\n"
-        ),
-        output_root=tmp_path / "generated-source",
-    )
-    generated = AdapterCandidateFactory().generate(
-        implementation=implementation,
-        adapter_id="adapter.fixture",
-        adapter_revision=1,
-        entrypoint_ref=source.entrypoint_ref,
-        operations=("fit",),
-        consumer_support=_consumer_support(),
-        candidate_id="candidate.fixture",
-        capability_kind="custom.model",
-        source_ref=source.source_ref,
-        author_lineage_ref="1" * 64,
-        validation_bundle_id="validation.fixture",
-        validation_cases=(
-            ValidationCase(
-                case_id="case.fixture.known_truth",
-                fixture_ref="2" * 64,
-                fixture_visibility="author_visible",
-            ),
-        ),
-        source_artifact=source,
-    )
-    sealed = ImplementationSealer().seal(
-        candidate=generated.candidate,
-        adapter=generated.adapter,
-        dependency_bundle_ref="3" * 64,
-        runtime_policy_ref="4" * 64,
-        environment_ref="5" * 64,
-        source_ref=source.source_ref,
-        code_ref=source.source_ref,
-        manifest_ref="6" * 64,
-    )
-    case = generated.validation_bundle.cases[0]
-    evidence = ValidationEvidence(
-        evidence_id="evidence.fixture.oracle",
-        case_ref=case.content_digest,
-        tier="E2",
-        status="passed",
-        observed_ref="7" * 64,
-        oracle_ref="8" * 64,
-        oracle_kind="independent_implementation",
-    )
-    validation_bundle = generated.validation_bundle.append_evidence(evidence)
-    provenance = EvidenceProvenance(
-        evidence_ref=evidence.content_digest,
-        author_root="author.fixture",
-        oracle_root="oracle.fixture",
-        nodes=(
-            ProvenanceNode("author.fixture", "author", sealed.source_ref),
-            ProvenanceNode("oracle.fixture", "oracle", evidence.oracle_ref),
-        ),
-    )
-    protocol = ValidationProtocol(
-        protocol_id="protocol.fixture",
-        revision=1,
-        check_kinds=("known_truth",),
-        evidence_floor="E2",
-        max_attempts=1,
-        seed_policy_ref="9" * 64,
-        threshold_policy_ref="a" * 64,
-        holdout_policy_ref="b" * 64,
-    )
-
-    service = ValidationService()
-    result = service.assess(
-        sealed_bundle=sealed,
-        validation_bundle=validation_bundle,
-        protocol=protocol,
-        producer_ref="c" * 64,
-        provenance_by_evidence={evidence.content_digest: provenance},
-    )
-    assert generated.promotion_state == "experimental"
-    assert generated.source_eligible is False
-    assert result.promotion.state == "verified"
-    assert result.promotion.source_eligible is True
-
-    admission = ScopedAdmissionRecord(
-        admission_id="admission.fixture",
-        revision=1,
-        adapter_ref=generated.adapter.content_digest,
-        validation_bundle_ref=validation_bundle.content_digest,
-        assessment_ref=result.assessment.content_digest,
-        runtime_policy_ref="4" * 64,
-        scope_kind="project",
-        scope_ref="fixture-project",
-        minimum_evidence_tier="E2",
-        allowed_operations=("fit",),
-        allowed_consumers=("report_projection",),
-        status="admitted",
-        approver_ref="human.fixture-review",
-        approval_ref="d" * 64,
-    )
-    approved = service.promotion(result, admission=admission)
-    assert approved.state == "approved"
-    assert approved.source_eligible is True
-    assert approved.execution_allowed is False

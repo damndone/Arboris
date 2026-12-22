@@ -427,6 +427,12 @@ def run_replay(
     return _replay_result(receipt, output, times, inputs)
 
 
+def replay_with_ledger(frame, **settings):
+    """Bind the public result and row ledger to one verified native replay."""
+    _, receipt, output, times, inputs = _verified_replay(frame, **settings)
+    return _replay_result(receipt, output, times, inputs), _replay_ledger(output, times, inputs["time_format"])
+
+
 def _replay_result(receipt, output, times, inputs) -> dict[str, Any]:
     """The existing bounded JSON result, shared with the workflow's CSV delivery."""
     metrics, series = _summarize(output, times, inputs["time_format"])

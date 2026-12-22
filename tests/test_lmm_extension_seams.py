@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import post_project, post_csv_run
 from workbench.agent.operations import OperationRegistry
 from workbench.contracts.common.errors import OperationValidationError
 from workbench.agent.operation_handlers.proposal_arguments import _overrides_from_proposal_changes
@@ -117,6 +118,7 @@ def test_lmm_pack_is_explicitly_declared_and_available_only_through_the_pack_loa
     # it does not register a recipe, route, operation, or execute a rerun.
     assert not _source_mentions(backend / "agent" / "orchestrator.py", "linear_mixed_effects")
     assert not _source_mentions(backend / "agent" / "operations.py", "linear_mixed_effects")
+    assert not _source_mentions(backend / "services" / "operation_registry.py", "linear_mixed_effects")
     assert not _source_mentions(backend / "http", "linear_mixed_effects")
     assert not _source_mentions(backend / "analysis_loop", "linear_mixed_effects")
 
@@ -770,27 +772,21 @@ def test_ols_empty_model_options_preserve_model_and_covariance_over_http(
     from workbench.api import app
 
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "demo").json()["project_root"]
 
     with patch(
         "workbench.services.run_service._run_workflow",
         return_value={"run_id": "r", "status": "succeeded"},
     ) as workflow:
-        response = client.post(
-            "/runs",
-            data={
-                "project_root": root,
-                "mode": "auto",
-                "model_type": "ols",
-                "y": "y",
-                "x": "x",
-                "covariance": "robust",
-                "model_options": "{}",
-            },
-            files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-        )
+        response = post_csv_run(client, {
+            "project_root": root,
+            "mode": "auto",
+            "model_type": "ols",
+            "y": "y",
+            "x": "x",
+            "covariance": "robust",
+            "model_options": "{}",
+        }, "d.csv", io.BytesIO(_csv()))
         for _ in range(100):
             if workflow.call_args is not None:
                 break
@@ -813,22 +809,16 @@ def test_run_endpoint_rejects_invalid_model_options_before_execution(
     from workbench.api import app
 
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "demo").json()["project_root"]
 
-    response = client.post(
-        "/runs",
-        data={
-            "project_root": root,
-            "mode": "auto",
-            "model_type": "ols",
-            "y": "y",
-            "x": "x",
-            "model_options": raw,
-        },
-        files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-    )
+    response = post_csv_run(client, {
+        "project_root": root,
+        "mode": "auto",
+        "model_type": "ols",
+        "y": "y",
+        "x": "x",
+        "model_options": raw,
+    }, "d.csv", io.BytesIO(_csv()))
 
     assert response.status_code == 422
     assert response.json()["detail"] == code
@@ -840,30 +830,24 @@ def test_run_endpoint_refuses_lmm_before_creating_a_run(
     from workbench.api import app
 
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "demo").json()["project_root"]
 
-    response = client.post(
-        "/runs",
-        data={
-            "project_root": root,
-            "mode": "auto",
-            "model_type": LMM_MODEL_TYPE,
-            "y": "y",
-            "x": "x",
-            "model_options": json.dumps(
-                {
-                    "subject_id": "participant_id",
-                    "time": "week",
-                    "group": "arm",
-                    "fit_method": "reml",
-                    "random_slope": True,
-                }
-            ),
-        },
-        files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-    )
+    response = post_csv_run(client, {
+        "project_root": root,
+        "mode": "auto",
+        "model_type": LMM_MODEL_TYPE,
+        "y": "y",
+        "x": "x",
+        "model_options": json.dumps(
+            {
+                "subject_id": "participant_id",
+                "time": "week",
+                "group": "arm",
+                "fit_method": "reml",
+                "random_slope": True,
+            }
+        ),
+    }, "d.csv", io.BytesIO(_csv()))
 
     assert response.status_code == 422
     assert response.json()["detail"] == "LMM_FROZEN_CONTAINMENT_REQUIRED"

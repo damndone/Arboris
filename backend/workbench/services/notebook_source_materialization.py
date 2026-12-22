@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import shutil
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from filelock import FileLock
 
-from ..agent.notebook.store import ProjectionSource
+from ..lineage.workflow_source import ProjectionSource
 from ..artifacts import (
     read_json,
     register_artifact,
@@ -123,6 +124,7 @@ def materialize_notebook_upload_source(
     *,
     source: ProjectionSource,
     run_family_id: str,
+    reservation_permit=nullcontext,
 ) -> dict[str, Any]:
     """Create or verify the exact source-only Run reserved during planning.
 
@@ -148,7 +150,8 @@ def materialize_notebook_upload_source(
                 source=source,
                 run_family_id=run_family_id,
             )
-        run_root.mkdir(parents=False, exist_ok=False)
+        with reservation_permit():
+            run_root.mkdir(parents=False, exist_ok=False)
         for dirname in (
             "raw_snapshot",
             "staged",

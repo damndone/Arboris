@@ -50,8 +50,19 @@
   text-overflow: ellipsis;
 }
 
+.ws-agent[data-compact="false"] .wb-agent-panel {
+  overflow-y: auto;
+}
+
+.ws-agent[data-compact="false"] .wb-agent-plan[open] {
+  min-height: 80px;
+}
+
 .ws-agent__content .wb-agent-terminal {
-  padding: var(--space-4) var(--space-5) var(--space-2);
+  min-height: 88px;
+  padding: var(--space-4) var(--space-5);
+  scroll-padding-block: var(--space-4);
+  mask-image: linear-gradient(to bottom, transparent, var(--label) 12px, var(--label) calc(100% - 12px), transparent);
   border: 0;
   border-radius: 0;
   background: transparent;

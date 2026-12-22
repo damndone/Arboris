@@ -15,9 +15,11 @@ import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 
-from .agent.trace import TraceSchemaDescriptor, register_trace_catalog
+from . import AGENT_ENABLED
+from .notebook.trace import register_trace_catalog
+from .contracts.common.envelope import trace_descriptors as _trace_descriptors
 from .api_errors import register_error_handlers
 from .capability_factory.notebook_catalog import CapabilityBindingCatalog
 from .capability_factory.notebook_bridge import AuthorizedCapabilityExecutionGateway
@@ -38,11 +40,7 @@ from .domain_memory.trace_contracts import (
 )
 from .native_containment.trace_contracts import _EVENT_FIELDS as _CONTAINMENT_EVENT_FIELDS
 from .services.execution_profile import current_execution_profile
-from .http.agent_extension_routes import router as agent_extension_router
-from .http.agent_routes import router as agent_router
-from .http.agent_instructions_routes import router as agent_instructions_router
 from .http.agent_permission_settings_routes import router as agent_permission_settings_router
-from .http.agent_conversation_routes import router as agent_conversation_router
 from .http.drafts_routes import router as drafts_router
 from .http.data_operation_routes import router as data_operation_router
 from .http.dataset_routes import router as dataset_router
@@ -50,7 +48,6 @@ from .http.disclosure_routes import router as disclosure_router
 from .http.egress_routes import router as egress_router
 from .http.script_export_routes import router as script_export_router
 from .http.graph_routes import router as graph_router
-from .http.llm_routes import router as llm_router
 from .http.local_request_guard import LocalRequestGuard
 from .http.operation_routes import router as operation_router
 from .http.manual_report_routes import router as manual_report_router
@@ -66,15 +63,14 @@ from .http.statistical_exploration_routes import router as statistical_explorati
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     _validate_supported_deployment()
-    from .agent.startup_recovery import RecoveryProjectCatalog
-    _app.state.agent_startup_recovery = await asyncio.to_thread(RecoveryProjectCatalog().reconcile)
+    if AGENT_ENABLED:
+        from .agent.startup_recovery import RecoveryProjectCatalog
+        _app.state.agent_startup_recovery = await asyncio.to_thread(RecoveryProjectCatalog().reconcile)
     yield
 
 
 app = FastAPI(title="Local Econometrics Workbench", lifespan=_lifespan)
-# Routes declare their response type by return annotation (documented, unvalidated).
 app.router.route_class = TypedAPIRoute
-# Refuse foreign hosts and cross-site writes before any route runs.
 app.add_middleware(LocalRequestGuard)
 register_error_handlers(app)
 app.state.notebook_capability_bindings = None
@@ -100,28 +96,10 @@ def register_v183_trace_catalogs() -> None:
         **_PROJECT_MEMORY_EVENT_FIELDS,
         **_DOMAIN_MEMORY_EVENT_FIELDS,
     }
-    # Core Agent Trace owns this Notebook retrieval envelope and adds the
-    # bounded preference/count fields. The package-local builder remains a
-    # compatibility contract, but it must not claim a second persisted schema.
     memory_fields.pop("domain_memory.retrieval.completed", None)
     register_trace_catalog("domain_memory", _trace_descriptors(memory_fields))
 
 
-def _trace_descriptors(
-    fields: dict[str, frozenset[str]],
-) -> dict[str, TraceSchemaDescriptor]:
-    return {
-        event_type: TraceSchemaDescriptor(
-            payload_schema=event_type.replace(".", "-").replace("_", "-") + "/v1",
-            required=tuple(sorted(event_fields)),
-        )
-        for event_type, event_fields in fields.items()
-    }
-
-
-# Trace event ownership is application bootstrap, not a request-time extension
-# point.  Persisted traces therefore have one collision-checked vocabulary in
-# every process that imports the Workbench app.
 register_v183_trace_catalogs()
 
 
@@ -302,19 +280,6 @@ def bootstrap_local_domain_memory_services() -> LocalDomainMemoryRuntime | None:
     return runtime
 
 
-def configure_domain_memory_context_provider(provider: object | None) -> None:
-    """Install a server-owned Notebook memory projection provider.
-
-    The callable receives the request-owned Notebook inputs and returns the
-    already bounded ``domain-memory-context-input/v1`` projection. A missing
-    provider is a deliberate fail-closed no-memory configuration.
-    """
-
-    if provider is not None and not callable(provider):
-        raise TypeError("provider must be callable or None")
-    app.state.domain_memory_context_provider = provider
-
-
 def _validate_supported_deployment() -> None:
     validate_control_plane()
     current_execution_profile()
@@ -329,7 +294,8 @@ def _validate_supported_deployment() -> None:
 
 
 @app.get("/health")
-def health() -> Health:
+def health(response: Response) -> Health:
+    response.headers["X-Workbench-Agent"] = "enabled" if AGENT_ENABLED else "disabled"
     runtime = getattr(app.state, "capability_factory_runtime", None)
     return {
         "status": "ok",
@@ -362,14 +328,25 @@ app.include_router(dataset_router)
 app.include_router(egress_router)
 app.include_router(script_export_router)
 app.include_router(disclosure_router)
-app.include_router(agent_router)
-app.include_router(agent_extension_router)
-app.include_router(agent_instructions_router)
+app.state.notebook_planning = None
+if AGENT_ENABLED:
+    from .agent.planning import factory as notebook_planning
+    from .http.agent_extension_routes import router as agent_extension_router
+    from .http.agent_routes import router as agent_router
+    from .http.agent_instructions_routes import router as agent_instructions_router
+    from .http.agent_conversation_routes import router as agent_conversation_router
+    from .http.llm_routes import router as llm_router
+
+    app.state.notebook_planning = notebook_planning
+    app.include_router(agent_extension_router)
+    app.include_router(agent_router)
+    app.include_router(agent_instructions_router)
+    app.include_router(agent_conversation_router)
+    app.include_router(llm_router)
+
 app.include_router(agent_permission_settings_router)
-app.include_router(agent_conversation_router)
 app.include_router(notebook_router)
 app.include_router(rerun_router)
-app.include_router(llm_router)
 app.include_router(memory_router)
 app.include_router(operation_router)
 app.include_router(manual_report_router)

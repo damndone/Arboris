@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
 
 
 import typer
@@ -20,6 +20,15 @@ from .cli_commands import CommandError
 
 
 _TERMINAL_FAILURES = {"failed", "stale", "cancelled"}
+
+
+SourceRun = Annotated[str | None, typer.Option("--run", help="Run holding the source.")]
+SourceNode = Annotated[str | None, typer.Option("--node", help="Dataset or model node id.")]
+SourceArtifact = Annotated[str | None, typer.Option("--artifact", help="Required for a dataset node.")]
+LocalFile = Annotated[Path | None, typer.Option("--file", help="Store a local dataset in this project for review.")]
+Upload = Annotated[str | None, typer.Option("--upload", help="SHA256 of an upload in this project.")]
+UploadName = Annotated[str | None, typer.Option("--filename", help="Original filename for --upload.")]
+Sheet = Annotated[str | None, typer.Option("--sheet", help="Workbook sheet for a file.")]
 
 
 def _exit_with_operation_error(result: dict[str, Any]) -> None:
@@ -33,18 +42,33 @@ def _exit_with_operation_error(result: dict[str, Any]) -> None:
     raise typer.Exit(code=1)
 
 
-def _catalog() -> list[dict[str, Any]]:
-    from .http.operation_routes import _dedicated_operations
-    from .services.operation_catalog import operation_catalog
+def _endpoint(route):
+    from .http.operation_routes import describe_endpoint
 
-    return operation_catalog(dedicated_operations=_dedicated_operations())["operations"]
+    return describe_endpoint(route)
 
 
-def _find(operation_id: str) -> dict[str, Any]:
-    for operation in _catalog():
-        if operation["id"] == operation_id:
-            return operation
+def _find(operation_id: str, *, describe=True, schema=False) -> dict[str, Any]:
+    from .services.operation_catalog import operation_guide
+
+    found = operation_guide(operation_id, schema=describe or schema, describe_route=_endpoint if describe else None)
+    if found:
+        return found[0]
     raise CommandError(f"unknown operation {operation_id!r}; `workbench analyze list` shows them")
+
+
+def _is_spec_words(spec: str) -> bool:
+    return bool(spec.strip()) and spec.lstrip()[:1] not in {"{", "[", "@"}
+
+
+def _spec_words(spec: str, operation: dict[str, Any]) -> dict[str, Any]:
+    """``field=value`` words read with the same typing the Agent's step lines use."""
+    from .contracts.common.field_semantics import read_fields, split_fields
+
+    try:
+        return read_fields(split_fields(spec), operation.get("spec_schema") or {})
+    except ValueError as exc:
+        raise CommandError(f"--spec {exc}; `workbench analyze describe {operation['id']}` shows its fields") from exc
 
 
 def build_analyze_group(json_value: Callable, fail: Callable) -> Any:
@@ -61,7 +85,9 @@ def build_analyze_group(json_value: Callable, fail: Callable) -> Any:
         as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
     ) -> None:
         """The operations, grouped in the order a study moves in."""
-        operations = sorted(_catalog(), key=lambda op: (op.get("group_order", 99), op["name"]))
+        from .services.operation_catalog import operation_guide
+
+        operations = sorted(operation_guide(), key=lambda op: (op.get("group_order", 99), op["name"]))
         if group_name:
             wanted = group_name.lower()
             operations = [op for op in operations if wanted in {str(op.get("group", "")).lower(), str(op.get("group_label", "")).lower()}]
@@ -93,29 +119,50 @@ def build_analyze_group(json_value: Callable, fail: Callable) -> Any:
     def run(
         operation_id: str = typer.Argument(help="Operation id (see `analyze list`)."),
         project_root: Path = typer.Argument(help="Workbench project directory."),
-        run_id: str = typer.Option(..., "--run", help="Run holding the dataset or model."),
-        node: str = typer.Option(..., "--node", help="Dataset node id (e.g. stage:cleaned) or model node id (e.g. model:ols_1)."),
-        artifact: str | None = typer.Option(None, "--artifact", help="Dataset artifact id; give it for a dataset target, omit it for a model."),
-        spec: str = typer.Option("{}", "--spec", help="The operation's parameters as JSON, inline or @file."),
+        run_id: SourceRun = None, node: SourceNode = None, artifact: SourceArtifact = None,
+        file: LocalFile = None, upload: Upload = None, filename: UploadName = None, sheet: Sheet = None,
+        spec: str = typer.Option("{}", "--spec", help="The operation's parameters as JSON, inline or @file, or as field=value words typed by its spec schema (lists comma-separated, nested fields dotted)."),
         request_id: str | None = typer.Option(None, "--request-id", help="Override the deterministic request id to request a new operation."),
     ) -> None:
         """Preview an operation; confirm the printed plan with `analyze confirm`."""
-        from .cli_commands import preview_operation
+        from .cli_commands import analysis_target, preview_operation
 
         try:
-            op = _find(operation_id)
+            words = _is_spec_words(spec)
+            op = _find(operation_id, describe=False, schema=words)
             if op["execution"]["kind"] != "workflow":
                 where = op["execution"].get("surface") or "its own view"
                 raise CommandError(f"{operation_id} has its own entry ({where}); it is not run through `analyze`")
-            target = (
-                {"kind": "dataset_node", "run_id": run_id, "node_id": node, "artifact_id": artifact}
-                if artifact else {"kind": "model_node", "run_id": run_id, "node_id": node}
-            )
-            parameters = json_value(spec, "--spec")
+            parameters = _spec_words(spec, op) if words else json_value(spec, "--spec")
             if not isinstance(parameters, dict):
                 raise CommandError("--spec must be a JSON object")
+            target = analysis_target(project_root, run_id, node, artifact, file, upload, filename, sheet)
             result = preview_operation(project_root, target, operation_id, parameters, request_id=request_id)
         except Exception as exc:  # noqa: BLE001 - shared command refusal handling
+            fail(exc)
+            return
+        typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+        if result["status"] in _TERMINAL_FAILURES:
+            _exit_with_operation_error(result)
+
+    @group.command("research")
+    def research(
+        project_root: Path = typer.Argument(help="Workbench project directory."),
+        run_id: SourceRun = None, node: SourceNode = None, artifact: SourceArtifact = None,
+        file: LocalFile = None, upload: Upload = None, filename: UploadName = None, sheet: Sheet = None,
+        intent: str = typer.Option(..., "--intent", help="Research design or composition as JSON or @file."),
+        request_id: str | None = typer.Option(None, "--request-id", help="Request a new preview with a distinct id."),
+    ) -> None:
+        """Preview a research design offline. Run the reviewed steps with `analyze confirm`."""
+        from .cli_commands import preview_research
+
+        try:
+            design = json_value(intent, "--intent", strict=True)
+            if not isinstance(design, dict):
+                raise CommandError("--intent must be a JSON object")
+            result = preview_research(project_root, run_id, node, artifact, design, request_id=request_id,
+                                      file=file, upload=upload, filename=filename, sheet=sheet)
+        except Exception as exc:
             fail(exc)
             return
         typer.echo(json.dumps(result, ensure_ascii=False, indent=2))

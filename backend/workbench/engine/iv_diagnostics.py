@@ -117,15 +117,17 @@ def wu_hausman_statistic(fitted: Any, *, variables: list[str] | None = None):
 
 
 def iv_point_definition(native):
+    return iv_design_definition(native.has_constant, native.dependent.cols, native.exog.cols,
+        native.endog.cols, native.instruments.cols, y=native.dependent.ndarray, w=native.exog.ndarray,
+        x=native.endog.ndarray, z=native.instruments.ndarray, weights=native.weights.ndarray)
+
+
+def iv_design_definition(intercept, outcome, exogenous, endogenous, instruments, **arrays):
     from ..canonical import sha256_canonical
     from ..services.completion_products import array_fingerprint
-    return {'family': 'iv_2sls', 'intercept': native.has_constant,
-        'outcome': native.dependent.cols, 'exogenous': native.exog.cols,
-        'endogenous': native.endog.cols, 'instruments': native.instruments.cols,
-        'actual_design_sha256': sha256_canonical({
-            'y': array_fingerprint(native.dependent.ndarray), 'w': array_fingerprint(native.exog.ndarray),
-            'x': array_fingerprint(native.endog.ndarray), 'z': array_fingerprint(native.instruments.ndarray),
-            'weights': array_fingerprint(native.weights.ndarray)})}
+    return {'family': 'iv_2sls', 'intercept': intercept, 'outcome': outcome, 'exogenous': exogenous,
+            'endogenous': endogenous, 'instruments': instruments,
+            'actual_design_sha256': sha256_canonical({key: array_fingerprint(value) for key, value in arrays.items()})}
 
 
 def build_iv_diagnostics(fitted: Any, n_endog: int, n_instruments: int, strength_check: dict | None = None) -> dict:

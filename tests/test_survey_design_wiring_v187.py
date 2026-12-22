@@ -21,6 +21,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import post_project, post_csv_run
 from workbench.api import app
 from workbench.artifacts import read_json
 from workbench.orchestrator import run_workflow
@@ -84,23 +85,17 @@ def _project(tmp_path, name):
 
 def test_run_endpoint_forwards_survey_design_params(tmp_path):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "svy"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "svy").json()["project_root"]
 
     with patch(
         "workbench.services.run_service._run_workflow",
         return_value={"run_id": "r", "status": "succeeded"},
     ) as m:
-        resp = client.post(
-            "/runs",
-            data={
-                "project_root": root, "mode": "auto", "model_type": "ols",
-                "y": "y", "x": "x", "model_options": "{}",
-                **SURVEY_FIELDS,
-            },
-            files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-        )
+        resp = post_csv_run(client, {
+            "project_root": root, "mode": "auto", "model_type": "ols",
+            "y": "y", "x": "x", "model_options": "{}",
+            **SURVEY_FIELDS,
+        }, "d.csv", io.BytesIO(_csv()))
         for _ in range(100):
             if m.call_args is not None:
                 break
@@ -138,9 +133,7 @@ def test_runs_batch_does_not_silently_ignore_survey_design(tmp_path):
     unknown fields and returns 200 anyway.
     """
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "svybatch"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "svybatch").json()["project_root"]
 
     seen: list[dict[str, object]] = []
     from workbench.engine.stages.source import SourceStage

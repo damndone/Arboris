@@ -1,25 +1,15 @@
-// v1.9.0 — Analyze: every registered operation, run by hand without the
-// Agent (the Agent calls the same catalog). The order on screen is the order
-// of work: choose what to analyze, choose an operation, set its parameters,
-// preview, confirm, read the results.
-//
-// A preview is bound to frozen tokens (request, preview, fingerprint); any
-// edit discards it, so Confirm always runs exactly what was previewed. A
-// failed request keeps its request id, so a retry is the same request.
-
 import { useEffect, useRef, useState } from "react";
-import { catalog, execute, type Operation, type Outcome, type Target } from "./manualApi";
+import { execute, type Operation, type Outcome, type Target } from "./manualApi";
+import { ResearchIntent } from "./ResearchIntent";
 import { OperationPicker } from "./operations/OperationPicker";
 import { OutcomeView } from "./operations/OutcomeView";
 import { StepCard } from "./operations/StepCard";
 import { newStep, stepIssues, type Step } from "./operations/steps";
-import { useTargetChoices, type ModelChoice } from "./operations/targets";
+import { targetKey, useOperationCatalog, useSelectedTarget, useTargetChoices, type AnalysisTarget, type ModelChoice } from "./operations/targets";
 import "./manual.css";
 import "./operations/operations.css";
 
-export type { ModelChoice };
-/** A graph selection names its owner and node; the dataset API supplies the artifact. */
-export type AnalysisTarget = Target | Omit<Extract<Target, { kind: "dataset_node" }>, "artifact_id">;
+export type { ModelChoice, AnalysisTarget };
 export type AnalysisReplay = {
   target: Extract<Target, { kind: "dataset_node" }>;
   operationId: string;
@@ -27,8 +17,9 @@ export type AnalysisReplay = {
 };
 
 const uid = () => crypto.randomUUID();
+const finished = (outcome: Outcome | null) => !!outcome && ["completed", "partial", "failed"].includes(outcome.status);
 
-export function OperationsPanel({
+function OperationEditor({
   projectRoot,
   runId,
   models,
@@ -51,86 +42,64 @@ export function OperationsPanel({
   onRefresh: () => void;
   onOpenRun: (runId: string, nodeId: string) => void;
   /** An operation with its own place in the workbench (its `execution.surface`). */
-  onDedicated: (op: Operation, target?: Target) => void;
+  onDedicated?: (op: Operation, target?: Target) => void | Promise<string | null>;
 }) {
-  // A run produced here can become the active run while Analyze is open; this
-  // session stays bound to the run it was opened on.
   const [sourceRunId] = useState(() => replay?.target.run_id
     ?? (initialTarget === null ? "" : initialTarget && "run_id" in initialTarget ? initialTarget.run_id : runId));
   const [revision, setRevision] = useState(0);
   const { choices, error: targetError } = useTargetChoices(projectRoot, sourceRunId, models, revision);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [operations, setOperations] = useState<Operation[]>([]);
-  const [catalogBusy, setCatalogBusy] = useState(true);
+  const [selected, setSelected] = useState<AnalysisTarget | null | undefined>(replay?.target ?? initialTarget);
   const [steps, setSteps] = useState<Step[]>(() => replay ? [{
     step_id: "saved_analysis", operation_id: replay.operationId, spec: structuredClone(replay.spec),
   }] : []);
+  const [research, setResearch] = useState(false);
   const [picking, setPicking] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const requestId = useRef(uid());
+  const [error, setError] = useState(initialTarget === null ? "The selected analysis target is unavailable." : "");
+  const [requestId, setRequestId] = useState(uid);
   const pending = useRef(false);
   const form = useRef<HTMLFormElement>(null);
 
-  const selectedIndex = choices?.findIndex((choice) => choice.key === selectedKey) ?? -1;
-  const choice = selectedIndex >= 0 ? choices![selectedIndex] : undefined;
-  const target = choice?.target;
-  const targetKey = choice?.key ?? "";
+  useEffect(() => () => { pending.current = false; }, []);
+
+  const selectedKey = targetKey(selected);
+  const selectedIndex = choices?.findIndex(c => targetKey(c.target) === selectedKey) ?? -1;
+  const address = selectedIndex >= 0 ? selected : null;
+  const { target, columns, loading, error: pageError } = useSelectedTarget(projectRoot, address, revision);
+  const identity = JSON.stringify(target);
+  const ready = Boolean(choices) && selected !== undefined && (!selected || selectedIndex >= 0) && !loading && !pageError;
+
+  const { operations, available, error: catalogError } = useOperationCatalog(projectRoot, target, ready);
+  const problem = error || pageError || catalogError || targetError;
 
   const invalidate = () => {
     setOutcome(null);
     setError("");
-    requestId.current = uid();
+    setRequestId(uid());
   };
 
-  // Only an absent request picks the first target; a refresh that
-  // drops the selected target discards the work built on it.
   useEffect(() => {
     if (!choices) return;
-    if (selectedKey === null) {
-      const requested = replay?.target ?? initialTarget;
-      const wanted = requested ? JSON.stringify(requested) : undefined;
-      const matched = requested?.kind === "dataset_node" && !("artifact_id" in requested)
-        ? choices.find((c) => c.target.kind === "dataset_node"
-          && c.target.run_id === requested.run_id && c.target.node_id === requested.node_id)
-        : choices.find((c) => c.key === wanted);
-      if (requested !== undefined && !matched) {
-        setError(replay
-          ? "Saved analysis source is unavailable. Select data before starting a new analysis."
-          : "The selected analysis target is unavailable. Select data or a model before starting an analysis.");
-        setSelectedKey("");
-      } else {
-        setSelectedKey(matched?.key ?? choices[0]?.key ?? "");
-      }
-    } else if (selectedKey && !choices.some((c) => c.key === selectedKey)) {
-      invalidate();
-      setSteps([]);
-      setSelectedKey("");
+    if (selected === undefined) {
+      setSelected(targetError ? null : choices[0]?.target ?? null);
+    } else if (selected && selectedIndex < 0) {
+      setOutcome(last => finished(last) ? last : null);
+      setRequestId(uid());
+      setSelected(null);
+      setResearch(false);
+      setError(targetError || (replay
+        ? "Saved analysis source is unavailable. Select data before starting a new analysis."
+        : "The selected analysis target is unavailable. Select data or a model before starting an analysis."));
     }
-    // Deliberately partial dependency list.
-  }, [choices]);
+  }, [choices, selected, selectedIndex, targetError, replay]);
 
-  useEffect(() => {
-    if (selectedKey === null) return;
-    let live = true;
-    setCatalogBusy(true);
-    setOperations([]);
-    catalog(projectRoot, target)
-      .then((value) => live && setOperations(value.operations))
-      .catch((reason) => live && setError(String(reason)))
-      .finally(() => live && setCatalogBusy(false));
-    return () => {
-      live = false;
-    };
-    // Deliberately partial dependency list.
-  }, [projectRoot, targetKey, selectedKey === null]);
-
-  const chooseTarget = (key: string) => {
+  const chooseTarget = (value: string) => {
     invalidate();
     setSteps([]);
     setPicking(false);
-    setSelectedKey(key);
+    setResearch(false);
+    setSelected(value === "" ? null : choices?.[Number(value)]?.target ?? null);
   };
   const changeStep = (index: number, step: Step) => {
     invalidate();
@@ -141,28 +110,42 @@ export function OperationsPanel({
     setSteps((old) => old.filter((_, i) => i !== index));
   };
   const pick = (op: Operation) => {
-    if (op.execution.kind !== "workflow") return onDedicated(op, target);
+    if (op.execution.kind !== "workflow") return void run(async () => {
+      if (!onDedicated) throw new Error("Open the project workspace to use this operation.");
+      const problem = await onDedicated(op, target);
+      if (problem) throw new Error(problem);
+    });
     invalidate();
     setSteps((old) => [...old, newStep(op, old.length, target, uid().slice(0, 4))]);
     setPicking(false);
   };
 
-  async function submit(confirm = false) {
-    if (pending.current || !form.current?.reportValidity()) return;
-    const issues = stepIssues(steps, operations);
-    if (issues.length) return setError(issues.join("\n"));
-    if (!target && !confirm) return;
+  function submit(confirm = false) {
+    if (!target || !available) return;
+    if (!research) {
+      if (!form.current?.reportValidity()) return;
+      const issues = stepIssues(steps, operations);
+      if (issues.length) return setError(issues.join("\n"));
+    }
+    if (confirm && outcome) {
+      const { request_id, preview_id, fingerprint } = outcome;
+      return run(() => execute(projectRoot, { mode: "confirm", request_id, preview_id, fingerprint }));
+    }
+    if (!research) {
+      return run(() => execute(projectRoot, { mode: "preview", request_id: requestId, target, steps }));
+    }
+  }
+
+  async function run(action: () => Promise<Outcome | void>) {
+    if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError("");
     try {
-      const body =
-        confirm && outcome
-          ? { mode: "confirm" as const, request_id: outcome.request_id, preview_id: outcome.preview_id, fingerprint: outcome.fingerprint }
-          : { mode: "preview" as const, request_id: requestId.current, target, steps };
-      const result = await execute(projectRoot, body);
+      const result = await action();
+      if (!pending.current || !result) return;
       setOutcome(result);
-      if (["completed", "partial", "failed"].includes(result.status)) {
+      if (finished(result)) {
         setRevision((n) => n + 1);
         onRefresh();
       }
@@ -174,41 +157,42 @@ export function OperationsPanel({
     }
   }
 
-  const showPicker = steps.length === 0 || picking;
+  const canResearch = steps.length === 0 && target?.kind === "dataset_node";
+  const showPicker = !(canResearch && research) && (steps.length === 0 || picking);
   const groups = (["Data", "Model"] as const).map((kind) => ({
     kind,
     items: (choices ?? []).map((c, index) => ({ c, index })).filter(({ c }) => c.kind === kind),
   }));
 
   return (
-    <section className="manual-panel op-panel" aria-label="Analyze operations">
+    <section className="manual-panel op-editor" aria-label="Add step operations">
       <header className="op-head">
-        <h2>Analyze</h2>
+        <h2>Add step</h2>
         <label className="op-target">
           <span>On</span>
           <select
             aria-label="Analysis target"
             disabled={busy}
             value={selectedIndex >= 0 ? String(selectedIndex) : ""}
-            onChange={(event) => chooseTarget(choices?.[Number(event.target.value)]?.key ?? "")}
+            onChange={event => chooseTarget(event.target.value)}
           >
             <option value="">Nothing selected</option>
             {groups.map(({ kind, items }) =>
               items.length ? (
                 <optgroup key={kind} label={kind === "Data" ? "Data" : "Models"}>
                   {items.map(({ c, index }) => (
-                    <option key={c.key} value={index}>{c.label}</option>
+                    <option key={targetKey(c.target)} value={index}>{c.label}</option>
                   ))}
                 </optgroup>
               ) : null,
             )}
           </select>
         </label>
-        {target && (
+        {address && (
           <details className="op-source">
             <summary>Source details</summary>
             <dl>
-              {Object.entries(target).map(([key, value]) => (
+              {Object.entries(target ?? address).map(([key, value]) => (
                 <div key={key}>
                   <dt>{key.replace(/_/g, " ")}</dt>
                   <dd>{String(value)}</dd>
@@ -217,16 +201,29 @@ export function OperationsPanel({
             </dl>
           </details>
         )}
-        <button type="button" className="ws-icon-button op-close" aria-label="Close Analyze" title="Close" onClick={onClose} disabled={busy}>
+        <button type="button" className="ws-icon-button op-close" aria-label="Close Add step" title="Close" onClick={onClose} disabled={busy}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
             <path d="M4 4l8 8M12 4l-8 8" />
           </svg>
         </button>
       </header>
-      <p className="op-lede">Runs on this machine, without a language model. The Agent uses the same operations.</p>
-
-      {(error || targetError) && <p role="alert">{error || targetError}</p>}
+      {problem && <p role="alert">{problem}</p>}
       {choices?.length === 0 && <p className="op-note">Import data with New analysis first.</p>}
+
+      {canResearch && (
+        <div className="op-mode" role="group" aria-label="Analysis mode">
+          <button type="button" disabled={busy || !research} aria-pressed={!research} onClick={() => { invalidate(); setResearch(false); }}>Operations</button>
+          <button type="button" disabled={busy || research} aria-pressed={research} onClick={() => { invalidate(); setResearch(true); }}>Research</button>
+        </div>
+      )}
+      {canResearch && research && (
+        <ResearchIntent key={identity} projectRoot={projectRoot} target={target}
+          columns={columns ?? []} models={models} busy={busy} summary={outcome?.research}
+          onEdit={invalidate} onPreview={(preview) => {
+            setOutcome(null);
+            void run(() => preview(requestId));
+          }} />
+      )}
 
       {steps.length > 0 && (
         <form
@@ -248,7 +245,7 @@ export function OperationsPanel({
                 steps={steps}
                 operations={operations}
                 target={target}
-                columns={choice?.columns}
+                columns={columns}
                 onChange={(next) => changeStep(index, next)}
                 onRemove={() => removeStep(index)}
               />
@@ -258,7 +255,7 @@ export function OperationsPanel({
                 {picking ? "Done adding" : "Add a step"}
               </button>
               <span className="op-bar__spacer" />
-              <button type="submit" className="op-primary" disabled={!target || catalogBusy || busy}>
+              <button type="submit" className="op-primary" disabled={!target || !available || busy}>
                 Preview analysis
               </button>
             </div>
@@ -267,16 +264,21 @@ export function OperationsPanel({
       )}
 
       {outcome && (
-        <OutcomeView projectRoot={projectRoot} outcome={outcome} operations={operations} busy={busy} onConfirm={() => void submit(true)} onOpenRun={onOpenRun} />
+        <OutcomeView key={JSON.stringify([projectRoot, outcome.request_id, outcome.revision, outcome.workflow_id])}
+          projectRoot={projectRoot} outcome={outcome} operations={operations} busy={busy || !target || !available} onConfirm={() => void submit(true)} onOpenRun={onOpenRun} />
       )}
       {busy && <p className="op-note" role="status">Working…</p>}
 
-      {showPicker &&
-        (catalogBusy ? (
+      {showPicker && !pageError && !catalogError &&
+        (!available ? (
           <p className="op-note" role="status">Loading operations…</p>
         ) : (
           <OperationPicker key={initialSearch} operations={operations} target={target} busy={busy} initialSearch={initialSearch} onPick={pick} />
         ))}
     </section>
   );
+}
+
+export function OperationsPanel(props: Parameters<typeof OperationEditor>[0]) {
+  return <OperationEditor key={JSON.stringify({root: props.projectRoot, target: props.initialTarget, replay: props.replay})} {...props} />;
 }

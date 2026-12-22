@@ -6,7 +6,7 @@ quietly falling back to ancestry scanning. If that fallback stays reachable on
 the write path, every new run keeps deriving its family and the migration was
 pointless.
 """
-import json
+from tests.operation_request_fixtures import make_family_run as _make_run
 from pathlib import Path
 
 import pytest
@@ -19,16 +19,6 @@ from workbench.lineage.run_family import (
     read_run_family_membership,
     resolve_run_family,
 )
-
-
-def _make_run(runs_dir: Path, run_id: str, *, rerun_of: str | None = None) -> Path:
-    run_root = runs_dir / run_id
-    run_root.mkdir(parents=True)
-    (run_root / "run_inputs.json").write_text(
-        json.dumps({"run_input_schema_version": 1, "rerun_of": rerun_of, "form": {}})
-    )
-    (run_root / "node_index.json").write_text(json.dumps({}))
-    return run_root
 
 
 def test_membership_round_trips_byte_for_byte(tmp_path: Path) -> None:

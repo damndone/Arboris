@@ -13,9 +13,8 @@ import io
 import json
 import subprocess
 import sys
-import time
 from pathlib import Path
-from unittest.mock import patch
+from tests.operation_request_fixtures import captured_workflow
 
 import pytest
 from fastapi.testclient import TestClient
@@ -61,15 +60,9 @@ SAMPLE = "y,x1,x2,w,g\n" + "\n".join(f"{i % 7},{i * 0.5},{(i * 3) % 11},{1 + i %
 
 
 def _captured_workflow_kwargs(submit) -> dict:
-    with patch(
-        "workbench.services.run_service._run_workflow",
-        return_value={"run_id": "r", "status": "completed"},
-    ) as workflow:
+    with captured_workflow(timeout=10) as workflow:
         submit()
-        for _ in range(200):
-            if workflow.call_args is not None:
-                break
-            time.sleep(0.05)
+    workflow.assert_called_once()
     kwargs = dict(workflow.call_args.kwargs)
     for volatile in ("on_step", "stop_reason", "lmm_execution_admission"):
         kwargs.pop(volatile, None)
@@ -260,6 +253,60 @@ def test_postestimation_on_a_model_fitted_from_a_data_operation_node(model_path)
     assert set(tested["artifact_ids"]) <= {item["artifact_id"] for item in registered}
 
 
+@pytest.mark.parametrize("policy", ["deny", "ask"])
+def test_postestimation_obeys_project_review_before_any_workflow(tmp_path, policy):
+    from tests.test_postestimation_workflow_steps import JOINT, _run
+    from workbench.operation_approvals import MISSING_PERMISSIONS_REVISION, save_project_permission_settings
+
+    root, run_id = _run(tmp_path, "review", model_type="logit", y="yb", x=["x1", "x2", "x3"])
+    rule = {"class": "analyze", "operation_id": "postestimation.wald"}
+    save_project_permission_settings(root, expected_revision=MISSING_PERMISSIONS_REVISION,
+                                     payload={policy: [rule], "allow": [{"class": "analyze"}]})
+    runner = CliRunner()
+    index = root / "runs" / run_id / "artifacts_index.json"
+    before = index.read_bytes()
+    args = ["postestimation", "wald", str(root), run_id, "--model-ref", "model:logit_1",
+            "--constraints", json.dumps(JOINT)]
+    result = runner.invoke(cli_app, args)
+    assert index.read_bytes() == before, "Apply the project decision before dispatching CLI postestimation"
+    assert not (root / "workbench" / "workflows").exists()
+    if policy == "deny":
+        assert result.exit_code and "OPERATION_DENIED" in result.output
+        return
+    assert result.exit_code == 0, result.output
+    preview = json.loads(result.stdout)
+    assert preview["status"] == "awaiting_confirmation" and preview["confirmation_required"]
+    confirm = ["analyze", "confirm", str(root), "--request-id", preview["request_id"],
+               "--preview-id", preview["preview_id"], "--fingerprint", preview["fingerprint"]]
+    completed = runner.invoke(cli_app, confirm)
+    assert completed.exit_code == 0, completed.output
+    receipt = json.loads(completed.stdout)
+    assert receipt["status"] == "completed" and receipt["results"]
+    after = index.read_bytes()
+    assert after != before
+    assert json.loads(runner.invoke(cli_app, confirm).stdout) == receipt
+    assert index.read_bytes() == after, "Reconcile a repeated confirmation without another result"
+    retry = [*args, "--request-id", preview["request_id"]]
+    assert json.loads(runner.invoke(cli_app, retry).stdout)["results"] == receipt["results"]
+    assert index.read_bytes() == after
+    changed = [*args[:-1], json.dumps(JOINT[:1]), "--request-id", preview["request_id"]]
+    assert "REQUEST_ID_CONFLICT" in runner.invoke(cli_app, changed).output
+    from workbench.services.research_history import registered_model_source
+
+    source = registered_model_source(root, run_id, "model:logit_1").path
+    moved = source.rename(source.with_name("moved-data"))
+    stale = runner.invoke(cli_app, retry)
+    moved.rename(source)
+    assert stale.exit_code and "WORKFLOW_RECEIPT_INVALID" in stale.output, "Recheck the approved source on retry"
+    assert index.read_bytes() == after
+    entries = json.loads(after)["artifacts"]
+    artifact = next(item for item in entries if item["artifact_id"] == receipt["artifact_ids"][0])
+    (index.parent / artifact["path"]).write_bytes(b"{}")
+    invalid = runner.invoke(cli_app, retry)
+    assert invalid.exit_code and "WORKFLOW_RECEIPT_INVALID" in invalid.output
+    assert index.read_bytes() == after
+
+
 def test_a_stream_that_ends_without_a_terminal_event_reads_the_manifest(tmp_path: Path, monkeypatch) -> None:
     import queue
 
@@ -272,6 +319,7 @@ def test_a_stream_that_ends_without_a_terminal_event_reads_the_manifest(tmp_path
             Events.subscribers += 1
             stream = queue.Queue()
             stream.put({"event": "step_start", "step": "ingestion"})
+            stream.put({"event": "workflow_cancel_requested", "status": "cancelling"})
             stream.put(None)  # cleanup closed the stream before any workflow_* event
             return stream, []
 
@@ -303,3 +351,14 @@ def test_an_export_whose_bundle_is_not_registered_is_refused(tmp_path: Path, mon
 
     with pytest.raises(cli_commands.CommandError, match="missing"):
         cli_commands.export_script(project, "r1", "model:ols_1", "stata", require_native=False, output=None)
+
+
+def test_cli_create_uses_the_project_create_validation(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    refused = CliRunner().invoke(cli_app, ["create", str(tmp_path), "a\\b"])
+    assert refused.exit_code == 2
+    assert "Project name must not contain path separators." in refused.output
+    created = CliRunner().invoke(cli_app, ["create", "workspace", "proj"])
+    assert created.exit_code == 0, created.output
+    assert created.output.strip() == str(tmp_path / "workspace" / "proj")
+    assert (tmp_path / "workspace" / "proj" / "project.yaml").is_file()

@@ -1,9 +1,9 @@
 """Native CSV and Stata writers that write the bytes pandas and pyreadstat write.
 
-``write_csv`` reproduces ``frame.to_csv(path, index=False, encoding="utf-8")``:
-float64, integer and bool columns are formatted natively (repr, decimal, True/False),
-every other column through pandas' own per-chunk formatter, and the native writer then
-applies csv.writer's QUOTE_MINIMAL rules.
+``write_csv`` reproduces ``frame.to_csv(path, index=False, encoding="utf-8")``.
+Native formatters handle float64, integer and boolean columns. Arrow strings
+provide validated UTF-8 spans. Other columns use pandas' per-chunk formatter.
+The native writer applies csv.writer's QUOTE_MINIMAL rules.
 
 ``write_dta`` reproduces ``pyreadstat.write_dta(frame, path, **options)``. pyreadstat
 spends its time in a Python loop over rows; the metadata it writes depends only on the
@@ -46,19 +46,43 @@ _STATA_EPOCH_SECONDS = 315619200  # 1960-01-01 in Unix seconds
 _TIME_UNITS = {"ns": 10**9, "us": 10**6, "ms": 10**3}
 
 
+_NULLABLE_LONG = (pd.Int8Dtype, pd.Int16Dtype, pd.Int32Dtype, pd.UInt8Dtype, pd.UInt16Dtype, pd.BooleanDtype)
+_NULLABLE_WIDE = (pd.Int64Dtype, pd.UInt32Dtype, pd.UInt64Dtype)
+
+
+def _masked_buffers(part, dtype):
+    values = part.to_numpy(dtype=dtype, na_value=0)
+    return np.require(values, requirements=["C", "A"]), np.ascontiguousarray(part.isna(), dtype=np.uint8)
+
+
+def _arrow_strings(series):
+    dtype = series.dtype
+    if sys.byteorder == "little" and isinstance(dtype, pd.StringDtype) and dtype.storage == "pyarrow":
+        import pyarrow as pa
+
+        values = series.array.__arrow_array__()
+        if isinstance(values, pa.ChunkedArray) and (pa.types.is_large_string(values.type) or pa.types.is_string(values.type)):
+            values.validate(full=True)
+            return values
+    return None
+
+
+def _utf8_buffers(values, start, stop):
+    import pyarrow as pa
+
+    block = values.slice(start, stop - start)
+    part = block.chunk(0) if block.num_chunks == 1 else block.combine_chunks()
+    if part.null_count:
+        part = part.fill_null("")
+    _, offsets, data = part.buffers()
+    code, size = ("q", 8) if pa.types.is_large_string(part.type) else ("i", 4)
+    bounds = memoryview(offsets)[part.offset * size:(part.offset + len(part) + 1) * size].cast(code)
+    return "a", data, bounds
+
+
 # ------------------------------------------------------------------------------------- CSV
 
-def _csv_numeric(values: np.ndarray) -> tuple[str, np.ndarray] | None:
-    kind = values.dtype.kind
-    if values.dtype == np.float64:
-        return "f", np.ascontiguousarray(values)
-    if kind == "i":
-        return "i", np.ascontiguousarray(values, dtype=np.int64)
-    if kind == "u":
-        return "u", np.ascontiguousarray(values, dtype=np.uint64)
-    if kind == "b":
-        return "b", np.ascontiguousarray(values).view(np.uint8)
-    return None
+_CSV_NUMERIC_TYPES = {"i": np.int64, "u": np.uint64, "f": np.float64, "b": np.uint8}
 
 
 def write_csv(frame: pd.DataFrame, path: Path) -> bool:
@@ -68,13 +92,20 @@ def write_csv(frame: pd.DataFrame, path: Path) -> bool:
         return False
     terminator = os.linesep
     rows, width = frame.shape
-    numeric: dict[int, tuple[str, np.ndarray]] = {}
+    numeric = {}
+    strings = {}
+    nullable = {}
+    formatted = []
     for position, dtype in enumerate(frame.dtypes):
-        if isinstance(dtype, np.dtype):
-            column = _csv_numeric(frame.iloc[:, position].to_numpy())
-            if column is not None:
-                numeric[position] = column
-    formatted = [position for position in range(width) if position not in numeric]
+        if isinstance(dtype, np.dtype) and (dtype == np.float64 or dtype.kind in "iub"):
+            values = frame.iloc[:, position].to_numpy()
+            numeric[position] = (dtype.kind, values.view(np.uint8) if dtype.kind == "b" else values)
+        elif isinstance(dtype, pd.StringDtype) and (text := _arrow_strings(frame.iloc[:, position])) is not None:
+            strings[position] = text
+        elif isinstance(dtype, _NULLABLE_LONG + _NULLABLE_WIDE):
+            nullable[position] = (dtype.kind, frame.iloc[:, position].array)
+        else:
+            formatted.append(position)
     chunk = (_PANDAS_CHUNK_CELLS // width) or 1
     try:
         header = frame.columns._get_values_for_csv(**_CSV_FORMAT).tolist()
@@ -88,8 +119,18 @@ def write_csv(frame: pd.DataFrame, path: Path) -> bool:
                     values = frame.iloc[start:stop, formatted]._get_values_for_csv(**_CSV_FORMAT)
                     texts = {position: array.tolist()
                              for position, array in zip(formatted, values._iter_column_arrays(), strict=True)}
-                specs = [(numeric[position][0], numeric[position][1][start:stop]) if position in numeric
-                         else ("o", texts[position]) for position in range(width)]
+                specs = []
+                for position in range(width):
+                    if position in numeric:
+                        kind, values = numeric[position]
+                        specs.append((kind, np.ascontiguousarray(values[start:stop], dtype=_CSV_NUMERIC_TYPES[kind])))
+                    elif position in strings:
+                        specs.append(_utf8_buffers(strings[position], start, stop))
+                    elif position in nullable:
+                        kind, array = nullable[position]
+                        specs.append((kind, *_masked_buffers(array[start:stop], _CSV_NUMERIC_TYPES[kind])))
+                    else:
+                        specs.append(("o", texts[position]))
                 stream.write(loaded.csv_rows(specs, 0, stop - start, stop - start, terminator))
     except (UnicodeEncodeError, AttributeError, TypeError):
         # Text UTF-8 cannot hold, or a pandas without these internals: pandas writes (or raises).
@@ -117,9 +158,7 @@ def _long_rows(series: pd.Series, nullable: bool) -> Callable[[int, int], tuple]
         part = series.iloc[start:stop]
         if not nullable:
             return ("l", np.ascontiguousarray(part.to_numpy(), dtype=np.int32), None)
-        missing = part.isna().to_numpy()
-        values = part.to_numpy(dtype=np.int32, na_value=0)
-        return ("l", np.ascontiguousarray(values), np.ascontiguousarray(missing).view(np.uint8))
+        return ("l", *_masked_buffers(part.array, np.int32))
     return rows
 
 
@@ -129,12 +168,20 @@ def _datetime_rows(series: pd.Series, unit: str) -> Callable[[int, int], tuple]:
 
     def rows(start: int, stop: int) -> tuple:
         ticks = series.iloc[start:stop].to_numpy().view(np.int64)
-        whole = (ticks // factor + _STATA_EPOCH_SECONDS).astype(np.float64)
-        fraction = (ticks % factor).astype(np.float64)
-        values = whole * 1000 + fraction / factor * 1000
-        values[ticks == np.iinfo(np.int64).min] = np.nan
-        return ("d", values)
+        return ("t", np.ascontiguousarray(ticks), factor, _STATA_EPOCH_SECONDS)
     return rows
+
+
+def _arrow_extent(values):
+    import pyarrow.compute as pc
+
+    longest, at = -1, -1
+    for start in range(0, len(values), _DTA_CHUNK_ROWS):
+        lengths = pc.binary_length(values.slice(start, _DTA_CHUNK_ROWS))
+        width = pc.max(lengths).as_py()
+        if width is not None and width > longest:
+            longest, at = width, start + pc.index(lengths, width).as_py()
+    return longest, at
 
 
 def _text_rows(series: pd.Series, width: int) -> Callable[[int, int], tuple]:
@@ -165,18 +212,21 @@ def _dta_column(series: pd.Series, labelled: bool, loaded) -> _DtaColumn | None:
         if dtype.kind == "M":
             unit = np.datetime_data(dtype)[0]
             return _DtaColumn(_DTA_DOUBLE, 0, _datetime_rows(series, unit)) if unit in _TIME_UNITS else None
-    elif isinstance(dtype, (pd.Int8Dtype, pd.Int16Dtype, pd.Int32Dtype, pd.UInt8Dtype, pd.UInt16Dtype, pd.BooleanDtype)):
+    elif isinstance(dtype, _NULLABLE_LONG):
         return _DtaColumn(_DTA_LONG, 0, _long_rows(series, nullable=True))
-    elif isinstance(dtype, (pd.Int64Dtype, pd.UInt32Dtype, pd.UInt64Dtype)):
+    elif isinstance(dtype, _NULLABLE_WIDE):
         return _DtaColumn(_DTA_DOUBLE, 0, _float_rows(series))
     if labelled or not (isinstance(dtype, pd.StringDtype) or dtype == object):
         return None
-    extent = _text_extent(series, loaded)
+    strings = _arrow_strings(series)
+    extent = _arrow_extent(strings) if strings is not None else _text_extent(series, loaded)
     if extent is None or (extent[0] < 0 and dtype == object):
         return None
     width = max(1, extent[0])
     if width >= _DTA_MAX_STR:
         return None
+    if strings is not None:
+        return _DtaColumn(width, max(0, extent[1]), lambda start, stop: (*_utf8_buffers(strings, start, stop), width))
     return _DtaColumn(width, max(0, extent[1]), _text_rows(series, width))
 
 

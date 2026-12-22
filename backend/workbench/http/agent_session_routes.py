@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import uuid4
 from fastapi import Query, Response
+from ..agent.chart_appearance import AppearanceRequest, ChartRevision, revise
 from ..agent.audit_export import build_agent_audit, render_agent_audit_html, render_agent_audit_markdown
 from ..agent.compaction import CompactionError, CompactionPolicy, compact as compact_session, estimate_messages_tokens
 from ..agent.context import ContextBuilder
@@ -19,7 +20,7 @@ from .responses.agent import AgentActivity, AgentAuditExport, AgentCapabilities,
 from .agent_route_context import (_authoritative_active_head, _canonicalize_chain_context_packet, _context_active_head, _context_serialized, _ensure_chain_scope, _ensure_current_global_protocol, _get_session, _project_root, _stores)
 from .agent_route_projection import (_public_proposals, _public_session)
 from .agent_route_requests import (AgentChapterRequest, AgentCompactRequest, AgentEntryRequest, AgentSessionCreateRequest)
-from .agent_route_runtime import (_agent_llm_config, _agent_llm_configured, _agent_model_adapter, _release_turn, _reserve_turn)
+from .agent_route_runtime import (_agent_llm_config, _agent_llm_configured, _agent_model_adapter, _release_turn, _require_active_session, _reserve_turn)
 
 from fastapi import APIRouter
 from .typed_routes import TypedAPIRoute
@@ -31,6 +32,42 @@ FOCUS_HINTS = {
     "report": " read_reports shows this run's report and its versions; save_report_version saves a new one.",
     "plan": " inspect_notebook_state shows the options being compared.",
 }
+
+
+def _refresh_focus(repository: JsonlSessionRepository, session_id: str, focus) -> None:
+    from ..agent.context import latest_focus
+
+    value = focus.model_dump()
+    if value == latest_focus(repository, session_id):
+        return
+    repository.append(
+        session_id,
+        "custom_message",
+        {
+            "message_type": "agent_focus",
+            "audience": "model",
+            "name": "workbench_agent_focus",
+            "content": (
+                # The id, not only the label: tools take ids, and with the label
+                # alone the first call of 3 of 4 v1.9.1 smoke runs passed the label.
+                f"Focus: the person has the {focus.kind} '{focus.label}'"
+                + (f" (id {focus.id})" if focus.id and focus.id != focus.label else "")
+                + (f" in run {focus.run_id}" if focus.run_id else "")
+                + " selected. Use it for questions about it; it does not decide which analysis a question needs."
+                + FOCUS_HINTS.get(focus.kind, "")
+            ),
+            "metadata": {"focus": value},
+        },
+    )
+
+
+@router.patch("/agent/sessions/{session_id}/charts/{entry_id}/appearance")
+def revise_chart_appearance(session_id: str, entry_id: str, project_root: str, body: AppearanceRequest) -> ChartRevision:
+    repository, _, metadata = _get_session(_project_root(project_root), session_id)
+    _require_active_session(repository, session_id)
+    _refuse_while_running(metadata, "edit this chart")
+    return revise(repository, session_id, metadata["leaf_entry_id"], entry_id, body)
+
 
 @router.post("/agent/sessions")
 def create_agent_session(
@@ -52,6 +89,9 @@ def create_agent_session(
         except WorkbenchAPIError as exc:
             if exc.code != "AGENT_CHAIN_NOT_MANAGED":
                 raise
+    if body.role == "main" and "genesis_draft" in body.context_packet:
+        from ..agent.genesis_upload import canonical_packet
+        body.context_packet = canonical_packet(root, body.context_packet)
     repository.create_session(session_id, chain_id=chain_id, role=body.role)
     if body.role == "chain" and active_head_run_id:
         _ensure_chain_scope(
@@ -131,25 +171,7 @@ def create_agent_session(
             },
         )
     if body.focus is not None:
-        repository.append(
-            session_id,
-            "custom_message",
-            {
-                "message_type": "agent_focus",
-                "audience": "model",
-                "name": "workbench_agent_focus",
-                "content": (
-                    # The id, not only the label: tools take ids, and with the label
-                    # alone the first call of 3 of 4 v1.9.1 smoke runs passed the label.
-                    f"Focus: the person has the {body.focus.kind} '{body.focus.label}'"
-                    + (f" (id {body.focus.id})" if body.focus.id and body.focus.id != body.focus.label else "")
-                    + (f" in run {body.focus.run_id}" if body.focus.run_id else "")
-                    + " selected. Use it for questions about it; it does not decide which analysis a question needs."
-                    + FOCUS_HINTS.get(body.focus.kind, "")
-                ),
-                "metadata": {"focus": body.focus.model_dump()},
-            },
-        )
+        _refresh_focus(repository, session_id, body.focus)
     if body.role == "chain":
         registry = OperationRegistry()
         repository.append(
@@ -371,13 +393,14 @@ def get_agent_activity(project_root: str) -> AgentActivity:
     """Return the durable, read-only operation projection for AI Activity."""
 
     root = _project_root(project_root)
-    projection = AgentNavigationProjector(root)
-    hierarchy = projection.activity_hierarchy()
-    return {
-        "activities": [item.to_dict() for item in projection.activity()],
-        "events": [item.to_dict() for item in projection.activity_events()],
-        "hierarchy": hierarchy.to_dict() if hierarchy is not None else None,
-    }
+    try:
+        return AgentNavigationProjector(root).activity_page()
+    except (KeyError, ValueError) as exc:
+        raise WorkbenchAPIError(
+            status_code=409, code="AGENT_ACTIVITY_CONFLICT",
+            message="Check the saved session and operation records before reopening Activity.",
+            details={},
+        ) from exc
 
 
 @router.get("/agent/capabilities")
@@ -388,15 +411,13 @@ def get_agent_capabilities(
     """Return registry-owned operation capabilities without creating storage."""
 
     root = _project_root(project_root)
-    capabilities = OperationRegistry().capabilities()
-    if scope is not None:
-        capabilities = [item for item in capabilities if item["scope"] == scope]
+    registry = OperationRegistry()
     return {
         "project_root": str(root),
         "scope": scope,
         **control_plane_capability(),
-        "capabilities": capabilities,
-        "boundary": OperationRegistry().boundary(),
+        "capabilities": registry.capabilities(scope=scope),
+        "boundary": registry.boundary(),
     }
 
 

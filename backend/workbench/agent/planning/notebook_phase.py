@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from copy import deepcopy
 from typing import Any
@@ -14,15 +15,16 @@ from ..context_compiler import (
     generation_context_hash,
     notebook_planning_workbench_context,
 )
-from ..notebook.evidence import DataEvidencePackV1, InspectionRequest
-from ..notebook.evidence import COMPARISON_INSPECTIONS, comparison_evidence_pack, comparison_evidence_payload
+from ...notebook.evidence import DataEvidencePackV1, InspectionRequest
+from ...notebook.evidence import COMPARISON_INSPECTIONS, INSPECTION_IDS, comparison_evidence_pack, comparison_evidence_payload
 from ...canonical import sha256_canonical
-from ..notebook.vocabulary import (
+from ...research_contracts import same_request
+from ...notebook.artifacts import (
     ARTIFACT_VOCABULARY_VERSION,
     CAPABILITY_ARTIFACT_VOCABULARY_VERSION,
     DECLARED_ARTIFACT_TYPES,
 )
-from ..recipe_contracts import recipe_contract_for_model_type
+from ...contracts.workflow.recipes import recipe_contract_for_model_type
 from .types import (
     NotebookPlanningUnavailable,
     NotebookPlanningTimeout,
@@ -44,7 +46,7 @@ from .normalize import (
     _typed_operation_contracts,
 )
 from .corrections import _append_contract_correction
-from .provider_contract import _notebook_tools_for
+from .provider_contract import INSPECT, _notebook_tools_for
 from .validation import _validate_submissions, _published_artifact_types
 
 MAX_PLANNING_MESSAGE_CHARS = 1024 * 1024
@@ -79,8 +81,13 @@ def _model_capability_catalog(catalog, context_payload):
     return projected
 
 
+def _resolved(pack):
+    return {record.inspection_id for record in pack.records if record.status in {"completed", "partial"}}
+
+
 class NotebookPlanningPhase:
     replay_safe = False
+
     def __init__(self, *, context, initial_evidence, capability_catalog,
                  artifact_types_by_capability, inspection_executor, recommendation_validator,
                  operation_registry, proposal_validator, available_inspections,
@@ -93,8 +100,10 @@ class NotebookPlanningPhase:
         self.recommendation_validator = recommendation_validator
         self.operation_registry = operation_registry
         self.proposal_validator = proposal_validator
-        self.result_blind = _interaction_mode(context) == "plan"
-        self.available_inspections = frozenset(available_inspections) & COMPARISON_INSPECTIONS if self.result_blind else available_inspections
+        interaction_mode = _interaction_mode(context)
+        self.result_blind = interaction_mode == "plan"
+        allowed = COMPARISON_INSPECTIONS if self.result_blind else INSPECTION_IDS
+        self.available_inspections = frozenset(available_inspections).intersection(allowed)
         self.max_inspection_rounds = max_inspection_rounds
         self.max_contract_corrections = max_contract_corrections
         self.model_timeout_s = model_timeout_s
@@ -102,6 +111,7 @@ class NotebookPlanningPhase:
         self.request_config = dict(request_config)
         if episode_id is not None and (type(episode_id) is not str or not episode_id):
             raise NotebookPlanningContractError("planning episode_id must be a non-empty string")
+        self._bound_episode = episode_id
         self.episode_id = uuid4().hex if episode_id is None else episode_id
         self.deadline = None if planning_timeout_s is None else time.monotonic() + planning_timeout_s
         self.total_budget_limited = False
@@ -110,8 +120,7 @@ class NotebookPlanningPhase:
         self.contract_corrections = 0
         self.evidence = comparison_evidence_pack(initial_evidence) if self.result_blind else initial_evidence
         self.requests_seen = []
-        self.terminal_inspection_ids = {r.inspection_id for r in self.evidence.records if r.status in {"completed", "partial"}}
-        interaction_mode = _interaction_mode(context)
+        self.terminal_inspection_ids = _resolved(self.evidence)
         max_options = 1 if interaction_mode == "action" else 3
         catalog = self.capability_catalog or {name: {} for name in context.available_capabilities}
         catalog = {
@@ -129,16 +138,17 @@ class NotebookPlanningPhase:
         context_payload = notebook_planning_workbench_context(context, result_blind=self.result_blind)
         context_payload["interaction_mode"] = interaction_mode
         context_payload["execution_pins"] = self._execution_pins(context)
-        context_payload["available_inspection_ids"] = sorted(self.available_inspections)
+        inspections = sorted(self._active_inspections())
+        context_payload["available_inspection_ids"] = inspections
         context_payload["typed_operation_contracts"] = self._typed_operation_contracts(context)
         context_payload["artifact_vocabulary"] = {
             "version": ARTIFACT_VOCABULARY_VERSION,
             "declared_artifact_types": dict(DECLARED_ARTIFACT_TYPES),
             "capability_version": CAPABILITY_ARTIFACT_VOCABULARY_VERSION,
             "capability_artifact_types": {
-                capability_id: dict(self._published_artifact_types(capability_id))
+                capability_id: dict(kinds)
                 for capability_id in sorted(catalog)
-                if self._published_artifact_types(capability_id)
+                if (kinds := self._published_artifact_types(capability_id))
             },
             "required_expectations_must_use_declared_ids": True,
         }
@@ -171,15 +181,8 @@ class NotebookPlanningPhase:
                     "When the request cannot be safely or honestly turned into a registered executable plan, "
                     "call decline_notebook_plan with one published reason_code and a concise user-facing message; "
                     "a refusal is terminal and must not be combined with a submission. "
-                    f"Inspection ids are exactly {', '.join(sorted(self.available_inspections))}; "
-                    "use dataset:active for a dataset projection and "
-                    "run:active for a run projection. Treat completed evidence already supplied in "
-                    "the initial Evidence Pack as sufficient for the evidence requirement; request "
-                    "an inspection only to fill a concrete evidence gap needed by the option you "
-                    "will submit. Do not request profile.v1, quality.v1, time_index.v1, or sample.v1 "
-                    "again when that exact completed evidence is already present. "
-                    f"You may make at most {self.max_inspection_rounds} inspection turns, each requesting "
-                    "one to five distinct ids; after enough evidence is available, submit the option batch. "
+                    "Treat completed evidence already supplied in the initial Evidence Pack as sufficient. "
+                    f"{self._inspection_instructions(inspections)}"
                     "Submitted typed options must cite completed evidence refs. Comparative claims are "
                     "bound by the option's structured evidence_refs; do not use unsupported prose. "
                     "Evidence with status partial or failed is non-citable. A partial bounded inspection is "
@@ -241,14 +244,12 @@ class NotebookPlanningPhase:
                     "otherwise use observation_order and state that index interpretation as an assumption for user confirmation. "
                     "Never submit recipe_contract.server_owned_option_fields; the server binds those fields to the typed dataset target. "
                     "if the target is not supported by evidence, do not submit the option. "
-                    "For every non-empty model_options object, use the exact server-published field names "
-                    "and nesting shown in capability_catalog's notebook_model_options_contract or "
-                    "model_options_vocabulary. Never translate canonical fields into aliases such as ar, ma, "
-                    "dist, or mean; the server validates the merged target contract and rejects invented keys. "
+                    "Use only published model_options fields and nesting from the selected capability's "
+                    "model_options_vocabulary, option policy or Recipe. A rerun patch leaves other settings intact. "
+                    "Submit covariance separately if the model declares only the top-level field. "
                     "Resolve workflow_step_contract_ref as a JSON Pointer into the packet containing the "
                     "capability catalog. Use the referenced full contract for the workflow step specification. "
-                    "If a model type has no published notebook_model_options_contract, omit model_options "
-                    "entirely; never borrow options from a related model family. "
+                    "Omit model_options when the selected model declares no options. "
                     "Do not claim missingness is random, a model is superior, or a diagnostic is clean unless "
                     "the completed evidence record explicitly supports that claim. If evidence cannot separate "
                     "options, submit the options as tied/insufficient evidence rather than forcing a winner. "
@@ -294,6 +295,19 @@ class NotebookPlanningPhase:
     def _model_evidence(self):
         return comparison_evidence_payload(self.evidence) if self.result_blind else self.evidence.to_dict()
 
+    def _inspection_instructions(self, inspections):
+        if not inspections:
+            return "No additional inspections are available. "
+        return (f"For up to {self.max_inspection_rounds} inspection turns use one to five distinct ids from "
+                f"{', '.join(inspections)} only to fill evidence gaps. Use dataset:active or run:active "
+                "for the current projection. Do not repeat completed inspections. ")
+
+    def _active_inspections(self):
+        if (self.inspection_executor is None or self.inspection_rounds >= self.max_inspection_rounds
+                or _has_complete_baseline_evidence(self.evidence)):
+            return ()
+        return self.available_inspections
+
     def request(self, transcript):
         if self.round_number >= self.max_inspection_rounds + 1 + self.max_contract_corrections:
             raise NotebookPlanningContractError("planning loop did not submit an option batch")
@@ -308,14 +322,9 @@ class NotebookPlanningPhase:
         # an approval identity. Applies also to restored/correction messages.
         if any(len(json.dumps(message, ensure_ascii=False)) > MAX_PLANNING_MESSAGE_CHARS for message in messages):
             raise NotebookPlanningContractError("planning message budget exceeded")
-        tools = deepcopy(_notebook_tools_for(self.max_options,
-            include_inspection=not _has_complete_baseline_evidence(self.evidence)))
-        for tool in tools:
-            if tool["tool_id"] == "request_notebook_inspections":
-                tool["input_schema"]["properties"]["requests"]["items"]["properties"]["inspection_id"]["enum"] = sorted(self.available_inspections)
         return PhaseRequest(
             messages=messages,
-            tools=list(tools),
+            tools=_notebook_tools_for(self.max_options, self._active_inspections()),
             model_config=dict(self.request_config),
             provider_timeout_s=self.model_timeout_s if remaining is None else min(self.model_timeout_s, remaining),
         )
@@ -332,17 +341,19 @@ class NotebookPlanningPhase:
         error_type = error.original_type if isinstance(error, RecordedProviderError) else type(error).__name__
         return NotebookPlanningUnavailable(f"model provider failed: {error_type}")
 
-    def checkpoint(self):
-        return {"schema_version": 1, "episode_id": self.episode_id, "context_id": self.context.context_id,
+    def _contract(self, episode):
+        return {"schema_version": 1, "episode_id": episode, "context_id": self.context.context_id,
             "comparison_profile": "result-blind-comparison/v1" if self.result_blind else None,
             "context_fingerprint": freshness_dependency_fingerprint(self.context),
-            "batch_id": f"batch_agent_{self.context.context_id}_{self.episode_id}",
+            "batch_id": f"batch_agent_{self.context.context_id}_{episode}",
             "catalog": self.catalog, "request_config": dict(self.request_config),
             "model_timeout_s": self.model_timeout_s, "planning_timeout_s": self.planning_timeout_s,
             "max_inspection_rounds":self.max_inspection_rounds,
             "max_contract_corrections":self.max_contract_corrections,
-            "available_inspections":sorted(self.available_inspections),
-            "checkpointed_at":time.time(),
+            "available_inspections": sorted(self.available_inspections)}
+
+    def checkpoint(self):
+        return {**self._contract(self.episode_id), "checkpointed_at":time.time(),
             "remaining_wall_s": None if self.deadline is None else max(0.0, self.deadline - time.monotonic()),
             "rounds": self.round_number, "inspection_rounds": self.inspection_rounds,
             "contract_corrections": self.contract_corrections, "evidence": self.evidence.to_dict(),
@@ -351,356 +362,205 @@ class NotebookPlanningPhase:
             "terminal_inspection_ids": sorted(self.terminal_inspection_ids)}
 
     def restore_checkpoint(self, checkpoint):
-        """Restore counters and original evidence; never repeat baseline inspections."""
-        from ..notebook.evidence import EvidenceRecord
+        """Validate the complete snapshot before changing counters or evidence."""
+        evidence = _checkpoint_evidence(checkpoint)
+        self._restore(checkpoint, comparison_evidence_pack(evidence) if self.result_blind else evidence)
 
-        current = self.checkpoint()
-        if self.result_blind and checkpoint.get("comparison_profile") != current["comparison_profile"]:
-            raise NotebookPlanningContractError("legacy comparison transcript is not certified result-blind; start a new comparison")
-        for key in ("catalog", "request_config", "model_timeout_s", "planning_timeout_s",
-                    "max_inspection_rounds", "max_contract_corrections", "available_inspections"):
-            if current[key] != checkpoint[key]:
+    def _restore(self, checkpoint, evidence):
+        episode = checkpoint.get("episode_id")
+        if not isinstance(episode, str) or not episode or self._bound_episode not in (None, episode):
+            raise NotebookPlanningContractError("planning episode changed")
+        for key, expected in self._contract(episode).items():
+            if not same_request(checkpoint.get(key), expected):
+                if key == "comparison_profile" and self.result_blind:
+                    raise NotebookPlanningContractError("legacy comparison transcript is not certified result-blind; start a new comparison")
                 raise NotebookPlanningContractError("planning runtime contract changed: " + key)
+        limits = {"rounds": self.max_inspection_rounds + self.max_contract_corrections + 1,
+                  "inspection_rounds": self.max_inspection_rounds, "contract_corrections": self.max_contract_corrections}
+        for key, maximum in limits.items():
+            count = checkpoint.get(key)
+            if type(count) is not int or not 0 <= count <= maximum:
+                raise NotebookPlanningContractError("invalid planning counter: " + key)
+        try:
+            if not isinstance(checkpoint["requests_seen"], list):
+                raise ValueError
+            seen = [InspectionRequest(**item) for item in checkpoint["requests_seen"]]
+            seen_ids = {r.inspection_id for r in seen}
+            terminal = _resolved(evidence)
+            if (checkpoint["terminal_inspection_ids"] != sorted(terminal) or len(seen_ids) != len(seen)
+                    or not seen_ids <= terminal.intersection(self.available_inspections)
+                    or len(seen) > 5 * checkpoint["inspection_rounds"]):
+                raise ValueError
+            remaining, saved_at = checkpoint["remaining_wall_s"], checkpoint["checkpointed_at"]
+            if type(saved_at) not in (int, float) or not math.isfinite(saved_at):
+                raise ValueError
+            deadline = None
+            if self.planning_timeout_s is not None:
+                if type(remaining) not in (int, float) or not 0 <= remaining <= self.planning_timeout_s:
+                    raise ValueError
+                deadline = time.monotonic() + max(0, remaining - max(0, time.time() - saved_at))
+            elif remaining is not None:
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise NotebookPlanningContractError("invalid planning checkpoint") from exc
+        self._bound_episode = self.episode_id = episode
         self.round_number = checkpoint["rounds"]
         self.inspection_rounds = checkpoint["inspection_rounds"]
         self.contract_corrections = checkpoint["contract_corrections"]
-        pack = checkpoint["evidence"]
-        self.evidence = DataEvidencePackV1(source_id=pack["source_id"],
-            records=tuple(EvidenceRecord(**record) for record in pack["records"]),
-            pack_omissions=tuple(pack["pack_omissions"]))
-        if self.result_blind:
-            self.evidence = comparison_evidence_pack(self.evidence)
-        self.requests_seen = [InspectionRequest(**request) for request in checkpoint["requests_seen"]]
-        self.terminal_inspection_ids = set(checkpoint["terminal_inspection_ids"])
-        remaining = checkpoint["remaining_wall_s"]
-        if remaining is not None:
-            self.deadline = time.monotonic() + max(0, remaining - (time.time() - checkpoint["checkpointed_at"]))
+        self.evidence = evidence
+        self.requests_seen, self.terminal_inspection_ids, self.deadline = seen, terminal, deadline
 
     def _finish(self, state, messages, result):
         return PhaseStep(state, tuple(messages), result, {
             "episode_id": self.episode_id, "status": state,
             "option_ids": [item.option_id for item in result.submissions],
-            **({"reason_code": result.reason_code, "message": result.message[:320]}
+            **({"reason_code": result.reason_code, "message": str(result.message)[:320]}
                if isinstance(result, PlanningRefusal) else {}),
         })
 
+    def _correction(self, error, *, call=None, messages=(), cause=None):
+        if self.contract_corrections >= self.max_contract_corrections:
+            if cause is not None:
+                raise error from cause
+            raise error
+        self.contract_corrections += 1
+        reply = list(messages)
+        self._append_contract_correction(reply, call=call or {}, error=error, context=self.context,
+            evidence=self.evidence, correction_number=self.contract_corrections, inspections=self._active_inspections())
+        return PhaseStep("continue", tuple(reply))
+
     async def consume(self, events, *, error=None):
-        messages = []
         if error is not None:
             raise self.failure("timeout" if isinstance(error, TimeoutError) else "provider", error) from error
-        contract_error = None
-        filtered = []
+        calls, done = [], False
         for event in events:
-            if event.type == "retry":
-                continue
             if event.type == "error":
                 if event.error == "provider_tool_arguments_invalid":
-                    contract_error = NotebookPlanningContractError("provider tool-call arguments were not valid JSON")
-                    break
+                    return self._correction(NotebookPlanningContractError("provider tool-call arguments were not valid JSON"))
                 raise NotebookPlanningUnavailable(event.error or "model provider failed")
-            filtered.append(event)
-        if contract_error is not None:
-            if self.contract_corrections >= self.max_contract_corrections:
-                raise contract_error
-            self.contract_corrections += 1
-            self._append_contract_correction(messages, call={}, error=contract_error,
-                context=self.context, evidence=self.evidence, correction_number=self.contract_corrections)
-            return PhaseStep("continue", tuple(messages))
-        if not any(event.type == "done" for event in filtered):
+            if event.type == "done":
+                done = True
+            if event.type == "tool_call_delta" and event.tool_call:
+                calls.append(event.tool_call)
+        if not done:
             raise NotebookPlanningUnavailable("model provider returned no completion")
-        events = filtered
-        calls = [event.tool_call for event in events if event.type == "tool_call_delta" and event.tool_call]
         if len(calls) != 1:
-            error = NotebookPlanningContractError(
-                "text-only planning completion is not accepted"
-                if not calls
-                else "planning turn must contain exactly one typed tool call"
-            )
-            if self.contract_corrections >= self.max_contract_corrections:
-                raise error
-            self.contract_corrections += 1
-            self._append_contract_correction(
-                messages,
-                call={},
-                error=error,
-                context=self.context,
-                evidence=self.evidence,
-                correction_number=self.contract_corrections,
-            )
-            return PhaseStep("continue", tuple(messages))
-        call = calls[0]
+            reason = ("planning turn must contain exactly one typed tool call" if calls
+                      else "text-only planning completion is not accepted")
+            return self._correction(NotebookPlanningContractError(reason))
+        call, = calls
         tool_id = call.get("tool_id")
         arguments = call.get("arguments")
-        if tool_id == "request_notebook_inspections":
+        if tool_id == INSPECT:
+            if not self._active_inspections():
+                return self._correction(NotebookPlanningContractError("inspection is not available: no active inspection"))
             try:
-                requests = _inspection_requests(arguments)
-                unavailable = sorted(
-                    {
-                        request.inspection_id
-                        for request in requests
-                        if request.inspection_id not in self.available_inspections
-                    }
-                )
-                if unavailable:
-                    raise NotebookPlanningContractError(
-                        "inspection is not available: "
-                        + ", ".join(unavailable)
-                        + "; available: "
-                        + ", ".join(sorted(self.available_inspections))
-                    )
-                new_requests: list[InspectionRequest] = []
-                reused_requests: list[InspectionRequest] = []
-                requested_by_id: dict[str, InspectionRequest] = {}
-                for request in requests:
-                    current = requested_by_id.get(request.inspection_id)
-                    if current is not None:
-                        if current != request:
-                            raise NotebookPlanningContractError(
-                                "duplicate inspection id has conflicting arguments"
-                            )
-                        reused_requests.append(request)
-                        continue
-                    requested_by_id[request.inspection_id] = request
-                    prior_request = next(
-                        (
-                            prior
-                            for prior in self.requests_seen
-                            if prior.inspection_id == request.inspection_id
-                        ),
-                        None,
-                    )
-                    if prior_request is not None:
-                        if prior_request != request:
-                            # A completed evidence record is scoped to the
-                            # request that produced it.  Reusing it after
-                            # a changed target or arguments would quietly
-                            # relabel different evidence as equivalent.
-                            raise NotebookPlanningContractError(
-                                "duplicate inspection id has conflicting arguments"
-                            )
-                        # A repeated, byte-for-byte equivalent read is
-                        # idempotent. Reuse its immutable evidence packet
-                        # below rather than spending another inspection
-                        # turn or making the model start over.
-                        reused_requests.append(request)
-                        continue
-                    if request.inspection_id in self.terminal_inspection_ids:
-                        # Default no-argument inspections against the
-                        # current pinned run are deterministic.  Initial
-                        # evidence is server-created for that exact source,
-                        # so this is an identity-preserving replay rather
-                        # than a request to widen a bounded read.  Other
-                        # target/argument shapes remain fail-closed because
-                        # v1 records do not persist a caller envelope.
-                        if (
-                            request.target_ref == "run:active"
-                            and not request.arguments
-                            and self.context.active_head_run_id is not None
-                            and self.evidence.source_id
-                            == f"run:{self.context.active_head_run_id}"
-                        ):
-                            reused_requests.append(request)
-                            continue
-                        raise NotebookPlanningContractError("duplicate inspection request")
-                    new_requests.append(request)
+                pending, reused = self._inspection_batch(arguments)
             except NotebookPlanningContractError as error:
-                if self.contract_corrections >= self.max_contract_corrections:
-                    raise
-                self.contract_corrections += 1
-                self._append_contract_correction(
-                    messages,
-                    call=call,
-                    error=error,
-                    context=self.context,
-                    evidence=self.evidence,
-                    correction_number=self.contract_corrections,
-                )
-                return PhaseStep("continue", tuple(messages))
-            if self.inspection_rounds >= self.max_inspection_rounds:
-                error = NotebookPlanningContractError("inspection round limit exceeded")
-                if self.contract_corrections >= self.max_contract_corrections:
-                    raise error
-                self.contract_corrections += 1
-                self._append_contract_correction(
-                    messages,
-                    call=call,
-                    error=error,
-                    context=self.context,
-                    evidence=self.evidence,
-                    correction_number=self.contract_corrections,
-                )
-                return PhaseStep("continue", tuple(messages))
-            if new_requests:
-                if self.inspection_executor is None:
-                    raise NotebookPlanningUnavailable("inspection executor is not configured")
-                result = self.inspection_executor(tuple(new_requests), self.evidence)
-                inspection_pack = await result if hasattr(result, "__await__") else result
-                if not isinstance(inspection_pack, DataEvidencePackV1):
-                    raise NotebookPlanningContractError("inspection executor returned no Evidence Pack")
-                if self.result_blind:
-                    inspection_pack = comparison_evidence_pack(inspection_pack)
-                self.inspection_rounds += 1
-                self.evidence = self._append_evidence_pack(self.evidence, inspection_pack)
-                resolved_inspection_ids = {
-                    record.inspection_id
-                    for record in inspection_pack.records
-                    if record.status in {"completed", "partial"}
-                }
-                # A failed inspection has not produced reusable evidence.
-                # Leave it retriable so the provider can correct its target
-                # or arguments; only completed/partial reads become
-                # idempotent requests in this planning episode.
-                self.requests_seen.extend(
-                    request
-                    for request in new_requests
-                    if request.inspection_id in resolved_inspection_ids
-                )
-                self.terminal_inspection_ids.update(
-                    resolved_inspection_ids
-                )
-            else:
-                inspection_pack = DataEvidencePackV1(
-                    source_id=self.evidence.source_id,
-                    records=(),
-                )
-            messages.extend([
-                {"role": "assistant", "tool_calls": [call]},
-                {
-                    "role": "tool",
-                    "tool_call_id": call.get("tool_call_id", "inspection"),
-                    "content": json.dumps(
-                        {
-                            "evidence": self._model_evidence(),
-                            "evidence_citation_policy": self._evidence_citation_policy(
-                                self.evidence
-                            ),
-                            "reused_inspection_ids": sorted(
-                                {request.inspection_id for request in reused_requests}
-                            ),
-                        },
-                        ensure_ascii=False,
-                    ),
-                },
-            ])
-            failed_codes = sorted(
-                {
-                    record.failure_code
-                    for record in inspection_pack.records
-                    if record.status == "failed" and record.failure_code
-                }
-            )
-            if failed_codes:
-                if self.contract_corrections >= self.max_contract_corrections:
-                    raise NotebookPlanningContractError(
-                        "inspection evidence failed: " + ", ".join(failed_codes)
-                    )
-                self.contract_corrections += 1
-                self._append_contract_correction(
-                    messages,
-                    call=call,
-                    error=NotebookPlanningContractError(
-                        "inspection evidence failed: " + ", ".join(failed_codes)
-                    ),
-                    context=self.context,
-                    evidence=self.evidence,
-                    correction_number=self.contract_corrections,
-                )
-            return PhaseStep("continue", tuple(messages))
-        if tool_id == "decline_notebook_plan":
-            try:
-                return self._finish("refused", messages, _parse_planning_refusal(
-                    arguments,
-                    requests_seen=tuple(self.requests_seen),
-                    evidence=self.evidence,
-                    rounds=self.round_number,
-                ))
-            except NotebookPlanningContractError as error:
-                if self.contract_corrections >= self.max_contract_corrections:
-                    raise
-                self.contract_corrections += 1
-                self._append_contract_correction(
-                    messages,
-                    call=call,
-                    error=error,
-                    context=self.context,
-                    evidence=self.evidence,
-                    correction_number=self.contract_corrections,
-                )
-                return PhaseStep("continue", tuple(messages))
-        if tool_id != "submit_notebook_option_batch":
-            error = NotebookPlanningContractError(f"unknown Notebook planning tool: {tool_id}")
-            if self.contract_corrections >= self.max_contract_corrections:
-                raise error
-            self.contract_corrections += 1
-            self._append_contract_correction(
-                messages,
-                call=call,
-                error=error,
-                context=self.context,
-                evidence=self.evidence,
-                correction_number=self.contract_corrections,
-            )
-            return PhaseStep("continue", tuple(messages))
+                return self._correction(error, call=call)
+            return await self._inspect(call, pending, reused)
         try:
-            arguments = _canonicalize_provider_option_batch(
-                arguments,
-                evidence=self.evidence,
-                catalog=self.catalog,
-            )
-            submissions = _parse_submissions(arguments, max_options=self.max_options)
+            if tool_id == "decline_notebook_plan":
+                result = _parse_planning_refusal(arguments, requests_seen=tuple(self.requests_seen),
+                                                 evidence=self.evidence, rounds=self.round_number)
+                return self._finish("refused", (), result)
+            if tool_id != "submit_notebook_option_batch":
+                raise NotebookPlanningContractError(f"unknown Notebook planning tool: {tool_id}")
+            normalized = _canonicalize_provider_option_batch(arguments, evidence=self.evidence, catalog=self.catalog)
+            submissions = _parse_submissions(normalized, max_options=self.max_options)
             submissions = self._validate_submissions(
-                self.context, self.evidence, submissions, self.catalog, max_options=self.max_options
-            )
+                self.context, self.evidence, submissions, self.catalog, max_options=self.max_options)
         except NotebookPlanningContractError as error:
-            if self.contract_corrections >= self.max_contract_corrections:
-                raise
-            self.contract_corrections += 1
-            self._append_contract_correction(
-                messages,
-                call=call,
-                error=error,
-                context=self.context,
-                evidence=self.evidence,
-                correction_number=self.contract_corrections,
-            )
-            return PhaseStep("continue", tuple(messages))
+            return self._correction(error, call=call)
+        return self._recommend(call, submissions)
+
+    def _inspection_batch(self, arguments):
+        requests = _inspection_requests(arguments)
+        unavailable = {r.inspection_id for r in requests}.difference(self.available_inspections)
+        if unavailable:
+            raise NotebookPlanningContractError("inspection is not available: " + ", ".join(sorted(unavailable))
+                                                + "; available: " + ", ".join(sorted(self.available_inspections)))
+        known = {r.inspection_id: r for r in reversed(self.requests_seen)}
+        pending, reused = [], set()
+        for request in requests:
+            key = request.inspection_id
+            if key in known:
+                original = known[key]
+                if original.target_ref != request.target_ref or not same_request(original.arguments, request.arguments):
+                    raise NotebookPlanningContractError("duplicate inspection id has conflicting arguments")
+                reused.add(key)
+            elif key in self.terminal_inspection_ids:
+                if (request.target_ref != "run:active" or request.arguments or self.context.active_head_run_id is None
+                        or self.evidence.source_id != f"run:{self.context.active_head_run_id}"):
+                    raise NotebookPlanningContractError("duplicate inspection request")
+                reused.add(key)
+            else:
+                pending.append(request)
+            known[key] = request
+        return tuple(pending), sorted(reused)
+
+    async def _inspect(self, call, pending, reused):
+        failures = []
+        if pending:
+            if self.inspection_executor is None:
+                raise NotebookPlanningUnavailable("inspection executor is not configured")
+            result = self.inspection_executor(pending, self.evidence)
+            pack = await result if hasattr(result, "__await__") else result
+            if not isinstance(pack, DataEvidencePackV1):
+                raise NotebookPlanningContractError("inspection executor returned no Evidence Pack")
+            if self.result_blind:
+                pack = comparison_evidence_pack(pack)
+            self.inspection_rounds += 1
+            self.evidence = self._append_evidence_pack(self.evidence, pack)
+            resolved = _resolved(pack)
+            self.requests_seen.extend(r for r in pending if r.inspection_id in resolved)
+            self.terminal_inspection_ids.update(resolved)
+            failures = sorted({r.failure_code for r in pack.records if r.status == "failed" and r.failure_code})
+        receipt = {"evidence": self._model_evidence(), "evidence_citation_policy": self._evidence_citation_policy(self.evidence),
+                   "reused_inspection_ids": reused}
+        messages = ({"role": "assistant", "tool_calls": [call]},
+                    {"role": "tool", "tool_call_id": call.get("tool_call_id", "inspection"),
+                     "content": json.dumps(receipt, ensure_ascii=False)})
+        if failures:
+            error = NotebookPlanningContractError("inspection evidence failed: " + ", ".join(failures))
+            return self._correction(error, messages=messages)
+        return PhaseStep("continue", messages)
+
+    def _recommend(self, call, submissions):
         from ..notebook.producer import option_drafts_from_submissions
 
-        # A planning pass is a new recommendation episode, even when the
-        # compiler produces the same context id.  Reusing the context-only
-        # batch id would make a deliberate replan collide with the old
-        # append-only RecommendationDecision record.
-        batch_id = f"batch_agent_{self.context.context_id}_{self.episode_id}"
         try:
-            drafts_without_decision = option_drafts_from_submissions(self.context, submissions)
             decision = self.recommendation_validator.decide(
-                batch_id=batch_id,
-                candidates=drafts_without_decision,
+                batch_id=f"batch_agent_{self.context.context_id}_{self.episode_id}",
+                candidates=option_drafts_from_submissions(self.context, submissions),
                 evidence_pack=self.evidence,
                 generation_context_hash=generation_context_hash(self.context),
                 freshness_dependency_fingerprint=freshness_dependency_fingerprint(self.context),
             )
             drafts = option_drafts_from_submissions(self.context, submissions, decision=decision)
         except (KeyError, TypeError, ValueError) as error:
-            # A trusted, server-side decision can reject an otherwise
-            # typed provider batch.  Give the provider one bounded
-            # correction opportunity instead of leaking this as the
-            # route's generic request-validation failure.  The external
-            # correction intentionally carries a stable category, not
-            # internal exception text or provider-controlled content.
-            contract_error = NotebookPlanningContractError(
-                "server recommendation validation failed"
-            )
-            if self.contract_corrections >= self.max_contract_corrections:
-                raise contract_error from error
-            self.contract_corrections += 1
-            self._append_contract_correction(
-                messages,
-                call=call,
-                error=contract_error,
-                context=self.context,
-                evidence=self.evidence,
-                correction_number=self.contract_corrections,
-            )
-            return PhaseStep("continue", tuple(messages))
-        return self._finish("completed", messages, PlanningResult(tuple(self.requests_seen), self.evidence, submissions, drafts, decision, self.round_number))
+            return self._correction(NotebookPlanningContractError("server recommendation validation failed"),
+                                    call=call, cause=error)
+        return self._finish("completed", (), PlanningResult(tuple(self.requests_seen), self.evidence,
+                                                           submissions, drafts, decision, self.round_number))
+
+
+def _checkpoint_evidence(checkpoint):
+    from ...notebook.evidence import EvidenceRecord
+
+    try:
+        pack = deepcopy(checkpoint["evidence"])
+        evidence = DataEvidencePackV1(pack["source_id"], tuple(EvidenceRecord(**r) for r in pack["records"]),
+                                      tuple(pack["pack_omissions"]))
+        if evidence.to_dict() == pack:
+            return evidence
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise NotebookPlanningContractError("invalid planning evidence") from exc
+    raise NotebookPlanningContractError("planning evidence changed")
+
+
+def restore_planning_phase(planner, context, checkpoint):
+    evidence = _checkpoint_evidence(checkpoint)
+    phase = planner.create_phase(context=context, initial_evidence=evidence, episode_id=checkpoint.get("episode_id"))
+    phase._restore(checkpoint, phase.evidence)
+    return phase

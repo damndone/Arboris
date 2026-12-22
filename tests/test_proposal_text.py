@@ -86,3 +86,11 @@ def test_a_single_model_proposal_does_not_hide_the_experimental_fast_engine():
     assert proposal_lines(proposal) == ["model.genesis"]
     proposal["changes"]["model_params"]["estimation_engine"] = "fast"
     assert proposal_lines(proposal) == ["model.genesis · Experimental fast IV; resource acceptance pending"]
+
+def test_show_filter_and_weight_in_exploration_approval():
+    spec = {"operation": "tabulate", "selected_columns": ["score"],
+            "filters": [{"column": "week", "operator": ">=", "value": 3},
+                        {"column": "week", "operator": "<=", "value": 7}],
+            "options": {"frequency_weight": "visits"}}
+    title = step_sentence("statistical.explore", spec)
+    assert "week >= 3" in title and "week <= 7" in title and "visits" in title

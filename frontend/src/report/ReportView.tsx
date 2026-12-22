@@ -1,3 +1,4 @@
+import { useAgentEnabled } from "../workbench/featureFlags";
 import { useEffect, useRef, useState } from "react";
 import { useForest } from "../workbench/ForestContext";
 import { useWorkbenchOptional } from "../workbench/WorkbenchStateProvider";
@@ -28,6 +29,7 @@ import {
 } from "./ReportWorkspaceContext";
 import type { CitableFact } from "./factTable";
 import type { ReportRecord } from "./reportHistory";
+import { agentTurnActive } from "../workbench/agent/AgentRunControls";
 import { useAgentSurfaceOptional } from "../workbench/agent/AgentSurfaceContext";
 import "./report.css";
 import { ReportSources } from "./ReportSources";
@@ -43,28 +45,34 @@ export function ReportView({ projectRoot, focusRequest = 0 }: { projectRoot?: st
     setAgentFocus({ kind: "report", id: focusRun, runId: focusRun });
     return () => setAgentFocus(null);
   }, [focusRun, setAgentFocus]);
-  const [writer, setWriter] = useState<"manual" | "ai">("manual");
-  useEffect(() => { if (focusRequest > 0) setWriter("ai"); }, [focusRequest]);
+  const agentEnabled = useAgentEnabled();
+  const [preferredWriter, setWriter] = useState<"manual" | "ai">("manual");
+  const writer = agentEnabled ? preferredWriter : "manual";
+  const manualFocus = useRef<number>();
+  useEffect(() => {
+    if (agentEnabled && focusRequest > 0 && manualFocus.current !== focusRequest) setWriter("ai");
+  }, [agentEnabled, focusRequest]);
   return (
     <>
       <div className="report-writer" role="group" aria-label="Report writing mode">
-        <button type="button" aria-pressed={writer === "manual"} title="Write from the computed evidence; no language model" onClick={() => setWriter("manual")}>
+        <button type="button" aria-pressed={writer === "manual"} title="Write from the computed evidence; no language model" onClick={() => { manualFocus.current = focusRequest; setWriter("manual"); }}>
           Write by hand
         </button>
-        <button type="button" aria-pressed={writer === "ai"} title="Draft with the Agent from the same evidence" onClick={() => setWriter("ai")}>
+        {agentEnabled && <button type="button" aria-pressed={writer === "ai"} title="Write a journal report from selected evidence with the configured model" onClick={() => setWriter("ai")}>
           With AI
-        </button>
+        </button>}
         {wb && !wb.state.tabs?.some((tab) => tab.kind === "report-review") && (
           <button type="button" className="report-writer__review" onClick={wb.dispatch.openReportReview}>Review</button>
         )}
       </div>
-      {writer === "ai" ? (
-        <AIReportView projectRoot={projectRoot} focusRequest={focusRequest} />
-      ) : projectRoot && forest?.activeRunId ? (
-        <ManualReportPanel key={`${projectRoot}:${forest.activeRunId}`} projectRoot={projectRoot} runId={forest.activeRunId} />
-      ) : (
-        <p>Select a completed run to write a report.</p>
-      )}
+      {writer === "ai" && <AIReportView projectRoot={projectRoot} focusRequest={focusRequest} />}
+      <div hidden={writer !== "manual"} style={writer === "manual" ? { display: "contents" } : undefined}>
+        {projectRoot && forest?.activeRunId ? (
+          <ManualReportPanel key={`${projectRoot}:${forest.activeRunId}`} projectRoot={projectRoot} runId={forest.activeRunId} />
+        ) : (
+          <p>Select a completed run to write a report.</p>
+        )}
+      </div>
     </>
   );
 }
@@ -112,16 +120,9 @@ export function ReportViewContent({ focusRequest = 0 }: { focusRequest?: number 
   const promptChange = hasCurrentReport
     ? workspace.onRevisionInstructionChange
     : workspace.onInstructionChange;
-  // With the Agent beside the report, the request is the Agent's: same tools, model,
-  // attachments and record as everywhere else. Left-out evidence goes along with it.
-  const agentSubmit = agent ? () => {
-    const omitted = workspace.excludedFactIds.length ? ` Leave out these facts: ${workspace.excludedFactIds.join(", ")}.` : "";
-    void agent.sendPrompt(`${promptValue.trim() || "Write this run's report from its evidence."}${omitted}`);
-    promptChange("");
-  } : null;
-  const promptSubmit = agentSubmit ?? (hasCurrentReport
+  const promptSubmit = hasCurrentReport
     ? () => void workspace.reviseReport()
-    : () => void workspace.generateReport());
+    : () => void workspace.generateReport();
 
   return (
     <div
@@ -166,26 +167,45 @@ export function ReportViewContent({ focusRequest = 0 }: { focusRequest?: number 
         </nav>
       )}
 
-      <div className="report-document-layout"><div className="report-document"><ReportComposer
+      <div className="report-document-layout"><div className="report-document">
+      <p className="report-review-panel__note">
+        {workspace.current
+          ? `Revise the journal draft saved ${new Date(workspace.current.generatedAt).toLocaleString()} with its saved evidence.`
+          : "Generate a journal report with the selected evidence."}
+        {" "}The report writer sends this packet to the configured model under the project’s data-sharing policy.
+      </p>
+      <ReportComposer
         value={promptValue}
         onChange={promptChange}
         onSubmit={promptSubmit}
         submitLabel={hasCurrentReport ? "Revise draft" : "Generate report"}
         placeholder={REPORT_PROMPT_PLACEHOLDER}
         ariaLabel={hasCurrentReport ? "Report revision instruction" : "Report instruction"}
-        contextLines={workspace.reportContextLines}
-        contextDetails={workspace.reportContextDetails}
-        contextUsedTokens={workspace.reportContextUsedTokens}
+        contextLines={hasCurrentReport ? workspace.currentContextLines : workspace.reportContextLines}
+        contextDetails={hasCurrentReport ? workspace.currentContextDetails : workspace.reportContextDetails}
+        contextUsedTokens={hasCurrentReport ? workspace.currentContextUsedTokens : workspace.reportContextUsedTokens}
         focusRequest={focusRequest}
         allowEmptySubmit={!hasCurrentReport}
         busy={workspace.generating}
         disabled={
           workspace.figureContextLoading
           || workspace.figureInventoryError !== null
-          || workspace.includedFacts.length === 0
+          || (hasCurrentReport ? workspace.currentIncludedFacts : workspace.includedFacts).length === 0
         }
-        submitDisabled={workspace.postEstimationLoadError !== null}
+        submitDisabled={workspace.postEstimationLoadError !== null || Boolean(agent && !workspace.projectRoot)}
       />
+
+      {agent && (
+        <div>
+        <button type="button" className="mr-button"
+          title="Send the instruction to the Agent conversation using its tools and context"
+          disabled={!promptValue.trim() || agentTurnActive(agent) || workspace.generating || Boolean(agent.durableTurns?.length)}
+          onClick={() => void agent.sendPrompt(promptValue.trim())}>
+          Send instruction to Agent
+        </button>
+        <small> Uses the Agent conversation’s context and tools.</small>
+        </div>
+      )}
 
       {workspace.error && (
         <div role="alert" style={{ fontSize: 13, color: "var(--diff-removed)", marginBottom: 12 }}>

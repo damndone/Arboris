@@ -1,4 +1,4 @@
-import {fireEvent, render, screen} from '@testing-library/react';
+import {fireEvent, render, screen, within} from '@testing-library/react';
 import {describe, expect, test} from 'vitest';
 import {PostEstimationFields} from './PostEstimationResults';
 
@@ -32,4 +32,28 @@ describe('post-estimation fields', () => {
     fireEvent(details, new Event('toggle'));
     expect(details.querySelector('pre')?.textContent).toContain('8428454035');
   });
+});
+
+test('the saved first-stage table shows the excluded instrument and its joint test before expansion', () => {
+  const result = {
+    contract: 'iv-first-stage.evidence.v1', nobs: 1500, covariance: 'HC0', strength_certified: false,
+    equations: [{
+      dependent: 'education',
+      coefficients: [
+        {term: 'Intercept', role: 'intercept', estimate: 8.46345434, std_error: 0.25718102},
+        {term: 'mother_educ', role: 'included_exogenous', estimate: 0.28750699, std_error: 0.02033442},
+        {term: 'experience', role: 'included_exogenous', estimate: 0.00350421, std_error: 0.00510002},
+        {term: 'near_college', role: 'excluded_instrument', estimate: 1.28053448, std_error: 0.08930126},
+      ],
+      excluded_instruments_test: {test: 'wald_chi2', df: 1, statistic: 205.62096537, p_value: 1.23963555e-46, status: 'available'},
+    }],
+  };
+  render(<PostEstimationFields entry={{artifact_id: 'stage', operation_id: 'iv.first_stage',
+    run_id: 'r', model_run_id: 'r', artifact_type: 'post_estimation', workflow_id: 'w', workflow_step_id: 's', result}} />);
+  const table = screen.getByRole('table', {name: 'First-stage coefficients for education'});
+  expect(within(table).getAllByRole('row')).toHaveLength(5);
+  const instrument = within(table).getByRole('rowheader', {name: 'near_college'}).closest('tr')!;
+  expect(Array.from(instrument.cells, cell => cell.textContent)).toEqual(['near_college', 'excluded instrument', '1.281', '0.0893']);
+  expect(screen.getByText(/Wald χ²\(1\) = 205.6/)).toHaveTextContent('p-value < 0.001');
+  expect(screen.getByText(/N = 1,500/)).toHaveTextContent('Instrument strength is uncertified');
 });

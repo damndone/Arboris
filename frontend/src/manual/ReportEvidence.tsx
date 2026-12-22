@@ -4,7 +4,8 @@
 // editing the prose cannot change a number. Reports saved before v1.9.0 list
 // facts as "- label: value [[c:id]]" lines; those still read as facts.
 
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+import "./manual.css";
 import type { Draft } from "./manualApi";
 import { formatEstimate, formatPValue } from "../format/numbers";
 
@@ -64,8 +65,29 @@ export function markersIn(text: string, facts: Fact[]): Array<{ marker: string; 
   return [...new Set([...text.matchAll(VALUE)].map((match) => match[1]))].map((marker) => ({ marker, fact: resolveFact(marker, byId) }));
 }
 
-function provenance(fact: Fact): string {
-  return `${factLabel(fact)} · exact value ${String(fact.value)} · ${fact.source.result_ref} · run ${fact.source.run_id}`;
+function InlineEvidence({fact, value}: {fact: Fact; value: boolean}) {
+  const [pinned, setPinned] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const id = useId();
+  const shown = pinned || hovered || focused;
+  return <span className={`report-evidence ${value ? "manual-value" : "manual-cite"}`}
+    onMouseEnter={() => setHovered(true)} onMouseLeave={() => { setHovered(false); setPinned(false); }}>
+    <button type="button" className="report-inline-source" aria-describedby={shown ? id : undefined}
+      aria-expanded={pinned} onClick={() => setPinned(previous => !previous)}
+      onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setPinned(false); }}
+      onKeyDown={(event) => { if (event.key === "Escape") { setPinned(false); setFocused(false); } }}>
+      {value ? factValue(fact) : "source"}
+    </button>
+    {shown && <span id={id} role="tooltip" className="report-evidence__card">
+      <strong>{factLabel(fact)}</strong>
+      <span>Exact value {String(fact.value)}</span>
+      <span>{fact.field}</span>
+      <span>{fact.source.result_ref}</span>
+      <span>Run {fact.source.run_id}</span>
+      <span>Node {fact.source.node_key}</span>
+    </span>}
+  </span>;
 }
 
 /** Inline text: **bold**, value markers, and citation markers. */
@@ -84,14 +106,14 @@ function inline(text: string, byId: Map<string, Fact>, key: string): ReactNode[]
       const fact = resolveFact(match[2], byId);
       parts.push(
         fact ? (
-          <span key={id} className="manual-value" title={provenance(fact)}>{factValue(fact)}</span>
+          <InlineEvidence key={id} fact={fact} value />
         ) : (
           <span key={id} className="manual-value manual-value--missing" title="This value is not in the selected evidence">value unavailable</span>
         ),
       );
     } else {
       const fact = byId.get(match[3]);
-      parts.push(<sup key={id} className="manual-cite" title={fact ? provenance(fact) : match[3]}>source</sup>);
+      parts.push(fact ? <InlineEvidence key={id} fact={fact} value={false} /> : <sup key={id} title={match[3]}>unresolved source</sup>);
     }
     last = match.index + match[0].length;
   }
@@ -118,6 +140,12 @@ function legacyFact(line: string, byId: Map<string, Fact>): Fact | null {
   return equal ? fact : null;
 }
 
+function tableCells(line: string): string[] {
+  const row = line.trim();
+  if (row.length < 2 || !row.startsWith("|") || !row.endsWith("|")) return [];
+  return row.slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+}
+
 /** Display only: source values, identities and saved prose remain untouched. */
 export function ReportReadingView({ text, facts }: { text: string; facts: Fact[] }) {
   const byId = new Map(facts.map((fact) => [fact.id, fact]));
@@ -134,8 +162,35 @@ export function ReportReadingView({ text, facts }: { text: string; facts: Fact[]
     paragraph = [];
   };
 
-  text.split("\n").forEach((raw, index) => {
-    const line = raw.trimEnd();
+  const lines = text.split("\n");
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index].trimEnd();
+    const header = tableCells(line);
+    if (header.length) {
+      const separator = tableCells(lines[index + 1] ?? "");
+      if (header.length === separator.length && separator.every((cell) => /^:?-{3,}:?$/.test(cell))) {
+        flushParagraph();
+        flushList();
+        const key = `table${index}`;
+        const rows: string[][] = [];
+        index++;
+        while (index + 1 < lines.length) {
+          const cells = tableCells(lines[index + 1]);
+          if (cells.length !== header.length) break;
+          rows.push(cells);
+          index++;
+        }
+        blocks.push(<div key={key} className="report-table-scroll">
+          <table>
+            <thead><tr>{header.map((cell, col) => <th scope="col" key={col}>{inline(cell, byId, `${key}-h${col}`)}</th>)}</tr></thead>
+            <tbody>{rows.map((cells, row) => <tr key={row}>
+              {cells.map((cell, col) => <td key={col}>{inline(cell, byId, `${key}-${row}-${col}`)}</td>)}
+            </tr>)}</tbody>
+          </table>
+        </div>);
+        continue;
+      }
+    }
     const fact = legacyFact(line, byId);
     if (fact) {
       flushParagraph();
@@ -156,7 +211,7 @@ export function ReportReadingView({ text, facts }: { text: string; facts: Fact[]
         flushList();
         blocks.push(item);
       }
-      return;
+      continue;
     }
     const heading = line.match(/^(#{1,4})\s+(.*)$/);
     if (heading) {
@@ -164,22 +219,22 @@ export function ReportReadingView({ text, facts }: { text: string; facts: Fact[]
       flushList();
       const Tag = (`h${Math.min(heading[1].length + 2, 6)}`) as "h3";
       blocks.push(<Tag key={index} data-level={heading[1].length}>{inline(heading[2], byId, `h${index}`)}</Tag>);
-      return;
+      continue;
     }
     const bullet = line.match(/^\s*[-*]\s+(.*)$/);
     if (bullet) {
       flushParagraph();
       list.push(<li key={index}>{inline(bullet[1], byId, `li${index}`)}</li>);
-      return;
+      continue;
     }
     if (!line.trim()) {
       flushParagraph();
       flushList();
-      return;
+      continue;
     }
     flushList();
     paragraph.push(line.trim());
-  });
+  }
   flushParagraph();
   flushList();
 

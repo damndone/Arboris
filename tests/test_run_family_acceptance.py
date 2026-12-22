@@ -1,11 +1,5 @@
-"""Gate 1 Task 6 Step 1 — spec §9.1 acceptance, one test per numbered criterion.
-
-Criterion 1 needs the Notebook object, which Gate 1 does not build. It is marked
-`xfail(strict=True)` rather than quietly omitted: if a later gate makes it pass,
-the suite fails until someone removes the marker, so the deferral cannot rot into
-a silently skipped requirement.
-"""
-import json
+"""Run family persistence and ownership across notebook creation and execution."""
+from tests.operation_request_fixtures import make_family_run as _make_run
 from pathlib import Path
 
 import pytest
@@ -22,21 +16,18 @@ from workbench.lineage.run_family import (
 )
 
 
-def _make_run(runs_dir: Path, run_id: str, *, rerun_of: str | None = None) -> Path:
-    run_root = runs_dir / run_id
-    run_root.mkdir(parents=True)
-    (run_root / "run_inputs.json").write_text(
-        json.dumps({"run_input_schema_version": 1, "rerun_of": rerun_of, "form": {}})
-    )
-    (run_root / "node_index.json").write_text(json.dumps({}))
-    return run_root
+def test_criterion_1_notebook_without_run_persists_family_and_null_head(tmp_path: Path) -> None:
+    from workbench.notebook.service import NotebookService
+    from workbench.projects import create_project
+    from workbench.repository.notebooks import NotebookRepository
 
-
-@pytest.mark.xfail(strict=True, reason="Gate 1 builds no Notebook object; criterion 1 is Gate 4")
-def test_criterion_1_notebook_without_run_persists_family_and_null_head() -> None:
-    from workbench.notebooks import Notebook  # type: ignore[import-not-found]  # noqa: F401
-
-    raise AssertionError("unreachable until the Notebook object exists")
+    project = create_project(tmp_path, "empty").root
+    created = NotebookService(project).create_notebook(title="Study", created_by="user")
+    saved = NotebookRepository(project, create=False).get_notebook(created.notebook_id)
+    assert saved.run_family_id == created.run_family_id
+    assert RunFamilyStore(project, create=False).get(saved.run_family_id).origin == "notebook"
+    assert saved.active_head_run_id is None
+    assert not list((project / "runs").iterdir())
 
 
 def test_criterion_2_new_run_inherits_the_declared_family(tmp_path: Path) -> None:

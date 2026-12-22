@@ -27,6 +27,18 @@ from ..artifacts import read_json
 SUPPORTED_REGISTRY_VERSION = 1
 
 
+def require_project_root(raw: str) -> Path:
+    root = Path(raw).expanduser().resolve()
+    if not root.is_dir():
+        raise WorkbenchAPIError(
+            status_code=404,
+            code=ERROR_PROJECT_NOT_FOUND,
+            message="Workbench project was not found.",
+            details={"project_root": str(root)},
+        )
+    return root
+
+
 def _resolve_project_root(run_root: Path) -> Path:
     return run_root.parent.parent
 
@@ -34,7 +46,7 @@ def _resolve_project_root(run_root: Path) -> Path:
 def _resolve_project_runs_dir(project_root: str) -> Path:
     project = Path(project_root).resolve()
     runs_dir = project / "runs"
-    if not runs_dir.is_dir():
+    if runs_dir.is_symlink() or not runs_dir.is_dir():
         raise WorkbenchAPIError(
             status_code=404,
             code=ERROR_PROJECT_NOT_FOUND,
@@ -44,18 +56,17 @@ def _resolve_project_runs_dir(project_root: str) -> Path:
     return runs_dir
 
 
-def _resolve_run_root(project_root: str, run_id: str) -> Path:
+def require_run_root(project_root: str, run_id: str) -> Path:
     runs_dir = _resolve_project_runs_dir(project_root)
-    candidate = (runs_dir / run_id).resolve()
-    try:
-        candidate.relative_to(runs_dir.resolve())
-    except ValueError as exc:
+    candidate = runs_dir / run_id
+    if (not run_id or run_id != candidate.name or run_id in {".", ".."}
+            or "\\" in run_id or "\x00" in run_id or candidate.is_symlink()):
         raise WorkbenchAPIError(
             status_code=400,
             code=ERROR_INVALID_PATH,
             message="run_id must resolve inside the project's runs directory",
             details={"run_id": run_id},
-        ) from exc
+        )
     if not candidate.is_dir():
         raise WorkbenchAPIError(
             status_code=404,
@@ -66,16 +77,7 @@ def _resolve_run_root(project_root: str, run_id: str) -> Path:
     return candidate
 
 
-def _read_manifest(run_root: Path) -> dict:
-    manifest_path = run_root / "run_manifest.json"
-    if not manifest_path.is_file():
-        raise WorkbenchAPIError(
-            status_code=404,
-            code=ERROR_RUN_NOT_FOUND,
-            message=f"run_manifest.json missing for run: {run_root.name}",
-            details={"run_id": run_root.name},
-        )
-    return read_json(manifest_path)
+_resolve_run_root = require_run_root
 
 
 def _summarize_manifest(manifest: dict, *, run_id: str | None = None) -> dict:
@@ -111,7 +113,11 @@ def read_artifacts_index(run_root: Path) -> dict:
     index_path = run_root / "artifacts_index.json"
     if not index_path.is_file():
         return {"artifacts": []}
-    data = read_json(index_path)
+    return validate_artifacts_index(read_json(index_path))
+
+
+def validate_artifacts_index(data: dict) -> dict:
+    """Apply the registry version contract to a decoded snapshot."""
     raw = data.get("schema_version", 1)
     if not isinstance(raw, int) or isinstance(raw, bool):
         raise WorkbenchAPIError(
@@ -205,13 +211,13 @@ def _list_existing_artifacts(run_root: Path) -> list[str]:
 
 
 def _read_errors(run_root: Path) -> list[dict[str, Any]] | None:
-    errors_path = run_root / "errors.json"
-    if not errors_path.is_file():
-        return None
+    from ..services.pinned_run_directory import PinnedRunError, read_run_issues
+
     try:
-        return read_json(errors_path).get("issues", [])
-    except Exception:
+        payload = read_run_issues(run_root)
+    except (OSError, ValueError, PinnedRunError):
         return None
+    return payload if isinstance(payload, list) else payload.get("issues")
 
 
 def _detect_failed_stage(run_root: Path, existing: list[str]) -> str:

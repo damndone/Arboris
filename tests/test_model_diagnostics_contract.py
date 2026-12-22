@@ -175,3 +175,33 @@ def test_completed_result_scope_cannot_claim_model_validity_or_hide_failure():
         "result": {"error_code": "DIAGNOSTICS_NUMERIC_FAILURE", "message": "failed"},
     }
     assert ModelDiagnosticsResultEnvelope.from_dict(failed).to_dict() == failed
+
+
+def _diagnostics_request(options):
+    return {"operation_id": "diagnostics.breusch_pagan", "input_mode": "typed",
+            "column_bindings": {"response": "y", "design": ["x1", "x2"]}, "options": options}
+
+
+def test_metadata_describing_the_model_in_other_words_is_refused_before_it_runs():
+    from workbench.agent.p7_pack_adapters.base import P7PackAdapterError
+    from workbench.agent.p7_pack_adapters.diagnostics import validate_diagnostics_request
+
+    given = {"model_family": "ols", "outcome": "y", "predictors": ["x1", "x2"], "run_id": "r"}
+    with pytest.raises(P7PackAdapterError, match="Leave model_metadata out"):
+        validate_diagnostics_request(_diagnostics_request({"model_metadata": given}))
+
+
+@pytest.mark.parametrize("request_body", [None, [], {"operation_id": "missingness.profile"}])
+def test_diagnostic_reader_uses_the_same_family_boundary(request_body):
+    from workbench.agent.p7_pack_adapters.diagnostics import validate_diagnostics_request
+    from workbench.services.pack_adapters import P7PackAdapterError, p7_family_adapter
+
+    for validate in (validate_diagnostics_request, p7_family_adapter("model_diagnostics").validate_request):
+        with pytest.raises(P7PackAdapterError):
+            validate(request_body)
+
+
+def test_a_request_without_metadata_is_checked_as_before():
+    from workbench.agent.p7_pack_adapters.diagnostics import validate_diagnostics_request
+
+    assert validate_diagnostics_request(_diagnostics_request({}))["column_bindings"]["design"] == ["x1", "x2"]

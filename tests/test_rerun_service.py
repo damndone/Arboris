@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import io
 import json
-import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import post_csv_run, RunRequests
 from workbench.api import app
 from workbench.graph_store import GraphStore
 from workbench.projects import create_project
@@ -26,11 +26,6 @@ from workbench.services.rerun_service import (
 client = TestClient(app)
 
 
-def _csv_with_two_x() -> bytes:
-    rows = "\n".join(f"{1 + 2 * i},{i},{i * 3}" for i in range(35))
-    return ("y,x1,x2\n" + rows + "\n").encode()
-
-
 def _clustered_ols_csv() -> bytes:
     rows = ["y,x,firm"]
     for firm in range(12):
@@ -41,57 +36,24 @@ def _clustered_ols_csv() -> bytes:
     return ("\n".join(rows) + "\n").encode()
 
 
-def _wait_terminal(project_root: Path, run_id: str, tries: int = 100) -> str:
-    terminal = {"completed", "failed", "cancelled", "interrupted", "partial"}
-    body: dict = {}
-    for _ in range(tries):
-        body = client.get(
-            f"/runs/{run_id}", params={"project_root": str(project_root)}
-        ).json()
-        if body.get("status") in terminal:
-            return str(body["status"])
-        time.sleep(0.1)
-    return str(body.get("status"))
+_requests = RunRequests(client)
+_wait_terminal = _requests.wait
 
 
 def _create_terminal_run(project_root: Path) -> str:
-    response = client.post(
-        "/runs",
-        data={
-            "project_root": str(project_root),
-            "mode": "auto",
-            "model_type": "ols",
-            "y": "y",
-            "x": "x1,x2",
-        },
-        files={"file": ("d.csv", io.BytesIO(_csv_with_two_x()), "text/csv")},
-    )
-    response.raise_for_status()
-    run_id = response.json()["run_id"]
-    assert _wait_terminal(project_root, run_id) == "completed"
-    return run_id
+    return _requests.create(project_root, two_x=True, require_completed=True)
 
 
 def _create_terminal_unadjusted_ols_run(project_root: Path) -> str:
-    response = client.post(
-        "/runs",
-        data={
-            "project_root": str(project_root),
-            "mode": "auto",
-            "model_type": "ols",
-            "y": "y",
-            "x": "x",
-            "focal_x": "x",
-            "covariance": "unadjusted",
-        },
-        files={
-            "file": (
-                "clustered.csv",
-                io.BytesIO(_clustered_ols_csv()),
-                "text/csv",
-            )
-        },
-    )
+    response = post_csv_run(client, {
+        "project_root": str(project_root),
+        "mode": "auto",
+        "model_type": "ols",
+        "y": "y",
+        "x": "x",
+        "focal_x": "x",
+        "covariance": "unadjusted",
+    }, "clustered.csv", io.BytesIO(_clustered_ols_csv()))
     response.raise_for_status()
     run_id = response.json()["run_id"]
     assert _wait_terminal(project_root, run_id) == "completed"
@@ -143,17 +105,20 @@ def _workbench_context(project_root: Path, run_id: str, node_id: str) -> dict:
 
 
 def test_rerun_service_submits_child_with_wire_format_and_workbench_context(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
     project = create_project(tmp_path, "demo")
     parent_run_id = _create_terminal_run(project.root)
-    graph = GraphStore(project.root / "runs").read(parent_run_id)
-    model_node_id = next(
-        node_id
-        for node_id, node in graph.nodes.items()
-        if getattr(node.stage, "value", node.stage) == "model"
-    )
+    model_node_id = _model_node(project.root, parent_run_id)
     context = _workbench_context(project.root, parent_run_id, model_node_id)
+    uploads = project.root / "data" / "uploads"
+    original_read = Path.read_bytes
+
+    def read_small_artifact(path):
+        assert path.parent != uploads, "Pass the verified upload file through dispatch without reading it whole"
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_small_artifact)
 
     result = RerunService(project.root).submit(
         RerunSubmissionRequest(
@@ -179,6 +144,13 @@ def test_rerun_service_submits_child_with_wire_format_and_workbench_context(
     assert child_inputs["rerun_from"]["op_node_id"] == model_node_id
     assert child_inputs["workbench_context"] == context
     assert _wait_terminal(project.root, result.run_id) == "completed"
+    run = project.root / "runs" / result.run_id
+    filename = child_inputs["upload"]["filename"]
+    blob = uploads / child_inputs["upload"]["sha256"]
+    submitted = run / "_uploads" / filename
+    raw = run / "raw_snapshot" / filename
+    assert len({path.stat().st_ino for path in (submitted, raw, blob)}) == 3
+    assert original_read(submitted) == original_read(raw) == original_read(blob)
 
 
 def test_rerun_service_accepts_cluster_variable_for_ols_clustered_covariance(
@@ -186,12 +158,7 @@ def test_rerun_service_accepts_cluster_variable_for_ols_clustered_covariance(
 ) -> None:
     project = create_project(tmp_path, "clustered-ols")
     parent_run_id = _create_terminal_unadjusted_ols_run(project.root)
-    graph = GraphStore(project.root / "runs").read(parent_run_id)
-    model_node_id = next(
-        node_id
-        for node_id, node in graph.nodes.items()
-        if getattr(node.stage, "value", node.stage) == "model"
-    )
+    model_node_id = _model_node(project.root, parent_run_id)
     context = _workbench_context(project.root, parent_run_id, model_node_id)
 
     result = RerunService(project.root).submit(
@@ -239,6 +206,10 @@ def test_rerun_service_accepts_cluster_variable_for_ols_clustered_covariance(
 @pytest.mark.parametrize(
     ("field", "value", "expected_code"),
     [
+        ("source_run_id", "different", "context_mismatch"),
+        ("source_node_ref", "different", "context_mismatch"),
+        ("confirmed_payload_hash", "legacy", "stale_rerun_inputs"),
+        ("rerun_input_fingerprint", "different", "context_mismatch"),
         ("node_hash", "tampered-node-hash", "context_mismatch"),
         ("forest_node_key", "tampered-forest-key", "context_mismatch"),
         ("context_fingerprint", "tampered-fingerprint", "context_stale"),
@@ -252,12 +223,7 @@ def test_rerun_service_rejects_tampered_workbench_context_before_dispatch(
 ) -> None:
     project = create_project(tmp_path, "demo")
     parent_run_id = _create_terminal_run(project.root)
-    graph = GraphStore(project.root / "runs").read(parent_run_id)
-    model_node_id = next(
-        node_id
-        for node_id, node in graph.nodes.items()
-        if getattr(node.stage, "value", node.stage) == "model"
-    )
+    model_node_id = _model_node(project.root, parent_run_id)
     context = _workbench_context(project.root, parent_run_id, model_node_id)
     context[field] = value
     run_ids_before = {
@@ -294,12 +260,7 @@ def test_rerun_service_reconciles_terminal_child_and_rejects_tampered_context(
 ) -> None:
     project = create_project(tmp_path, "demo")
     parent_run_id = _create_terminal_run(project.root)
-    graph = GraphStore(project.root / "runs").read(parent_run_id)
-    model_node_id = next(
-        node_id
-        for node_id, node in graph.nodes.items()
-        if getattr(node.stage, "value", node.stage) == "model"
-    )
+    model_node_id = _model_node(project.root, parent_run_id)
     context = _workbench_context(project.root, parent_run_id, model_node_id)
     service = RerunService(project.root)
     result = service.submit(
@@ -336,6 +297,21 @@ def test_rerun_service_reconciles_terminal_child_and_rejects_tampered_context(
     assert tampered.error == {"type": "VerificationFailed"}
     assert tampered.verification["passed"] is False
 
+    path = project.root / "runs" / result.run_id / "run_inputs.json"
+    original = json.loads(path.read_text())
+    accepted = []
+    for field, override in (("upload", {"sha256": "1" * 64}), ("upload", {"filename": "elsewhere.csv"}), ("form", {"covariance": "clustered"}),
+                            ("executable_payload", {"x": ["x2"]}), ("confirmed_payload", {"x": ["x2"]}),
+                            ("executed_payload", {"covariance": "clustered"})):
+        path.write_text(json.dumps({**original, field: {**original[field], **override}}))
+        if service.reconcile_submission(reconciliation_request).status != "failed":
+            accepted.append(field)
+    for field in ("dag_hash", "contract_summary", "rerun_inputs"):
+        path.write_text(json.dumps({**original, field: None}))
+        if service.reconcile_submission(reconciliation_request).status != "failed":
+            accepted.append(field)
+    assert not accepted, f"Reconcile the submitted values and the actual child against the review: {accepted}"
+
 
 def _model_node(project_root: Path, run_id: str) -> str:
     graph = GraphStore(project_root / "runs").read(run_id)
@@ -358,6 +334,17 @@ def _submit_levels(project_root: Path, run_id: str, levels: dict) -> object:
             workbench_context=_workbench_context(project_root, run_id, node_id),
         )
     )
+
+
+@pytest.mark.parametrize("saved", ["{", "[]", '{"form": {}, "upload": [1]}'])
+def test_invalid_saved_request_fails_before_child_or_callback(tmp_path, saved):
+    root = create_project(tmp_path, "demo").root
+    parent = _create_terminal_run(root)
+    node = _model_node(root, parent)
+    (root / "runs" / parent / "run_inputs.json").write_text(saved)
+    with pytest.raises(RerunServiceError, match="invalid"):
+        RerunService(root).submit(RerunSubmissionRequest(parent, node, {"x": ["x1"]}, before_dispatch=pytest.fail))
+    assert [p.name for p in (root / "runs").iterdir() if p.is_dir()] == [parent]
 
 
 def test_a_rerun_that_only_declares_columns_outside_the_model_is_refused(
@@ -411,6 +398,43 @@ def test_a_rerun_declaring_a_model_column_alongside_others_is_accepted(
 
     assert result.run_id != parent_run_id
     assert _wait_terminal(project.root, result.run_id) == "completed"
+
+
+@pytest.mark.parametrize("changes,code", [
+    ({"model_type": "logit", "frequency_weight": "firm", "model_options": {}}, "invalid_overrides"),
+    ({"model_options_binding": {}}, "invalid_overrides"),
+    ({"model_type": "logit"}, "MODEL_OPTIONS_REPLACEMENT_REQUIRED"),
+    ({"model_type": "logit", "model_options": {}}, None),
+])
+def test_agent_reviews_the_same_target_and_options_as_workbench(tmp_path, changes, code):
+    from types import SimpleNamespace
+    from workbench.agent.orchestration_proposals import OrchestrationProposals
+    from workbench.agent.tools import ToolVisibleError
+    from workbench.model_options import bind_new_model_options
+
+    root = create_project(tmp_path, "review").root
+    run = _create_terminal_unadjusted_ols_run(root)
+    node = _model_node(root, run)
+    path = root / "runs" / run / "run_inputs.json"
+    saved = json.loads(path.read_text())
+    bound = bind_new_model_options("ols", {"covariance": "unadjusted"})
+    saved["form"].update(model_options=bound.payload, model_options_binding=bound.binding.to_dict())
+    path.write_text(json.dumps(saved))
+    service = RerunService(root)
+    request = RerunSubmissionRequest(run, node, changes)
+    agent = OrchestrationProposals()
+    agent.context_provider = SimpleNamespace(project_root=root)
+    arguments = {"target": {"run_id": run, "node_ref": node}, "changes": changes}
+    if code:
+        with pytest.raises(RerunServiceError) as rejected:
+            service.submit(request)
+        assert rejected.value.code == code
+        with pytest.raises(ToolVisibleError, match=code):
+            agent._preflight_model_rerun_declarations(arguments)
+    else:
+        assert agent._preflight_model_rerun_declarations(arguments)
+        service._prepare(request)
+    assert list((root / "runs").iterdir()) == [path.parent]
 
 
 def test_the_agent_hears_why_before_the_user_is_asked_to_confirm(tmp_path: Path) -> None:

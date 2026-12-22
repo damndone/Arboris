@@ -3,6 +3,7 @@ import asyncio
 import json
 import threading
 
+from tests.operation_request_fixtures import async_test
 from tests.test_agent_core_restart import setup
 from workbench.agent.model import ModelStreamEvent
 from workbench.agent.tools import ToolDefinition, ToolRegistry
@@ -32,26 +33,25 @@ def registry(handlers):
     return owner
 
 
-def test_independent_async_reads_overlap_and_publish_original_receipts_in_call_order(tmp_path):
-    async def scenario():
-        started = set()
-        ready = asyncio.Event()
-        async def read(name, args, context):
-            started.add(name)
-            if len(started) == 2:
-                ready.set()
-            await asyncio.wait_for(ready.wait(), .3)
-            return {'read':name}
-        from functools import partial
-        runtime = registry([(name, partial(read,name), 'none') for name in ['read_a','read_b']])
-        core, store, repo = setup(tmp_path, Adapter(), runtime=runtime)
-        answer = await core.prompt('Read evidence.', budget={'max_steps':3,'timeout_s':5})
-        assert answer == 'Evidence read.'
-        messages = [e.payload for e in repo.get_branch('session-a') if e.payload.get('role') == 'tool']
-        assert all(json.loads(m['content'])['ok'] for m in messages)
-        assert [m['name'] for m in messages] == ['read_a','read_b']
-        assert not store.list_active()
-    asyncio.run(scenario())
+@async_test
+async def test_independent_async_reads_overlap_and_publish_original_receipts_in_call_order(tmp_path):
+    started = set()
+    ready = asyncio.Event()
+    async def read(name, args, context):
+        started.add(name)
+        if len(started) == 2:
+            ready.set()
+        await asyncio.wait_for(ready.wait(), .3)
+        return {'read':name}
+    from functools import partial
+    runtime = registry([(name, partial(read,name), 'none') for name in ['read_a','read_b']])
+    core, store, repo = setup(tmp_path, Adapter(), runtime=runtime)
+    answer = await core.prompt('Read evidence.', budget={'max_steps':3,'timeout_s':5})
+    assert answer == 'Evidence read.'
+    messages = [e.payload for e in repo.get_branch('session-a') if e.payload.get('role') == 'tool']
+    assert all(json.loads(m['content'])['ok'] for m in messages)
+    assert [m['name'] for m in messages] == ['read_a','read_b']
+    assert not store.list_active()
 
 
 def test_synchronous_read_handlers_run_in_parallel_without_blocking_the_event_loop(tmp_path):
@@ -84,30 +84,29 @@ def test_mixed_reads_and_effects_keep_serial_order(tmp_path):
     asyncio.run(scenario())
 
 
-def test_abort_parallel_reads_settles_all_intents_without_another_model_call(tmp_path):
-    async def scenario():
-        entered = set()
-        ready = asyncio.Event()
-        async def read(name, args, context):
-            entered.add(name)
-            if len(entered) == 2:
-                ready.set()
-            await asyncio.Event().wait()
-        from functools import partial
-        runtime = registry([(name,partial(read,name),'none') for name in ['read_a','read_b']])
-        adapter = Adapter()
-        core, store, repo = setup(tmp_path,adapter,runtime=runtime)
-        task = asyncio.create_task(core.prompt('Read.',budget={'max_steps':3,'timeout_s':5}))
-        await asyncio.wait_for(ready.wait(), .5)
-        await core.abort()
-        await task
-        assert len(adapter.requests) == 1
-        messages = [e.payload for e in repo.get_branch('session-a') if e.payload.get('role') == 'tool']
-        assert len(messages) == 2
-        assert all(json.loads(m['content'])['error'] == 'agent_aborted' for m in messages)
-        assert repo.get_metadata('session-a')['status'] == 'cancelled'
-        assert not store.list_active()
-    asyncio.run(scenario())
+@async_test
+async def test_abort_parallel_reads_settles_all_intents_without_another_model_call(tmp_path):
+    entered = set()
+    ready = asyncio.Event()
+    async def read(name, args, context):
+        entered.add(name)
+        if len(entered) == 2:
+            ready.set()
+        await asyncio.Event().wait()
+    from functools import partial
+    runtime = registry([(name,partial(read,name),'none') for name in ['read_a','read_b']])
+    adapter = Adapter()
+    core, store, repo = setup(tmp_path,adapter,runtime=runtime)
+    task = asyncio.create_task(core.prompt('Read.',budget={'max_steps':3,'timeout_s':5}))
+    await asyncio.wait_for(ready.wait(), .5)
+    await core.abort()
+    await task
+    assert len(adapter.requests) == 1
+    messages = [e.payload for e in repo.get_branch('session-a') if e.payload.get('role') == 'tool']
+    assert len(messages) == 2
+    assert all(json.loads(m['content'])['error'] == 'agent_aborted' for m in messages)
+    assert repo.get_metadata('session-a')['status'] == 'cancelled'
+    assert not store.list_active()
 
 
 def test_restart_repairs_all_parallel_read_receipts_without_rereading(tmp_path, monkeypatch):
@@ -152,17 +151,16 @@ def _overlapping_read(started, expected):
     return read
 
 
-def test_the_same_read_tool_twice_overlaps_and_keeps_request_order(tmp_path):
-    async def scenario():
-        started = []
-        runtime = registry([('inspect', _overlapping_read(started, 2), 'none')])
-        adapter = Adapter(('inspect','inspect'), arguments=[{'which':'first'},{'which':'second'}])
-        core, store, repo = setup(tmp_path, adapter, runtime=runtime)
-        assert await core.prompt('Read both.', budget={'max_steps':3,'timeout_s':5}) == 'Evidence read.'
-        messages = [e.payload for e in repo.get_branch('session-a') if e.payload.get('role') == 'tool']
-        assert [json.loads(m['content'])['output']['read'] for m in messages] == ['first','second']
-        assert len(adapter.requests) == 2 and not store.list_active()
-    asyncio.run(scenario())
+@async_test
+async def test_the_same_read_tool_twice_overlaps_and_keeps_request_order(tmp_path):
+    started = []
+    runtime = registry([('inspect', _overlapping_read(started, 2), 'none')])
+    adapter = Adapter(('inspect','inspect'), arguments=[{'which':'first'},{'which':'second'}])
+    core, store, repo = setup(tmp_path, adapter, runtime=runtime)
+    assert await core.prompt('Read both.', budget={'max_steps':3,'timeout_s':5}) == 'Evidence read.'
+    messages = [e.payload for e in repo.get_branch('session-a') if e.payload.get('role') == 'tool']
+    assert [json.loads(m['content'])['output']['read'] for m in messages] == ['first','second']
+    assert len(adapter.requests) == 2 and not store.list_active()
 
 
 def test_reads_before_an_effect_overlap_and_the_effect_stays_a_barrier(tmp_path):
@@ -185,6 +183,26 @@ def test_reads_before_an_effect_overlap_and_the_effect_stays_a_barrier(tmp_path)
         assert all(json.loads(m['content'])['ok'] for m in messages)
         assert after == [1]
     asyncio.run(scenario())
+
+
+@async_test
+async def test_an_open_review_blocks_the_next_parallel_group_and_following_effect(tmp_path):
+    seen = []
+    def read(*_):
+        seen.append("read")
+        return {}
+    def change(*_):
+        seen.append("change")
+        return {"requires_confirmation": True, "proposal": {"operation_id": "change"}}
+    runtime = registry([("change", change, "proposal"), ("read", read, "none")])
+    adapter = Adapter(("change", "read", "read", "change"))
+    core, _, repo = setup(tmp_path, adapter, runtime=runtime)
+    await core.prompt("Prepare.", budget={"max_steps": 1, "timeout_s": 10})
+    assert seen == ["change"]
+    branch = repo.get_branch("session-a")
+    receipts = [e.payload["tool_result"] for e in branch if e.entry_type == "tool_receipt"]
+    assert len(receipts) == 4 and all(r["error"] == "awaiting_confirmation" for r in receipts[1:])
+    assert [e.payload["state"]["_tools_used"] for e in branch if e.entry_type == "turn_state"][-1] == ["change"]
 
 
 def test_partition_groups_only_consecutive_reads():

@@ -11,12 +11,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..analysis_ledger import record_ui_action
 from ..api_errors import WorkbenchAPIError
+from ..repository.run_repository import require_project_root as _root
 from ..data_operations import DataColumnCastValidationError
 from ..statistical_exploration import (
     ExplorationOperation,
     ExplorationSpec,
     FilterOperator,
-    FilterSpec,
     StatisticalExplorationValidationError,
     exploration_fingerprint,
     execute_exploration,
@@ -66,36 +66,9 @@ class StatisticalOlsContextRequest(StatisticalExplorationConfirmRequest):
     covariance: Literal["robust", "unadjusted"] = "robust"
 
 
-def _root(project_root: str):
-    from pathlib import Path
-
-    root = Path(project_root).expanduser().resolve()
-    if not root.is_dir():
-        raise WorkbenchAPIError(
-            status_code=404,
-            code="PROJECT_NOT_FOUND",
-            message="Workbench project was not found.",
-            details={"project_root": str(root)},
-        )
-    return root
-
-
 def _spec(body: StatisticalExplorationRequest) -> ExplorationSpec:
     try:
-        return ExplorationSpec(
-            operation=body.operation,
-            selected_columns=tuple(body.selected_columns),
-            filters=tuple(
-                FilterSpec(
-                    column=item.column,
-                    operator=item.operator,
-                    value=item.value,
-                )
-                for item in body.filters
-            ),
-            options=body.options,
-            derived_definitions=tuple(body.derived_definitions),
-        )
+        return ExplorationSpec.from_dict(body.model_dump())
     except (StatisticalExplorationValidationError, TypeError, ValueError) as exc:
         raise WorkbenchAPIError(
             status_code=422,
@@ -117,7 +90,7 @@ def _evaluate(
             root,
             source_run_id=body.source_run_id,
             source_node_id=body.source_node_id,
-            source_artifact_id=body.source_artifact_id,
+            source_artifact_id=body.source_artifact_id, pin=confirm,
         )
         result = execute_exploration(frame, spec)
     except (DataColumnCastValidationError, StatisticalExplorationValidationError, FileNotFoundError, KeyError, ValueError) as exc:
@@ -180,7 +153,7 @@ def confirm_statistical_exploration(
             spec=spec,
             result=result,
             fingerprint=fingerprint,
-            source_frame=frame,
+            source_frame=frame, generation=context["generation"],
         )
     except (StatisticalExplorationValidationError, OSError, KeyError, ValueError) as exc:
         raise WorkbenchAPIError(
@@ -223,7 +196,7 @@ def create_statistical_ols_context(
             message="The source data or typed exploration specification changed before OLS handoff.",
             details={"expected": fingerprint, "received": body.preview_fingerprint},
         )
-    from ..data_operations import _ensure_registered_artifact, _write_frame_artifact
+    from ..data_operations import _ensure_registered_artifact, write_frame_artifact
     from ..lineage.pipeline_drafts import PipelineDraftStore
     from ..lineage.upload_store import store_upload_bytes
     from ..services.draft_materialization import create_genesis_draft
@@ -276,13 +249,13 @@ def create_statistical_ols_context(
             spec=spec,
             result=result,
             fingerprint=fingerprint,
-            source_frame=frame,
+            source_frame=frame, generation=context["generation"],
         )
         run_root = root / "runs" / body.source_run_id
         filtered_rel = f"derived/statistical_exploration/{fingerprint}/ols_input.csv"
         filtered_path = run_root / filtered_rel
         filtered_artifact_id = f"statistical_ols_input_{fingerprint[:24]}"
-        _write_frame_artifact(filtered_path, filtered, "csv")
+        write_frame_artifact(filtered_path, filtered, "csv")
         _ensure_registered_artifact(
             run_root,
             artifact_id=filtered_artifact_id,
@@ -315,11 +288,7 @@ def create_statistical_ols_context(
             "filtered_artifact_path": filtered_rel,
         }
         store = PipelineDraftStore(root)
-        for summary in store.list():
-            try:
-                existing = store.get(summary["draft_id"])
-            except Exception:
-                continue
+        for existing in store.stored_drafts():
             if existing.draft.get("exploration_context") == exploration_context:
                 return {
                     "status": "draft_created",

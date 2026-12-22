@@ -24,3 +24,7 @@ export function slugToRoot(slug: string): string {
     Uint8Array.from(bin, (c) => c.charCodeAt(0))
   );
 }
+
+export function runOverviewUrl(projectRoot: string, runId: string): string {
+  return `/runs/${encodeURIComponent(runId)}?project_root=${encodeURIComponent(projectRoot)}&tab=overview`;
+}

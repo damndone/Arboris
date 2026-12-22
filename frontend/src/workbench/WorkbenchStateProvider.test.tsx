@@ -259,6 +259,37 @@ describe("§7 row: Search hover (not committed)", () => {
 });
 
 describe("View / panel / search dispatch", () => {
+  it("folds details on each document switch and restores graph selection without changing pinned focus", () => {
+    renderAt("/?tabs=n1,n2&active=n2&focus=n1&pinned=1");
+    for (const page of ["data", "table", "plans", "report"] as const) {
+      act(() => dispatch().setView(page));
+      expect(state().documentPanelCollapsed).toBe(true);
+      expect(state().selectedKey).toBe("n2");
+      expect(state().focusKey).toBe("n1");
+      act(() => dispatch().setDocumentPanelCollapsed(false));
+      expect(state().documentPanelCollapsed).toBe(false);
+    }
+    act(() => dispatch().setView("graph"));
+    expect(state().activeTabId).toBe("n2");
+    expect(state().focusKey).toBe("n1");
+    expect(state().pinned).toBe(true);
+    expect(state().tabs.map(tab => tab.id)).toEqual(["n1", "n2", REPORT_REVIEW_TAB_ID]);
+  });
+
+  it("opens an explicit document deep link or selected node without revealing automatic selections", () => {
+    renderAt("/?view=table&tabs=n1,n2&active=n2");
+    expect(state().documentPanelCollapsed).toBe(false);
+    act(() => dispatch().setDocumentPanelCollapsed(true));
+    act(() => dispatch().selectByCanvasClick("n1", { reveal: false }));
+    expect(state().documentPanelCollapsed).toBe(true);
+    act(() => dispatch().selectByCanvasClick("n1"));
+    expect(state().documentPanelCollapsed).toBe(false);
+    act(() => dispatch().setView("report"));
+    expect(state().documentPanelCollapsed).toBe(true);
+    act(() => dispatch().openReportReview());
+    expect(state().documentPanelCollapsed).toBe(false);
+  });
+
   it("preserves an explicitly selected node when leaving Report in the same action", () => {
     renderAt("/?tabs=n1,n2&active=n2&focus=n2");
     act(() => dispatch().setView("report"));

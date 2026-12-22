@@ -15,7 +15,8 @@ import typer
 import typer.main
 from typer.core import TyperGroup
 
-from .projects import create_project
+from . import AGENT_ENABLED
+from .project_creation import ProjectRequestError, run_project_create, validate_project_request
 
 
 class _WorkbenchGroup(TyperGroup):
@@ -33,8 +34,6 @@ class _WorkbenchGroup(TyperGroup):
 
 app = typer.Typer(help="Local econometrics workbench.", cls=_WorkbenchGroup)
 
-# Default FE dev-server origin. Override with WORKBENCH_UI_ORIGIN when
-# running on a non-standard host/port (e.g. CI proxy, remote tunnel).
 _DEFAULT_UI_ORIGIN = "http://localhost:5173"
 _FALLBACK_UI_ORIGIN = "http://localhost:8000"
 _PROBE_HOST = "localhost"
@@ -100,8 +99,6 @@ def _resolve_ui_origin() -> str:
     env = os.environ.get("WORKBENCH_UI_ORIGIN")
     if env:
         return env.rstrip("/")
-    # Resolve the cache path lazily so test code can monkeypatch
-    # `_CACHE_PATH` to redirect it to a tmp dir.
     cache_path = _CACHE_PATH
     cached = _cache_read(cache_path)
     if cached is not None:
@@ -132,19 +129,12 @@ def main() -> None:
 
 @app.command()
 def create(parent: Path, name: str) -> None:
-    project = create_project(parent, name)
+    try:
+        project = run_project_create(validate_project_request(str(parent.expanduser().absolute()), name))
+    except ProjectRequestError as exc:
+        typer.echo(exc.message, err=True)
+        raise typer.Exit(code=2) from exc
     typer.echo(str(project.root))
-
-
-# ---------------------------------------------------------------------------
-# Generated commands (V1812-CLI-FROM-CATALOG).
-#
-# `run` takes the POST /runs fields (run_request.RUN_REQUEST_FIELDS),
-# `postestimation <op>` the post-estimation step contracts, and `export-script`
-# the script-export languages; each executes through the same service as the
-# API or the Agent (cli_commands). Built on first use, so start-up imports
-# neither the statistics libraries nor the web stack.
-# ---------------------------------------------------------------------------
 
 
 def _fail(exc: Exception) -> None:
@@ -156,7 +146,7 @@ def _fail(exc: Exception) -> None:
     raise exc
 
 
-def _json_value(raw: str | None, option: str) -> Any:
+def _json_value(raw: str | None, option: str, *, strict: bool = False) -> Any:
     """A JSON document given inline or as @path."""
     if raw is None:
         return None
@@ -164,11 +154,16 @@ def _json_value(raw: str | None, option: str) -> Any:
     if raw.startswith("@"):
         try:
             text = Path(raw[1:]).expanduser().read_text(encoding="utf-8")
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             raise typer.BadParameter(f"cannot read {raw[1:]}: {exc}", param_hint=option) from exc
+
     try:
+        if strict:
+            from .canonical import load_request_json
+
+            return load_request_json(text)
         return json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise typer.BadParameter(f"not valid JSON: {exc}", param_hint=option) from exc
 
 
@@ -242,8 +237,6 @@ def _run_command() -> Any:
         except Exception as exc:  # noqa: BLE001 - refusals are reported, anything else re-raised
             _fail(exc)
             return
-        # stdout: machine-readable run_id only — the long-standing
-        # `RUN_ID=$(workbench run ...)` shell contract.
         typer.echo(run_id)
         typer.echo(f"Lineage: {_lineage_url(project_root, run_id)}", err=True)
         if status != "completed":
@@ -271,6 +264,7 @@ def _postestimation_group() -> Any:
         parameters = [
             _param("project_root", Path, typer.Argument(help="Workbench project directory.")),
             _param("run_id", str, typer.Argument(help="The run holding the model.")),
+            _param("request_id", str | None, typer.Option("--request-id", help="Reuse this id to retry the same request."), None),
         ]
         for name, help_text in fields.items():
             kind = types.get(name, "string")
@@ -282,23 +276,22 @@ def _postestimation_group() -> Any:
             else:
                 parameters.append(_param(name, annotation | None, info, None))
 
-        def callback(project_root: Path, run_id: str, _operation: str = operation,
+        def callback(project_root: Path, run_id: str, request_id: str | None = None, _operation: str = operation,
                      _types: Mapping[str, str] = types, **options: Any) -> None:
             spec: dict[str, Any] = {}
             for name, value in options.items():
                 if value is None:
                     continue
-                spec[name] = _json_value(value, _option_name(name)) if _types.get(name) in _JSON_FIELD_TYPES else value
+                spec[name] = _json_value(value, _option_name(name), strict=True) if _types.get(name) in _JSON_FIELD_TYPES else value
             from .cli_commands import run_postestimation
 
             try:
-                result = run_postestimation(project_root, run_id, _operation, spec)
+                result = run_postestimation(project_root, run_id, _operation, spec, request_id=request_id)
             except Exception as exc:  # noqa: BLE001
                 _fail(exc)
                 return
             typer.echo(json.dumps(result, ensure_ascii=False, indent=2, default=str))
 
-        # A fresh function per operation; Typer reads the generated signature.
         callback.__signature__ = inspect.Signature(parameters)  # type: ignore[attr-defined]
         group.command(operation, help=summary)(callback)
     return typer.main.get_command(group)
@@ -407,7 +400,7 @@ def _agent_group() -> Any:
 
 
 _GENERATED_COMMANDS: dict[str, Callable[[], Any]] = {
-    "agent": _agent_group,
+    **({"agent": _agent_group} if AGENT_ENABLED else {}),
     "analyze": _analyze_group,
     "data": _data_group,
     "run": _run_command,

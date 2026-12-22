@@ -27,7 +27,11 @@ interface LogEntry {
   message: string;
 }
 
-export function LogsPanel({ runId, projectRoot }: BottomPanelContext) {
+export function LogsPanel(props: BottomPanelContext) {
+  return <RunLogs key={JSON.stringify([props.projectRoot, props.runId])} {...props}/>;
+}
+
+function RunLogs({ runId, projectRoot }: BottomPanelContext) {
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [closed, setClosed] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -53,44 +57,19 @@ export function LogsPanel({ runId, projectRoot }: BottomPanelContext) {
       ]);
       return undefined;
     }
-    const append = (entry: LogEntry) =>
-      setEntries((prev) => [...prev, entry]);
+    const append = (kind: LogEntry["kind"], message: string, step?: string) =>
+      setEntries(prev => [...prev, { ts: new Date().toISOString(), kind, message, step }]);
     const callbacks: RunProgressCallbacks = {
-      onStepStart: (step, msg) =>
-        append({
-          ts: new Date().toISOString(),
-          kind: "step_start",
-          step,
-          message: msg,
-        }),
-      onStepComplete: (step, msg) =>
-        append({
-          ts: new Date().toISOString(),
-          kind: "step_complete",
-          step,
-          message: msg,
-        }),
-      onStepBlocked: (step, msg) =>
-        append({
-          ts: new Date().toISOString(),
-          kind: "step_blocked",
-          step,
-          message: msg,
-        }),
+      onStepStart: (step, msg) => append("step_start", msg, step),
+      onStepComplete: (step, msg) => append("step_complete", msg, step),
+      onStepBlocked: (step, msg) => append("step_blocked", msg, step),
       onTerminal: (status, msg) => {
-        append({
-          ts: new Date().toISOString(),
-          kind: "terminal",
-          message: `${status}: ${msg}`,
-        });
+        append("terminal", `${status}: ${msg}`);
         setClosed(true);
       },
       onError: () => setClosed(true),
     };
-    const close = connectRunEvents(projectRoot, runId, callbacks);
-    return () => {
-      close();
-    };
+    return connectRunEvents(projectRoot, runId, callbacks);
   }, [projectRoot, runId]);
 
   // Auto-scroll to the bottom when new entries arrive.

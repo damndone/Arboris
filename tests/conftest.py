@@ -37,6 +37,45 @@ from response_contracts import VIOLATIONS as _CONTRACT_VIOLATIONS, install_on_ev
 install_on_every_app()
 
 
+@pytest.fixture(scope="session")
+def development_usage_frames():
+    import gzip
+    import hashlib
+    import json
+
+    checkout = Path(__file__).resolve().parents[1]
+    fixture = json.loads((checkout / "tests/fixtures/agent_usage/development_frames.json").read_bytes())
+    expected = "89148bca5baac2a622861bb006d282f6f4c8aafa1234224179dfdd125a59e468"
+    assert fixture["source_sha256"] == expected
+    roots = [checkout]
+    if checkout.parent.name == ".worktrees":
+        roots.append(checkout.parent / "workbench-v1.9.1")
+    wanted = {r["line"] for r in fixture["records"]}
+    originals = {}
+    for root in roots:
+        tape = root / fixture["source"]
+        path = tape if tape.is_file() else tape.with_suffix(".jsonl.gz")
+        if not path.is_file():
+            continue
+        digest = hashlib.sha256()
+        with (gzip.open(path) if path.suffix == ".gz" else path.open("rb")) as stream:
+            for number, line in enumerate(stream, 1):
+                digest.update(line)
+                if number in wanted:
+                    originals[number] = line
+        assert digest.hexdigest() == expected and originals.keys() == wanted
+        break
+
+    def frame(number, *, required=True):
+        if not originals:
+            if required:
+                pytest.skip("local development recording is not included in the repository")
+            return None
+        return json.loads(originals[number])
+
+    return frame
+
+
 @pytest.fixture(autouse=True)
 def _responses_match_their_declared_types():
     _CONTRACT_VIOLATIONS.clear()
@@ -56,23 +95,13 @@ if os.environ.get("WORKBENCH_RECORD_RESPONSES"):
 
 
 @pytest.fixture(autouse=True, scope="session")
-def _egress_audit_outside_the_home_directory(tmp_path_factory):
-    """Provider calls outside a project scope audit to a user-level log; tests
-    must never write to the real one."""
-
-    previous = os.environ.get("WORKBENCH_EGRESS_AUDIT_DIR")
-    previous_recovery = os.environ.get("WORKBENCH_AGENT_RECOVERY_DIR")
-    os.environ["WORKBENCH_EGRESS_AUDIT_DIR"] = str(tmp_path_factory.mktemp("egress-audit"))
-    os.environ["WORKBENCH_AGENT_RECOVERY_DIR"] = str(tmp_path_factory.mktemp("agent-recovery"))
-    yield
-    if previous is None:
-        os.environ.pop("WORKBENCH_EGRESS_AUDIT_DIR", None)
-    else:
-        os.environ["WORKBENCH_EGRESS_AUDIT_DIR"] = previous
-    if previous_recovery is None:
-        os.environ.pop("WORKBENCH_AGENT_RECOVERY_DIR", None)
-    else:
-        os.environ["WORKBENCH_AGENT_RECOVERY_DIR"] = previous_recovery
+def _private_session_stores(tmp_path_factory):
+    """Keep call audits, recovery and Notebook preferences out of the user's home."""
+    with pytest.MonkeyPatch.context() as environment:
+        for key, name in (("EGRESS_AUDIT_DIR", "egress-audit"), ("AGENT_RECOVERY_DIR", "agent-recovery"),
+                          ("DOMAIN_MEMORY_ROOT", "domain-memory")):
+            environment.setenv("WORKBENCH_" + key, str(tmp_path_factory.mktemp(name)))
+        yield
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -111,3 +140,17 @@ def pytest_sessionfinish(session, exitstatus):
         from response_contracts import VALIDATED
 
         Path(coverage).write_text("\n".join(sorted(VALIDATED)) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def fail_connection():
+    async def fail(request, error, *, tls=False, unrelated=False):
+        if trace := request.extensions.get("trace"):
+            await trace("connection.connect_tcp.started", {})
+            if tls:
+                await trace("connection.connect_tcp.complete", {})
+                await trace("connection.start_tls.started", {})
+            await trace("connection.start_tls.failed" if tls else "connection.connect_tcp.failed",
+                        {"exception": RuntimeError() if unrelated else error})
+        raise error
+    return fail

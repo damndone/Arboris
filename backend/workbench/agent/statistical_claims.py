@@ -135,7 +135,12 @@ def check_model_claims(provider: ModelClaimProvider, *, run_id: str, model_id: s
             InspectProjectModelCoefficientsRequest(run_ids=(run_id,), terms=terms),
         )
     except Exception as error:
-        model, reference, issue = None, None, 'provider_evidence_unavailable'
+        from ..services.results_service import VersionedResultReadError
+
+        cause = error.__cause__ or error
+        ambiguous = isinstance(cause, VersionedResultReadError) and cause.code == "MODEL_RESULT_ID_AMBIGUOUS"
+        model, reference = None, None
+        issue = "selected_model_ambiguous" if ambiguous else "provider_evidence_unavailable"
         provider_error = {'type': type(error).__name__, 'message': str(error)[:500]}
     else:
         model, reference, issue = _selected(output, run_id, model_id)

@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import json
 import pytest
 
-from tests.test_notebook_capability_binding import _service_with_catalog, _server_decision
+from tests.test_notebook_capability_binding import _service_with_catalog, _propose_registered
 from tests.test_capability_notebook_binding import _exploration_draft
 from tests.test_notebook_routes import make_project
-from workbench.agent.notebook.errors import OptionExecutionGatewayUnavailable, OptionRevisionStale
+from workbench.agent.notebook.errors import OptionRevisionStale
 from workbench.agent.notebook.capability_adapter import prepare_operation
 from workbench.capability_factory.notebook_bridge import NotebookExecutionDispatch
 from workbench.agent.operations import OperationRecordStore
@@ -17,13 +17,9 @@ from workbench.operation_approvals import OperationApprovalStore
 
 def _case(tmp_path, monkeypatch):
     project = make_project(tmp_path, name="project.alpha")
-    service, notebook, binding, _ = _service_with_catalog(project)
+    service, notebook, binding, _ = _service_with_catalog(project, operations=("fit", "summarize"))
     context = service.compile_context(notebook.notebook_id)
-    decision = _server_decision(service, notebook, context, option_id="opt_exploration",
-        decision_id="rec_exploration", batch_id="batch_exploration")
-    (revision,) = service.propose_batch(notebook.notebook_id, context=context,
-        drafts=[_exploration_draft(capability_id="capability.registered")],
-        batch_id=decision.batch_id, recommendation_decision=decision)
+    revision = _propose_registered(service, notebook, context, "exploration")
     service.record_decision(notebook.notebook_id, revision.option_id, decision="selected", actor="user")
     materialization = SimpleNamespace(materialization_id="mat", option_id=revision.option_id,
         option_revision=revision.option_revision, capability_resolution_binding_ref=binding.content_digest,
@@ -104,10 +100,18 @@ def test_capability_dispatch_uses_one_approval_and_restart_reads_original_receip
         changed = replace(draft.proposal, preconditions={
             **draft.proposal.preconditions, "source_fingerprint": "source-at-new-revision"
         })
-        service.revalidate_option(
-            notebook.notebook_id, revision.option_id, context=context,
-            draft=replace(draft, proposal=changed),
-        )
+        from workbench.agent.notebook.errors import OptionNotRevalidatable
+        from workbench.agent.notebook.store import StoredRevision
+
+        with pytest.raises(OptionNotRevalidatable):
+            service.revalidate_option(notebook.notebook_id, revision.option_id, context=context,
+                                      draft=replace(draft, proposal=changed))
+        historical = replace(revision, option_revision=2, supersedes_option_revision=1,
+                             lifecycle_status="executing")
+        service._append_revision(notebook.notebook_id, StoredRevision(
+            historical, changed, changed.canonical_hash(), capability_id=draft.capability_id,
+        ), context=context)
+        assert service.option_view(notebook.notebook_id, revision.option_id).current_revision == historical
     # A fresh controller recovers the actual persisted reply, without calling the gateway.
     from workbench.agent.orchestrator import WorkbenchOrchestrator
     restarted = WorkbenchOrchestrator(orchestrator.repository, orchestrator.events,
@@ -119,6 +123,94 @@ def test_capability_dispatch_uses_one_approval_and_restart_reads_original_receip
     assert recovered.outputs["capability_dispatch"] == dispatch.to_dict()
     assert recovered.execution["approval_id"] == approval_id
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("boundary", ["card", "dispatch"])
+def test_operation_version_is_part_of_reviewed_option_identity(tmp_path, monkeypatch, boundary):
+    from workbench.agent.notebook.agent_bridge import current_binding_context
+    from workbench.agent.notebook.capability_adapter import approved_option_revision
+
+    service, book, revision, _, calls = _case(tmp_path, monkeypatch)
+    _, record = prepare_operation(service, book.notebook_id, revision.option_id)
+    view = service.option_view(book.notebook_id, revision.option_id)
+    binding = {"notebook_id": book.notebook_id, "option_id": view.option_id,
+               "option_revision": revision.option_revision,
+               "typed_proposal_id": revision.typed_proposal_id,
+               "typed_proposal_revision": revision.typed_proposal_revision}
+
+    def check(operation):
+        if boundary == "card":
+            return current_binding_context(service, binding, operation)
+        return approved_option_revision(operation, view)
+
+    assert check(record)
+    with pytest.raises(OptionRevisionStale):
+        check(replace(record, operation_version="another"))
+    assert not calls
+
+
+def test_gateway_receipt_cannot_transition_a_concurrent_revalidation(tmp_path, monkeypatch):
+    service, book, revision, context, calls = _case(tmp_path, monkeypatch)
+    nb, key = book.notebook_id, revision.option_id
+    _, record = prepare_operation(service, nb, key)
+    dispatch = service.execution_gateway.dispatch
+
+    def replan(**kwargs):
+        reply = dispatch(**kwargs)
+        service.revalidate_option(nb, key, context=context,
+                                  draft=_exploration_draft(capability_id="capability.registered"))
+        return reply
+
+    monkeypatch.setattr(service.execution_gateway, "dispatch", replan)
+    reply = service.confirm_and_execute(nb, key, context=context, operation_record=record)
+    view = service.option_view(nb, key)
+    assert len(calls) == 1 and reply.status == "running"
+    assert view.current_revision.option_revision == 2
+    assert view.lifecycle_status == "materialized" and not view.executions
+    rows = [json.loads(line) for line in service.store._option_path(nb, key).read_text().splitlines()]
+    receipts = [r for r in rows if r["record_type"] == "capability_dispatch_receipt"]
+    assert [r["option_revision"] for r in receipts] == [1]
+
+
+def test_preparing_an_option_cannot_confirm_a_different_revision(tmp_path, monkeypatch):
+    from workbench.repository.proposals import ProposalStore
+    from workbench.agent.notebook.capability_adapter import capability_proposal_id
+
+    service, book, revision, _, calls = _case(tmp_path, monkeypatch)
+    nb, key = book.notebook_id, revision.option_id
+    typed = service.option_view(nb, key).current_stored_revision.proposal
+    store = ProposalStore(service.project_root / "workbench")
+    pid = capability_proposal_id(nb, key, revision)
+    store.create(session_id=f"agent_notebook_{nb}", chain_id=f"notebook:{nb}", proposal_id=pid,
+                 **vars(typed.request_for_revision(revision)))
+    store.revise(pid, base_revision=1, changes={"operation": "fit"})
+    with pytest.raises(OptionRevisionStale):
+        prepare_operation(service, nb, key)
+    assert store.latest_revision_status(pid)[1] == "pending"
+    assert not calls
+
+
+def test_revalidation_preserves_materialize_only(tmp_path, monkeypatch):
+    service, book, revision, context, calls = _case(tmp_path, monkeypatch)
+    nb, key = book.notebook_id, revision.option_id
+    path = service.store._option_path(nb, key)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[1]["revision"]["execution_modes"] = ["materialize_only"]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    updated = service.revalidate_option(nb, key, context=context,
+                                        draft=_exploration_draft(capability_id="capability.registered"))
+    assert updated.execution_modes == ("materialize_only",)
+    with pytest.raises(OptionRevisionStale):
+        prepare_operation(service, nb, key)
+    assert not calls
+
+
+def test_reviewed_fields_preserve_exact_column_identity():
+    typed = _exploration_draft(capability_id="capability.registered").proposal
+    typed = replace(typed, changes={"column": "café"})
+    request = typed.to_operation_request()
+    assert typed.matches_operation(request)
+    assert not typed.matches_operation(replace(request, changes={"column": "cafe\u0301"}))
 
 
 def test_revoked_capability_approval_does_not_materialize_or_dispatch(tmp_path, monkeypatch):

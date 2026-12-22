@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from itertools import combinations
 from typing import Any
 
 import numpy as np
@@ -22,7 +21,6 @@ from workbench.contracts.model.nonparametric import (
 from .common import (
     MAX_PERMUTATION_RESAMPLES,
     MIN_PERMUTATION_RESAMPLES,
-    NonparametricPackError,
     alpha_value,
     clean_1d,
     groups_clean,

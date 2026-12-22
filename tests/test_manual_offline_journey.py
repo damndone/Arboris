@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 import pandas as pd
 import pytest
 
+from tests.operation_request_fixtures import assert_status
+from tests.workflow_fixtures import workflow_step
 from tests.test_iv_gmm_pack import _iv_data
 from workbench.api_errors import register_error_handlers
 from workbench.lineage.upload_store import store_upload_bytes
@@ -36,49 +38,49 @@ def test_http_manual_recode_tests_iv_pca_and_report_without_provider(tmp_path, m
                           "endog": endog[:, 0], "z1": instruments[:, 0], "z2": instruments[:, 1]})
     upload = frame.to_csv(index=False).encode()
     uploaded = client.post("/uploads", data={"project_root": str(root)}, files={"file": ("iv.csv", upload, "text/csv")})
-    assert uploaded.status_code == 200, uploaded.text
+    assert_status(uploaded, 200)
     sha = uploaded.json()["sha256"]
     source = {"from_step": "recode", "output": "produced_dataset"}
     steps = [
-        {"step_id": "recode", "operation_id": "data.recode", "spec": {
+        workflow_step("recode", "data.recode", {
             "column": "x", "output": "group", "rules": [
-                {"from": {"low": -100, "high": 0}, "to": 0}, {"from": "else", "to": 1}]}},
-        {"step_id": "describe", "operation_id": "statistical.explore", "spec": {
-            "operation": "summarize", "selected_columns": ["y", "x"], "source": source}},
-        {"step_id": "ttest", "operation_id": "test.t_tests", "spec": {
-            "input_mode": "frame", "column_bindings": {"columns": ["y", "group"]}, "options": {}, "source": source}},
-        {"step_id": "iv", "operation_id": "model.genesis", "spec": {
+                {"from": {"low": -100, "high": 0}, "to": 0}, {"from": "else", "to": 1}]}),
+        workflow_step("describe", "statistical.explore", {
+            "operation": "summarize", "selected_columns": ["y", "x"], "source": source}),
+        workflow_step("ttest", "test.t_tests", {
+            "input_mode": "frame", "column_bindings": {"columns": ["y", "group"]}, "options": {}, "source": source}),
+        workflow_step("iv", "model.genesis", {
             "model_family": "iv_2sls", "iv_endog": ["endog"], "iv_instruments": ["z1", "z2"],
-            "branches": [{"branch_id": "iv", "outcome": "y", "predictors": ["x"]}], "source": source}},
-        {"step_id": "weak", "operation_id": "iv.weak_instruments", "spec": {
+            "branches": [{"branch_id": "iv", "outcome": "y", "predictors": ["x"]}], "source": source}),
+        workflow_step("weak", "iv.weak_instruments", {
             "input_mode": "typed", "column_bindings": {"outcome": "y", "exog": ["const", "x"],
-                "endog": ["endog"], "instruments": ["z1", "z2"]}, "options": {}, "source": source}},
-        {"step_id": "pca", "operation_id": "multivariate.pca", "spec": {
+                "endog": ["endog"], "instruments": ["z1", "z2"]}, "options": {}, "source": source}),
+        workflow_step("pca", "multivariate.pca", {
             "input_mode": "frame", "column_bindings": {"columns": ["x", "endog", "z1"]},
             "options": {"matrix": "correlation", "component_selection": "all", "include_scores": False,
-                        "max_score_rows": 100}, "source": source}},
-        {"step_id": "wald", "operation_id": "postestimation.wald", "spec": {
-            "model_ref": "step:iv:iv", "constraints": [{"terms": {"endog": 1}, "value": 0}]}},
+                        "max_score_rows": 100}, "source": source}),
+        workflow_step("wald", "postestimation.wald", {
+            "model_ref": "step:iv:iv", "constraints": [{"terms": {"endog": 1}, "value": 0}]}),
     ]
     assert all(step["operation_id"] in WORKFLOW_STEP_SPEC_CONTRACTS for step in steps)
     params = {"project_root": str(root)}
     catalog = client.get("/operations", params={**params, "target": json.dumps({
         "kind": "upload", "upload_sha256": sha, "filename": "iv.csv"})})
-    assert catalog.status_code == 200, catalog.text
+    assert_status(catalog, 200)
     entries = {item["id"]: item for item in catalog.json()["operations"]}
     assert all(entries[step["operation_id"]]["execution"]["kind"] == "workflow" for step in steps)
 
     preview_response = client.post("/operations/run", params=params, json={
         "mode": "preview", "request_id": "offline-journey", "target": {
             "kind": "upload", "upload_sha256": sha, "filename": "iv.csv"}, "steps": steps})
-    assert preview_response.status_code == 200, preview_response.text
+    assert_status(preview_response, 200)
     preview = preview_response.json()
     assert preview["status"] == "awaiting_confirmation"
     assert not list((root / "runs").iterdir())
     confirmation = {"mode": "confirm", "request_id": preview["request_id"],
                     "preview_id": preview["preview_id"], "fingerprint": preview["fingerprint"]}
     response = client.post("/operations/run", params=params, json=confirmation)
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     executed = response.json()
     assert executed["status"] == "completed", executed
     by_step = {step["step_id"]: step for step in executed["steps"]}
@@ -118,10 +120,20 @@ def test_http_manual_recode_tests_iv_pca_and_report_without_provider(tmp_path, m
     assert "iv" in str(model.get("model_type") or model.get("model"))
     model_catalog = client.get("/operations", params={**params, "target": json.dumps({
         "kind": "model_node", "run_id": model_run, "node_id": f"model:{model['model_id']}"})})
-    assert model_catalog.status_code == 200, model_catalog.text
+    assert_status(model_catalog, 200)
     model_entries = {item["id"]: item for item in model_catalog.json()["operations"]}
     assert model_entries["postestimation.wald"]["availability"]["status"] == "needs_parameters"
-    assert model_entries["postestimation.lr"]["availability"]["reason_code"] == "INTERFACE_UNAVAILABLE"
+    refusal = model_entries["postestimation.lr"]["availability"]
+    assert refusal["reason_code"] == "INTERFACE_UNAVAILABLE"
+    from types import SimpleNamespace
+    from workbench.services.operation_catalog import check_workflow_inputs
+
+    checks = []
+    step = SimpleNamespace(step_id="compare", operation_id="postestimation.lr", depends_on=(),
+                           spec={"model_ref": f"model:{model['model_id']}", "restricted_model_ref": "step:prev:small"})
+    check_workflow_inputs([step], None, checks, project_root=root, target={"run_id": model_run})
+    assert [(c["status"], c["code"], c["message"]) for c in checks] == [
+        ("blocked", refusal["reason_code"], refusal["message"])]
 
     # A model dependency follows the fitted model's evidence, not the data
     # frame consumed by recode/IV. No second request or guessed model id.
@@ -148,7 +160,7 @@ def test_http_manual_recode_tests_iv_pca_and_report_without_provider(tmp_path, m
     # Registered workflow evidence is projected at its owning source run. A
     # model-child draft separately exposes the fitted IV coefficient evidence.
     draft_response = client.get(f"/runs/{source_run}/manual-reports/draft", params=params)
-    assert draft_response.status_code == 200, draft_response.text
+    assert_status(draft_response, 200)
     draft = draft_response.json()
     assert client.get(f"/runs/{source_run}/manual-reports/draft", params=params).json() == draft
     selected = []
@@ -162,7 +174,7 @@ def test_http_manual_recode_tests_iv_pca_and_report_without_provider(tmp_path, m
         assert numeric and all(actual_numbers[fact["field"]] == fact["value"] for fact in numeric)
         selected.extend(facts)
     model_draft = client.get(f"/runs/{model_run}/manual-reports/draft", params=params)
-    assert model_draft.status_code == 200, model_draft.text
+    assert_status(model_draft, 200)
     wald_ref, wald_result = evidence["wald"]
     wald_facts = [fact for fact in draft["facts"] if wald_ref["artifact_id"] in fact["source"]["artifact_ids"]]
     assert wald_facts and all(fact["source"]["run_id"] == source_run for fact in wald_facts)
@@ -181,14 +193,14 @@ def test_http_manual_recode_tests_iv_pca_and_report_without_provider(tmp_path, m
                 fact["id"] for fact in selected if isinstance(fact["value"], float)),
             "fact_ids": [fact["id"] for fact in selected], "figure_ids": []}
     saved = client.post(f"/runs/{source_run}/manual-reports", params=params, json=save)
-    assert saved.status_code == 200, saved.text
+    assert_status(saved, 200)
     record = saved.json()["record"]
     assert record["author"] == "user" and record["draft_origin"] == "deterministic"
     assert {fact["id"]: fact for fact in record["facts"]} == {fact["id"]: fact for fact in selected}
     history = client.get(f"/runs/{source_run}/manual-reports", params=params)
     assert history.status_code == 200 and history.json()["reports"] == [record]
     exported = client.get(f"/runs/{source_run}/manual-reports/{save['id']}/export", params={**params, "format": "html"})
-    assert exported.status_code == 200, exported.text
+    assert_status(exported, 200)
     assert "User interpretation" in exported.text and "Evidence behind the numbers" in exported.text
     assert any(str(fact["value"]) in exported.text for fact in selected if isinstance(fact["value"], float))
     # A second immutable, run-bound report preserves fitted IV coefficient
@@ -201,7 +213,7 @@ def test_http_manual_recode_tests_iv_pca_and_report_without_provider(tmp_path, m
                   "text": "User interpretation of the IV coefficients.",
                   "fact_ids": [fact["id"] for fact in model_facts]}
     model_saved = client.post(f"/runs/{model_run}/manual-reports", params=params, json=model_save)
-    assert model_saved.status_code == 200, model_saved.text
+    assert_status(model_saved, 200)
     assert {fact["id"]: fact for fact in model_saved.json()["record"]["facts"]} == {fact["id"]: fact for fact in model_facts}
     model_export = client.get(f"/runs/{model_run}/manual-reports/{model_save['id']}/export", params={**params, "format": "html"})
     assert model_export.status_code == 200 and "Evidence behind the numbers" in model_export.text
@@ -229,14 +241,14 @@ def test_http_genesis_accepts_verified_cleaned_parquet_without_public_upload_exp
     response = client.post("/operations/run", params=params, json={
         "mode": "preview", "request_id": "cleaned-parquet", "target": {
             "kind": "dataset_node", "run_id": run_id, "node_id": "stage:cleaned", "artifact_id": "cleaned_dataset"},
-        "steps": [{"step_id": "fit", "operation_id": "model.genesis", "spec": {
-            "model_family": "ols", "branches": [{"branch_id": "base", "outcome": "y", "predictors": ["x1", "x2"]}]}}]})
-    assert response.status_code == 200, response.text
+        "steps": [workflow_step("fit", "model.genesis", {
+            "model_family": "ols", "branches": [{"branch_id": "base", "outcome": "y", "predictors": ["x1", "x2"]}]})]})
+    assert_status(response, 200)
     preview = response.json()
     response = client.post("/operations/run", params=params, json={
         "mode": "confirm", "request_id": preview["request_id"],
         "preview_id": preview["preview_id"], "fingerprint": preview["fingerprint"]})
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     result = response.json()
     assert result["status"] == "completed", result
     child = next(ref["run_id"] for ref in result["steps"][0]["artifact_refs"] if ref["run_id"] != run_id)

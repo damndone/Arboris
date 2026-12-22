@@ -1,0 +1,2364 @@
+{
+ "handoff_id": "2026-11-20-v1.9.2-codex",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "readme": "docs/superpowers/handoffs/2026-11-20-v1.9.2-codex-handoff.md",
+ "integration_branch": "workbench-v1.9.2",
+ "lane_branch_pattern": "v192/<lane>",
+ "max_concurrent_lanes": 6,
+ "forbidden_paths": [
+  "AGENTS.md",
+  "pyproject.toml",
+  "constraints/*",
+  "frontend/package.json",
+  "frontend/package-lock.json",
+  "scripts/agent_eval/tasks.py",
+  "scripts/agent_eval/dgps.py",
+  "scripts/agent_eval/heldout.py",
+  "scripts/agent_eval/external.py",
+  "scripts/agent_eval/judge.py",
+  "scripts/agent_eval/runner.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "scripts/check_native_dependencies.py",
+  "tests/test_check_native_dependencies.py",
+  "docs/superpowers/handoffs/2026-11-20-v1.9.2-codex-handoff.md",
+  "docs/superpowers/handoffs/2026-11-20-v1.9.2-approved-crates.json",
+  "docs/superpowers/objectives/*",
+  "docs/superpowers/plans/2026-11-20-v1.9.1-release-rules.md",
+  "docs/superpowers/evaluations/2026-11-10-v1.9.1-m0.5-thresholds.md",
+  "docs/superpowers/evaluations/2026-11-10-v1.9.1-m5-efficient-design.md"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "K01",
+   "priority": "P0",
+   "lane": "K",
+   "title": "Coordinate lanes, integrate, regenerate shared generated files, keep progress",
+   "objective_items": [
+    "all"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "frontend/src/generated/*",
+    "docs/manual/*",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-integration-*",
+    "scripts/handoff_relog.py",
+    "tests/test_handoff_relog.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "lint",
+     "suggested_command": ".venv/bin/python scripts/lint_rules.py",
+     "must_match": "\\b0 violations"
+    },
+    {
+     "kind": "log",
+     "name": "api-types",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python scripts/generate_api_types.py --check"
+    },
+    {
+     "kind": "log",
+     "name": "manual",
+     "suggested_command": "sh -c 'PYTHONPATH=backend:scripts .venv/bin/python scripts/generate_manual_reference.py && git diff --exit-code -- docs/manual'"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "A01",
+   "priority": "P0",
+   "lane": "AE",
+   "title": "Failure classification, request-body profile and fixed 10-position replay set from the v1.9.1 sentinel",
+   "objective_items": [
+    "A0.1",
+    "A0.2",
+    "A0.3"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "scripts/agent_eval/*",
+    "scripts/agent_eval_v192_*",
+    "tests/test_v192_eval_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a0-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a4-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a01-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_eval_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-a0-failures.md",
+     "why": "A0.1-A0.3 report"
+    }
+   ]
+  },
+  {
+   "id": "A02",
+   "priority": "P1",
+   "lane": "AE",
+   "title": "Concurrency pilot: 4 positions under the shared pace on the free NVIDIA route",
+   "objective_items": [
+    "A0.4"
+   ],
+   "depends_on": [
+    "A01"
+   ],
+   "allowed_paths": [
+    "scripts/agent_eval/*",
+    "scripts/agent_eval_v192_*",
+    "tests/test_v192_eval_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a0-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a4-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-a0-concurrency.md",
+     "why": "request latency and 429 before/after"
+    }
+   ]
+  },
+  {
+   "id": "A03",
+   "priority": "P0",
+   "lane": "AE",
+   "title": "Generic-agent baseline (same model, Python sandbox) on 21 dev tasks + QRData 55; propose A-line targets",
+   "objective_items": [
+    "A0.5",
+    "A0.6"
+   ],
+   "depends_on": [
+    "A02"
+   ],
+   "allowed_paths": [
+    "scripts/agent_eval/*",
+    "scripts/agent_eval_v192_*",
+    "tests/test_v192_eval_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a0-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a4-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a03-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_eval_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-a0-generic-baseline.md",
+     "why": "baseline and proposed targets"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl",
+     "why": "user approval of the A-line targets is recorded"
+    }
+   ],
+   "user_gate": "A0.6 targets need the user's approval before A04"
+  },
+  {
+   "id": "A11",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Server-side proposal binding to the open plan step; model no longer passes proposal_ref",
+   "objective_items": [
+    "A1.1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a11-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_binding*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A12",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Playbook chains expanded and executed by the server; one card for a chain in Ask, straight run in Auto",
+   "objective_items": [
+    "A1.2"
+   ],
+   "depends_on": [
+    "A11"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a12-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_chain*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A13",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Completion decided by the server; server-written completion line; report assembly when missing",
+   "objective_items": [
+    "A1.3"
+   ],
+   "depends_on": [
+    "A11"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a13-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_completion*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A14",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "First-turn prefetch: data profile, variable roles, panel/cluster structure, candidate designs",
+   "objective_items": [
+    "A1.4"
+   ],
+   "depends_on": [
+    "A11"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a14-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_prefetch*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A15",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Fix every refusal category from A01; one regression test per category",
+   "objective_items": [
+    "A1.5"
+   ],
+   "depends_on": [
+    "A01",
+    "A11"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a15-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_refusal*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A16",
+   "priority": "P0",
+   "lane": "AL",
+   "title": "Smaller requests: tools on demand, growing state after the cache prefix, large results by reference",
+   "objective_items": [
+    "A1.6"
+   ],
+   "depends_on": [
+    "A01"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a16-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_request*.py tests/agent",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A17",
+   "priority": "P2",
+   "lane": "AL",
+   "title": "Per-step reasoning effort trial (paired sentinel); adopt only if accuracy holds and time drops",
+   "objective_items": [
+    "A1.7"
+   ],
+   "depends_on": [
+    "A16"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-agent-reasoning-trial.md",
+     "why": "paired comparison and decision"
+    }
+   ]
+  },
+  {
+   "id": "A18",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "Backend for natural-language plan edits and starter research questions",
+   "objective_items": [
+    "A3.2",
+    "A3.4"
+   ],
+   "depends_on": [
+    "A12"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a18-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_planedit*.py tests/test_v192_agent_starter*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A22",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "Inference options, defaults and refusal reasons in the Agent protocol",
+   "objective_items": [
+    "A2.2"
+   ],
+   "depends_on": [
+    "B31"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a22-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_inference*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A23",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "Conclusion wording bound to the sensitivity results",
+   "objective_items": [
+    "A2.3"
+   ],
+   "depends_on": [
+    "E01",
+    "A13"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a23-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_conclusion*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A24",
+   "priority": "P1",
+   "lane": "AL",
+   "title": "Reviewer sub-agent as the Auto completion gate; ablation",
+   "objective_items": [
+    "A2.4"
+   ],
+   "depends_on": [
+    "A13"
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/analysis_loop/*",
+    "backend/workbench/orchestrator/*",
+    "backend/workbench/operation_approvals.py",
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/cli_agent.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/llm/*",
+    "tests/agent/*",
+    "tests/test_agent_*",
+    "tests/test_v192_agent_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-agent-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a24-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_agent_reviewer*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A21",
+   "priority": "P0",
+   "lane": "AD",
+   "title": "Design advisor: candidate families, assumptions and checks from the data structure",
+   "objective_items": [
+    "A2.1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/design_advisor/*",
+    "tests/test_v192_advisor_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-advisor-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a21-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_advisor_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "A31",
+   "priority": "P1",
+   "lane": "AU",
+   "title": "Shift+Tab mode switch and per-project remembered mode",
+   "objective_items": [
+    "A3.1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "frontend/src/workbench/agent/*",
+    "frontend/src/workbench/keyboard*",
+    "frontend/src/workbench/useGlobalShortcuts*",
+    "frontend/src/api.ts",
+    "frontend/src/api.test.ts",
+    "frontend/src/workbench/views/*",
+    "frontend/src/workbench/panels/*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-ui-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a31-vitest",
+     "suggested_command": "npm --prefix frontend run test -- src/workbench/agent",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    },
+    {
+     "kind": "log",
+     "name": "a31-tsc",
+     "suggested_command": "npm --prefix frontend run typecheck"
+    }
+   ]
+  },
+  {
+   "id": "A33",
+   "priority": "P1",
+   "lane": "AU",
+   "title": "Step timeline with status, elapsed and remaining time; plain-language errors for every refusal category",
+   "objective_items": [
+    "A3.3",
+    "A3.5"
+   ],
+   "depends_on": [
+    "A15"
+   ],
+   "allowed_paths": [
+    "frontend/src/workbench/agent/*",
+    "frontend/src/workbench/keyboard*",
+    "frontend/src/workbench/useGlobalShortcuts*",
+    "frontend/src/api.ts",
+    "frontend/src/api.test.ts",
+    "frontend/src/workbench/views/*",
+    "frontend/src/workbench/panels/*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-ui-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a33-vitest",
+     "suggested_command": "npm --prefix frontend run test -- src/workbench/agent",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    }
+   ]
+  },
+  {
+   "id": "A34",
+   "priority": "P2",
+   "lane": "AU",
+   "title": "UI for natural-language plan edits (as a plan diff) and starter questions after upload",
+   "objective_items": [
+    "A3.2",
+    "A3.4"
+   ],
+   "depends_on": [
+    "A18"
+   ],
+   "allowed_paths": [
+    "frontend/src/workbench/agent/*",
+    "frontend/src/workbench/keyboard*",
+    "frontend/src/workbench/useGlobalShortcuts*",
+    "frontend/src/api.ts",
+    "frontend/src/api.test.ts",
+    "frontend/src/workbench/views/*",
+    "frontend/src/workbench/panels/*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-ui-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "a34-vitest",
+     "suggested_command": "npm --prefix frontend run test -- src/workbench/agent",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    }
+   ]
+  },
+  {
+   "id": "B33",
+   "priority": "P1",
+   "lane": "AU",
+   "title": "Inference option vocabulary, default explanations, refusal reasons, version display and switch-back",
+   "objective_items": [
+    "B3.3"
+   ],
+   "depends_on": [
+    "B31"
+   ],
+   "allowed_paths": [
+    "frontend/src/workbench/agent/*",
+    "frontend/src/workbench/keyboard*",
+    "frontend/src/workbench/useGlobalShortcuts*",
+    "frontend/src/api.ts",
+    "frontend/src/api.test.ts",
+    "frontend/src/workbench/views/*",
+    "frontend/src/workbench/panels/*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-ui-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b33-vitest",
+     "suggested_command": "npm --prefix frontend run test -- src/workbench",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    }
+   ]
+  },
+  {
+   "id": "B01",
+   "priority": "P0",
+   "lane": "BS",
+   "title": "Methods and formulas for every estimator and covariance (sources cited)",
+   "objective_items": [
+    "B0.1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "docs/superpowers/specs/2026-1*-v1.9.2-inference-*",
+    "scripts/inference_sim/*",
+    "tests/test_v192_infsim_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-sim-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/specs/2026-11-2*-v1.9.2-inference-methods-and-formulas.md",
+     "why": "B0.1"
+    }
+   ]
+  },
+  {
+   "id": "B02",
+   "priority": "P0",
+   "lane": "BS",
+   "title": "ADEMP simulation design, code and runs; per-family default policy table confirmed or overturned by it",
+   "objective_items": [
+    "B0.2",
+    "B0.3"
+   ],
+   "depends_on": [
+    "B01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/specs/2026-1*-v1.9.2-inference-*",
+    "scripts/inference_sim/*",
+    "tests/test_v192_infsim_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-sim-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b02-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_infsim_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/specs/2026-11-2*-v1.9.2-inference-policy-table.md",
+     "why": "B0.2"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-inference-sim-results.md",
+     "why": "B0.3"
+    }
+   ]
+  },
+  {
+   "id": "B04",
+   "priority": "P0",
+   "lane": "BS",
+   "title": "Inference acceptance thresholds proposed; user approval recorded",
+   "objective_items": [
+    "B0.4"
+   ],
+   "depends_on": [
+    "B02"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/specs/2026-1*-v1.9.2-inference-*",
+    "scripts/inference_sim/*",
+    "tests/test_v192_infsim_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-sim-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/specs/2026-11-2*-v1.9.2-inference-thresholds.md",
+     "why": "B0.4"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl",
+     "why": "user approval of policy table and thresholds"
+    }
+   ],
+   "user_gate": "B1-B3 implementation waits for this approval"
+  },
+  {
+   "id": "B11",
+   "priority": "P0",
+   "lane": "BE",
+   "title": "Rust sandwich engine: HC0-HC3, CR1-CR3, BM/Satterthwaite df, HAC; QR/SVD stability",
+   "objective_items": [
+    "B1.1",
+    "B1.3"
+   ],
+   "depends_on": [
+    "B04"
+   ],
+   "allowed_paths": [
+    "native/inference/*",
+    "backend/workbench/inference/*",
+    "tests/test_v192_inference_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-validation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b11-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_inference_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ],
+   "note": "Needs only the v2 interface spec that R04 writes first (docs/superpowers/specs/2026-1*-v1.9.2-engine-v2-interface.md), not all of R04."
+  },
+  {
+   "id": "B12",
+   "priority": "P0",
+   "lane": "BE",
+   "title": "Diagnostics in the envelope (G, G*, leverage, singletons, condition number, rank); FE leverage definitions",
+   "objective_items": [
+    "B1.2",
+    "B1.4"
+   ],
+   "depends_on": [
+    "B11"
+   ],
+   "allowed_paths": [
+    "native/inference/*",
+    "backend/workbench/inference/*",
+    "tests/test_v192_inference_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-validation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b12-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_inference_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "B21",
+   "priority": "P0",
+   "lane": "BE",
+   "title": "Wild and wild-cluster bootstrap (Rademacher, Webb, full enumeration for small G, recorded RNG)",
+   "objective_items": [
+    "B2.1"
+   ],
+   "depends_on": [
+    "B11"
+   ],
+   "allowed_paths": [
+    "native/inference/*",
+    "backend/workbench/inference/*",
+    "tests/test_v192_inference_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-validation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b21-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_inference_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "B22",
+   "priority": "P0",
+   "lane": "BE",
+   "title": "IV effective F and tF; AR sets kept from v1.9.1",
+   "objective_items": [
+    "B2.2"
+   ],
+   "depends_on": [
+    "B11"
+   ],
+   "allowed_paths": [
+    "native/inference/*",
+    "backend/workbench/inference/*",
+    "tests/test_v192_inference_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-inference-validation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b22-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_inference_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "R00",
+   "priority": "P0",
+   "lane": "RP",
+   "title": "Profile every computation module; migration list (what stays in Python and why); proposed v2 performance targets",
+   "objective_items": [
+    "R0"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "scripts/perf_v192_*",
+    "scripts/perf_*.py",
+    "scripts/gate.sh",
+    "scripts/gate_metrics.py",
+    "scripts/evidence_identity.py",
+    "tests/test_gate_*",
+    "tests/test_perf_*",
+    "tests/test_evidence_identity.py",
+    "tests/test_v192_perf_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-profile-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-resource-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-11-2*-v1.9.2-profile-migration.md",
+     "why": "R0"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl",
+     "why": "user review of the migration list and targets"
+    }
+   ],
+   "user_gate": "the user reviews the list and targets"
+  },
+  {
+   "id": "C01",
+   "priority": "P1",
+   "lane": "RP",
+   "title": "Deterministic resource gates: allocation peak (tracemalloc / native) and bytes written per run",
+   "objective_items": [
+    "C1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "scripts/perf_v192_*",
+    "scripts/perf_*.py",
+    "scripts/gate.sh",
+    "scripts/gate_metrics.py",
+    "scripts/evidence_identity.py",
+    "tests/test_gate_*",
+    "tests/test_perf_*",
+    "tests/test_evidence_identity.py",
+    "tests/test_v192_perf_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-profile-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-resource-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "c01-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_gate_*.py tests/test_perf_*.py tests/test_v192_perf_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "R01",
+   "priority": "P0",
+   "lane": "RD",
+   "title": "Rust columnar data core: CSV/Parquet/DTA/SAV read and write, sample fingerprints, type and missing semantics",
+   "objective_items": [
+    "R1"
+   ],
+   "depends_on": [
+    "R00"
+   ],
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "backend/workbench/tabular_io.py",
+    "backend/workbench/ingestion.py",
+    "backend/workbench/export_writers.py",
+    "backend/workbench/exports.py",
+    "backend/workbench/services/data_export.py",
+    "backend/workbench/data_operations/*",
+    "backend/workbench/data_operation_*.py",
+    "backend/workbench/merge.py",
+    "backend/workbench/cleaning.py",
+    "backend/workbench/analysis_loop/fingerprints.py",
+    "backend/workbench/native_io.py",
+    "tests/test_v192_data_*",
+    "tests/test_data_operation*",
+    "tests/test_tabular*",
+    "tests/test_ingestion*",
+    "tests/test_export*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-data-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r01-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_data_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "R02",
+   "priority": "P0",
+   "lane": "RD",
+   "title": "Rust data operations: filter, transform, group, merge, reshape, dedupe, sort",
+   "objective_items": [
+    "R2"
+   ],
+   "depends_on": [
+    "R01"
+   ],
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "backend/workbench/tabular_io.py",
+    "backend/workbench/ingestion.py",
+    "backend/workbench/export_writers.py",
+    "backend/workbench/exports.py",
+    "backend/workbench/services/data_export.py",
+    "backend/workbench/data_operations/*",
+    "backend/workbench/data_operation_*.py",
+    "backend/workbench/merge.py",
+    "backend/workbench/cleaning.py",
+    "backend/workbench/analysis_loop/fingerprints.py",
+    "backend/workbench/native_io.py",
+    "tests/test_v192_data_*",
+    "tests/test_data_operation*",
+    "tests/test_tabular*",
+    "tests/test_ingestion*",
+    "tests/test_export*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-data-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r02-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_data_*.py tests/test_data_operation*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "E04",
+   "priority": "P2",
+   "lane": "RD",
+   "title": "Out-of-core import, cleaning and OLS/FE for 1e7-1e9 rows; scale curves",
+   "objective_items": [
+    "E4"
+   ],
+   "depends_on": [
+    "R02",
+    "R04"
+   ],
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "backend/workbench/tabular_io.py",
+    "backend/workbench/ingestion.py",
+    "backend/workbench/export_writers.py",
+    "backend/workbench/exports.py",
+    "backend/workbench/services/data_export.py",
+    "backend/workbench/data_operations/*",
+    "backend/workbench/data_operation_*.py",
+    "backend/workbench/merge.py",
+    "backend/workbench/cleaning.py",
+    "backend/workbench/analysis_loop/fingerprints.py",
+    "backend/workbench/native_io.py",
+    "tests/test_v192_data_*",
+    "tests/test_data_operation*",
+    "tests/test_tabular*",
+    "tests/test_ingestion*",
+    "tests/test_export*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-data-*",
+    "native/estimation/*",
+    "backend/workbench/estimation_v2/*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "e04-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_data_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-data-scale-curves.md",
+     "why": "scale curves"
+    }
+   ]
+  },
+  {
+   "id": "R03",
+   "priority": "P1",
+   "lane": "RS",
+   "title": "Rust descriptive statistics and tests (summarize, quantiles, correlations, t/Welch/ANOVA/MWU/Kruskal/chi-square)",
+   "objective_items": [
+    "R3"
+   ],
+   "depends_on": [
+    "R00"
+   ],
+   "allowed_paths": [
+    "native/stats_core/*",
+    "backend/workbench/stats_v2/*",
+    "backend/workbench/statistical_test*.py",
+    "backend/workbench/statistical_exploration*.py",
+    "tests/test_statistical_*",
+    "tests/test_v192_stats_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-stats-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r03-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_stats_*.py tests/test_statistical_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "R04",
+   "priority": "P0",
+   "lane": "RE",
+   "title": "Rust core estimators: OLS/WLS, multi-way FE demeaning, IV/2SLS, GLM (logit/probit/Poisson/NB); v2 interface spec first",
+   "objective_items": [
+    "R4"
+   ],
+   "depends_on": [
+    "R00"
+   ],
+   "allowed_paths": [
+    "native/estimation/*",
+    "backend/workbench/estimation_v2/*",
+    "tests/test_v192_estimation_*",
+    "docs/superpowers/specs/2026-1*-v1.9.2-engine-v2-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-estimation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r04-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_estimation_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "R05",
+   "priority": "P2",
+   "lane": "RE",
+   "title": "Rust remaining families: DID family, Cox, ordinal/multinomial logit, quantile, LMM, survey",
+   "objective_items": [
+    "R5"
+   ],
+   "depends_on": [
+    "R04"
+   ],
+   "allowed_paths": [
+    "native/estimation/*",
+    "backend/workbench/estimation_v2/*",
+    "tests/test_v192_estimation_*",
+    "docs/superpowers/specs/2026-1*-v1.9.2-engine-v2-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-estimation-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r05-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_estimation_*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "R06",
+   "priority": "P0",
+   "lane": "RW",
+   "title": "Engine version and policy version in the result envelope; dispatch v1/v2; v1 golden zero-drift guard",
+   "objective_items": [
+    "R6"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "backend/workbench/contracts/model/*",
+    "backend/workbench/econometrics/*",
+    "backend/workbench/estimation_engine/*",
+    "backend/workbench/engine/*",
+    "backend/workbench/model_options.py",
+    "backend/workbench/postestimation/*",
+    "backend/workbench/services/*",
+    "backend/workbench/native_containment/*",
+    "tests/golden/*",
+    "tests/engine/*",
+    "tests/contracts/*",
+    "tests/test_v192_engine_*",
+    "tests/test_ols*",
+    "tests/test_panel*",
+    "tests/test_iv*",
+    "tests/test_did*",
+    "tests/test_glm*",
+    "tests/test_engine*",
+    "tests/test_estimation*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-engine-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "r06-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_engine_*.py tests/golden",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "C02",
+   "priority": "P1",
+   "lane": "RW",
+   "title": "Interruptible long computations: cancellable chunks or a controlled worker boundary",
+   "objective_items": [
+    "C2"
+   ],
+   "depends_on": [
+    "R06"
+   ],
+   "allowed_paths": [
+    "backend/workbench/contracts/model/*",
+    "backend/workbench/econometrics/*",
+    "backend/workbench/estimation_engine/*",
+    "backend/workbench/engine/*",
+    "backend/workbench/model_options.py",
+    "backend/workbench/postestimation/*",
+    "backend/workbench/services/*",
+    "backend/workbench/native_containment/*",
+    "tests/golden/*",
+    "tests/engine/*",
+    "tests/contracts/*",
+    "tests/test_v192_engine_*",
+    "tests/test_ols*",
+    "tests/test_panel*",
+    "tests/test_iv*",
+    "tests/test_did*",
+    "tests/test_glm*",
+    "tests/test_engine*",
+    "tests/test_estimation*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-engine-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "c02-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_engine_cancel*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "B31",
+   "priority": "P0",
+   "lane": "RW",
+   "title": "Per-family default policy wired with versions; covariance for the 16 families or documented refusal",
+   "objective_items": [
+    "B3.1"
+   ],
+   "depends_on": [
+    "B11",
+    "R06"
+   ],
+   "allowed_paths": [
+    "backend/workbench/contracts/model/*",
+    "backend/workbench/econometrics/*",
+    "backend/workbench/estimation_engine/*",
+    "backend/workbench/engine/*",
+    "backend/workbench/model_options.py",
+    "backend/workbench/postestimation/*",
+    "backend/workbench/services/*",
+    "backend/workbench/native_containment/*",
+    "tests/golden/*",
+    "tests/engine/*",
+    "tests/contracts/*",
+    "tests/test_v192_engine_*",
+    "tests/test_ols*",
+    "tests/test_panel*",
+    "tests/test_iv*",
+    "tests/test_did*",
+    "tests/test_glm*",
+    "tests/test_engine*",
+    "tests/test_estimation*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-engine-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b31-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_engine_*.py tests/golden",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "E01",
+   "priority": "P0",
+   "lane": "RX",
+   "title": "Omitted-variable sensitivity in every report: Cinelli-Hazlett, Oster delta, E-value",
+   "objective_items": [
+    "E1"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "native/sensitivity/*",
+    "backend/workbench/sensitivity/*",
+    "backend/workbench/replication/*",
+    "backend/workbench/script_export/*",
+    "backend/workbench/reporting.py",
+    "backend/workbench/report_*.py",
+    "backend/workbench/templates/*",
+    "backend/workbench/narrative/*",
+    "tests/test_v192_report_*",
+    "tests/test_script_export*",
+    "tests/test_report*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-report-*",
+    "docs/releases/v1.9.2-numeric-changelog.md"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "e01-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_report_sensitivity*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "E02",
+   "priority": "P2",
+   "lane": "RX",
+   "title": "One-click replication package with clean-directory self-check",
+   "objective_items": [
+    "E2"
+   ],
+   "depends_on": [],
+   "allowed_paths": [
+    "native/sensitivity/*",
+    "backend/workbench/sensitivity/*",
+    "backend/workbench/replication/*",
+    "backend/workbench/script_export/*",
+    "backend/workbench/reporting.py",
+    "backend/workbench/report_*.py",
+    "backend/workbench/templates/*",
+    "backend/workbench/narrative/*",
+    "tests/test_v192_report_*",
+    "tests/test_script_export*",
+    "tests/test_report*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-report-*",
+    "docs/releases/v1.9.2-numeric-changelog.md"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "e02-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_report_replication*.py tests/test_script_export*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    }
+   ]
+  },
+  {
+   "id": "B32",
+   "priority": "P0",
+   "lane": "RX",
+   "title": "Envelope versions in reports and exports; three-language export of the method; methods paragraph; numeric changelog",
+   "objective_items": [
+    "B3.2"
+   ],
+   "depends_on": [
+    "B31"
+   ],
+   "allowed_paths": [
+    "native/sensitivity/*",
+    "backend/workbench/sensitivity/*",
+    "backend/workbench/replication/*",
+    "backend/workbench/script_export/*",
+    "backend/workbench/reporting.py",
+    "backend/workbench/report_*.py",
+    "backend/workbench/templates/*",
+    "backend/workbench/narrative/*",
+    "tests/test_v192_report_*",
+    "tests/test_script_export*",
+    "tests/test_report*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-report-*",
+    "docs/releases/v1.9.2-numeric-changelog.md"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "b32-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_report_*.py tests/test_script_export*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/releases/v1.9.2-numeric-changelog.md",
+     "why": "numeric changelog"
+    }
+   ]
+  },
+  {
+   "id": "E03",
+   "priority": "P2",
+   "lane": "PW",
+   "title": "Simulation-based power and minimum detectable effect for any supported estimator",
+   "objective_items": [
+    "E3"
+   ],
+   "depends_on": [
+    "R04"
+   ],
+   "allowed_paths": [
+    "native/power_sim/*",
+    "backend/workbench/power_v2/*",
+    "tests/test_v192_power_*",
+    "tests/test_power*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-power-*",
+    "backend/workbench/contracts/model/power_analysis.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "e03-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_v192_power_*.py tests/test_power*.py",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py",
+     "why": "no Rust crate outside the user-approved list"
+    }
+   ]
+  },
+  {
+   "id": "D01",
+   "priority": "P0",
+   "lane": "K",
+   "title": "Freeze; all hard gates on a clean checkout of the freeze SHA (host gate in the host terminal)",
+   "objective_items": [
+    "D1"
+   ],
+   "depends_on": [
+    "K01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-freeze-*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "backend-full",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest -q -p no:cacheprovider tests",
+     "must_match": "\\b\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "log",
+     "name": "frontend-vitest",
+     "suggested_command": "npm --prefix frontend run test",
+     "must_match": "Tests\\s+\\d+ passed",
+     "must_not_match": "\\b\\d+ failed\\b"
+    },
+    {
+     "kind": "log",
+     "name": "frontend-tsc",
+     "suggested_command": "npm --prefix frontend run typecheck"
+    },
+    {
+     "kind": "log",
+     "name": "frontend-eslint",
+     "suggested_command": "npm --prefix frontend run lint"
+    },
+    {
+     "kind": "log",
+     "name": "lint",
+     "suggested_command": ".venv/bin/python scripts/lint_rules.py",
+     "must_match": "\\b0 violations"
+    },
+    {
+     "kind": "log",
+     "name": "structure",
+     "suggested_command": "sh -c 'PYTHONPATH=backend:scripts .venv/bin/python scripts/build_native.py --check && PYTHONPATH=backend:scripts .venv/bin/python scripts/generate_api_types.py --check && .venv/bin/python scripts/repo_evidence_budget.py && .venv/bin/python scripts/check_native_dependencies.py'"
+    },
+    {
+     "kind": "log",
+     "name": "devline",
+     "suggested_command": ".venv/bin/python scripts/devline_control.py verify --line v1-9-2",
+     "must_match": "manifest_sha256"
+    },
+    {
+     "kind": "log",
+     "name": "host-gate",
+     "suggested_command": "scripts/gate.sh --full   # host terminal only, nothing else running"
+    },
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-freeze-gates.md",
+     "why": "freeze SHA and gate results"
+    }
+   ]
+  },
+  {
+   "id": "D02",
+   "priority": "P0",
+   "lane": "K",
+   "title": "External validation report: NIST, mpmath, Stata/R, boottest, simulation, published tables, v2-v1 differences",
+   "objective_items": [
+    "D2"
+   ],
+   "depends_on": [
+    "D01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-external-validation*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-external-validation.md",
+     "why": "D2"
+    }
+   ]
+  },
+  {
+   "id": "D03",
+   "priority": "P0",
+   "lane": "K",
+   "title": "Formal Agent evaluation (M5 efficient design, 8 concurrent after the A02 pilot), stop early when a main gate cannot pass",
+   "objective_items": [
+    "D3"
+   ],
+   "depends_on": [
+    "D01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-formal-eval*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-formal-eval.md",
+     "why": "D3"
+    }
+   ],
+   "user_gate": "needs >= 25 GiB free disk; the user frees space first"
+  },
+  {
+   "id": "A04",
+   "priority": "P0",
+   "lane": "AE",
+   "title": "Same-task comparison at the freeze: Arboris Ask/Auto vs the generic agent, same model and grader",
+   "objective_items": [
+    "A4.1",
+    "D4"
+   ],
+   "depends_on": [
+    "D01",
+    "A03"
+   ],
+   "allowed_paths": [
+    "scripts/agent_eval/*",
+    "scripts/agent_eval_v192_*",
+    "tests/test_v192_eval_*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a0-*",
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-a4-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-a4-comparison.md",
+     "why": "D4 / A4.1"
+    }
+   ]
+  },
+  {
+   "id": "D05",
+   "priority": "P0",
+   "lane": "K",
+   "title": "Holdout 21 tasks, run once, last",
+   "objective_items": [
+    "D5"
+   ],
+   "depends_on": [
+    "D03",
+    "A04"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-holdout*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-holdout.md",
+     "why": "D5"
+    }
+   ],
+   "user_gate": "the user says go; heldout.py runs once"
+  },
+  {
+   "id": "D06",
+   "priority": "P1",
+   "lane": "K",
+   "title": "Browser acceptance scenarios (v1.9.1 three, B3.3 three, A3 items, OS notification)",
+   "objective_items": [
+    "D6"
+   ],
+   "depends_on": [
+    "D01"
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-1*-v1.9.2-browser-*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-1*-v1.9.2-browser-acceptance.md",
+     "why": "D6"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "K01": {
+   "status": "in_progress",
+   "commits": [
+    "bb17a94f",
+    "bf608d12",
+    "5bc6fb21",
+    "956f4af1",
+    "63ee3bab",
+    "5d8419b7",
+    "60367f31",
+    "5b0c352e",
+    "93c68d89",
+    "66f30c46",
+    "2c858fa8",
+    "b1c9d156",
+    "dcbcba91",
+    "660635e5",
+    "d55a1b1e",
+    "5407c1d4",
+    "c0c8321c",
+    "126fcbe4",
+    "055915e6"
+   ],
+   "notes": "第一波开工前冻结文件划分。以下均取 AL 任务 allowed_paths 与此分工的交集。AL-2 独占 backend/workbench/llm/* 以及 backend/workbench/agent/ 下的 protocol.py、instructions.py、model.py、compaction.py、context.py、context_compiler.py、context_tools.py、context_tools_support/*、initial_plan_facts.py、turn_messages.py、core_parts/turn_loop.py、tools.py、tool_batches.py、planning/corrections.py、planning/provider_contract.py、contract_help.py、operation_handlers/proposal_arguments.py、operation_schemas.py、p7_option_vocabularies.py、p7_request_declarations.py、新增 request_*.py/prefetch_*.py/refusal_*.py/inference_protocol*.py/conclusion_wording*.py。AL-2 新测试仅 tests/test_v192_agent_{request,prefetch,refusal,reasoning,inference,conclusion}*.py，文档仅 *-agent-{request,prefetch,refusal,reasoning,inference,conclusion}*。AL-1 独占 AL 其余允许的生产文件，包括 core_parts/finish.py、orchestration_tools.py、toolsets.py（工具注册及旧 proposal_ref 兼容）、plans.py、plan_control.py、plan_preflight.py、completion*.py、chains.py、report_reviews.py、http/* 及 analysis_loop/* 中除 fingerprints.py 外的文件；新测试仅 tests/test_v192_agent_{binding,completion,chain,reviewer,planedit,starter}*.py，文档仅 *-agent-{binding,completion,chain,reviewer,planedit,starter}*。两条车道默认以新增断言文件交付；已有测试文件暂不分配，需要时先由协调者按文件登记唯一作者及理由。共用文件的接口由产权车道修改，另一方通过协调者转交；fingerprints.py 始终归 RD。A16 先定位请求入口，等 A01 固定回放与分类就绪后才实施；A14/A15 等 A11。 六车道的逐树原生构建已验证（78 项）。冻结日志工具 scripts/handoff_relog.py 已有合成检出回归测试；冻结时再记录正式证据。 A16 分工补记（2026-11-20）：已核对 AL-1 的未提交和已提交改动均未触碰 backend/workbench/egress.py。该文件整份转由 AL-2 唯一写入，仅供 A16 为需要的新只读工具登记内容类别；原结果恢复时继续按原工具类别走发出前的检查，获批范围和外发规则沿用现行设置。 tests/test_agent_run_operation_model_schema.py 归 AL-1（A11），AL-2 不改此文件。 tests/test_agent_routes.py 唯一作者为 AL-2，仅维护 A16 新只读工具的路由声明断言。 三任务后 a823f806 完整后端运行得到 13825 通过、494 失败、6 个设置错误、64 跳过、1 项预期失败。原始日志、38 个失败文件的分类和候选/冻结对照均保留在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-a823f806-01。已暂停无关合并，优先修复。主机对照确认本轮沙箱还受 Stata locale、嵌套 containment 与 Notebook 本地偏好锁影响。两批 R06 和 A11 工具声明已快进，K 分别验证 140、98、48 项。DID 首次提交与重跑共享能力目录仍需处理。 89a88ca3 上常规完整后端第二次运行已启动，使用宿主、有效 locale 和测试私有偏好目录。七个原本失败的 Stata/R、混合效应模型、Notebook 和本地计算代表用例已用此条件通过。A02 中断已单独留证。 第二轮后端全套 89a88ca3 共 14336 通过、1 失败、61 跳过、1 预期失败，完整原始日志在 local/handoff/2026-11-20-v1.9.2-codex/K01/backend-89a88ca3-02；至 8165ddf1 后端、测试、脚本及前端无变更。唯一剩余失败是 DID 新建模型参数多出只供重跑的版本号。继续暂停无关合并。AE 已在真实请求门停，已按波次补入独立 AD。 tests/test_agent_plan_run.py 唯一作者为 AL-2，仅限 A14 已登记的 Ask 首轮断言。 cbd2f418 的完整后端测试 14419 通过，61 跳过、1 项预期失败。A16/A13/A14 消费端合入后纠正两个跨包私有导入并重生成工具手册。data_core 注册获具体批准；集成树已实际构建和测试。 集成提交 0d2bce08 常规后端全量 14741 通过、61 跳过、1 项预期失败。 tests/test_agent_request_budget.py 唯一作者 AL-2：仅使既有在途请求超时演练定位到实际已发送的 SSE 注释，不改变生产预算或未知用量停止断言。 9b7e27d9 的完整后端回归 14773 通过、1 失败、61 跳过、1 预期失败。唯一失败是锁监督的进程组探针返回 EPERM 时异常退出；锁文件修复及能力清单两条断言待授权，暂停后续快进。B12 c45dcadf、C01 9ccec008、A15 9fd07610、A12 155a381a 已有车道证据。 2026-11-22 磁盘治理见 integration-disk-recovery.md。已核验 109 份历史文件，按卷实测空间区分文件级节约，压缩前置空间检查及先记账后替换纳入 lint。 2026-11-27：修复经批准的进程锁和导出清单阻塞，按波次快进。五项改进的证据与缺口见 integration-loop.json。 90d45c1c 全量回归发现两项导出目录与入口覆盖问题，经批准在 e5dc86ce 修正，专项 108 项通过、2 项跳过。 已保留旧候选 0ed3dccf；两文件的内容修复对应 d44cab25，A12 为功能任务，R01/R06 为路径归属。 2026-11-27：恢复证据中零次重复必须是整数计数，两个未知处理结论须为布尔真。五问产品回归与三处进程中断已独立复验。 2026-11-28：With AI 期刊生成/修订使用 journal_full_v1；另设普通 Agent 对话，桌面和窄屏离线验收。 真实预算、同业对照、报告样例与架构体量见 2026-11-29-v1.9.2-integration-agent-readout.md。63ee3bab 全量 2 失败；7a502841 修复后全量 15017 通过/61 跳过/1 预期失败；f3385394 专项 89 通过。 2026-11-29：AL-2 按本轮 A14/A16 确认回执边界负责 egress.py 的定向权限复核；AL-1 负责 A13 完成提示。9f80ab3d 全量暴露旧适配器回放 1 失败；f79c8366 全量 15046 通过、61 跳过、1 预期失败。后续 A13 在 b3332cd9 专项集成 199 通过。报告、逐笔对账和最终终态见 integration-agent-readout。 本波单题真实 2ebef508 16/16 回执、0 未知、0 评分。冻结评分的系数恢复不能代替单位及有限差解释核验。完整对账、模型和报告实证见 integration-agent-readout。现有五问配对 lint 增加逐位置两臂布尔评分及准确率差复算。 上一次全量 6d1efcf5 是 15114 通过、1 失败（重复指定 Poisson 家族身份），R04/RW 改为使用注册契约。本波通过全量 15171 passed, 61 skipped, 1 xfailed, 1068 warnings in 1124.85s (0:18:44)，产品 SHA a20757c6。 8baa415b 之后的报告专项：80 passed, 1 warning in 5.96s。 本轮对 tests/test_agent_report_tools.py 登记唯一作者 AL-1，专为修正旧版本读者端无法显示 Markdown 表格时设定的整表拒绝。当前保存视图和 HTML 已能显示表；保留非法数值、错误标记与样本数核验，以公开 Agent 写入及实际表格导出验收。 全量 0d0643e5 的三个旧住房题回放失败后，tests/test_agent_paid_failure_replay.py 本次唯一作者为 AL-1；在原始题及输入不变的前提下，先验证新的本地澄清为零请求、零执行，再用明确标注的测试者来源解释进入原允许/拒绝路径，其余原审批断言保留。 报告拆分评估重算可复查、Agent 是否保存、真实任务是否交付。两笔已集成的历史提交 b55956dd 与 4a1aa505 漏共同署名，记录其 Codex 来源与完整测试，保留原始 SHA；后续本波候选在集成前逐笔核对 trailer。 合同交付波次 f51b5ca3 普通全量 15226 passed, 61 skipped, 1 xfailed。就诊的 goal 和 specific 属不同种子，按 SHA 独立核对；5 个 Ask 全属 Logit，面板 Auto 未混入。 2026-11-30 本地候选 3c8853e8 已完成一次普通 pytest 全量：15269 passed, 61 skipped, 1 xfailed, 1074 warnings in 1136.81s (0:18:56)。B32 已集成 9436a266 漏共同署名，保留原 SHA；在下一张候选 4228fc64 合并前，新增的 Git 尾注检查成功拦下同一失误，补署名后文件树一致。资源、R 参照、已评分为零的真实预算和两条报告路径见当日 integration-budget-to-report.md。 报告响应类型、浏览器、恢复及数值对照见 2026-12-01-v1.9.2-integration-report-delivery.md。普通后端 834037e4：15290 passed, 61 skipped, 1 xfailed, 1074 warnings in 1176.72s (0:19:36)。 已按用户单文件许可增加 scripts/run_local_demo.py（a792d5e5）并接入入门手册。发布上传草稿的生成类型与手册。八项分项结果、启动器故障验收、同题复算及普通集成测试见 2026-12-01-v1.9.2-integration-iv-demo.md。 按用户一次性批准，在共享结果页以可读表格显示四角色、HC0、联合 Wald 和未认证状态；同步能力可达计数、来源案例和使用手册。共享提交 c3af2559。验收见 2026-12-02-v1.9.2-integration-iv-first-stage.md。 两道原题、原权限、本次产品数值与冻结评分已对账，完整开发证据见 2026-12-02-v1.9.2-integration-qr-delivery.md。 在 QR368 的相同输入和权限下，把每期的非缺失结果分组汇总、构造乘积、OLS 纳入一张卡。核对四格样本及两种估计，实际一次确认、零催促。手册说明该路线。 本轮修复、模拟与真实评测区分、报告崩溃及全量复核记入 docs/superpowers/evaluations/2026-12-03-v1.9.2-integration-scientific-agent-reports.md。F01–F07 保留在独立 v192/f 验收点。",
+   "test_changes": [
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "为五位置已验证配对的旧正例加入两臂冻结布尔评分；新增拒绝缺失评分和不能由逐题重算的准确率差，保留请求与耗时检查。"
+    },
+    {
+     "path": "tests/test_capability_inventory.py",
+     "reason": "用户在本轮批准更新到 185/7/176/183/2/0 并精确绑定新增组合能力 iv.first_stage；继续校验两个豁免和零缺口。"
+    },
+    {
+     "path": "tests/test_workflow_seam.py",
+     "reason": "用户批准新增派生数据上拟合 IV 的第一阶段来源回归；同一案例测试实际写入的来源。"
+    },
+    {
+     "path": "frontend/src/workspace/result/PostEstimationResults.test.tsx",
+     "reason": "用户批准为默认折叠的第一阶段结果表增加 UI 验收，原 AR 展示断言继续运行。"
+    }
+   ]
+  },
+  "A01": {
+   "status": "in_progress",
+   "commits": [
+    "4253b2cf",
+    "8a6dcebb",
+    "52377f1f",
+    "7625ee84",
+    "d03f4a29",
+    "1b72589a",
+    "bc58cbd6",
+    "6e51e871",
+    "bcf1dcd1",
+    "024c8266"
+   ],
+   "notes": "已快进集成。55 个 QRData 位置、226 次工具调用和 26 次被拒逐条归因，固定 10 个离线位置共 163 次请求。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-a0-failures.md 与 -a0-replay.json。集成冒烟 16 项通过。A11 新项目全轨迹回放的旧提案引用映射待验证；原始回执完整，正式 log 在 D01 冻结后记。 2026-11-27：五个 Ask 已在独立产品 09d0c855 和冻结评分器 de0dfba3 上离线重放；101 次全部来自录带，四个位置有工具语义分歧。五份最小复现及邻例保存在 AE 的 a01-five-failure-handoff-6e51e871。新增回放长度、审批状态和执行结果差异检查。 原权限下两道研究题已有可复算的全链开发基线和配对，冻结数值得分与工作台交付完成分别核对。 同权限公开两题的修复前后已记录。真实 QR368 的第一次参数拒绝在已确认的会话和出站消息中定位；8 笔未交卷与离线 4 笔正确分列。",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_eval_compaction.py",
+     "reason": "Round start and end now share the fsynced file journal. Select the same per-file assertions by kind/status, inject source mutation on the verified tape event, and separately assert the round metrics, metadata and shared-block safeguards."
+    }
+   ]
+  },
+  "A11": {
+   "status": "in_progress",
+   "commits": [
+    "f25fe34f",
+    "13c772d0",
+    "7bf50550",
+    "eab4d40c",
+    "69114ad0",
+    "873f260f",
+    "76b52d8a",
+    "29a490e5"
+   ],
+   "notes": "已快进合入服务端提案绑定。集成冒烟 146 项通过，API 类型与手册重新生成后无差异。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-agent-binding.md。原状态下逐条重放 7 个历史被拒调用，7 个均得到对应指纹的 Ask 确认卡，执行数为零。三题完整回放均读完 45 个回复：原录制 9 次拒绝，v1.9.1 同口径回放与候选均 11 次拒绝，发生错误轨迹变化的题数分别为 1/3 与 3/3。AE 正在检验跨项目提案身份映射；整题绑定拒绝清零与冻结日志仍待核实。基线留在集成树 local/a11-baseline-de0dfba3-20261120，候选及逐调用回执在 AL-1 工作树。 13c772d0 恢复公开 update_plan 模式与注册器一致，旧参数仍可调用。车道 115、K 48 项通过。AE 后续配对重放已在车道恢复 v1.9.1 的 39/39 原工具结果及 19/19 引用，三个题的首个分歧均为旧拒绝得到正常 Ask 确认，分歧后两个引用未能唯一配对；待合入 A01 补交。 2026-11-27：open.r1 的旧提案不能替代当前提案；新项目确认卡与操作记录已核对。 2026-11-27：新增计划步骤可绑定本版本唯一已准备的工作流；离线产品复现从三次请求降到两次，确认前未执行。该修复晚于五问实测产品。 独立重估理由可精确绑定该模型并发起 Ask 确认；计划修正提示保留研究问题要求的尺度、单位及比较增量。 见 docs/superpowers/evaluations/2026-11-28-v1.9.2-integration-reader-and-ask.md。 2026-11-29：保存草稿即返回项目禁止的具体步骤、已有节点可执行的重估，保留逐操作审批。9311c875 原第 10 笔公开回放和分步验收见 integration-agent-readout。 同题第 3 笔保存的草稿错误地只含平均导数。原项目克隆重放后，模型下一笔实际 HTTP 报文同时显示项目禁用新建模型、可用重估和有限变化的依据与单位要求。 工资演示的已登记数据流程使用已检查的目标和类型化拟合参数。相同规格的审批与已执行回执的复用见 A12。",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_run_operation_model_schema.py",
+     "reason": "A11 明确把旧 proposal_ref 从模型可见声明移到服务端兼容校验。原测试要求两种声明对全部可调用分支逐字相同，并假设每个省略分支都有 operation_id；改为精确断言只有旧引用字段及其专用分支可省略，保留可调用操作的全部其余字段、操作集合和原有体积上限。"
+    }
+   ]
+  },
+  "A16": {
+   "status": "in_progress",
+   "commits": [
+    "bd40cba0",
+    "aaa08d02",
+    "9b7e27d9",
+    "14e562e8",
+    "737d6df7",
+    "8929fdc0",
+    "3f6dedbb",
+    "e9354c05",
+    "b977ca77",
+    "059a5cc0",
+    "f657d669",
+    "3b26d8e1",
+    "6d1efcf5",
+    "a20757c6",
+    "3c8853e8",
+    "9bf4ff8d",
+    "f9d657de",
+    "c1de53fd",
+    "0f0e1086",
+    "4b4f181c",
+    "9967520e",
+    "06168a24",
+    "0d0233c4",
+    "7c204019",
+    "5c7e0b16",
+    "02b1b5fb",
+    "d6611c9e",
+    "30cab866"
+   ],
+   "notes": "车道候选已完成，待后端集成回归修复后合入。10 个位置 163 个请求离线重放，候选比仅 A11 的同一批请求总字节减少 67.95%。5 个 Ask 位置的提示词估计中位数 362037。缓存率是真实线路评测的后续项目。 请求瘦身代码已合入，接受依据为固定回放的传输字节；真实新模型质量、token 与命中率待验。 旧磁带与非默认请求投影严格匹配专项已合入。 已修复 50ms 离线在途超时演练，用已读 SSE 注释确定触发时点，未改实际超时或用量规则；集成 97 项以及全量中的本例通过。 精简协议并保留七种操作声明，十位置163笔固定回放输入估计中位250692.5、未命中27893.5；真实缓存率未测。 见 docs/superpowers/evaluations/2026-11-28-v1.9.2-integration-reader-and-ask.md。 历史提示词按真实前缀恢复，旧数据 10 位 163 笔身份与字节一致。Google 兼容多轮工具签名在进程内模拟丢失；只做离线诊断，真实线路尚待验。 2026-11-29：在定向操作规格回执中列出实际公开的地址和前置条件字段；十位固定录带 163 笔仅 17 笔改变，首包不变，增量 +0.051%。恢复内部适配器原文后，163 笔外发与前一候选逐字节相同。 用原第 5、6 笔检查点验证紧邻的草稿编辑后保留已查重估地址。第 15、16 笔的恢复回合公开注册的完成证据子结构，原项目只修正字段即能保存同一 AME，完成门仍报告欠缺有限变化；163 笔离线录带中 13 笔恢复期各增加 2042 B，其余 150 笔及十个首包不变。 普通产品同一条未中断 Gemini 流式命令通过三笔离线 HTTP 及两批工具签名回传。换目的地或凭证后不给旧签名，跨重启未验，未花 Google 配额。163 笔固定真实 NVIDIA 历史重建前后字节与摘要完全相同。 2ebef508 原始 16 笔 HTTP 逐笔核对，缓存命中 162208/237646 输入 token；第 8–11 笔连续工具拒绝消耗 62319 输入。历史反事实未算作新模型节省。 在模型系数与工作流回执中绑定两组系数和诊断的真实登记身份。先核查所有运行的权限，再对两个独立运行并行读取。工资演示中首卡由5次工具/3次拒绝变为离线2/0，双模型解读由15/5变为离线1/0。独立工资实测随后暴露首包未区分 iv.gmm 和普通 2SLS。两条实录经离线重放后，显式 2SLS 请求收到可核验的 model.genesis 路线；明确 GMM、未选方法及原审批保留。 旧投影截断每个系数，新投影有界返回各方程角色、数值、稳健 SE 与 Wald；已在普通 Ask 读回工资样本四项，模型请求为受控回放。工具另给旧的舍入零 p 值标注可引用的上界。 出站摘要保留重复检查提示；小型已登记工作流模型确认后直接送出允许的系数和 R²。QR368/397 各少一次离线模型决策，配对分数及一次确认相同。 原始云端工具说明在 e.g. 处被截断。现在首包指出这是用户行预览、私有时只回传展示回执；工具索引 12,999 字节，保留严格 13,000 字节上限。 已执行分组均值及样本量按数据权限进入请求。普通父会话可看见已绑定的可委派步骤，子结果重连时复核原始权限和提供商身份。",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_routes.py",
+     "reason": "项目 Agent 已注册 A16 的只读 inspect_request_details，原路由契约精确枚举全部工具。只将该标识加入只读工具清单，并保留对既有工具、类别、范围与副作用的精确断言。"
+    },
+    {
+     "path": "tests/test_agent_request_budget.py",
+     "reason": "用已接收首个 SSE 注释的客观信号触发在途取消，避免装载时 50ms 在发出之前耗尽；保留真实准入、未知用量、sent 标记及暂停断言。"
+    },
+    {
+     "path": "tests/test_v192_agent_prefetch_inspection.py",
+     "reason": "冻结 v1.9.1 测试输入改从独立历史记录还原，消除从当前步骤清单倒推旧协议造成的漂移；保留既有黄金哈希和项目规则断言，并覆盖两条实测历史协议。"
+    },
+    {
+     "path": "tests/test_v192_agent_request_iv_proposal.py",
+     "reason": "AL-2 本轮只将 IV 正例问句 Prepare this model. 明确为 Prepare this 2SLS model.；原卡片参数、数据和断言保持，真实 QRData 的普通 OLS 与 GMM 不应收到 2SLS 字段指令。"
+    }
+   ]
+  },
+  "B01": {
+   "status": "done",
+   "commits": [
+    "4a0e47f1"
+   ],
+   "notes": "逐族方法、公式及对照资料已集成。K 核对批准时与变基后的文档逐字节一致。",
+   "test_changes": []
+  },
+  "R00": {
+   "status": "done",
+   "commits": [
+    "19d3897f",
+    "9d525f36",
+    "eed590bd",
+    "3d3f2dfc",
+    "7a502841",
+    "9f80ab3d",
+    "649e5150"
+   ],
+   "notes": "在与 v1.9.1 相同生产代码上实测 21 个工作流和独立宿主 LMM。首轮计时器归属失真；第二次尝试的 WLS 因采样捕到协调者读文件被拒，均保留。最终独占窗口 22/22 核对 CPU 守恒和主机采样，最大间隔 0.242 秒；950 个登记文件、698 个归档文件内容已核，见 local/handoff/2026-11-20-v1.9.2-codex/K01/r00-corrected-campaign.json。正在补查离散统计、可选 IV/GMM、调查和扩展等仍未归属的计算。迁移排序与数值目标尚待用户审阅。 32 个场景已复核，971 份生产源码中 466 份有 CPU 实测。用户明确批准迁移清单及目标，未测项先补证。RD/RS/RE 已开放。清单车道提交仍待集成。 已在集成树快进合入认可清单及目标，独立批准事件 d11459c5。 同一 CSV 与规格的 R、Stata/MP 和 Arboris OLS 系数、HC3 标准误通过独立对照。 开发环境已有真实点击到系数和标准误可读的三样本 103.5ms 中位；独立导航，不含冷启动与重估。 2026-11-29：百万行固定输入诊断增加整组资源监督，采样 RSS、swap、临时磁盘；小型工作进程组超限复验。本窗口内存压力 2，未启动大规模计时。 现有固定 38,470,821 字节的百万行工资 CSV，tenure 对 experience。只作资源研究，Poisson HC0 5 次 A 基线和 5 对 AB 的运行器已预备，压力等级 2 时本轮未启动计时。",
+   "test_changes": []
+  },
+  "R06": {
+   "status": "in_progress",
+   "commits": [
+    "30c3f8fa",
+    "9be9ce17",
+    "7c689fd2",
+    "d849e8ca",
+    "afad2a04",
+    "ccfb0b88",
+    "dc7bbbf8",
+    "7cd000b8",
+    "f3385394",
+    "db74a22a",
+    "f79c8366",
+    "c29e3200",
+    "35eb2643",
+    "4e5f7e39",
+    "12ad155e",
+    "09f50580",
+    "d456c9b5"
+   ],
+   "notes": "已快进合入版本分派、逐结果的引擎/策略版本与重跑固定。集成树运行 R06、16 条引擎 golden、快照、谱系、LMM、旧 fast 与重跑等共 212 项通过；v1 原始 OLS 结果包 10,856 字节的 SHA-256 与 v1.9.1 一致。已重生成 API 类型与手册，无差异。见 docs/superpowers/evaluations/2026-11-20-v1.9.2-engine-routing.md。当前尚无 v2 估计器。启用首个真实 v2 族前需解决旧提交参数 reference 在共享入口与省略值不可区分的问题；显式 v1 已可用。D01 冻结日志待记。 9be9ce17 让面板/Cox 等完成凭据绑定最终落盘包，篡改仍被拒；K 冒烟 140 通过。7c689fd2 修复有序/多项 logit、分位数的严格读取和 LMM 准入顺序；车道 200 通过，含 Python/R/Stata 真实分位数导出，K 冒烟 98 通过。DID 首次提交目录泄露仅供重跑的字段，已复现；重跑专用目录的一行外部改动及旧 reference 兼容选择待用户决定。 第二轮常规后端全量测试确认仅 DID 新建能力声明失败，见 K01/backend-89a88ca3-02/pytest.log。 获授权的一行 lineage 修改与 d849e8ca 恢复首次表单和重跑契约，cf4bef84 后端全量 14341 通过，恢复合并。 IV 可按具体请求（方法、协方差类型）解析可用估计器；原始 v1 回放及默认选择保留，尚未开放整个 IV 族。 复用公开的已验证估计样本和协方差读取。 注册 postestimation.discrete_change，独立 R 逐人预测差与 SE 验算。 已完成模型的 Parquet 数据区一次前向读及增长限制落地；用户批准的共享导出服务标签已通过公开列表及下载验证。 2026-11-29：经用户批准，正式归档纳入哈希覆盖的复算说明，手动报告在原始快照指纹生成之后添加可读百分点及 SE。 新调用者可以要求 IRR 和区间都使用原始一单位；旧调用保留原行为。三个既有重标档位均有测试。 Genesis 草稿试算沿用现有验证，可显式不落盘；原默认保留持久化行为。确认后的真实拟合沿用统一执行路径。 第一阶段补表验证模型、完成文件、数据来源、样本与设计指纹。联合检验保留卡方标签与未认证状态，旧字节不动。共享登记制品读取经公开 API 沿用原校验。 用户批准服务中的一项导入与一次调用，使 B32 报告直接引用经父子数据摘要核验的配方。",
+   "test_changes": []
+  },
+  "C01": {
+   "status": "in_progress",
+   "commits": [
+    "e2285b93",
+    "94390b0a",
+    "59e2ecab",
+    "cd9fed15",
+    "1e097dcf",
+    "9d525f36",
+    "eed590bd",
+    "3d3f2dfc",
+    "7a502841",
+    "9f80ab3d",
+    "649e5150"
+   ],
+   "notes": "原始证据核对已区分默认 reference IV 与可选 fast IV。发版记录的 0.7967–1.2182 区间来自全部 15 个 reference 回执，另有同版本 5 fast/10 reference。见 local/handoff/2026-11-20-v1.9.2-codex/K01/c01-iv-baseline-evidence.json。确定性资源门与真实可选 IV 仍待执行。 已合入校准早停、配对区间、三态判定和重跑计数；集成专项 24 通过。完整 v2 分配和写盘及候选实测仍待。 2026-11-27：进程组 EPERM 保锁；已测退步即停，尾部出现未完成测量对时根据最终 journal 重判。历史 IV 的 RSS 噪声重判为未判定。 父进程 wait4 峰值 RSS 和总耗时，子进程分报读取与估计。百万行窗口因两次内存压力 level 2 未启动。 实际浏览器可读计时绑定同一项目运行的两个成功接口，保留独立样本和截图；诊断结果不用于噪声认证。 2026-11-29：跨软件诊断实际在进程外监督工作进程组并留存超限样本；本轮单个任务的资源监督通过，五基线五对交替及置信区间依旧待测。 百万行计数估计器的规模测量沿用已登记输入，不增加新数据；有集合、原生身份、原始样本、数值签名及噪声停止规则。",
+   "test_changes": []
+  },
+  "A02": {
+   "status": "in_progress",
+   "commits": [
+    "e8058d34",
+    "db5d79ca",
+    "2ce55da9",
+    "58a63bd4",
+    "cf2e8ee0",
+    "a731f37e",
+    "10edf46e",
+    "f2227c52",
+    "55e60c8f",
+    "b6130655",
+    "2ab69375",
+    "d19f921d",
+    "32049251",
+    "16d8effb",
+    "01793229",
+    "b525753b",
+    "e7037826",
+    "2e4f80bc",
+    "41cf6d14",
+    "b2d82fd7"
+   ],
+   "notes": "在冻结 v1.9.1 产品及已核身份的免费 NVIDIA 线路实际起了 4 个位置。36 笔准入、33 个 HTTP 200 有 usage（1375211 输入、19779 输出），3 笔无 tape/usage，0/4 位置有终态。可见 HTTP 区间峰值 4，已回执的滚动 60 秒最多 24 笔，0/33 已回执为 429。子代理交接后四个 worker 均退出，K 已用正式守卫封住原轮，未知保留。没有 8 并发准入，后续真实请求等待用户决定。集成树 local/handoff/2026-11-20-v1.9.2-codex/K01/a02-pilot-interruption.json；车道原根 local/agent-eval/v192-a02-four-5d733858a801-20261120，驱动 5d733858 待集成与离线复核。 恢复车道候选 be33e2ce，独立模拟接收端 52 笔，4/4 评分后二次启动新增 0 笔。旧实测轮保留。 用户明确授权 be33e2ce 四位新轮，已由独立 launchd 启动；原轮封存。 新轮已终结，95/95 回执 HTTP 200 并有用量，未知 0；Ask 3/3 评分，Auto 到 15 笔上限停止；四类失败自动离线复现。独立证据 K01/a02-live-independent-audit.json。旧轮的三笔未知独立保留，冻结证据待记。 宿主运行器、自动重放、归档核验和文档已快进合入。95 笔压缩录带经独立复核；压缩节省 18271044 字节。 2026-11-27 五问模拟账本已快进。32 次/位置、160 次/轮仅为模拟上限；旧四位置授权不可复用，位置已评分不重复，任一无回执未知会阻止全轮继续准入。 2026-11-27：五个位置分三轮 SIGKILL，逐次核对独立接收端、请求与评分，未知用量阻止整轮恢复。真实调用 0；详情见 a0-five-ask-process-cuts.md。 完整五位置产品离线会话通过 SIGKILL 后恢复验证和冻结评分器复验：104 笔模拟投递、2/2 回执复用、5 份评分，均 nudge_budget。真实请求为 0。见 a0-five-ask-product.md。 接收账本解析已改用统一的 JSONL 规则，两轮既有账本各 104 个摘要全部复核。 2026-11-27：本轮五位置固定产品 eea03302，独立驱动 7fe71797，原账本 v192-five-ask-eea03302-live-01，五个历史次数 16/25/26/19/15。首次启动零准入，原始 JSON 数组与内存元组规范序列化相等，零准入迁移保留原轮身份/截止/额度。 2026-11-28：五位置实测停于第二题 sent_without_receipt：首题 28 笔有回执（首次计划前16），达限未评分，第二题1笔未知，其余3题未启动。不可推断正确率变化。 免费单题 16 次有回执、无未知、达上限未评分；独立 D03 收据支持本版本临时取消 25GiB，仍检查增长、暂存和 5GB 底线。 2026-11-29：9311c875 免费 NVIDIA 单题，16 笔已知、零未知、零评分，首次保存草稿前 9 笔，未到操作确认；最短发出间隔 75.042 秒。独立驱动 0d86511b 新增启动前原生身份检查，未用于这次计分。 2ebef508，binary_logit.goal.r1，16/16 免费 NVIDIA HTTP 200，未知 0，最短发出间隔 75.028s，237646 输入和 6030 输出。第 3 笔保存计划，第 7 笔重估，第 12 笔得到 AME，两次操作确认，第 16 笔达限未评分。原轮独立核对在 AE local/a02-next-single-goal-offline-20261129/observed-result-2ebef508.json。 合成合同题正式候选 bcba1d47；launchd 独立启动、结算后中断，相同会话从回执恢复，复读终答零补发；同脚本在已发无回执时持久暂停。实际模型用量另记。 真实候选 bcba1d47 已固定到独立检出 v192-eval-bcba1d47，释放 RX。重登记仅本地路径变化，真实轮目录与额度唯一；模拟复核一笔已结算、恢复零补发。 每一轮拥有独立恢复、审计和领域记忆位置。在 834037e4 的 launchd 离线演练中，模拟回执后中断得以恢复同一会话和回合，一次发送、一次结算、零补发，真实外发为零。 合同题 adfeb187 按授权实发四次、三次结算（33,192 tokens）、一次发出无回执，停止且未补发，未评分。工资两问独立模拟中断与恢复共四笔，终态重开新增零笔。4b4f181c 工资实测两次结算、0 未知、两次查询同一 iv.gmm，未出首卡，未到第二问，未评分。 同题回放明确核对历史与候选的项目权限和外发策略；工资 A14 旧演示的默认策略不能作为冻结权限的同题正例。原权限下的候选首卡诊断预检阻断，真实发送为零。 用户批准清单 090ee687，公开 QR368 限额 8、串行至少 75 秒。真实 Nemotron 八笔均有回执，87,411 tokens，完成一次频数表操作，position_limit 未评分。准入未发、发出无回执及结算后中断演练均无重复外发。 已知八笔结算的模拟轮耗尽时零等待、零发送即终态；从同一笔真实回执和项目可以离线重放首个拒绝。 本次 QR368 真实 8/8 结算，0 卡、0 未知、未评分。历史第六笔已要求用户决定，驱动误催促，修复后将 blocked 判为终态。保留全部用量与真实终态。 75541353 两题独立配对：原 368 走通四格与拟合，4 笔给出 6.52；独立 007 两笔给出 categorical。6 笔全部结算，两题原始答案核对均正确，完成契约门导致两题均未获整题评分。见 2026-12-03-v1.9.2-integration-independent-pair.md。 公开题运行器在定向补证后仍缺证据时保留未完成状态，停止空催；两个原终答通过 55d8bde7 离线回放评分，原实测分数保留。",
+   "test_changes": []
+  },
+  "B02": {
+   "status": "in_progress",
+   "commits": [
+    "9ead7d9f",
+    "994d0e48",
+    "4b854d90",
+    "27fe8da7"
+   ],
+   "notes": "76 格、760000 次试验、300 项比较全部复核，11 项回归通过，13 条 lint 零违规。冻结 SHA 需重记 b02-tests。",
+   "test_changes": []
+  },
+  "A13": {
+   "status": "in_progress",
+   "commits": [
+    "134a85b0",
+    "583fbd2c",
+    "bab87947",
+    "e2928451",
+    "0304ffd1",
+    "7b1ebb38",
+    "1d465fab",
+    "1137ddf4",
+    "b2639712",
+    "674b29e4",
+    "0655dfd6",
+    "6383303c",
+    "57d70078",
+    "6fd92514",
+    "f8d31069",
+    "5c149e4b",
+    "b3332cd9",
+    "b9d0bc6a",
+    "2ebef508",
+    "29a490e5",
+    "fa547062",
+    "112f6982",
+    "f1744a69",
+    "4a984779",
+    "956d04f5",
+    "d4283b1f",
+    "d5e29d7e",
+    "f806a518",
+    "32c75564",
+    "adfeb187",
+    "e4ed9be6",
+    "f70d82f2",
+    "8f01283d",
+    "c0c8321c",
+    "055915e6",
+    "445961d8",
+    "55d8bde7"
+   ],
+   "notes": "AL-1 开始服务端完成判定。8 个新增公开入口用例已有红证据；AL-1 负责完成/恢复/报告，AL-2 按既定文件产权在 core_parts/turn_loop.py 接入发布前的同步接口，避免重复写入。冻结评测按模型原话与服务端状态行分别报告。 AL-1 独立控制器 85fc3382、175 项专项通过；AL-2 所有的公共终态入口、回放与原状态验收仍待完成。 公共终态钩子已合入；当前仍需审阅全轨迹及原状态六截点。 旧磁带及恢复状态回归已修。0304ffd1 全测 14541 passed、3 个原始模型终态证据缺失失败，AL-1 正在修复。 7b1ebb38 整套后端 14544 passed、61 skipped、1 xfailed，已恢复合并。 绑定实际已投递建议、主模型、数据、因变量与事先理由；敏感性模型分开。K 对正式入口、历史恢复与审批回归 142 passed。 2026-11-27：三个具名 Ask 测试重现 update_plan 的首分歧，字段对应旧主模型和结果，拒绝时保留原计划。当前登记结果可保存。 2026-11-27：恢复中断的报告卡时重新检查批准、拒绝及修订，避免重复发布已消费卡，四种离线恢复状态无模型调用。 2026-11-28：明确要求期刊全文时，Agent 依据服务端重建的证据和选择进行质量检查，最终保存声明必须有本回合工具回执。 保留无 metadata 的普通工具和普通回合恢复，四项集成红例已修，完整后端回归 14901 passed。 期刊意图的值标记以来源值校验；纠正提示使用经出站过滤的已登记主要估计，正负例公开 HTTP 验证。 见 docs/superpowers/evaluations/2026-11-28-v1.9.2-integration-reader-and-ask.md。 识别部分明确提出概率尺度增量的任务，防止错误产物交卷；正向入口另行接通。 普通 Agent / 手动 HTTP 真实执行获正确 artifact，按变量、增量、量纲、来源和指纹验收。 2026-11-29：公开 Ask 已计算、绑定来源和结果后，若只缺明确的字段含义或单位，现在保持 partial 并向用户询问实际字段。b3332cd9 原题脚本化会话 12 笔模拟请求、两次逐项确认、外发 0。显式错列、方向、增量、来源、币种及其他未满足条款继续阻塞。 两条有来源的用户说明能补齐列单位和结局定义，续答与重连沿用同一份已计算统计结果，供应商新增调用为 0。2ebef508 原第 14 笔错误地把局部导数写成每万元变化，可见公开恢复在工作树旧版误显示 stop；修复后在相同检查点上重连显示 revised，原文保留。 两种自然中文条件句在源问题上识别变量、目标、方向和有限变化；有歧义仍保持部分完成。A13 定向 204 通过，六组邻例离线复核。 f1744a69 复用住房题的真实输入，缺少单位时首答本地澄清，模型适配器与执行均为零。有标签的 384 份合成合同经公开 DTA 上传后，首包可读千元人民币及 1=续约，增量为 +10。a13-early-2ebef508 记录两端。真实完成率待测。 经真实 read/save 工具和 report.compose 两条公开路径，384 份合同的来源表可读可存；精确字段优先返回，样本数必须属于相应模型。原住房题权限回放先完成真实本地澄清，补充合成研究者答复后继续全部原权限断言，适配旧产品 0d0643e5 和当前处置。 真实冻结计数 goal 的初始 OLS 经普通完成工具判 partial；修复后的报告投影在两个已拟合的真实小项目均可直接返回每项六个有效效果字段，并未改动排序。 384 份合成合同、一条问题、8 次模拟选步、2 次实际产品确认；question/requirements_met、无缺项、终答和事件保留同一登记 HTML。换题和重复原题不会继承旧报告。若唯一已登记的概率差与明确的方向词相反，允许一次纠正；连续写反的终答标为 partial。 以已选 IV 模型和真实诊断核对终答里的第一阶段 F 表述及表格。原工资终答的错误可重放；实际 Wald 参考分布、空 F 与未认证状态必须保留。复核后仍写错的统计归因从可见终答撤下，原文保留在审计。 报告源码从已保存的运行和版本打开，手写内容、事实与当前编译成果分别可核验。 字段与拟合问题从本次提问的已登记证据直接交付；仅缺子步骤回执时，即使答案数值正确仍阻止交付，并在原命令内定向补证。覆盖范围与实测边界详见 2026-12-03-v1.9.2-integration-focused-evidence.md。",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_completion_recovery.py",
+     "reason": "在既有同一会话完成恢复的回归中追加重连投影断言，检查撤回草稿与后续接受的答案各自的状态。"
+    },
+    {
+     "path": "tests/test_agent_report_tools.py",
+     "reason": "旧测试要求拒绝一切 Markdown 表。当前报表阅读器及 HTML 导出支持表格，按用户要求改为验收有来源的统计表，同时保留错误标记、数值来源和样本数保护。"
+    },
+    {
+     "path": "tests/test_agent_paid_failure_replay.py",
+     "reason": "同一原住房题首先触发本地来源澄清。在原权限回放中插入首轮与合成研究者答复，并保留三种策略的拒绝、提案数量、确认后真实 Logit 拟合等全部原验证。"
+    },
+    {
+     "path": "tests/test_v192_agent_completion_iv_first_stage.py",
+     "reason": "给原统计量固件补上保存的 first_stage_f 字段：partial F 为实际数值、Wald 为 null。原断言保留，新增中英文表格单元格、列头、空缺、阈值及整模型 F 的邻例。"
+    }
+   ]
+  },
+  "B04": {
+   "status": "done",
+   "commits": [
+    "ee6b6fad"
+   ],
+   "notes": "用户批准 055b10fe 逐族策略、具名例外及阈值。GATE b0e32c2b-de05-473e-8054-378c6012b301。集成文本与原件一致，B1–B3 已启动。",
+   "test_changes": []
+  },
+  "A14": {
+   "status": "in_progress",
+   "commits": [
+    "49b85fdb",
+    "a5e32b60",
+    "721ee26a",
+    "564ff438",
+    "0736414d",
+    "14e562e8",
+    "737d6df7",
+    "acf9da5e",
+    "9311c875",
+    "b977ca77",
+    "059a5cc0",
+    "f657d669",
+    "b55956dd",
+    "0d0643e5",
+    "570945a4",
+    "1fb827da",
+    "46334a25",
+    "7df37c44",
+    "18213f4f",
+    "31b07001",
+    "070f6c98",
+    "dc2838a5",
+    "6d78af87",
+    "87f504b8",
+    "836e1d01",
+    "df5e11f5",
+    "7f335785",
+    "65ebf43e"
+   ],
+   "notes": "AL-2 已按既有文件划分开始核对 Ask/Auto 的首轮预取、公私权限和避免重复扫描，A11 已在集成树合入。 预取和来源验证已接入，纠正两处私有跨包导入，保留原有出站策略，集成专项 30 通过。A21 同提交验收及真实请求中位仍待。 HTTP 接受后登记实际过滤过的候选；原五 Ask 离线首包逐字节相同，真实往返指标待测。 2026-11-27：五个固定 Ask 的元数据和历史输入逐项绑定；历史计划前次数 11/4/5/3/4，候选真实配对结果待测。 首包显示种子模型是否适用，四个历史截点首轮结果可见；真实计划轮次和准确率待验证。 见 docs/superpowers/evaluations/2026-11-28-v1.9.2-integration-reader-and-ask.md。 实际首笔录带关键点回放验证从当前已绑定链头补齐缺失的只读参数。 2026-11-29：确认拟合后的紧凑回执包含现有模型和派生运行。已用已确认拟合的旧项目快照验算；9311 的真实轮未到拟合，收益未获真实检验。内部适配器保留原始回执，出站权限与可见内容分别复核。 在两次真实第 2 笔误用模型节点的项目克隆中验证首包的只读地址；精确读取已有拟合后，下一包能看到获准的系数与标准误。此轮首计划前 2 笔，尚无五题配对正确率。 b55956dd 为首轮概率问题读取经摘要校验、按列限量的当前 run 变量/取值标签；权限收紧后已过滤的字典重发有实际 HTTP 模拟记录。 普通请求和摘要压缩在项目/供应商权限收紧后只含通用澄清提示，完整来源解释保留在本地。 原问句、获批重估、实际生成模型与权限相符时，为后续有限变化请求提供正确的新运行和数据来源。 演示默认权限下，一次受控响应生成可执行 2SLS 卡。原真跑的项目禁止高风险工作流成员，其复盘曾遗漏根权限文件；现按实际组合权限处理首包。两种条件单列，独立模型成绩未取得。 实际 Ask 可在明确两组两期 DID 意图下带上经准入的数据摘要。普通回归、真正面板及不可外发的资料各按原有范围处理。 普通 Ask 对已准入的两组两期问题在首包提供当前合法地址，更新计划后复核。银行题模拟三次决策、一次确认，旧冻结评分正确。 同次命令中保留已交付的拟合引用，使真实首笔读行及第二笔拒绝后仍能提出拟合卡。固定决策回放获冻结分数，独立模型仍待验证。 单字段类型核对当前来源与真实字段回执；同一命令定向补证时重新校验原拟合引用。已验证猜中字段类型后由 Agent 自行查字段、再交付，全程无用户催促。",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_plan_run.py",
+     "reason": "AL-2 仅更新完整分析 Ask 一例的首轮事实读取次数为恰好一次。保留普通问题和过时 head 零次、工具与计划约束。"
+    },
+    {
+     "path": "tests/test_v192_agent_prefetch_two_period_address.py",
+     "reason": "保留首包全部原有来源和前置条件字段的精确集合检查，增加绑定到同一命令与来源的 fit_ref，并验证摘要长度。"
+    }
+   ]
+  },
+  "A21": {
+   "status": "in_progress",
+   "commits": [
+    "e21d687f",
+    "98386423",
+    "1fa3e75e",
+    "fb7a087d",
+    "4e5ec20b",
+    "463c7264",
+    "736c647f",
+    "070f6c98",
+    "5bba3329"
+   ],
+   "notes": "AD 在独立 v192/ad 工作树开始设计顾问，依据数据结构和已保存角色提出候选方法、假设与检查。与 A14 的服务端接口由 K 对接。 A21 方法顾问已合入；K 通过70项顾问/首轮上下文测试。开发题准确率与实际主模型偏离理由仍待验证。 首轮候选把边际方差/均值限于筛查，明确拟合后检查 Pearson χ²/自由度、实际方差方法和研究设计。 真实银行存款题的首次入模报文给出四组支持、交互项 OLS 与识别局限，原 CSV 四个均值独立复算 6.5245576923。 银行题真实模型只做频数。原数据上已实证一次确认可以保存四格结果变量非缺失 n、均值和交互拟合；同一原 Ask 的首包现给出按期过滤、按组 summarize 并联同乘积和 OLS 的通用规格。QR397 不触发此提示。 按研究设计和原始数据结构提供两组两期规格声明，普通回归不触发。 保留明确 2SLS 意图；两组两期的观测支持由本地验证，不将已定义编码重复交给模型检查。",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_advisor_design.py",
+     "reason": "保留已有步骤顺序、反例及识别条件断言，复用反例结果，同时检查合格设计才带 playbook_id、缺失时使用共同样本、四行均值只支持描述性比较。"
+    }
+   ]
+  },
+  "R04": {
+   "status": "in_progress",
+   "commits": [
+    "2226c0ff",
+    "0e8d93e1",
+    "239923d9",
+    "804fdf89",
+    "8cc01599",
+    "1b75934b",
+    "988d4c19",
+    "7744597b",
+    "18896e81",
+    "e0eb4f71",
+    "761f72eb",
+    "c2252593",
+    "cfd6723f",
+    "88edca62",
+    "37739a2a",
+    "270c6ea1",
+    "30432332",
+    "e51d4952",
+    "4ae728a6",
+    "bb8f2ecf",
+    "f45aa051",
+    "436ea7c4",
+    "945bbbb4",
+    "865195de",
+    "2b5fa689",
+    "b2c04039",
+    "36273877",
+    "3d096d68",
+    "cef04a39"
+   ],
+   "notes": "RE 车道已提交 v2 接口规格 049f0c55，三个 R/fixest IV 测试已有失败证据。用户仅批准本项目 native/estimation 库使用 Rust 标准库、零第三方依赖。实现与正式验收待交付。 已批准并提交共享 estimation 注册 aa3be539。 已合入原生 IV/2SLS 点估计与 HC0 协方差。K 核实两个库构建身份，50 项专项通过；双内生变量完整协方差已有 R、Stata 对照。其他估计族、弱工具诊断、默认启用和性能仍待验。 原生带列名 OLS/分析权重 WLS 点估计支持按主元 QR、入样行位置、残差自由度和秩不足拒绝，60 位 mpmath 对照，K 重建及 56 项联合专项通过。默认引擎及性能仍待验。 一次已选主元的 QR 拟合衔接 B11，支持无权重 OLS 的完整 HC3 协方差及杠杆；集成树重建，60 项通过。性能和默认路线仍待。 2026-11-28：原生 Poisson 点估计经 R 对照；未启用默认估计器。 已验证样本的 Rust Logit 平均有限变化及 delta-method；显式列名和受信来源标签。 固定增量 Logit 使用经核验的估计样本分批归约，保持原样本次序；正负零增量经 R 和导出脚本对照。 稀疏计数有限解、模型方差和 HC0 内核与 R 独立对照。公开 workflow 显式 Poisson v2 + unadjusted 得到 IRR、AME/SE 和过度离散诊断，重跑模型节点成功，模型与推断版本 v2/v1；未改变默认计算。 e51d4952 的显式 robust 接通独立观测 Poisson HC0；一份 60 行研究的系数 SE=0.08270795358、AME SE=0.08523402553，与 R 匹配，模型节点重跑产物逐字节相同。 4ae728a6 显式原生 Poisson HC0 复用模型的残差，撤去 8NP 字节的得分矩阵。基线、候选及其公开重跑的模型和推断核逐字节一致；独立 R 的 16 项最大绝对差 6.67e-16 以内。整进程 RSS 与百万行时间待安静宿主。 在固定变化原生计算的同一已核验样本批中，验证真实数值 0/1 与编码标签后将正类含义一并登记；有歧义时保留原始编码。 通过公开 v2 Poisson 及 HC0 工作流检验单位一致。c3bb 样本 age 从混合尺度的 2.5228 修为 1.0093 [1.0009,1.0178]，其拟合和推断原值相同。 不平衡双向固定效应的内部原生投影经 R 对照，完全加性别名回归明确拒绝。新有限变化工件能够按已登记 z 或有效 t 保留双侧点态 Wald 区间，原合同的两端与独立 R 重拟合在 1.38e−14 个百分点以内。 内部 Rust 投影按入样实体、时间与连通分量返回真实吸收秩，20 行 Grunfeld 吸收秩为 9，两个斜率的残差自由度为 9。 自有原生双向 FE 在同方差 opt-in 路径中使用真实吸收秩和 t 区间；对照 R 检查连通及不连通设计。 Rust 单独计算同一保留样本的第一阶段方程、HC0 和多限制 Wald，上尾概率及全表经独立 R 校验，读取时省去结构方程重估。",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_estimation_poisson_workflow.py",
+     "reason": "批准的显式 Poisson v2 单位尺度 HC0 接线将原来 v2+robust 的预期拒绝改为数值验收，用仍不支持的 HC1 保留拒绝用例；原有不调整协方差和其他拒绝保持检验。"
+    }
+   ]
+  },
+  "R01": {
+   "status": "in_progress",
+   "commits": [
+    "49cead7e",
+    "7ffccb2d",
+    "9391dbf1",
+    "a1d7f799",
+    "67d88880",
+    "18f03f02",
+    "49a7bb58",
+    "8ab70eca",
+    "f260ed71",
+    "1b35b1d2",
+    "3a4f82f9"
+   ],
+   "notes": "RD 已开工，用户批准零外部依赖 native/data_core 用于已登记列的有效位图和行位置。 共享注册 e95b9579，允许范围的两笔 RD 提交已合入。集成实际 ABI+四格式及既有 Tabular/R 专项 28 项全部通过；原生构建 14 个变体 current。百万行性能与公开 Parquet 仍待验收。 已集成 SAV/ZSAV 和 DTA 投影的内嵌标签、缺失规则及显式覆盖。一次解码；Rust 计算有效位图与原行位置，pyreadstat 解码。 候选 c133b1ba（未合入）：离线注册 Parquet Arrow 布尔、带时区时间戳、时长及日期回归；19 项通过，车道 partial 0。 2026-11-27：注册 Parquet Arrow 布尔和时间类型的修复已合入。 2026-11-27：注册 Parquet 投影保留毫秒和纳秒时钟整数、逻辑类型及空值位置。UTF-8 集成专项 37 项通过。 2026-11-27：外部 Parquet 可空整数按原位宽保存，Stata 整列缺失整数保持数值语义。 2026-11-28：SAV/ZSAV 时间缺失码按未格式化秒数比对，R haven 参考一致。 已登记列的内部 ABI 借用连续布尔缓冲，按列少一次 N 字节临时分配。默认入口没有该 API 调用，不能归因于产品峰值。 CSV 写出对窄整数及跨步数值按本输出块准备原生缓冲，50,003 行混合样本逐字节与参考一致。整进程峰值与规模吞吐另测。",
+   "test_changes": [
+    {
+     "path": "tests/test_data_operation_registry.py",
+     "reason": "User approved checking the generic active-head proposal inventory separately from the two dedicated, individually confirmed exports. Both inventories still require exact set equality."
+    },
+    {
+     "path": "tests/test_v192_data_embedded_labels.py",
+     "reason": "Distinguish the header-only SPSS dictionary read from observation decoding. Assert one observation decode and verify the ordinary path keeps normal date conversion."
+    }
+   ]
+  },
+  "A12": {
+   "status": "in_progress",
+   "commits": [
+    "92dfd00c",
+    "f97eac86",
+    "a2496c27",
+    "cefdab19",
+    "57867712",
+    "a90022f4",
+    "5e90b10a",
+    "ff110857",
+    "91075125",
+    "d44cab25",
+    "1481caca",
+    "96828d49",
+    "76825757",
+    "90ff2a5b",
+    "047ee13f",
+    "e2f6edc8",
+    "af2728c2",
+    "e69c11fe",
+    "090751a3",
+    "a36bf40e",
+    "c736b5ce",
+    "900b4f95",
+    "4762ec63",
+    "73480b45",
+    "08fc524e",
+    "98b102ca"
+   ],
+   "notes": "二元结果链已合入，集成专项 8 项通过。Auto 贯通、UI 编辑与真实往返目标仍待验收。 公开中英文 Ask 一张卡完成二元四步；Auto 高风险动作仍须按参数批准。任一模型步骤改参后原批准失效。 7c7de816 的 Auto 真入口在批准计划后直接写出 CSV，已复现。AL1/AL2 候选已改为逐次确认，191 项后端、89 项工具声明测试通过；两条能力清单精确断言的共享文件授权待答。 2026-11-27：导出数据和脚本经过逐次确认；ZIP 发布前验证本次实际消费来源，脚本语言与数据选项写入审计摘要。手动、竞态、失效及无关工件回归已通过。 已获批的共享解析函数 df6ece37 由 91075125 接入，配置与工作流日志的解析和摘要使用同一份输入。车道专项 224 项通过。 2026-11-27：specific.r1 的 Logit 与 Probit 均经两次单独确认，用历史运行号执行边际效应失败；改用当次拟合编号成功。 已拟合且字典完备的 Logit 可以一次审批完成逐人有限变化和绑定该结果的报告，同样作用于显式 operation.multi_step。历史结果仅透传已登记事实；数组列名返回可纠正的参数提示。 普通 Ask 原题重估 Logit 后，在同会话确认子运行的有限变化与报告。集成回归发现独立 Notebook 无 _user_text；守住该入口后，原 64 项失败全数通过。 当前项目的上传草稿通过真实文件表头及 hash 绑定；无 run 也能提出、确认首个模型。相同数据和规格的单一拟合复用待审卡或真实已执行回执；覆盖并发与原演示持久记录。 已保存无权重稳健 IV 通过 iv.first_stage 在手动与 Agent 共用流程生成补表。原演示克隆公开预览、确认、结果读回及幂等重试通过。 两组两期动作按同一完整样本展开，公开父会话可向独立研究子会话派发已批准只读步骤。单图配色或尺寸绑定原图版本，原数据及参考线不可随之外改。 普通 Ask 的两组两期已可仅用来源引用及研究选择提交一张完整拟合卡。",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_binding_uploaded_fit.py",
+     "reason": "扩展现有首拟合离线适配器的工具队列，首按确认、恢复与原有断言全部保留；现在可在同一会话的后续 Ask 重提相同规格，额外验证复用原操作和运行。"
+    }
+   ]
+  },
+  "A03": {
+   "status": "in_progress",
+   "commits": [
+    "c0faa8c4",
+    "3c553c7e",
+    "4c08be7a",
+    "1914e545",
+    "81828f1d"
+   ],
+   "notes": "已集成 21 个拟选开发题和 55 个外部题的题面及输入摘要，同源宿主隔离探针已实测。带统计依赖的解释器未通过隔离，系统 Python 缺少统计包；尚无真实通用 Agent 基线与预注册目标。 专用 CPython3.9.6 的 13 个哈希固定 wheel 已获批并安装，宿主导入五包通过；需在原策略下验证。 原隔离七项通过，五包同一进程联合计算两次通过，独立 sklearn 线性回归两次超时。共同证据草案登记21位置；三个点估计双臂共6份真实回执与10个控制在集成入口复核。18位置仍待映射验证，无通用基线成绩。",
+   "test_changes": []
+  },
+  "R03": {
+   "status": "in_progress",
+   "commits": [
+    "6d9c2d15",
+    "abb9d8cb",
+    "527e1c80",
+    "ff5cff22",
+    "3eb42875",
+    "f3e5adb3",
+    "1f2001db",
+    "f95b4d25",
+    "affd1138"
+   ],
+   "notes": "RS 既有数值路径已作 R 对照。用户批准 native/stats_core 标准库实现排序、分位数和秩检验及共享注册，47601386 已登记模块；实际新库、ABI、完整运行路径与性能需验收。 已合入分位数、秩检验和秩相关；K 从集成树构建 stats_core，205项通过。手动 HTTP 预览/确认/下载产物后复用保存选项得到相同结果；整次运行一键重跑、默认选择和性能待验。 Pearson 卡方及 2×2 连续性校正已接入命名和自动统计接口、手动预览/确认/下载；3 个 R 和 64 个 SciPy 对照。K 重建及 202 项专项通过。 候选 4c444311（未合入）：120 种 3:7 分组的 Mann–Whitney 精确双侧检验与 n_min=8/9 的 R 对照；专项 205 通过，车道 partial 0。 2026-11-27：120 种分组的精确检验与 R 边界对照已合入。 修正完整行筛选后 Kruskal 与自身分组多重校正族，已对照 R。 2026-11-29：v2 将布尔变量作为 0/1 传给 Spearman、Kendall、Mann–Whitney 的既有 Rust 内核。独立 R 4.6.0 核验，211 项专项通过。",
+   "test_changes": []
+  },
+  "A15": {
+   "commits": [
+    "4192a465",
+    "172a4041",
+    "fb8c90e9",
+    "f9444d0f",
+    "b2b79dfe",
+    "3fba7fe3",
+    "75d1c195",
+    "8f00456e",
+    "66b16048",
+    "75541353"
+   ],
+   "test_changes": [],
+   "status": "in_progress",
+   "notes": "AL-2 候选 61f02603，四个真实失败截点的离线对照，两个错误提示已修，待集成、余类和拒绝率待测。 两个真实拒绝场景纠错提示已合入；其余拒绝类别及整体比率仍待验。 已合入括号位置提示：四个冻结截点离线重放，原请求仍拒绝；QR368 修正参数与真实下一次重试一致。真实模型是否减少重试尚未测量。 另四个真实切点定位到相应步骤缺少的保留列或上游表，原请求均拒绝；集成后 22 项拒绝专项通过。 2026-11-27：工具说明与逐次导出审批契约同步，真实拒绝率待测。 2026-11-28：步骤契约去重修复，合成用例通过。 QR368 第3笔原请求及同权限受控重播验证，首次错误现在覆盖前置条件、目标和步骤规格，读契约的位置只在匹配已可见数据来源时补齐。可从该回执直接取得 statistical.explore 正式规格；修复后的独立选步尚未实测。 8f00456e 恢复普通工具在有余位时最多五条不同缺失字段反馈，保留银行原调用的三个错误类别。 银行题第 5 笔有效地址上的操作字段拒绝，原先只给顶层字段名。修复后在已有读取权限和纠错机会时提示登记的 operation、选列、过滤及分组位置。按同一项目规则在无历史卡的 Ask 会话复放原拒绝，再由脚本直接提交两期存款均值，生成一张新待审卡，中间契约查询 0 次、已执行操作 0 次。独立模型节省多少笔及整题得分待真跑。 两列列表传入单列分组字段时准确说明期望类型、已登记的联合分组及保留原样本的做法。"
+  },
+  "B11": {
+   "commits": [
+    "a4530fb3",
+    "fccbdffb",
+    "a97572d0",
+    "f785e0ea"
+   ],
+   "test_changes": [],
+   "status": "in_progress",
+   "notes": "B04 已批准。BE 参考 b3a7399a，小型引擎候选 c9641dc4；自有库和一条注册单独获批，等待构建身份和普通调用对照。 已合入零依赖 inference 库，K 重建并过39项联合数值对照，余族覆盖与冻结外部验收待完成。 f785e0ea 为因子化逐行得分新增原生 HC0 计算。Poisson 全协方差与旧路径逐位一致；同 P=5、N=37 和 370 的内核堆峰增量均为 440 字节，详见 inference-validation-hc0-design。"
+  },
+  "A31": {
+   "commits": [
+    "60375d5e",
+    "c1b5419c"
+   ],
+   "test_changes": [],
+   "status": "in_progress",
+   "notes": "AU 车道候选 5f3e7303，343 个前端测试通过；等待合并和浏览器验收。 已合入按项目记住模式及副输入框键盘保护，集成树 typecheck 及 350 项 Agent vitest 通过。主输入框与模式菜单的四个共享文件调整待批准；浏览器尚待验收。 真实 Chrome 147 生产组件上项目 A 与 B 模式隔离、重开 A 恢复 Auto 已实测。 用户已批准四个主界面文件。639334e2 已接入快捷键归属和中英说明，4 项红测转绿，共 20 项通过；主输入框 Chrome 实测按键切换零发送、普通 Tab 可到菜单和后续控件。导出逐次确认另由后端正常入口验收。 已用真实审批卡和合成待导出提案复核，从输入框切换并 Tab 导航时 0 次提交、0 次确认，手动在审批按钮按 Enter 才出现 1 次确认。"
+  },
+  "A33": {
+   "commits": [
+    "026cf908",
+    "26ac70a4",
+    "834037e4",
+    "e30ac9f9",
+    "6afc09a8",
+    "6bd9cdc8",
+    "78d8c365",
+    "ec7053df"
+   ],
+   "test_changes": [
+    {
+     "path": "frontend/src/workbench/agent/AgentSurfaceContext.test.tsx",
+     "reason": "从已有 react-router 测试导入中增加 useLocation，读取确认后真实结果页 URL，新增慢解读、停止与切换项目回归。保留既有路由断言与测试。"
+    }
+   ],
+   "status": "in_progress",
+   "notes": "AU 候选 199889ad，现有绑定支持的时间显示通过测试；完整起止与剩余用时以及 A15 文案待接入。 已合入运行/等待步骤、绑定到确认记录的计时和六种有真实记录的双语拒绝说明。无依据的时间不显示；完整产品路径仍待浏览器验收。 Chrome 147 使用合成项目与计划实测折叠时显示运行步骤、展开显示状态。全应用验收仍待。 从最终聊天消息打开登记报告，校验 SHA-256，重开后仍可从同处打开。Chrome 两次确认 12,874 字节一致，旧会话无伪报告入口。 折叠首卡显示实际数据来源、结果、内生、排除工具、外生控制、协方差。绑定当前草稿的首次确认之后可直接看表和刷新原会话；过时轮询不能覆盖已返回的确认卡。慢解读和人工停止不妨碍显示已完成结果。真实 Chrome 已验收。"
+  },
+  "B12": {
+   "status": "in_progress",
+   "commits": [
+    "06267946",
+    "7c8b2626"
+   ],
+   "notes": " 公开 Rust 推断接口可取实际 G 和逐对比 G*，独立 60 位参考通过；结果信封、其余诊断待完成。 2026-11-27：集成有限长度的簇大小分布诊断与原生实现。",
+   "test_changes": []
+  },
+  "B31": {
+   "status": "in_progress",
+   "commits": [
+    "53fa98c0",
+    "91eda6ad",
+    "624f01ee",
+    "58b4b34f",
+    "6ccbf6f6",
+    "c0c8321c",
+    "27a9d432",
+    "055915e6"
+   ],
+   "test_changes": [],
+   "notes": "已合入逐对比有效簇数的消费接口规格及测试。仍待实际产品结果包和诊断展示。 Poisson 策略 v2 须由原生 full HC0 核、实际模型包、参数及标准误确定；已注册普通 workflow/rerun，模型方差继续标 v1；历史 v1 读取回归通过。 Poisson 及 GLM Poisson 均从当前模型实际诊断工件读取并登记 Pearson χ²、残差自由度和比值。真实 HC0 仍有另一处 Cameron–Trivedi 和摘要措辞问题，已报共享文件门。 常规线性与非线性对比的标量推断函数公开给有限概率变化，沿用同一统计实现。专项对照和跨包私有导入 lint 通过。 已存估计量可从报告追到同一运行原模型记录。逐族推断的原验收标准继续单列。"
+  },
+  "B32": {
+   "status": "in_progress",
+   "commits": [
+    "79e64c96",
+    "4c1cee16",
+    "b3fcad4e",
+    "4a70471f",
+    "700c8056",
+    "102309b9",
+    "f5cd4a3f",
+    "a4cb8ad9",
+    "fed3cac5",
+    "56d3389a",
+    "42c58be2",
+    "ad5d21a5",
+    "f79c8366",
+    "c53f30f1",
+    "fd4d43d6",
+    "ae550b36",
+    "25cfa4e4",
+    "8baa415b",
+    "4a1aa505",
+    "0ed9b933",
+    "e6366e1d",
+    "bcba1d47",
+    "4ed372a1",
+    "652de484",
+    "9436a266",
+    "d569d952",
+    "5dc94c19",
+    "6c24d19b",
+    "d0d65a52",
+    "0dd9069d",
+    "4dd46cfc",
+    "677efb91",
+    "d456c9b5",
+    "352fb56e",
+    "778b98ed",
+    "c0c8321c",
+    "27a9d432",
+    "8388dfce",
+    "055915e6"
+   ],
+   "notes": " 2026-11-28：科研预填引用注册结果，HTML/DOCX 导出可读表格，模型拟合值须有归属。 2026-11-28：HTML 与 DOCX 逐图标注来源；标题与说明仅展示，不作为统计事实。 可验证的加性 OLS 默认解释方向与大小；公式含变换、交互或变量归属不明时不作线性解释。 摘要与估计表先行，区分 Logit 对数优势尺度和 OLS，HTML/Word 短引用及来源附录，期刊数字按引用值校验。 见 docs/superpowers/evaluations/2026-11-28-v1.9.2-integration-reader-and-ask.md。 21 项完整值与来源在 HTML/Word 嵌入记录逐项一致，可见长事实 ID 为零；Logit 连续/分类与交互复验。全量见 local/reader-wave/retest/result.json。 实际 DOCX 及 PDF 渲染核对横竖图几何。 2026-11-29：已保存的正式 HTML 首屏摘要和主表展示登记的有限概率变化、SE、样本数和单位限制。300 行桌面验收 14.3pp / SE 1.917pp，附录短引用回链，可见长哈希为 0，原始快照指纹相同。 已登记 38048 字节 ARIMA SVG 从手动入口进入 HTML、TeX 和矢量 PDF；附录记录原图摘要、格式和字节数。已保存模型报告依据所属运行的真实回执显示请求和执行引擎及策略版本。 ae550b36 三语言独立复算显式 HC0，各自对照全部系数和完整矩阵，最大绝对差 1.23e-11/7.69e-14。正式报告说明实际估计方法，来源和运行不一致会拒绝导出。 最终 Write by hand 摘要和首表显示受信计数比、95% CI、p 和原对数系数。区间端点显示成 1 时不发布超出显示精度的方向判断；实屏及正式 HTML 在 RX local/rx-hc0/manual-report-reader。 4a1aa505 让已登记 Logit 固定变化的工作台报告显示有依据的货币增量、结局、条件、方向和关联限制。384 行合同题经公开入口实算 +4.948 个百分点（SE 1.784）；缺正类标签的结果保持编码表述。 工作流汇编对选中的固定概率差展示效应和 SE，旧结果用原始编码，新制品带已验证正类。首屏 1230×920 真实 Chrome 显示结论和数值完整行；来源与技术 ID 在可展开区域。窄公开表格解析接口供 Agent 复用。 两个已拟合计数样本的新草稿和真实 HTML 复用原始已登记对数项及区间，呈现每单位比率、百分比变化和不确定性。单项缺陷独立处理，无需对研究数据重拟合。 门诊计数报告首句给调整后的相对变化；有同源端点、水平和参考分布的有限概率变化在手动和工作流报告摘要、主表显示点态置信区间。真实 384 行合同首屏为 +4.948 [1.452, 8.444] 个百分点，SE 1.784。 单/双模型表实际宽度均 1088 px，保留估计值、标准误、p 值与区间。正文披露历史中失败或未核实的步骤，详细标识保留在可展开和打印的记录中。 With AI 研究报告生成、保存和导出能核对已选单一有限变化的方向，拦截具体的反向或过度因果表述；保留历史原文与指纹。 公开 HTML 报告重渲染原工资模型后，摘要和主表用同一格式呈现舍入为零的 p 值，导出的数值继续使用原模型字段。 两道 QRData 原项目的手动草稿、保存及 HTML 均已复验。三列 OLS 登记来源不足时，摘要同时报告第三列估计与区间，撤去把变换列当成可独立改变变量的说明。368 为 6.525、区间 −4.706 至 17.76；397 保留 N=66、R²=0.8512。父运行的乘积来源与筛选条件尚未出现在报告。证据 ../v192-rx/local/rx-qrdata-18213f4f/{368,397}/reader-b32.html。 批准的共享接线已把父运行的乘积或筛选配方纳入模型报告事实。两份公开 HTML 摘要披露交互项及解释条件、排除县和 R²，旧报告重导逐字节相同。 手动和 AI 报告增加源码版本、真实本地 PDF 与逐条来源。已登记 SVG 经 AppKit 转换，预览不调用 Office。编辑过的可比数值在 PDF 首页提示，独立 TeX 包复核通过。",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_report_probability_change.py",
+     "reason": "旧工件指纹断言须从显示事实中排除新增的置信水平百分数，与现有对百分点派生事实的排除相同；保留原始指纹相等断言，新覆盖验证有依据的 z/t 区间和旧工件缺省。"
+    }
+   ]
+  },
+  "E02": {
+   "status": "in_progress",
+   "commits": [
+    "cee81ab4",
+    "9edb3574",
+    "a0d71d02",
+    "f3385394",
+    "7bfb846d",
+    "db74a22a"
+   ],
+   "notes": "公开路径可列出、下载并复算含有限概率变化的三语言脚本；同时修复原生估计后接结果快照时的引用。完整一键复现包与自检仍待验。 2026-11-29：正式下载的 ZIP 包含进清单的复算说明，空目录以 Python 隔离执行的 18 项复核通过；三项目完整一键自检仍待验。 60 行显式 Poisson v2 模型方差项目经官方入口下载三份包，Python/R/Stata 在空目录重算 N、系数及完整协方差；核对文件位于 RX local/rx-poisson-three-tools/verification.json。 真实显式 HC0 项目的三个正式 ZIP 下载后在空目录复算全部三乘三协方差，单项差小于 1e-10。"
+  },
+  "A34": {
+   "status": "in_progress",
+   "commits": [
+    "41522945"
+   ],
+   "notes": " 用户要求的单图局部编辑已接入实际 Agent 气泡和书签。双图 Chrome 验证通过。原任务的自然语言计划差异和上传后起始问题仍需按原标准验收。"
+  }
+ }
+}

@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 from typing import Any
 from ..context_compiler import read_context_artifact_index
-from ...services.results_service import read_model_results
+from ...native_canonical import analysis_row_positions
+from ..context_compiler import read_model_results
 from .summaries import (
     _bounded_public_result_value,
 )
@@ -84,25 +85,24 @@ def _bounded_model_figure_numeric_source(
     *,
     node_id: str,
     artifact_id: str,
+    models=None,
 ) -> dict[str, Any] | None:
     """Aggregate model vectors into chart facts without returning observations."""
 
     if not artifact_id.startswith(("residuals_fitted", "residuals_vs_", "qq_residuals")):
         return None
     model_key = node_id.split(":", 1)[1] if node_id.startswith("model:") else ""
+    if models is None:
+        models = read_model_results(run_root, include_sample_rows=True)
     candidates = [
         result
-        for result in read_model_results(run_root)
+        for result in models
         if isinstance(result, dict)
         and (
             not model_key
             or str(result.get("model_id") or result.get("result_id") or "") == model_key
         )
     ]
-    if not candidates and model_key:
-        return None
-    if not candidates:
-        candidates = [result for result in read_model_results(run_root) if isinstance(result, dict)]
     if len(candidates) != 1:
         return None
     result = candidates[0]
@@ -197,16 +197,16 @@ def _bounded_residuals_vs_predictor_source(
     if len(candidates) != 1:
         return None
     predictor = candidates[0]
-    frame = _read_cleaned_dataset_for_figure_context(run_root)
+    frame = _read_cleaned_dataset_for_figure_context(run_root, predictor)
     if frame is None or predictor not in frame.columns:
         return None
-    aligned = _align_figure_context_rows(frame, result, len(residuals))
+    aligned = _align_figure_context_rows(frame[predictor], result, len(residuals))
     if aligned is None:
         return None
     try:
         import pandas as pd
 
-        values = pd.to_numeric(aligned[predictor], errors="coerce")
+        values = pd.to_numeric(aligned, errors="coerce")
     except (ImportError, TypeError, ValueError):
         return None
     pairs = sorted(
@@ -257,7 +257,7 @@ def _figure_artifact_suffix(column: str) -> str:
     return suffix or "predictor"
 
 
-def _read_cleaned_dataset_for_figure_context(run_root: Path) -> Any | None:
+def _read_cleaned_dataset_for_figure_context(run_root: Path, predictor: str) -> Any | None:
     try:
         index = read_context_artifact_index(run_root)
         records = index.get("artifacts") if isinstance(index, dict) else None
@@ -280,7 +280,7 @@ def _read_cleaned_dataset_for_figure_context(run_root: Path) -> Any | None:
             return None
         import pandas as pd
 
-        return pd.read_parquet(path)
+        return pd.read_parquet(path, columns=[predictor])
     except (FileNotFoundError, OSError, ValueError, TypeError, ImportError):
         return None
 
@@ -290,17 +290,16 @@ def _align_figure_context_rows(frame: Any, result: dict[str, Any], size: int) ->
         return None
     sample = result.get("analysis_sample")
     row_order = sample.get("row_order") if isinstance(sample, dict) else None
-    if isinstance(row_order, list) and len(row_order) >= size:
-        positions = {str(value): position for position, value in enumerate(frame.index)}
-        selected = [positions.get(str(value)) for value in row_order[:size]]
-        if any(position is None for position in selected):
+    if row_order is not None:
+        if not isinstance(row_order, list):
             return None
-        return frame.iloc[[int(position) for position in selected]]
+        selected = analysis_row_positions(frame.index, row_order, size)
+        return None if selected is None else frame.iloc[selected]
     # Older persisted results may predate row identities.  Their existing
     # visualization uses the first diagnostic-vector rows, so this retains
     # that explicitly bounded legacy behavior rather than silently inventing
     # a new alignment rule.
-    return frame.iloc[:size]
+    return frame.head(size)
 
 
 def _finite_numeric_values(value: Any) -> list[float]:

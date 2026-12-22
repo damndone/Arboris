@@ -12,8 +12,10 @@ a spec the executor then built differently would be worse than no validator.
 
 from __future__ import annotations
 
+import json
+
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -22,6 +24,18 @@ import pandas as pd
 
 class ModelTermError(ValueError):
     """Raised when a branch's derived terms cannot be built as specified."""
+
+
+def _absorbed_fixed_effect_hint(column: str) -> str:
+    """Name the families that absorb a column as a fixed effect without one regressor per level."""
+    from .contracts.model.family import MODEL_FAMILY_CONTRACTS
+
+    routes = [f"{family} {' or '.join(contract.fixed_effect_fields)}"
+              for family, contract in MODEL_FAMILY_CONTRACTS.items() if contract.fixed_effect_fields]
+    if not routes:
+        return ""
+    return (f" To hold {column} fixed, absorb it as a fixed effect instead: " + "; ".join(routes)
+            + ", and leave it out of categorical.")
 
 
 # A dummy set replaces one column with one column per level, so an id-like
@@ -91,7 +105,11 @@ def _as_mappings(entries: Any, *, field: str) -> list[Mapping[str, Any]]:
     if entries is None:
         return []
     if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
-        raise ModelTermError(f"{field} must be a list")
+        shown = ""
+        if isinstance(entries, Mapping) and entries and all(isinstance(key, str) for key in entries):
+            listed = [{"column": key, "degree": value} for key, value in entries.items()]
+            shown = f", one object per column: {json.dumps(listed, ensure_ascii=False, default=str)}"
+        raise ModelTermError(f"{field} must be a list{shown}")
     result: list[Mapping[str, Any]] = []
     for entry in entries:
         if not isinstance(entry, Mapping):
@@ -152,7 +170,8 @@ def validate_branch_terms(branch: Mapping[str, Any]) -> None:
         if isinstance(degree, bool) or not isinstance(degree, int):
             raise ModelTermError(
                 f"polynomial degree for {column} must be a whole number "
-                f"(got: {degree!r})"
+                f"(got: {degree!r}); send it on the entry, as "
+                f'{{"column": {column!r}, "degree": 2}}'
             )
         if degree < 2 or degree > MAX_POLYNOMIAL_DEGREE:
             raise ModelTermError(
@@ -195,26 +214,30 @@ def expand_branch_terms(
     if not categorical and not polynomials:
         return frame, list(predictors), {}
 
-    augmented = frame.copy()
+    augmented = frame if categorical else frame.copy()
     expanded = list(predictors)
     references: dict[str, Any] = {}
 
     for column in categorical:
         if column not in augmented.columns:
             raise ModelTermError(f"categorical column is not in the data: {column}")
-        levels = augmented[column].dropna().unique().tolist()
-        levels.sort(key=lambda value: (str(type(value)), value))
-        if len(levels) < 2:
+        unique = augmented[column].unique()
+        observed = ~pd.isna(unique)
+        count = int(observed.sum())
+        if count < 2:
             raise ModelTermError(
                 f"categorical column {column} has fewer than two observed levels, "
                 "so it carries no information to expand"
             )
-        if len(levels) > MAX_CATEGORICAL_LEVELS:
+        if count > MAX_CATEGORICAL_LEVELS:
             raise ModelTermError(
-                f"categorical column {column} has {len(levels)} levels, above the "
+                f"categorical column {column} has {count} levels, above the "
                 f"limit of {MAX_CATEGORICAL_LEVELS}; expanding it would add one "
-                "regressor per level"
+                "regressor per level." + _absorbed_fixed_effect_hint(column)
             )
+        levels = sorted(unique[observed].tolist(), key=lambda value: (str(type(value)), value))
+        if augmented is frame:
+            augmented = frame.copy()
         # Drop the first level as the reference category. Keeping every level
         # alongside the intercept is exact collinearity, which is the mistake
         # the assignment language ("one will be dropped") is describing.

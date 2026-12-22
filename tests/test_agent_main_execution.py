@@ -57,6 +57,11 @@ def test_main_proposal_keeps_project_identity_and_confirms_through_common_http(t
         assert projection.status_code == 200, projection.text
         forbidden = client.get(f"/agent/sessions/chain-session/operations/{record['record_id']}", params=params)
         assert forbidden.status_code == 404
+        activity = client.get("/agent/activity", params=params).json()
+        linked = [event for event in activity["events"] if any(
+            link["kind"] == "operation" and link["id"] == record["record_id"] for link in event["links"])]
+        assert linked and {event["chain"]["id"] for event in linked} == {proposal["chain_id"]}
+        assert activity["activities"][0]["chain"]["id"] == proposal["chain_id"]
 
 
 def test_main_cannot_admit_under_another_sessions_chain(tmp_path):
@@ -80,4 +85,6 @@ def test_main_proposal_context_is_bounded_while_full_proposal_is_retained(tmp_pa
                 if e.entry_type == "custom_message" and e.payload.get("message_type") == "operation_proposal"]
     assert len(messages) == 1
     assert len(messages[0]["content"]) <= 24000
-    assert messages[0]["proposal"]["expected_effect"] == arguments["expected_effect"]
+    measured, *supplied = messages[0]["proposal"]["expected_effect"]
+    assert "missing values before recoding" in measured
+    assert supplied == arguments["expected_effect"], "Retain the full proposal alongside the measured effect"

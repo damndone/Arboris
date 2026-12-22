@@ -1,0 +1,124 @@
+{
+ "handoff_id": "2026-12-12-v192-shared-scans",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-shared-scans.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "S1",
+   "lane": "S1",
+   "priority": "P0",
+   "title": "Check one duplicate and contingency scan across both native and pandas execution without changing numerical or coverage requirements",
+   "allowed_paths": [
+    "tests/test_read_only_analysis.py",
+    "tests/test_statistical_tests.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 55b16b90 HEAD -- tests/test_read_only_analysis.py tests/test_statistical_tests.py && test -s tests/test_read_only_analysis.py"
+    }
+   ]
+  },
+  {
+   "id": "S2",
+   "lane": "S2",
+   "priority": "P0",
+   "title": "Share bounded reductions across spatial statistics and reliability, and avoid redundant array rebuilding in result projections",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/data_v2/network.py",
+    "backend/workbench/engine/packs/multivariate/common.py",
+    "backend/workbench/engine/packs/multivariate/reliability.py",
+    "backend/workbench/engine/packs/repeated_measures_anova/__init__.py",
+    "backend/workbench/engine/packs/spatial_statistics/common.py",
+    "backend/workbench/engine/packs/time_series/common.py",
+    "backend/workbench/native_kernels.py",
+    "native/data_core/src/network.rs",
+    "native/kernels/src/lib.rs",
+    "tests/test_v192_data_native_multivariate_outputs.py",
+    "tests/test_v192_data_native_spatial_weights.py",
+    "native/kernels/src/numpy_sum.rs",
+    "backend/workbench/engine/packs/spatial_statistics/autocorrelation.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 55b16b90 HEAD -- backend/workbench/data_v2/__init__.py backend/workbench/data_v2/bitmaps.py backend/workbench/data_v2/network.py backend/workbench/engine/packs/multivariate/common.py backend/workbench/engine/packs/multivariate/reliability.py backend/workbench/engine/packs/repeated_measures_anova/__init__.py backend/workbench/engine/packs/spatial_statistics/common.py backend/workbench/engine/packs/time_series/common.py backend/workbench/native_kernels.py native/data_core/src/network.rs native/kernels/src/lib.rs tests/test_v192_data_native_multivariate_outputs.py tests/test_v192_data_native_spatial_weights.py native/kernels/src/numpy_sum.rs backend/workbench/engine/packs/spatial_statistics/autocorrelation.py && test -s backend/workbench/data_v2/__init__.py"
+    }
+   ]
+  },
+  {
+   "id": "S3",
+   "lane": "S3",
+   "priority": "P0",
+   "title": "Record native activation, legacy scan checks and remaining limits",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-shared-scans.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-shared-scans.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "S1": {
+   "status": "done",
+   "commits": [
+    "967573dd"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_read_only_analysis.py",
+     "reason": "Count the native duplicate reader as well as pandas while retaining all scan and evidence checks."
+    },
+    {
+     "path": "tests/test_statistical_tests.py",
+     "reason": "Observe successful native contingency preparations and tables while preserving all existing order, count and numerical assertions."
+    }
+   ]
+  },
+  "S2": {
+   "status": "done",
+   "commits": [
+    "51b5080a"
+   ]
+  },
+  "S3": {
+   "status": "done",
+   "commits": [
+    "910d7b3a"
+   ]
+  }
+ },
+ "baseline": "55b16b9025ef3ea3f5acf60240b3b2837210041b"
+}

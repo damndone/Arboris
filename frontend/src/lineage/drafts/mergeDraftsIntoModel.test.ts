@@ -3,7 +3,7 @@ import { mergeDraftsIntoModel } from "./mergeDraftsIntoModel";
 import { emptyRegistry, draftReducer } from "./draftRegistry";
 import type { GraphViewModel } from "../api/graphViewTypes";
 import type { PipelineDraftV1 } from "../../api";
-import { modelDraftNodeFixture, runCreatedFromFixture, tableDraftNodeFixture, uploadDraftNodeFixture } from "../../apiFixtures";
+import { modelDraftNodeFixture, runCreatedFromFixture, sheetDraftFixture } from "../../apiFixtures";
 
 const forestNode = (over: Partial<Record<string, unknown>> = {}) =>
   ({
@@ -53,33 +53,7 @@ const emptyForestModel = (): GraphViewModel => ({
   stats: { nodeCount: 0, edgeCount: 0, leafCount: 0, hasDpCount: 0 },
 });
 
-const genesisDraft = (): PipelineDraftV1 => ({
-  draft_id: "genesis_d1",
-  schema_version: "pipeline_draft.v1",
-  created_at: "t",
-  updated_at: "t",
-  status: "draft",
-  created_from: {
-    source_type: "genesis",
-    source_input_fingerprint: "sha_abc",
-  },
-  graph: {
-    nodes: [
-      uploadDraftNodeFixture({ upload: { sha256: "sha_abc", filename: "data.xlsx" }, sheet_names: ["Sheet1"] }),
-      tableDraftNodeFixture({
-        params: { sheet_name: "Sheet1", transpose: false },
-        columns: ["y", "x"],
-        status: "configured",
-      }),
-      modelDraftNodeFixture({ params: { y: "y", x: ["x"] }, status: "configured" }),
-    ],
-    edges: [
-      { from: "source_1", to: "table_1" },
-      { from: "table_1", to: "model_1" },
-    ],
-  },
-  default_execution_mode: "genesis",
-});
+const genesisDraft = () => sheetDraftFixture();
 
 describe("mergeDraftsIntoModel", () => {
   it("keeps dormant drafts durable but leaves them out of the graph until explicitly opened", () => {

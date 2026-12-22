@@ -7,11 +7,9 @@ import json
 import hashlib
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from ..agent.operation_requests import OperationRequest
-
+from ..contracts.common.envelope import OperationRequest
 from .contracts import SourceRunContract
 from .plan import (
     PlanBindingError,
@@ -171,8 +169,6 @@ class AnalysisLoopProposalSpec:
     def to_operation_request(self) -> OperationRequest:
         """Expose the same PlanDiff-bound fields to shared typed admission."""
 
-        from ..agent.operation_requests import OperationRequest
-
         return OperationRequest(
             operation_id=self.operation_id,
             operation_version=self.operation_version,
@@ -223,6 +219,8 @@ def build_analysis_loop_proposal(
     owner_resolution: str | None = None,
     operation_version: str = "v1",
     rerun_input_fingerprint: str | None = None,
+    review=None,
+    correction=None,
     evidence_refs: Sequence[str] = ("analysis_loop:plan_diff",),
     expected_effect: Sequence[str] = (
         "create one model.rerun child with clustered covariance",
@@ -287,6 +285,19 @@ def build_analysis_loop_proposal(
         code="OWNER_RESOLUTION_REQUIRED",
     )
 
+    if review is not None:
+        from ..api_errors import WorkbenchAPIError
+        from ..services.rerun_service import RerunService, RerunServiceError, RerunSubmissionRequest
+        from .resolver import AnalysisLoopSourceResolutionError
+
+        request = RerunSubmissionRequest(proposal_target["run_id"], proposal_target["node_ref"], dict(plan.wire_patch))
+        try:
+            rerun_input_fingerprint = RerunService(review.project_root).review(request, review)
+        except (RerunServiceError, WorkbenchAPIError, OSError, ValueError) as exc:
+            raise AnalysisLoopSourceResolutionError(
+                "MODEL_RERUN_SOURCE_UNAVAILABLE: Check the editable model node and restore its saved form and upload.",
+                code="MODEL_RERUN_SOURCE_UNAVAILABLE",
+            ) from exc
     packet = plan_store.persist_terminal_plan(plan)
     plan = packet.plan_diff
     proposal_id = f"proposal_analysis_loop_{plan.logical_key}"
@@ -310,6 +321,13 @@ def build_analysis_loop_proposal(
     }
     if rerun_input_fingerprint is not None:
         preconditions["rerun_input_fingerprint"] = rerun_input_fingerprint
+    if correction is not None:
+        preconditions["target_correction"] = {key: correction[key] for key in
+                                              ("entry_ref", "requested_result_id", "primary_result_id")}
+        note = (f"Target correction: requested {correction['requested_result_id']!r}; proposed target "
+                f"{plan.target_identity['result_id']!r}. Confirming this proposal explicitly selects that target.")
+        expected_effect = (*expected_effect, note)
+        proposal_id += "_target_" + hashlib.sha256(correction["entry_ref"].encode()).hexdigest()[:12]
     confirmed_hash = confirmed_payload_hash_for_plan(
         plan,
         proposal_id=proposal_id,
@@ -343,6 +361,36 @@ def _binding_value(preconditions: Mapping[str, Any], key: str) -> Any:
     return preconditions.get(key)
 
 
+def propose_clustered_rerun(orchestrator, *, chain_id, session_id, target, preconditions, cluster_variable, command_id=None, review=None):
+    """Use the selected node, source, and exact wire patch for both proposal entry points."""
+    from ..services.rerun_service import RerunSource
+    from .resolver import resolve_analysis_loop_source
+
+    root = orchestrator.data_operation_project_root
+    run_id = target["run_id"]
+    review = review or RerunSource(root, run_id)
+    resolved, _ = resolve_analysis_loop_source(root, run_id=run_id, cluster_variable=cluster_variable, review=review)
+    if resolved.source.run_id != run_id:
+        raise AnalysisLoopProposalError("The selected source changed.", code="SOURCE_IDENTITY_MISMATCH")
+    store = PlanDiffStore(orchestrator.repository.root, create=False)
+    proposal = create_analysis_loop_proposal(
+        orchestrator=orchestrator, chain_id=chain_id, session_id=session_id, command_id=command_id,
+        plan_store=store, source=resolved.source, review=review,
+        intent={"action_id": "ols.use_clustered_covariance_v1",
+                "patch": {"covariance": "clustered", "cluster_variable": cluster_variable}},
+        cluster_values=resolved.cluster_values, model_row_ids=resolved.model_row_ids,
+        requested_result_id=target.get("result_id"),
+        source_identity={key: target[key] for key in ("run_id", "node_ref", "node_hash", "forest_node_key")},
+        source_context_fingerprint=preconditions["context_fingerprint"],
+        active_head_run_id=preconditions["active_head_run_id"], owner_resolution=preconditions["owner_resolution"],
+    )
+    packet = store.get_terminal_packet(proposal.preconditions["plan_logical_key"])
+    if packet is None:
+        raise AnalysisLoopProposalError("Missing persisted PlanDiff.", code="ANALYSIS_LOOP_PLAN_MISSING",
+                                        details={"proposal_id": proposal.proposal_id})
+    return proposal, packet.plan_diff.to_dict(), resolved.source
+
+
 def create_analysis_loop_proposal(
     *,
     orchestrator: Any,
@@ -354,22 +402,16 @@ def create_analysis_loop_proposal(
     """Adapt the pure spec into the existing ProposalStore lifecycle."""
 
     owner_session = session_id if session_id is not None else orchestrator._chain(chain_id)[0]
+    identity = build_kwargs.get("source_identity") or build_kwargs["source"].lineage or {}
+    node = identity.get("node_ref")
+    correction = latest_target_correction(orchestrator.repository, owner_session, build_kwargs["source"].run_id, node)
     try:
-        spec = build_analysis_loop_proposal(**build_kwargs)
+        spec = build_analysis_loop_proposal(**build_kwargs, correction=correction)
     except AnalysisLoopSelectionError as failure:
-        identity = build_kwargs.get("source_identity") or build_kwargs["source"].lineage or {}
-        _record_target_conflict(orchestrator.repository, owner_session, command_id, failure, node_ref=identity.get("node_ref"))
+        _record_target_conflict(orchestrator.repository, owner_session, command_id, failure, node_ref=node)
         raise
     request = spec.to_operation_request()
-    correction = latest_target_correction(orchestrator.repository, owner_session, request.target["run_id"], request.target["node_ref"])
     proposal_id = spec.proposal_id
-    if correction is not None:
-        provenance = {key: correction[key] for key in ("entry_ref", "requested_result_id", "primary_result_id")}
-        note = (f"Target correction: requested {correction['requested_result_id']!r}; proposed target "
-                f"{spec.plan_diff.target_identity['result_id']!r}. Confirming this proposal explicitly selects that target.")
-        request = replace(request, preconditions={**request.preconditions, "target_correction": provenance},
-                          expected_effect=(*request.expected_effect, note))
-        proposal_id += "_target_" + hashlib.sha256(correction["entry_ref"].encode()).hexdigest()[:12]
     admission_scope = {
         "chain_id": chain_id,
         "command_id": command_id,
@@ -378,48 +420,36 @@ def create_analysis_loop_proposal(
     if session_id is not None:
         admission_scope["session_id"] = session_id
 
-    from ..agent.proposals import ProposalConfirmationError
+    from ..repository.proposals import ProposalConfirmationError
+    from ..research_contracts import same_request
 
-    try:
-        existing = orchestrator.proposal_store.latest_revision(proposal_id)
-    except (KeyError, ValueError):
-        existing = None
-    if existing is not None:
-        if (
-            existing.operation_id == spec.operation_id
-            and existing.operation_version == spec.operation_version
-            and existing.target == request.target
-            and existing.preconditions == request.preconditions
-            and existing.changes == request.changes
-        ):
-            return existing
+    def pending_or_confirmed(identifier):
+        try:
+            existing, status = orchestrator.proposal_store.latest_revision_status(identifier)
+        except KeyError:
+            return None
+        if (identifier == proposal_id == existing.proposal_id and status in {"pending", "confirmed"}
+                and existing.session_id == owner_session and existing.chain_id == chain_id
+                and existing.revision == 1 and existing.has_valid_fingerprint()
+                and existing.operation_id == spec.operation_id and existing.operation_version == spec.operation_version
+                and same_request(existing.target, request.target) and same_request(existing.changes, request.changes)
+                and same_request(existing.preconditions, request.preconditions)):
+            return replace(existing, status=status)
         raise AnalysisLoopProposalError(
-            "analysis-loop proposal identity is already bound to other content",
+            "This plan has another review. Inspect the original decision before proposing it again.",
             code="ANALYSIS_LOOP_PROPOSAL_CONFLICT",
-            details={"proposal_id": proposal_id},
         )
+
+    if fingerprint := request.preconditions.get("rerun_input_fingerprint"):
+        pending_or_confirmed(proposal_id.replace(f"_inputs_{fingerprint}", ""))
+    if existing := pending_or_confirmed(proposal_id):
+        return existing
     try:
         return orchestrator.admit_operation_request(request, **admission_scope).proposal
-    except ProposalConfirmationError as exc:
-        # ProposalStore.create is append-only and the deterministic id makes a
-        # concurrent retry safe. Only convert a duplicate into the existing
-        # proposal; preserve all registry/validation failures unchanged.
-        try:
-            existing = orchestrator.proposal_store.latest_revision(proposal_id)
-        except (KeyError, ValueError):
-            raise
-        if (
-            existing.operation_id == spec.operation_id
-            and existing.target == request.target
-            and existing.preconditions == request.preconditions
-            and existing.changes == request.changes
-        ):
+    except ProposalConfirmationError:
+        if existing := pending_or_confirmed(proposal_id):
             return existing
-        raise AnalysisLoopProposalError(
-            "analysis-loop proposal identity is already bound to other content",
-            code="ANALYSIS_LOOP_PROPOSAL_CONFLICT",
-            details={"proposal_id": proposal_id},
-        ) from exc
+        raise
 
 
 def confirm_analysis_loop_proposal(

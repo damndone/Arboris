@@ -38,28 +38,25 @@ export function SelectionActions({
   const [moreOpen, setMoreOpen] = useState(false);
   if (!selection) return null;
 
-  const primaryActions: {
-    key: string;
-    label: string;
-    handler?: (s: NotebookSelection) => void;
-  }[] = [
+  const primaryActions = [
     { key: "add-to-task", label: "Add to task", handler: onAddToTask ?? onAsk },
     { key: "more-details", label: "More details", handler: onMoreDetails ?? onExplain },
     { key: "side-chat", label: "Ask in side chat", handler: onAskInSideChat ?? onFollowUp },
-  ];
-  const additionalActions: {
-    key: string;
-    label: string;
-    handler?: (s: NotebookSelection) => void;
-  }[] = [
+  ].filter(action => action.handler);
+  const additionalActions = [
     { key: "ask", label: "Ask a targeted follow-up", handler: onFollowUp },
     { key: "note", label: "Save as note", handler: onSaveNote },
     { key: "defer", label: "Save as deferred option", handler: onDeferAsOption },
-  ];
+  ].filter(action => action.handler);
+  const expandable = primaryActions.length > 0 && additionalActions.length > 0;
   const style: CSSProperties | undefined = anchor
     ? { position: "fixed", top: anchor.top, left: anchor.left, zIndex: 20 }
     : undefined;
 
+  const button = (action: typeof primaryActions[number]) => (
+    <button key={action.key} type="button" className="nb-button" data-testid={`selection-action-${action.key}`}
+      onClick={() => action.handler?.(selection)}>{action.label}</button>
+  );
   return (
     <div
       className="nb-selection-actions"
@@ -77,42 +74,17 @@ export function SelectionActions({
         {`from ${selection.source_label}`}
       </span>
       <div className="nb-selection-buttons">
-        {primaryActions.map((action) => (
-          <button
-            key={action.key}
-            type="button"
-            className="nb-button"
-            data-testid={`selection-action-${action.key}`}
-            onClick={() => action.handler?.(selection)}
-          >
-            {action.label}
-          </button>
-        ))}
-        <button
-          type="button"
-          className="nb-button"
-          data-testid="selection-action-more"
-          aria-expanded={moreOpen}
-          onClick={() => setMoreOpen((open) => !open)}
-        >
+        {(primaryActions.length ? primaryActions : additionalActions).map(button)}
+        {expandable && <button type="button" className="nb-button" data-testid="selection-action-more"
+          aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
           More actions
-        </button>
+        </button>}
       </div>
-      {moreOpen ? (
+      {expandable && moreOpen && (
         <div className="nb-selection-more" data-testid="selection-more-menu">
-          {additionalActions.map((action) => (
-            <button
-              key={action.key}
-              type="button"
-              className="nb-button"
-              data-testid={`selection-action-${action.key}`}
-              onClick={() => action.handler?.(selection)}
-            >
-              {action.label}
-            </button>
-          ))}
+          {additionalActions.map(button)}
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

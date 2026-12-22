@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 
 from tests.test_data_column_cast import _source_project
-from tests.workflow_fixtures import composed_plan
+from tests.workflow_fixtures import composed_plan, workflow_step, dependent_step, model_branch
 from workbench.agent.workflow import (
     WorkflowExecutionError,
     WorkflowExecutor,
@@ -24,13 +24,29 @@ from workbench.agent.workflow import (
     compile_workflow,
 )
 from workbench.agent.workflow_runtime import (
-    _execute_ols_branches,
+    _execute_model_genesis_branches,
     _execute_workflow_report,
     build_workflow_step_executor,
     collect_post_estimation_results,
 )
 from workbench.lineage.run_inputs import write_run_inputs
 from workbench.lineage.upload_store import store_upload_bytes
+
+
+def _uploaded_source(tmp_path, frame, filename="fixture.csv", dag_hash="fixture-dag"):
+    project, run_id, artifact_id = _source_project(tmp_path, frame)
+    upload_sha = store_upload_bytes(project, frame.to_csv(index=False).encode("utf-8"), filename=filename)
+    write_run_inputs(
+        project / "runs" / run_id,
+        form={"model_type": "auto", "y": "", "x": ""},
+        upload={"sha256": upload_sha, "filename": filename},
+        rerun_of=None,
+        from_node=None,
+        rerun_reason="initial",
+        override_hash=None,
+        dag_hash=dag_hash,
+    )
+    return project, run_id, artifact_id, upload_sha
 
 
 def test_model_family_contracts_declare_existing_ols_panel_and_did_semantics() -> None:
@@ -173,7 +189,7 @@ def test_did_model_family_requires_its_declared_timing_field_without_ols_fallbac
                 "model_family": "cs_did",
                 "entity_col": "unit",
                 "time_col": "period",
-                "branches": [{"branch_id": "att", "outcome": "outcome", "predictors": []}],
+                "branches": [model_branch("att", "outcome", [])],
             }
         )
 
@@ -193,7 +209,7 @@ def test_model_family_rejects_fields_owned_by_a_different_family() -> None:
                 "model_family": "logit",
                 "cohort_col": "first_treat",
                 "branches": [
-                    {"branch_id": "binary", "outcome": "outcome", "predictors": ["predictor"]}
+                    model_branch("binary", "outcome", ["predictor"])
                 ],
             }
         )
@@ -274,6 +290,151 @@ def _compile(project_run, frame, *, workflow_id, steps=None):
     )
 
 
+@pytest.mark.parametrize("change", [{"source_column": None}, {"comparison": []}, {"percentile": 25.0}, {}])
+@pytest.mark.parametrize("key", ["derive_boolean", "derived_group_summarize"])
+def test_check_recipes_before_looking_up_a_percentile_or_replacing_a_column(key, change):
+    from workbench.contracts.workflow.validation import OperationValidationError, _validate_step_spec
+
+    row = {"source_column": "x", "percentile": 25, "comparison": "lte", "output_name": "small"}
+    rows = [{**row, **change}] if change else [row, row]
+    spec = {"recipes": rows} if key == "derive_boolean" else {"groups": rows, "summarize_columns": ["y"]}
+    with pytest.raises(OperationValidationError, match="source_column|comparison|percentile|duplicated"):
+        _validate_step_spec("statistical." + key, spec)
+
+
+def test_scatter_applies_one_filter_to_every_persisted_plot(tmp_path):
+    frame = _frame()
+    project, run, table = _source_project(tmp_path, frame)
+    spec = {"operation": "scatter", "plots": [{"x_column": x, "y_column": "outcome"} for x in ("rate_a", "rate_b")],
+            "filters": [{"column": "size", "operator": "gt", "value": 300}]}
+    draft = _compile((run, table), frame, workflow_id="subset-plots",
+                     steps=[workflow_step("plots", "statistical.explore", spec)])
+    result = _execute_draft(project, draft).steps["plots"]
+    assert result.row_counts == {"rate_a->outcome": 13, "rate_b->outcome": 13}, "Apply the approved filters to each plot"
+    evidence = [json.loads(path.read_text()) for path in
+                (project / "runs" / run / "artifacts/statistical_exploration").glob("*.json")]
+    assert len(evidence) == 2
+    for record in evidence:
+        assert record["spec"]["filters"] == spec["filters"]
+        assert record["result"]["filtered_row_count"] == record["result"]["plot"]["plotted_row_count"] == 13
+
+
+    from workbench.artifacts import artifact_index_transaction, sha256_file
+
+    assert _execute_draft(project, draft).steps["plots"] == result
+    owner = project / "runs" / run
+    with artifact_index_transaction(owner) as index:
+        first, last = [row for row in index["artifacts"] if row["artifact_type"] == "statistical_exploration"]
+        assert result.artifact_ids.index(last["artifact_id"]) > result.artifact_ids.index(first["artifact_id"])
+        path = owner / last["path"]
+        path.write_bytes(path.read_bytes() + b" ")
+        last["sha256"] = sha256_file(path)
+    with pytest.raises(WorkflowExecutionError, match="exploration"):
+        _execute_draft(project, draft)
+
+
+def test_plots_include_replayed_transformations_in_their_identity(tmp_path):
+    frame = _frame()
+    project, run, table = _source_project(tmp_path, frame)
+    refs = []
+    for op, inputs in [("natural_log", ["size"]), ("multiply", ["size", "rate_b"])]:
+        steps = [workflow_step("transform", "statistical.derive_numeric", {
+            "recipes": [{"operator": op, "input_columns": inputs, "output_name": "z"}]}),
+            dependent_step("plot", "statistical.explore", ["transform"], {
+                "operation": "scatter", "options": {"x_column": "z", "y_column": "outcome"}})]
+        draft = _compile((run, table), frame, workflow_id=op, steps=steps)
+        execute = build_workflow_step_executor(project, draft)
+        plot = execute(draft.steps[1], {"transform": execute(draft.steps[0], {})})
+        refs.append(plot.payload["record"]["plot"]["artifact_id"])
+    assert refs[0] != refs[1], "Bind the plotted values to the actual replayed recipe"
+
+
+@pytest.mark.parametrize("kind", ["types", "numeric", "percentile"])
+@pytest.mark.parametrize("damage", [False, True])
+def test_resume_unsealed_outputs_checks_the_prior_schema_and_threshold(tmp_path, kind, damage):
+    from workbench.artifacts import artifact_index_transaction, sha256_file
+
+    frame = _frame()
+    project, run, table = _source_project(tmp_path, frame)
+    if kind in ("numeric", "types"):
+        first = workflow_step("a", "data.subset", {"columns": ["size", "outcome"]}) if kind == "types" else (
+            workflow_step("a", "statistical.derive_numeric", {
+                "recipes": [{"operator": "natural_log", "input_columns": ["size"], "output_name": "z"}]}))
+        second = dependent_step("b", "statistical.explore", ["a"], {"operation": "summarize",
+            "selected_columns": ["size"], "source": {"from_step": "a", "output": "produced_dataset"}})
+    else:
+        first = workflow_step("a", "statistical.explore", {"operation": "summarize_detail", "selected_columns": ["size"]})
+        second = dependent_step("b", "statistical.derived_group_summarize", ["a"], {"summarize_columns": ["outcome"],
+            "groups": [{"source_column": "size", "comparison": "lte", "output_name": "low", "percentile": 50}]})
+    draft = _compile((run, table), frame, workflow_id="legacy", steps=[first, second])
+    execute = build_workflow_step_executor(project, draft)
+
+    def legacy(step, previous):
+        if step.step_id == "b":
+            raise WorkflowExecutionError("interruption")
+        return dataclasses.replace(execute(step, previous), product_sha256=None)
+
+    state = WorkflowExecutor(project).execute(draft, legacy)
+    assert state.steps["a"].status == "completed", state.steps["a"].error
+    if not damage:
+        assert _execute_draft(project, draft).status == "completed"
+        return
+    owner = project / "runs" / run
+    with artifact_index_transaction(owner) as index:
+        row = next(r for r in index["artifacts"] if r["artifact_id"] == state.steps["a"].artifact_ids[0])
+        path = owner / row["path"]
+        if kind == "numeric":
+            path.with_suffix(".schema.json").write_text('{"dtypes":{"z":"bool"}}')
+        elif kind == "types":
+            path.with_suffix(".schema.json").write_text('{"dtypes":{"size":"int8","outcome":"float64"}}')
+        else:
+            saved = json.loads(path.read_bytes())
+            saved["result"]["variables"]["size"]["percentiles"]["p50"] = 301
+            path.write_text(json.dumps(saved))
+            row["sha256"] = sha256_file(path)
+    try:
+        resumed = _execute_draft(project, draft)
+    except WorkflowExecutionError as error:
+        assert "changed" in str(error)
+    else:
+        assert resumed.status == "failed" and "changed" in resumed.steps["b"].error
+
+
+def test_summaries_keep_each_percentile_definition_under_its_own_identity(tmp_path):
+    frame = _frame()
+    project, run, table = _source_project(tmp_path, frame)
+    recipe = {"source_column": "size", "comparison": "lte", "output_name": "low"}
+    for p in (25, 75):
+        steps = [workflow_step("stats", "statistical.explore", {"operation": "summarize_detail",
+                                                               "selected_columns": ["size"]}),
+                 dependent_step("group", "statistical.derived_group_summarize", ["stats"], {
+                     "groups": [{**recipe, "percentile": p}], "summarize_columns": ["outcome"]})]
+        draft = _compile((run, table), frame, workflow_id=f"group-{p}", steps=steps)
+        execute = build_workflow_step_executor(project, draft)
+        execute(draft.steps[1], {"stats": execute(draft.steps[0], {})})
+    records = (json.loads(path.read_text()) for path in
+               (project / "runs" / run / "artifacts/statistical_exploration").glob("*.json"))
+    counts = {item["spec"]["derived_definitions"][0]["percentile"]: item["result"]["filtered_row_count"]
+              for item in records if item["spec"]["operation"] == "summarize"}
+    assert counts == {25: 6, 75: 18}, "Bind the threshold recipe to each group's stored summary"
+
+
+@pytest.mark.parametrize("spec", [
+    {"operation": "scatter", "options": {"group_by": "wave"}, "plots": [{"x_column": "size", "y_column": "rate_a"}]},
+    {"operation": "corr", "plots": [{"x_column": "size", "y_column": "rate_a"}]},
+    {"operation": "corr", "selected_columns": ["size", "outcome"], "missing_policy": "variablewise"},
+    {"operation": "corr", "selected_columns": ["size", "outcome"], "missing_policy": "variablewise",
+     "options": {"missing_policy": "listwise"}},
+    {"operation": "summarize", "selected_columns": ["size"], "options": {"missing_policy": "listwise"}},
+])
+def test_exploration_cannot_silently_change_an_approved_policy(spec):
+    from workbench.contracts.common.errors import OperationValidationError
+
+    with pytest.raises(OperationValidationError, match="plots|scatter|group_by|missing_policy"):
+        _compile(("r", "table"), _frame(), workflow_id="invalid-policy",
+                 steps=[workflow_step("stats", "statistical.explore", spec)])
+
+
 def test_native_exploration_steps_materialize_without_code_execution(tmp_path) -> None:
     frame = _frame()
     project, run_id, artifact_id = _source_project(tmp_path, frame)
@@ -304,62 +465,88 @@ def test_native_exploration_steps_materialize_without_code_execution(tmp_path) -
 
 def test_ols_step_uses_native_genesis_and_persists_one_run_per_branch(tmp_path) -> None:
     frame = _frame(60)
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile((run_id, artifact_id), frame, workflow_id="wf-ols-runtime")
     model_step = next(
         step for step in draft.steps if step.operation_id == "model.genesis"
     )
 
-    result = _execute_ols_branches(
-        project,
-        draft,
-        # The lineage the executor resolves for a sourceless step: the
-        # workflow's own target.
-        {
-            "artifact_id": artifact_id,
-            "node_ref": "stage:source",
-            "sha256": upload_sha,
-        },
-        frame,
-        model_step,
-    )
+    def estimate():
+        return _execute_model_genesis_branches(project, draft, {
+            "artifact_id":artifact_id, "node_ref":"stage:source", "sha256":upload_sha,
+        }, frame, model_step)
+
+    result = estimate()
 
     assert len(result.payload["branches"]) == 2
     assert all(branch["run_id"] for branch in result.payload["branches"])
     assert all("ols_1" in branch["artifact_ids"] for branch in result.payload["branches"])
+    from workbench.lineage.pipeline_drafts import PipelineDraftStore
+
+    store = PipelineDraftStore(project)
+    runs = set((project / "runs").iterdir())
+    assert estimate().payload["branches"] == result.payload["branches"]
+    import hashlib
+
+    branch = result.payload["branches"][0]
+    run = project / "runs" / branch["run_id"]
+    index = run / "artifacts_index.json"
+    model = run / "model_results" / (branch["model_id"] + ".json")
+    registered, content = index.read_bytes(), model.read_bytes()
+    invalid = json.loads(content)
+    invalid["coefficients"] = {"x": {"estimate": 1, "note": "ci_lower ci_upper"}}
+    model.write_text(json.dumps(invalid))
+    with pytest.raises(WorkflowExecutionError, match="evidence"):
+        estimate()
+    entries = json.loads(registered)
+    record = next(item for item in entries["artifacts"] if item["artifact_id"] == branch["model_id"])
+    record["sha256"] = hashlib.sha256(model.read_bytes()).hexdigest()
+    record["size_bytes"] = model.stat().st_size
+    index.write_text(json.dumps(entries))
+    with pytest.raises(WorkflowExecutionError, match="confidence intervals"):
+        estimate()
+    model.write_bytes(content)
+    index.write_bytes(registered)
+    first, _ = store.list()
+    path = store.drafts_dir / (first["draft_id"] + ".json")
+    original = json.loads(path.read_bytes())
+    context = original["exploration_context"]
+    for altered in ({"exploration_context":{**context, "workflow_plan_fingerprint":"other"}},
+                    {"notebook_provenance":{"notebook_id":"other"}}):
+        path.write_text(json.dumps({**original, **altered}))
+        with pytest.raises((WorkflowExecutionError, ValueError)):
+            estimate()
+    path.write_text(json.dumps(original))
+    store.create({**original, "draft_id":"draft_duplicate"})
+    with pytest.raises(WorkflowExecutionError, match="ambiguous"):
+        estimate()
+    assert set((project / "runs").iterdir()) == runs
+
+
+@pytest.mark.parametrize("override", [None, False, ""])
+def test_iv_branch_cannot_hide_an_unsupported_covariance(override):
+    from workbench.contracts.workflow.validation import OperationValidationError, validate_model_genesis_spec
+
+    with pytest.raises(OperationValidationError, match="covariance"):
+        validate_model_genesis_spec({
+            "model_family": "iv_2sls", "iv_endog": ["d"], "iv_instruments": ["z"], "covariance": "clustered",
+            "branches": [{"branch_id": "a", "outcome": "y", "predictors": ["x"], "covariance": override}]})
+
+
+def test_identical_effective_branches_are_rejected_before_fitting():
+    from workbench.contracts.workflow.validation import OperationValidationError, validate_model_genesis_spec
+
+    branch = model_branch("a", "y", ["x"])
+    with pytest.raises(OperationValidationError, match="same specification"):
+        validate_model_genesis_spec({"model_family": "ols", "covariance": "robust",
+                                     "branches": [branch, {**branch, "branch_id": "b", "covariance": "robust"}]})
 
 
 def test_ols_step_preserves_each_declared_branch_covariance(tmp_path) -> None:
     """Sibling OLS branches may differ only in their declared covariance."""
 
     frame = _frame(60)
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     steps = composed_plan()
     model_spec = next(step["spec"] for step in steps if step["operation_id"] == "model.genesis")
     model_spec["branches"][0]["covariance"] = "robust"
@@ -367,7 +554,7 @@ def test_ols_step_preserves_each_declared_branch_covariance(tmp_path) -> None:
     draft = _compile((run_id, artifact_id), frame, workflow_id="wf-ols-covariance", steps=steps)
     model_step = next(step for step in draft.steps if step.operation_id == "model.genesis")
 
-    result = _execute_ols_branches(
+    result = _execute_model_genesis_branches(
         project,
         draft,
         # The lineage the executor resolves for a sourceless step: the
@@ -395,67 +582,46 @@ def test_ols_step_preserves_each_declared_branch_covariance(tmp_path) -> None:
     assert persisted["m2"]["covariance_estimator"] == "nonrobust"
 
 
+def _execute_draft(project, draft):
+    return WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
+
+
+def _estimate(tmp_path, frame, *, filename, dag_hash, workflow_id, step_id, branch_id,
+              outcome, predictors, branch_options=None, **model_options):
+    project, run_id, artifact_id, _ = _uploaded_source(tmp_path, frame, filename, dag_hash)
+    branch = model_branch(branch_id, outcome, predictors)
+    draft = _compile(
+        (run_id, artifact_id), frame, workflow_id=workflow_id,
+        steps=[workflow_step(step_id, "model.genesis", {
+            **model_options, "branches": [{**branch, **(branch_options or {})}],
+        })],
+    )
+    return project, _execute_draft(project, draft)
+
+
+def _model_output(project, state, step_id, model_id):
+    reference = next(artifact for artifact in state.steps[step_id].artifact_ids
+                     if artifact.endswith(f":{model_id}"))
+    run_id = reference.split(":", 1)[0]
+    path = project / "runs" / run_id / "model_results" / f"{model_id}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def test_panel_genesis_step_runs_two_way_fixed_effects_with_entity_clusters(tmp_path) -> None:
     """A registered panel model family is executable through typed workflow composition."""
 
     pytest.importorskip("linearmodels")
     frame = _panel_frame()
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="panel_fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "panel_fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="panel-fixture-dag",
-    )
-    draft = _compile(
-        (run_id, artifact_id),
-        frame,
-        workflow_id="wf-panel-runtime",
-        steps=[
-            {
-                "step_id": "estimate_panel",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "panel_ols",
-                    "covariance": "clustered",
-                    "entity_col": "school",
-                    "time_col": "year",
-                    "branches": [
-                        {
-                            "branch_id": "two_way_fe",
-                            "outcome": "outcome",
-                            "predictors": ["exposure"],
-                            "polynomials": [{"column": "exposure", "degree": 2}],
-                        }
-                    ],
-                },
-            }
-        ],
-    )
-
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
+    project, state = _estimate(
+        tmp_path, frame, filename="panel_fixture.csv", dag_hash="panel-fixture-dag",
+        workflow_id="wf-panel-runtime", step_id="estimate_panel",
+        branch_id="two_way_fe", outcome="outcome", predictors=["exposure"],
+        model_family="panel_ols", covariance="clustered", entity_col="school", time_col="year",
+        branch_options={"polynomials": [{"column": "exposure", "degree": 2}]},
     )
 
     assert state.status == "completed"
-    model_ref = next(
-        artifact
-        for artifact in state.steps["estimate_panel"].artifact_ids
-        if artifact.endswith(":panel_ols_1")
-    )
-    run_id = model_ref.split(":", 1)[0]
-    result = json.loads(
-        (project / "runs" / run_id / "model_results" / "panel_ols_1.json").read_text(
-            encoding="utf-8"
-        )
-    )
+    result = _model_output(project, state, "estimate_panel", "panel_ols_1")
     assert result["model_type"] == "panel_ols"
     assert result["covariance"] == "clustered"
     assert result["entity_col"] == "school"
@@ -504,59 +670,15 @@ def test_did_model_family_workflow_executes_its_declared_contract(
     """
 
     frame = pd.read_csv(fixture_path)
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename=fixture_path.name
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": fixture_path.name},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash=f"{model_family}-workflow-fixture-dag",
-    )
-    draft = _compile(
-        (source_run_id, artifact_id),
-        frame,
-        workflow_id=f"wf-{model_family}-runtime",
-        steps=[
-            {
-                "step_id": "estimate_did",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": model_family,
-                    **family_spec,
-                    "branches": [
-                        {
-                            "branch_id": "effect",
-                            "outcome": "y",
-                            "predictors": [],
-                        }
-                    ],
-                },
-            }
-        ],
-    )
-
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
+    project, state = _estimate(
+        tmp_path, frame, filename=fixture_path.name, dag_hash=f"{model_family}-workflow-fixture-dag",
+        workflow_id=f"wf-{model_family}-runtime", step_id="estimate_did",
+        branch_id="effect", outcome="y", predictors=[],
+        model_family=model_family, **family_spec,
     )
 
     assert state.status == "completed"
-    model_ref = next(
-        artifact
-        for artifact in state.steps["estimate_did"].artifact_ids
-        if artifact.endswith(f":{primary_artifact_id}")
-    )
-    run_id = model_ref.split(":", 1)[0]
-    result = json.loads(
-        (project / "runs" / run_id / "model_results" / f"{primary_artifact_id}.json").read_text(
-            encoding="utf-8"
-        )
-    )
+    result = _model_output(project, state, "estimate_did", primary_artifact_id)
     assert result["model_type"] == model_family
 
 
@@ -599,48 +721,12 @@ def test_twfe_did_workflow_executes_each_declared_treatment_definition(
                 }
             )
     frame = pd.DataFrame(rows)
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename=f"did-{did_mode}.csv"
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": f"did-{did_mode}.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash=f"did-{did_mode}-workflow-fixture-dag",
-    )
-    draft = _compile(
-        (source_run_id, artifact_id),
-        frame,
-        workflow_id=f"wf-did-{did_mode}-runtime",
-        steps=[
-            {
-                "step_id": "estimate_did",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "did",
-                    "entity_col": "unit",
-                    "time_col": "period",
-                    "did_mode": did_mode,
-                    **timing_fields,
-                    "branches": [
-                        {
-                            "branch_id": "effect",
-                            "outcome": "outcome",
-                            "predictors": [],
-                        }
-                    ],
-                },
-            }
-        ],
-    )
-
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
+    _, state = _estimate(
+        tmp_path, frame, filename=f"did-{did_mode}.csv", dag_hash=f"did-{did_mode}-workflow-fixture-dag",
+        workflow_id=f"wf-did-{did_mode}-runtime", step_id="estimate_did",
+        branch_id="effect", outcome="outcome", predictors=[],
+        model_family="did", entity_col="unit", time_col="period", did_mode=did_mode,
+        **timing_fields,
     )
 
     assert state.status == "completed", state.steps["estimate_did"].error
@@ -670,46 +756,11 @@ def test_iv_model_family_workflow_executes_its_declared_contract(tmp_path) -> No
             "instrument": instrument,
         }
     )
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="iv.csv"
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "iv.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="iv-workflow-fixture-dag",
-    )
-    draft = _compile(
-        (source_run_id, artifact_id),
-        frame,
-        workflow_id="wf-iv-runtime",
-        steps=[
-            {
-                "step_id": "estimate_iv",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "iv_2sls",
-                    "iv_endog": ["endogenous"],
-                    "iv_instruments": ["instrument"],
-                    "branches": [
-                        {
-                            "branch_id": "iv",
-                            "outcome": "outcome",
-                            "predictors": ["exogenous"],
-                        }
-                    ],
-                },
-            }
-        ],
-    )
-
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
+    project, state = _estimate(
+        tmp_path, frame, filename="iv.csv", dag_hash="iv-workflow-fixture-dag",
+        workflow_id="wf-iv-runtime", step_id="estimate_iv",
+        branch_id="iv", outcome="outcome", predictors=["exogenous"],
+        model_family="iv_2sls", iv_endog=["endogenous"], iv_instruments=["instrument"],
     )
 
     assert state.status == "completed"
@@ -749,22 +800,14 @@ def test_iv_workflow_refuses_an_instrument_absent_from_the_pinned_source(tmp_pat
             frame,
             workflow_id="wf-iv-missing-instrument",
             steps=[
-                {
-                    "step_id": "estimate_iv",
-                    "operation_id": "model.genesis",
-                    "spec": {
-                        "model_family": "iv_2sls",
-                        "iv_endog": ["endogenous"],
-                        "iv_instruments": ["instrument"],
-                        "branches": [
-                            {
-                                "branch_id": "iv",
-                                "outcome": "outcome",
-                                "predictors": [],
-                            }
-                        ],
-                    },
-                }
+                workflow_step("estimate_iv", "model.genesis", {
+                    "model_family": "iv_2sls",
+                    "iv_endog": ["endogenous"],
+                    "iv_instruments": ["instrument"],
+                    "branches": [
+                        model_branch("iv", "outcome", [])
+                    ],
+                })
             ],
         )
 
@@ -778,43 +821,12 @@ def test_logit_workflow_rejects_a_nonbinary_outcome_before_execution(tmp_path) -
             "predictor": list(range(48)),
         }
     )
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="nonbinary.csv"
+    _, state = _estimate(
+        tmp_path, frame, filename="nonbinary.csv", dag_hash="logit-nonbinary-workflow-fixture-dag",
+        workflow_id="wf-logit-nonbinary-runtime", step_id="estimate_logit",
+        branch_id="binary_only", outcome="outcome", predictors=["predictor"],
+        model_family="logit",
     )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "nonbinary.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="logit-nonbinary-workflow-fixture-dag",
-    )
-    draft = _compile(
-        (source_run_id, artifact_id),
-        frame,
-        workflow_id="wf-logit-nonbinary-runtime",
-        steps=[
-            {
-                "step_id": "estimate_logit",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "logit",
-                    "branches": [
-                        {
-                            "branch_id": "binary_only",
-                            "outcome": "outcome",
-                            "predictors": ["predictor"],
-                        }
-                    ],
-                },
-            }
-        ],
-    )
-
-    state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
 
     assert state.status == "failed"
     assert state.steps["estimate_logit"].error == (
@@ -841,44 +853,11 @@ def test_generalized_model_family_workflow_publishes_its_declared_evidence(
     else:
         outcome = rng.poisson(np.exp(0.35 + 0.2 * predictor))
     frame = pd.DataFrame({"outcome": outcome, "predictor": predictor})
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename=f"{model_family}.csv"
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": f"{model_family}.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash=f"{model_family}-workflow-fixture-dag",
-    )
-    draft = _compile(
-        (source_run_id, artifact_id),
-        frame,
-        workflow_id=f"wf-{model_family}-runtime",
-        steps=[
-            {
-                "step_id": "estimate_generalized",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": model_family,
-                    "branches": [
-                        {
-                            "branch_id": "main",
-                            "outcome": "outcome",
-                            "predictors": ["predictor"],
-                        }
-                    ],
-                },
-            }
-        ],
-    )
-
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
+    _, state = _estimate(
+        tmp_path, frame, filename=f"{model_family}.csv", dag_hash=f"{model_family}-workflow-fixture-dag",
+        workflow_id=f"wf-{model_family}-runtime", step_id="estimate_generalized",
+        branch_id="main", outcome="outcome", predictors=["predictor"],
+        model_family=model_family,
     )
 
     assert state.status == "completed", state.steps["estimate_generalized"].error
@@ -899,88 +878,42 @@ def test_composed_panel_and_dummy_fixed_effects_branches_share_point_estimate(tm
 
     pytest.importorskip("linearmodels")
     frame = _panel_frame()
-    project, source_run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="panel_fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / source_run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "panel_fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="panel-comparison-fixture-dag",
-    )
+    project, source_run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, "panel_fixture.csv", "panel-comparison-fixture-dag")
     draft = _compile(
         (source_run_id, artifact_id),
         frame,
         workflow_id="wf-panel-dummy-equivalence",
         steps=[
-            {
-                "step_id": "estimate_panel",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "panel_ols",
-                    "covariance": "robust",
-                    "entity_col": "school",
-                    "time_col": "year",
-                    "branches": [
-                        {
-                            "branch_id": "panel_two_way",
-                            "outcome": "outcome",
-                            "predictors": ["exposure"],
-                        }
-                    ],
-                },
-            },
-            {
-                "step_id": "estimate_dummy_fe",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "ols",
-                    "covariance": "robust",
-                    "branches": [
-                        {
-                            "branch_id": "dummy_two_way",
-                            "outcome": "outcome",
-                            "predictors": ["exposure"],
-                            "categorical": ["school", "year"],
-                        }
-                    ],
-                },
-            },
+            workflow_step("estimate_panel", "model.genesis", {
+                "model_family": "panel_ols",
+                "covariance": "robust",
+                "entity_col": "school",
+                "time_col": "year",
+                "branches": [
+                    model_branch("panel_two_way", "outcome", ["exposure"])
+                ],
+            }),
+            workflow_step("estimate_dummy_fe", "model.genesis", {
+                "model_family": "ols",
+                "covariance": "robust",
+                "branches": [
+                    {
+                        "branch_id": "dummy_two_way",
+                        "outcome": "outcome",
+                        "predictors": ["exposure"],
+                        "categorical": ["school", "year"],
+                    }
+                ],
+            }),
         ],
     )
 
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
-    )
+    state = _execute_draft(project, draft)
 
     assert state.status == "completed"
-    panel_ref = next(
-        artifact
-        for artifact in state.steps["estimate_panel"].artifact_ids
-        if artifact.endswith(":panel_ols_1")
-    )
-    dummy_ref = next(
-        artifact
-        for artifact in state.steps["estimate_dummy_fe"].artifact_ids
-        if artifact.endswith(":ols_1")
-    )
-    panel_run_id = panel_ref.split(":", 1)[0]
-    dummy_run_id = dummy_ref.split(":", 1)[0]
-    panel = json.loads(
-        (project / "runs" / panel_run_id / "model_results" / "panel_ols_1.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    dummy = json.loads(
-        (project / "runs" / dummy_run_id / "model_results" / "ols_1.json").read_text(
-            encoding="utf-8"
-        )
-    )
+    panel = _model_output(project, state, "estimate_panel", "panel_ols_1")
+    dummy = _model_output(project, state, "estimate_dummy_fe", "ols_1")
 
     assert panel["model_type"] == "panel_ols"
     # The generic OLS family persists its robust covariance variant under the
@@ -1012,9 +945,7 @@ def _curved_post_estimation_state(tmp_path, covariance: str):
     """Run the same curved design under one declared covariance."""
 
     project, run_id, draft = _curved_post_estimation_draft(tmp_path, covariance)
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
-    )
+    state = _execute_draft(project, draft)
     assert state.status == "completed", {
         step_id: step.error for step_id, step in state.steps.items() if step.error
     }
@@ -1043,56 +974,30 @@ def _curved_post_estimation_draft(tmp_path, covariance: str):
             "segment": ["lower" if index % 2 else "upper" for index in range(rows)],
         }
     )
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile(
         (run_id, artifact_id),
         frame,
         workflow_id=f"wf-cov-{covariance}",
         steps=[
-            {
-                "step_id": "estimate",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "ols",
-                    "covariance": covariance,
-                    "branches": [
-                        {
-                            "branch_id": "curved",
-                            "outcome": "response",
-                            "predictors": ["exposure"],
-                            "polynomials": [{"column": "exposure", "degree": 2}],
-                        }
-                    ],
-                },
-            },
-            {
-                "step_id": "joint",
-                "operation_id": "model.joint_f_test",
-                "depends_on": ["estimate"],
-                "spec": {
-                    "branch_id": "curved",
-                    "term_selectors": [{"kind": "polynomial", "column": "exposure"}],
-                },
-            },
-            {
-                "step_id": "stationary",
-                "operation_id": "model.quadratic_stationary_point",
-                "depends_on": ["estimate"],
-                "spec": {"branch_id": "curved", "column": "exposure"},
-            },
+            workflow_step("estimate", "model.genesis", {
+                "model_family": "ols",
+                "covariance": covariance,
+                "branches": [
+                    {
+                        "branch_id": "curved",
+                        "outcome": "response",
+                        "predictors": ["exposure"],
+                        "polynomials": [{"column": "exposure", "degree": 2}],
+                    }
+                ],
+            }),
+            dependent_step("joint", "model.joint_f_test", ["estimate"], {
+                "branch_id": "curved",
+                "term_selectors": [{"kind": "polynomial", "column": "exposure"}],
+            }),
+            dependent_step(
+                "stationary", "model.quadratic_stationary_point", ["estimate"], {"branch_id": "curved", "column": "exposure"}),
         ],
     )
     return project, run_id, draft
@@ -1137,6 +1042,19 @@ def test_post_estimation_resumes_against_the_model_fitted_before_interruption(
     }
     assert "estimate" not in calls
     assert resumed.steps["estimate"].artifact_ids == model_artifacts
+    from workbench.contracts.model.inference_kernel import kernel_relative_path
+
+    [branch] = resumed.steps["estimate"].model_branches
+    path = project / "runs" / branch["run_id"] / kernel_relative_path(branch["model_id"])
+    with path.open("ab") as stream:
+        size = stream.tell()
+        try:
+            stream.write(b" ")
+            stream.flush()
+            with pytest.raises(WorkflowExecutionError, match="model|kernel"):
+                WorkflowExecutor(project).execute(draft, counting)
+        finally:
+            stream.truncate(size)
     after_resume = _post_estimation_results(
         project, run_id, resumed, ["joint", "stationary"]
     )
@@ -1159,48 +1077,29 @@ def test_genesis_with_measurement_level_declarations_executes(tmp_path) -> None:
     """
 
     frame = _frame(36).assign(region=[("north", "south", "east")[index % 3] for index in range(36)])
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="labels.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "labels.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="labels-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame, "labels.csv", "labels-dag")
     draft = _compile(
         (run_id, artifact_id),
         frame,
         workflow_id="wf-genesis-labels",
         steps=[
-            {
-                "step_id": "estimate",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "ols",
-                    "covariance": "robust",
-                    "labels": {"measurement_level": {"region": "nominal", "outcome": "scale"}},
-                    "branches": [
-                        {
-                            "branch_id": "main",
-                            "outcome": "outcome",
-                            "predictors": ["rate_a"],
-                            "categorical": ["region"],
-                        }
-                    ],
-                },
-            }
+            workflow_step("estimate", "model.genesis", {
+                "model_family": "ols",
+                "covariance": "robust",
+                "labels": {"measurement_level": {"region": "nominal", "outcome": "scale"}},
+                "branches": [
+                    {
+                        "branch_id": "main",
+                        "outcome": "outcome",
+                        "predictors": ["rate_a"],
+                        "categorical": ["region"],
+                    }
+                ],
+            })
         ],
     )
 
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
-    )
+    state = _execute_draft(project, draft)
 
     assert state.status == "completed", state.steps["estimate"].error
     branch_run = state.steps["estimate"].artifact_ids[0].split(":", 1)[0]
@@ -1226,8 +1125,10 @@ def test_ols_post_estimation_refuses_a_non_ols_upstream_model(
 
     These steps refit the branch by OLS. On a logit/probit/poisson branch that
     silently reports a linear-probability (or linear-count) F statistic under
-    the GLM's provenance. The step has to refuse and persist nothing.
+    the GLM's provenance. The workflow is refused when it is compiled, naming
+    the fitted family and the supported one, so nothing runs or persists.
     """
+    from workbench.contracts.common.errors import OperationValidationError
 
     import numpy as np
 
@@ -1240,29 +1141,14 @@ def test_ols_post_estimation_refuses_a_non_ols_upstream_model(
     else:
         outcome = rng.binomial(1, 1 / (1 + np.exp(-linear)))
     frame = pd.DataFrame({"outcome": outcome, "exposure": exposure})
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="glm.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "glm.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="glm-post-estimation-dag",
-    )
-    draft = _compile(
-        (run_id, artifact_id),
-        frame,
-        workflow_id=f"wf-{model_family}-{operation_id}",
-        steps=[
-            {
-                "step_id": "estimate",
-                "operation_id": "model.genesis",
-                "spec": {
+    _, run_id, artifact_id, _ = _uploaded_source(tmp_path, frame, "glm.csv", "glm-post-estimation-dag")
+    with pytest.raises(OperationValidationError, match=f"{model_family} is incompatible. Supported models: ols"):
+        _compile(
+            (run_id, artifact_id),
+            frame,
+            workflow_id=f"wf-{model_family}-{operation_id}",
+            steps=[
+                workflow_step("estimate", "model.genesis", {
                     "model_family": model_family,
                     "branches": [
                         {
@@ -1272,27 +1158,10 @@ def test_ols_post_estimation_refuses_a_non_ols_upstream_model(
                             "polynomials": [{"column": "exposure", "degree": 2}],
                         }
                     ],
-                },
-            },
-            {
-                "step_id": "post",
-                "operation_id": operation_id,
-                "depends_on": ["estimate"],
-                "spec": {"branch_id": "curved", **extra_spec},
-            },
-        ],
-    )
-
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
-    )
-
-    assert state.steps["estimate"].status == "completed", state.steps["estimate"].error
-    post = state.steps["post"]
-    assert post.status == "failed"
-    assert not post.artifact_ids
-    assert model_family in (post.error or "")
-    assert "ols" in (post.error or "").lower()
+                }),
+                dependent_step("post", operation_id, ["estimate"], {"branch_id": "curved", **extra_spec}),
+            ],
+        )
 
 
 def test_post_estimation_inference_uses_the_model_declared_covariance(tmp_path) -> None:
@@ -1344,72 +1213,40 @@ def test_declared_post_estimation_steps_materialize_reproducible_model_evidence(
             "segment": ["lower" if index % 2 else "upper" for index in range(rows)],
         }
     )
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile(
         (run_id, artifact_id),
         frame,
         workflow_id="wf-post-estimation",
         steps=[
-            {
-                "step_id": "estimate_curved_model",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "ols",
-                    "covariance": "unadjusted",
-                    "branches": [
-                        {
-                            "branch_id": "curved",
-                            "outcome": "response",
-                            "predictors": ["exposure"],
-                            "categorical": ["segment"],
-                            "polynomials": [{"column": "exposure", "degree": 2}],
-                        }
-                    ],
-                },
-            },
-            {
-                "step_id": "test_curved_terms",
-                "operation_id": "model.joint_f_test",
-                "depends_on": ["estimate_curved_model"],
-                "spec": {
-                    "branch_id": "curved",
-                    "term_selectors": [
-                        {"kind": "polynomial", "column": "exposure"},
-                        {"kind": "categorical", "column": "segment"},
-                    ],
-                },
-            },
-            {
-                "step_id": "locate_stationary_point",
-                "operation_id": "model.quadratic_stationary_point",
-                "depends_on": ["estimate_curved_model"],
-                "spec": {"branch_id": "curved", "column": "exposure"},
-            },
-            {
-                "step_id": "test_white_heteroskedasticity",
-                "operation_id": "model.white_test",
-                "depends_on": ["estimate_curved_model"],
-                "spec": {"branch_id": "curved"},
-            },
+            workflow_step("estimate_curved_model", "model.genesis", {
+                "model_family": "ols",
+                "covariance": "unadjusted",
+                "branches": [
+                    {
+                        "branch_id": "curved",
+                        "outcome": "response",
+                        "predictors": ["exposure"],
+                        "categorical": ["segment"],
+                        "polynomials": [{"column": "exposure", "degree": 2}],
+                    }
+                ],
+            }),
+            dependent_step("test_curved_terms", "model.joint_f_test", ["estimate_curved_model"], {
+                "branch_id": "curved",
+                "term_selectors": [
+                    {"kind": "polynomial", "column": "exposure"},
+                    {"kind": "categorical", "column": "segment"},
+                ],
+            }),
+            dependent_step(
+                "locate_stationary_point", "model.quadratic_stationary_point", ["estimate_curved_model"], {"branch_id": "curved", "column": "exposure"}),
+            dependent_step(
+                "test_white_heteroskedasticity", "model.white_test", ["estimate_curved_model"], {"branch_id": "curved"}),
         ],
     )
 
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
-    )
+    state = _execute_draft(project, draft)
 
     assert state.status == "completed"
     index = json.loads(
@@ -1524,57 +1361,33 @@ def test_white_test_handles_a_high_scale_polynomial_categorical_design(tmp_path)
             "region": [f"region_{index % 5}" for index in range(rows)],
         }
     )
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile(
         (run_id, artifact_id),
         frame,
         workflow_id="wf-white-stable-rank",
         steps=[
-            {
-                "step_id": "estimate_main",
-                "operation_id": "model.genesis",
-                "spec": {
-                    "model_family": "ols",
-                    "covariance": "unadjusted",
-                    "branches": [
-                        {
-                            "branch_id": "main",
-                            "outcome": "outcome",
-                            "predictors": [
-                                "scale",
-                                *[f"ratio_{index}" for index in range(8)],
-                            ],
-                            "categorical": ["wave", "group", "region"],
-                            "polynomials": [{"column": "scale", "degree": 2}],
-                        }
-                    ],
-                },
-            },
-            {
-                "step_id": "test_white",
-                "operation_id": "model.white_test",
-                "depends_on": ["estimate_main"],
-                "spec": {"branch_id": "main"},
-            },
+            workflow_step("estimate_main", "model.genesis", {
+                "model_family": "ols",
+                "covariance": "unadjusted",
+                "branches": [
+                    {
+                        "branch_id": "main",
+                        "outcome": "outcome",
+                        "predictors": [
+                            "scale",
+                            *[f"ratio_{index}" for index in range(8)],
+                        ],
+                        "categorical": ["wave", "group", "region"],
+                        "polynomials": [{"column": "scale", "degree": 2}],
+                    }
+                ],
+            }),
+            dependent_step("test_white", "model.white_test", ["estimate_main"], {"branch_id": "main"}),
         ],
     )
 
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
-    )
+    state = _execute_draft(project, draft)
 
     assert state.status == "completed"
     assert state.steps["test_white"].artifact_ids
@@ -1600,75 +1413,42 @@ def test_numeric_transform_reaches_model_and_declared_joint_test(tmp_path) -> No
             "right_exposure": right,
         }
     )
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "fixture.csv"},
-        rerun_of=None,
-        from_node=None,
-        rerun_reason="initial",
-        override_hash=None,
-        dag_hash="fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(tmp_path, frame)
     draft = _compile(
         (run_id, artifact_id),
         frame,
         workflow_id="wf-numeric-model-post-estimation",
         steps=[
-            {
-                "step_id": "derive_product",
-                "operation_id": "statistical.derive_numeric",
-                "spec": {
-                    "recipes": [
-                        {
-                            "operator": "multiply",
-                            "input_columns": ["left_exposure", "right_exposure"],
-                            "output_name": "exposure_product",
-                        }
-                    ]
-                },
-            },
-            {
-                "step_id": "estimate_interaction",
-                "operation_id": "model.genesis",
-                "depends_on": ["derive_product"],
-                "spec": {
-                    "model_family": "ols",
-                    "covariance": "unadjusted",
-                    "branches": [
-                        {
-                            "branch_id": "interaction",
-                            "outcome": "response",
-                            "predictors": [
-                                "left_exposure",
-                                "right_exposure",
-                                "exposure_product",
-                            ],
-                        }
-                    ],
-                },
-            },
-            {
-                "step_id": "test_interaction",
-                "operation_id": "model.joint_f_test",
-                "depends_on": ["estimate_interaction"],
-                "spec": {
-                    "branch_id": "interaction",
-                    "term_selectors": [
-                        {"kind": "linear", "column": "exposure_product"}
-                    ],
-                },
-            },
+            workflow_step("derive_product", "statistical.derive_numeric", {
+                "recipes": [
+                    {
+                        "operator": "multiply",
+                        "input_columns": ["left_exposure", "right_exposure"],
+                        "output_name": "exposure_product",
+                    }
+                ]
+            }),
+            dependent_step("estimate_interaction", "model.genesis", ["derive_product"], {
+                "model_family": "ols",
+                "covariance": "unadjusted",
+                "branches": [
+                    model_branch("interaction", "response", [
+                            "left_exposure",
+                            "right_exposure",
+                            "exposure_product",
+                        ])
+                ],
+            }),
+            dependent_step("test_interaction", "model.joint_f_test", ["estimate_interaction"], {
+                "branch_id": "interaction",
+                "term_selectors": [
+                    {"kind": "linear", "column": "exposure_product"}
+                ],
+            }),
         ],
     )
 
-    state = WorkflowExecutor(project).execute(
-        draft, build_workflow_step_executor(project, draft)
-    )
+    state = _execute_draft(project, draft)
 
     assert state.status == "completed"
     index = json.loads(
@@ -1785,17 +1565,13 @@ def test_model_custom_requires_an_authorized_gateway_and_can_be_injected(tmp_pat
         frame,
         workflow_id="wf-custom-gateway",
         steps=[
-            {
-                "step_id": "custom_capability",
-                "operation_id": "model.custom",
-                "spec": {
-                    "capability_ref": "capability:example",
-                    "binding_ref": "binding:example",
-                    "operation": "fit",
-                    "parameters": {"family": "count"},
-                    "expected_artifacts": ["model_summary"],
-                },
-            }
+            workflow_step("custom_capability", "model.custom", {
+                "capability_ref": "capability:example",
+                "binding_ref": "binding:example",
+                "operation": "fit",
+                "parameters": {"family": "count"},
+                "expected_artifacts": ["model_summary"],
+            })
         ],
     )
     execute_without_gateway = build_workflow_step_executor(project, draft)
@@ -1834,27 +1610,18 @@ def test_panel_genesis_step_runs_one_way_fixed_effects(tmp_path, columns) -> Non
 
     pytest.importorskip("linearmodels")
     frame = _panel_frame()
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    upload_sha = store_upload_bytes(
-        project, frame.to_csv(index=False).encode("utf-8"), filename="panel_fixture.csv"
-    )
-    write_run_inputs(
-        project / "runs" / run_id,
-        form={"model_type": "auto", "y": "", "x": ""},
-        upload={"sha256": upload_sha, "filename": "panel_fixture.csv"},
-        rerun_of=None, from_node=None, rerun_reason="initial", override_hash=None,
-        dag_hash="panel-fixture-dag",
-    )
+    project, run_id, artifact_id, upload_sha = _uploaded_source(
+        tmp_path, frame, "panel_fixture.csv", "panel-fixture-dag")
     draft = _compile(
         (run_id, artifact_id),
         frame,
         workflow_id="wf-panel-one-way",
-        steps=[{"step_id": "estimate_panel", "operation_id": "model.genesis", "spec": {
-            "model_family": "panel_ols", "covariance": "robust", **columns,
-            "branches": [{"branch_id": "one_way", "outcome": "outcome", "predictors": ["exposure"]}]}}],
+        steps=[workflow_step("estimate_panel", "model.genesis", {
+        "model_family": "panel_ols", "covariance": "robust", **columns,
+        "branches": [model_branch("one_way", "outcome", ["exposure"])]})],
     )
 
-    state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
+    state = _execute_draft(project, draft)
 
     assert state.status == "completed", state.steps["estimate_panel"].error
 
@@ -1866,3 +1633,21 @@ def test_a_failed_branch_names_the_runs_recorded_reason(tmp_path) -> None:
         {"severity": "BLOCKER", "code": "WORKFLOW_FAILED", "message": "cannot include dtype 'M' in a buffer"}]}))
     assert _recorded_run_error(tmp_path) == ": cannot include dtype 'M' in a buffer"
     assert _recorded_run_error(tmp_path / "missing") == ""
+
+
+def test_a_column_with_two_roles_is_described_once():
+    from workbench.agent.workflow_runtime_parts.models import branch_source_columns
+    from workbench.statistical_exploration_spec import ExplorationSpec
+
+    branch = {"outcome": "symptom_score", "predictors": ["visit", "arm_num", "visit_x_arm_num"]}
+    columns = branch_source_columns({}, branch, ("patient", "visit", "arm_num"))
+    assert columns == ("symptom_score", "visit", "arm_num", "visit_x_arm_num", "patient")
+    assert ExplorationSpec(operation="summarize_detail", selected_columns=columns).selected_columns == columns
+
+
+def test_distinct_roles_keep_the_order_the_fingerprint_was_built_from():
+    from workbench.agent.workflow_runtime_parts.models import branch_source_columns
+
+    branch = {"outcome": "y", "predictors": ["x1", "x2"]}
+    assert branch_source_columns({}, branch, ("firm",)) == ("y", "x1", "x2", "firm")
+    assert branch_source_columns({"context_columns": ["y", "x1", "y"]}, branch, ()) == ("y", "x1")

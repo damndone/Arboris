@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import math
-import numbers
 import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence, Set, Sized
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 from .contracts import (
@@ -285,7 +284,14 @@ def resolve_comparison_target(
 ) -> ComparisonTarget | IntentValidationResult:
     """Resolve exactly one stable result ID; labels never participate in lookup."""
 
-    source_validation = validate_source_contract(source)
+    return _comparison_target(source, requested_result_id, validate_source_contract(source))
+
+
+def _comparison_target(
+    source: SourceRunContract,
+    requested_result_id: str | None,
+    source_validation: SourceValidationResult,
+) -> ComparisonTarget | IntentValidationResult:
     if not source_validation.valid:
         return _intent_result(
             valid=False,
@@ -314,6 +320,14 @@ def resolve_comparison_target(
         )
 
     if requested_result_id is None:
+        single = _single_predictor_result(source)
+        if single is not None:
+            return ComparisonTarget(
+                result_id=single,
+                role="coefficient",
+                label=source.result_labels.get(single),
+                resolution_source="single_predictor",
+            )
         return _intent_result(
             valid=False,
             code="COMPARISON_TARGET_REQUIRED",
@@ -332,6 +346,17 @@ def resolve_comparison_target(
         label=source.result_labels.get(requested_result_id),
         resolution_source="user_exact_result_id",
     )
+
+
+def _single_predictor_result(source: SourceRunContract) -> str | None:
+    """The coefficient of a fit's only predictor: the one estimate a comparison of that fit can mean."""
+
+    predictors = (source.dataset_schema or {}).get("x_columns")
+    if not isinstance(predictors, (list, tuple)) or len(predictors) != 1:
+        return None
+    matches = [result_id for result_id in source.result_ids
+               if source.result_labels.get(result_id) == predictors[0]]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _schema_columns(schema: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -389,12 +414,7 @@ def _is_missing(value: Any) -> bool:
         return False
 
 
-def _runtime_dtype(value: Any) -> str | None:
-    return cluster_runtime_type(value)
-
-
-def _canonical_cluster_identity(value: Any) -> tuple[str, Any]:
-    runtime_type = _runtime_dtype(value)
+def _canonical_cluster_identity(value: Any, runtime_type: str | None) -> tuple[str, Any]:
     if runtime_type == "integer":
         return ("integer", int(value))
     if runtime_type == "string":
@@ -472,7 +492,7 @@ def _cluster_result(
             "cluster_variable": cluster_variable,
             "wire_field": "entity_col",
             "row_count": row_count,
-                "source_run_id": source.run_id if isinstance(source, SourceRunContract) else None,
+            "source_run_id": source.run_id if isinstance(source, SourceRunContract) else None,
             **dict(evidence or {}),
         },
         invariants=dict(_INVARIANTS),
@@ -489,42 +509,50 @@ def preflight_cluster_variable(
 ) -> ClusterPreflightResult:
     """Check an exact, row-aligned one-way covariance group vector."""
 
-    source_validation = validate_source_contract(source)
+    return _check_cluster_variable(
+        source, validate_source_contract(source),
+        cluster_variable=cluster_variable, cluster_values=cluster_values, model_row_ids=model_row_ids, policy=policy,
+    )
+
+
+def _check_cluster_variable(
+    source: SourceRunContract,
+    source_validation: SourceValidationResult,
+    *,
+    cluster_variable: str,
+    cluster_values: Sequence[Any],
+    model_row_ids: Sequence[str],
+    policy: OLSClusterPolicyV1,
+) -> ClusterPreflightResult:
+    fail = partial(
+        _cluster_result,
+        source=source,
+        cluster_variable=cluster_variable if isinstance(cluster_variable, str) else "<invalid>",
+        valid=False,
+        status="fail",
+        severity="error",
+    )
     if not source_validation.valid:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable if isinstance(cluster_variable, str) else "<invalid>",
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code=source_validation.code,
             row_count=_safe_sequence_length(model_row_ids),
         )
     cluster_value_vector = _vector_values(cluster_values)
     if cluster_value_vector is None:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable if isinstance(cluster_variable, str) else "<invalid>",
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code="CLUSTER_VALUES_INVALID",
             row_count=_safe_sequence_length(model_row_ids),
             evidence={"received_type": type(cluster_values).__name__},
         )
     model_row_id_vector = _vector_values(model_row_ids)
     if model_row_id_vector is None:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable if isinstance(cluster_variable, str) else "<invalid>",
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code="CLUSTER_ROW_IDS_INVALID",
             row_count=0,
             evidence={"received_type": type(model_row_ids).__name__},
         )
     cluster_values = cluster_value_vector
+    fail = partial(fail, row_count=len(model_row_id_vector))
     normalized_row_ids: list[str] = []
     for index, row_id in enumerate(model_row_id_vector):
         invalid_element = False
@@ -536,67 +564,33 @@ def preflight_cluster_variable(
             invalid_element = True
             normalized_row_id = ""
         if invalid_element:
-            return _cluster_result(
-                source=source,
-                cluster_variable=cluster_variable if isinstance(cluster_variable, str) else "<invalid>",
-                valid=False,
-                status="fail",
-                severity="error",
+            return fail(
                 code="CLUSTER_ROW_IDS_INVALID",
-                row_count=len(model_row_id_vector),
                 evidence={
-                    "row_count": len(model_row_id_vector),
                     "invalid_position": index,
                     "invalid_element_type": type(row_id).__name__,
                     "received_type": type(model_row_ids).__name__,
                 },
             )
         normalized_row_ids.append(normalized_row_id)
-    model_row_ids = tuple(normalized_row_ids)
     if not isinstance(policy, OLSClusterPolicyV1):
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable if isinstance(cluster_variable, str) else "<invalid>",
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code="CLUSTER_POLICY_INVALID",
-            row_count=len(model_row_ids),
             evidence={"policy_error": "expected OLSClusterPolicyV1"},
         )
     if type(cluster_variable) is not str or not cluster_variable:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable if isinstance(cluster_variable, str) else "<invalid>",
-            valid=False,
-            status="fail",
-            severity="error",
-            code="CLUSTER_VARIABLE_REQUIRED",
-            row_count=len(model_row_ids),
-        )
+        return fail(code="CLUSTER_VARIABLE_REQUIRED")
     columns = _schema_columns(source.dataset_schema)
     if cluster_variable not in columns:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable,
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code="CLUSTER_VARIABLE_NOT_FOUND",
-            row_count=len(model_row_ids),
             evidence={"schema_columns": list(columns)},
         )
     expected_rows = tuple(source.analysis_row_ids)
-    actual_rows = tuple(model_row_ids)
+    actual_rows = tuple(normalized_row_ids)
     if not expected_rows or actual_rows != expected_rows or len(cluster_values) != len(actual_rows):
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable,
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code=("SOURCE_ANALYSIS_ROWS_MISSING" if not expected_rows else "CLUSTER_ROW_ALIGNMENT_MISMATCH"),
-            row_count=len(actual_rows),
             evidence={"expected_row_ids": list(expected_rows), "actual_row_ids": list(actual_rows)},
         )
     missing_positions: list[int] = []
@@ -604,14 +598,8 @@ def preflight_cluster_variable(
         try:
             is_missing = _is_missing(value)
         except Exception as exc:
-            return _cluster_result(
-                source=source,
-                cluster_variable=cluster_variable,
-                valid=False,
-                status="fail",
-                severity="error",
+            return fail(
                 code="CLUSTER_VALUES_UNINSPECTABLE",
-                row_count=len(actual_rows),
                 evidence={
                     "position": index,
                     "error_type": type(exc).__name__,
@@ -620,14 +608,8 @@ def preflight_cluster_variable(
         if is_missing:
             missing_positions.append(index)
     if missing_positions:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable,
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code="CLUSTER_VARIABLE_MISSING_VALUES",
-            row_count=len(actual_rows),
             missing_count=len(missing_positions),
             evidence={"missing_positions": missing_positions},
         )
@@ -635,16 +617,10 @@ def preflight_cluster_variable(
     runtime_types: set[str | None] = set()
     for index, value in enumerate(cluster_values):
         try:
-            runtime_types.add(_runtime_dtype(value))
+            runtime_types.add(cluster_runtime_type(value))
         except Exception as exc:
-            return _cluster_result(
-                source=source,
-                cluster_variable=cluster_variable,
-                valid=False,
-                status="fail",
-                severity="error",
+            return fail(
                 code="CLUSTER_VALUES_UNINSPECTABLE",
-                row_count=len(actual_rows),
                 evidence={
                     "position": index,
                     "error_type": type(exc).__name__,
@@ -652,51 +628,21 @@ def preflight_cluster_variable(
                 },
             )
     if None in runtime_types or "bool" in runtime_types or "float" in runtime_types:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable,
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code="CLUSTER_TYPE_UNSUPPORTED",
-            row_count=len(actual_rows),
             value_type=declared,
             evidence={"declared_dtype": declared, "runtime_types": sorted(str(item) for item in runtime_types)},
         )
     if len(runtime_types) > 1:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable,
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code="CLUSTER_TYPE_MIXED",
-            row_count=len(actual_rows),
             value_type=declared,
             evidence={"declared_dtype": declared, "runtime_types": sorted(runtime_types)},
         )
     runtime = next(iter(runtime_types))
     if not cluster_declared_runtime_compatible(declared, runtime):
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable,
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code="CLUSTER_TYPE_UNSUPPORTED",
-            row_count=len(actual_rows),
-            value_type=declared,
-            evidence={"declared_dtype": declared, "runtime_type": runtime},
-        )
-    if declared in {"integer", "string"} and runtime != declared:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable,
-            valid=False,
-            status="fail",
-            severity="error",
-            code="CLUSTER_TYPE_UNSUPPORTED",
-            row_count=len(actual_rows),
             value_type=declared,
             evidence={"declared_dtype": declared, "runtime_type": runtime},
         )
@@ -704,17 +650,11 @@ def preflight_cluster_variable(
     counts: Counter[tuple[str, Any]] = Counter()
     for index, value in enumerate(cluster_values):
         try:
-            identity = _canonical_cluster_identity(value)
+            identity = _canonical_cluster_identity(value, runtime)
             counts[identity] += 1
         except Exception as exc:
-            return _cluster_result(
-                source=source,
-                cluster_variable=cluster_variable,
-                valid=False,
-                status="fail",
-                severity="error",
+            return fail(
                 code="CLUSTER_VALUES_UNINSPECTABLE",
-                row_count=len(actual_rows),
                 evidence={
                     "position": index,
                     "error_type": type(exc).__name__,
@@ -725,14 +665,8 @@ def preflight_cluster_variable(
     singleton_count = sum(count == 1 for count in counts.values())
     all_singleton = cluster_count > 0 and singleton_count == cluster_count
     if cluster_count < policy.hard_min_cluster_count:
-        return _cluster_result(
-            source=source,
-            cluster_variable=cluster_variable,
-            valid=False,
-            status="fail",
-            severity="error",
+        return fail(
             code="CLUSTER_COUNT_TOO_LOW",
-            row_count=len(actual_rows),
             cluster_count=cluster_count,
             singleton_cluster_count=singleton_count,
             all_singleton_clusters=all_singleton,
@@ -849,7 +783,7 @@ def validate_clustered_intent(
             source_validation=source_validation,
             evidence={"model": source.model, "covariance": source.covariance},
         )
-    target = resolve_comparison_target(source, requested_result_id)
+    target = _comparison_target(source, requested_result_id, source_validation)
     if isinstance(target, IntentValidationResult):
         return replace(target, action_id=action_id, operation_id=operation_id)
     cluster_variable = patch.get(required_field)
@@ -862,8 +796,9 @@ def validate_clustered_intent(
             source_validation=source_validation,
             comparison_target=target,
         )
-    cluster = preflight_cluster_variable(
+    cluster = _check_cluster_variable(
         source,
+        source_validation,
         cluster_variable=cluster_variable,
         cluster_values=cluster_values,
         model_row_ids=model_row_ids,

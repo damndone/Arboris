@@ -1,4 +1,4 @@
-import { apiUrl, readResponse } from "../api";
+import { apiUrl, readResponse, jsonInit } from "../api";
 import type { RequestOf, ResponseOf, Schema } from "../apiTypes";
 
 const jsonHeaders = { "Content-Type": "application/json" };
@@ -10,7 +10,6 @@ export type NotebookContextResponse = Schema<"PlanningContextView">;
 export type NotebookOptionsResponse = Schema<"NotebookOptions">;
 export type NotebookTraceResponse = Schema<"NotebookTrace">;
 export type NotebookCreateInput = RequestOf<"/notebooks", "post">;
-export type NotebookProjectionDataset = Schema<"DatasetProjectionSource">;
 export type NotebookMaterializationResponse = Schema<"Materialized">;
 export type NotebookNote = Schema<"NotebookNoteView">;
 
@@ -43,22 +42,15 @@ export function createNotebook(
   projectRoot: string,
   input: NotebookCreateInput,
 ): Promise<NotebookRecord> {
-  return readNotebookResponse<NotebookRecord>(projectRoot, "/notebooks", {
-    method: "POST",
-    headers: jsonHeaders,
-    body: JSON.stringify(input),
-  });
+  return readNotebookResponse<NotebookRecord>(projectRoot, "/notebooks", jsonInit("POST", input));
 }
 
 export function ensureNotebookProjection(
   projectRoot: string,
   input: Partial<RequestOf<"/notebooks/projection", "post">>,
 ): Promise<ResponseOf<"/notebooks/projection", "post">> {
-  return readNotebookResponse(projectRoot, "/notebooks/projection", {
-    method: "POST",
-    headers: jsonHeaders,
-    body: JSON.stringify({ created_by: "user", title: "Analysis Notebook", ...input }),
-  });
+  return readNotebookResponse(projectRoot, "/notebooks/projection",
+    jsonInit("POST", { created_by: "user", title: "Analysis Notebook", ...input }));
 }
 
 export function ensureNotebookDatasetProjection(
@@ -68,15 +60,11 @@ export function ensureNotebookDatasetProjection(
   return readNotebookResponse(
     projectRoot,
     "/notebooks/projection/from-run-dataset",
-    {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify({
-        created_by: "user",
-        title: "New analysis from source data",
-        ...input,
-      }),
-    },
+    jsonInit("POST", {
+      created_by: "user",
+      title: "New analysis from source data",
+      ...input,
+    }),
   );
 }
 
@@ -98,9 +86,8 @@ export function saveNotebookNote(
   projectRoot: string, notebookId: string,
   input: RequestOf<"/notebooks/{notebook_id}/notes", "post">,
 ): Promise<NotebookNote> {
-  return readNotebookResponse(projectRoot, `/notebooks/${encodeURIComponent(notebookId)}/notes`, {
-    method: "POST", headers: jsonHeaders, body: JSON.stringify(input),
-  });
+  return readNotebookResponse(projectRoot, `/notebooks/${encodeURIComponent(notebookId)}/notes`,
+    jsonInit("POST", input));
 }
 
 export function updateNotebookFocus(
@@ -111,11 +98,7 @@ export function updateNotebookFocus(
   return readNotebookResponse<NotebookRecord>(
     projectRoot,
     `/notebooks/${encodeURIComponent(notebookId)}/focus`,
-    {
-      method: "PUT",
-      headers: jsonHeaders,
-      body: JSON.stringify(input),
-    },
+    jsonInit("PUT", input),
   );
 }
 
@@ -197,11 +180,20 @@ export function recordNotebookDecision(
   return readNotebookResponse(
     projectRoot,
     `/notebooks/${encodeURIComponent(notebookId)}/options/${encodeURIComponent(optionId)}/decision`,
-    {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify(body),
-    },
+    jsonInit("POST", body),
+  );
+}
+
+export function revalidateStoredNotebookOption(
+  projectRoot: string,
+  notebookId: string,
+  optionId: string,
+  body: RequestOf<"/notebooks/{notebook_id}/options/{option_id}/revalidate-stored", "post">,
+): Promise<ResponseOf<"/notebooks/{notebook_id}/options/{option_id}/revalidate-stored", "post">> {
+  return readNotebookResponse(
+    projectRoot,
+    `/notebooks/${encodeURIComponent(notebookId)}/options/${encodeURIComponent(optionId)}/revalidate-stored`,
+    jsonInit("POST", body),
   );
 }
 
@@ -214,11 +206,7 @@ export function confirmNotebookOption(
   return readNotebookResponse(
     projectRoot,
     `/notebooks/${encodeURIComponent(notebookId)}/options/${encodeURIComponent(optionId)}/confirm`,
-    {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify(body),
-    },
+    jsonInit("POST", body),
   );
 }
 
@@ -243,11 +231,7 @@ export function confirmAndExecuteNotebookOption(
   return readNotebookResponse(
     projectRoot,
     `/notebooks/${encodeURIComponent(notebookId)}/options/${encodeURIComponent(optionId)}/confirm-and-execute`,
-    {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify(body),
-    },
+    jsonInit("POST", body),
   );
 }
 
@@ -260,10 +244,6 @@ export function completeNotebookOptionExecution(
   return readNotebookResponse(
     projectRoot,
     `/notebooks/${encodeURIComponent(notebookId)}/options/${encodeURIComponent(optionId)}/execute`,
-    {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify(body),
-    },
+    jsonInit("POST", body),
   );
 }

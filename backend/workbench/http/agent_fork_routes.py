@@ -9,7 +9,7 @@ from ..agent.events import AgentEventStream
 from ..agent.navigation import AgentNavigationRef
 from ..contracts.common.errors import OperationValidationError
 from ..agent.orchestrator import WorkbenchOrchestrator
-from ..agent.operation_requests import OperationRequest
+from ..contracts.common.envelope import OperationRequest
 from ..agent.session import EntryRef, JsonlSessionRepository
 from ..api_errors import WorkbenchAPIError
 from .responses.agent import ForkProposal

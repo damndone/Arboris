@@ -324,7 +324,13 @@ def unsupported_numbers(replies: list[str], entries: list[dict[str, Any]], promp
 
 
 def usage_from_tape(path: Path) -> dict[str, Any]:
-    calls = prompt = completion = hit = miss = 0
+    """Provider usage of one task: answered calls apart from rate-limited and failed attempts.
+
+    User decision 2026-12-11 ("同意改 grader"): panels from acdd6305 on held 87, 192 and 145 HTTP 429 records
+    that were counted as provider calls, so request growth measured the free route's throttling, not the Agent.
+    A record without a status (tapes before statuses were written) is an answered call.
+    """
+    calls = rate_limited = failed = prompt = completion = hit = miss = 0
     elapsed = []
     request_bytes = []
     compacted = path.with_name(path.name + ".gz")  # scripts/agent_eval/compact_rounds.py
@@ -333,15 +339,23 @@ def usage_from_tape(path: Path) -> dict[str, Any]:
     if text is not None:
         for line in jsonl_lines(text):
             record = json.loads(line)
-            calls += 1
             elapsed.append(record.get("elapsed_s") or 0)
+            status = record.get("status")
+            if status == 429:
+                rate_limited += 1
+                continue
+            if status is not None and not 200 <= status < 300:
+                failed += 1
+                continue
+            calls += 1
             request_bytes.append(record.get("request_bytes") or 0)
             usage = record.get("usage") or {}
             prompt += usage.get("prompt_tokens") or 0
             completion += usage.get("completion_tokens") or 0
             hit += usage.get("prompt_cache_hit_tokens") or 0
             miss += usage.get("prompt_cache_miss_tokens") or 0
-    return {"provider_calls": calls, "prompt_tokens": prompt, "completion_tokens": completion,
+    return {"provider_calls": calls, "rate_limited_calls": rate_limited, "failed_calls": failed,
+            "prompt_tokens": prompt, "completion_tokens": completion,
             "cache_hit_tokens": hit, "cache_miss_tokens": miss,
             "cache_hit_rate": round(hit / prompt, 4) if prompt else None,
             "provider_seconds": round(sum(elapsed), 1),
@@ -486,6 +500,8 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "tool_rejection_rate": round(sum(r["tool_rejections"] for r in ran) / total_tool_calls, 4) if total_tool_calls else None,
         "tasks_with_unsupported_numbers": sum(1 for r in ran if r["unsupported_numbers"]),
         "provider_calls": sum(u["provider_calls"] for u in usage),
+        "rate_limited_calls": sum(u.get("rate_limited_calls", 0) for u in usage),
+        "failed_calls": sum(u.get("failed_calls", 0) for u in usage),
         "prompt_tokens": prompt,
         "completion_tokens": sum(u["completion_tokens"] for u in usage),
         "cache_hit_rate": round(sum(u["cache_hit_tokens"] for u in usage) / prompt, 4) if prompt else None,

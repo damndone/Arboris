@@ -1,0 +1,17 @@
+{
+ "backend/workbench/agent/completion.py": 9,
+ "backend/workbench/agent/completion_early_dictionary.py": 1,
+ "backend/workbench/agent/completion_iv_claims.py": 1,
+ "backend/workbench/agent/completion_method_choice.py": 1,
+ "backend/workbench/agent/completion_probability.py": 1,
+ "backend/workbench/agent/completion_profiles.py": 12,
+ "backend/workbench/agent/context_tools_support/coefficients.py": 1,
+ "backend/workbench/agent/context_tools_support/iv_diagnostics.py": 2,
+ "backend/workbench/agent/context_tools_support/model_tools.py": 2,
+ "backend/workbench/agent/context_tools_support/node_tools.py": 2,
+ "backend/workbench/agent/contract_help.py": 1,
+ "backend/workbench/agent/initial_plan_facts.py": 4,
+ "backend/workbench/agent/plan_criteria.py": 4,
+ "backend/workbench/agent/playbook_chains.py": 1,
+ "backend/workbench/agent/proposal_text.py": 1
+}

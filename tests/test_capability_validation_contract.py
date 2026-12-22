@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import pytest
 
+from workbench.capability_factory.validation_contract import (
+    ValidationBundle,
+    ValidationCase,
+    ValidationContractError,
+    ValidationEvidence,
+)
+
 
 def _case(*, visibility: str = "author_visible"):
-    from workbench.capability_factory.validation_contract import ValidationCase
-
     return ValidationCase(
         case_id="case.generic.1",
         fixture_ref="a" * 64,
@@ -14,10 +19,6 @@ def _case(*, visibility: str = "author_visible"):
 
 
 def test_author_self_evidence_is_experimental_and_never_source_eligible():
-    from workbench.capability_factory.validation_contract import (
-        ValidationEvidence,
-    )
-
     evidence = ValidationEvidence(
         evidence_id="evidence.author.1",
         case_ref=_case().content_digest,
@@ -32,11 +33,6 @@ def test_author_self_evidence_is_experimental_and_never_source_eligible():
 
 
 def test_independent_evidence_requires_oracle_and_can_be_source_eligible():
-    from workbench.capability_factory.validation_contract import (
-        ValidationEvidence,
-        ValidationContractError,
-    )
-
     with pytest.raises(ValidationContractError, match="independent oracle"):
         ValidationEvidence(
             evidence_id="evidence.missing-oracle",
@@ -60,11 +56,6 @@ def test_independent_evidence_requires_oracle_and_can_be_source_eligible():
 
 
 def test_holdout_evidence_is_required_for_the_highest_evidence_tier():
-    from workbench.capability_factory.validation_contract import (
-        ValidationEvidence,
-        ValidationContractError,
-    )
-
     with pytest.raises(ValidationContractError, match="holdout"):
         ValidationEvidence(
             evidence_id="evidence.not-holdout",
@@ -90,11 +81,6 @@ def test_holdout_evidence_is_required_for_the_highest_evidence_tier():
 
 
 def test_validation_bundle_appends_bounded_evidence_without_replacing_history():
-    from workbench.capability_factory.validation_contract import (
-        ValidationBundle,
-        ValidationEvidence,
-    )
-
     case = _case()
     bundle = ValidationBundle(
         bundle_id="bundle.generic",
@@ -119,12 +105,6 @@ def test_validation_bundle_appends_bounded_evidence_without_replacing_history():
 
 
 def test_validation_evidence_cannot_bind_to_an_unknown_case():
-    from workbench.capability_factory.validation_contract import (
-        ValidationBundle,
-        ValidationContractError,
-        ValidationEvidence,
-    )
-
     bundle = ValidationBundle(
         bundle_id="bundle.generic",
         revision=1,
@@ -143,8 +123,6 @@ def test_validation_evidence_cannot_bind_to_an_unknown_case():
 
 
 def test_validation_case_rejects_an_unregistered_check_kind():
-    from workbench.capability_factory.validation_contract import ValidationCase, ValidationContractError
-
     with pytest.raises(ValidationContractError, match="check kind"):
         ValidationCase(
             case_id="case.unknown-check",

@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from tests.test_agent_completion import artifact
+from tests.test_agent_completion import artifact, exploration_result
 from tests.test_read_only_analysis import _Fixture
 
 
@@ -21,12 +21,9 @@ def _arguments(runtime, **extra):
 
 
 def _focused(runtime):
-    ref, _ = artifact(runtime.project_root, runtime.run_id, 'summary', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1',
-        'result': {'operation': 'tabulate', 'rows': [{'variable': 'group', 'value': 'a', 'count': 30}]}},
-        [runtime.artifact_id])
-    return _arguments(runtime, completion={'scope': 'question', 'playbooks': [], 'source': {
-        'run_id': runtime.run_id, 'artifact_id': runtime.artifact_id}},
+    target = {'run_id': runtime.run_id, 'artifact_id': runtime.artifact_id}
+    ref, _ = exploration_result(runtime.project_root, target, ('group',), {'operation': 'tabulate', 'rows': [{'variable': 'group', 'value': 'a', 'count': 30}]})
+    return _arguments(runtime, completion={'scope': 'question', 'playbooks': [], 'source': target},
         completion_evidence={'results': [ref]})
 
 
@@ -137,16 +134,25 @@ def test_repeated_completion_reads_only_new_session_entries(tmp_path, monkeypatc
     assert _call(runtime, _focused(runtime))['saved']
     for _ in range(30):
         runtime.repository.append('chain-session', 'message', {'role': 'assistant', 'content': 'Intermediate result.'})
-    original = runtime.repository.get_entry
+    from workbench.repository import sessions
+
     reads = []
-    def read(ref):
-        reads.append(ref)
-        return original(ref)
-    monkeypatch.setattr(runtime.repository, 'get_entry', read)
-    assert runtime.orchestrator._completion_check('chain-session')['status'] == 'requirements_met'
-    assert len(reads) == 30
+    original = sessions._entry_at
+
+    def read(index, position):
+        entry = original(index, position)
+        reads.append((entry.entry_type, entry.payload.get("role")))
+        return entry
+
+    monkeypatch.setattr(sessions, "_entry_at", read)
+    assert runtime.orchestrator._completion_check("chain-session")["status"] == "requirements_met"
+    assert not reads, "Use indexed roles, without decoding 30 assistant results"
+    runtime.repository.append("chain-session", "message", {"role": "user", "content": "继续"})
     reads.clear()
-    assert runtime.orchestrator._completion_check('chain-session')['status'] == 'requirements_met'
+    assert runtime.orchestrator._completion_check("chain-session")["status"] == "requirements_met"
+    assert reads == [("message", "user")], "Read exactly the new user request"
+    reads.clear()
+    assert runtime.orchestrator._completion_check("chain-session")["status"] == "requirements_met"
     assert not reads
 
 
@@ -192,15 +198,18 @@ def test_agent_cannot_expand_contract_without_user_request_or_change_its_source(
     assert runtime.orchestrator.plan_store.current('chain-session') == previous
 
 
-def test_a_target_the_person_did_not_ask_for_is_refused_and_a_requested_one_is_kept(tmp_path):
-    # IV Auto, 2026-10-31: the Agent volunteered ATE on an IV question; no producer can certify it.
+def test_a_target_the_person_did_not_ask_for_is_left_out_of_the_plan_and_a_requested_one_is_kept(tmp_path):
+    """IV Auto, 2026-10-31, volunteered ATE on an IV question, which no producer can certify. Refusing the
+    whole plan cost four requests in the dev18-ask round on 375ebe71f; the plan now leaves it out and says so."""
     runtime = _Fixture(tmp_path)
     runtime.repository.append('chain-session', 'message', {'role': 'user', 'content': 'Can this sentence be written?'})
     source = {'run_id': runtime.run_id, 'artifact_id': runtime.artifact_id}
     target = {'estimand': 'ATE', 'outcome': 'y', 'treatment': 'x'}
     result = _call(runtime, _arguments(runtime, completion={'scope': 'question', 'playbooks': [], 'source': source,
                                                             'target': target}))
-    assert not result['saved'] and 'was not requested' in result['error']
+    assert result['saved'] and any('ATE was not requested' in note for note in result['workbench_notes'])
+    completion = runtime.orchestrator.plan_store.current('chain-session').completion
+    assert 'target' not in completion and 'targets' not in completion
     runtime = _Fixture(tmp_path / 'requested')
     runtime.repository.append('chain-session', 'message', {'role': 'user', 'content': 'Estimate the ATE.'})
     source = {'run_id': runtime.run_id, 'artifact_id': runtime.artifact_id}

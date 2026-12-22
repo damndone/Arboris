@@ -14,6 +14,7 @@
 #include <Python.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -167,6 +168,31 @@ static PyObject* sequence_item(PyObject* values, Py_ssize_t index) {
 
 static Py_ssize_t sequence_size(PyObject* values) {
     return PyList_CheckExact(values) ? PyList_GET_SIZE(values) : PyTuple_GET_SIZE(values);
+}
+
+static PyObject* range_positions(PyObject*, PyObject* arguments) {
+    PyObject* values;
+    Py_ssize_t count, rows;
+    if (!PyArg_ParseTuple(arguments, "Onn:range_positions", &values, &count, &rows)) return nullptr;
+    if ((!PyList_CheckExact(values) && !PyTuple_CheckExact(values))
+        || count < 0 || count > sequence_size(values) || rows < 0) Py_RETURN_NONE;
+    if (count > PY_SSIZE_T_MAX / static_cast<Py_ssize_t>(sizeof(Py_ssize_t))) return PyErr_NoMemory();
+    Owned output(PyBytes_FromStringAndSize(nullptr, count * sizeof(Py_ssize_t)));
+    if (!output) return nullptr;
+    char* destination = PyBytes_AS_STRING(output.get());
+    for (Py_ssize_t index = 0; index < count; ++index) {
+        PyObject* item = sequence_item(values, index);
+        if (!PyUnicode_CheckExact(item) || !PyUnicode_IS_ASCII(item)) Py_RETURN_NONE;
+        const auto* data = reinterpret_cast<const char*>(PyUnicode_1BYTE_DATA(item));
+        const Py_ssize_t length = PyUnicode_GET_LENGTH(item);
+        if (!length || *data < '0' || *data > '9' || (length > 1 && *data == '0')) Py_RETURN_NONE;
+        Py_ssize_t position;
+        const auto parsed = std::from_chars(data, data + length, position);
+        if (parsed.ec != std::errc() || parsed.ptr != data + length || position >= rows) Py_RETURN_NONE;
+        std::memcpy(destination, &position, sizeof(position));
+        destination += sizeof(position);
+    }
+    return output.release();
 }
 
 static bool add_size(Py_ssize_t& total, Py_ssize_t size) {
@@ -325,6 +351,8 @@ static PyObject* encode_analysis_sample_v1(PyObject*, PyObject* arguments) {
 }
 
 static PyMethodDef methods[] = {
+    {"range_positions", range_positions, METH_VARARGS,
+     "Return native ssize_t positions for a prefix of canonical zero-based decimal labels, else None."},
     {"encode_numbers", encode_numbers, METH_O,
      "Encode exact int/float list/tuple using the existing canonical-v1 bytes."},
     {"encode_analysis_sample_v1", encode_analysis_sample_v1, METH_VARARGS,

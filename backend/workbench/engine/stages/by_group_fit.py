@@ -85,12 +85,12 @@ def fit_by_group(
     handler: Any, ctx: Any, env: Any, request: dict[str, Any], *, design_declared: bool, kernel_for: Any = None,
 ) -> list[tuple[str, dict, Any]]:
     """Fit every group; return the estimated ones as (model_id, packet, fitted)."""
-    from ...cleaning import normalize_column_name
+    from ...cleaning import cleaned_column
 
     raw_column = str(request.get("column") or "").strip()
     if not raw_column:
         raise ByGroupRefusal("COLUMN_MISSING", "by-group execution needs the grouping column")
-    column = normalize_column_name(raw_column)
+    column = cleaned_column(ctx.artifacts, raw_column)
     outcome, predictors = ctx.artifacts["_normalized_y"], list(ctx.artifacts["_normalized_x"])
     if column == outcome or column in predictors:
         raise ByGroupRefusal(

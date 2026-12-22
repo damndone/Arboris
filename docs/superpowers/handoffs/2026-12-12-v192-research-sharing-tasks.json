@@ -1,0 +1,116 @@
+{
+ "handoff_id": "2026-12-12-v192-research-sharing",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-research-sharing.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "T1",
+   "lane": "T1",
+   "priority": "P0",
+   "title": "Guard nested statistical evidence and its declared bindings on every send, including standalone artifact reads",
+   "allowed_paths": [
+    "backend/workbench/egress.py",
+    "backend/workbench/agent/context_tools_support/summaries_public.py",
+    "tests/test_research_egress.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 62513d22 HEAD -- backend/workbench/egress.py backend/workbench/agent/context_tools_support/summaries_public.py tests/test_research_egress.py && test -s backend/workbench/egress.py"
+    }
+   ]
+  },
+  {
+   "id": "T2",
+   "lane": "T2",
+   "priority": "P0",
+   "title": "Send verified single-step research numbers once with full evidence addresses and preserve the local receipt",
+   "allowed_paths": [
+    "backend/workbench/agent/request_projection.py",
+    "backend/workbench/agent/orchestration_permissions.py",
+    "backend/workbench/agent/context_tools_support/workflow_results.py",
+    "tests/test_v192_research_means.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 62513d22 HEAD -- backend/workbench/agent/request_projection.py backend/workbench/agent/orchestration_permissions.py backend/workbench/agent/context_tools_support/workflow_results.py tests/test_v192_research_means.py && test -s backend/workbench/agent/request_projection.py"
+    }
+   ]
+  },
+  {
+   "id": "T3",
+   "lane": "T3",
+   "priority": "P0",
+   "title": "Record reproduction and disclosure checks with outstanding product gates",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-research-sharing.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-research-sharing.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "T1": {
+   "status": "done",
+   "commits": [
+    "91521872"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_egress.py",
+     "reason": "Guard independent attachment reads, missing roles, truncated columns and small groups."
+    }
+   ]
+  },
+  "T2": {
+   "status": "done",
+   "commits": [
+    "91521872"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_research_means.py",
+     "reason": "Require policy changes to cover every copy in a real read-only workflow and preserve full local results."
+    }
+   ]
+  },
+  "T3": {
+   "status": "done",
+   "commits": [
+    "b41bf9b0"
+   ]
+  }
+ },
+ "baseline": "62513d2219ea55b63e0e3cc0d0ccc03d9aea4b30"
+}

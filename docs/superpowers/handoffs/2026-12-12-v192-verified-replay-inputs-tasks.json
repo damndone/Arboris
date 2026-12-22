@@ -1,0 +1,102 @@
+{
+ "handoff_id": "2026-12-12-v192-verified-replay-inputs",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-verified-replay-inputs.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "Q1",
+   "title": "Verify the public data reader correction against the actual changed files and prior check failure",
+   "priority": "P0",
+   "lane": "Q1",
+   "allowed_paths": [
+    "docs/superpowers/handoffs/2026-12-12-v192-column-evidence-tasks.json",
+    "docs/superpowers/evaluations/2026-12-12-v192-column-evidence.md",
+    "tests/test_v192_agent_column_variation.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test \"$(git diff --name-only 01dcaff7 4a98eeed -- backend native tests | LC_ALL=C sort)\" = \"$(printf '%s\\n' backend/workbench/data_v2/__init__.py backend/workbench/data_v2/bitmaps.py backend/workbench/metadata.py backend/workbench/orchestrator/_column_checks.py backend/workbench/orchestrator/_report_build.py backend/workbench/services/dataset_view.py native/data_core/src/lib.rs tests/test_v192_data_native_column_metadata.py backend/workbench/agent/context_tools_support/datasets.py backend/workbench/agent/context_tools_support/tool_specs.py backend/workbench/agent/request_projection.py backend/workbench/data_v2/__init__.py tests/test_v192_agent_column_variation.py backend/workbench/data_operations/casts.py backend/workbench/agent/operation_outcome.py backend/workbench/http/agent_operation_routes.py tests/test_agent_operation_outcome.py | LC_ALL=C sort -u)\" && git diff --exit-code 4a98eeed HEAD -- backend/workbench/data_operations/casts.py backend/workbench/agent/context_tools_support/datasets.py && PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_agent_column_variation.py -k changed_during"
+    }
+   ]
+  },
+  {
+   "id": "Q2",
+   "title": "Share uploads across non-adjacent closed replays without changing evidence provenance",
+   "priority": "P0",
+   "lane": "Q2",
+   "allowed_paths": [
+    "scripts/agent_eval/replay_retention.py",
+    "tests/test_replay_retention.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 4a98eeed HEAD -- scripts/agent_eval/replay_retention.py tests/test_replay_retention.py && PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_replay_retention.py -k prior_reports"
+    }
+   ]
+  },
+  {
+   "id": "Q3",
+   "title": "Account for current and historical evidence, unresolved checks and storage changes",
+   "priority": "P0",
+   "lane": "Q3",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-verified-replay-inputs.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-verified-replay-inputs.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Q1": {
+   "status": "done",
+   "commits": [
+    "2ba515ea"
+   ]
+  },
+  "Q2": {
+   "status": "done",
+   "commits": [
+    "fa63c497"
+   ]
+  },
+  "Q3": {
+   "status": "done",
+   "commits": [
+    "1b12ac07"
+   ]
+  }
+ },
+ "baseline": "4a98eeed18174f90825f86a3a796ff642e1d1326"
+}

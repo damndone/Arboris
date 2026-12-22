@@ -9,10 +9,13 @@ strings.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from typing import Literal
 
+from .report_probability_claims import probability_claim_violations
 from .report_contract import (
     JOURNAL_FULL_REPORT_STANDARD,
     ReportContractError,
@@ -53,7 +56,7 @@ JOURNAL_MIN_CJK_SECTION_CHARACTERS = 16
 
 _HEADING = re.compile(r"(?m)^(?P<marks>#{1,6})[ \t]+(?P<title>.+?)[ \t]*$")
 _NUMBER = re.compile(
-    r"(?<![\w.])[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?%?(?![\w.])"
+    r"(?<![A-Za-z0-9_.])[+−-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?%?(?![A-Za-z0-9_]|\.\d)"
 )
 _ORDERED_LIST_PREFIX = re.compile(r"(?m)^\s*\d+[.)](?=\s+)")
 
@@ -206,6 +209,7 @@ def validate_report_quality(
     *,
     fact_ids: frozenset[str],
     figure_ids: frozenset[str],
+    fact_table: tuple[dict, ...] = (),
     excluded_fact_ids: frozenset[str] = frozenset(),
     report_standard: str | None = None,
     required_capabilities: tuple[str, ...] = (),
@@ -409,14 +413,28 @@ def validate_report_quality(
                 )
             )
 
-        for numeric_token in _uncited_numeric_tokens(normalized_text):
-            violations.append(
-                ReportQualityViolation(
-                    code="numeric_citation_missing",
-                    message=f"numeric citation missing for {numeric_token}",
-                    subject=numeric_token,
-                )
-            )
+        usable = {fact["id"]: fact for fact in fact_table
+                  if fact["id"] in normalized_fact_ids and fact["id"] not in normalized_excluded_ids}
+        for code, message in probability_claim_violations(normalized_text, usable.values()):
+            violations.append(ReportQualityViolation(code, message))
+        for number, marker, operator in _number_citations(normalized_text):
+            if marker is None:
+                violations.append(ReportQualityViolation("numeric_citation_missing",
+                    f"numeric citation missing for {number}", number))
+            elif marker in usable and not _supports_literal(number, usable[marker], operator):
+                violations.append(ReportQualityViolation("numeric_value_mismatch",
+                    f"{number} does not match the cited fact {marker}.", marker))
+        if usable:
+            primary = {fact["id"] for fact in principal_result_facts(usable.values())}
+            displayed = {marker for number, marker, op in _number_citations(section_bodies.get("Results", ""))
+                         if marker in primary and not op and _supports_literal(number, usable[marker], op)}
+            if primary and not displayed:
+                violations.append(ReportQualityViolation("principal_result_missing",
+                    "Report a registered principal estimate and its value together in Results."))
+        prose = _FIGURE_MARKER.sub(" ", _CITE_MARKER.sub(" ", normalized_text))
+        if re.search(r"(?i)(?:sha256:)?(?<![a-z0-9])[a-f0-9]{64}(?![a-z0-9])", prose):
+            violations.append(ReportQualityViolation("raw_digest_in_prose",
+                "Keep raw digests in the evidence snapshot and cite facts in the report."))
 
         missing_capabilities = tuple(
             capability
@@ -518,6 +536,7 @@ def validate_report_response_quality(
     return validate_report_quality(
         text,
         fact_ids=contract.fact_ids,
+        fact_table=contract.fact_table,
         figure_ids=contract.figure_ids,
         excluded_fact_ids=contract.excluded_fact_ids,
         report_standard=contract.report_standard,
@@ -730,36 +749,68 @@ def _contains_any_term(text: str, terms: tuple[str, ...]) -> bool:
     return False
 
 
-def _uncited_numeric_tokens(text: str) -> tuple[str, ...]:
-    masked = list(text)
-    for match in _HEADING.finditer(text):
-        _mask_span(masked, match.start(), match.end())
-    for marker in (*_CITE_MARKER.finditer(text), *_FIGURE_MARKER.finditer(text)):
-        _mask_span(masked, marker.start(), marker.end())
-    for match in _ORDERED_LIST_PREFIX.finditer(text):
-        _mask_span(masked, match.start(), match.end())
-    masked_text = "".join(masked)
+def principal_result_facts(facts: Iterable[dict]) -> tuple[dict, ...]:
+    """Select principal numeric evidence in packet order for prompting and validation."""
+    estimates, alternatives = [], []
+    for fact in facts:
+        if type(fact.get("value")) not in (int, float):
+            continue
+        if _principal_result(fact):
+            estimates.append(fact)
+        elif re.fullmatch(r"statistical_evidence/results/\d+/statistic|post_estimation[/:].*[/:]statistic"
+                          r"|ts:forecast:conditional_(?:mean|variance|volatility)", str(fact.get("field") or "")):
+            alternatives.append(fact)
+    return tuple(estimates or alternatives)
 
-    missing: list[str] = []
-    for match in _NUMBER.finditer(masked_text):
-        if not _has_adjacent_citation(text, match.end()):
-            missing.append(match.group(0))
-    return tuple(missing)
+
+def _principal_result(fact: dict) -> bool:
+    field = str(fact.get("field") or "")
+    return (field.startswith(("coef:", "ts:parameter:")) or field.endswith(("/estimate", "/effect_size/value"))
+            or re.fullmatch(r"post_estimation:[^:]+:estimate", field) is not None
+            or (not field and str(fact.get("label") or "").casefold() in {"estimate", "effect size"}))
+
+
+def _supports_literal(token: str, fact: dict, operator: str) -> bool:
+    stored = fact.get("value")
+    if type(stored) not in (int, float) or len(token) > 100:
+        return False
+    percent = token.endswith("%")
+    try:
+        written = Decimal(token.removesuffix("%").replace(",", "").replace("−", "-"))
+        value = Decimal(str(stored))
+        if not value.is_finite() or abs(written.as_tuple().exponent) > 400:
+            return False
+        if percent:
+            field = str(fact.get("field") or fact.get("label") or "").casefold()
+            if not re.search(r"(?:proportion|share|probability|coverage|r_squared|r²|rate|p_value|confidence_level|^coef_p:|^p$)", field):
+                return False
+            value *= 100
+        if operator:
+            return {"<": value < written, "≤": value <= written, ">": value > written,
+                    "≥": value >= written, "<=": value <= written, ">=": value >= written}[operator]
+        if value == written:
+            return True
+        if written == 0 or written.as_tuple().exponent >= 0:
+            return False
+        quantum = Decimal(1).scaleb(written.as_tuple().exponent)
+        return written == value.quantize(quantum) or written == value.quantize(quantum, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return False
+
+
+def _number_citations(text: str):
+    masked = list(text)
+    for marker in (*_CITE_MARKER.finditer(text), *_FIGURE_MARKER.finditer(text), *_ORDERED_LIST_PREFIX.finditer(text)):
+        _mask_span(masked, marker.start(), marker.end())
+    for match in _NUMBER.finditer("".join(masked)):
+        after = re.match(r"[ \t]*(?:[*`),;:]+[ \t]*)?", text[match.end():match.end()+64])
+        marker = _CITE_MARKER.match(text, match.end() + after.end())
+        op = re.search(r"(<=|>=|[<>≤≥])\s*$", text[max(0, match.start()-10):match.start()])
+        yield match.group(), marker[1] if marker else None, op[1] if op else ""
 
 
 def _mask_span(chars: list[str], start: int, end: int) -> None:
     chars[start:end] = [" "] * (end - start)
-
-
-def _has_adjacent_citation(text: str, end: int) -> bool:
-    cursor = end
-    while cursor < len(text) and text[cursor].isspace():
-        cursor += 1
-    while cursor < len(text) and text[cursor] in ",;:)]":
-        cursor += 1
-        while cursor < len(text) and text[cursor].isspace():
-            cursor += 1
-    return _CITE_MARKER.match(text, cursor) is not None
 
 
 def _capability_aliases(capability: str) -> tuple[str, ...]:
@@ -891,6 +942,7 @@ __all__ = [
     "ReportQualityResult",
     "ReportQualityStatus",
     "ReportQualityViolation",
+    "principal_result_facts",
     "validate_report_quality",
     "validate_report_response_quality",
 ]

@@ -37,6 +37,7 @@ function renderTabs(
     <DetailDrawerTabs
       tabs={tabs}
       nodes={nodes}
+      edges={props.edges}
       activeTabId={props.activeTabId ?? tabs[0]?.id ?? null}
       onActive={onActive}
       onClose={onClose}
@@ -47,6 +48,14 @@ function renderTabs(
 }
 
 describe("DetailDrawerTabs", () => {
+  it("uses the same stage and variable role colours as the graph", () => {
+    renderTabs({
+      edges: [{ id: "edge", source: "b", target: "a", op: "enters_as_outcome" }],
+    });
+    expect(screen.getByRole("tab", { name: "Alpha model" }).parentElement).toHaveAttribute("data-stage", "model");
+    expect(screen.getByRole("tab", { name: "Beta model" }).parentElement?.style.getPropertyValue("--role-color")).toBe("var(--role-outcome)");
+  });
+
   it("renders one tab per open node with short labels", () => {
     renderTabs({
       tabs: [tab("a"), tab("b"), tab("c")],

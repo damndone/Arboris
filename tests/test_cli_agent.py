@@ -77,7 +77,7 @@ def test_headless_returns_pending_approval_without_confirming_it(tmp_path, monke
         assert fixture.orchestrator.proposal_store.latest_confirmation(item['proposal_id']) is None
 
 
-def test_headless_does_not_report_an_unapproved_auto_plan_as_done(tmp_path, monkeypatch):
+def _waiting_plan(tmp_path):
     from tests.test_read_only_analysis import _Fixture
     from workbench.agent import plans
     from workbench.http import agent_routes
@@ -85,6 +85,11 @@ def test_headless_does_not_report_an_unapproved_auto_plan_as_done(tmp_path, monk
     plan = plans.merge(None, question='q', criteria=['c'], budget=None, allowed_classes=None,
                        steps=(plans.PlanStep('fit', 'Fit model', ('model.genesis',)),))
     fixture.orchestrator.plan_store.save('chain-session', plan)
+    return fixture, plan
+
+
+def test_headless_does_not_report_an_unapproved_auto_plan_as_done(tmp_path, monkeypatch):
+    fixture, _plan = _waiting_plan(tmp_path)
     monkeypatch.setattr(agent_route_runtime, 'load_llm_config', _config)
     monkeypatch.setattr(agent_route_runtime, 'OpenAICompatibleModelAdapter', FakeAgentAdapter)
     result = CliRunner().invoke(app, ['agent', 'run', '--project', str(fixture.project_root),
@@ -96,14 +101,7 @@ def test_headless_does_not_report_an_unapproved_auto_plan_as_done(tmp_path, monk
 
 
 def test_headless_plan_approval_checks_version_without_provider_calls(tmp_path, monkeypatch):
-    from tests.test_read_only_analysis import _Fixture
-    from workbench.agent import plans
-    from workbench.http import agent_routes
-
-    fixture = _Fixture(tmp_path)
-    plan = plans.merge(None, question='q', criteria=['c'], budget=None, allowed_classes=None,
-                       steps=(plans.PlanStep('fit', 'Fit model', ('model.genesis',)),))
-    fixture.orchestrator.plan_store.save('chain-session', plan)
+    fixture, plan = _waiting_plan(tmp_path)
 
     def no_provider(*args, **kwargs):
         raise AssertionError('Explicit plan approval must not load or call a provider')
@@ -169,13 +167,7 @@ def test_headless_continue_keeps_pending_cards_unconfirmed(tmp_path, monkeypatch
 
 
 def test_headless_continue_does_not_approve_an_auto_plan(tmp_path, monkeypatch):
-    from tests.test_read_only_analysis import _Fixture
-    from workbench.agent import plans
-    from workbench.http import agent_routes
-    fixture = _Fixture(tmp_path)
-    plan = plans.merge(None, question='q', criteria=['c'], budget=None, allowed_classes=None,
-                       steps=(plans.PlanStep('fit', 'Fit model', ('model.genesis',)),))
-    fixture.orchestrator.plan_store.save('chain-session', plan)
+    fixture, _plan = _waiting_plan(tmp_path)
     monkeypatch.setattr(agent_route_runtime, 'load_llm_config', _config)
     monkeypatch.setattr(agent_route_runtime, 'OpenAICompatibleModelAdapter', FakeAgentAdapter)
     result = CliRunner().invoke(app, ['agent', 'continue', '--project', str(fixture.project_root),

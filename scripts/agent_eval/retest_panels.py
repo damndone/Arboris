@@ -10,6 +10,15 @@ A panel is complete when every task has a registered round under one ``--panel-r
 ``python3 scripts/agent_eval/retest_panels.py coverage <panel> <panel round>``.
 
 Changing a panel is a user decision: ``scripts/lint_rules.py`` pins this file's SHA-256.
+
+``qr-certified-ask`` (user decision 2026-12-17) holds the QR55 tasks whose reference answer two independent
+implementations, in R and Python, reproduce under every standard reading of the question
+(``evaluations/v1.9.2/qr55-certification``). The 26 others are ambiguous or not reproducible and are not run
+again. Amendment 1 (user decision 2026-12-17) reads "x causes y" both as a direct edge and as a directed path,
+which removed 222, 239 and 275; round qr-certified-ask-9bad446e4-20261217 ran the 33-task version. Amendment 2
+(user decision 2026-12-18) reads an effect on a binary outcome with no named scale as a risk difference, a risk
+ratio and an odds ratio, which removed 070; the rounds of 2026-12-17 on 30 tasks ran the version before it.
+``qr55-ask`` stays defined so that earlier rounds remain readable.
 """
 
 from __future__ import annotations
@@ -39,6 +48,13 @@ QR55 = (
     "qrdata.368", "qrdata.374", "qrdata.380", "qrdata.381", "qrdata.390", "qrdata.397", "qrdata.403",
 )
 
+QR_CERTIFIED = (
+    "qrdata.006", "qrdata.007", "qrdata.008", "qrdata.009", "qrdata.014", "qrdata.027", "qrdata.028", "qrdata.031",
+    "qrdata.032", "qrdata.033", "qrdata.054", "qrdata.068", "qrdata.079", "qrdata.108", "qrdata.109", "qrdata.110",
+    "qrdata.122", "qrdata.171", "qrdata.226", "qrdata.281", "qrdata.312", "qrdata.319", "qrdata.352", "qrdata.360",
+    "qrdata.364", "qrdata.368", "qrdata.374", "qrdata.390", "qrdata.397",
+)
+
 DEV18 = (
     "binary_logit.open", "cluster_rct.open", "collinear.open", "count_overdispersed.open", "cs_hetero.open",
     "cs_ovb.open", "did_2x2.open", "did_staggered.open", "dirty_data.open", "iv_valid.open", "leverage.open",
@@ -52,6 +68,10 @@ PANELS: dict[str, Panel] = {
         baseline="v1.9.1 freeze de0dfba3 release sentinel, workbench-v1.9.1/local/agent-eval/"
                  "candidate-de0dfba3-qr55-20261120: 39/55 correct by grader v2, 26/226 tool calls refused",
         cadence="every wave of Agent changes; about 25 minutes on three lanes of the free NVIDIA route"),
+    "qr-certified-ask": Panel(
+        suite="external", mode="ask", tasks=QR_CERTIFIED,
+        baseline="v1.9.1 round candidate-de0dfba3-qr55-20261120 rescored offline on these tasks: 26/29 by grader v2",
+        cadence="every wave of Agent changes, in place of qr55-ask"),
     "dev18-ask": Panel(
         suite="dev", mode="ask", tasks=DEV18,
         baseline="none on the NVIDIA route yet: run once on the v1.9.1 freeze (eval-v191-frozen) first",

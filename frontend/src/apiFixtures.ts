@@ -1,4 +1,5 @@
 /** Test fixtures that satisfy the generated API types (apiTypes.ts). */
+import type { ColumnPreview } from "./api";
 import type { Schema } from "./apiTypes";
 
 /** A complete, minimal run detail; override only what a test is about. */
@@ -85,22 +86,6 @@ export function tableDraftNodeFixture(overrides: Partial<Schema<"TableDraftNode"
   };
 }
 
-export function inputDatasetDraftNodeFixture(
-  overrides: Partial<Schema<"InputDatasetDraftNode">> = {},
-): Schema<"InputDatasetDraftNode"> {
-  return {
-    node_id: "input_1",
-    node_type: "input.dataset",
-    source_type: "run_input",
-    run_input_id: "run_a",
-    schema_fingerprint: "schema_fixture",
-    input_fingerprint: "input_fixture",
-    columns_summary: [],
-    status: "bound",
-    ...overrides,
-  };
-}
-
 export function modelDraftNodeFixture(overrides: Partial<Schema<"ModelDraftNode">> = {}): Schema<"ModelDraftNode"> {
   return {
     node_id: "model_1",
@@ -116,7 +101,8 @@ export function modelDraftNodeFixture(overrides: Partial<Schema<"ModelDraftNode"
 
 /** A complete genesis draft (upload -> table -> model); override what matters. */
 export function draftFixture(overrides: Partial<Schema<"PipelineDraft">> = {}): Schema<"PipelineDraft"> {
-  const nodes: DraftNode[] = [uploadDraftNodeFixture(), tableDraftNodeFixture(), modelDraftNodeFixture()];
+  const nodes: DraftNode[] = overrides.graph?.nodes
+    ?? [uploadDraftNodeFixture(), tableDraftNodeFixture(), modelDraftNodeFixture()];
   return {
     draft_id: "draft_fixture",
     schema_version: "pipeline_draft.v1",
@@ -134,6 +120,59 @@ export function draftFixture(overrides: Partial<Schema<"PipelineDraft">> = {}): 
     default_execution_mode: "genesis",
     ...overrides,
   };
+}
+
+export function editableModelFixture(overrides: Partial<Schema<"ModelDraftNode">> = {}) {
+  return modelDraftNodeFixture({
+    editable_schema_hash: "schema",
+    source_ref: draftSourceRefFixture(),
+    source_params: {},
+    ...overrides,
+  });
+}
+
+export function rerunDraftFixture(
+  model: Schema<"ModelDraftNode">,
+  overrides: Partial<Schema<"PipelineDraft">> = {},
+) {
+  return draftFixture({
+    draft_id: "draft_1",
+    created_at: "",
+    updated_at: "",
+    created_from: null,
+    default_execution_mode: "rerun_child",
+    graph: {
+      nodes: [{
+        node_id: "input_1", node_type: "input.dataset", source_type: "run_input", run_input_id: "run_1",
+        input_fingerprint: "i", schema_fingerprint: "s", columns_summary: [], status: "bound",
+      }, model],
+      edges: [{ from: "input_1", to: "model_1" }],
+    },
+    ...overrides,
+  });
+}
+
+export function sheetDraftFixture(
+  id = "genesis_d1",
+  upload = { sha256: "sha_abc", filename: "data.xlsx" },
+  tableStatus: "pending" | "configured" = "configured",
+  model = modelDraftNodeFixture({ params: { y: "y", x: ["x"] }, status: "configured" }),
+) {
+  return draftFixture({
+    draft_id: id, created_at: "t", updated_at: "t",
+    created_from: { source_type: "genesis", source_input_fingerprint: upload.sha256 },
+    graph: {
+      nodes: [
+        uploadDraftNodeFixture({ upload, sheet_names: ["Sheet1"] }),
+        tableDraftNodeFixture({
+          params: { sheet_name: "Sheet1", transpose: false },
+          columns: ["y", "x"], status: tableStatus,
+        }),
+        model,
+      ],
+      edges: [{ from: "source_1", to: "table_1" }, { from: "table_1", to: "model_1" }],
+    },
+  });
 }
 
 export function draftSummaryFixture(
@@ -455,7 +494,99 @@ export function notebookOptionsFixture(
     options: [],
     materializations: {},
     execution_results: {},
+    stale_dependencies: {},
+    current_batch_id: null,
     trace_id: "trace_fixture",
     ...options,
+  };
+}
+
+export function navigationFixture(
+  kind: Schema<"AgentNavigationRef">["kind"],
+  id: string,
+  label: string,
+  relation: Schema<"AgentNavigationRef">["relation"],
+  href: Schema<"AgentNavigationRef">["href"],
+): Schema<"AgentNavigationRef"> {
+  return { kind, id, label, relation, available: true, href };
+}
+
+export function columnFixture(
+  name: string,
+  dtype: ColumnPreview["dtype"],
+  uniqueCount: number,
+  suggestedRole: ColumnPreview["suggestedRole"],
+  missingRate = 0,
+): ColumnPreview {
+  return { name, dtype, missingRate, uniqueCount, suggestedRole };
+}
+
+export function lessonFixture(
+  candidate_id: string,
+  revision: number,
+  compact_lesson: string,
+  status: "needs_review" | "proposed" | "approved" = "needs_review",
+  source_summary_refs: string[] = ["binding-1"],
+) {
+  return { candidate_id, revision, status, memory_kind: "workflow_lesson" as const, compact_lesson, source_summary_refs };
+}
+
+export function modelFields(
+  display_name: string,
+  request_model: string,
+  context_window_tokens: number | null,
+  supports_1m = false,
+) {
+  return { display_name, request_model, context_window_tokens, supports_1m };
+}
+
+type Revision = Parameters<typeof agentProposalFixture>[0];
+
+export function proposalRevision(overrides: Partial<Revision> = {}): Revision {
+  return {
+    record_type: "revision",
+    proposal_id: "proposal-1",
+    operation_id: "model.rerun",
+    operation_version: "v1",
+    revision: 1,
+    session_id: "session-1",
+    chain_id: "chain-a",
+    command_id: null,
+    target: { run_id: "run-a", node_ref: "model:ols_1" },
+    preconditions: { active_head_run_id: "run-a" },
+    changes: { covariance: { old: "nonrobust", new: "HC1" } },
+    evidence_refs: ["diagnostic:warning"],
+    expected_effect: ["standard errors may change"],
+    risks: ["small samples"],
+    created_at: "2026-07-14T00:00:00Z",
+    fingerprint: "fingerprint-1",
+    status: "pending",
+    ...overrides,
+  };
+}
+
+type FetchInit = { status?: number; ok?: boolean };
+
+export function jsonResponse(body: unknown, init: FetchInit | number = {}): Response {
+  const { status = 200, ok } = typeof init === "number" ? { status: init, ok: undefined } : init;
+  return { ok: ok ?? (status >= 200 && status < 300), status, json: () => Promise.resolve(body) } as Response;
+}
+
+export function runResponse(run_id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    run_id, status: "completed", mode: "auto", started_at: "2026-05-01T00:00:00+00:00",
+    y: "y", x: ["x"], lineage: [], artifact_counts: {}, errors: { issues: [] }, ...overrides,
+  };
+}
+
+export function reportGroupResponse() {
+  return {
+    groups: [{
+      artifact_type: "report",
+      items: [{
+        artifact_id: "report_html", path: "reports/report.html", artifact_type: "report",
+        step: "reporting", sha256: "deadbeef",
+      }],
+    }],
   };
 }

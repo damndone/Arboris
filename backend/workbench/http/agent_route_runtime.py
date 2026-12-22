@@ -21,7 +21,7 @@ _TURN_RESERVATION_LOCK = turn_registry.lock
 
 
 def _require_active_session(repository, session_id):
-    from ..agent.analysis_history import AnalysisHistoryError, require_active_session
+    from ..repository.sessions import AnalysisHistoryError, require_active_session
     from ..api_errors import WorkbenchAPIError
     try:
         require_active_session(repository, session_id)

@@ -1,3 +1,4 @@
+import { useAgentEnabled } from "../workbench/featureFlags";
 import { useWorkspaceCommands } from "../workspace/workspaceCommands";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -21,6 +22,7 @@ import {
   getNotebookTrace,
   listNotebooks,
   listNotebookOptions,
+  revalidateStoredNotebookOption,
   proposeNotebookOptions,
   recordNotebookDecision,
   type NotebookMaterializationResponse,
@@ -30,7 +32,6 @@ import {
 } from "./notebookApi";
 import {
   listDomainMemoryCandidates,
-  reviewDomainMemoryCandidate,
 } from "./domainMemoryApi";
 import { PlanComparisonWorkspace } from "./PlanComparisonWorkspace";
 import { NotebookNotes } from "./NotebookNotes";
@@ -480,6 +481,7 @@ export function ComparePlansView({
   onReplan: onExternalReplan,
 }: ComparePlansViewProps) {
   const commands = useWorkspaceCommands();
+  const agentEnabled = useAgentEnabled();
   const agent = useAgentSurfaceOptional();
   const workbench = useWorkbenchOptional();
   const forest = useForest();
@@ -498,11 +500,7 @@ export function ComparePlansView({
   }, [notebookId, activeRunId, setAgentFocus]);
   const [busy, setBusy] = useState(false);
   const [planning, setPlanning] = useState(false);
-  // Server-published total planning budget, kept so the planning surface can
-  // show what it is running against instead of an open-ended counter.
   const [planningDeadline, setPlanningDeadline] = useState<number | undefined>(undefined);
-  // Epoch ms of the in-flight planning attempt, recovered from the module-level
-  // request registry so a remount keeps counting the same attempt.
   const [planningStartedAt, setPlanningStartedAt] = useState<number | undefined>(undefined);
   const [planningError, setPlanningError] = useState<{
     code: string;
@@ -521,16 +519,15 @@ export function ComparePlansView({
     useState<NotebookInteractionMode>("plan");
   const [domainMemoryCandidates, setDomainMemoryCandidates] = useState<DomainMemoryCandidate[] | undefined>(undefined);
   const [domainMemoryCandidateError, setDomainMemoryCandidateError] = useState<string | null>(null);
-  const [domainMemoryReviewBusy, setDomainMemoryReviewBusy] = useState(false);
-  const domainMemoryProjectRootRef = useRef(projectRoot);
-  domainMemoryProjectRootRef.current = projectRoot;
-  const initializationClaimedRef = useRef(false);
   const lastLoadKeyRef = useRef<string | null>(null);
   const lastReadyViewRef = useRef<NotebookReadyView | null>(null);
   const activePlanningRef = useRef<ActivePlanningRequest | null>(null);
   const completedPlanningTokenRef = useRef(0);
   const loadGenerationRef = useRef(0);
   const domainMemoryGenerationRef = useRef(0);
+
+  const pendingMemoryCandidates = (domainMemoryCandidates ?? [])
+    .filter((candidate) => candidate.status === "proposed" || candidate.status === "needs_review").length;
 
   const loadDomainMemoryCandidates = useCallback(async () => {
     const generation = domainMemoryGenerationRef.current + 1;
@@ -550,62 +547,29 @@ export function ComparePlansView({
   }, [notebookId, projectRoot]);
 
   useEffect(() => {
-    setDomainMemoryReviewBusy(false);
     void loadDomainMemoryCandidates();
     return () => {
       domainMemoryGenerationRef.current += 1;
     };
   }, [loadDomainMemoryCandidates]);
 
-  const reviewNotebookMemoryCandidate = useCallback(async (
-    candidateId: string,
-    decision: "approved" | "rejected",
-    revision: number,
-  ) => {
-    if (domainMemoryReviewBusy) return;
-    const requestedProjectRoot = projectRoot;
-    const generation = domainMemoryGenerationRef.current;
-    setDomainMemoryReviewBusy(true);
-    setDomainMemoryCandidateError(null);
-    try {
-      const now = new Date();
-      await reviewDomainMemoryCandidate(projectRoot, candidateId, decision === "approved"
-        ? {
-            decision,
-            expected_revision: revision,
-            actor_id: "local-user",
-            approved_at: now.toISOString(),
-            review_after: new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000).toISOString(),
-          }
-        : {
-            decision,
-            expected_revision: revision,
-            actor_id: "local-user",
-          });
-      if (
-        generation !== domainMemoryGenerationRef.current ||
-        domainMemoryProjectRootRef.current !== requestedProjectRoot
-      ) return;
-      await loadDomainMemoryCandidates();
-    } catch (error: unknown) {
-      if (
-        generation !== domainMemoryGenerationRef.current ||
-        domainMemoryProjectRootRef.current !== requestedProjectRoot
-      ) return;
-      const failure = failurePacket(error);
-      setDomainMemoryCandidateError(`${failure.code}: ${failure.message}`);
-    } finally {
-      if (domainMemoryProjectRootRef.current === requestedProjectRoot) {
-        setDomainMemoryReviewBusy(false);
-      }
-    }
-  }, [domainMemoryReviewBusy, loadDomainMemoryCandidates, projectRoot]);
+  const loadKey = useCallback((id: string | null) =>
+    JSON.stringify([projectRoot, id, activeRunId, refreshToken, reloadToken]),
+  [projectRoot, activeRunId, refreshToken, reloadToken]);
+
+  const selectNotebook = useCallback((id: string) => {
+    setNotebookId(id);
+    const next = new URLSearchParams(searchParams);
+    next.set("notebook", id);
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const load = useCallback(async () => {
     const generation = loadGenerationRef.current + 1;
     loadGenerationRef.current = generation;
     const preserved = lastReadyViewRef.current;
-    const explicitReplan = refreshToken > completedPlanningTokenRef.current;
+    const explicitReplan = agentEnabled && refreshToken > completedPlanningTokenRef.current;
+    completedPlanningTokenRef.current = refreshToken;
     if (!(explicitReplan && preserved)) {
       setView({ status: "loading" });
     }
@@ -616,28 +580,16 @@ export function ComparePlansView({
         try {
           notebook = await getNotebook(projectRoot, notebookId);
         } catch (error) {
-          // A Notebook is a durable project projection. A deep link can outlive
-          // a deleted projection, but recovering is only safe when this project
-          // has exactly one remaining Notebook; otherwise retain the error rather
-          // than silently choosing a different analysis.
           if (!isMissingNotebook(error)) throw error;
           const persisted = await listNotebooks(projectRoot);
           discoveredNotebooks = persisted;
           if (persisted.length !== 1) throw error;
           notebook = persisted[0];
-          setNotebookId(notebook.notebook_id);
-          const next = new URLSearchParams(searchParams);
-          next.set("notebook", notebook.notebook_id);
-          setSearchParams(next, { replace: true });
         }
       } else {
         const persisted = await listNotebooks(projectRoot);
         discoveredNotebooks = persisted;
         if (persisted.length === 1) {
-          // The Notebook is a durable project projection, not a view-local
-          // cache.  Outer Workbench navigation can intentionally drop the
-          // `notebook` query parameter; recover the sole persisted projection
-          // before attempting to derive one from the currently focused Run.
           notebook = persisted[0];
         } else if (activeRunId) {
           notebook = await ensureNotebookProjection(projectRoot, {
@@ -649,10 +601,11 @@ export function ComparePlansView({
           setRouteChoices(persisted.length > 0 ? persisted : null);
           return;
         }
-        setNotebookId(notebook.notebook_id);
-        const next = new URLSearchParams(searchParams);
-        next.set("notebook", notebook.notebook_id);
-        setSearchParams(next, { replace: true });
+      }
+      if (generation !== loadGenerationRef.current) return;
+      if (notebook.notebook_id !== notebookId) {
+        lastLoadKeyRef.current = loadKey(notebook.notebook_id);
+        selectNotebook(notebook.notebook_id);
       }
       setRouteChoices(null);
       const userGoal = typeof notebook.user_focus?.goal === "string"
@@ -662,7 +615,6 @@ export function ComparePlansView({
       const interactionMode = persistedInteractionMode(notebook);
       setNotebookInteractionMode(interactionMode);
 
-      const compiled = await compileNotebookContext(projectRoot, notebook.notebook_id);
       let snapshot: NotebookPlanningResponse;
       if (explicitReplan && userGoal) {
         const request = proposeNotebookOptionsOnce(
@@ -678,14 +630,16 @@ export function ComparePlansView({
         setPlanning(true);
         if (!preserved) setView({ status: "loading", phase: "planning" });
         snapshot = await request.promise;
-        completedPlanningTokenRef.current = refreshToken;
       } else {
         snapshot = await listNotebookOptions(projectRoot, notebook.notebook_id);
       }
+      if (generation !== loadGenerationRef.current) return;
+      const compiled = snapshot.context ?? await compileNotebookContext(projectRoot, notebook.notebook_id);
       const traceId = snapshot.trace_id ?? compiled.trace_id;
       const trace = traceId
         ? await getNotebookTrace(projectRoot, notebook.notebook_id, traceId)
         : { trace_id: "", events: [] };
+      if (generation !== loadGenerationRef.current) return;
       const options = snapshot.options.map(parseNotebookOptionRevision);
       const executionResults = Object.fromEntries(
         Object.entries(snapshot.execution_results ?? {}).map(([optionId, raw]) => [
@@ -695,12 +649,7 @@ export function ComparePlansView({
       );
       const publishedDeadline = snapshot.context?.planning_deadline_s;
       if (typeof publishedDeadline === "number") setPlanningDeadline(publishedDeadline);
-      const context = contextSlice(snapshot.context ?? compiled, trace.events);
-      // A Notebook can retain multiple materialized siblings. The handoff
-      // shown above the narrative must belong to the newest materialized
-      // revision, not whichever option happens to sort first by option_id.
-      // Otherwise a reload can display an old Draft while the user is working
-      // on a newer Option.
+      const context = contextSlice(compiled, trace.events);
       const persistedMaterialization = options
         .filter((option) => option.lifecycle_status === "materialized" || option.lifecycle_status === "executed")
         .sort((a, b) => b.created_at.localeCompare(a.created_at))
@@ -709,10 +658,11 @@ export function ComparePlansView({
       const materialization = persistedMaterialization
         ? parseOptionMaterialization(persistedMaterialization)
         : null;
-      if (generation !== loadGenerationRef.current) return;
       const nextView = readyView(notebook, context, options, {
         materialization,
         executionResults,
+        staleDependencies: snapshot.stale_dependencies ?? {},
+        currentBatchId: snapshot.current_batch_id ?? null,
       });
       lastReadyViewRef.current = nextView;
       setView(nextView);
@@ -722,7 +672,6 @@ export function ComparePlansView({
         setRouteChoices(discoveredNotebooks);
         return;
       }
-      if (!notebookId) initializationClaimedRef.current = false;
       const failure = failurePacket(error);
       if (lastReadyViewRef.current && activePlanningRef.current) {
         setPlanningError(failure);
@@ -741,38 +690,18 @@ export function ComparePlansView({
     activeRunId,
     notebookId,
     projectRoot,
-    reloadToken,
     refreshToken,
-    searchParams,
-    setSearchParams,
+    agentEnabled,
+    loadKey,
+    selectNotebook,
   ]);
 
   useEffect(() => {
-    const loadKey = JSON.stringify({
-      projectRoot,
-      notebookId,
-      activeRunId,
-      refreshToken,
-      reloadToken,
-    });
-    if (lastLoadKeyRef.current === loadKey) return;
-    lastLoadKeyRef.current = loadKey;
-    // React StrictMode may invoke this effect twice before the first async
-    // request yields. Claim a runless initialization before calling load so a
-    // second invocation cannot create a second notebook/run-family pair.
-    if (refreshToken === 0 && initializationClaimedRef.current) {
-      return;
-    }
-    if (refreshToken === 0 && !notebookId && activeRunId) initializationClaimedRef.current = true;
+    const key = loadKey(notebookId);
+    if (lastLoadKeyRef.current === key) return;
+    lastLoadKeyRef.current = key;
     void load();
-  }, [
-    activeRunId,
-    load,
-    notebookId,
-    projectRoot,
-    reloadToken,
-    refreshToken,
-  ]);
+  }, [load, loadKey, notebookId]);
 
   async function startWithDataset(file: File) {
     setUploadBusy(true);
@@ -788,12 +717,7 @@ export function ComparePlansView({
         created_by: "user",
         title: "Analysis Notebook",
       });
-      setRouteChoices(null);
-      setNotebookId(notebook.notebook_id);
-      const next = new URLSearchParams(searchParams);
-      next.set("notebook", notebook.notebook_id);
-      setSearchParams(next, { replace: true });
-      setView({ status: "loading" });
+      openRouteNotebook(notebook);
     } catch (error: unknown) {
       setUploadError(error instanceof Error ? error.message : "Dataset upload failed");
     } finally {
@@ -811,13 +735,7 @@ export function ComparePlansView({
         created_by: "user",
         title: "New analysis from source data",
       });
-      initializationClaimedRef.current = false;
-      setRouteChoices(null);
-      setNotebookId(notebook.notebook_id);
-      const next = new URLSearchParams(searchParams);
-      next.set("notebook", notebook.notebook_id);
-      setSearchParams(next, { replace: true });
-      setView({ status: "loading" });
+      openRouteNotebook(notebook);
     } catch (error: unknown) {
       setUploadError(
         error instanceof Error ? error.message : "Could not start from source data",
@@ -889,8 +807,18 @@ export function ComparePlansView({
     );
   }
 
-  function revalidateOption() {
-    setRefreshToken((token) => token + 1);
+  async function revalidateOption(option: NotebookOptionRevision) {
+    if (!notebookId) return;
+    setActionError(null);
+    try {
+      await revalidateStoredNotebookOption(projectRoot, notebookId, option.option_id, {
+        option_revision: option.option_revision,
+        actor: "user",
+      });
+    } catch (error: unknown) {
+      setActionError(failurePacket(error));
+    }
+    setReloadToken((token) => token + 1);
   }
 
   async function submitNotebookIntent(goal: string) {
@@ -903,7 +831,8 @@ export function ComparePlansView({
       });
       setNotebookIntent(typeof notebook.user_focus?.goal === "string" ? notebook.user_focus.goal : goal);
       setNotebookInteractionMode(persistedInteractionMode(notebook));
-      setRefreshToken((token) => token + 1);
+      if (agentEnabled) setRefreshToken((token) => token + 1);
+      else setReloadToken((token) => token + 1);
     } catch (error: unknown) {
       setActionError(failurePacket(error));
     }
@@ -940,7 +869,6 @@ export function ComparePlansView({
           : notebookIntent,
       );
       setNotebookInteractionMode(persistedInteractionMode(notebook));
-      // Mode changes preserve prior history but do not begin planning or execution.
       setReloadToken((token) => token + 1);
     } catch (error: unknown) {
       setActionError(failurePacket(error));
@@ -1013,10 +941,6 @@ export function ComparePlansView({
             proposal_revision: selection.option.typed_proposal_revision,
           },
         );
-        // A completed workflow can publish several sibling runs. Refresh the
-        // forest before reloading the Notebook so the Global Agent receives a
-        // new, durable project overview instead of continuing on the source
-        // run that existed when its session was created.
         forest?.refetch?.();
         setView((current) =>
           current.status === "ready"
@@ -1038,9 +962,6 @@ export function ComparePlansView({
       );
       const packet = recordValue(response);
       if ("workflow_execution" in packet) {
-        // See the equivalent confirm-and-execute path above.  The normal
-        // confirmation endpoint may execute a composed workflow synchronously
-        // and therefore needs the same project-context refresh.
         forest?.refetch?.();
         setView((current) =>
           current.status === "ready"
@@ -1171,13 +1092,13 @@ export function ComparePlansView({
   }
 
   function openRouteNotebook(notebook: NotebookRecord) {
-    initializationClaimedRef.current = false;
+    loadGenerationRef.current += 1;
+    lastReadyViewRef.current = null;
+    lastLoadKeyRef.current = null;
     setRouteChoices(null);
-    setNotebookId(notebook.notebook_id);
-    const next = new URLSearchParams(searchParams);
-    next.set("notebook", notebook.notebook_id);
-    setSearchParams(next, { replace: true });
+    selectNotebook(notebook.notebook_id);
     setView({ status: "loading" });
+    setReloadToken((token) => token + 1);
   }
 
   if (routeChoices?.length) {
@@ -1258,12 +1179,11 @@ export function ComparePlansView({
           {domainMemoryCandidateError}
         </p>
       ) : null}
-      <section aria-label="Project memory" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
-        <span>Memory is managed per project in Settings and never applies automatically.</span>
+      {pendingMemoryCandidates > 0 ? (
         <button
           type="button"
           data-testid="notebook-manage-memory"
-          className="nb-button"
+          className="nb-button nb-memory-review-link"
           onClick={() => {
             if (onOpenMemorySettings) {
               onOpenMemorySettings();
@@ -1274,24 +1194,24 @@ export function ComparePlansView({
             setSearchParams(next);
           }}
         >
-          Manage memory
+          {`Review ${pendingMemoryCandidates} memory ${pendingMemoryCandidates === 1 ? "suggestion" : "suggestions"}`}
         </button>
-      </section>
+      ) : null}
       <PlanComparisonWorkspace
         view={view}
         projectRoot={projectRoot}
         busy={busy}
         onStartNewAnalysis={activeRunId ? () => void startFromSourceRun() : undefined}
         newAnalysisDisabled={uploadBusy}
-        onReplan={() => {
+        onReplan={agentEnabled ? () => {
           if (onExternalReplan) {
             onExternalReplan();
             return;
           }
           if (notebookIntent.trim()) setRefreshToken((token) => token + 1);
           else setActionError({ code: "NOTEBOOK_GOAL_REQUIRED", message: "Describe what you want to find out before planning options." });
-        }}
-        onExitPlanning={() => void exitPlanning()}
+        } : undefined}
+        onExitPlanning={agentEnabled ? () => void exitPlanning() : undefined}
         interactionMode={notebookInteractionMode}
         onInteractionModeChange={(mode) => void changeNotebookInteractionMode(mode)}
         userIntent={notebookIntent}
@@ -1308,20 +1228,18 @@ export function ComparePlansView({
         onSelectOption={selectOption}
         onDeferOption={(option) => void decide(option, "deferred")}
         onRejectOption={(option) => void decide(option, "rejected")}
-        onRevalidateOption={revalidateOption}
+        onRevalidateOption={(option) => void revalidateOption(option)}
         onConfirm={(selection) => void confirm(selection)}
         onCancelConfirmation={(selection) => void cancel(selection)}
         onConfirmAndExecute={confirmAndExecute}
-        onSelectionAsk={(selection) => onSelectionAction(selection, "ask")}
-        onSelectionExplain={(selection) => onSelectionAction(selection, "explain")}
-        onSelectionFollowUp={askInSideChat}
+        onSelectionAsk={agentEnabled ? (selection) => onSelectionAction(selection, "ask") : undefined}
+        onSelectionExplain={agentEnabled ? (selection) => onSelectionAction(selection, "explain") : undefined}
+        onSelectionFollowUp={agentEnabled ? askInSideChat : undefined}
         onSelectionSaveNote={(selection) => {
           setNoteSelection(selection);
           dismissSelectionSurface();
         }}
-        onSelectionDefer={(selection) => onSelectionAction(selection, "defer")}
-        domainMemoryCandidates={domainMemoryCandidates}
-        onDomainMemoryCandidateReview={reviewNotebookMemoryCandidate}
+        onSelectionDefer={agentEnabled ? (selection) => onSelectionAction(selection, "defer") : undefined}
       />
       {notebookId ? <NotebookNotes
         key={`${projectRoot}:${notebookId}`}
@@ -1330,12 +1248,7 @@ export function ComparePlansView({
         selection={noteSelection?.source_ref.startsWith(`narrative:${notebookId}:`) ? noteSelection : null}
         onDismiss={() => setNoteSelection(null)}
       /> : null}
-      {domainMemoryReviewBusy ? (
-        <p data-testid="domain-memory-review-status" aria-live="polite">
-          Saving memory review…
-        </p>
-      ) : null}
-      {selectionDraft ? (
+      {agentEnabled && selectionDraft ? (
         <section className="nb-selection-composer" data-testid="notebook-selection-composer">
           <header className="nb-selection-composer-header">
             <span className="nb-label">Selected text follow-up</span>
@@ -1368,7 +1281,7 @@ export function ComparePlansView({
           ) : null}
         </section>
       ) : null}
-      {view.status === "ready" && view.notebook.options.length === 0 ? (
+      {agentEnabled && view.status === "ready" && view.notebook.options.length === 0 ? (
         <button
           type="button"
           className="nb-button nb-button-primary"

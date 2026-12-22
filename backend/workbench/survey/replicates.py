@@ -13,18 +13,34 @@ without this channel cannot follow the publisher's own instructions.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import numpy as np
 import pandas as pd
-from scipy.linalg import hadamard
 
+from ..data_v2 import stable_groups, sylvester_weights
 from .design import SurveyDesign
 from .errors import SurveyEngineError
+
+
+ReplicateColumns = tuple[Iterable[np.ndarray], list[float]]
 
 
 def build_replicates(
     design: SurveyDesign, replicate_type: str | None
 ) -> tuple[np.ndarray, list[float]]:
     """Return (n_obs x n_replicates) weights and the per-replicate scale factors."""
+    if (replicate_type or design.replicate_type) == "provided":
+        return _provided(design)
+    columns, scales = replicate_columns(design, replicate_type)
+    matrix = np.empty((design.n_obs, len(scales)), dtype=float)
+    for destination, column in zip(matrix.T, columns, strict=True):
+        destination[:] = column
+    return matrix, scales
+
+
+def replicate_columns(design: SurveyDesign, replicate_type: str | None) -> ReplicateColumns:
+    """Yield weights in the original replicate order without retaining the whole matrix."""
     kind = replicate_type or design.replicate_type
     if kind is None:
         raise SurveyEngineError(
@@ -32,7 +48,8 @@ def build_replicates(
             "the replicate channel needs a replicate_type",
         )
     if kind == "provided":
-        return _provided(design)
+        weights, scales = _provided(design)
+        return weights.T, scales
     if kind == "jackknife":
         return _jackknife(design)
     if kind == "brr":
@@ -42,13 +59,15 @@ def build_replicates(
     raise SurveyEngineError("SURVEY_REPLICATE_TYPE_INVALID", kind)
 
 
-def _psu_index(design: SurveyDesign) -> tuple[np.ndarray, np.ndarray, dict[str, list[int]]]:
+def _psu_index(design: SurveyDesign):
     strata = design._stratum_key.to_numpy()
+    if design.psu is None:
+        return {str(key): (rows, rows) for key, rows in stable_groups(strata)}
     psu = design._psu_key.to_numpy()
-    groups: dict[str, list[int]] = {}
-    for stratum in pd.unique(strata):
-        groups[str(stratum)] = list(pd.unique(psu[strata == stratum]))
-    return strata, psu, groups
+    positions = dict(stable_groups(psu))
+    empty = np.empty(0, dtype=np.intp)
+    return {str(key): (rows, [empty if pd.isna(pid) else positions[pid] for pid in pd.unique(psu[rows])])
+            for key, rows in stable_groups(strata)}
 
 
 def _provided(design: SurveyDesign) -> tuple[np.ndarray, list[float]]:
@@ -65,45 +84,48 @@ def _provided(design: SurveyDesign) -> tuple[np.ndarray, list[float]]:
     return weights, scales
 
 
-def _jackknife(design: SurveyDesign) -> tuple[np.ndarray, list[float]]:
+def _jackknife(design: SurveyDesign) -> ReplicateColumns:
     """Stratified delete-one-PSU jackknife (R's JKn).
 
     Dropping PSU i in stratum h reweights the remaining PSUs of that stratum by
     n_h/(n_h-1); the replicate carries scale (n_h-1)/n_h.
     """
-    strata, psu, groups = _psu_index(design)
+    groups = _psu_index(design)
     base = design.weights
-    columns: list[np.ndarray] = []
     scales: list[float] = []
-
-    for stratum, psu_ids in groups.items():
-        n_h = len(psu_ids)
+    if not groups:
+        raise ValueError("the jackknife needs at least one stratum")
+    for stratum, (_, units) in groups.items():
+        n_h = len(units)
         if n_h < 2:
             raise SurveyEngineError(
                 "SURVEY_LONELY_PSU",
                 f"stratum {stratum!r} has a single PSU; the jackknife needs at least two",
                 strata=[stratum],
             )
-        in_stratum = strata == stratum
-        for dropped in psu_ids:
-            w = base.copy()
-            w[in_stratum] *= n_h / (n_h - 1)
-            w[psu == dropped] = 0.0
-            columns.append(w)
-            scales.append((n_h - 1) / n_h)
+        scales.extend([(n_h - 1) / n_h] * n_h)
 
-    return np.column_stack(columns), scales
+    def columns():
+        for rows, units in groups.values():
+            n_h = len(units)
+            for dropped in units:
+                w = base.copy()
+                w[rows] *= n_h / (n_h - 1)
+                w[dropped] = 0.0
+                yield w
+
+    return columns(), scales
 
 
-def _brr(design: SurveyDesign) -> tuple[np.ndarray, list[float]]:
+def _brr(design: SurveyDesign) -> ReplicateColumns:
     """Balanced repeated replication over a Hadamard design.
 
     Requires exactly two PSUs per stratum -- that is the definition, not a
     limitation we chose, and a design that does not satisfy it must be told so
     rather than quietly handed a different method.
     """
-    strata, psu, groups = _psu_index(design)
-    bad = {h: len(ids) for h, ids in groups.items() if len(ids) != 2}
+    groups = _psu_index(design)
+    bad = {h: len(units) for h, (_, units) in groups.items() if len(units) != 2}
     if bad:
         raise SurveyEngineError(
             "SURVEY_BRR_REQUIRES_TWO_PSU_PER_STRATUM",
@@ -111,8 +133,10 @@ def _brr(design: SurveyDesign) -> tuple[np.ndarray, list[float]]:
             strata=sorted(bad),
         )
 
-    stratum_names = sorted(groups)
-    n_strata = len(stratum_names)
+    pairs = [groups[key][1] for key in sorted(groups)]
+    n_strata = len(pairs)
+    base = design.weights
+    matrix = None
 
     # BRR is NOT uniquely defined: the estimate depends on which balanced set of
     # half-samples is used.  Measured on the committed fixture, R returns
@@ -130,48 +154,44 @@ def _brr(design: SurveyDesign) -> tuple[np.ndarray, list[float]]:
                 f"a {matrix.shape} matrix cannot balance {n_strata} strata",
             )
         order = matrix.shape[0]
-        # R emits 0/1; convert to the +/-1 half-sample selector, dropping the
-        # leading all-ones column.
-        selector = np.where(matrix[:, 1 : n_strata + 1] > 0, 1, -1)
     else:
-        order = 1
-        while order < n_strata + 1:
-            order *= 2
-        selector = hadamard(order)[:, 1 : n_strata + 1]
+        order = 1 << n_strata.bit_length()
+        streamed = sylvester_weights(base, pairs, order)
+        if streamed is not None:
+            return streamed, [1.0 / order] * order
 
-    base = design.weights
-    columns: list[np.ndarray] = []
-    for row in selector:
-        w = base.copy()
-        for sign, stratum in zip(row, stratum_names, strict=True):
-            first, second = groups[stratum]
-            keep, drop = (first, second) if sign > 0 else (second, first)
-            w[psu == keep] *= 2.0
-            w[psu == drop] = 0.0
-        columns.append(w)
+    def columns():
+        for row in range(order):
+            w = base.copy()
+            for col, (first, second) in enumerate(pairs, 1):
+                positive = matrix[row, col] > 0 if matrix is not None else (row & col).bit_count() % 2 == 0
+                keep, drop = (first, second) if positive else (second, first)
+                w[keep] *= 2.0
+                w[drop] = 0.0
+            yield w
 
-    scales = [1.0 / order] * order
-    return np.column_stack(columns), scales
+    return columns(), [1.0 / order] * order
 
 
-def _bootstrap(design: SurveyDesign, replicates: int = 500, seed: int = 20260805) -> tuple[np.ndarray, list[float]]:
+def _bootstrap(design: SurveyDesign, replicates: int = 500, seed: int = 20260805) -> ReplicateColumns:
     """Rao-Wu rescaling bootstrap: resample PSUs within strata with replacement."""
-    strata, psu, groups = _psu_index(design)
+    groups = _psu_index(design)
     rng = np.random.default_rng(seed)
     base = design.weights
-    columns: list[np.ndarray] = []
 
-    for _ in range(replicates):
-        w = np.zeros_like(base)
-        for stratum, psu_ids in groups.items():
-            n_h = len(psu_ids)
-            drawn = rng.choice(n_h, size=n_h - 1, replace=True)
-            counts = np.bincount(drawn, minlength=n_h)
-            factor = 1.0 + np.sqrt(n_h / (n_h - 1)) * (counts * n_h / (n_h - 1) - 1.0)
-            for pid, f in zip(psu_ids, factor, strict=True):
-                rows = psu == pid
-                w[rows] = base[rows] * f
-        columns.append(w)
+    def columns():
+        for _ in range(replicates):
+            w = np.zeros_like(base)
+            for _, units in groups.values():
+                n_h = len(units)
+                drawn = rng.choice(n_h, size=n_h - 1, replace=True)
+                counts = np.bincount(drawn, minlength=n_h)
+                factor = 1.0 + np.sqrt(n_h / (n_h - 1)) * (counts * n_h / (n_h - 1) - 1.0)
+                if isinstance(units, np.ndarray):
+                    w[units] = base[units] * factor
+                else:
+                    for rows, f in zip(units, factor, strict=True):
+                        w[rows] = base[rows] * f
+            yield w
 
-    scales = [1.0 / replicates] * replicates
-    return np.column_stack(columns), scales
+    return columns(), [1.0 / replicates] * replicates

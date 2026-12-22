@@ -59,3 +59,12 @@ def test_a_changed_response_field_is_detected(document):
 def test_every_operation_declares_its_response(document):
     untyped = _untyped(document)
     assert len(untyped) == UNTYPED_BASELINE, "declare a response type for:\n" + "\n".join(untyped)
+
+
+def test_share_only_identical_generated_types():
+    member = "\tparameters: {\n\t\tquery?: never;\n\t\theader?: never;\n\t\tpath?: never;\n\t\tcookie?: never;\n\t};\n"
+    other = member.replace("query?: never", "query: string")
+    original = member + other + member
+    compact = generator._share_repeated_types(original)
+    assert compact.count("parameters: EmptyParameters;") == 2
+    assert other in compact and generator._share_repeated_types(other) == other

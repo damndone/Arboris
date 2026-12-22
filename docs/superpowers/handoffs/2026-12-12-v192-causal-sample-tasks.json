@@ -1,0 +1,106 @@
+{
+ "handoff_id": "2026-12-12-v192-causal-sample",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-causal-sample.md",
+ "integration_branch": "codex/v192-agent-reliability",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "Z1",
+   "lane": "Z1",
+   "priority": "P0",
+   "title": "Check causal direction on the actual complete sample at preflight and execution",
+   "allowed_paths": [
+    "backend/workbench/statistical_test_causal_direction.py",
+    "tests/test_causal_complete_sample.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s tests/test_causal_complete_sample.py && git diff --check 63a13d9f HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "Z2",
+   "lane": "Z2",
+   "priority": "P0",
+   "title": "Refuse inconsistent common-adoption assignments before they can recode observed exposure",
+   "allowed_paths": [
+    "backend/workbench/engine/did_spec.py",
+    "tests/test_did_common_adoption.py"
+   ],
+   "depends_on": [
+    "Z1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s tests/test_did_common_adoption.py && git diff --check 63a13d9f HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "Z3",
+   "lane": "Z3",
+   "priority": "P0",
+   "title": "Verify causal failure paths, recorded outcomes and outstanding gates",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-causal-sample.md"
+   ],
+   "depends_on": [
+    "Z1",
+    "Z2"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-causal-sample.md && git diff --check 63a13d9f HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Z1": {
+   "status": "done",
+   "commits": [
+    "05eba682"
+   ]
+  },
+  "Z2": {
+   "status": "done",
+   "commits": [
+    "de3451d1"
+   ]
+  },
+  "Z3": {
+   "status": "done",
+   "commits": [
+    "e9f77dae"
+   ]
+  }
+ },
+ "baseline": "63a13d9f5d0aec23cc220e6e10edd4ed1ba100ea"
+}

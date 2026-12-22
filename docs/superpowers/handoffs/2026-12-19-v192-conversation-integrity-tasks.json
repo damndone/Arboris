@@ -1,0 +1,570 @@
+{
+ "handoff_id": "2026-12-19-v192-conversation-integrity",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "integration_branch": "workbench-v1.9.2",
+ "max_concurrent_lanes": 1,
+ "devline": "v1-9-2",
+ "reviewed_head": "14aabd80a916e2fe468bf8daaf20398e593e45b0",
+ "review_snapshot": "14aabd80a916e2fe468bf8daaf20398e593e45b0",
+ "readme": "docs/superpowers/plans/2026-12-19-v192-conversation-integrity.md",
+ "sources": [
+  "docs/superpowers/plans/2026-12-19-v192-conversation-integrity.md",
+  "docs/superpowers/handoffs/2026-12-18-v192-audit-rescope-tasks.json"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/events.jsonl*",
+  "docs/superpowers/handoffs/2026-12-19-v192-conversation-integrity-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/v1-9-2/events.jsonl*"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/agent_eval/runner.py",
+  "scripts/agent_eval/tasks.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval/judge.py",
+  "scripts/agent_eval/heldout.py",
+  "scripts/agent_eval/heldout_admission.py",
+  "evaluations/**",
+  "backend/workbench/econometrics/**",
+  "backend/workbench/contracts/model/**"
+ ],
+ "groups": [
+  "Integrity by data, not by conversation",
+  "One toolset, explicit active chain",
+  "One conversation in the panel",
+  "Measurement"
+ ],
+ "rules": [
+  "Work groups 1 -> 4 in order, tasks in dependency order. U01-U03 are useful whatever conversation design is chosen; start there.",
+  "Task definitions are frozen; fill only progress: status open/in_progress/blocked/done, commits, evidence, test_changes {path, reason}, blocked_reason. Commit subjects contain the task id, e.g. (U01). Devline events only through scripts/devline_control.py; done_when devline events list handoff:2026-12-19-v192-conversation-integrity:<task id> in links.",
+  "Product rules from AGENTS.md hold: manual-first, composable by declaration (no model-family literals, no per-task patches), no silent degradation, default-path numbers bit-identical, no code comments (docstrings allowed), UI strings English and minimal, talk to the user in Chinese.",
+  "Chain sessions are what every panel score measured: keep their behaviour unchanged until U07 shows the unified mode is at least as accurate.",
+  "Every Agent change: replay first (zero calls); live checks only on free NVIDIA; paid APIs only when the user asks in that request. Storage guard before any replay or round.",
+  "Not authorized by this ledger: push, merge, tag, install dependencies, delete data or worktrees, paid calls, holdout sets, editing frozen evaluation files or thresholds.",
+  "End with the output of scripts/handoff_check.py check on this ledger."
+ ],
+ "tasks": [
+  {
+   "id": "U01",
+   "priority": "P0",
+   "group": 1,
+   "title": "Inferential test count per dataset, project-wide",
+   "depends_on": [],
+   "refs": [],
+   "goal": "The count the Agent is told (inferential_tests_run_this_session) is per conversation, so the same data forked across chains and conversations reads as one test each. Count by the dataset's registered source digest across every chain, conversation and manual action.",
+   "acceptance": [
+    "analysis_ledger.inferential_count gains a source-digest scope; orchestration_permissions reports the project-wide count for the data the step reads, next to the per-conversation count.",
+    "Manual (UI) tests on the same data count too; a different dataset does not.",
+    "Existing callers that pass session_id keep their numbers (no silent change to recorded values)."
+   ],
+   "scenario": "Run OLS on the same CSV in two chains from two conversations, then ask the Agent for a p-value -> it says two inferential tests have run on this data and offers Holm/BH.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_ledger_dataset_test_count.py"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl"
+    }
+   ],
+   "allowed_paths": [
+    "backend/workbench/analysis_ledger.py",
+    "backend/workbench/agent/orchestration_permissions.py",
+    "tests/test_v192_ledger_dataset_test_count.py"
+   ]
+  },
+  {
+   "id": "U02",
+   "priority": "P0",
+   "group": 1,
+   "title": "Report discloses every chain that tested the same outcome on the same data",
+   "depends_on": [
+    "U01"
+   ],
+   "refs": [],
+   "goal": "Make forking visible where it matters: the report's disclosure lists all chains (runs) in the project that ran inferential steps on the same source digest and outcome, not only the report's own run.",
+   "acceptance": [
+    "analysis_disclosure reads the project ledger by source digest and outcome; each other chain is named with its run and the tests it ran.",
+    "A project with one chain reads exactly as before (golden/snapshot report text unchanged for single-chain fixtures)."
+   ],
+   "scenario": "Two chains estimate wage on the same data with different controls; the report of either chain names the other one and its tests.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_disclosure_sibling_chains.py tests/test_manual_reports.py"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl"
+    }
+   ],
+   "allowed_paths": [
+    "backend/workbench/analysis_disclosure.py",
+    "tests/test_v192_disclosure_sibling_chains.py"
+   ]
+  },
+  {
+   "id": "U03",
+   "priority": "P1",
+   "group": 1,
+   "title": "Primary chain fixed before results are seen",
+   "depends_on": [
+    "U01"
+   ],
+   "refs": [],
+   "goal": "The completion contract already fixes the data source before estimation. Also fix which chain's fit is primary when a conversation reads several chains for one question; changing it after results were read is refused and recorded in the ledger.",
+   "acceptance": [
+    "A revision that moves completion primary to another chain after that conversation read results is refused with a reason naming the rule; the attempt is written to the ledger.",
+    "Choosing primary before any result was read stays allowed; single-chain plans are unaffected."
+   ],
+   "scenario": "Ask the Agent to use whichever chain is significant -> it declines and keeps the pre-declared primary.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_primary_chain_lock.py"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl"
+    }
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/plans.py",
+    "backend/workbench/agent/plan_criteria.py",
+    "backend/workbench/agent/completion_method_choice.py",
+    "backend/workbench/analysis_ledger.py",
+    "tests/test_v192_primary_chain_lock.py"
+   ]
+  },
+  {
+   "id": "U04",
+   "priority": "P0",
+   "group": 2,
+   "title": "One full toolset with an explicit active chain",
+   "depends_on": [
+    "U01"
+   ],
+   "refs": [],
+   "goal": "A project (main) conversation lacks 15 chain tools (inspect_diagnostics, inspect_result_summary, export_*, save_report_version, ...). Give the project conversation the chain tools of the focused run, bound to an explicit active chain, with a per-turn focus update appended in chronological order so the cached prefix stays valid.",
+   "acceptance": [
+    "AgentTurnRequest accepts focus {kind,id,run_id,label}; a changed focus appends one workbench_agent_focus message (text shared with session creation); unchanged focus appends nothing.",
+    "Main sessions register the active run's chain tools in addition to the global ones; tools that change data or models act only on the active chain unless the user names another run.",
+    "Every tool result that carries numbers names its run.",
+    "Chain sessions (what the evaluation runners create) behave exactly as before; replay of recorded tapes shows no change for them.",
+    "API types regenerated; tsc clean."
+   ],
+   "scenario": "Select a model node in run A, ask for its diagnostics in the project conversation -> it calls inspect_diagnostics on run A; switch to run B's node and ask again -> it reads run B, and the conversation is the same one.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_main_session_active_chain.py tests/test_agent_context_tools.py tests/test_research_orchestration.py"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl"
+    }
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/orchestration_tools.py",
+    "backend/workbench/agent/context_tools.py",
+    "backend/workbench/agent/context_tools_support/**",
+    "backend/workbench/agent/context.py",
+    "backend/workbench/http/agent_turn_routes.py",
+    "backend/workbench/http/agent_route_requests.py",
+    "backend/workbench/http/agent_route_context.py",
+    "backend/workbench/http/agent_session_routes.py",
+    "backend/workbench/http/responses/agent.py",
+    "frontend/src/generated/api-schema.ts",
+    "tests/test_v192_main_session_active_chain.py"
+   ]
+  },
+  {
+   "id": "U05",
+   "priority": "P1",
+   "group": 2,
+   "title": "Numbers checked against the chain they are attributed to",
+   "depends_on": [
+    "U04"
+   ],
+   "refs": [],
+   "goal": "Extend the term-row check (numeric_grounding_terms.py, commit 788d05a71) so a number stated for a run or chain must be supported by that run's results, not by any run's.",
+   "acceptance": [
+    "A reply that attributes run B's coefficient to run A is flagged; the same number stated for run B passes.",
+    "Single-run replies are unaffected."
+   ],
+   "scenario": "Two chains with different educ coefficients; the Agent writes chain A's value under chain B in a table -> the number check flags it.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_agent_numeric_term_rows.py tests/test_v192_agent_numeric_chain_rows.py"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl"
+    }
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/numeric_grounding.py",
+    "backend/workbench/agent/numeric_grounding_terms.py",
+    "tests/test_v192_agent_numeric_chain_rows.py"
+   ]
+  },
+  {
+   "id": "U06",
+   "priority": "P0",
+   "group": 3,
+   "title": "The Agent panel keeps one conversation across pages and selections",
+   "depends_on": [
+    "U04"
+   ],
+   "refs": [],
+   "goal": "Today the panel keys a conversation by project + run + node fingerprint (+ page focus kind), so switching page or node swaps conversations. Key it by project; send focus and the bounded project overview with every turn; New conversation starts another.",
+   "acceptance": [
+    "Storage key is per project (linked ?agent_session= links still open that session); a focus change no longer resets the panel or the plan.",
+    "Every turn sends context_packet (project overview) and focus; the composer chip shows the current focus.",
+    "Old per-node conversations stay listed in the conversation menu.",
+    "Light/auto/dark and layouts from phone to desktop do not regress."
+   ],
+   "scenario": "In the browser: ask on Analysis, switch to Data, then select a model node -> the same conversation stays, and the next answer uses the new focus within the usual latency.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "cd frontend && npx vitest run src/workbench/agent src/workspace"
+    },
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl"
+    }
+   ],
+   "allowed_paths": [
+    "frontend/src/workbench/agent/AgentSurfaceContext.tsx",
+    "frontend/src/workbench/agent/AgentSurfaceContext.test.tsx",
+    "frontend/src/workbench/agent/focus.ts",
+    "frontend/src/workbench/agent/focus.test.ts",
+    "frontend/src/workbench/agent/agentApi.ts",
+    "frontend/src/workbench/agent/agentSurfaceHelpers.ts"
+   ]
+  },
+  {
+   "id": "U07",
+   "priority": "P0",
+   "group": 4,
+   "title": "Measure the unified conversation against the previous panel",
+   "depends_on": [
+    "U04",
+    "U05",
+    "U06"
+   ],
+   "refs": [],
+   "goal": "Panels so far measured chain sessions only (scripts/agent_eval/runner.py creates role chain). Show whether the unified conversation is at least as accurate before it becomes the panel default.",
+   "acceptance": [
+    "Replay recorded tapes first (zero calls) and record the result.",
+    "runner.py is a frozen evaluation file: changing which session role it creates needs the user's approval first; until then this task is blocked, not worked around.",
+    "With approval: register the round, run qr55-ask on free NVIDIA (<=40 req/min) for chain and unified modes on the same tree, and write both scores beside the previous release's panel score.",
+    "Add three multi-chain cases outside the frozen sets: cross-chain number attribution, 'use the significant chain', cross-chain test count."
+   ],
+   "scenario": "Status report shows the unified-mode panel score next to the chain-mode score and v1.9.1's, with denominators.",
+   "done_when": [
+    {
+     "kind": "devline",
+     "path": ".agent/devlines/v1-9-2/events.jsonl"
+    }
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-*-v192-unified-conversation*.md"
+   ]
+  }
+ ],
+ "progress": {
+  "U01": {
+   "status": "done",
+   "commits": [
+    "c3d58a1f1c",
+    "bbaea4f022"
+   ],
+   "evidence": [
+    "tests/test_v192_ledger_dataset_test_count.py passed. Dataset units include fitting steps. Session budgets unchanged.",
+    "local/agent-eval/conversation-u01/replay_report.json identical to conversation-base-31cf (32 refusals, original tape 19).",
+    "Saved-result reads include counts grouped by registered upload. The 3-run comparison in tests/test_v192_main_session_active_chain.py yields 2 on the shared source and 1 on the other. Missing digests are not guessed."
+   ],
+   "test_changes": []
+  },
+  "U02": {
+   "status": "done",
+   "commits": [
+    "879bba1063",
+    "bbaea4f022"
+   ],
+   "evidence": [
+    "37 passed with tests/test_v192_disclosure_sibling_chains.py, tests/test_manual_reports.py and tests/test_analysis_disclosure.py.",
+    "Both keyed and list-form workflow states resolve step IDs for disclosure."
+   ],
+   "test_changes": []
+  },
+  "U03": {
+   "status": "done",
+   "commits": [
+    "7aa4a59414",
+    "016976adab",
+    "bbaea4f022",
+    "4b90ffe51"
+   ],
+   "evidence": [
+    "20 passed with tests/test_v192_primary_chain_lock.py, tests/test_agent_plans.py and tests/test_v192_agent_completion_evidence_recovery.py.",
+    "local/agent-eval/conversation-u03/replay_report.json identical to pre-change chain replay.",
+    "5 primary-lock cases passed, including confirmed branch results and coefficient transforms. Verified the rejected change and retained primary in the ledger.",
+    "U05p38-ref-red missed nested estimates. All four receipt shapes now prevent late primary switches."
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_primary_chain_lock.py",
+     "reason": "Exercise late primary choice from a confirmed multi-run receipt as well as separate reads. Preserve the chain session control and the original refusal assertions."
+    }
+   ]
+  },
+  "U04": {
+   "status": "done",
+   "commits": [
+    "016976adab",
+    "a747a0b19d",
+    "bbaea4f022",
+    "888709b14",
+    "4b90ffe51"
+   ],
+   "evidence": [
+    "API schema regenerated, npm run typecheck clean. HTTP turns, diagnostic tools, write guard and result attribution exercised offline. 32K test window compacted on turn two. Prefix verified within 128K before compaction.",
+    "local/agent-eval/conversation-u04-attribution/replay_report.json and conversation-u04 identical to pre-change conversation-base-31cf. Original recording diverged at index 6 in all three.",
+    "13 focused tests passed including main execution. Structured decide action on cross-run writes. 32 lint rules, 0 violations. Final chain replay at 6cc93db64d is byte-identical to the pre-change report.",
+    "R306p36-current-b 245 passes including main status, exact receipts across focus changes, and foreign chain refusal. arch-r306p36 unchanged counts and 2026548 B vs arch-r311p36."
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_main_session_active_chain.py",
+     "reason": "Keep the original focus and write checks, import the shared session focus handler and add a third run so the same test verifies attribution across two different registered sources."
+    }
+   ]
+  },
+  "U05": {
+   "status": "blocked",
+   "commits": [],
+   "test_changes": [],
+   "evidence": [
+    "788d05a71 preserved. The user selected the December 17 direction. Use U04 source attribution.",
+    "Superseding pre-inference checks only. U05p38-coordinates-green-a 81 passed, -registered-green 6 passed. Preserve valid history and withhold mixed coordinates before recall.",
+    "U05p45-scope at e1b36da80 passed 173 attribution checks. The replacement protects inputs only."
+   ],
+   "blocked_reason": "Superseded by user decision 2026-12-21. Verify U04 run attribution before inference separately. Do not add a post-answer heuristic."
+  },
+  "U06": {
+   "status": "done",
+   "commits": [
+    "6cc93db64d"
+   ],
+   "evidence": [
+    "Opt in with agent_conversation=unified in the project URL. Use agent_conversation=legacy to leave preview. Default and saved chain conversations keep their role.",
+    "TypeScript and targeted ESLint clean. 508 tests in the Agent and workspace suites passed. The focused follow-up covers the 24000-character limit and omits local paths in unified project focus and fingerprint.",
+    "local/test-evidence/unified-browser-31cf/ui.log: in-app browser, synthetic OLS project, offline focus echo. Analysis to Data to model retained both turns. New conversation reset messages. 1264x790 and 390x844 composer bounds checked with light, dark and system themes. Earlier echo revealed the project path, removed in the follow-up covered by the UI regression test."
+   ],
+   "test_changes": [
+    {
+     "path": "frontend/src/workbench/agent/AgentSurfaceContext.test.tsx",
+     "reason": "Add preview focus, large overview, plan continuity and New conversation assertions without replacing existing legacy tests."
+    }
+   ]
+  },
+  "U07": {
+   "status": "blocked",
+   "commits": [
+    "482d7a284e",
+    "f5c562a054"
+   ],
+   "evidence": [
+    "Storage guard passed before each zero-call replay. local/agent-eval/conversation-u06/replay_report.json matches conversation-base-31cf byte-for-byte, SHA-256 66cc5f31d991fc028d6b73e1ca809d192f389ca0ede4d73207ecebecf10450af. Both have 48 request mismatches and 32 refusals against the older tape's 19. No panel or accuracy inference.",
+    "Offline cases outside frozen evaluation sets are in tests/test_v192_main_session_active_chain.py, tests/test_v192_primary_chain_lock.py and tests/test_v192_ledger_dataset_test_count.py. These cases require no model calls.",
+    "The 25319965e parent 615e6c6c5 is retained in sibling worktree v192-replay-615e6c6c5. Its local/agent-eval/conversation-parent-built-615e/replay_report.json matches conversation-u06 byte for byte. Index 6 already returned the receipt scope error before U01.",
+    "Free NVIDIA registration u07-cs-ovb-chain-3d4a82946-20261219. One confirmed unsent TLS failure, original reservations retained. User approved one recovery with 58 requests left. Suffix -tls1 finished at 3d4a82946 after 12 more requests. New tape replays with 10/10 tool outcomes aligned, 4 refusals on both sides and 12 request hash differences. Original tape retained.",
+    "2026-12-19 separate budget request df07f113a7. 24 new modules folded into 17 related modules. Same import bindings and 132 ordered statements. 195 pytest IDs modulo paths, 194 passed and one host render passed separately. Logs under local/handoff/u07-20261219. Added files 1041 to 1017 before the report, original gate passes. compact_rounds.py checked 68 graded folders and saved 1761977 tape bytes on the fresh recording.",
+    "User approved the runner option on 2026-12-19. WORKBENCH_EVAL_CONVERSATION=unified creates a main session. Unset and chain match the frozen creation request on both node types. Invalid values fail before POST. Only the runner pin was updated. 32 lint rules, 0 violations.",
+    "docs/superpowers/evaluations/2026-12-19-v192-unified-conversation.md. Fixed measurement bb83bed4d. Baselines 39/55 and 42/55. 16 chain answers graded, 106 and 108 stopped as transport_failure. All attempts and reservations preserved. Paired n=0. No default switch.",
+    "local/handoff/u07-20261219/tls-180s.jsonl. 35/36 TLS checks passed in 180 s. No model calls during or after diagnosis. Logged proxy, VPN, DNS and clock evidence. Original budget passes at 1018/1020 files with report.",
+    "Old pair remains n=0 (chain 16, unified 0). U07p35-tls-b 36/36 in 180 s. User authorized a new free NVIDIA pair at one fresh candidate, no grader or default change.",
+    "R322p45-comparison reproduced all 29 recorded v2 verdicts. 148 request mismatches. R322p45-dev-audit covers both historical modes. No new pairs or live score."
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_advisor_public_inputs.py",
+     "reason": "Collect advisor_requested_family, advisor_two_period_proposal with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_advisor_requested_family.py",
+     "reason": "Moved intact into tests/test_v192_advisor_public_inputs.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_advisor_two_period_proposal.py",
+     "reason": "Moved intact into tests/test_v192_advisor_public_inputs.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_agent_chain_playbook.py",
+     "reason": "Collect agent_chain_approval_identity with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_agent_chain_approval_identity.py",
+     "reason": "Moved intact into tests/test_v192_agent_chain_playbook.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_agent_chain_export_lineage.py",
+     "reason": "Collect agent_chain_export_parsers with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_agent_chain_export_parsers.py",
+     "reason": "Moved intact into tests/test_v192_agent_chain_export_lineage.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_discrete_change.py",
+     "reason": "Collect agent_completion_finite_change_draft with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_finite_change_draft.py",
+     "reason": "Moved intact into tests/test_v192_agent_completion_discrete_change.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_saved_report.py",
+     "reason": "Collect agent_completion_report_card_recovery, agent_completion_report_tables, agent_completion_report_values with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_report_card_recovery.py",
+     "reason": "Moved intact into tests/test_v192_agent_completion_saved_report.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_report_tables.py",
+     "reason": "Moved intact into tests/test_v192_agent_completion_saved_report.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_report_values.py",
+     "reason": "Moved intact into tests/test_v192_agent_completion_saved_report.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_engine_poisson_requests.py",
+     "reason": "Collect engine_poisson_pearson, engine_unit_irr with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_engine_poisson_pearson.py",
+     "reason": "Moved intact into tests/test_v192_engine_poisson_requests.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_engine_unit_irr.py",
+     "reason": "Moved intact into tests/test_v192_engine_poisson_requests.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_estimation_poisson_covariance.py",
+     "reason": "Collect estimation_poisson_hc0_design with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_estimation_poisson_hc0_design.py",
+     "reason": "Moved intact into tests/test_v192_estimation_poisson_covariance.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_inference_sandwich_reference.py",
+     "reason": "Collect inference_hc0_design with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_inference_hc0_design.py",
+     "reason": "Moved intact into tests/test_v192_inference_sandwich_reference.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_eval_generic_grader.py",
+     "reason": "Collect eval_generic_inventory, eval_science_runtime with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_eval_generic_inventory.py",
+     "reason": "Moved intact into tests/test_v192_eval_generic_grader.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_eval_science_runtime.py",
+     "reason": "Moved intact into tests/test_v192_eval_generic_grader.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_eval_five_ask_budget.py",
+     "reason": "Collect eval_five_ask_product with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_eval_five_ask_product.py",
+     "reason": "Moved intact into tests/test_v192_eval_five_ask_budget.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_stats_core.py",
+     "reason": "Collect stats_group_hypotheses, stats_kruskal_complete_groups with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_stats_group_hypotheses.py",
+     "reason": "Moved intact into tests/test_v192_stats_core.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_stats_kruskal_complete_groups.py",
+     "reason": "Moved intact into tests/test_v192_stats_core.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_report_input_recipe.py",
+     "reason": "Collect report_ols_design_columns, report_role_groups with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_report_ols_design_columns.py",
+     "reason": "Moved intact into tests/test_v192_report_input_recipe.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_report_role_groups.py",
+     "reason": "Moved intact into tests/test_v192_report_input_recipe.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_report_probability_change.py",
+     "reason": "Collect report_probability_claims with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_report_probability_claims.py",
+     "reason": "Moved intact into tests/test_v192_report_probability_change.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_report_source_editor.py",
+     "reason": "Collect report_long_series with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_report_long_series.py",
+     "reason": "Moved intact into tests/test_v192_report_source_editor.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_report_journal_grounding.py",
+     "reason": "Collect report_engine_receipt with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_report_engine_receipt.py",
+     "reason": "Moved intact into tests/test_v192_report_journal_grounding.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_eval_ask_pair_plan.py",
+     "reason": "Collect eval_ask_drill with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_eval_ask_drill.py",
+     "reason": "Moved intact into tests/test_v192_eval_ask_pair_plan.py for the file budget. No cases retired."
+    },
+    {
+     "path": "tests/test_v192_data_distinct.py",
+     "reason": "Collect data_bitmap_buffers with related cases. Preserve test and helper bodies, decorators, fixture bindings and parameters."
+    },
+    {
+     "path": "tests/test_v192_data_bitmap_buffers.py",
+     "reason": "Moved intact into tests/test_v192_data_distinct.py for the file budget. No cases retired."
+    }
+   ],
+   "blocked_reason": "Browser overlap 6/7 each on f9e1823af. Unified 22/24 then 4/5 on 5cd67b28b. No complete same-tree comparison. U05 superseded."
+  }
+ }
+}

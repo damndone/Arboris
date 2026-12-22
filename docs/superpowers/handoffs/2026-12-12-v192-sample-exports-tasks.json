@@ -1,0 +1,108 @@
+{
+ "handoff_id": "2026-12-12-v192-sample-exports",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-sample-exports.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "U1",
+   "title": "Project authenticated samples and share the native row identity encoder",
+   "priority": "P0",
+   "lane": "U1",
+   "allowed_paths": [
+    "backend/workbench/estimation_v2/poisson_product.py",
+    "backend/workbench/native_io.py",
+    "backend/workbench/postestimation/comparison_data.py",
+    "backend/workbench/postestimation/estimation_data.py",
+    "backend/workbench/postestimation/parquet_sample.py",
+    "native/io_writers/io_writers.cpp",
+    "tests/test_v192_data_native_estimation_samples.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": ".venv/bin/python -B native/io_writers/build.py --check && git diff --check e8c13a3f HEAD -- backend/workbench/postestimation"
+    }
+   ]
+  },
+  {
+   "id": "U2",
+   "title": "Use typed export buffers in the shared CSV and Stata writers",
+   "priority": "P0",
+   "lane": "U2",
+   "allowed_paths": [
+    "backend/workbench/export_writers.py",
+    "native/io_writers/io_writers.cpp",
+    "tests/test_v192_data_native_scalar_exports.py",
+    "tests/test_v192_data_native_text_exports.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check e8c13a3f HEAD -- backend/workbench/export_writers.py native/io_writers && test -s tests/test_v192_data_native_text_exports.py && test -s tests/test_v192_data_native_scalar_exports.py"
+    }
+   ]
+  },
+  {
+   "id": "U3",
+   "title": "Verify delivery paths, binary identity, parity and unresolved gates",
+   "priority": "P0",
+   "lane": "U3",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-sample-exports.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-sample-exports.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "U1": {
+   "status": "done",
+   "commits": [
+    "1e76ea18"
+   ]
+  },
+  "U2": {
+   "status": "done",
+   "commits": [
+    "907f7620"
+   ]
+  },
+  "U3": {
+   "status": "done",
+   "commits": [
+    "6b57d7bf"
+   ]
+  }
+ },
+ "baseline": "e8c13a3f4323cbd3beae05929f9391cee109803e"
+}

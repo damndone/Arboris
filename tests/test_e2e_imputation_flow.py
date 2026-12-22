@@ -13,12 +13,13 @@ neither covers this path.
 """
 import io
 import json
-import time
+from tests.operation_request_fixtures import RunRequests
 from pathlib import Path
 
 import pandas as pd
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import post_project, post_csv_run
 from workbench.api import app
 
 
@@ -35,39 +36,24 @@ def _missing_data_csv() -> bytes:
 
 def _wait_terminal(client: TestClient, project_root: str, run_id: str,
                    deadline_s: float = 30.0) -> str:
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < deadline_s:
-        status = client.get(
-            f"/runs/{run_id}", params={"project_root": project_root}
-        ).json().get("status")
-        if status in {"completed", "failed", "blocked"}:
-            time.sleep(0.2)
-            return status
-        time.sleep(0.2)
-    raise TimeoutError(f"run {run_id} did not finish within {deadline_s}s")
+    return RunRequests(client).wait(project_root, run_id, deadline_s=deadline_s, interval=0.2)
 
 
 def test_imputation_run_via_api_produces_fetchable_summary_artifact(tmp_path: Path):
     client = TestClient(app)
-    project_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
+    project_root = post_project(client, tmp_path, "demo").json()["project_root"]
     Path(project_root, "config.yml").write_text(
         "imputation_method: mice\nimputation_m: 1\nimputation_max_iter: 2\n",
         encoding="utf-8",
     )
 
-    res = client.post(
-        "/runs",
-        data={
-            "project_root": project_root,
-            "mode": "auto",
-            "y": "y",
-            "x": "x",
-            "imputation": json.dumps({"method": "mice"}),
-        },
-        files={"file": ("d.csv", io.BytesIO(_missing_data_csv()), "text/csv")},
-    )
+    res = post_csv_run(client, {
+        "project_root": project_root,
+        "mode": "auto",
+        "y": "y",
+        "x": "x",
+        "imputation": json.dumps({"method": "mice"}),
+    }, "d.csv", io.BytesIO(_missing_data_csv()))
     assert res.status_code == 200, res.text
     run_id = res.json()["run_id"]
     assert _wait_terminal(client, project_root, run_id) == "completed"
@@ -103,9 +89,7 @@ def test_no_imputation_request_produces_no_summary_artifact(tmp_path: Path):
     an imputation_summary artifact, so the UI panel stays hidden and the
     GET endpoint 404s (fetchArtifactJson -> catch -> undefined)."""
     client = TestClient(app)
-    project_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
+    project_root = post_project(client, tmp_path, "demo").json()["project_root"]
 
     # Clean, complete data, no imputation field.
     frame = pd.DataFrame(

@@ -2,12 +2,12 @@
 import copy
 import json
 import sys
-from types import SimpleNamespace
 
 import pytest
 
-from tests.test_agent_eval_nvidia_guard import BASE, BODY, MODEL, available_test_storage, guard, run_module
+from tests.test_agent_eval_nvidia_guard import BODY, available_test_storage, guard, run_module
 from agent_eval import budget
+from tests.test_agent_eval_nvidia_guard import rejected_cli, low_space_guard
 
 
 def recovery(tmp_path, monkeypatch, *, retry_limit=10, name='recovery.json'):
@@ -144,37 +144,22 @@ def test_guard_custom_shared_limit_requires_recovery_ledger(tmp_path, monkeypatc
 @pytest.mark.parametrize('extra', [[], ['--free-route-ledger', 'offline-magpie.json'],
     ['--mode', 'auto', '--nvidia-free-ledger', 'offline-dev.json', '--nvidia-free-round', 'dev8']])
 def test_cli_shared_limit_requires_nvidia_recovery_before_config(tmp_path, monkeypatch, capsys, extra):
-    module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('invalid shared limit reached config'))
-    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'out'),
-                                    '--nvidia-shared-retry-limit', '30', *extra])
-    with pytest.raises(SystemExit) as failure:
-        module.main()
-    assert failure.value.code == 2
+    rejected_cli(monkeypatch, tmp_path / 'out', '--nvidia-shared-retry-limit', '30', *extra)
     assert 'shared retry limit requires' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('limit', ['0', '-1', '1.5'])
 def test_cli_shared_limit_rejects_bad_values_without_provider_config(tmp_path, monkeypatch, limit):
-    module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('invalid shared limit reached config'))
-    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'out'), '--mode', 'auto',
-        '--nvidia-free-ledger', str(tmp_path / 'dev.json'), '--nvidia-free-round', 'dev8',
-        '--nvidia-overload-recovery-ledger', str(tmp_path / 'recovery.json'), '--nvidia-shared-retry-limit', limit])
-    with pytest.raises(SystemExit) as failure:
-        module.main()
-    assert failure.value.code == 2
+    rejected_cli(monkeypatch, tmp_path / 'out', '--mode', 'auto', '--nvidia-free-ledger',
+                  str(tmp_path / 'dev.json'), '--nvidia-free-round', 'dev8', '--nvidia-overload-recovery-ledger',
+                  str(tmp_path / 'recovery.json'), '--nvidia-shared-retry-limit', limit)
     assert not (tmp_path / 'recovery.json').exists()
 
 
 @pytest.mark.parametrize('limit', [None, 30])
 def test_cli_passes_shared_limit_to_guard_and_persistent_run_metadata(tmp_path, monkeypatch, limit):
     module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: SimpleNamespace(provider_id='nvidia-nemotron-free',
-        base_url=BASE, model=MODEL, is_configured=lambda: True))
-    monkeypatch.setattr(module, 'dev_tasks', lambda: [SimpleNamespace(id='panel_fe.specific')])
-    monkeypatch.setattr(module.shutil, 'disk_usage', lambda _: SimpleNamespace(free=1))
-    monkeypatch.setattr(module, '_seed', lambda *a: pytest.fail('offline storage stop reached setup'))
+    low_space_guard(module, monkeypatch, ['panel_fe.specific'])
     monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'out'), '--mode', 'auto',
         '--tasks', 'panel_fe.specific', '--nvidia-free-ledger', str(tmp_path / 'dev.json'), '--nvidia-free-round', 'dev8',
         '--nvidia-overload-recovery-ledger', str(tmp_path / 'recovery.json'), '--nvidia-recover-unanswered-read-error',

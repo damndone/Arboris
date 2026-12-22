@@ -9,6 +9,9 @@ import pytest
 
 from tests.test_agent_completion_iv import build_products
 
+from workbench.agent.completion import derive_evidence, evaluate
+from workbench.agent.workflow import compile_workflow, execute_workflow
+
 
 @pytest.fixture(scope='module')
 def products(tmp_path_factory):
@@ -16,7 +19,6 @@ def products(tmp_path_factory):
 
 
 def ar_workflow(project, contract, *, name='explicit-ar'):
-    from workbench.agent.workflow import compile_workflow
     return compile_workflow(workflow_id=name,
         target={'run_id': contract['source']['run_id'], 'node_ref': 'stage:cleaned',
                 'artifact_id': contract['source']['artifact_id']},
@@ -28,8 +30,6 @@ def ar_workflow(project, contract, *, name='explicit-ar'):
 
 @pytest.fixture(scope='module')
 def products_with_ar(products, tmp_path_factory):
-    from workbench.agent.workflow import execute_workflow
-
     project, contract, evidence = products
     prepared = tmp_path_factory.mktemp('iv-ar-evidence') / 'project'
     copytree(project, prepared)
@@ -40,8 +40,6 @@ def products_with_ar(products, tmp_path_factory):
 
 
 def ar_report_workflow(draft, refs):
-    from workbench.agent.workflow import compile_workflow
-
     refs_with_roles = [
         {**ref, 'role': role}
         for role, group in [('primary', refs['models']), ('diagnostic', refs['diagnostics']),
@@ -63,8 +61,6 @@ def test_explicit_ar_is_reachable_as_a_shared_read_only_operation():
 
 
 def test_explicit_ar_persists_bound_evidence_and_does_not_change_old_results(products, tmp_path, monkeypatch):
-    from workbench.agent.workflow import execute_workflow
-    from workbench.agent.completion import evaluate
     from workbench.artifacts import read_json
     base_project, contract, evidence = products
     project = tmp_path / 'project'
@@ -103,7 +99,7 @@ def test_explicit_ar_persists_bound_evidence_and_does_not_change_old_results(pro
     final = {**refs, 'report': {'run_id': run.name, 'artifact_id': html['artifact_id']}}
     assert evaluate(project, contract, final)['status'] == 'requirements_met'
     text = (run/html['path']).read_text()
-    assert 'education' in text and 'anderson_rubin_95' in text and 'primary' in text
+    assert 'education' in text and 'anderson_rubin_95' in text and 'Primary — IV / 2SLS' in text
     assert value['anderson_rubin_95']['components']
     assert 'anderson_rubin_95.components[0].lower_closed' in text
     assert 'anderson_rubin_95.global_certification.root_brackets[0].lower_rational' in text
@@ -121,7 +117,6 @@ def test_explicit_ar_persists_bound_evidence_and_does_not_change_old_results(pro
 
 
 def test_ar_rejects_changed_model_without_publishing_evidence(products, tmp_path):
-    from workbench.agent.workflow import execute_workflow
     project, contract, _ = products
     copied = tmp_path/'project'; copytree(project, copied)
     path = copied/'runs'/contract['source']['run_id']/'model_results/iv_2sls_1.json'
@@ -135,7 +130,6 @@ def test_ar_rejects_changed_model_without_publishing_evidence(products, tmp_path
 @pytest.mark.parametrize('field,value', [('model_run_id', 'foreign-run'), ('confidence_level', .90),
     ('completion_sha256', 'f'*64), ('global_certification', {'status': 'unverified'})])
 def test_stale_foreign_or_uncertified_ar_cannot_open_the_completion_gate(products_with_ar, tmp_path, field, value):
-    from workbench.agent.completion import evaluate
     project, contract, evidence, artifact_id = products_with_ar
     copied = tmp_path/'project'; copytree(project, copied)
     run = copied/'runs'/contract['source']['run_id']
@@ -155,7 +149,6 @@ def test_stale_foreign_or_uncertified_ar_cannot_open_the_completion_gate(product
 
 def test_report_refuses_a_result_from_a_different_source_before_export(products, tmp_path):
     from tests.test_agent_completion import artifact
-    from workbench.agent.workflow import execute_workflow, compile_workflow
     project, contract, _ = products
     copied = tmp_path/'project'; copytree(project, copied)
     artifact(copied, 'foreign', 'data', 'processed_data', {'other': 'observations'})
@@ -172,9 +165,6 @@ def test_report_refuses_a_result_from_a_different_source_before_export(products,
 
 
 def test_report_cannot_cover_a_changed_diagnostic_even_if_current_ar_is_still_valid(products_with_ar, tmp_path):
-    from workbench.agent.completion import evaluate
-    from workbench.agent.workflow import execute_workflow
-
     project, contract, evidence, artifact_id = products_with_ar
     copied = tmp_path/'project'; copytree(project, copied)
     run = copied/'runs'/contract['source']['run_id']
@@ -198,8 +188,6 @@ def test_report_cannot_cover_a_changed_diagnostic_even_if_current_ar_is_still_va
 def test_the_gate_binds_one_of_repeated_ar_runs_for_the_primary(tmp_path):
     """Paid fix3 round (iv_weak, Ask): the Agent ran the same AR twice; stored as
     post_estimation, neither was bound and the gate's one-AR rule would refuse two."""
-    from workbench.agent.completion import derive_evidence, evaluate
-    from workbench.agent.workflow import execute_workflow
     project, contract, evidence = build_products(tmp_path / 'repeat')
     run = contract['source']['run_id']
     artifacts = []

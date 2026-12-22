@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import queue
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,14 +30,14 @@ from ..api_errors import (
     ERROR_REPORT_NOT_FOUND,
     WorkbenchAPIError,
 )
-from ..agent.family_evidence import bounded_model_family_evidence
-from ..agent.workflow_runtime import collect_post_estimation_results, count_post_estimation_results
+from ..services.family_evidence import bounded_model_family_evidence
+from ..services.research_history import post_estimation_page
 from ..services.operation_presentation import operation_title
-from ..artifacts import read_json
 from ..native_research import native_result_operation, read_native_result_bytes
 from ..config import load_config
-from ..diagnostic_preview import build_diagnostic_summary_preview
-from ..events import get_event_manager
+from ..diagnostic_preview import build_diagnostic_summary_preview, read_diagnostic_summary
+from ..domain import UNPUBLISHED_RUN_STATUSES
+from ..events import event_name, get_event_manager, run_key
 from ..exports import export_xlsx
 from ..ingestion import _read_frame
 from ..model_options import ModelOptionsError
@@ -51,7 +50,6 @@ from ..repository.run_repository import (
     _list_existing_artifacts,
     _read_artifact_records,
     _read_errors,
-    _read_manifest,
     _resolve_artifact_path,
     _resolve_project_runs_dir,
     _resolve_run_root,
@@ -60,7 +58,7 @@ from ..repository.run_repository import (
 from ..report_export import ReportExportError, export_report
 from ..report_contract import ReportContractError, validate_report_packet
 from ..report_quality import validate_report_response_quality
-from ..report_view_model import build_regression_table, regression_table_export_rows
+from ..report_view_model import build_regression_table, coefficient_export_rows, regression_table_export_rows
 from ..figure_plans import ensure_figures
 from ..report_store import AiReportRecordRequest, list_ai_reports, save_ai_report
 from ..services.lmm_result_adapter import VersionedResultReadError
@@ -70,11 +68,10 @@ from ..predictive_research.consumer_projection import (
 )
 from ..predictive_research.schema import PayloadContractError
 from ..services.run_deletion import RunDeletionConfirmationError, RunDeletionService
+from ..services.run_lifecycle import follow_run, observed_manifest, read_run_manifest
 from ..services.run_service import (
-    _mark_interrupted_if_dead,
-    _parse_json_str_array,
+    parse_json_str_array,
     _read_upload_bytes,
-    _sse_frame,
     _submit_run,
     _write_upload,
     parse_column_selector,
@@ -141,11 +138,6 @@ class RunDeletionConfirmationRequest(BaseModel):
 
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     confirmation_run_id: str = Field(min_length=1, max_length=200)
-
-_TERMINAL_EVENTS = {
-    "workflow_completed", "workflow_blocked",
-    "workflow_failed", "workflow_interrupted",
-}
 
 
 @router.post("/runs/arma-garch/transform-preflight")
@@ -275,8 +267,9 @@ async def run_endpoint(**values: Any) -> RunSubmitted:
             )[:500],
         )
         return result
-    except Exception:
-        events.release_slot(run_id_for_cleanup)
+    except BaseException:
+        if run_id_for_cleanup is None:
+            events.release_slot(None)
         raise
     finally:
         await file.close()
@@ -371,7 +364,7 @@ async def batch_run_endpoint(
             survey_strata_col=survey_strata_col,
             survey_psu_col=survey_psu_col,
             survey_fpc_col=survey_fpc_col,
-            survey_replicate_weights=_parse_json_str_array(
+            survey_replicate_weights=parse_json_str_array(
                 survey_replicate_weights, "survey_replicate_weights"
             ),
             survey_replicate_type=survey_replicate_type,
@@ -395,54 +388,40 @@ def list_runs_endpoint(project_root: str) -> RunList:
     runs_dir = _resolve_project_runs_dir(project_root)
     summaries: list[dict] = []
     for entry in sorted(runs_dir.iterdir(), reverse=True):
-        if not entry.is_dir():
+        if entry.is_symlink() or not entry.is_dir() or not (entry / "run_manifest.json").is_file():
             continue
-        manifest_path = entry / "run_manifest.json"
-        if not manifest_path.is_file():
+        try:
+            manifest = observed_manifest(entry)
+        except WorkbenchAPIError:
             continue
-        manifest = read_json(manifest_path)
-        # A server restart can leave a manifest in ``running`` while the worker
-        # no longer exists. The list is the run rail's primary source, so it
-        # must perform the same cheap dead-worker reconciliation as detail/SSE.
-        if manifest.get("status") == "running":
-            _mark_interrupted_if_dead(entry, manifest)
         summaries.append(_summarize_manifest(manifest, run_id=entry.name))
     return {"runs": summaries}
+
+
+def _result_models(run_root, *, export_id=None):
+    try:
+        return _model_results(run_root)
+    except VersionedResultReadError as exc:
+        if export_id is not None:
+            message, details = "The versioned model result cannot be read for export.", {"run_id": export_id}
+        else:
+            message = "The versioned model result cannot be read."
+            details = {"artifact_path": exc.artifact_path} if exc.artifact_path is not None else {}
+        raise WorkbenchAPIError(422, exc.code, message, details=details) from exc
 
 
 @router.get("/runs/{run_id}")
 def get_run_endpoint(run_id: str, project_root: str) -> RunDetail:
     run_root = _resolve_run_root(project_root, run_id)
-    manifest = _read_manifest(run_root)
-    _mark_interrupted_if_dead(run_root, manifest)
+    manifest = observed_manifest(run_root)
     summary = _summarize_manifest(manifest, run_id=run_id)
-    errors_path = run_root / "errors.json"
-    errors = read_json(errors_path) if errors_path.is_file() else {"issues": []}
-    try:
-        model_results = _model_results(run_root)
-    except VersionedResultReadError as exc:
-        details = (
-            {"artifact_path": exc.artifact_path}
-            if exc.artifact_path is not None
-            else {}
-        )
-        raise WorkbenchAPIError(
-            status_code=422,
-            code=exc.code,
-            message="The versioned model result cannot be read.",
-            details=details,
-        ) from exc
+    errors = {"issues": _read_errors(run_root) or []}
+    pending = manifest.get("status") in UNPUBLISHED_RUN_STATUSES
+    model_results = [] if pending else _result_models(run_root)
     errors = _normalize_issue_stream(errors, model_results)
-    preview = build_diagnostic_summary_preview(run_root, manifest, model_results)
-    diagnostic_summary = {}
-    diagnostic_summary_path = run_root / "diagnostic_summary.json"
-    if diagnostic_summary_path.is_file():
-        try:
-            candidate = read_json(diagnostic_summary_path)
-            if isinstance(candidate, dict):
-                diagnostic_summary = candidate
-        except (OSError, TypeError, ValueError):
-            diagnostic_summary = {}
+    source = None if pending else read_diagnostic_summary(run_root)
+    preview = build_diagnostic_summary_preview(run_root, manifest, model_results, source)
+    diagnostic_summary = (source and source[0]) or {}
     model_family_evidence = diagnostic_summary.get("model_family_evidence")
     primary_family_result = next(
         (
@@ -467,17 +446,18 @@ def get_run_endpoint(run_id: str, project_root: str) -> RunDetail:
             merged_family_evidence.update(model_family_evidence)
             merged_family_evidence["diagnostics"] = model_family_evidence
         model_family_evidence = merged_family_evidence
-    coefficient_view = read_model_coefficient_view(run_root, model_results)
+    coefficient_view = None if pending else read_model_coefficient_view(run_root, model_results)
     if coefficient_view is not None:
         model_family_evidence = coefficient_view
     prediction_evidence = None
-    if (run_root / "prediction_results").is_dir():
+    if not pending and (run_root / "prediction_results").is_dir():
         try:
             prediction_evidence = read_prediction_evidence_from_run_root(
                 run_root, consumer="table"
             )
         except (PayloadContractError, OSError, ValueError):
             prediction_evidence = {"status": "unavailable"}
+    post, total = ([], 0) if pending else post_estimation_page(run_root.parent.parent, run_id)
     return {
         **summary,
         "lineage": manifest.get("lineage", []),
@@ -495,16 +475,16 @@ def get_run_endpoint(run_id: str, project_root: str) -> RunDetail:
         "model_family_evidence": model_family_evidence,
         # v1.8.10: the declared, bounded projection the Agent reads, so the
         # report writer's citable facts and the Agent quote the same numbers.
-        "family_evidence": bounded_model_family_evidence(run_root, model_results),
+        "family_evidence": None if pending else bounded_model_family_evidence(run_root, model_results),
         "prediction_evidence": prediction_evidence,
         # Serve-time projection of already-durable evidence: a declared
         # post-estimation step answers a question, and this is what lets the
         # run surface show that answer instead of leaving it in an artifact.
         "post_estimation_results": [
             {**item, "title": operation_title(item["operation_id"])}
-            for item in collect_post_estimation_results(run_root.parent.parent, run_id, keep_latest=True)
+            for item in post
         ],
-        "post_estimation_results_total": count_post_estimation_results(run_root.parent.parent, run_id),
+        "post_estimation_results_total": total,
     }
 
 
@@ -551,29 +531,14 @@ def confirm_run_deletion(
 @router.post("/runs/{run_id}/cancel")
 def cancel_run_endpoint(run_id: str, project_root: str) -> RunSubmitted:
     run_root = _resolve_run_root(project_root, run_id)
-    manifest = _read_manifest(run_root)
-    if manifest.get("status") != "running":
-        return {"run_id": run_id, "status": manifest.get("status")}
-    status = _mark_interrupted_if_dead(run_root, manifest)
-    if status == "interrupted":
-        return {"run_id": run_id, "status": "interrupted"}
-
-    events = get_event_manager()
-    if not events.request_cancel(run_id):
-        # A running manifest without an active worker is a dead run; reconcile
-        # it instead of claiming that cancellation was accepted.
-        _mark_interrupted_if_dead(run_root, manifest)
-        return {"run_id": run_id, "status": manifest.get("status", "interrupted")}
-    events.emit(
-        run_id,
-        {
-            "event": "workflow_cancel_requested",
-            "step": None,
-            "message": "Cancellation requested; the worker will stop at its next checkpoint.",
-            "status": "cancelling",
-        },
-    )
-    return {"run_id": run_id, "status": "cancelling"}
+    manifest = read_run_manifest(run_root)
+    if manifest.get("status") == "running":
+        if get_event_manager().request_cancel(run_key(run_id, run_root)):
+            return {"run_id": run_id, "status": "cancelling"}
+        manifest = observed_manifest(run_root)
+        if manifest.get("status") == "running":
+            raise WorkbenchAPIError(409, "RUN_OWNED_ELSEWHERE", "Cancel the run in its original process.")
+    return {"run_id": run_id, "status": manifest.get("status")}
 
 
 @router.post("/runs/{run_id}/report/export")
@@ -715,34 +680,14 @@ def export_result_table_endpoint(
             details={"sections": sections},
         )
 
-    summary_path = run_root / "diagnostic_summary.json"
-    try:
-        summary = read_json(summary_path)
-    except (OSError, ValueError, TypeError) as exc:
-        raise WorkbenchAPIError(
-            status_code=422,
-            code="RESULT_TABLE_EXPORT_UNAVAILABLE",
-            message="The run has no readable diagnostic summary for export.",
-            details={"run_id": run_id},
-        ) from exc
-    if not isinstance(summary, dict):
-        raise WorkbenchAPIError(
-            status_code=422,
-            code="RESULT_TABLE_EXPORT_UNAVAILABLE",
-            message="The run diagnostic summary is not an object.",
-            details={"run_id": run_id},
-        )
-
-    try:
-        model_results = _model_results(run_root)
-    except VersionedResultReadError as exc:
-        raise WorkbenchAPIError(
-            status_code=422,
-            code=exc.code,
-            message="The versioned model result cannot be read for export.",
-            details={"run_id": run_id},
-        ) from exc
-
+    if read_run_manifest(run_root).get("status") in UNPUBLISHED_RUN_STATUSES:
+        raise WorkbenchAPIError(409, "RESULT_TABLE_EXPORT_UNAVAILABLE", "Wait for the run to finish.",
+                                details={"run_id": run_id})
+    summary, _ = read_diagnostic_summary(run_root)
+    if summary is None:
+        raise WorkbenchAPIError(422, "RESULT_TABLE_EXPORT_UNAVAILABLE",
+                                "The run has no readable diagnostic summary for export.", details={"run_id": run_id})
+    model_results = _result_models(run_root, export_id=run_id)
     labels = summary.get("labels", {})
     variable_labels = labels.get("variable_labels", {}) if isinstance(labels, dict) else {}
     model_pairs = [
@@ -751,20 +696,21 @@ def export_result_table_endpoint(
         if isinstance(result, dict) and isinstance(result.get("model_id"), str)
     ]
     tables: dict[str, list[dict[str, Any]]] = {}
-    if "regression_table" in sections:
+    fitted = bool({"regression_table", "coefficients"}.intersection(sections))
+    if fitted:
         value_labels = labels.get("value_labels", {}) if isinstance(labels, dict) else {}
-        regression_table = build_regression_table(
-            model_pairs,
-            variable_labels=variable_labels if isinstance(variable_labels, dict) else {},
-            value_labels=value_labels if isinstance(value_labels, dict) else {},
-        )
-        tables["regression_table"] = _scalarize_result_rows(
-            regression_table_export_rows(regression_table)
-        )
-    if "coefficients" in sections:
-        tables["coefficients"] = _scalarize_result_rows(
-            _coefficient_export_rows(model_results)
-        )
+        try:
+            regression_table = build_regression_table(
+                model_pairs,
+                variable_labels=variable_labels if isinstance(variable_labels, dict) else {},
+                value_labels=value_labels if isinstance(value_labels, dict) else {},
+            )
+        except ValueError as exc:
+            raise WorkbenchAPIError(422, "RESULT_TABLE_EXPORT_INVALID", str(exc)) from exc
+        if "regression_table" in sections:
+            tables["regression_table"] = _scalarize_result_rows(regression_table_export_rows(regression_table))
+        if "coefficients" in sections:
+            tables["coefficients"] = _scalarize_result_rows(coefficient_export_rows(regression_table))
     if "table_1" in sections:
         tables["table_1"] = _scalarize_result_rows(_list_value(summary.get("table_1")))
     if "statistical_evidence" in sections:
@@ -786,10 +732,19 @@ def export_result_table_endpoint(
         )
 
     slug = "-".join(sections)
-    filename = f"result-table-{slug}-v2.xlsx"
-    artifact_id = f"report_result_table_{'_'.join(sections)}_xlsx_v2"
+    from ..canonical import sha256_canonical
+
+    try:
+        revision = sha256_canonical(tables)[:24] if fitted else "v2"
+    except ValueError as exc:
+        raise WorkbenchAPIError(422, "RESULT_TABLE_EXPORT_INVALID", "The result table contains invalid values.") from exc
+    filename = f"result-table-{slug}-{revision}.xlsx"
+    artifact_id = f"report_result_table_{'_'.join(sections)}_xlsx_{revision}"
     output_path = run_root / "exports" / filename
-    if not output_path.is_file() or not _artifact_registered(run_root, artifact_id):
+    if (output_path.parent.is_symlink() or output_path.is_symlink()
+            or output_path.exists() and not _verified_export(run_root, output_path, artifact_id)):
+        raise WorkbenchAPIError(422, "RESULT_TABLE_EXPORT_INVALID", "The stored workbook differs from its receipt.")
+    if not output_path.is_file():
         try:
             export_xlsx(
                 tables,
@@ -846,19 +801,6 @@ def _term_labels(model_results: list[Any], labels: object) -> dict[str, str]:
     return out
 
 
-def _coefficient_export_rows(model_results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for result in model_results:
-        model_id = result.get("model_id")
-        coefficients = result.get("coefficients")
-        if not isinstance(model_id, str) or not isinstance(coefficients, dict):
-            continue
-        for term, value in coefficients.items():
-            if isinstance(value, dict):
-                rows.append({"model_id": model_id, "term": term, **value})
-    return rows
-
-
 def _scalarize_result_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
@@ -871,16 +813,16 @@ def _scalarize_result_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def _artifact_registered(run_root: Path, artifact_id: str) -> bool:
+def _verified_export(run_root: Path, output_path: Path, artifact_id: str) -> bool:
+    from ..artifacts import registered_artifacts_at, sha256_file
+
     try:
-        index = read_json(run_root / "artifacts_index.json")
+        entries = registered_artifacts_at(run_root, output_path.relative_to(run_root).as_posix())
+        return (len(entries) == 1 and entries[0].get("artifact_id") == artifact_id
+                and entries[0].get("artifact_type") == "table_export"
+                and output_path.is_file() and entries[0].get("sha256") == sha256_file(output_path))
     except (OSError, ValueError, TypeError):
         return False
-    return isinstance(index, dict) and any(
-        record.get("artifact_id") == artifact_id
-        for record in index.get("artifacts", [])
-        if isinstance(record, dict)
-    )
 
 
 def _figure_ids_for_report_fact(fact: dict[str, Any]) -> set[str]:
@@ -1095,7 +1037,10 @@ def download_artifact_endpoint(
     if native_operation is None or view == "download":
         authorize_export(project_root, "artifact.export")
     if native_operation is not None:
-        payload = read_native_result_bytes(run_root, matched, path, native_operation) if len(matches) == 1 else None
+        from ..services.server_run_artifacts import indexed_records
+
+        unique = indexed_records(records).get(artifact_id)
+        payload = read_native_result_bytes(run_root, unique, path, native_operation) if unique else None
         if payload is None:
             raise WorkbenchAPIError(
                 status_code=409, code="ARTIFACT_SHA256_MISMATCH",
@@ -1103,6 +1048,22 @@ def download_artifact_endpoint(
             )
         headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.name, safe='')}"} if view == "download" else {}
         return Response(payload, media_type="application/json", headers=headers)
+    if view == "local" and matched.get("artifact_type") == "report" and path.suffix.lower() == ".html":
+        from ..services.server_run_artifacts import read_report_preview
+
+        content = read_report_preview(run_root, matched) if len(matches) == 1 else None
+        if content is None:
+            raise WorkbenchAPIError(
+                status_code=409, code="REPORT_PREVIEW_UNAVAILABLE",
+                message="The report could not be verified for preview. Check the saved report and its registration.",
+            )
+        return Response(content, media_type="text/html", headers={
+            "Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
+                                       "font-src data:; form-action 'none'; base-uri 'none'",
+            "Content-Disposition": "attachment",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        })
     return FileResponse(
         path,
         filename=path.name,
@@ -1133,43 +1094,32 @@ def get_report_endpoint(run_id: str, project_root: str) -> Annotated[FileRespons
     return FileResponse(report_path, media_type="text/html")
 
 
+def _sse_frame(event: dict) -> str:
+    return f"event: {event_name(event)}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
 @router.get("/runs/{run_id}/events")
 async def run_events_endpoint(run_id: str, project_root: str) -> Annotated[StreamingResponse, MediaType("text/event-stream")]:
     run_root = _resolve_run_root(project_root, run_id)
-    manifest = _read_manifest(run_root)
+    read_run_manifest(run_root)
     events = get_event_manager()
-    # Rehydrate durable history for every run, not only interrupted runs. The
-    # in-memory event window is intentionally short-lived; Logs must still be
-    # useful after a completed run has aged out of that window.
-    events.register_run(run_id, run_root / "workflow_log.jsonl")
-
-    status = _mark_interrupted_if_dead(run_root, manifest)
-    if status == "interrupted":
-        events.emit_terminal(run_id, "interrupted", "Server stopped before completion.")
-
-    sub_queue, snapshot = events.subscribe(run_id)
+    key = events.register_run(run_id, run_root / "workflow_log.jsonl")
 
     async def _generator():
-        loop = asyncio.get_running_loop()
+        subscriber, history = events.subscribe(key)
         try:
-            for event in snapshot:
-                yield _sse_frame(event)
-                if event["event"] in _TERMINAL_EVENTS:
-                    return
-                await asyncio.sleep(0)
-
-            while True:
-                try:
-                    event = await loop.run_in_executor(
-                        None, sub_queue.get, True, 30)
-                except queue.Empty:
+            loop = asyncio.get_running_loop()
+            last = loop.time()
+            for event in follow_run(events, key, subscriber, history):
+                if event is not None:
+                    yield _sse_frame(event)
+                    last = loop.time()
+                elif loop.time() - last >= 30:
                     yield ":\n\n"
-                    continue
-                if event is None:
-                    break
-                yield _sse_frame(event)
+                    last = loop.time()
+                await asyncio.sleep(0 if event is not None else .1)
         finally:
-            events.unsubscribe(run_id, sub_queue)
+            events.unsubscribe(key, subscriber)
 
     return StreamingResponse(
         _generator(),

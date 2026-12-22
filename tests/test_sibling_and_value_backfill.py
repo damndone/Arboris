@@ -5,48 +5,17 @@ upstream prefix, and the head-set edit schema shows each run's REAL current valu
 (run_inputs.form) rather than the capabilities default. Runs whose form leaves a param
 unset keep the capabilities default (missing-key fallback).
 """
-import io
 import json
-import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import RunRequests
 from workbench.api import app
 from workbench.projects import create_project
 
 client = TestClient(app)
-
-
-def _csv() -> bytes:
-    rows = "\n".join(f"{1 + 2 * i},{i}" for i in range(35))
-    return ("y,x\n" + rows + "\n").encode()
-
-
-def _wait_terminal(project_root: Path, run_id: str, tries: int = 120) -> str:
-    terminal = {"completed", "failed", "cancelled", "interrupted", "partial"}
-    for _ in range(tries):
-        body = client.get(f"/runs/{run_id}", params={"project_root": str(project_root)}).json()
-        if body.get("status") in terminal:
-            return body["status"]
-        time.sleep(0.1)
-    return body.get("status")
-
-
-def _create_run(project_root: Path) -> str:
-    run_id = client.post(
-        "/runs",
-        data={"project_root": str(project_root), "mode": "auto",
-              "model_type": "ols", "y": "y", "x": "x"},
-        files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-    ).json()["run_id"]
-    _wait_terminal(project_root, run_id)
-    return run_id
-
-
-def _model_node_id(project_root: Path, run_id: str) -> str:
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": str(project_root)}).json()
-    return next(n["id"] for n in graph["nodes"].values() if n.get("stage") == "model")
+runs = RunRequests(client, tries=120)
 
 
 def _covariance_value(node: dict) -> str | None:
@@ -59,8 +28,8 @@ def _covariance_value(node: dict) -> str | None:
 def test_sibling_models_and_value_backfill(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("WORKBENCH_INCREMENTAL_CACHE", "1")
     project = create_project(tmp_path, "demo")
-    parent = _create_run(project.root)
-    parent_model = _model_node_id(project.root, parent)
+    parent = runs.create(project.root)
+    parent_model = runs.model_node(project.root, parent)
     resp = client.post(
         f"/runs/{parent}/rerun",
         params={"project_root": str(project.root)},
@@ -68,7 +37,7 @@ def test_sibling_models_and_value_backfill(monkeypatch, tmp_path: Path) -> None:
     )
     assert resp.status_code == 200
     child = resp.json()["run_id"]
-    _wait_terminal(project.root, child)
+    runs.wait(project.root, child)
 
     hs = client.get(
         f"/runs/{child}/graph",
@@ -102,7 +71,7 @@ def test_sibling_models_and_value_backfill(monkeypatch, tmp_path: Path) -> None:
 def test_legacy_per_run_graph_schema_unchanged(tmp_path: Path) -> None:
     # The non-headset path must stay byte-compatible: capabilities source, no backfill.
     project = create_project(tmp_path, "demo")
-    run_id = _create_run(project.root)
+    run_id = runs.create(project.root)
     graph = client.get(
         f"/runs/{run_id}/graph", params={"project_root": str(project.root)}
     ).json()

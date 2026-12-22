@@ -16,8 +16,79 @@ import re
 from collections import defaultdict
 from typing import Any, Iterable, Mapping
 
-from ..agent import numeric_grounding
 from .operation_presentation import operation_title
+
+NUMBER_LITERAL = re.compile(
+    r"(?<![A-Za-z0-9_.])"
+    r"(?P<number>(?P<mantissa>(?:(?<![\d%‰])(?<![\d%‰]\s)[+−–-])?(?:(?:\d{1,3}(?:[,\u00a0\u2009\u202f]\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"(?:[eE][+−-]?\d+)?)"
+    r"(?:\s*[×xX*·]\s*10\s*(?:"
+    r"(?P<superscript>[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+    r"|(?:\^|\*\*)\s*\(?\s*(?P<exponent>[-+−]?\d+)\s*\)?"
+    r"))?)"
+    r"(?![A-Za-z0-9_]|\.\d)"
+)
+
+_COUNT_BEFORE = re.compile(
+    r"(?:样本(?:量|人数)?|观测(?:数|数量)|参与者(?:人数|数量)|受试者(?:人数|数量)|人数"
+    r"|\bsample\s+size|\bnumber\s+of\s+(?:observations|participants)|\bn\s*[=:])"
+    r"\s*(?:为|是|有|共|is|was|were|[=:：])?\s*$",
+    re.IGNORECASE,
+)
+_COUNT_AFTER = re.compile(
+    r"^\s*(?:(?:个|名)\s*)?(?:观测(?:值)?|样本|参与者|受试者"
+    r"|(?:observations?|participants?|subjects?)\b)",
+    re.IGNORECASE,
+)
+_REPORT_COUNT_BEFORE = re.compile(
+    r"\b(?:nobs|n_obs|n)\s*[=:：]\s*$|\bsample\s+(?:size|of)\s*(?:[:=：]|of)?\s*$",
+    re.IGNORECASE,
+)
+_REPORT_COUNT_LABEL_END = r"(?:\s*\(\s*n(?:_?obs)?\s*\))?\s*(?:[=:：]|(?:is|was|were|of)\b)?\s*$"
+_REPORT_ROWS_BEFORE = re.compile(r"(?:\b(?:observations?|rows)|观测(?:数|数量))" + _REPORT_COUNT_LABEL_END, re.IGNORECASE)
+_REPORT_ROWS_AFTER = re.compile(r"^(?:(?:panel\s+|complete-case\s+)?observations?\b|rows?\b|(?:个\s*)?观测(?:值)?)",
+                                re.IGNORECASE)
+_REPORT_UNITS_BEFORE = re.compile(
+    r"(?:\b(?:unit\s+count|number\s+of\s+(?:panel\s+)?units)|(?:^|[:·#])\s*units)" + _REPORT_COUNT_LABEL_END,
+    re.IGNORECASE,
+)
+_REPORT_UNITS_AFTER = re.compile(r"^(?:panel\s+)?units?\b", re.IGNORECASE)
+_REPORT_FIT_BEFORE = re.compile(r"\b(?:fit(?:ted)?|estimated)\s+(?:on|using)\s*$|\b(?:model|fit)\s+used\s*$", re.IGNORECASE)
+
+
+def is_count_label(before: str, after: str) -> bool:
+    return bool(_COUNT_BEFORE.search(before) or _COUNT_AFTER.match(after))
+
+
+def report_sample_size_labels(text: str, start: int, end: int, *, bound: bool = False) -> set[str]:
+    """Find explicit sample-size labels next to a literal or bound value."""
+    before = text[max(0, start - 64):start].rstrip(" *_`\t\r\n")
+    after = text[end:end + 64].lstrip(" *_`\t\r\n")
+    labels: set[str] = set()
+    if _REPORT_COUNT_BEFORE.search(before) or is_count_label(before, after):
+        labels.add("sample")
+    if _REPORT_ROWS_BEFORE.search(before) or _REPORT_ROWS_AFTER.match(after):
+        labels.add("rows")
+    if _REPORT_UNITS_BEFORE.search(before) or (_REPORT_UNITS_AFTER.match(after)
+            and (bound or labels or _REPORT_FIT_BEFORE.search(before))):
+        labels.add("units")
+    return labels
+
+
+def has_report_sample_size_literal(text: str) -> bool:
+    return report_sample_size_literal(text) is not None
+
+
+def report_sample_size_literal(text: str) -> str | None:
+    """The line around the first written number that reads as a sample size."""
+    for match in NUMBER_LITERAL.finditer(text):
+        if report_sample_size_labels(text, match.start(), match.end()):
+            start = text.rfind("\n", 0, match.start()) + 1
+            end = text.find("\n", match.end())
+            line = text[start:end if end != -1 else len(text)].strip()
+            return line if len(line) <= 160 else line[:157] + "..."
+    return None
+
 
 VALUE_MARKER = re.compile(r"\[\[v:([A-Za-z0-9._-]+)\]\]")
 CITATION_MARKER = re.compile(r"\[\[c:([^\]]+)\]\]")
@@ -149,12 +220,15 @@ def model_sample_size_bases(facts: Iterable[Mapping[str, Any]], run_id: str, *, 
 def agent_sample_size_error(title: str, text: str, facts: Mapping[str, Mapping[str, Any]], run_id: str,
                             bases: Mapping[str, str], *, require_model_id: bool) -> str | None:
     """Validate explicit counts against selected facts and the full saved model scope."""
-    if (numeric_grounding.has_report_sample_size_literal(title)
-            or any(numeric_grounding.report_sample_size_labels(title, *match.span()) for match in VALUE_MARKER.finditer(title))):
+    if (has_report_sample_size_literal(title)
+            or any(report_sample_size_labels(title, *match.span()) for match in VALUE_MARKER.finditer(title))):
         return "Put the sample size in the report body using a model/nobs value marker from read_reports."
     prose = CITATION_MARKER.sub(" ", text)
-    if numeric_grounding.has_report_sample_size_literal(VALUE_MARKER.sub(" ", prose)):
-        return "Show the sample size using a model/nobs value marker [[v:<fact id>]] from read_reports."
+    written = report_sample_size_literal(VALUE_MARKER.sub(" ", prose))
+    if written is not None:
+        return (f"Show the sample size using a model/nobs value marker [[v:<fact id>]] from read_reports. "
+                f"This line writes a count as a sample size: \"{written}\". Replace that count with its value "
+                "marker or leave it out.")
     owners = {fact_id: _model_owner(fact, run_id) for fact_id, fact in facts.items()
               if fact.get("field") in {MODEL_ID_FIELD, MODEL_SAMPLE_SIZE_FIELD}}
     offset = 0
@@ -169,7 +243,7 @@ def agent_sample_size_error(title: str, text: str, facts: Mapping[str, Mapping[s
             if field == MODEL_ID_FIELD and owner is not None and value == owner.removeprefix("model:"):
                 named_models.add(owner)
             sample_size = field == MODEL_SAMPLE_SIZE_FIELD
-            labels = numeric_grounding.report_sample_size_labels(prose, offset + marker.start(), offset + marker.end(),
+            labels = report_sample_size_labels(prose, offset + marker.start(), offset + marker.end(),
                                                                   bound=sample_size)
             if sample_size or labels:
                 if not sample_size or type(value) is not int or value < 0 or owner is None or owner not in bases:
@@ -223,8 +297,11 @@ def _join(names: list[str]) -> str:
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def _roles(graph: Mapping[str, Mapping[str, Any]]) -> tuple[str | None, list[str]]:
-    outcome, regressors = None, []
+def _roles(graph: Mapping[str, Mapping[str, Any]]) -> tuple[str | None, list[str], dict[str, list[str]]]:
+    """The outcome, the columns its declared edge enters as terms, and every other role's columns by role."""
+    from ..lineage.role_layer import ROLE_EDGE_OP, Role
+
+    outcome, regressors, others = None, [], defaultdict(list)
     for field, fact in sorted(graph.items()):
         match = re.fullmatch(r"param/e:role:(.+):([a-z_]+)/role", field)
         if not match:
@@ -232,11 +309,16 @@ def _roles(graph: Mapping[str, Mapping[str, Any]]) -> tuple[str | None, list[str
         dropped = graph.get(field.removesuffix("/role") + "/dropped")
         if dropped and dropped.get("value") is True:
             continue
-        if fact.get("value") == "outcome":
-            outcome = match.group(1)
-        elif match.group(1) not in regressors:
-            regressors.append(match.group(1))
-    return outcome, regressors
+        column, role = match.group(1), fact.get("value")
+        declared = Role(role) if role in Role._value2member_map_ else None
+        if role == "outcome":
+            outcome = column
+        elif declared is None or ROLE_EDGE_OP[declared].startswith("enters_as_"):
+            if column not in regressors:
+                regressors.append(column)
+        elif column not in others[declared.value]:
+            others[declared.value].append(column)
+    return outcome, regressors, dict(others)
 
 
 def _coefficient_lines(model: Mapping[str, Mapping[str, Any]]) -> list[str]:
@@ -335,14 +417,16 @@ def draft_text(facts: list[Mapping[str, Any]], limitations: list[str]) -> str:
         inference = model
         label = model.get("model/label")
         model_type = model.get("model/model_type")
-        outcome, regressors = _roles(graph)
+        outcome, regressors, other_roles = _roles(graph)
         heading = str(label["value"]) if label and label.get("value") else model_id
         lines += [f"## {heading}", ""]
 
         sentences = [f"Estimator: {_v(model_type) or model_id}."]
         if outcome:
             predictors = f"; predictors {_join([f'**{name}**' for name in regressors])}" if regressors else ""
-            sentences.append(f"Outcome **{outcome}**{predictors}.")
+            roles = "".join(f"; {role.replace('_', ' ')} {_join([f'**{name}**' for name in names])}"
+                            for role, names in other_roles.items())
+            sentences.append(f"Outcome **{outcome}**{predictors}{roles}.")
         nobs = model.get(MODEL_SAMPLE_SIZE_FIELD)
         declared_basis = model.get(MODEL_SAMPLE_SIZE_BASIS_FIELD)
         basis = _count_basis(declared_basis["value"]) if declared_basis else "rows"

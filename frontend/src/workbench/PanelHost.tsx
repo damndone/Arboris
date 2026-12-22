@@ -12,6 +12,7 @@ export interface PanelHostProps {
   initialCollapsed?: boolean;
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
+  showCollapseControl?: boolean;
 }
 
 const MIN_PANEL_WIDTH = 320;
@@ -64,6 +65,7 @@ export function PanelHost({
   initialCollapsed = false,
   collapsed,
   onCollapsedChange,
+  showCollapseControl = !onCollapsedChange,
 }: PanelHostProps) {
   const [internalCollapsed, setInternalCollapsed] = useState(initialCollapsed);
   const isCollapsed = collapsed ?? internalCollapsed;
@@ -187,7 +189,7 @@ export function PanelHost({
             }}
           />
           <div data-testid="panel-host-tabs" className="panel-host-tabs">{tabs}</div>
-          {activeKind !== null && !onCollapsedChange && (
+          {activeKind !== null && showCollapseControl && (
             <button
               type="button"
               aria-label={`Collapse ${collapseLabel}`}
@@ -196,7 +198,7 @@ export function PanelHost({
               onClick={() => setCollapsed(true)}
               style={{
                 position: "absolute",
-                top: 7,
+                top: 8,
                 right: 8,
                 zIndex: 2,
                 minHeight: 24,

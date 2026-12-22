@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..data_v2 import all_nonnegative_integers, stable_groups
 from .errors import SurveyEngineError
 from .estimator import VARIANCE_METHOD_REQUIREMENTS, EstimatorSpec, missing_capabilities
 
@@ -114,25 +115,29 @@ class SurveyDesign:
         column = self.frame[self.fpc]
         if not isinstance(column, pd.Series) or column.empty:
             raise SurveyEngineError("SURVEY_FPC_INVALID", "FPC requires one nonempty numeric column")
-        raw = column.tolist()
-        if any(isinstance(value, (bool, np.bool_)) or not isinstance(value, Real) for value in raw):
-            raise SurveyEngineError("SURVEY_FPC_INVALID", "FPC values must be real numbers, not booleans or strings")
+        if isinstance(column.dtype, np.dtype) and column.dtype.kind in "iuf":
+            raw = column.to_numpy(copy=False)
+        else:
+            raw = column.tolist()
+            if any(isinstance(value, (bool, np.bool_)) or not isinstance(value, Real) for value in raw):
+                raise SurveyEngineError("SURVEY_FPC_INVALID", "FPC values must be real numbers, not booleans or strings")
         try:
             values = np.asarray(raw, dtype=float)
         except (OverflowError, ValueError) as exc:
             raise SurveyEngineError("SURVEY_FPC_INVALID", "FPC values must be finite real numbers") from exc
-        if not np.isfinite(values).all() or np.any(values < 0):
+        smallest, largest = values.min(), values.max()
+        if not np.isfinite(smallest) or not np.isfinite(largest) or smallest < 0:
             raise SurveyEngineError("SURVEY_FPC_INVALID", "FPC values must be finite, nonmissing and nonnegative")
-        fractions = bool(np.all(values <= 1))
-        if not fractions and not np.all(values > 1):
+        fractions = bool(largest <= 1)
+        if not fractions and smallest <= 1:
             raise SurveyEngineError("SURVEY_FPC_INVALID", "FPC mixes sampling fractions and population counts")
-        if not fractions and np.any(values != np.floor(values)):
+        if not fractions and not all_nonnegative_integers(values):
             raise SurveyEngineError("SURVEY_FPC_INVALID", "FPC population counts must be integers")
         strata = self._stratum_key.to_numpy()
         counts = self.psu_counts()
         result = {}
-        for stratum in pd.unique(strata):
-            group = values[strata == stratum]
+        for stratum, rows in stable_groups(strata):
+            group = values[rows]
             if not np.all(group == group[0]):
                 raise SurveyEngineError("SURVEY_FPC_INVALID", "FPC must be constant within each stratum", stratum=str(stratum))
             value = float(group[0])
@@ -167,22 +172,21 @@ class SurveyDesign:
 
     @property
     def n_strata(self) -> int:
-        return int(self._stratum_key.nunique())
+        return int(self.n_obs > 0) if self.strata is None else int(self._stratum_key.nunique())
 
     @property
     def n_psu(self) -> int:
-        return int(self._psu_key.nunique())
+        return self.n_obs if self.psu is None else int(self._psu_key.nunique())
 
     @property
     def degf(self) -> int:
         return self.n_psu - self.n_strata
 
     def psu_counts(self) -> pd.Series:
-        return self._psu_key.groupby(self._stratum_key).nunique()
-
-    def lonely_strata(self) -> list[str]:
-        counts = self.psu_counts()
-        return sorted(str(k) for k, v in counts.items() if v < 2)
+        strata = self._stratum_key
+        if self.psu is None:
+            return strata.groupby(strata).size().rename(None)
+        return self._psu_key.groupby(strata).nunique()
 
     # -- composition -------------------------------------------------------
 
@@ -271,20 +275,25 @@ class SurveyDesign:
             contrib = full
 
         strata = self._stratum_key.to_numpy()
-        psu = self._psu_key.to_numpy()
+        psu = self._psu_key.to_numpy() if self.psu is not None else None
         p = contrib.shape[1]
+        if len(contrib) != len(strata):
+            raise IndexError("survey contributions must have one row per observation")
 
         # First pass: PSU-level sums per stratum.  The lonely-PSU policies need
         # information from the whole design (the grand mean, or the average of
         # the well-behaved strata), so nothing can be decided stratum by stratum
         # in a single sweep.
         per_stratum: dict[str, np.ndarray] = {}
-        for stratum in pd.unique(strata):
-            rows = strata == stratum
-            psu_ids = pd.unique(psu[rows])
-            per_stratum[str(stratum)] = np.array(
-                [contrib[rows & (psu == pid)].sum(axis=0) for pid in psu_ids]
-            )
+        for stratum, rows in stable_groups(strata):
+            if not len(rows):
+                per_stratum[str(stratum)] = np.empty(0)
+            elif psu is None:
+                per_stratum[str(stratum)] = contrib[rows, None, :].sum(axis=1)
+            else:
+                per_stratum[str(stratum)] = np.array([
+                    contrib[rows[within]].sum(axis=0) for _, within in stable_groups(psu[rows])
+                ])
 
         healthy = {h: u for h, u in per_stratum.items() if len(u) >= 2}
         lonely = [h for h, u in per_stratum.items() if len(u) < 2 and fractions.get(h, 0.) != 1.]

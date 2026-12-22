@@ -89,6 +89,40 @@ def test_replaying_a_frozen_decision_after_results_does_not_reclassify_or_duplic
     assert analysis_ledger.read(fixture.project_root)==original
 
 
+@pytest.mark.parametrize('defect', ['duplicate', 'unterminated', 'ambiguous'])
+def test_freeze_requires_one_unambiguous_committed_record(tmp_path, defect):
+    from workbench.research_specifications import freeze_operation
+    fixture = prepared(tmp_path)
+    result = fixture.propose([_t_test('primary')])
+    record = fixture.orchestrator.operation_store.get(result['operation']['record_id'])
+    path = analysis_ledger.ledger_path(fixture.project_root)
+    entries = analysis_ledger.read(fixture.project_root)
+    frozen = next(item for item in entries if item.get('event_type') == 'specification_status')
+    before = path.read_bytes()
+    bad = {'duplicate': before + json.dumps(frozen).encode() + b'\n',
+           'unterminated': before.rstrip(b'\n'),
+           'ambiguous': before + b'{"status":true,"status":1}\n'}[defect]
+    path.write_bytes(bad)
+    with pytest.raises(ValueError):
+        freeze_operation(fixture.project_root, record, None, first_dispatch=False)
+    assert path.read_bytes() == bad
+
+
+def test_recovery_rejects_a_valid_prespecification_from_another_request(tmp_path):
+    from workbench.research_specifications import freeze_operation
+    fixture = prepared(tmp_path)
+    fixture.propose([_t_test('primary')])
+    result = fixture.propose([_t_test('secondary')])
+    record = fixture.orchestrator.operation_store.get(result['operation']['record_id'])
+    entries = analysis_ledger.read(fixture.project_root)
+    first, second = [item for item in entries if item.get('event_type') == 'specification_status']
+    second['research_specification'] = first['research_specification']
+    path = analysis_ledger.ledger_path(fixture.project_root)
+    path.write_text(''.join(json.dumps(item) + '\n' for item in entries))
+    with pytest.raises(ValueError):
+        freeze_operation(fixture.project_root, record, None, first_dispatch=False)
+
+
 def test_a_restart_without_a_preexecution_snapshot_cannot_backfill_a_positive_label(tmp_path):
     from workbench.research_specifications import freeze_operation
     fixture=prepared(tmp_path)

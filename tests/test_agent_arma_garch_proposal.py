@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.operation_request_fixtures import write_fixture
 from workbench.agent.context_tools import NodeOperationContextProvider
 from workbench.agent.events import AgentEventStream
 from workbench.agent.operations import OperationRegistry
@@ -46,26 +47,27 @@ def _project(tmp_path: Path, *, time_series: bool = True) -> Path:
         "requested_model_type": "time_series.arma_garch",
         "effective_model_type": "time_series.arma_garch",
     }
-    (run_root / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    write_fixture(run_root / "run_manifest.json", manifest, encoding="utf-8")
 
+    from workbench.model_options import bind_new_model_options
+
+    kind = "time_series.arma_garch"
+    bound = bind_new_model_options(kind, VIX_CONTRACT)
+    form = {"model_type": kind, "model_options": bound.payload, "model_options_binding": bound.binding.to_dict()}
+    write_fixture(run_root / "run_inputs.json", {"rerun_of": None, "form": form})
     from workbench.contracts.model.arma_garch import ArmaGarchAnalysisContract
 
     artifact_root = run_root / "artifacts" / "time_series"
     artifact_root.mkdir(parents=True)
-    (artifact_root / "ts.analysis_contract.json").write_text(
-        json.dumps(
-            {
-                "artifact_id": "ts.analysis_contract",
-                "metadata": {
-                    "run_id": "run-a",
-                    "source_run_id": None,
-                    "node_id": "model:ols_1",
-                },
-                "payload": ArmaGarchAnalysisContract.from_dict(VIX_CONTRACT).to_dict(),
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(artifact_root / "ts.analysis_contract.json", {
+        "artifact_id": "ts.analysis_contract",
+        "metadata": {
+            "run_id": "run-a",
+            "source_run_id": None,
+            "node_id": "model:ols_1",
+        },
+        "payload": ArmaGarchAnalysisContract.from_dict(VIX_CONTRACT).to_dict(),
+    }, encoding="utf-8")
     return project_root
 
 
@@ -97,11 +99,62 @@ def _canonicalize(project_root: Path, patch: dict[str, object]) -> dict[str, obj
     )
 
 
-def test_a_legal_patch_survives_canonicalization(tmp_path: Path) -> None:
+@pytest.mark.parametrize("model_type", ["ols", {"old": "time_series.arma_garch", "new": "ols"}])
+def test_replacement_uses_target_before_reading_the_old_analysis_contract(tmp_path, model_type):
+    from workbench.services.run_service import merge_form_overrides
+    from workbench.agent.tools import ToolVisibleError
+
+    root = _project(tmp_path)
+    source = {"model_type": "time_series.arma_garch", "model_options": VIX_CONTRACT}
+    write_fixture(root / "runs/run-a/run_inputs.json", {"rerun_of": None, "form": source})
+    patch = {"covariance": "robust"}
+    assert merge_form_overrides(source, {"model_type": "ols", "model_options": patch})["model_options"] == patch
+    app = _orchestrator(root)
+    app._precheck_model_options(owner_run_id="run-a", changes={"model_type": model_type, "model_options": patch})
+    with pytest.raises(ToolVisibleError, match="OLS_MODEL_OPTIONS_UNKNOWN_FIELD"):
+        app._precheck_model_options(owner_run_id="run-a", changes={"model_type": model_type, "model_options": VIX_CONTRACT})
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_precheck_follows_saved_ownership_instead_of_the_analysis_summary(tmp_path, bound):
+    from workbench.model_options import ModelOptionsError, bind_new_model_options
+    from workbench.services.run_service import merge_form_overrides
+
+    root = _project(tmp_path)
+    kind = "time_series.arma_garch"
+    form = {"model_type": kind, "model_options": VIX_CONTRACT}
+    if bound:
+        form["model_options_binding"] = bind_new_model_options(kind, VIX_CONTRACT).binding.to_dict()
+    write_fixture(root / "runs/run-a/run_inputs.json", {"form": form})
+    patch = {"validation": {"refit_every": 5}}
+    if bound:
+        assert _canonicalize(root, patch)["changes"]["model_options"] == patch
+        merged = merge_form_overrides(form, {"model_options": patch})
+        assert merged["model_options"]["validation"] == {"validation_n": 250, "refit_every": 5}
+    else:
+        with pytest.raises(ModelOptionsError, match="INVALID_ORDER"):
+            merge_form_overrides(form, {"model_options": patch})
+        check = _orchestrator(root)._canonicalize_proposal_arguments
+        with pytest.raises(ValueError, match="INVALID_ORDER"):
+            check("model.rerun", _proposal(patch), session_id="chain-session")
+        result = check("model.rerun", _proposal(VIX_CONTRACT), session_id="chain-session")
+        assert result["changes"]["model_options"] == VIX_CONTRACT
+
+
+def test_a_legal_patch_survives_canonicalization(tmp_path: Path, monkeypatch) -> None:
     """"Use Student-t innovations and hold out 500 observations." """
 
-    project_root = _project(tmp_path)
+    from workbench.services import server_run_artifacts
 
+    project_root = _project(tmp_path)
+    reads = []
+    read = server_run_artifacts.read_time_series_envelopes
+
+    def observe(path, *args, **kwargs):
+        reads.append(path.name)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(server_run_artifacts, "read_time_series_envelopes", observe)
     canonical = _canonicalize(
         project_root,
         {"innovation_distribution": "student_t", "validation": {"validation_n": 500}},
@@ -113,6 +166,7 @@ def test_a_legal_patch_survives_canonicalization(tmp_path: Path) -> None:
     }
     # The backend still owns identity; the patch is the only thing the model supplied.
     assert canonical["target"]["node_hash"] == "hash-a"
+    assert not reads, "Bound preflight must use the same submitted form as execution"
 
 
 def test_missing_value_recovery_is_a_typed_model_rerun_patch(tmp_path: Path) -> None:

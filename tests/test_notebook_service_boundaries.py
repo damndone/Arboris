@@ -10,7 +10,10 @@ def test_execution_outcome_has_one_owner():
     from workbench.agent.notebook.service import ExecutionOutcome as public_outcome
 
     assert ExecutionOutcome is public_outcome
-    assert ExecutionOutcome.__module__ == 'workbench.agent.notebook.execution_results'
+    from workbench.notebook.execution_results import ExecutionOutcome as owned
+
+    assert ExecutionOutcome is owned
+    assert ExecutionOutcome.__module__ == 'workbench.notebook.execution_results'
 
 
 def test_service_imports_are_locally_used_or_public():
@@ -54,7 +57,7 @@ def test_provider_entry_points_share_notebook_planning_admission(source, functio
 
 
 def test_result_projection_cannot_reach_lifecycle_or_provider():
-    path = Path(__file__).parents[1] / 'backend/workbench/agent/notebook/execution_results.py'
+    path = Path(__file__).parents[1] / 'backend/workbench/notebook/execution_results.py'
     tree = ast.parse(path.read_text())
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):

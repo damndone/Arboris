@@ -344,15 +344,6 @@ def _read_child(
         _close(fd)
 
 
-def _unlink_child(parent_fd: int, name: str) -> None:
-    _validate_component(name)
-    try:
-        os.unlink(name, dir_fd=parent_fd)
-        os.fsync(parent_fd)
-    except (OSError, ValueError) as exc:
-        raise IdentityRecordCorruptError("identity derived file cannot be recovered") from exc
-
-
 def _canonical_bytes(value: dict[str, object]) -> bytes:
     return (canonical_json_v1(value) + "\n").encode("utf-8")
 

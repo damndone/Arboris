@@ -1,0 +1,85 @@
+{
+ "handoff_id": "2026-12-03-v1.9.2-storage-codex",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "readme": "docs/superpowers/handoffs/2026-12-03-v1.9.2-storage-codex-handoff.md",
+ "integration_branch": "workbench-v1.9.2",
+ "lane_branch_pattern": "v192/<lane>",
+ "max_concurrent_lanes": 1,
+ "forbidden_paths": [
+  "AGENTS.md",
+  "scripts/storage_guard.py",
+  "tests/test_storage_guard.py",
+  "scripts/gate.sh",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "scripts/agent_eval/runner.py",
+  "docs/superpowers/objectives/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "S1",
+   "priority": "P0",
+   "lane": "S",
+   "title": "Benchmark representatives leave registered inputs out and keep one per family and release",
+   "objective_items": ["C"],
+   "depends_on": [],
+   "allowed_paths": [
+    "scripts/perf_evidence.py",
+    "tests/test_perf_evidence.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "perf-evidence-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest tests/test_perf_evidence.py -q -p no:cacheprovider",
+     "must_match": "^\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "sh -c 'grep -n \"perf-inputs\\|registered input\" tests/test_perf_evidence.py'",
+     "why": "a test builds a run whose raw_snapshot equals a registered input and asserts the representative archive omits it and records its SHA-256"
+    }
+   ]
+  },
+  {
+   "id": "S2",
+   "priority": "P0",
+   "lane": "S",
+   "title": "Storage guard passes on workbench-v1.9.2",
+   "objective_items": ["C"],
+   "depends_on": ["S1"],
+   "allowed_paths": [],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "storage-guard",
+     "suggested_command": "python3 scripts/storage_guard.py --checkout .",
+     "must_match": "^STORAGE_GUARD local=",
+     "must_not_match": "^FAIL "
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "S1": {
+   "status": "done",
+   "commits": [
+    "f96cea05"
+   ],
+   "notes": "Two simulated campaign directories share one release/family sample; renamed registered input omitted and referenced by SHA-256; equal-size different-content output preserved."
+  },
+  "S2": {
+   "status": "done",
+   "commits": [],
+   "notes": "Storage guard passed on the integrated checkout at 1.16 GB physical, 10 GB budget."
+  }
+ }
+}

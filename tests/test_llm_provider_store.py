@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from tests.operation_request_fixtures import write_fixture
 from workbench.llm.provider_store import (
     DEFAULT_TIMEOUT_S,
     ModelRecord,
@@ -36,8 +37,8 @@ def test_data_location_round_trip_and_config(tmp_path, monkeypatch, location):
     from workbench.llm.config import load_llm_config
     target = tmp_path / "providers.json"
     monkeypatch.setenv("WORKBENCH_LLM_CONFIG_PATH", str(target))
-    target.write_text(json.dumps({"active_provider_id": "deepseek", "providers": [
-        _provider_dict(base_url="http://127.0.0.1:3425/v1", data_location=location)]}))
+    write_fixture(target, {"active_provider_id": "deepseek", "providers": [
+    _provider_dict(base_url="http://127.0.0.1:3425/v1", data_location=location)]})
     store = provider_store.load_provider_store_strict(target)
     assert store.providers[0].data_location == location
     save_provider_store(store, target)
@@ -48,7 +49,7 @@ def test_data_location_round_trip_and_config(tmp_path, monkeypatch, location):
 
 def test_legacy_loopback_config_defaults_to_remote(tmp_path):
     target = tmp_path / "providers.json"
-    target.write_text(json.dumps({"providers": [_provider_dict(base_url="http://localhost:3425/v1")]}))
+    write_fixture(target, {"providers": [_provider_dict(base_url="http://localhost:3425/v1")]})
     assert provider_store.load_provider_store_strict(target).providers[0].data_location == "remote"
 
 
@@ -56,7 +57,7 @@ def test_invalid_default_location_cannot_fall_back_to_environment(tmp_path, monk
     from workbench.llm.config import load_llm_config
     monkeypatch.delenv("WORKBENCH_LLM_CONFIG_PATH", raising=False)
     target = tmp_path / "providers.json"
-    target.write_text(json.dumps({"providers": [_provider_dict(data_location="auto")]}))
+    write_fixture(target, {"providers": [_provider_dict(data_location="auto")]})
     monkeypatch.setattr(provider_store, "config_path", lambda: target)
     monkeypatch.setenv("WORKBENCH_LLM_BASE_URL", "https://paid.example/v1")
     monkeypatch.setenv("WORKBENCH_LLM_API_KEY", "paid-key")
@@ -80,7 +81,7 @@ def test_explicit_local_environment_config(monkeypatch):
 @pytest.mark.parametrize("value", [None, "auto", "LOCAL", True, 0, []])
 def test_invalid_data_location_rejected_by_strict_store(tmp_path, value):
     target = tmp_path / "providers.json"
-    target.write_text(json.dumps({"providers": [_provider_dict(data_location=value)]}))
+    write_fixture(target, {"providers": [_provider_dict(data_location=value)]})
     with pytest.raises(provider_store.ProviderStoreInvalidError):
         provider_store.load_provider_store_strict(target)
 
@@ -137,7 +138,7 @@ def test_strict_store_loader_keeps_missing_empty_but_rejects_corrupt_store(tmp_p
     assert type(exc_info.value).__name__ == "ProviderStoreInvalidError"
 
     invalid_schema = tmp_path / "invalid-schema.json"
-    invalid_schema.write_text(json.dumps({"providers": "not-a-list"}), encoding="utf-8")
+    write_fixture(invalid_schema, {"providers": "not-a-list"}, encoding="utf-8")
 
     with pytest.raises(Exception) as exc_info:
         provider_store.load_provider_store_strict(invalid_schema)
@@ -155,16 +156,11 @@ def test_strict_store_loader_keeps_missing_empty_but_rejects_corrupt_store(tmp_p
 @pytest.mark.parametrize("value", ["", " \t"])
 def test_strict_store_rejects_blank_provider_identity(tmp_path, field, value):
     target = tmp_path / "invalid-provider.json"
-    target.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "active_provider_id": None,
-                "providers": [_provider_dict(**{field: value})],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(target, {
+        "version": 1,
+        "active_provider_id": None,
+        "providers": [_provider_dict(**{field: value})],
+    }, encoding="utf-8")
 
     with pytest.raises(provider_store.ProviderStoreInvalidError):
         provider_store.load_provider_store_strict(target)
@@ -230,16 +226,11 @@ def test_environment_provider_valid_timeout_is_preserved(monkeypatch, raw_timeou
 @pytest.mark.parametrize("raw_timeout", ["nan", "inf", 0, -1, 601])
 def test_legacy_store_invalid_timeout_falls_back_to_default(tmp_path, raw_timeout):
     target = tmp_path / "llm-providers.json"
-    target.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "active_provider_id": "deepseek",
-                "providers": [_provider_dict(timeout_s=raw_timeout)],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(target, {
+        "version": 1,
+        "active_provider_id": "deepseek",
+        "providers": [_provider_dict(timeout_s=raw_timeout)],
+    }, encoding="utf-8")
 
     loaded = load_provider_store(target)
 
@@ -249,16 +240,11 @@ def test_legacy_store_invalid_timeout_falls_back_to_default(tmp_path, raw_timeou
 
 def test_legacy_store_huge_integer_timeout_falls_back_to_default(tmp_path):
     target = tmp_path / "llm-providers.json"
-    target.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "active_provider_id": "deepseek",
-                "providers": [_provider_dict(timeout_s=10**400)],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(target, {
+        "version": 1,
+        "active_provider_id": "deepseek",
+        "providers": [_provider_dict(timeout_s=10**400)],
+    }, encoding="utf-8")
 
     loaded = load_provider_store(target)
 
@@ -279,16 +265,11 @@ def test_provider_store_lock_creates_and_releases_sibling_lockfile(tmp_path):
 
 def test_store_with_duplicate_provider_ids_is_rejected(tmp_path):
     target = tmp_path / "llm-providers.json"
-    target.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "active_provider_id": None,
-                "providers": [_provider_dict(), _provider_dict()],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(target, {
+        "version": 1,
+        "active_provider_id": None,
+        "providers": [_provider_dict(), _provider_dict()],
+    }, encoding="utf-8")
 
     loaded = load_provider_store(target)
 
@@ -297,16 +278,11 @@ def test_store_with_duplicate_provider_ids_is_rejected(tmp_path):
 
 def test_store_with_missing_active_provider_id_is_rejected(tmp_path):
     target = tmp_path / "llm-providers.json"
-    target.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "active_provider_id": "missing",
-                "providers": [_provider_dict()],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(target, {
+        "version": 1,
+        "active_provider_id": "missing",
+        "providers": [_provider_dict()],
+    }, encoding="utf-8")
 
     loaded = load_provider_store(target)
 
@@ -328,15 +304,10 @@ def test_store_with_missing_active_provider_id_is_rejected(tmp_path):
 )
 def test_store_with_invalid_model_invariants_falls_back_to_empty(tmp_path, models):
     target = tmp_path / "llm-providers.json"
-    target.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "active_provider_id": "deepseek",
-                "providers": [_provider_dict(models=models)],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(target, {
+        "version": 1,
+        "active_provider_id": "deepseek",
+        "providers": [_provider_dict(models=models)],
+    }, encoding="utf-8")
 
     assert load_provider_store(target) == ProviderStore()

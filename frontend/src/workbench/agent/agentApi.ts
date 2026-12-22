@@ -1,4 +1,4 @@
-import { apiUrl, readResponse } from "../../api";
+import { apiUrl, readResponse, jsonInit } from "../../api";
 import type { RequestOf, ResponseOf } from "../../apiTypes";
 import type { AgentContextPacket } from "./agentTypes";
 
@@ -19,11 +19,7 @@ export function createAgentSession(
   projectRoot: string,
   body: RequestOf<"/agent/sessions", "post">,
 ): Promise<ResponseOf<"/agent/sessions", "post">> {
-  return request(agentPath(projectRoot, "/agent/sessions"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return request(agentPath(projectRoot, "/agent/sessions"), jsonInit("POST", body));
 }
 
 export function getAgentSession(
@@ -43,11 +39,7 @@ export function rewindAgentSession(
   sessionId: string,
   entryId: string,
 ): Promise<ResponseOf<"/agent/sessions/{session_id}/rewind", "post">> {
-  return request(agentPath(projectRoot, sessionPath(sessionId, "/rewind")), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ entry_id: entryId }),
-  });
+  return request(agentPath(projectRoot, sessionPath(sessionId, "/rewind")), jsonInit("POST", { entry_id: entryId }));
 }
 
 /** A new conversation sharing this one up to a message. */
@@ -56,11 +48,7 @@ export function forkAgentSession(
   sessionId: string,
   entryId: string,
 ): Promise<ResponseOf<"/agent/sessions/{session_id}/fork", "post">> {
-  return request(agentPath(projectRoot, sessionPath(sessionId, "/fork")), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ entry_id: entryId }),
-  });
+  return request(agentPath(projectRoot, sessionPath(sessionId, "/fork")), jsonInit("POST", { entry_id: entryId }));
 }
 
 /** The project's conversations, most recently active first. */
@@ -79,11 +67,17 @@ export function updateAgentConversation(
   sessionId: string,
   body: RequestOf<"/agent/conversations/{session_id}", "patch">,
 ): Promise<ResponseOf<"/agent/conversations/{session_id}", "patch">> {
-  return request(agentPath(projectRoot, `/agent/conversations/${encodeURIComponent(sessionId)}`), {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return request(agentPath(projectRoot, `/agent/conversations/${encodeURIComponent(sessionId)}`),
+    jsonInit("PATCH", body));
+}
+
+export function moveAgentConversation(
+  projectRoot: string,
+  sessionId: string,
+  destinationRoot: string,
+): Promise<ResponseOf<"/agent/conversations/{session_id}/move", "post">> {
+  return request(agentPath(projectRoot, `/agent/conversations/${encodeURIComponent(sessionId)}/move`),
+    jsonInit("POST", { destination_root: destinationRoot }));
 }
 
 /** Delete a conversation's messages; the analysis ledger is kept. */
@@ -100,11 +94,7 @@ export function compactAgentSession(
   sessionId: string,
   focus?: string,
 ): Promise<ResponseOf<"/agent/sessions/{session_id}/compact", "post">> {
-  return request(agentPath(projectRoot, sessionPath(sessionId, "/compact")), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(focus ? { focus } : {}),
-  });
+  return request(agentPath(projectRoot, sessionPath(sessionId, "/compact")), jsonInit("POST", focus ? { focus } : {}));
 }
 
 /** The built-in guide and the personal and project AGENTS.md. */
@@ -116,11 +106,7 @@ export function saveAgentInstructions(
   projectRoot: string,
   body: RequestOf<"/agent/instructions", "put">,
 ): Promise<ResponseOf<"/agent/instructions", "put">> {
-  return request(agentPath(projectRoot, "/agent/instructions"), {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return request(agentPath(projectRoot, "/agent/instructions"), jsonInit("PUT", body));
 }
 
 export function getProjectAgentPermissions(
@@ -133,16 +119,18 @@ export function saveProjectAgentPermissions(
   projectRoot: string,
   body: RequestOf<"/projects/agent-permissions", "put">,
 ): Promise<ResponseOf<"/projects/agent-permissions", "put">> {
-  return request(agentPath(projectRoot, "/projects/agent-permissions"), {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return request(agentPath(projectRoot, "/projects/agent-permissions"), jsonInit("PUT", body));
 }
 
 /** The project template filled with this project's datasets and models. */
 export function draftAgentInstructions(projectRoot: string): Promise<ResponseOf<"/agent/instructions/draft", "get">> {
   return request(agentPath(projectRoot, "/agent/instructions/draft"));
+}
+
+export function reviseChartAppearance(projectRoot: string, sessionId: string, entryId: string, revision: string, instruction: string) {
+  const path = sessionPath(sessionId, `/charts/${encodeURIComponent(entryId)}/appearance`);
+  return request<ResponseOf<"/agent/sessions/{session_id}/charts/{entry_id}/appearance", "patch">>(agentPath(projectRoot, path),
+    jsonInit("PATCH", { expected_revision: revision, instruction }));
 }
 
 export function pinAgentChapter(
@@ -151,11 +139,8 @@ export function pinAgentChapter(
   entryId: string,
   title: string,
 ): Promise<ResponseOf<"/agent/sessions/{session_id}/chapters", "post">> {
-  return request(agentPath(projectRoot, sessionPath(sessionId, "/chapters")), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ entry_id: entryId, title }),
-  });
+  return request(agentPath(projectRoot, sessionPath(sessionId, "/chapters")),
+    jsonInit("POST", { entry_id: entryId, title }));
 }
 
 export function unpinAgentChapter(
@@ -231,11 +216,7 @@ export function createAgentForkProposal(
   projectRoot: string,
   body: RequestOf<"/agent/fork-proposals", "post">,
 ): Promise<AgentForkProposalResponse> {
-  return request(agentPath(projectRoot, "/agent/fork-proposals"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return request(agentPath(projectRoot, "/agent/fork-proposals"), jsonInit("POST", body));
 }
 
 export function getAgentEvents(
@@ -259,11 +240,7 @@ export function confirmAgentProposal(
       projectRoot,
       `/agent/sessions/${encodeURIComponent(sessionId)}/proposals/${encodeURIComponent(proposalId)}/confirm`,
     ),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonInit("POST", body),
   );
 }
 
@@ -278,11 +255,7 @@ export function declineAgentProposal(
       projectRoot,
       `/agent/sessions/${encodeURIComponent(sessionId)}/proposals/${encodeURIComponent(proposalId)}/decline`,
     ),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonInit("POST", body),
   );
 }
 
@@ -297,11 +270,7 @@ export function reviseAgentProposal(
       projectRoot,
       `/agent/sessions/${encodeURIComponent(sessionId)}/proposals/${encodeURIComponent(proposalId)}/revise`,
     ),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonInit("POST", body),
   );
 }
 
@@ -328,13 +297,15 @@ export async function sendAgentTurn(
   executionPolicy: "auto_read_only" | "proposal_only" = "auto_read_only",
   executionMode: "ask" | "auto" = "ask",
   attachments: string[] = [],
+  focus?: RequestOf<"/agent/sessions/{session_id}/turns", "post">["focus"],
 ): Promise<ResponseOf<"/agent/sessions/{session_id}/turns", "post">> {
   return request(
     agentPath(projectRoot, `/agent/sessions/${encodeURIComponent(sessionId)}/turns`),
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({question, execution_policy: executionPolicy, execution_mode: executionMode, ...(attachments.length ? {attachments} : {}), ...(contextPacket ? {context_packet: contextPacket} : {})}),
+      body: JSON.stringify({question, execution_policy: executionPolicy, execution_mode: executionMode,
+        ...(attachments.length ? {attachments} : {}), ...(contextPacket ? {context_packet: contextPacket} : {}), focus}),
       signal,
     },
   );
@@ -390,10 +361,10 @@ export function getAgentPlanPreflight(projectRoot: string, sessionId: string): P
   return request(agentPath(projectRoot, sessionPath(sessionId, "/plan/preflight")));
 }
 export function patchAgentPlan(projectRoot: string, sessionId: string, body: RequestOf<"/agent/sessions/{session_id}/plan", "patch">): Promise<ResponseOf<"/agent/sessions/{session_id}/plan", "patch">> {
-  return request(agentPath(projectRoot, sessionPath(sessionId, "/plan")), {method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  return request(agentPath(projectRoot, sessionPath(sessionId, "/plan")), jsonInit("PATCH", body));
 }
 export function approveAgentPlan(projectRoot: string, sessionId: string, version: number): Promise<ResponseOf<"/agent/sessions/{session_id}/plan/approve", "post">> {
-  return request(agentPath(projectRoot, sessionPath(sessionId, "/plan/approve")), {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({version})});
+  return request(agentPath(projectRoot, sessionPath(sessionId, "/plan/approve")), jsonInit("POST", {version}));
 }
 export function getAgentTurnState(projectRoot: string, sessionId: string): Promise<ResponseOf<"/agent/sessions/{session_id}/turn-state", "get">> {
   return request(agentPath(projectRoot, sessionPath(sessionId, "/turn-state")));
@@ -404,6 +375,9 @@ export function continueAgentTurn(projectRoot: string, sessionId: string, body: 
 export function resumeAgentTurn(projectRoot: string, sessionId: string, turnId: string, signal?: AbortSignal): Promise<ResponseOf<"/agent/sessions/{session_id}/resume", "post">> {
   return request(agentPath(projectRoot, sessionPath(sessionId, "/resume")), {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({turn_id:turnId}),signal});
 }
+export function endAgentTurn(projectRoot: string, sessionId: string, turnId: string): Promise<ResponseOf<"/agent/sessions/{session_id}/end-turn", "post">> {
+  return request(agentPath(projectRoot, sessionPath(sessionId, "/end-turn")), jsonInit("POST", {turn_id:turnId}));
+}
 export function queueAgentTurnMessage(projectRoot: string, sessionId: string, kind: "steer"|"follow_up", text: string): Promise<ResponseOf<"/agent/sessions/{session_id}/steer", "post">> {
-  return request(agentPath(projectRoot, sessionPath(sessionId, `/${kind}`)), {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text})});
+  return request(agentPath(projectRoot, sessionPath(sessionId, `/${kind}`)), jsonInit("POST", {text}));
 }

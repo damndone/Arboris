@@ -1,5 +1,6 @@
+import { InfoHint } from "../theme/InfoHint";
 import type { Capabilities } from "../capabilities/types";
-import { covarianceDefault } from "./CovarianceSelect";
+import { CovarianceSelect } from "./CovarianceSelect";
 
 const PANEL_COVARIANCE_LABELS: Record<string, string> = {
   clustered: "Clustered by entity (default)",
@@ -17,19 +18,12 @@ export function PanelControls(props: {
   onTime: (v: string) => void;
   onCovariance: (v: string) => void;
 }) {
-  // v1.8.11: the panel family's own covariance options (clustered by default).
-  const family = props.capabilities?.model_types?.find((entry) => entry.key === "panel_ols");
-  const declared = family?.params?.find((param) => param.key === "covariance")?.options;
-  const cov = Array.isArray(declared)
-    ? declared.map((option) => {
-        const key = typeof option === "string" ? option : String(option.value);
-        return { key, label: PANEL_COVARIANCE_LABELS[key] ?? key };
-      })
-    : props.capabilities?.covariance_options ?? [];
-  const covariance = props.covariance || covarianceDefault(props.capabilities, "panel_ols");
   return (
     <div className="ios-group" aria-label="Panel settings">
-      <div className="ios-group-label">Panel settings — entity or time</div>
+      <div className="ios-group-label">
+        Panel settings — entity or time
+        <InfoHint label="About panel settings">Leave both empty and they are detected automatically.</InfoHint>
+      </div>
       <div className="ios-row-pair">
         <label className="ios-field">
           <span>Entity column</span>
@@ -48,16 +42,8 @@ export function PanelControls(props: {
           </select>
         </label>
       </div>
-      {cov.length > 0 && (
-        <label className="ios-field">
-          <span>Covariance</span>
-          <select aria-label="covariance" value={covariance}
-            onChange={(e) => props.onCovariance(e.target.value)}>
-            {cov.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
-          </select>
-        </label>
-      )}
-      <div className="ios-hint">Leave both empty and they are detected automatically (backwards compatible)</div>
+      <CovarianceSelect capabilities={props.capabilities} modelType="panel_ols" labels={PANEL_COVARIANCE_LABELS}
+        value={props.covariance} onChange={props.onCovariance} />
     </div>
   );
 }

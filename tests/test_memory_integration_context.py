@@ -634,10 +634,23 @@ def test_legacy_memory_service_does_not_enable_notebook_memory_without_a_runtime
     assert projection is None
 
 
-def test_local_runtime_uses_only_persisted_memory_settings(tmp_path: Path) -> None:
+def _published_store(tmp_path):
     project_root = tmp_path / "project"
     project_root.mkdir()
     runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
+    project_scope = runtime.project_scope(project_root)
+    runtime.preferences.update_project(
+        project_scope,
+        expected_revision=0,
+        library_enabled=True,
+        inherit_global=False,
+        candidate_generation_enabled=False,
+    )
+    store = runtime.service_for_project(project_root, create=True).store
+    return project_root, runtime, store
+
+
+def _runtime_request(runtime):
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(
@@ -647,6 +660,25 @@ def test_local_runtime_uses_only_persisted_memory_settings(tmp_path: Path) -> No
             )
         )
     )
+    return request
+
+
+def _project_defaults(request, project_root):
+    projection = _domain_memory_projection(
+        request,
+        project_root,
+        object(),
+        "notebook-1",
+        context=_context(project_root),
+    )
+    return projection
+
+
+def test_local_runtime_uses_only_persisted_memory_settings(tmp_path: Path) -> None:
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
+    request = _runtime_request(runtime)
     context = _context(project_root)
 
     assert _domain_memory_projection(request, project_root, object(), "notebook-1", context=context) is None
@@ -683,18 +715,7 @@ def test_local_runtime_materializes_only_published_recipe_default_matches(
 ) -> None:
     """Recipe-targeted memory is retrieved before the provider selects a Recipe."""
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
-    project_scope = runtime.project_scope(project_root)
-    runtime.preferences.update_project(
-        project_scope,
-        expected_revision=0,
-        library_enabled=True,
-        inherit_global=False,
-        candidate_generation_enabled=False,
-    )
-    store = runtime.service_for_project(project_root, create=True).store
+    project_root, runtime, store = _published_store(tmp_path)
     _approved_memory_store(
         tmp_path,
         store=store,
@@ -723,23 +744,9 @@ def test_local_runtime_materializes_only_published_recipe_default_matches(
         last_validated_at=_current_verifier_time(),
         expires_at=None,
     )
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                domain_memory_runtime=runtime,
-                domain_memory_context_provider=None,
-                domain_memory_service=None,
-            )
-        )
-    )
+    request = _runtime_request(runtime)
 
-    projection = _domain_memory_projection(
-        request,
-        project_root,
-        object(),
-        "notebook-1",
-        context=_context(project_root),
-    )
+    projection = _project_defaults(request, project_root)
 
     assert projection is not None
     assert [entry["memory_id"] for entry in projection["entries"]] == [
@@ -801,18 +808,7 @@ def test_local_runtime_materializes_only_published_native_default_matches(
     agree; the provider cannot broaden this lookup.
     """
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
-    project_scope = runtime.project_scope(project_root)
-    runtime.preferences.update_project(
-        project_scope,
-        expected_revision=0,
-        library_enabled=True,
-        inherit_global=False,
-        candidate_generation_enabled=False,
-    )
-    store = runtime.service_for_project(project_root, create=True).store
+    project_root, runtime, store = _published_store(tmp_path)
     _approved_memory_store(
         tmp_path,
         store=store,
@@ -837,23 +833,9 @@ def test_local_runtime_materializes_only_published_native_default_matches(
         last_validated_at=_current_verifier_time(),
         expires_at=None,
     )
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                domain_memory_runtime=runtime,
-                domain_memory_context_provider=None,
-                domain_memory_service=None,
-            )
-        )
-    )
+    request = _runtime_request(runtime)
 
-    projection = _domain_memory_projection(
-        request,
-        project_root,
-        object(),
-        "notebook-1",
-        context=_context(project_root),
-    )
+    projection = _project_defaults(request, project_root)
 
     assert projection is not None
     assert [entry["memory_id"] for entry in projection["entries"]] == [
@@ -872,18 +854,7 @@ def test_recipe_default_bridge_excludes_noncurrent_hints_and_bounds_projection(
 ) -> None:
     """Recipe preselection cannot overflow the context or bless stale hints."""
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
-    project_scope = runtime.project_scope(project_root)
-    runtime.preferences.update_project(
-        project_scope,
-        expected_revision=0,
-        library_enabled=True,
-        inherit_global=False,
-        candidate_generation_enabled=False,
-    )
-    store = runtime.service_for_project(project_root, create=True).store
+    project_root, runtime, store = _published_store(tmp_path)
     now = datetime.now(timezone.utc)
     common = {
         "store": store,
@@ -909,23 +880,9 @@ def test_recipe_default_bridge_excludes_noncurrent_hints_and_bounds_projection(
             last_validated_at=now.isoformat(),
             **common,
         )
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                domain_memory_runtime=runtime,
-                domain_memory_context_provider=None,
-                domain_memory_service=None,
-            )
-        )
-    )
+    request = _runtime_request(runtime)
 
-    projection = _domain_memory_projection(
-        request,
-        project_root,
-        object(),
-        "notebook-1",
-        context=_context(project_root),
-    )
+    projection = _project_defaults(request, project_root)
 
     assert projection is not None
     assert "memory-ets-00-stale" not in {
@@ -950,18 +907,7 @@ def test_local_runtime_projection_reaches_validated_ets_draft(
 ) -> None:
     """A real local projection may resolve one omitted Recipe field in a Draft."""
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
-    project_scope = runtime.project_scope(project_root)
-    runtime.preferences.update_project(
-        project_scope,
-        expected_revision=0,
-        library_enabled=True,
-        inherit_global=False,
-        candidate_generation_enabled=False,
-    )
-    store = runtime.service_for_project(project_root, create=True).store
+    project_root, runtime, store = _published_store(tmp_path)
     _approved_memory_store(
         tmp_path,
         store=store,
@@ -976,15 +922,7 @@ def test_local_runtime_projection_reaches_validated_ets_draft(
         last_validated_at=_current_verifier_time(),
         expires_at=None,
     )
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                domain_memory_runtime=runtime,
-                domain_memory_context_provider=None,
-                domain_memory_service=None,
-            )
-        )
-    )
+    request = _runtime_request(runtime)
     context = _context(project_root)
     projection = _domain_memory_projection(
         request,
@@ -1074,18 +1012,7 @@ def test_recipe_default_bridge_excludes_recipe_hints_from_generic_fallback(
 ) -> None:
     """Known Recipe targets are admitted only by their exact preselection."""
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
-    project_scope = runtime.project_scope(project_root)
-    runtime.preferences.update_project(
-        project_scope,
-        expected_revision=0,
-        library_enabled=True,
-        inherit_global=False,
-        candidate_generation_enabled=False,
-    )
-    store = runtime.service_for_project(project_root, create=True).store
+    project_root, runtime, store = _published_store(tmp_path)
     matching_ets = (
         ApplicabilityPredicate("analysis_family", "equals", "time_series.ets"),
     )
@@ -1113,15 +1040,7 @@ def test_recipe_default_bridge_excludes_recipe_hints_from_generic_fallback(
         last_validated_at=None,
         expires_at=None,
     )
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                domain_memory_runtime=runtime,
-                domain_memory_context_provider=None,
-                domain_memory_service=None,
-            )
-        )
-    )
+    request = _runtime_request(runtime)
 
     projection = _domain_memory_projection(
         request,
@@ -1143,18 +1062,7 @@ def test_recipe_default_bridge_blocks_truncated_recipe_candidates(
 ) -> None:
     """An unseen ninth candidate must not choose a default by truncation."""
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
-    project_scope = runtime.project_scope(project_root)
-    runtime.preferences.update_project(
-        project_scope,
-        expected_revision=0,
-        library_enabled=True,
-        inherit_global=False,
-        candidate_generation_enabled=False,
-    )
-    store = runtime.service_for_project(project_root, create=True).store
+    project_root, runtime, store = _published_store(tmp_path)
     common = {
         "store": store,
         "applicability_predicates": (
@@ -1181,23 +1089,9 @@ def test_recipe_default_bridge_blocks_truncated_recipe_candidates(
         ),
         **common,
     )
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                domain_memory_runtime=runtime,
-                domain_memory_context_provider=None,
-                domain_memory_service=None,
-            )
-        )
-    )
+    request = _runtime_request(runtime)
 
-    projection = _domain_memory_projection(
-        request,
-        project_root,
-        object(),
-        "notebook-1",
-        context=_context(project_root),
-    )
+    projection = _project_defaults(request, project_root)
     assert projection is not None
     assert projection["entries"] == []
     proposal = TypedProposal(
@@ -1227,18 +1121,7 @@ def test_recipe_default_bridge_never_partially_admits_a_recipe_group(
 ) -> None:
     """A global entry budget cannot conceal a conflict inside one Recipe group."""
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
-    project_scope = runtime.project_scope(project_root)
-    runtime.preferences.update_project(
-        project_scope,
-        expected_revision=0,
-        library_enabled=True,
-        inherit_global=False,
-        candidate_generation_enabled=False,
-    )
-    store = runtime.service_for_project(project_root, create=True).store
+    project_root, runtime, store = _published_store(tmp_path)
     common = {
         "store": store,
         "applicability_predicates": (
@@ -1279,23 +1162,9 @@ def test_recipe_default_bridge_never_partially_admits_a_recipe_group(
         ),
         **common,
     )
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                domain_memory_runtime=runtime,
-                domain_memory_context_provider=None,
-                domain_memory_service=None,
-            )
-        )
-    )
+    request = _runtime_request(runtime)
 
-    projection = _domain_memory_projection(
-        request,
-        project_root,
-        object(),
-        "notebook-1",
-        context=_context(project_root),
-    )
+    projection = _project_defaults(request, project_root)
     assert projection is not None
     assert not any(
         entry["memory_id"].startswith("memory-ets-")
@@ -1308,18 +1177,7 @@ def test_recipe_default_bridge_caps_generic_omissions_at_context_boundary(
 ) -> None:
     """Many ineligible memories cannot invalidate an otherwise valid context."""
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
-    project_scope = runtime.project_scope(project_root)
-    runtime.preferences.update_project(
-        project_scope,
-        expected_revision=0,
-        library_enabled=True,
-        inherit_global=False,
-        candidate_generation_enabled=False,
-    )
-    store = runtime.service_for_project(project_root, create=True).store
+    project_root, runtime, store = _published_store(tmp_path)
     for index in range(33):
         _approved_memory_store(
             tmp_path,
@@ -1332,23 +1190,9 @@ def test_recipe_default_bridge_caps_generic_omissions_at_context_boundary(
             last_validated_at=_current_verifier_time(),
             expires_at=None,
         )
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                domain_memory_runtime=runtime,
-                domain_memory_context_provider=None,
-                domain_memory_service=None,
-            )
-        )
-    )
+    request = _runtime_request(runtime)
 
-    projection = _domain_memory_projection(
-        request,
-        project_root,
-        object(),
-        "notebook-1",
-        context=_context(project_root),
-    )
+    projection = _project_defaults(request, project_root)
 
     assert projection is not None
     assert len(projection["omissions"]) <= 32
@@ -1360,18 +1204,7 @@ def test_recipe_default_bridge_budgets_the_complete_projection_payload(
 ) -> None:
     """Entry bytes plus public omissions must fit the final context envelope."""
 
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    runtime = bootstrap_local_domain_memory_runtime(tmp_path / "domain-memory")
-    project_scope = runtime.project_scope(project_root)
-    runtime.preferences.update_project(
-        project_scope,
-        expected_revision=0,
-        library_enabled=True,
-        inherit_global=False,
-        candidate_generation_enabled=False,
-    )
-    store = runtime.service_for_project(project_root, create=True).store
+    project_root, runtime, store = _published_store(tmp_path)
     for index in range(8):
         _approved_memory_store(
             tmp_path,
@@ -1395,15 +1228,7 @@ def test_recipe_default_bridge_budgets_the_complete_projection_payload(
             last_validated_at=_current_verifier_time(),
             expires_at=None,
         )
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                domain_memory_runtime=runtime,
-                domain_memory_context_provider=None,
-                domain_memory_service=None,
-            )
-        )
-    )
+    request = _runtime_request(runtime)
     context = replace(_context(project_root), analysis_contract={"goal": "forecast"})
 
     projection = _domain_memory_projection(

@@ -2,30 +2,99 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 import json
-import math
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any
 import pandas as pd
-from ..artifacts import (
-    register_artifact,
-    read_json,
-    sha256_file,
-    write_bytes_durable,
-    write_json,
-    write_text_durable,
-)
-from ..tabular_io import STATISTICAL_FORMATS, read_table
-from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
-from ..predictive_research.contracts import FeatureRecipeV1
-from ..predictive_research.feature_recipe import apply_feature_recipe
-from .specs import DataColumnCastEffect, DataColumnCastItemResult, DataColumnCastPreview, DataColumnCastSpecV1, DataColumnCastValidationError, DataColumnsCastEffect, DataColumnsCastPreview, DataColumnsCastSpecV1
-from .frames import _convert_strict, _read_frame, _schema_fingerprint, _schema_sidecar_path, _write_frame_artifact
-from .source_cache import load_verified_frame
-from .graph import _commit_batch_graph_child, _commit_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, _resolve_source
+from ..data_v2 import missing_count
+from ..data_v2.bitmaps import mask_summary
+from ..graph_model import NodeKind
+from .specs import StaleDataPreview, BlockedDataPreview, DataCastTarget, DataColumnCastEffect, DataColumnCastItemResult, DataColumnCastPreview, DataColumnCastSpecV1, DataColumnCastValidationError, DataColumnsCastEffect, DataColumnsCastPreview, DataColumnsCastSpecV1
+from .frames import _convert_strict, _read_frame, _schema_fingerprint, _schema_sidecar_path, write_derived_artifact
+from .source_cache import load_verified_frame, source_generation
+from .graph import _commit_batch_graph_child, _commit_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, locate_source, preview_fingerprint, read_operation_source
+
+
+def _preview_cast_item(
+    source: pd.Series, target_dtype: DataCastTarget, output: pd.DataFrame | None,
+) -> DataColumnCastItemResult:
+    converted, failures = _convert_strict(source, target_dtype)
+    before_missing = missing_count(source)
+    failure_count, examples = mask_summary(failures.to_numpy(dtype=bool), 5)
+    if output is not None and not failure_count:
+        output[source.name] = converted
+    return DataColumnCastItemResult(
+        column=source.name,
+        target_dtype=target_dtype,
+        before_dtype=str(source.dtype),
+        after_dtype=str(converted.dtype),
+        success_count=len(source) - before_missing - failure_count,
+        failure_count=failure_count,
+        failure_examples=tuple(str(value) for value in source.iloc[examples].tolist()),
+        new_missing_count=max(0, missing_count(converted) - before_missing),
+        status="blocked" if failure_count else "ready",
+    )
+
+
+@dataclass(slots=True)
+class _Confirmation:
+    owner: asyncio.Task | None
+    prepared: tuple | None = None
+
+
+_confirmation: ContextVar[_Confirmation | None] = ContextVar("cast_confirmation", default=None)
+
+
+@asynccontextmanager
+async def cast_confirmation(*, reuse=False):
+    """Share one conversion with the shielded execution worker of this confirmation."""
+    slot = _confirmation.get()
+    task = asyncio.current_task()
+    if reuse and slot is not None and slot.owner is task:
+        yield
+        return
+    slot = _Confirmation(task)
+    token = _confirmation.set(slot)
+    try:
+        yield
+    finally:
+        slot.owner = None
+        slot.prepared = None
+        _confirmation.reset(token)
+
+
+def _downstream(graph):
+    return tuple(key for key, node in graph.nodes.items() if node.kind == NodeKind.MODEL)
+
+
+def _conversion(root, spec, *, publish):
+    slot = _confirmation.get()
+    if slot is None or slot.owner is None:
+        return _prepare_cast(root, spec, materialize=publish)
+    if slot.prepared is not None:
+        preview, _, source = slot.prepared
+        if preview.spec == spec and source.address[0] == root:
+            _, graph, _, _ = source.current()
+            if preview.downstream_invalidation != _downstream(graph):
+                raise DataColumnCastValidationError("downstream models changed during confirmation")
+            prepared = slot.prepared
+            if publish:
+                slot.prepared = None
+            return prepared
+        slot.prepared = None
+    prepared = _prepare_cast(root, spec, materialize=True)
+    if not publish:
+        slot.prepared = prepared
+    return prepared
+
+
+def _preview_cast(project_root, spec):
+    return _conversion(project_root, spec, publish=False)[0]
 
 
 def preview_data_column_cast(
@@ -34,55 +103,61 @@ def preview_data_column_cast(
 ) -> DataColumnCastPreview:
     """Read and strictly preview a cast without creating project metadata."""
 
-    _run_root, graph, node, artifact, source_path = _resolve_source(project_root, spec)
-    frame = _read_frame(source_path)
-    if spec.column not in frame.columns:
-        raise DataColumnCastValidationError(
-            f"column {spec.column!r} is not present in source artifact"
-        )
+    return _preview_cast(project_root, spec)
 
-    source = frame[spec.column]
-    converted, failures = _convert_strict(source, spec.target_dtype)
-    before_missing = int(source.isna().sum())
-    after_missing = int(converted.isna().sum())
+
+def _prepare_cast(
+    project_root: Path | str,
+    spec: DataColumnCastSpecV1 | DataColumnsCastSpecV1,
+    *,
+    materialize: bool,
+):
+    graph, source, frame = read_operation_source(project_root, spec, _read_frame)
+    casts = spec.casts if isinstance(spec, DataColumnsCastSpecV1) else (spec,)
+    for item in casts:
+        if item.column not in frame.columns:
+            raise DataColumnCastValidationError(
+                f"column {item.column!r} is not present in source artifact"
+            )
+    output = frame.copy(deep=False) if materialize else None
+    results = []
+    for item in casts:
+        result = _preview_cast_item(frame[item.column], item.target_dtype, output)
+        results.append(result)
+        if result.failure_count:
+            output = None
     schema_before = _schema_fingerprint(frame)
-    after_frame = frame.copy()
-    after_frame[spec.column] = converted
-    schema_after = _schema_fingerprint(after_frame)
-    source_sha = str(artifact.get("sha256") or sha256_file(source_path))
+    schema_after = _schema_fingerprint(frame, {item.column: item.after_dtype for item in results})
+    source_sha = source.digest
     identity = {
         "spec": spec.to_dict(),
         "source_sha256": source_sha,
         "schema_before": schema_before,
         "schema_after": schema_after,
     }
-    fingerprint = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
-            "utf-8"
-        )
-    ).hexdigest()
-    failure_examples = tuple(str(value) for value in source[failures].head(5).tolist())
-    downstream = tuple(
-        node_id
-        for node_id, candidate in graph.nodes.items()
-        if candidate.kind == NodeKind.MODEL
-    )
-    return DataColumnCastPreview(
-        spec=spec,
+    fingerprint = preview_fingerprint(identity, source)
+    common = dict(
         source_sha256=source_sha,
         row_count=len(frame),
-        before_dtype=str(source.dtype),
-        after_dtype=str(converted.dtype),
-        success_count=int((~failures & ~source.isna()).sum()),
-        failure_count=int(failures.sum()),
-        failure_examples=failure_examples,
-        new_missing_count=max(0, after_missing - before_missing),
         schema_fingerprint_before=schema_before,
         schema_fingerprint_after=schema_after,
         fingerprint=fingerprint,
-        downstream_invalidation=downstream,
-        status="blocked" if bool(failures.any()) else "ready",
+        downstream_invalidation=_downstream(graph),
+        status="ready" if all(item.status == "ready" for item in results) else "blocked",
     )
+    if isinstance(spec, DataColumnsCastSpecV1):
+        return DataColumnsCastPreview(spec=spec, items=tuple(results), **common), output, source
+    item = results[0]
+    return DataColumnCastPreview(
+        spec=spec,
+        before_dtype=item.before_dtype,
+        after_dtype=item.after_dtype,
+        success_count=item.success_count,
+        failure_count=item.failure_count,
+        failure_examples=item.failure_examples,
+        new_missing_count=item.new_missing_count,
+        **common,
+    ), output, source
 
 
 def resolve_data_column_cast_context(
@@ -104,47 +179,37 @@ def resolve_data_column_cast_context(
     return context
 
 
-def _node_artifact(records: list[dict[str, Any]], node: Any, node_id: str) -> dict[str, Any]:
-    """The registered artifact a dataset node's payload is: by its payload path, or the one raw snapshot."""
-
-    if node.payload_ref:
-        try:
-            return next(item for item in records if item.get("path") == node.payload_ref)
-        except StopIteration as exc:
-            raise DataColumnCastValidationError("source node artifact was not found") from exc
-    if node_id in {"stage:raw", "stage:source"}:
-        raw_artifacts = [
-            item
-            for item in records
-            if item.get("artifact_type") == "raw_data"
-            and str(item.get("path") or "").startswith("raw_snapshot/")
-        ]
-        if len(raw_artifacts) != 1:
-            raise DataColumnCastValidationError(
-                "raw source node does not resolve to exactly one raw artifact"
-            )
-        return raw_artifacts[0]
-    raise DataColumnCastValidationError("source dataset node has no materialized artifact")
-
-
 def dataset_node_artifact_id(project_root: Path | str, run_id: str, node_id: str) -> str | None:
     """The artifact id of a dataset node's registered payload, without reading the data; None if none."""
 
-    runs_root = Path(project_root).expanduser().resolve() / "runs"
-    run_root = (runs_root / run_id).resolve()
-    if not run_root.is_relative_to(runs_root) or not run_root.is_dir():
-        return None
-    from ..graph_store import GraphStore
-
     try:
-        node = GraphStore(runs_root).read(run_id).nodes[node_id]
-        if node.kind != NodeKind.DATASET_STAGE:
-            return None
-        artifact = _node_artifact(read_json(run_root / "artifacts_index.json").get("artifacts", []), node, node_id)
-    except (KeyError, OSError, ValueError, DataColumnCastValidationError):
+        _, _, _, artifact, _ = locate_source(project_root, run_id, node_id)
+    except (KeyError, OSError, ValueError):
         return None
     artifact_id = artifact.get("artifact_id")
     return artifact_id if isinstance(artifact_id, str) and artifact_id else None
+
+
+def read_verified_table(path: Path, expected_sha: str | None, *, cached: bool = False) -> tuple[str, pd.DataFrame]:
+    """Validate the artifact and decode the same open stream with its schema sidecar."""
+    return load_verified_frame(
+        path, _schema_sidecar_path(path), expected_sha,
+        lambda stream: _read_frame(path, stream=stream), cached=cached,
+    )
+
+
+def verified_model_input(path: Path, digest: str | None):
+    """Retain schema restoration when type information lives outside the registered file."""
+    from ..tabular_io import TABULAR_SUFFIXES
+    from .source_cache import verify_table_digest
+
+    schema = _schema_sidecar_path(path)
+    generation = source_generation(path, schema)
+    if not digest or generation[3] is not None or path.suffix.lower() not in TABULAR_SUFFIXES:
+        return read_verified_table(path, digest)
+    if verify_table_digest(path, schema, digest) != generation:
+        raise DataColumnCastValidationError("source artifact fingerprint changed during review")
+    return digest, None
 
 
 def _resolve_data_column_cast_source(
@@ -153,61 +218,36 @@ def _resolve_data_column_cast_source(
     source_run_id: str,
     source_node_id: str,
     cached: bool = False,
-) -> tuple[dict[str, Any], pd.DataFrame]:
+    pin: bool = False,
+    kernels_only: bool = False,
+) -> tuple[dict[str, Any], pd.DataFrame | None]:
     """Resolve the validated source and its context once within one call.
 
     Hash and decode the same open file. The Data view sets ``cached`` to reuse the digest
-    and frame within a byte budget. Other callers keep nothing between requests.
+    and frame within a byte budget. A workflow may reuse its last source during one confirmation.
     """
 
-    root = Path(project_root).expanduser().resolve()
-    runs_root = root / "runs"
-    run_root = (runs_root / source_run_id).resolve()
-    try:
-        run_root.relative_to(runs_root.resolve())
-    except ValueError as exc:
-        raise DataColumnCastValidationError("source run is outside project runs") from exc
-    if not run_root.is_dir():
-        raise DataColumnCastValidationError("source run was not found")
+    _, graph, _, artifact, source_path = locate_source(project_root, source_run_id, source_node_id)
+    relative = artifact["path"]
+    generation = source_generation(source_path, _schema_sidecar_path(source_path)) if pin else None
+    if kernels_only:
+        actual_sha, frame = verified_model_input(source_path, artifact.get("sha256"))
+    else:
+        actual_sha, frame = read_verified_table(source_path, artifact.get("sha256"), cached=cached)
 
-    from ..graph_store import GraphStore
-
-    graph = GraphStore(runs_root).read(source_run_id)
-    try:
-        node = graph.nodes[source_node_id]
-    except KeyError as exc:
-        raise DataColumnCastValidationError("source graph node was not found") from exc
-    if node.kind != NodeKind.DATASET_STAGE:
-        raise DataColumnCastValidationError("source node must be a dataset_stage node")
-    index = read_json(run_root / "artifacts_index.json")
-    artifact = _node_artifact(index.get("artifacts", []), node, source_node_id)
-
-    relative = artifact.get("path")
-    if not isinstance(relative, str) or not relative:
-        raise DataColumnCastValidationError("source artifact has no path")
-    source_path = (run_root / relative).resolve()
-    try:
-        source_path.relative_to(run_root.resolve())
-    except ValueError as exc:
-        raise DataColumnCastValidationError("source artifact escapes run root") from exc
-    if not source_path.is_file():
-        raise DataColumnCastValidationError("source artifact file is missing")
-    actual_sha, frame = load_verified_frame(
-        source_path,
-        _schema_sidecar_path(source_path),
-        artifact.get("sha256"),
-        lambda stream: _read_frame(source_path, stream=stream),
-        cached=cached,
-    )
-
-    return {
+    context = {
         "operation_id": "data.column.cast",
         "operation_version": "v1",
         "source_run_id": source_run_id,
         "source_node_id": source_node_id,
         "source_artifact_id": artifact.get("artifact_id"),
         "source_artifact_path": relative,
+        **({"generation": generation} if pin else {}),
         "source_sha256": actual_sha,
+    }
+    if frame is None:
+        return context, None
+    return {**context,
         "row_count": len(frame),
         "columns": [
             {"name": str(column), "dtype": str(frame[column].dtype)}
@@ -221,9 +261,9 @@ def _resolve_data_column_cast_source(
     }, frame
 
 
-def data_column_cast_execution_key(
-    spec: DataColumnCastSpecV1,
-    preview: DataColumnCastPreview,
+def _cast_execution_key(
+    spec: DataColumnCastSpecV1 | DataColumnsCastSpecV1,
+    preview: DataColumnCastPreview | DataColumnsCastPreview,
 ) -> str:
     identity = {
         "spec": spec.to_dict(),
@@ -236,6 +276,32 @@ def data_column_cast_execution_key(
         )
     ).hexdigest()
     return f"exec_{digest[:32]}"
+
+
+def data_column_cast_execution_key(
+    spec: DataColumnCastSpecV1,
+    preview: DataColumnCastPreview,
+) -> str:
+    return _cast_execution_key(spec, preview)
+
+
+def confirm_cast(project_root, spec, expected_fingerprint: str, *, execution_key_value=None, materialize=True):
+    """Validate a single or batch conversion against its approved preview before publishing."""
+    fresh, output, source = _conversion(project_root, spec, publish=True) if materialize else _prepare_cast(project_root, spec, materialize=False)
+    if fresh.fingerprint != expected_fingerprint:
+        raise StaleDataPreview(fresh)
+    if not materialize:
+        return fresh, None
+    if fresh.status != "ready":
+        raise BlockedDataPreview(fresh)
+    return fresh, _persist_cast(fresh, output, source, execution_key_value)
+
+
+def _apply_cast(project_root, spec, preview, execution_key_value):
+    if preview.spec != spec:
+        raise DataColumnCastValidationError("preview spec does not match operation spec")
+    _, effect = confirm_cast(project_root, spec, preview.fingerprint, execution_key_value=execution_key_value)
+    return effect
 
 
 def apply_data_column_cast(
@@ -251,119 +317,7 @@ def apply_data_column_cast(
     domain effect hook used by the shared Agent lifecycle and by focused tests.
     """
 
-    if preview.spec != spec:
-        raise DataColumnCastValidationError("preview spec does not match operation spec")
-    fresh = preview_data_column_cast(project_root, spec)
-    if fresh.fingerprint != preview.fingerprint:
-        raise DataColumnCastValidationError("cast preview is stale")
-    if fresh.status != "ready":
-        raise DataColumnCastValidationError("cast preview is blocked")
-
-    run_root, graph, source_node, source_artifact, source_path = _resolve_source(
-        project_root, spec
-    )
-    execution = execution_key_value or data_column_cast_execution_key(spec, fresh)
-    artifact_id = f"data_cast_{execution.removeprefix('exec_')}"
-    recipe_artifact_id = f"data_cast_recipe_{execution.removeprefix('exec_')}"
-    relative_dir = Path("derived") / "data_column_cast" / execution.removeprefix("exec_")
-    artifact_rel = (relative_dir / "data.csv").as_posix()
-    recipe_rel = (relative_dir / "recipe.json").as_posix()
-    artifact_path = run_root / artifact_rel
-    recipe_path = run_root / recipe_rel
-
-    frame = _read_frame(source_path)
-    converted, failures = _convert_strict(frame[spec.column], spec.target_dtype)
-    if bool(failures.any()):
-        raise DataColumnCastValidationError("cast preview is blocked")
-    output_frame = frame.copy()
-    output_frame[spec.column] = converted
-    _write_frame_artifact(artifact_path, output_frame, "csv")
-
-    recipe = {
-        "schema_version": "data-column-cast.v1",
-        "execution_key": execution,
-        "spec": spec.to_dict(),
-        "preview": fresh.to_dict(),
-        "source": {
-            "artifact_id": spec.source_artifact_id,
-            "sha256": source_artifact.get("sha256"),
-            "path": source_artifact.get("path"),
-        },
-        "result": {
-            "artifact_id": artifact_id,
-            "path": artifact_rel,
-            "schema_fingerprint": fresh.schema_fingerprint_after,
-        },
-    }
-    if recipe_path.exists() and read_json(recipe_path) != recipe:
-        raise DataColumnCastValidationError("deterministic cast recipe path is occupied")
-    if not recipe_path.exists():
-        write_json(recipe_path, recipe)
-
-    _ensure_registered_artifact(
-        run_root,
-        artifact_id=artifact_id,
-        path=artifact_path,
-        artifact_type="derived_data",
-        step="data.column.cast",
-        inputs=[spec.source_artifact_id],
-    )
-    _ensure_registered_artifact(
-        run_root,
-        artifact_id=recipe_artifact_id,
-        path=recipe_path,
-        artifact_type="metadata",
-        step="data.column.cast",
-        inputs=[spec.source_artifact_id, artifact_id],
-    )
-
-    child_node_id = f"data-cast:{execution.removeprefix('exec_')}"
-    store = _graph_store_for(run_root)
-    store.mutate(
-        spec.source_run_id,
-        lambda current: (
-            current
-            if child_node_id in current.nodes
-            else _commit_graph_child(
-                current,
-                spec=spec,
-                preview=fresh,
-                artifact_rel=artifact_rel,
-                recipe_rel=recipe_rel,
-                child_node_id=child_node_id,
-                execution_key=execution,
-                node_hash=sha256_file(artifact_path),
-            )
-        ),
-    )
-    _ensure_node_index_entry(
-        run_root,
-        child_node_id=child_node_id,
-        node_hash=sha256_file(artifact_path),
-        artifact_rel=artifact_rel,
-    )
-
-    return DataColumnCastEffect(
-        execution_key=execution,
-        artifact_id=artifact_id,
-        artifact_path=artifact_rel,
-        recipe_artifact_id=recipe_artifact_id,
-        recipe_path=recipe_rel,
-        child_node_id=child_node_id,
-    )
-
-
-def _resolve_batch_source(project_root: Path | str, spec: DataColumnsCastSpecV1):
-    """Reuse the singular resolver by projecting the batch spec onto its shape."""
-
-    probe = DataColumnCastSpecV1(
-        source_run_id=spec.source_run_id,
-        source_node_id=spec.source_node_id,
-        source_artifact_id=spec.source_artifact_id,
-        column=spec.casts[0].column,
-        target_dtype=spec.casts[0].target_dtype,
-    )
-    return _resolve_source(project_root, probe)
+    return _apply_cast(project_root, spec, preview, execution_key_value)
 
 
 def preview_data_columns_cast(
@@ -372,84 +326,14 @@ def preview_data_columns_cast(
 ) -> DataColumnsCastPreview:
     """Strictly preview N casts against one source without writing project state."""
 
-    run_root, graph, node, artifact, source_path = _resolve_batch_source(project_root, spec)
-    frame = _read_frame(source_path)
-    for item in spec.casts:
-        if item.column not in frame.columns:
-            raise DataColumnCastValidationError(
-                f"column {item.column!r} is not present in source artifact"
-            )
-
-    schema_before = _schema_fingerprint(frame)
-    after_frame = frame.copy()
-    results: list[DataColumnCastItemResult] = []
-    for item in spec.casts:
-        source = frame[item.column]
-        converted, failures = _convert_strict(source, item.target_dtype)
-        after_frame[item.column] = converted
-        before_missing = int(source.isna().sum())
-        after_missing = int(converted.isna().sum())
-        results.append(
-            DataColumnCastItemResult(
-                column=item.column,
-                target_dtype=item.target_dtype,
-                before_dtype=str(source.dtype),
-                after_dtype=str(converted.dtype),
-                success_count=int((~failures & ~source.isna()).sum()),
-                failure_count=int(failures.sum()),
-                failure_examples=tuple(
-                    str(value) for value in source[failures].head(5).tolist()
-                ),
-                new_missing_count=max(0, after_missing - before_missing),
-                status="blocked" if bool(failures.any()) else "ready",
-            )
-        )
-    schema_after = _schema_fingerprint(after_frame)
-    source_sha = str(artifact.get("sha256") or sha256_file(source_path))
-    identity = {
-        "spec": spec.to_dict(),
-        "source_sha256": source_sha,
-        "schema_before": schema_before,
-        "schema_after": schema_after,
-    }
-    fingerprint = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
-            "utf-8"
-        )
-    ).hexdigest()
-    downstream = tuple(
-        node_id
-        for node_id, candidate in graph.nodes.items()
-        if candidate.kind == NodeKind.MODEL
-    )
-    return DataColumnsCastPreview(
-        spec=spec,
-        source_sha256=source_sha,
-        row_count=len(frame),
-        items=tuple(results),
-        schema_fingerprint_before=schema_before,
-        schema_fingerprint_after=schema_after,
-        fingerprint=fingerprint,
-        downstream_invalidation=downstream,
-        status="ready" if all(r.status == "ready" for r in results) else "blocked",
-    )
+    return _preview_cast(project_root, spec)
 
 
 def data_columns_cast_execution_key(
     spec: DataColumnsCastSpecV1,
     preview: DataColumnsCastPreview,
 ) -> str:
-    identity = {
-        "spec": spec.to_dict(),
-        "preview_fingerprint": preview.fingerprint,
-        "source_sha256": preview.source_sha256,
-    }
-    digest = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
-            "utf-8"
-        )
-    ).hexdigest()
-    return f"exec_{digest[:32]}"
+    return _cast_execution_key(spec, preview)
 
 
 def apply_data_columns_cast(
@@ -461,43 +345,38 @@ def apply_data_columns_cast(
 ) -> DataColumnsCastEffect:
     """Materialize one deterministic child (all N casts) — idempotent per key."""
 
-    if preview.spec != spec:
-        raise DataColumnCastValidationError("preview spec does not match operation spec")
-    fresh = preview_data_columns_cast(project_root, spec)
-    if fresh.fingerprint != preview.fingerprint:
-        raise DataColumnCastValidationError("cast preview is stale")
-    if fresh.status != "ready":
-        raise DataColumnCastValidationError("cast preview is blocked")
+    return _apply_cast(project_root, spec, preview, execution_key_value)
 
-    run_root, graph, source_node, source_artifact, source_path = _resolve_batch_source(
-        project_root, spec
-    )
-    execution = execution_key_value or data_columns_cast_execution_key(spec, fresh)
+
+def _persist_cast(fresh, output_frame, source, execution_key_value):
+    spec = fresh.spec
+    run_root, _, _, source_artifact = source.current()
+    execution = execution_key_value or _cast_execution_key(spec, fresh)
     key = execution.removeprefix("exec_")
-    data_ext = "xlsx" if spec.output_format == "xlsx" else "csv"
-    artifact_id = f"data_casts_{key}"
-    recipe_artifact_id = f"data_casts_recipe_{key}"
-    relative_dir = Path("derived") / "data_columns_cast" / key
+    batch = isinstance(spec, DataColumnsCastSpecV1)
+    if batch:
+        stage, prefix = "data.columns.cast", "data_casts"
+        commit_child, effect = _commit_batch_graph_child, DataColumnsCastEffect
+        output_format = spec.output_format
+    else:
+        stage, prefix = "data.column.cast", "data_cast"
+        commit_child, effect = _commit_graph_child, DataColumnCastEffect
+        output_format = "csv"
+    data_ext = "xlsx" if output_format == "xlsx" else "csv"
+    artifact_id = f"{prefix}_{key}"
+    recipe_artifact_id = f"{prefix}_recipe_{key}"
+    relative_dir = Path("derived") / stage.replace(".", "_") / key
     artifact_rel = (relative_dir / f"data.{data_ext}").as_posix()
     recipe_rel = (relative_dir / "recipe.json").as_posix()
     artifact_path = run_root / artifact_rel
     recipe_path = run_root / recipe_rel
 
-    frame = _read_frame(source_path)
-    output_frame = frame.copy()
-    for item in spec.casts:
-        converted, failures = _convert_strict(frame[item.column], item.target_dtype)
-        if bool(failures.any()):
-            raise DataColumnCastValidationError("cast preview is blocked")
-        output_frame[item.column] = converted
-    _write_frame_artifact(artifact_path, output_frame, spec.output_format)
-
     recipe = {
-        "schema_version": "data-columns-cast.v1",
+        "schema_version": stage.replace(".", "-") + ".v1",
         "execution_key": execution,
         "spec": spec.to_dict(),
         "preview": fresh.to_dict(),
-        "casts": [item.to_dict() for item in spec.casts],
+        **({"casts": [item.to_dict() for item in spec.casts]} if batch else {}),
         "source": {
             "artifact_id": spec.source_artifact_id,
             "sha256": source_artifact.get("sha256"),
@@ -509,17 +388,14 @@ def apply_data_columns_cast(
             "schema_fingerprint": fresh.schema_fingerprint_after,
         },
     }
-    if recipe_path.exists() and read_json(recipe_path) != recipe:
-        raise DataColumnCastValidationError("deterministic cast recipe path is occupied")
-    if not recipe_path.exists():
-        write_json(recipe_path, recipe)
+    write_derived_artifact(artifact_path, output_frame, output_format, recipe_path, recipe)
 
-    _ensure_registered_artifact(
+    digest = _ensure_registered_artifact(
         run_root,
         artifact_id=artifact_id,
         path=artifact_path,
         artifact_type="derived_data",
-        step="data.columns.cast",
+        step=stage,
         inputs=[spec.source_artifact_id],
     )
     _ensure_registered_artifact(
@@ -527,18 +403,18 @@ def apply_data_columns_cast(
         artifact_id=recipe_artifact_id,
         path=recipe_path,
         artifact_type="metadata",
-        step="data.columns.cast",
+        step=stage,
         inputs=[spec.source_artifact_id, artifact_id],
     )
 
-    child_node_id = f"data-casts:{key}"
+    child_node_id = f"{prefix.replace('_', '-')}:{key}"
     store = _graph_store_for(run_root)
     store.mutate(
         spec.source_run_id,
         lambda current: (
             current
             if child_node_id in current.nodes
-            else _commit_batch_graph_child(
+            else commit_child(
                 current,
                 spec=spec,
                 preview=fresh,
@@ -546,19 +422,19 @@ def apply_data_columns_cast(
                 recipe_rel=recipe_rel,
                 child_node_id=child_node_id,
                 execution_key=execution,
-                node_hash=sha256_file(artifact_path),
+                node_hash=digest,
             )
         ),
     )
     _ensure_node_index_entry(
         run_root,
         child_node_id=child_node_id,
-        node_hash=sha256_file(artifact_path),
+        node_hash=digest,
         artifact_rel=artifact_rel,
-        producing_stage="data.columns.cast",
+        producing_stage=stage,
     )
 
-    return DataColumnsCastEffect(
+    return effect(
         execution_key=execution,
         artifact_id=artifact_id,
         artifact_path=artifact_rel,

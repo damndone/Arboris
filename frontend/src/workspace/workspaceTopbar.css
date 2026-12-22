@@ -116,9 +116,15 @@
   .ws-topbar__views { grid-row: 2; grid-column: 1 / -1; justify-self: center; }
 }
 
-/* A phone: the actions scroll on their own line too. */
 @media (max-width: 620px) {
   .ws-topbar__row { grid-template-columns: minmax(0, 1fr); }
   .ws-topbar__views { justify-self: stretch; }
-  .ws-topbar__end { justify-content: flex-start; margin-left: 0; overflow-x: auto; }
+  .ws-topbar__views .ws-segmented__item {
+    flex: 1 0 auto;
+    justify-content: center;
+    font-size: clamp(12px, 3.25vw, 14px);
+    padding-inline: 3px;
+  }
+  .ws-topbar__end .theme-toggle__btn { padding-inline: 6px; }
+  .ws-topbar__end { justify-content: center; flex-wrap: wrap; margin-left: 0; gap: var(--space-1); }
 }

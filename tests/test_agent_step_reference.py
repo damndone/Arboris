@@ -41,9 +41,9 @@ def test_every_reference_step_is_registered_and_carries_its_fields():
 
 def test_the_protocol_directs_one_lookup_for_missing_contracts():
     protocol = chain_agent_protocol(OperationRegistry())
-    assert "missing step specifications" in protocol
-    assert "step_operation_ids (up to 12) in one call" in protocol
-    assert "only for steps without a Fields line or a Step reference entry" in protocol
+    assert "reuse Fields, Step reference and complete contracts for this source" in protocol
+    assert "Read missing contracts together via inspect_operation_contract with step_operation_ids (up to 12)" in protocol
+    assert "When the source schema is also missing, set include_data_schema=true on that call" in protocol
 
 
 def test_contract_lookup_description_matches_the_on_demand_protocol():

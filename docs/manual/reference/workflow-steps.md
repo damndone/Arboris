@@ -8,7 +8,7 @@ Reported percentiles: 1, 5, 10, 25, 50, 75, 90, 95, 99.
 
 ## `categorical.cramers_v`
 
-Categorical method (typed adapter).
+Categorical.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -18,7 +18,7 @@ Categorical method (typed adapter).
 
 ## `categorical.mcnemar`
 
-Categorical method (typed adapter).
+Categorical.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -68,7 +68,7 @@ Create one typed feature recipe child from the registered recipe vocabulary.
 | `inputs` | yes | Source columns consumed by the recipe. |
 | `output` | yes | One output column name. |
 | `output_type` |  | Output type label. |
-| `parameters` | yes | Closed operation-specific recipe parameters. |
+| `parameters` |  | Closed operation-specific recipe parameters. |
 | `fit_scope` |  | stateless, date_local, or period_fitted. |
 | `missing_policy` |  | Explicit missing-value policy. |
 | `outlier_policy` |  | Explicit outlier policy. |
@@ -80,6 +80,7 @@ Resolve missing values with an explicit per-column strategy. Example spec: {"str
 | Field | Required | Meaning |
 |---|---|---|
 | `strategies` | yes | Per-column drop, constant, mean, median, or mode strategies. |
+| `group_by` |  | Optional grouping columns for within-group mean, median or mode. No pooled fallback. |
 
 ## `data.lag`
 
@@ -154,7 +155,7 @@ Subset rows and columns with closed comparison operators. Example spec: {"column
 
 | Field | Required | Meaning |
 |---|---|---|
-| `columns` | yes | Explicit output columns. |
+| `columns` |  | Output columns, in this order; omitted keeps every column of the input table. |
 | `filters` |  | ANDed closed filters with column, op, and operator value. |
 | `equals` |  | Legacy equality map retained for compatibility. |
 | `row_indices` |  | Explicit zero-based row indices. |
@@ -174,7 +175,7 @@ Declare and stably order a time or panel-time index. Example spec: {"frequency":
 
 ## `diagnostics.breusch_godfrey`
 
-Model diagnostics method (typed adapter).
+Model diagnostics.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -184,27 +185,27 @@ Model diagnostics method (typed adapter).
 
 ## `diagnostics.breusch_pagan`
 
-Model diagnostics method (typed adapter).
+Model diagnostics.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `diagnostics.influence`
 
-Model diagnostics method (typed adapter).
+Model diagnostics.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `diagnostics.reset`
 
-Model diagnostics method (typed adapter).
+Model diagnostics.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -214,23 +215,23 @@ Model diagnostics method (typed adapter).
 
 ## `diagnostics.vif`
 
-Model diagnostics method (typed adapter).
+Model diagnostics.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `diagnostics.white`
 
-Model diagnostics method (typed adapter).
+Model diagnostics.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `external.query`
 
@@ -244,53 +245,53 @@ Query one human-admitted, version-pinned HTTPS/JSON tool. External output is unt
 
 ## `glm.beta`
 
-Glm extensions method (typed adapter).
+Glm extensions.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `glm.hurdle_negative_binomial`
 
-Glm extensions method (typed adapter).
+Glm extensions.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `glm.hurdle_poisson`
 
-Glm extensions method (typed adapter).
+Glm extensions.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `glm.zero_inflated_negative_binomial`
 
-Glm extensions method (typed adapter).
+Glm extensions.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `glm.zero_inflated_poisson`
 
-Glm extensions method (typed adapter).
+Glm extensions.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `imputation.mice`
 
@@ -300,7 +301,7 @@ Multiple Imputation by Chained Equations. Recommended when more than 5-10% of ro
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `iv.ar_confidence`
 
@@ -311,29 +312,38 @@ Explicitly compute the globally certified 95% Anderson-Rubin confidence set for 
 | `model_ref` | yes | Exact completed native IV model, or step:<producer>:<branch>. |
 | `model_run_id` |  | Owner run of the completed native IV model. |
 
+## `iv.first_stage`
+
+Show each endogenous variable's first-stage coefficients, HC0 standard errors and excluded-instrument Wald chi-square test for a completed unweighted robust iv_2sls model. Bind the workflow to the model's source dataset. The test measures relevance and does not certify instrument strength or validity.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `model_ref` | yes | Exact completed native IV model, or step:<producer>:<branch>. |
+| `model_run_id` |  | Owner run of the completed native IV model. |
+
 ## `iv.gmm`
 
-Iv gmm method (typed adapter).
+Iv gmm.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `iv.weak_instruments`
 
-Iv gmm method (typed adapter).
+Iv gmm.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `matching.att`
 
-Matching method (typed adapter).
+Matching.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -343,7 +353,7 @@ Matching method (typed adapter).
 
 ## `matching.balance`
 
-Matching method (typed adapter).
+Matching.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -353,7 +363,7 @@ Matching method (typed adapter).
 
 ## `meta.combine`
 
-Meta analysis method (typed adapter).
+Meta analysis.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -363,7 +373,7 @@ Meta analysis method (typed adapter).
 
 ## `meta.effect_size`
 
-Meta analysis method (typed adapter).
+Meta analysis.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -373,23 +383,23 @@ Meta analysis method (typed adapter).
 
 ## `missing_data.rubin_pool`
 
-Missing data method (typed adapter).
+Missing data.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
-| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `column_bindings` |  | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
 
 ## `missingness.profile`
 
-Missing data method (typed adapter).
+Missing data.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
-| `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `column_bindings` |  | Which columns of the dataset play which role. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `model.auto`
 
@@ -399,7 +409,7 @@ Pick the best model automatically based on y type.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `model.custom`
 
@@ -417,13 +427,13 @@ Declare a server-bound custom capability operation. The binding, risk decision, 
 
 ## `model.genesis`
 
-Estimate one or more models from the source table.
+Several model branches compared in one step.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `model_family` | yes | Registered workflow-executable model family: anova, cs_did, dcdh, did, glm:binomial, glm:negative_binomial, glm:poisson, iv_2sls, linear_mixed_effects, logit, multinomial_logit, negative_binomial, ols, ordinal_logit, panel_ols, poisson, probit, quantile_regression, sa_did, survival_cox. Every branch in one step uses this same family. |
 | `estimation_engine` |  | Optional run-level engine shared by all branches: reference (default) or fast. Fast is experimental; resource acceptance pending. It is offered for numeric iv_2sls with robust HC0 or unadjusted covariance and is not bit-identical to reference. Uncovered IV inputs use reference with a recorded reason. Built-engine integrity, self-check and numerical failures are errors. Omit this field to preserve the default execution identity. |
-| `covariance` |  | Default covariance for every branch. panel_ols and did cluster by entity when omitted (CR1, t(G-1), as Stata's xtreg, fe vce(robust)); to cluster at the level where treatment was assigned, name that column in model_options.cluster. robust (not clustered) is inconsistent with a fixed number of periods; offer it only to reproduce earlier work. |
+| `covariance` |  | Default covariance for every branch. panel_ols and did cluster by entity when omitted (CR1, t(G-1), as Stata's xtreg, fe vce(robust)); to cluster at the level where treatment was assigned, name that column in model_options.cluster. robust (not clustered) is inconsistent with a fixed number of periods; offer it only to reproduce earlier work. ols clusters only by the column named in model_options.cluster. |
 | `model_options` |  | Family-owned JSON options. Only the selected model family's declared option fields are accepted; do not copy options from another family. |
 | `entity_col` |  | Panel entity column. panel_ols requires entity_col or time_col; clustered panel covariance requires entity_col. |
 | `time_col` |  | Optional panel time column for time fixed effects. |
@@ -480,7 +490,7 @@ Execute time_series.arma_garch through its registered model pack.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `model.time_series.ets`
 
@@ -490,7 +500,7 @@ Execute time_series.ets through its registered model pack.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `model.white_test`
 
@@ -502,27 +512,27 @@ Run White's heteroskedasticity test on a completed OLS branch. The auxiliary reg
 
 ## `multiple_comparisons.games_howell`
 
-Multiple comparisons method (typed adapter).
+Multiple comparisons.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `multiple_comparisons.scheffe`
 
-Multiple comparisons method (typed adapter).
+Multiple comparisons.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `multivariate.clustering`
 
-Multivariate method (typed adapter).
+Multivariate.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -532,27 +542,27 @@ Multivariate method (typed adapter).
 
 ## `multivariate.correspondence`
 
-Multivariate method (typed adapter).
+Multivariate.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `multivariate.cronbach_alpha`
 
-Multivariate method (typed adapter).
+Multivariate.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `multivariate.discriminant`
 
-Multivariate method (typed adapter).
+Multivariate.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -562,7 +572,7 @@ Multivariate method (typed adapter).
 
 ## `multivariate.efa`
 
-Multivariate method (typed adapter).
+Multivariate.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -572,7 +582,7 @@ Multivariate method (typed adapter).
 
 ## `multivariate.manova`
 
-Multivariate method (typed adapter).
+Multivariate.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -582,103 +592,115 @@ Multivariate method (typed adapter).
 
 ## `multivariate.mca`
 
-Multivariate method (typed adapter).
+Multivariate.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `multivariate.pca`
 
-Multivariate method (typed adapter).
+Multivariate.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `network.centrality`
 
-Node centrality of one unweighted network: degree, closeness (1 / sum of shortest-path lengths, plus normalized forms), betweenness and, undirected, eigenvector. Input is an adjacency matrix (column_bindings.matrix_columns in row order, optional label_column naming each row's node) or an edge list (source_column, target_column); options.input_form says which, options.nodes limits the reported nodes.
+Unweighted degree, closeness, betweenness and undirected eigenvector. options.input_form: labeled_matrix matches label_column to matrix_columns in any order (options.nodes uses exact column names), adjacency_matrix needs matrix_columns in row order with optional label_column, edge_list needs source_column and target_column.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
-| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `column_bindings` |  | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `nonparametric.friedman`
 
-Nonparametric method (typed adapter).
+Nonparametric.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `nonparametric.kendall`
 
-Nonparametric method (typed adapter).
+Nonparametric.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `nonparametric.kruskal_wallis`
 
-Nonparametric method (typed adapter).
+Nonparametric.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `nonparametric.mann_whitney`
 
-Nonparametric method (typed adapter).
+Nonparametric.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `nonparametric.robust_summary`
 
-Nonparametric method (typed adapter).
+Nonparametric.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `nonparametric.spearman`
 
-Nonparametric method (typed adapter).
+Nonparametric.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `nonparametric.wilcoxon_signed_rank`
 
-Nonparametric method (typed adapter).
+Nonparametric.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
+
+## `postestimation.discrete_change`
+
+Average the change in predicted response probability after adding a finite numeric delta to one regressor on every observed estimation row of an unweighted binary Logit model. Returns a paired probability difference and its delta-method standard error. Offered for: logit, the families where it has been checked against a reference implementation; for any other family say it is not offered yet because that check is missing, not because the model cannot. Plan the workflow on the dataset node the model was estimated from (its parent stage, such as stage:cleaned), not on the model node; name the model in model_ref.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `model_ref` | yes | Model node to read, as shown in the graph (`model:logit_1`, or its forest key); the model must belong to `model_run_id`, or to the workflow's target run when that is omitted. For a model fitted earlier in this same plan, use `step:<step_id>:<branch_id>`; the named producer declares that branch, and its dependency is added automatically. Do not guess a future run id or model node id. |
+| `model_run_id` |  | Run that owns `model_ref`; omit it for the workflow's target run. |
+| `variable` | yes | Raw numeric predictor entering the fitted model as a direct additive term. |
+| `delta` | yes | Amount added to that predictor, in the source column's own units. |
+| `at` |  | Evaluation population: `observed_average` (default and only supported value). |
 
 ## `postestimation.lincom`
 
@@ -738,22 +760,22 @@ Jointly test linear restrictions on a completed model's coefficients (Wald). Rea
 
 ## `power_analysis.sensitivity_grid`
 
-Power analysis method (typed adapter).
+Power analysis.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
-| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `column_bindings` |  | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
 
 ## `power_analysis.solve`
 
-Power analysis method (typed adapter).
+Power analysis.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
-| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `column_bindings` |  | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method; each is checked against the method's contract. |
 
 ## `prediction.native_cart`
@@ -764,7 +786,7 @@ Fit a bounded C++ CART classifier and compare held-out probabilities with traini
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.native_cart_regression`
 
@@ -774,7 +796,7 @@ Fit a C++ squared-error CART tree and score its held-out predictions against the
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.native_elastic_net`
 
@@ -793,7 +815,7 @@ Apply a saved C++ regression or binary forest to new data without refitting. Cla
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
-| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `column_bindings` |  | Which columns of the dataset play which role. |
 | `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.native_logistic`
@@ -804,7 +826,7 @@ Fit native L2-penalized binary probabilities and evaluate them against the train
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.native_random_forest_classification`
 
@@ -814,7 +836,7 @@ Fit a seeded C++ binary classification forest and evaluate held-out probabilitie
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.native_random_forest_regression`
 
@@ -824,7 +846,7 @@ Fit a seeded C++ regression forest and compare held-out predictions with the tra
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.native_ridge`
 
@@ -834,7 +856,7 @@ Fit C++ Ridge with an unpenalized intercept and evaluate a reserved suffix again
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.native_ridge_selection`
 
@@ -844,7 +866,7 @@ Choose the ridge penalty on a validation block, then refit and score on a separa
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.prediction_lasso`
 
@@ -854,7 +876,7 @@ L1-regularized linear prediction. Execute the bounded out-of-sample prediction p
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.prediction_random_forest`
 
@@ -864,7 +886,7 @@ Tree-ensemble prediction. Execute the bounded out-of-sample prediction protocol.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `prediction.prediction_ridge`
 
@@ -874,7 +896,7 @@ L2-regularized linear prediction. Execute the bounded out-of-sample prediction p
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `quant.min_variance`
 
@@ -938,23 +960,23 @@ Calculate native rolling volatility and latest-window covariance from aligned da
 
 ## `repeated_measures_anova.mixed_design`
 
-Repeated measures anova method (typed adapter).
+Repeated measures anova.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `repeated_measures_anova.repeated_only`
 
-Repeated measures anova method (typed adapter).
+Repeated measures anova.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `report.compose`
 
@@ -979,7 +1001,7 @@ Resample prediction-training data with Oversample.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `resample.smote`
 
@@ -989,7 +1011,7 @@ Resample prediction-training data with SMOTE.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `resample.undersample`
 
@@ -999,11 +1021,11 @@ Resample prediction-training data with Undersample.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `resampling.bootstrap`
 
-Resampling method (typed adapter).
+Resampling.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1013,7 +1035,7 @@ Resampling method (typed adapter).
 
 ## `resampling.permutation`
 
-Resampling method (typed adapter).
+Resampling.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1023,7 +1045,7 @@ Resampling method (typed adapter).
 
 ## `roc.calibration`
 
-Roc diagnostics method (typed adapter).
+Roc diagnostics.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1033,7 +1055,7 @@ Roc diagnostics method (typed adapter).
 
 ## `roc.curve`
 
-Roc diagnostics method (typed adapter).
+Roc diagnostics.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1043,7 +1065,7 @@ Roc diagnostics method (typed adapter).
 
 ## `spatial.geary_c`
 
-Spatial statistics method (typed adapter).
+Spatial statistics.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1053,7 +1075,7 @@ Spatial statistics method (typed adapter).
 
 ## `spatial.getis_ord_g`
 
-Spatial statistics method (typed adapter).
+Spatial statistics.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1063,7 +1085,7 @@ Spatial statistics method (typed adapter).
 
 ## `spatial.moran_i`
 
-Spatial statistics method (typed adapter).
+Spatial statistics.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1098,44 +1120,44 @@ Summarize columns within each derived group.
 |---|---|---|
 | `groups` | yes | List of OBJECTS {source_column, percentile, comparison, output_name} — not a list of column-name strings. |
 | `summarize_columns` | yes | List of column names to summarize inside each group. |
-| `missing_policy` |  | listwise \| variablewise. |
+| `missing_policy` |  | variablewise within each group. |
 
 ## `statistical.explore`
 
-One exploration over the source table: summarize / summarize_detail / misstable / tabulate / corr, or a scatter step when `plots` is present.
+One exploration over the source table: summarize / summarize_detail / misstable / tabulate / corr or scatter.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `operation` | yes | summarize \| summarize_detail \| misstable \| tabulate \| corr. summarize/summarize_detail cover numeric columns and list the others as non_numeric_columns; tabulate gives frequency tables for any column (use it for categorical variables). |
+| `operation` | yes | summarize \| summarize_detail \| misstable \| tabulate \| corr \| scatter. summarize/summarize_detail cover numeric columns and list the others as non_numeric_columns; tabulate gives frequency tables for any column (use it for categorical variables). |
 | `selected_columns` |  | List of column names to analyse. NOT `columns`. |
 | `filters` |  | List of {column, operator, value}; combined with AND. |
-| `options` |  | Operation options. Grouping lives HERE as options.group_by (a column name), never at the top level. options.group_values is optional and defaults to every observed value of that column. tabulate with group_by gives one frequency table per group, which is a cross-tab. For tabulate, options.frequency_weight names explicit nonnegative integer counts; counts/percentages then refer to represented individuals, not stored rows. Never infer weights from column names. |
-| `plots` |  | List of {x_column, y_column}; presence makes this a scatter step. |
-| `missing_policy` |  | listwise \| variablewise. |
+| `options` |  | Operation options. Grouping lives HERE as options.group_by (a column name), never at the top level; options.group_values defaults to every observed value. For cells of two columns filter on one, group_by the other. tabulate with group_by gives one frequency table per group, which is a cross-tab. For tabulate, options.frequency_weight names explicit nonnegative integer counts; counts/percentages then refer to represented individuals, not stored rows. Never infer weights from column names. |
+| `plots` |  | For scatter, list {x_column, y_column} pairs. Filters apply to every plot. |
+| `missing_policy` |  | corr uses listwise, scatter complete_case_for_plot, other summaries variablewise. |
 
 ## `survival.kaplan_meier`
 
-Survival analysis method (typed adapter).
+Survival analysis.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `survival.log_rank`
 
-Survival analysis method (typed adapter).
+Survival analysis.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `input_mode` | yes | Registry-declared adapter input mode; it is not inferred from the data. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method; each is checked against the method's contract. |
+| `options` |  | Settings for this method; each is checked against the method's contract. |
 
 ## `survival.rmst`
 
-Survival analysis method (typed adapter).
+Survival analysis.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1145,7 +1167,7 @@ Survival analysis method (typed adapter).
 
 ## `synthetic_control.fit`
 
-Synthetic control method (typed adapter).
+Synthetic control.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1155,7 +1177,7 @@ Synthetic control method (typed adapter).
 
 ## `synthetic_control.placebo`
 
-Synthetic control method (typed adapter).
+Synthetic control.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1171,7 +1193,17 @@ One-way ANOVA of a numeric outcome across a categorical group with three or more
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `test.causal_direction`
+
+DirectLiNGAM direct edges and paths. Requires 2 to 20 continuous numeric columns with at least three distinct values each and 30 complete rows.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `test.chi_square`
 
@@ -1181,7 +1213,7 @@ Chi-square test of independence between two categorical columns.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `test.correlations`
 
@@ -1191,7 +1223,17 @@ Pearson correlation for every pair of numeric analysis columns.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+
+## `test.discrete_causal_graph`
+
+PC causal graph of 2 to 100 discrete columns (2 to 10 values, 30 complete rows): a pair's direct edge and causal relation.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
+| `column_bindings` | yes | Which columns of the dataset play which role. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `test.evidence`
 
@@ -1201,7 +1243,7 @@ Advanced evidence packet: effect sizes, ANOVA post-hoc comparisons, variance tes
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `test.fisher_exact`
 
@@ -1211,7 +1253,7 @@ Fisher exact test of independence, for tables too sparse for the chi-square appr
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `test.nonparametric`
 
@@ -1221,7 +1263,7 @@ Mann-Whitney U and Kruskal-Wallis rank tests, for group differences without a no
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `test.proportions`
 
@@ -1231,7 +1273,7 @@ Two independent proportions (Stata prtest, csi): rate difference with its Wald i
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `test.rank_correlations`
 
@@ -1241,7 +1283,7 @@ Spearman and Kendall rank correlation, for monotonic association that is not lin
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `test.t_tests`
 
@@ -1251,11 +1293,11 @@ Welch two-sample t-test of a numeric outcome across a binary group. Two paired m
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.acf`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1265,7 +1307,7 @@ Time series method (typed adapter).
 
 ## `time_series.adf`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1275,7 +1317,7 @@ Time series method (typed adapter).
 
 ## `time_series.arima`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1295,7 +1337,7 @@ Fit nonseasonal ARIMA with an explicit Ljung–Box check on the full fit's stand
 
 ## `time_series.cointegration`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1311,7 +1353,7 @@ Inspect native sample autocorrelation and partial autocorrelation before choosin
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.ets_trend`
 
@@ -1331,7 +1373,7 @@ Estimate one or both additive trend smoothing coefficients at a declared damping
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.figarch_fixed`
 
@@ -1345,7 +1387,7 @@ Filter fractional conditional variance and forecast with supplied coefficients a
 
 ## `time_series.granger`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1385,7 +1427,7 @@ Jointly fit the level, trend and seasonal smoothing coefficients for an additive
 
 ## `time_series.irf`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1401,11 +1443,11 @@ Compute Johansen trace and maximum-eigenvalue statistics for each candidate rank
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.kpss`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1441,7 +1483,7 @@ Estimate two Gaussian mean regimes with a shared variance and forecast their mix
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.native_arfima`
 
@@ -1451,7 +1493,7 @@ Fit or fix fractional differencing in an exact finite-sample Gaussian model.
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.native_arima`
 
@@ -1461,7 +1503,7 @@ Fit a nonseasonal Gaussian AR, MA, ARMA or ARIMA and check forecasts against an 
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.native_arimax`
 
@@ -1481,7 +1523,7 @@ Fit asymmetric Gaussian log variance with a single future conditional variance f
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.native_igarch`
 
@@ -1491,7 +1533,7 @@ Fit an integrated Gaussian variance model and report finite-horizon conditional 
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.native_sarima`
 
@@ -1521,7 +1563,7 @@ Fit a joint VAR, predict each series and optionally inspect Granger tests or red
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.native_vecm`
 
@@ -1531,7 +1573,7 @@ Fit a bivariate Johansen VECM at a declared cointegration rank of one and foreca
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.native_volatility`
 
@@ -1541,11 +1583,11 @@ Fit ARCH(1), GARCH(1,1), or GJR-GARCH(1,1,1) and forecast conditional innovation
 |---|---|---|
 | `input_mode` | yes | How the data reaches the method; only the whole dataset (frame) runs. |
 | `column_bindings` | yes | Which columns of the dataset play which role. |
-| `options` | yes | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
+| `options` |  | Settings for this method: plain values only; code, formulas, paths and callbacks are refused. |
 
 ## `time_series.pacf`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1565,7 +1607,7 @@ Compute a fixed-lag ADF unit root statistic or KPSS level stationarity statistic
 
 ## `time_series.var`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1585,7 +1627,7 @@ Estimate the bivariate AR matrix with a supplied shared diagonal MA coefficient.
 
 ## `time_series.vecm`
 
-Time series method (typed adapter).
+Time series.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -1595,7 +1637,7 @@ Time series method (typed adapter).
 
 ## `treatment_effects.estimate`
 
-Treatment effects method (typed adapter).
+Treatment effects.
 
 | Field | Required | Meaning |
 |---|---|---|

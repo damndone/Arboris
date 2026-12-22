@@ -1,16 +1,11 @@
 import { PanelHost, type PanelHostActiveKind } from "../workbench/PanelHost";
-// The workspace composes the shared execution state into map, documents,
-// Agent and history regions. Manual actions and Agent proposals keep the same
-// backend capability, approval and operation-record owners.
-
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { lazy, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useCompareOptional } from "../lineage/compare/CompareContext";
-import { createAgentForkProposal } from "../workbench/agent/agentApi";
-import { useAgentNavigationOptional } from "../workbench/agent/agentNavigation";
-import { AgentPanel } from "../workbench/agent/AgentPanel";
+import { useAgentSurfaceOptional } from "../workbench/agent/AgentSurfaceContext";
+import { OptionalAgent } from "../workbench/lazyViews";
+import { loadNavigationApi, useAgentNavigationOptional } from "../workbench/agent/agentNavigation";
 import { LogsPanel } from "../workbench/panels/LogsPanel";
-import { AiActivityPanel } from "../workbench/panels/AiActivityPanel";
 import { GraphView } from "../workbench/views/GraphView";
 import { GraphAutoFitContext } from "../lineage/graph/AutoFitOnResize";
 import { useLineage } from "../lineage/LineageContext";
@@ -23,10 +18,8 @@ import { StageIndex } from "./result/StageIndex";
 import { modelIdOf } from "./result/resultModel";
 import { WorkbenchMain } from "../workbench/WorkbenchMain";
 import { useWorkbench } from "../workbench/WorkbenchStateProvider";
-import { useTopbarActions } from "../workbench/useTopbarActions";
 import { rootToSlug } from "../workbench/projectSlug";
 import { RunsTable } from "./RunsTable";
-import { AgentColumnComposer } from "./agent/AgentColumnComposer";
 import { MapTree } from "./MapTree";
 import { DeferredMap } from "./DeferredMap";
 import { StageHost } from "./StageHost";
@@ -54,33 +47,11 @@ export interface WorkbenchWorkspaceProps {
   overlays: ReactNode;
 }
 
-// Ask AI lives in the Agent column; analysis-loop status is an internal record.
-const STAGE_HIDDEN_SECTIONS: ReadonlySet<string> = new Set(["askAi", "analysisLoop"]);
+const AgentPanel = lazy(() => import("../workbench/agent/AgentPanel").then(m => ({ default: m.AgentPanel })));
+const AgentColumnComposer = lazy(() => import("./agent/AgentColumnComposer").then(m => ({ default: m.AgentColumnComposer })));
+const AiActivityPanel = lazy(() => import("../workbench/panels/AiActivityPanel").then(m => ({ default: m.AiActivityPanel })));
 
-function TopbarActions() {
-  const { actionCtx, actions } = useTopbarActions();
-  return (
-    <>
-      {actions.map((action) => {
-        const disabled = actionCtx ? action.disabled?.(actionCtx) : { reason: "Nothing to act on yet" };
-        return (
-          <button
-            key={action.id}
-            type="button"
-            data-testid={`topbar-action-${action.id}`}
-            disabled={!!disabled}
-            title={disabled ? disabled.reason : undefined}
-            onClick={() => {
-              if (!disabled && actionCtx) action.invoke(actionCtx);
-            }}
-          >
-            {action.label}
-          </button>
-        );
-      })}
-    </>
-  );
-}
+const STAGE_HIDDEN_SECTIONS: ReadonlySet<string> = new Set(["askAi", "analysisLoop"]);
 
 export function WorkbenchWorkspace({
   runId,
@@ -95,6 +66,10 @@ export function WorkbenchWorkspace({
 }: WorkbenchWorkspaceProps) {
   const { state, dispatch } = useWorkbench();
   const compare = useCompareOptional();
+  const surface = useAgentSurfaceOptional();
+  const agentAvailable = Boolean(surface);
+  const [params] = useSearchParams();
+  const linkedSession = params.get("agent_session");
   const openAgentNavigation = useAgentNavigationOptional();
   const [operationError, setOperationError] = useState<string | null>(null);
   const { model } = useLineage();
@@ -105,6 +80,9 @@ export function WorkbenchWorkspace({
   const forest = useForest();
   const selectedNode = forest?.forest.nodes.find(node => node.nodeKey === state.selectedKey);
   const agentHandle = useRef<{ show(): void } | null>(null);
+  useEffect(() => {
+    if (linkedSession && linkedSession === surface?.sessionId) agentHandle.current?.show();
+  }, [linkedSession, surface?.sessionId]);
   const commands = useMemo<WorkspaceCommands>(() => ({
     analyze: (search = "", replay) => {
       let target: AnalysisTarget | null | undefined;
@@ -125,7 +103,42 @@ export function WorkbenchWorkspace({
       setAnalyzing(true);
     },
     showAgent: () => agentHandle.current?.show(),
-  }), [forest, model.nodes, runId, selectedNode, state.selectedKey]);
+    dedicated: (op, target) => {
+      setOperationError(null);
+      return openDedicated(op, target, {
+        focus: chosen => {
+          if (!("run_id" in chosen)) return;
+          if (!forest && chosen.run_id !== runId) throw new Error("Open the selected run before continuing.");
+          if ("node_id" in chosen) {
+            const node = forest
+              ? forest.forest.nodes.find(n => n.runs.includes(chosen.run_id) && n.opNodeId === chosen.node_id)
+              : model.nodes.find(n => n.id === chosen.node_id);
+            if (!node) throw new Error("The selected step is unavailable. Refresh the graph and select it again.");
+            dispatch.selectByCanvasClick(node.nodeKey);
+          }
+          forest?.setActiveRunId(chosen.run_id);
+        },
+        setView: dispatch.setView,
+        openNewAnalysis: newAnalysis?.open,
+        openAnalyze: chosen => {
+          commands.analyze();
+          if (chosen) setAnalysisTarget(chosen);
+        },
+        closeAnalyze: () => setAnalyzing(false),
+        proposeFork: async chosen => {
+          if (!agentAvailable || !openAgentNavigation) throw new Error("The Agent is not available in this view.");
+          const { createAgentForkProposal } = await loadNavigationApi();
+          const result = await createAgentForkProposal(projectRoot, {
+            source_run_id: chosen.run_id,
+            source_node_ref: chosen.node_id,
+            active_head_run_id: chosen.run_id,
+          });
+          if (!openAgentNavigation(result.navigation)) throw new Error("Open the saved proposal from Agent history.");
+          commands.showAgent();
+        },
+      });
+    },
+  }), [agentAvailable, dispatch, forest, model.nodes, newAnalysis?.open, openAgentNavigation, projectRoot, runId, selectedNode, state.selectedKey]);
   const timelineRun = selectedNode && forest ? ownerRunOf(selectedNode, forest.forest, forest.activeRunId) : forest?.activeRunId;
   const timeline = useTimeline(projectRoot, timelineRun ?? runId);
   const navigate = useNavigate();
@@ -148,11 +161,8 @@ export function WorkbenchWorkspace({
       );
     },
   };
-  // The details fold away to give the map the whole width; choosing another
-  // step brings them back.
   const [stageFolded, setStageFolded] = useState(false);
   useEffect(() => setStageFolded(false), [state.selectedKey]);
-  // Choosing a step from project home (search, the command palette) shows it.
   const lastSelected = useRef(state.selectedKey);
   useEffect(() => {
     if (state.selectedKey !== lastSelected.current && state.selectedKey && state.view === "home") dispatch.setView("graph");
@@ -165,10 +175,15 @@ export function WorkbenchWorkspace({
       view={state.view}
       controls={controls}
       actions={
-        <>
-          <button type="button" className="ws-button" onClick={() => commands.analyze()}>Analyze</button>
-          <TopbarActions />
-        </>
+        <button
+          type="button"
+          className="ws-button"
+          disabled={runId.startsWith("draft:")}
+          title={runId.startsWith("draft:") ? "Run the new analysis first" : undefined}
+          onClick={() => commands.analyze()}
+        >
+          Add step
+        </button>
       }
       newAnalysisLabel={newAnalysis?.label}
       onView={view => {setAnalyzing(false);dispatch.setView(view);}}
@@ -188,7 +203,6 @@ export function WorkbenchWorkspace({
     <>
       {operationError && <p role="alert">{operationError}</p>}
       <OperationsPanel
-        key={JSON.stringify({ projectRoot, analysisReplay, analysisTarget })}
         projectRoot={projectRoot}
         runId={runId}
         initialSearch={analysisSearch}
@@ -214,34 +228,7 @@ export function WorkbenchWorkspace({
           setOperationError(null);
           setAnalyzing(false);
         }}
-        onDedicated={async (op, target) => {
-          setOperationError(null);
-          const problem = await openDedicated(op, target, {
-            focus: (chosen) => {
-              if (!("run_id" in chosen)) return;
-              forest?.setActiveRunId(chosen.run_id);
-              const node = "node_id" in chosen
-                ? forest?.forest.nodes.find((n) => n.runs.includes(chosen.run_id) && n.opNodeId === chosen.node_id)
-                : undefined;
-              if (node) dispatch.selectByCanvasClick(node.nodeKey);
-            },
-            setView: dispatch.setView,
-            openNewAnalysis: newAnalysis?.open,
-            openAnalyze: () => commands.analyze(),
-            closeAnalyze: () => setAnalyzing(false),
-            proposeFork: async (chosen) => {
-              if (!openAgentNavigation) throw new Error("The Agent is not available in this view.");
-              const result = await createAgentForkProposal(projectRoot, {
-                source_run_id: chosen.run_id,
-                source_node_ref: chosen.node_id,
-                active_head_run_id: chosen.run_id,
-              });
-              openAgentNavigation(result.navigation);
-              commands.showAgent();
-            },
-          });
-          setOperationError(problem);
-        }}
+        onDedicated={commands.dedicated}
       />
     </>
   );
@@ -254,20 +241,9 @@ export function WorkbenchWorkspace({
     />
   );
 
-  if (state.view === "home") {
-    return (
-      <WorkspaceCommandsContext.Provider value={commands}>
-        <div className="ws-page" data-testid="workspace-home">
-          <header className="ws-topbar" role="banner">{topbarFor()}</header>
-          <main className="ws-page__body" aria-label="Project home">{analyzing ? operationPanel : main}</main>
-          {overlays}
-        </div>
-      </WorkspaceCommandsContext.Provider>
-    );
-  }
-
+  const home = state.view === "home";
+  const foldState = useState<Set<string>>(() => new Set());
   const analysis = state.view === "graph";
-  // A report's review belongs beside the report; elsewhere its tab just waits.
   const documentPanelKind = stagePanelKind === "report-review" && state.view !== "report" ? null : stagePanelKind;
   const hasOpenItem = stagePanel !== null;
   const stageOpen = stageIsOpen({ analyzing, analysisView: analysis, hasOpenItem, folded: stageFolded });
@@ -275,8 +251,11 @@ export function WorkbenchWorkspace({
     { id: "timeline", label: "Timeline", render: () => <TimelinePanel value={timeline.value} error={timeline.error} onRefresh={timeline.refresh}/> },
     { id: "runs", label: "Runs", render: () => <RunsTable projectRoot={projectRoot} /> },
     { id: "logs", label: "Logs", render: () => <LogsPanel runId={runId} projectRoot={projectRoot} /> },
-    { id: "activity", label: "Activity", render: () => <AiActivityPanel runId={runId} projectRoot={projectRoot} /> },
   ];
+  if (agentAvailable) bottomTabs.push({
+    id: "activity", label: "Activity",
+    render: () => <OptionalAgent><AiActivityPanel runId={runId} projectRoot={projectRoot} /></OptionalAgent>,
+  });
   const map = (presentation: MapPresentation) => (
     <>
       <DeferredMap visible={presentation === "graph" && (model.nodes.length > 0 || model.legacy)}>
@@ -285,7 +264,7 @@ export function WorkbenchWorkspace({
         </GraphAutoFitContext.Provider>
       </DeferredMap>
       {presentation === "tree" && (
-        <MapTree nodes={model.nodes} edges={model.edges} selectedKey={state.selectedKey} onSelect={key => { if (!compare?.handleCanvasSelect(key)) dispatch.selectByCanvasClick(key); }} />
+        <MapTree foldState={foldState} nodes={model.nodes} edges={model.edges} selectedKey={state.selectedKey} onSelect={key => { if (!compare?.handleCanvasSelect(key)) dispatch.selectByCanvasClick(key); }} />
       )}
       {analysis && hasOpenItem && stageFolded && (
         <button type="button" className="ws-button ws-map__reopen" onClick={() => setStageFolded(false)}>
@@ -300,22 +279,34 @@ export function WorkbenchWorkspace({
       <WorkspaceShell
         projectRoot={projectRoot}
         view={state.view}
-        topbar={(controls) => topbarFor(controls)}
-        stageOpen={stageOpen}
+        topbar={(controls) => topbarFor(home ? undefined : controls)}
+        stageOpen={home || stageOpen}
         map={map}
         stage={
-          analyzing ? operationPanel : analysis ? (
+          analyzing ? operationPanel : home ? main : analysis ? (
             <DetailSlotsContext.Provider value={detailSlots}>
               <StageHost tabs={stageTabs} panel={stagePanel} onFold={() => setStageFolded(true)} />
             </DetailSlotsContext.Provider>
           ) : (
             <div className="ws-document-inspector">
               <div className="ws-document-inspector__main">{main}</div>
-              <PanelHost projectRoot={projectRoot} activeKind={documentPanelKind} tabs={stageTabs} nodePanel={documentPanelKind === "node" ? stagePanel : null} reportPanel={documentPanelKind === "report-review" ? stagePanel : null} collapseLabel={documentPanelKind === "report-review" ? "report review" : "node panel"} />
+              <PanelHost
+                projectRoot={projectRoot}
+                activeKind={documentPanelKind}
+                tabs={stageTabs}
+                collapsed={state.documentPanelCollapsed}
+                onCollapsedChange={dispatch.setDocumentPanelCollapsed}
+                showCollapseControl
+                nodePanel={documentPanelKind === "node" ? stagePanel : null}
+                reportPanel={documentPanelKind === "report-review" ? stagePanel : null}
+                collapseLabel={documentPanelKind === "report-review" ? "report review" : "node panel"}
+              />
             </div>
           )
         }
-        agent={<AgentPanel runId={runId} projectRoot={projectRoot} composer={<AgentColumnComposer />} compactHeader />}
+        agent={agentAvailable ? <OptionalAgent>
+          <AgentPanel runId={runId} projectRoot={projectRoot} composer={<AgentColumnComposer />} compactHeader />
+        </OptionalAgent> : null}
         bottom={<WorkspaceBottomPanel projectRoot={projectRoot} tabs={bottomTabs} summary={timelineSummary(timeline.value)} />}
         agentHandle={agentHandle}
       />

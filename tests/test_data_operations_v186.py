@@ -9,8 +9,8 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.test_data_column_cast import _source_project
-from workbench.artifacts import sha256_file, write_json
+from tests.test_data_column_cast import _source_project, write_source_run
+from workbench.artifacts import sha256_file
 from workbench.app import app
 from workbench.data_operations import (
     DataColumnCastValidationError,
@@ -21,9 +21,66 @@ from workbench.data_operations import (
     preview_data_transform,
     preview_feature_recipe,
 )
-from workbench.graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
+from workbench.graph_model import NodeKind
 from workbench.graph_store import GraphStore
 from workbench.predictive_research.contracts import FeatureRecipeV1
+
+
+@pytest.mark.parametrize("strategy,expected", [
+    ("mean", [2., 9.]), ("median", [2., 9.]), ("mode", [1., 9.]),
+])
+def test_fill_missing_uses_only_each_declared_group_and_records_impact(tmp_path, strategy, expected):
+    frame = pd.DataFrame({"site": [2, 2, 2, 2, 2], "year": [1, 2, 1, 2, 1],
+                          "hours": [3., None, None, 9., 1.], "row": list("abcde")})
+    root, run, artifact = _source_project(tmp_path, frame)
+    spec = DataTransformSpecV1(run, "stage:source", artifact, "fill_missing",
+                               {"group_by": ["site", "year"], "strategies": [{"column": "hours", "strategy": strategy}]})
+    review = preview_data_transform(root, spec)
+    assert review.impact == {"groups": 2, "missing_cells_before": 2, "missing_cells_after": 0, "rows_removed": 0}
+    assert not (root / "runs" / run / "derived").exists()
+    effect = apply_data_transform(root, spec, review)
+    result = pd.read_csv(root / "runs" / run / effect.artifact_path)
+    assert result["row"].tolist() == list("abcde")
+    assert result["hours"].tolist() == [3., expected[1], expected[0], 9., 1.]
+    receipt = json.loads((root / "runs" / run / effect.recipe_path).read_text())
+    saved = GraphStore(root / "runs").read(run).nodes[effect.child_node_id]
+    assert saved.annotations[0]["impact"] == review.impact
+    assert "impact" not in receipt["preview"]
+    assert apply_data_transform(root, spec, review).artifact_id == effect.artifact_id
+    assert receipt["spec"]["parameters"] == spec.parameters
+
+
+@pytest.mark.parametrize("group_by,reason", [
+    ([], "non-empty"), (["site", "site"], "duplicate"), (["hours"], "grouping"),
+    (["site"], "empty group"), (["incomplete"], "missing group"),
+])
+def test_grouped_imputation_cannot_fall_back_to_a_pooled_value(tmp_path, group_by, reason):
+    root, run, artifact = _source_project(tmp_path, pd.DataFrame({
+        "site": [1, 1, 2], "hours": [1., None, None], "incomplete": [0, None, 1],
+    }))
+    spec = DataTransformSpecV1(run, "stage:source", artifact, "fill_missing",
+                               {"group_by": group_by, "strategies": [{"column": "hours", "strategy": "mean"}]})
+    with pytest.raises(DataColumnCastValidationError, match=reason):
+        preview_data_transform(root, spec)
+    assert not (root / "runs" / run / "derived").exists()
+
+
+@pytest.mark.parametrize("operation,parameters,impact", [
+    ("dedupe", {"columns": ["site", "year"], "keep": "last"},
+     {"duplicate_keys": 2, "rows_in_duplicates": 5, "rows_removed": 3}),
+    ("recode", {"column": "tenure", "output": "valid", "rules": [{"from": -99, "to": None},
+                                                                 {"from": "else", "to": "copy"}]},
+     {"missing_before": 1, "new_missing": 2, "missing_after": 3}),
+])
+def test_compound_keys_and_sentinel_counts_match_preflight_and_preview(tmp_path, operation, parameters, impact):
+    from workbench.services.operation_catalog import research_contract
+
+    frame = pd.DataFrame({"site": [1, 1, 1, 2, 2, 1], "year": [1, 1, 1, 1, 1, 2],
+                          "tenure": [-99., None, -99., 4., 2., 1.]})
+    root, run, artifact = _source_project(tmp_path, frame)
+    spec = DataTransformSpecV1(run, "stage:source", artifact, operation, parameters)
+    assert preview_data_transform(root, spec).impact == impact
+    assert research_contract("data." + operation).check_transform(frame, parameters, None) == impact
 
 
 def _recipe(run_id: str, artifact_id: str, operation_id: str, *, inputs: tuple[str, ...], output: str, parameters: dict) -> FeatureRecipeV1:
@@ -41,8 +98,8 @@ def _recipe(run_id: str, artifact_id: str, operation_id: str, *, inputs: tuple[s
     )
 
 
-def test_feature_recipe_preview_and_apply_persist_typed_child_and_graph_identity(tmp_path: Path) -> None:
-    project, run_id, artifact_id = _source_project(
+def check_feature_lineage(source, tmp_path):
+    project, run_id, artifact_id = source(
         tmp_path,
         pd.DataFrame({"x": [2.0, 3.0], "z": [4.0, 5.0], "denom": [2.0, 5.0], "group": [1, 2]}),
     )
@@ -82,7 +139,7 @@ def test_feature_recipe_preview_and_apply_persist_typed_child_and_graph_identity
     assert node_index[effect.child_node_id]["node_hash"] == sha256_file(project / "runs" / run_id / effect.artifact_path)
 
 
-@pytest.mark.parametrize(
+recipe_cases = pytest.mark.parametrize(
     ("operation_id", "inputs", "output", "parameters"),
     [
         ("log", ("x",), "log_x", {"input": "x", "base": "e"}),
@@ -91,14 +148,10 @@ def test_feature_recipe_preview_and_apply_persist_typed_child_and_graph_identity
         ("derived_variable", ("x", "z"), "sum_xz", {"operator": "add"}),
     ],
 )
-def test_feature_recipe_all_registered_operations_are_previewable(
-    tmp_path: Path,
-    operation_id: str,
-    inputs: tuple[str, ...],
-    output: str,
-    parameters: dict,
-) -> None:
-    project, run_id, artifact_id = _source_project(
+
+
+def check_recipe_preview(source, tmp_path, operation_id, inputs, output, parameters):
+    project, run_id, artifact_id = source(
         tmp_path,
         pd.DataFrame({"x": [2.0, 3.0], "z": [4.0, 5.0], "denom": [2.0, 5.0], "group": [1, 2]}),
     )
@@ -114,8 +167,8 @@ def test_feature_recipe_all_registered_operations_are_previewable(
     assert preview.status == "ready"
 
 
-def test_feature_recipe_fail_closed_on_unmapped_recode(tmp_path: Path) -> None:
-    project, run_id, artifact_id = _source_project(tmp_path, pd.DataFrame({"group": [1, 3]}))
+def check_unmapped_recode(source, tmp_path):
+    project, run_id, artifact_id = source(tmp_path, pd.DataFrame({"group": [1, 3]}))
     spec = FeatureRecipeOperationSpecV1(
         source_run_id=run_id,
         source_node_id="stage:source",
@@ -126,8 +179,8 @@ def test_feature_recipe_fail_closed_on_unmapped_recode(tmp_path: Path) -> None:
         preview_feature_recipe(project, spec)
 
 
-def test_data_transform_reshape_then_subset_is_persisted_and_traceable(tmp_path: Path) -> None:
-    project, run_id, artifact_id = _source_project(
+def check_reshape_lineage(source, tmp_path):
+    project, run_id, artifact_id = source(
         tmp_path,
         pd.DataFrame({"id": [1, 2], "score_a": [10.0, 20.0], "score_b": [11.0, 21.0]}),
     )
@@ -162,20 +215,76 @@ def test_data_transform_reshape_then_subset_is_persisted_and_traceable(tmp_path:
     )
 
 
+def test_feature_recipe_preview_and_apply_persist_typed_child_and_graph_identity(tmp_path):
+    check_feature_lineage(_source_project, tmp_path)
+
+
+@recipe_cases
+def test_feature_recipe_all_registered_operations_are_previewable(tmp_path, operation_id, inputs, output, parameters):
+    check_recipe_preview(_source_project, tmp_path, operation_id, inputs, output, parameters)
+
+
+def test_feature_recipe_fail_closed_on_unmapped_recode(tmp_path):
+    check_unmapped_recode(_source_project, tmp_path)
+
+
+def test_data_transform_reshape_then_subset_is_persisted_and_traceable(tmp_path):
+    check_reshape_lineage(_source_project, tmp_path)
+
+
+@pytest.mark.parametrize("column,collision", [("unit", True), ("amount", False)])
+def test_recode_only_warns_for_a_declared_unit_collision(tmp_path, column, collision):
+    frame = pd.DataFrame({"unit": [10, 11, 12], "day": ["2024-01-01", "2024-01-01", "2024-02-01"],
+                          "amount": [10, 11, 12]})
+    project, run, artifact = _source_project(tmp_path, frame)
+    panel = {"time_column": "day", "frequency": "D", "panel_id_column": "unit"}
+    spec = DataTransformSpecV1(run, "stage:source", artifact, "tsset", panel)
+    stage = apply_data_transform(project, spec, preview_data_transform(project, spec))
+    recode = DataTransformSpecV1(run, stage.child_node_id, stage.artifact_id, "recode",
+                                 {"column": column, "output": "code", "rules": [{"from": "else", "to": 1}]})
+    preview = preview_data_transform(project, recode)
+    assert preview.row_count_after == 3 and bool(preview.reason) == collision
+    if collision:
+        assert "1 duplicate observation" in preview.reason and "[code, day]" in preview.reason
+        saved = apply_data_transform(project, recode, preview)
+        rebound = DataTransformSpecV1(run, saved.child_node_id, saved.artifact_id, "tsset",
+                                      {**panel, "panel_id_column": "code"})
+        with pytest.raises(DataColumnCastValidationError, match=r"duplicate.*\[code, day\]"):
+            preview_data_transform(project, rebound)
+
+
+@pytest.mark.parametrize("left_keys,blocked", [([1, 1], True), ([1, 2], False)])
+def test_merge_reports_joint_keys_and_allows_repeated_left_units(left_keys, blocked):
+    from workbench.data_operations.transforms import _execute_merge
+
+    left = pd.DataFrame({"unit": left_keys, "wave": [1, 1]})
+    right = pd.DataFrame({"unit": [1, 1], "wave": [1, 1], "private": ["secret", "value"]})
+    with pytest.raises(DataColumnCastValidationError, match=r"1 duplicate observation.*\[unit, wave\]") as error:
+        _execute_merge(left, {"keys": ["unit", "wave"]}, right)
+    assert ("MANY_TO_MANY" in str(error.value)) == blocked and "secret" not in str(error.value)
+    assert len(_execute_merge(left, {"keys": ["unit", "wave"]}, right.assign(wave=[1, 2]))) == 2
+
+
+def test_merge_checks_the_declared_unit_even_when_the_join_key_is_unique(tmp_path):
+    project, run, artifact = _source_project(tmp_path, pd.DataFrame({"unit": [1, 1, 2], "wave": [1, 2, 1]}))
+    spec = DataTransformSpecV1(run, "stage:source", artifact, "aggregate",
+                               {"group_by": ["unit"], "aggregations": [{"column": "wave", "func": "min", "output": "wave"}]})
+    stage = apply_data_transform(project, spec, preview_data_transform(project, spec))
+    merge = DataTransformSpecV1(run, stage.child_node_id, stage.artifact_id, "merge",
+                                {"keys": ["unit", "wave"], "how": "outer"}, run, "stage:source", artifact)
+    with pytest.raises(DataColumnCastValidationError, match=r"declared observation unit.*1 duplicate.*\[unit\]"):
+        preview_data_transform(project, merge)
+
+
 def test_merge_many_to_many_is_fail_closed_with_next_step(tmp_path: Path) -> None:
     project, run_id, artifact_id = _source_project(
         tmp_path,
         pd.DataFrame({"id": [1, 1], "left_value": [10, 11]}),
     )
     right_run = "run_right"
-    right_root = project / "runs" / right_run
-    right_root.mkdir()
-    right_path = right_root / "data.csv"
-    pd.DataFrame({"id": [1, 1], "right_value": [20, 21]}).to_csv(right_path, index=False)
     right_artifact = "right_data"
-    write_json(right_root / "artifacts_index.json", {"schema_version": 1, "artifacts": [{"artifact_id": right_artifact, "path": "data.csv", "artifact_type": "raw_data", "step": "fixture", "sha256": sha256_file(right_path), "inputs": []}]})
-    source_node = Node(id="stage:source", kind=NodeKind.DATASET_STAGE, display_label="Source", created_at="2026-07-15T00:00:00+00:00", parent_stage_id=None, branch_id="main", payload_ref="data.csv", summary="right", stage=Stage.SOURCE)
-    GraphStore(project / "runs").write(Graph(schema_version=3, run_id=right_run, nodes={source_node.id: source_node}, edges={}, branches={"main": BranchRef("main", None, (source_node.id,))}))
+    write_source_run(project, right_run, pd.DataFrame({"id": [1, 1], "right_value": [20, 21]}), right_artifact,
+                     label="Source", summary="right")
     spec = DataTransformSpecV1(
         source_run_id=run_id,
         source_node_id="stage:source",
@@ -204,46 +313,10 @@ def test_merge_to_reshape_derive_subset_keeps_cross_run_graph_chain_traceable(tm
         ),
     )
     right_run = "run_right"
-    right_root = project / "runs" / right_run
-    right_root.mkdir()
-    right_path = right_root / "data.csv"
-    pd.DataFrame({"id": ids, "group": ["control" if value % 2 else "treated" for value in ids]}).to_csv(right_path, index=False)
     right_artifact = "right_data"
-    write_json(
-        right_root / "artifacts_index.json",
-        {
-            "schema_version": 1,
-            "artifacts": [
-                {
-                    "artifact_id": right_artifact,
-                    "path": "data.csv",
-                    "artifact_type": "raw_data",
-                    "step": "fixture",
-                    "sha256": sha256_file(right_path),
-                    "inputs": [],
-                }
-            ],
-        },
-    )
-    right_node = Node(
-        id="stage:source",
-        kind=NodeKind.DATASET_STAGE,
-        display_label="Right source",
-        created_at="2026-07-15T00:00:00+00:00",
-        parent_stage_id=None,
-        branch_id="main",
-        payload_ref="data.csv",
-        summary="right source",
-        stage=Stage.SOURCE,
-    )
-    GraphStore(project / "runs").write(
-        Graph(
-            schema_version=3,
-            run_id=right_run,
-            nodes={right_node.id: right_node},
-            edges={},
-            branches={"main": BranchRef("main", None, (right_node.id,))},
-        )
+    write_source_run(
+        project, right_run, pd.DataFrame({"id": ids, "group": ["control" if value % 2 else "treated" for value in ids]}),
+        right_artifact, label="Right source", summary="right source",
     )
 
     merge = DataTransformSpecV1(
@@ -418,264 +491,29 @@ def test_data_node_can_start_a_real_ols_run_with_cross_run_lineage(tmp_path: Pat
     assert any(node.kind == NodeKind.MODEL for node in graph.nodes.values())
 
 
-def test_append_rejects_incompatible_schema_under_explicit_policy(tmp_path: Path) -> None:
-    project, run_id, artifact_id = _source_project(
-        tmp_path,
-        pd.DataFrame({"id": [1, 2], "value": [10, 20]}),
-    )
-    right_run = "run_append_right"
-    right_root = project / "runs" / right_run
-    right_root.mkdir()
-    right_path = right_root / "data.csv"
-    pd.DataFrame({"id": [3], "other": [30]}).to_csv(right_path, index=False)
-    right_artifact = "append_right_data"
-    write_json(
-        right_root / "artifacts_index.json",
-        {
-            "schema_version": 1,
-            "artifacts": [
-                {
-                    "artifact_id": right_artifact,
-                    "path": "data.csv",
-                    "artifact_type": "raw_data",
-                    "step": "fixture",
-                    "sha256": sha256_file(right_path),
-                    "inputs": [],
-                }
-            ],
-        },
-    )
-    right_node = Node(
-        id="stage:source",
-        kind=NodeKind.DATASET_STAGE,
-        display_label="Append right source",
-        created_at="2026-07-15T00:00:00+00:00",
-        parent_stage_id=None,
-        branch_id="main",
-        payload_ref="data.csv",
-        summary="append right source",
-        stage=Stage.SOURCE,
-    )
-    GraphStore(project / "runs").write(
-        Graph(
-            schema_version=3,
-            run_id=right_run,
-            nodes={right_node.id: right_node},
-            edges={},
-            branches={"main": BranchRef("main", None, (right_node.id,))},
-        )
-    )
-
-    spec = DataTransformSpecV1(
-        source_run_id=run_id,
-        source_node_id="stage:source",
-        source_artifact_id=artifact_id,
-        operation="append",
-        parameters={
-            "schema_policy": "exact",
-            "row_growth_policy": {"max_rows": 10},
-        },
-        secondary_run_id=right_run,
-        secondary_node_id="stage:source",
-        secondary_artifact_id=right_artifact,
-    )
-    with pytest.raises(DataColumnCastValidationError, match="DATA_APPEND_SCHEMA_INCOMPATIBLE"):
-        preview_data_transform(project, spec)
-
-
-def test_append_rejects_row_growth_under_explicit_policy(tmp_path: Path) -> None:
-    project, run_id, artifact_id = _source_project(
-        tmp_path,
-        pd.DataFrame({"id": [1, 2], "value": [10, 20]}),
-    )
-    right_run = "run_append_growth_right"
-    right_root = project / "runs" / right_run
-    right_root.mkdir()
-    right_path = right_root / "data.csv"
-    pd.DataFrame({"id": [3, 4, 5], "value": [30, 40, 50]}).to_csv(right_path, index=False)
-    right_artifact = "append_growth_right_data"
-    write_json(
-        right_root / "artifacts_index.json",
-        {
-            "schema_version": 1,
-            "artifacts": [
-                {
-                    "artifact_id": right_artifact,
-                    "path": "data.csv",
-                    "artifact_type": "raw_data",
-                    "step": "fixture",
-                    "sha256": sha256_file(right_path),
-                    "inputs": [],
-                }
-            ],
-        },
-    )
-    right_node = Node(
-        id="stage:source",
-        kind=NodeKind.DATASET_STAGE,
-        display_label="Append growth right source",
-        created_at="2026-07-15T00:00:00+00:00",
-        parent_stage_id=None,
-        branch_id="main",
-        payload_ref="data.csv",
-        summary="append growth right source",
-        stage=Stage.SOURCE,
-    )
-    GraphStore(project / "runs").write(
-        Graph(
-            schema_version=3,
-            run_id=right_run,
-            nodes={right_node.id: right_node},
-            edges={},
-            branches={"main": BranchRef("main", None, (right_node.id,))},
-        )
-    )
-
-    spec = DataTransformSpecV1(
-        source_run_id=run_id,
-        source_node_id="stage:source",
-        source_artifact_id=artifact_id,
-        operation="append",
-        parameters={
-            "schema_policy": "exact",
-            "row_growth_policy": {"max_rows": 4},
-        },
-        secondary_run_id=right_run,
-        secondary_node_id="stage:source",
-        secondary_artifact_id=right_artifact,
-    )
-    with pytest.raises(DataColumnCastValidationError, match="DATA_APPEND_ROW_GROWTH_BLOCKED"):
-        preview_data_transform(project, spec)
-
-
-def test_merge_enforces_nested_growth_policy_after_how_is_selected(tmp_path: Path) -> None:
-    project, run_id, artifact_id = _source_project(
-        tmp_path,
-        pd.DataFrame({"id": [1, 2], "value": [10, 20]}),
-    )
-    right_run = "run_merge_growth_right"
-    right_root = project / "runs" / right_run
-    right_root.mkdir()
-    right_path = right_root / "data.csv"
-    pd.DataFrame({"id": [2, 3], "extra": [30, 40]}).to_csv(right_path, index=False)
-    right_artifact = "merge_growth_right_data"
-    write_json(
-        right_root / "artifacts_index.json",
-        {
-            "schema_version": 1,
-            "artifacts": [
-                {
-                    "artifact_id": right_artifact,
-                    "path": "data.csv",
-                    "artifact_type": "raw_data",
-                    "step": "fixture",
-                    "sha256": sha256_file(right_path),
-                    "inputs": [],
-                }
-            ],
-        },
-    )
-    right_node = Node(
-        id="stage:source",
-        kind=NodeKind.DATASET_STAGE,
-        display_label="Merge growth right source",
-        created_at="2026-07-15T00:00:00+00:00",
-        parent_stage_id=None,
-        branch_id="main",
-        payload_ref="data.csv",
-        summary="merge growth right source",
-        stage=Stage.SOURCE,
-    )
-    GraphStore(project / "runs").write(
-        Graph(
-            schema_version=3,
-            run_id=right_run,
-            nodes={right_node.id: right_node},
-            edges={},
-            branches={"main": BranchRef("main", None, (right_node.id,))},
-        )
-    )
-
-    spec = DataTransformSpecV1(
-        source_run_id=run_id,
-        source_node_id="stage:source",
-        source_artifact_id=artifact_id,
-        operation="merge",
-        parameters={
-            "keys": ["id"],
-            "how": "inner",
-            "growth_policy": {"max_rows": 0},
-        },
-        secondary_run_id=right_run,
-        secondary_node_id="stage:source",
-        secondary_artifact_id=right_artifact,
-    )
-    with pytest.raises(DataColumnCastValidationError, match="DATA_MERGE_ROW_EXPANSION_BLOCKED"):
-        preview_data_transform(project, spec)
-
-
-def test_merge_rejects_non_scalar_how_with_stable_validation_error(tmp_path: Path) -> None:
-    project, run_id, artifact_id = _source_project(
-        tmp_path,
-        pd.DataFrame({"id": [1], "value": [10]}),
-    )
-    right_run = "run_merge_invalid_how"
-    right_root = project / "runs" / right_run
-    right_root.mkdir()
-    right_path = right_root / "data.csv"
-    pd.DataFrame({"id": [1], "extra": [20]}).to_csv(right_path, index=False)
-    right_artifact = "merge_invalid_how_data"
-    write_json(
-        right_root / "artifacts_index.json",
-        {
-            "schema_version": 1,
-            "artifacts": [
-                {
-                    "artifact_id": right_artifact,
-                    "path": "data.csv",
-                    "artifact_type": "raw_data",
-                    "step": "fixture",
-                    "sha256": sha256_file(right_path),
-                    "inputs": [],
-                }
-            ],
-        },
-    )
-    right_node = Node(
-        id="stage:source",
-        kind=NodeKind.DATASET_STAGE,
-        display_label="Invalid how source",
-        created_at="2026-07-15T00:00:00+00:00",
-        parent_stage_id=None,
-        branch_id="main",
-        payload_ref="data.csv",
-        summary="invalid how source",
-        stage=Stage.SOURCE,
-    )
-    GraphStore(project / "runs").write(
-        Graph(
-            schema_version=3,
-            run_id=right_run,
-            nodes={right_node.id: right_node},
-            edges={},
-            branches={"main": BranchRef("main", None, (right_node.id,))},
-        )
-    )
-    spec = DataTransformSpecV1(
-        source_run_id=run_id,
-        source_node_id="stage:source",
-        source_artifact_id=artifact_id,
-        operation="merge",
-        parameters={
-            "keys": ["id"],
-            "how": ["inner"],
-            "growth_policy": {"max_rows": 10},
-        },
-        secondary_run_id=right_run,
-        secondary_node_id="stage:source",
-        secondary_artifact_id=right_artifact,
-    )
-    with pytest.raises(DataColumnCastValidationError, match="merge how must be"):
+@pytest.mark.parametrize("operation, key, label, left, right, params, error", [
+    ("append", "append_right", "Append right", {"id": [1, 2], "value": [10, 20]},
+     {"id": [3], "other": [30]},
+     {"schema_policy": "exact", "row_growth_policy": {"max_rows": 10}}, "DATA_APPEND_SCHEMA_INCOMPATIBLE"),
+    ("append", "append_growth_right", "Append growth right", {"id": [1, 2], "value": [10, 20]},
+     {"id": [3, 4, 5], "value": [30, 40, 50]},
+     {"schema_policy": "exact", "row_growth_policy": {"max_rows": 4}}, "DATA_APPEND_ROW_GROWTH_BLOCKED"),
+    ("merge", "merge_growth_right", "Merge growth right", {"id": [1, 2], "value": [10, 20]},
+     {"id": [2, 3], "extra": [30, 40]},
+     {"keys": ["id"], "how": "inner", "growth_policy": {"max_rows": 0}}, "DATA_MERGE_ROW_EXPANSION_BLOCKED"),
+    ("merge", "merge_invalid_how", "Invalid how", {"id": [1], "value": [10]},
+     {"id": [1], "extra": [20]},
+     {"keys": ["id"], "how": ["inner"], "growth_policy": {"max_rows": 10}}, "merge how must be"),
+])
+def test_two_source_policy_rejections(tmp_path, operation, key, label, left, right, params, error):
+    project, run, artifact = _source_project(tmp_path, pd.DataFrame(left))
+    right_run, right_artifact = "run_" + key, key + "_data"
+    write_source_run(project, right_run, pd.DataFrame(right), right_artifact,
+                     label=label + " source", summary=label.lower() + " source")
+    spec = DataTransformSpecV1(run, "stage:source", artifact, operation, params,
+                               secondary_run_id=right_run, secondary_node_id="stage:source",
+                               secondary_artifact_id=right_artifact)
+    with pytest.raises(DataColumnCastValidationError, match=error):
         preview_data_transform(project, spec)
 
 

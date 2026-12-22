@@ -1,3 +1,4 @@
+import { lessonFixture } from "../apiFixtures";
 import "@testing-library/jest-dom/vitest";
 
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -11,7 +12,7 @@ describe("DomainMemoryReviewQueue", () => {
     const onReview = vi.fn();
     render(
       <DomainMemoryReviewQueue
-        candidates={[{ candidate_id: "candidate-1", revision: 2, status: "needs_review", memory_kind: "workflow_lesson", compact_lesson: "Inspect the registered assumption.", source_summary_refs: ["binding-1"] }]}
+        candidates={[lessonFixture("candidate-1", 2, "Inspect the registered assumption.")]}
         onReview={onReview}
       />,
     );
@@ -24,7 +25,7 @@ describe("DomainMemoryReviewQueue", () => {
   it("does not present a proposed candidate as ready for user approval", () => {
     render(
       <DomainMemoryReviewQueue
-        candidates={[{ candidate_id: "candidate-proposed", revision: 1, status: "proposed", memory_kind: "workflow_lesson", compact_lesson: "Await independent readiness review.", source_summary_refs: ["binding-1"] }]}
+        candidates={[lessonFixture("candidate-proposed", 1, "Await independent readiness review.", "proposed")]}
         onReview={vi.fn()}
       />,
     );

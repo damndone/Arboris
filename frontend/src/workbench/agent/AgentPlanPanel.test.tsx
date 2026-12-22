@@ -1,3 +1,7 @@
+import {
+  changeField, clickButton, expectButton, expectDisabledButton,
+  expectNoText, expectText, getButton,
+} from "../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -13,36 +17,36 @@ beforeEach(() => { state.agent = {plan:plan(),planVersions:[{version:3,status:"d
   executionMode:"ask",setExecutionMode:vi.fn(),isSubmitting:false,sessionStatus:"idle",prompt:"new direction",queueTurnMessage:vi.fn().mockResolvedValue(undefined),sendPrompt:vi.fn(),continueTurn:vi.fn(),durableTurns:[]}; });
 it("keeps an old done label but does not count missing execution evidence as complete", () => {
   render(<AgentPlanPanel />);
-  expect(screen.getByText(/0\/2 completed steps/)).toBeInTheDocument();
-  expect(screen.getByText("done")).toBeInTheDocument();
-  expect(screen.getByText(/execution evidence is unavailable/i)).toBeInTheDocument();
+  expectText(/0\/2 completed steps/);
+  expectText("done");
+  expectText(/execution evidence is unavailable/i);
 });
 it("counts completion only when every declared operation has a server receipt", () => {
   state.agent.plan = {...plan(), steps: [
     {...plan().steps[0], completed_operation_ids: ["stat.describe"]}, plan().steps[1]]};
   render(<AgentPlanPanel />);
-  expect(screen.getByText(/1\/2 completed steps/)).toBeInTheDocument();
-  expect(screen.queryByText(/execution evidence is unavailable/i)).not.toBeInTheDocument();
+  expectText(/1\/2 completed steps/);
+  expectNoText(/execution evidence is unavailable/i);
 });
 it("shows partial execution coverage without completing the step", () => {
   state.agent.plan = {...plan(), steps: [
     {...plan().steps[0], status: "pending", operation_ids: ["stat.describe", "stat.test"],
       completed_operation_ids: ["stat.describe"]}, plan().steps[1]]};
   render(<AgentPlanPanel />);
-  expect(screen.getByText(/0\/2 completed steps/)).toBeInTheDocument();
-  expect(screen.getByText("Recorded operations: 1/2")).toBeInTheDocument();
+  expectText(/0\/2 completed steps/);
+  expectText("Recorded operations: 1/2");
 });
 it("counts each declared occurrence against one actual receipt", () => {
   state.agent.plan = {...plan(), steps: [
     {...plan().steps[0], operation_ids: ["data.recode", "data.recode"],
       completed_operation_ids: ["data.recode"]}, plan().steps[1]]};
   const view = render(<AgentPlanPanel />);
-  expect(screen.getByText(/0\/2 completed steps/)).toBeInTheDocument();
-  expect(screen.getByText("Recorded operations: 1/2")).toBeInTheDocument();
+  expectText(/0\/2 completed steps/);
+  expectText("Recorded operations: 1/2");
   state.agent.plan.steps[0].completed_operation_ids.push("data.recode");
   view.rerender(<AgentPlanPanel />);
-  expect(screen.getByText(/1\/2 completed steps/)).toBeInTheDocument();
-  expect(screen.getByText("Recorded operations: 2/2")).toBeInTheDocument();
+  expectText(/1\/2 completed steps/);
+  expectText("Recorded operations: 2/2");
 });
 it("keeps verified deliverables separate from failed or missing execution receipts", () => {
   state.agent.planVerification = {plan_id:"p1",plan_version:3,status:"partial",playbook_status:"requirements_met",
@@ -50,18 +54,18 @@ it("keeps verified deliverables separate from failed or missing execution receip
       requirements:[{id:"covariance",status:"verified",reason:"Registered alternate fit matches the approved request.",
         verified_artifacts:[{run_id:"run-a",artifact_id:"model-a"}]}],unbound_slots:[{criterion_index:0}]}};
   render(<AgentPlanPanel />);
-  expect(screen.getByText(/0\/2 completed steps/)).toBeInTheDocument();
+  expectText(/0\/2 completed steps/);
   expect(screen.getByRole("region",{name:"Deliverable verification"})).toHaveTextContent("Partial completion");
   expect(screen.getByRole("region",{name:"Deliverable verification"})).toHaveTextContent("Core analysis checks met");
-  expect(screen.getByText(/covariance · verified/)).toBeInTheDocument();
-  expect(screen.getByText(/Not bound: Report uncertainty/)).toBeInTheDocument();
-  expect(screen.getByText(/1 registered artifact/)).toBeInTheDocument();
+  expectText(/covariance · verified/);
+  expectText(/Not bound: Report uncertainty/);
+  expectText(/1 registered artifact/);
 });
 it("checks deliverables only on request and reports local verification failure", () => {
   state.agent.verifyPlan = vi.fn().mockResolvedValue(undefined);
   const view = render(<AgentPlanPanel />);
   expect(state.agent.verifyPlan).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button",{name:"Check deliverables"}));
+  clickButton("Check deliverables");
   expect(state.agent.verifyPlan).toHaveBeenCalledTimes(1);
   state.agent.planVerificationError = "Registered evidence could not be read.";
   view.rerender(<AgentPlanPanel />);
@@ -87,8 +91,8 @@ it("names a missing legacy plan definition rather than showing an empty requirem
       requirements:[{id:"",status:"unverified",reason:"No machine-checkable approved deliverable definitions were saved.",verified_artifacts:[]}],
       unbound_slots:[{criterion_index:0}]}};
   render(<AgentPlanPanel />);
-  expect(screen.getByText("Plan definitions · unverified")).toBeInTheDocument();
-  expect(screen.getByText(/Not bound: Report uncertainty/)).toBeInTheDocument();
+  expectText("Plan definitions · unverified");
+  expectText(/Not bound: Report uncertainty/);
 });
 it("observes plan-event to DOM latency separately from browser paint", () => {
   const view = render(<AgentPlanPanel />);
@@ -97,7 +101,7 @@ it("observes plan-event to DOM latency separately from browser paint", () => {
     const started = performance.now();
     state.agent.plan = { ...plan(), version: index + 4, question: `Recorded plan update ${index}` };
     view.rerender(<AgentPlanPanel />);
-    expect(screen.getByText(`Recorded plan update ${index}`)).toBeInTheDocument();
+    expectText(`Recorded plan update ${index}`);
     samples.push(performance.now() - started);
   }
   console.info("PLAN_DOM_LATENCY_MS", JSON.stringify(samples));
@@ -105,20 +109,20 @@ it("observes plan-event to DOM latency separately from browser paint", () => {
 });
 it("shows server states and dependencies; approves exactly the displayed version without continuing", () => {
   render(<AgentPlanPanel />);
-  expect(screen.getByText("Compare groups")).toBeInTheDocument();
-  expect(screen.getByText(/after a/)).toBeInTheDocument();
-  expect(screen.getByText("done")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button",{name:"Approve plan v3"}));
+  expectText("Compare groups");
+  expectText(/after a/);
+  expectText("done");
+  clickButton("Approve plan v3");
   expect(state.agent.approvePlan).toHaveBeenCalledWith(3);
   expect(state.agent.sendPrompt).not.toHaveBeenCalled();
   expect(state.agent.continueTurn).not.toHaveBeenCalled();
 });
 it("sends the version and editable envelope without step status", async () => {
   render(<AgentPlanPanel />);
-  fireEvent.click(screen.getByRole("button",{name:"Edit plan"}));
+  clickButton("Edit plan");
   fireEvent.change(screen.getByRole("textbox",{name:"Plan question"}),{target:{value:"Edited question"}});
   fireEvent.change(screen.getByRole("textbox",{name:"Step b title"}),{target:{value:"Edited title"}});
-  fireEvent.click(screen.getByRole("button",{name:"Save plan"}));
+  clickButton("Save plan");
   await waitFor(() => expect(state.agent.savePlan).toHaveBeenCalledWith({version:3,question:"Edited question",criteria:["Report uncertainty"],steps:[
     {step_id:"a",title:"Inspect",operation_ids:["stat.describe"],depends_on:[],expected_outputs:["summary"]},
     {step_id:"b",title:"Edited title",operation_ids:["stat.test"],depends_on:["a"],expected_outputs:[]}]}));
@@ -126,21 +130,21 @@ it("sends the version and editable envelope without step status", async () => {
 it("retains drafts on conflict and server refresh", async () => {
   state.agent.savePlan.mockRejectedValue(Object.assign(new Error("Plan changed; reload the current plan."),{status:409}));
   const view=render(<AgentPlanPanel />);
-  fireEvent.click(screen.getByRole("button",{name:"Edit plan"}));
+  clickButton("Edit plan");
   fireEvent.change(screen.getByRole("textbox",{name:"Plan question"}),{target:{value:"My draft"}});
-  fireEvent.click(screen.getByRole("button",{name:"Save plan"}));
+  clickButton("Save plan");
   expect(await screen.findByRole("alert")).toHaveTextContent(/reload/i);
-  fireEvent.click(screen.getByRole("button",{name:"Reload current plan"}));
+  clickButton("Reload current plan");
   state.agent.plan={...plan(),version:4,question:"Another edit"};view.rerender(<AgentPlanPanel />);
   expect(screen.getByRole("textbox",{name:"Plan question"})).toHaveValue("My draft");
   expect(state.agent.refreshPlan).toHaveBeenCalled();
 });
 it("requires explicit delivery selection during an active turn", () => {
   state.agent.isSubmitting=true;render(<AgentRunControls />);
-  expect(screen.getByRole("combobox",{name:"Agent execution mode"})).toBeDisabled();
-  expect(screen.getByRole("button",{name:"Send active-turn message"})).toBeDisabled();
+  expect(screen.getByRole("combobox",{name:"Agent execution mode"})).toBeEnabled();
+  expectDisabledButton("Send active-turn message");
   fireEvent.change(screen.getByRole("combobox",{name:"Active-turn message delivery"}),{target:{value:"steer"}});
-  fireEvent.click(screen.getByRole("button",{name:"Send active-turn message"}));
+  clickButton("Send active-turn message");
   expect(state.agent.queueTurnMessage).toHaveBeenCalledWith("steer","new direction");
   expect(state.agent.sendPrompt).not.toHaveBeenCalled();
 });
@@ -156,19 +160,19 @@ it("does not offer manual continuation for an idle session", () => {
 it("discards the local editor when moving to another session", () => {
   state.agent.sessionId="session-a";
   const view=render(<AgentPlanPanel />);
-  fireEvent.click(screen.getByRole("button",{name:"Edit plan"}));
+  clickButton("Edit plan");
   fireEvent.change(screen.getByRole("textbox",{name:"Plan question"}),{target:{value:"A draft"}});
   state.agent.sessionId="session-b";
   state.agent.plan={...plan(),plan_id:"b",question:"B question"};
   view.rerender(<AgentPlanPanel />);
   expect(screen.queryByRole("textbox",{name:"Plan question"})).not.toBeInTheDocument();
-  expect(screen.getByText("B question")).toBeInTheDocument();
+  expectText("B question");
   expect(state.agent.savePlan).not.toHaveBeenCalled();
 });
 it("shows approval failures without an unhandled rejection", async () => {
   state.agent.approvePlan.mockRejectedValue(new Error("Version changed"));
   render(<AgentPlanPanel />);
-  fireEvent.click(screen.getByRole("button",{name:"Approve plan v3"}));
+  clickButton("Approve plan v3");
   expect(await screen.findByRole("alert")).toHaveTextContent("Version changed");
 });
 
@@ -184,12 +188,12 @@ it("keeps preflight read-only and shows the exact blocked step before approval",
   });
   render(<AgentPlanPanel />);
   expect(state.agent.readPlanPreflight).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Check parameters" }));
+  clickButton("Check parameters");
   expect(await screen.findByText(/The source lacks column wage/)).toBeInTheDocument();
-  expect(screen.getByText(/source-run.*stage:cleaned.*cleaned_dataset/)).toBeInTheDocument();
-  expect(screen.getByText(/Fields: outcome/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Approve plan v3" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Approve and run plan v3" })).toBeDisabled();
+  expectText(/source-run.*stage:cleaned.*cleaned_dataset/);
+  expectText(/Fields: outcome/);
+  expectDisabledButton("Approve plan v3");
+  expectDisabledButton("Approve and run plan v3");
   expect(state.agent.approvePlan).not.toHaveBeenCalled();
   expect(state.agent.approveAndRunPlan).not.toHaveBeenCalled();
 });
@@ -201,13 +205,13 @@ it("shows deferred inputs and discards a check after the plan revision changes",
       checks: [{ level: "L1", status: "deferred", code: "UPSTREAM_NOT_READY", message: "Requires the output of Inspect." }] }],
   });
   const view = render(<AgentPlanPanel />);
-  fireEvent.click(screen.getByRole("button", { name: "Check parameters" }));
+  clickButton("Check parameters");
   expect(await screen.findByText(/Requires the output of Inspect/)).toBeInTheDocument();
-  expect(screen.getByText(/duration unknown/i)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Approve plan v3" })).toBeEnabled();
+  expectText(/duration unknown/i);
+  expect(getButton("Approve plan v3")).toBeEnabled();
   state.agent.plan = { ...plan(), version: 4 };
   view.rerender(<AgentPlanPanel />);
-  expect(screen.queryByText(/Requires the output of Inspect/)).not.toBeInTheDocument();
+  expectNoText(/Requires the output of Inspect/);
 });
 
 it("offers non-local running turn recovery and explains server ownership validation", () => {
@@ -216,9 +220,9 @@ it("offers non-local running turn recovery and explains server ownership validat
   state.agent.durableTurns=[{turn_id:"orphan",status:"running",requires_reconcile:false}];
   state.agent.resumeTurn=vi.fn().mockResolvedValue(undefined);
   render(<AgentRunControls />);
-  fireEvent.click(screen.getByRole("button",{name:"Resume original turn"}));
+  clickButton("Resume original turn");
   expect(state.agent.resumeTurn).toHaveBeenCalledWith("orphan");
-  expect(screen.getByText(/server verifies.*still running/i)).toBeInTheDocument();
+  expectText(/server verifies.*still running/i);
   expect(screen.queryByRole("button",{name:"Continue Agent"})).not.toBeInTheDocument();
 });
 it("hides recovery during a local submission", () => {
@@ -232,9 +236,9 @@ it("keeps edits made while an earlier draft save is pending without rebasing the
   let finishSave!: () => void;
   state.agent.savePlan.mockReturnValue(new Promise<void>(resolve => { finishSave=resolve; }));
   const view=render(<AgentPlanPanel />);
-  fireEvent.click(screen.getByRole("button",{name:"Edit plan"}));
+  clickButton("Edit plan");
   fireEvent.change(screen.getByRole("textbox",{name:"Plan question"}),{target:{value:"Submitted A"}});
-  fireEvent.click(screen.getByRole("button",{name:"Save plan"}));
+  clickButton("Save plan");
   state.agent.planBusy=true;view.rerender(<AgentPlanPanel />);
   fireEvent.change(screen.getByRole("textbox",{name:"Plan question"}),{target:{value:"Unsubmitted B"}});
   state.agent.plan={...plan(),version:4,question:"Submitted A"};
@@ -243,7 +247,7 @@ it("keeps edits made while an earlier draft save is pending without rebasing the
   view.rerender(<AgentPlanPanel />);
   expect(screen.getByRole("textbox",{name:"Plan question"})).toHaveValue("Unsubmitted B");
   expect(screen.getByText(/A newer plan is available/)).toHaveAttribute("role", "status");
-  expect(screen.getByRole("button",{name:"Save plan"})).toBeDisabled();
+  expectDisabledButton("Save plan");
   expect(state.agent.savePlan).toHaveBeenCalledTimes(1);
   expect(state.agent.savePlan).toHaveBeenCalledWith(expect.objectContaining({version:3,question:"Submitted A"}));
 });
@@ -252,8 +256,8 @@ it("offers a single explicit Auto approve-and-run action while retaining approva
   state.agent.executionMode="auto";
   state.agent.approveAndRunPlan=vi.fn().mockResolvedValue(undefined);
   render(<AgentPlanPanel />);
-  expect(screen.getByRole("button",{name:"Approve plan v3"})).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button",{name:"Approve and run plan v3"}));
+  expectButton("Approve plan v3");
+  clickButton("Approve and run plan v3");
   expect(state.agent.approveAndRunPlan).toHaveBeenCalledWith(3);
   expect(state.agent.approvePlan).not.toHaveBeenCalled();
   expect(state.agent.continueTurn).not.toHaveBeenCalled();
@@ -263,6 +267,84 @@ it("hides approve-and-run in Ask mode and while editing a draft", () => {
   const view=render(<AgentPlanPanel />);
   expect(screen.queryByRole("button",{name:/Approve and run/})).not.toBeInTheDocument();
   state.agent.executionMode="auto";view.rerender(<AgentPlanPanel />);
-  fireEvent.click(screen.getByRole("button",{name:"Edit plan"}));
+  clickButton("Edit plan");
   expect(screen.queryByRole("button",{name:/Approve and run/})).not.toBeInTheDocument();
+});
+
+it("names running and waiting steps on the collapsed plan and clocks only their bound confirmations", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-11-20T10:00:10Z"));
+    const ref = { proposal_id: "prop-a", revision: 2, fingerprint: "current" };
+    state.agent.plan = { ...plan(), steps: [
+      { ...plan().steps[0], status: "running", proposal_ref: ref },
+      { ...plan().steps[1], status: "awaiting", proposal_ref: { ...ref, revision: 1 } },
+    ] };
+    state.agent.proposals = [{ ...ref, confirmation: { ...ref, confirmed_at: "2026-11-20T10:00:00Z" } }];
+    const { container } = render(<AgentPlanPanel />);
+    const summary = container.querySelector("summary")!;
+    expect(summary).toHaveTextContent("Running: Inspect");
+    expect(summary).toHaveTextContent("Waiting: Compare");
+    expect(screen.getAllByText("10 s since confirmation")).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(2000));
+    expectText("12 s since confirmation");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shows the preflight estimate for the matching pending step in the timeline", async () => {
+  state.agent.readPlanPreflight = vi.fn().mockResolvedValue({
+    plan_id: "p1", plan_version: 3, status: "ready", can_approve: true,
+    steps: [{ step_id: "b", status: "ready", estimated_seconds: 18, checks: [] }],
+  });
+  const { container } = render(<AgentPlanPanel />);
+  clickButton("Check parameters");
+  await waitFor(() => expect(container.querySelector("li[data-status=pending]")).toHaveTextContent("Estimated run time: 18 s"));
+  expect(container.querySelector("li[data-status=unverified]")).not.toHaveTextContent("18 s");
+});
+
+it("reviews both causal outcomes and revises their contract without starting a model", async () => {
+  const target = { estimand: "ATT", outcome: "wage", treatment: "training" };
+  const second = { ...target, outcome: "hours" };
+  const source = { run_id: "survey-2019", artifact_id: "survey.csv", sha256: "a".repeat(64) };
+  const completion = { scope: "analysis", playbooks: ["did"], source, requirements: [], targets: [target, second] };
+  state.agent.plan = { ...plan(), completion };
+  const { container } = render(<AgentPlanPanel />);
+  const summary = container.querySelector("summary");
+  expect(summary).not.toHaveTextContent("ATT of training");
+  expect(summary).toHaveTextContent("Approve plan v3");
+  expect(screen.getByText("ATT of training on wage")).not.toBeVisible();
+  fireEvent.click(screen.getByText("Plan v3"));
+  expect(screen.getByText("ATT of training on wage")).toBeVisible();
+  expect(screen.getByText("ATT of training on hours")).toBeVisible();
+  const identity = screen.getByText("Source: survey.csv").closest("details")!;
+  expect(identity.open).toBe(false);
+  fireEvent.click(screen.getByText("Source: survey.csv"));
+  expect(identity).toHaveTextContent("Run: survey-2019");
+  expect(identity).toHaveTextContent(source.sha256);
+  clickButton("Edit plan");
+  changeField("Outcome 2", "wage");
+  expectDisabledButton("Save plan");
+  changeField("Outcome 2", "income");
+  clickButton("Save plan");
+  await waitFor(() => expect(state.agent.savePlan).toHaveBeenCalledWith(expect.objectContaining({
+    completion: { ...completion, targets: [target, { ...second, outcome: "income" }] },
+  })));
+  expect(state.agent.sendPrompt).not.toHaveBeenCalled();
+});
+
+it("adds the omitted outcome to a single-target plan and saves only the plural binding", async () => {
+  const single = { estimand: "ATT", outcome: "wage", treatment: "training" };
+  const source = { run_id: "sample", artifact_id: "data", sha256: "b".repeat(64) };
+  state.agent.plan = { ...plan(), completion: { scope: "question", playbooks: [], source, target: single } };
+  render(<AgentPlanPanel />);
+  clickButton("Edit plan");
+  clickButton("Add target");
+  expectDisabledButton("Save plan");
+  changeField("Outcome 2", "hours");
+  clickButton("Save plan");
+  await waitFor(() => expect(state.agent.savePlan).toHaveBeenCalledWith(expect.objectContaining({
+    completion: { scope: "question", playbooks: [], source, targets: [single, { ...single, outcome: "hours" }] },
+  })));
 });

@@ -7,11 +7,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ..artifacts import read_json
 from ..lineage.run_inputs import read_run_inputs
-from ..services.results_service import read_model_results, validate_result_contract
+from ..native_canonical import analysis_row_positions
+from ..services.results_service import read_verified_model_results, validate_result_contract
 from .contracts import SourceRunContract
 from .preflight import validate_source_contract
 
@@ -66,7 +68,7 @@ def _run_root(project_root: Path | str, run_id: str) -> Path:
 
 def _read_result(run_root: Path) -> dict[str, Any]:
     try:
-        results = read_model_results(run_root)
+        results = read_verified_model_results(run_root)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise AnalysisLoopSourceResolutionError(
             "source result artifacts cannot be read",
@@ -122,7 +124,7 @@ def resolve_analysis_loop_run(
 
     try:
         candidates = [
-            item for item in read_model_results(run_root) if item.get("model") == "ols"
+            item for item in read_verified_model_results(run_root) if item.get("model") == "ols"
         ]
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise AnalysisLoopSourceResolutionError(
@@ -158,12 +160,14 @@ def resolve_analysis_loop_run(
 
 
 def _read_source_contract(
-    project_root: Path | str, run_id: str,
+    project_root: Path | str, run_id: str, review=None,
 ) -> tuple[ResolvedAnalysisLoopRun, SourceRunContract]:
     run_root = _run_root(project_root, run_id)
+    if review and (review.root != run_root or review.run_id != run_id):
+        raise AnalysisLoopSourceResolutionError("Rerun source changed.", code="SOURCE_RUN_INVALID")
     try:
-        manifest = read_json(run_root / "run_manifest.json")
-        run_inputs = read_run_inputs(run_root)
+        manifest = review.manifest if review else read_json(run_root / "run_manifest.json")
+        run_inputs = review.inputs if review else read_run_inputs(run_root)
         result = _read_result(run_root)
     except AnalysisLoopSourceResolutionError:
         raise
@@ -280,6 +284,19 @@ def _model_input_path(run_root: Path, result: dict[str, Any]) -> tuple[str, Path
     return artifact_id, path
 
 
+def _source_refusal(run_id: str, validation) -> str:
+    """Name the failed source check, the values it found and, where the loop declares one, the fit it reads."""
+
+    found = ", ".join(f"{key} {value}" for key, value in sorted(validation.evidence.items()))
+    reads = {
+        "SOURCE_MODEL_UNSUPPORTED": "a completed ols fit",
+        "SOURCE_COVARIANCE_UNSUPPORTED": "an ols fit with covariance unadjusted; cluster_variable sets the clustering",
+    }.get(validation.code)
+    return (validation.code + (f" (run {run_id}: {found})" if found else "")
+            + (f". The analysis loop reads {reads}; fit that as its source, or read run {run_id}'s own results"
+               if reads else ""))
+
+
 def resolve_analysis_loop_inputs(
     project_root: Path | str,
     *,
@@ -298,6 +315,7 @@ def resolve_analysis_loop_source(
     *,
     run_id: str,
     cluster_variable: str,
+    review=None,
 ) -> tuple[ResolvedAnalysisLoopInputs, ResolvedAnalysisLoopRun]:
     """Resolve cluster inputs and terminal source facts from one result read."""
 
@@ -306,7 +324,7 @@ def resolve_analysis_loop_source(
             "cluster_variable must be a non-empty exact string",
             code="CLUSTER_VARIABLE_REQUIRED",
         )
-    source_run, source = _read_source_contract(project_root, run_id)
+    source_run, source = _read_source_contract(project_root, run_id, review)
     assert source_run.result is not None  # Source resolution requires a validated result.
     artifact_id, path = _model_input_path(source_run.run_root, source_run.result)
     try:
@@ -333,28 +351,22 @@ def resolve_analysis_loop_source(
     validation = validate_source_contract(source)
     if not validation.valid:
         raise AnalysisLoopSourceResolutionError(
-            "source run does not satisfy the OLS golden-flow contract",
+            "source run does not satisfy the OLS golden-flow contract: " + _source_refusal(run_id, validation),
             code=validation.code,
         )
-    positions: list[int] = []
-    by_id = {str(index): position for position, index in enumerate(frame.index)}
-    for row_id in source.analysis_row_ids:
-        if row_id in by_id:
-            positions.append(by_id[row_id])
-            continue
-        if row_id.startswith("position:"):
-            try:
-                position = int(row_id.removeprefix("position:"))
-            except ValueError:
-                position = -1
-            if 0 <= position < len(frame):
-                positions.append(position)
-                continue
+    positions = analysis_row_positions(
+        frame.index, source.analysis_row_ids, len(source.analysis_row_ids), allow_positional=True,
+    )
+    if positions is None:
         raise AnalysisLoopSourceResolutionError(
             "source analysis row IDs cannot be aligned to the model input artifact",
             code="SOURCE_ANALYSIS_ROWS_UNRESOLVED",
         )
-    values = tuple(frame.iloc[positions][cluster_variable].tolist())
+    clusters = frame[cluster_variable].iloc[positions]
+    if isinstance(clusters.dtype, (np.dtype, pd.StringDtype)):
+        values = tuple(clusters)
+    else:
+        values = tuple(clusters.tolist())
     if len(values) != len(source.analysis_row_ids):
         raise AnalysisLoopSourceResolutionError(
             "cluster vector is not aligned to the source analysis rows",

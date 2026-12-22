@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping
 
-from ..capability_factory.contracts import _content_digest, _freeze, _text
+from ..capability_factory.contracts import _content_digest, _text
 from .contracts import ResourceBudget
 
 

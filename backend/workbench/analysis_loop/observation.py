@@ -241,6 +241,7 @@ def build_and_store_analysis_loop_packets(
     compare = compare_store.build_packet(
         logical_key=candidate.logical_key,
         builder=lambda: candidate,
+        recheck=True,
     )
     return AnalysisLoopPacketObservation(
         validation=validation,

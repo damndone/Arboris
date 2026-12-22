@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -142,7 +142,7 @@ describe("DataView on a run that is still running", () => {
     renderView();
     expect(await screen.findByTestId("data-view-running")).toBeTruthy();
     expect(api.listDatasets).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1600);
+    await act(() => vi.advanceTimersByTimeAsync(1600));
     expect(await screen.findByTestId("data-grid")).toBeTruthy();
     expect(api.listDatasets).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
@@ -150,6 +150,27 @@ describe("DataView on a run that is still running", () => {
 });
 
 describe("DataView switching to a new, running run", () => {
+  it("hides data from the previous project even if the new project uses the same run id", async () => {
+    const { rerender } = render(<DataView projectRoot="/one" runId="r1" />);
+    await screen.findByTestId("data-grid");
+    fetchRunDetail.mockResolvedValue({ status: "running" });
+    rerender(<DataView projectRoot="/two" runId="r1" />);
+    await screen.findByTestId("data-view-running");
+    expect(screen.queryByTestId("data-grid")).toBeNull();
+    expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
+    expect(api.listDatasets).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops polling an incomplete run without offering an export", async () => {
+    fetchRunDetail.mockResolvedValue({ status: "PERSISTENCE_INCOMPLETE" });
+    renderView();
+    await waitFor(() => expect(fetchRunDetail).toHaveBeenCalled());
+    expect(screen.getByRole("alert")).toHaveTextContent(/incomplete/i);
+    expect(screen.queryByTestId("data-view-running")).toBeNull();
+    expect(api.listDatasets).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
+  });
+
   it("does not request the new run's data before it finishes", async () => {
     api.saveMetadata.mockResolvedValue({ source_run_id: "r1", run_id: "r2", status: "running" });
     fetchRunDetail.mockImplementation(async (_root: string, runId: string) => ({
@@ -172,6 +193,7 @@ describe("DataView switching to a new, running run", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review changes (1)" }));
     fireEvent.click(screen.getByRole("button", { name: "Save as new run" }));
     expect(await screen.findByTestId("data-view-running")).toBeTruthy();
+    expect(screen.queryByLabelText("Label of region")).toBeNull();
     const requestedRuns = [...api.listDatasets.mock.calls, ...api.fetchDatasetVariables.mock.calls].map((call) => call[1]);
     expect(requestedRuns).not.toContain("r2");
   });

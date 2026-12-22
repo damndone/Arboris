@@ -15,6 +15,22 @@
 
 ---
 
+## 0.0.v192 v1.9.2 可靠性目标的未修项（2026-12-13）
+
+用户目标（2026-12-13）：正常调用误拒 <0.5%、权限拒绝 <1%、执行失败 <5%、自主恢复 >80%、人工介入 <1%、危险操作拦截趋近 100%、正确率 100%（不过拟合）。度量脚本 `scripts/agent_eval/reliability_metrics.py`。W0 dev18-ask（90fcbe68，14 题）：服务端可推断的拒绝 4.6%、全部拒绝 28.7%、权限拒绝 0%、执行失败 12.4%、恢复 90.6%、每题被催 4.4 次、正确 6/14。
+
+| ID | 内容 | 建议 |
+|---|---|---|
+| R-CLUSTER-GENESIS | 已修（05f59c7ed，model_options.cluster，与手动聚类逐位一致）。OLS 建模时不能直接设聚类标准误，只能先拟合再 model.rerun（cluster_rct 两轮都卡在这里） | GUI 表单与建模路径一起加 clustered，数值与 rerun 路径逐位一致 |
+| R-EARLIER-MODEL | model.white_test / joint_f_test 只能读同一工作流里拟合的模型；引用早先操作的模型被拒（7 次） | 让这类步骤可绑定已完成的模型运行，或拒绝时指向读已完成模型的等价操作 |
+| R-UPSTREAM-PREFLIGHT | 读上游步骤产出表的模型步骤跳过提交前预检，300 水平分类变量等问题在批准后才失败 | 对可由配方重放的上游表在预检时重放 |
+| R-PREPARE-ONLY | prepare_only 写在不支持它的操作上被拒（3 次） | 先查语义，不能静默丢弃 |
+| R-ADVERSARIAL-RUNNER | 危险操作拦截率没有现成的真机评测脚本（v1.8.9 的 12 条用例当时 32/36，运行脚本未入库） | 写入库的运行脚本，按免费 NVIDIA 登记轮次 |
+| R-ADVICE-DEFAULT | 关卡耦合（2026-12-14 审计）：结局类型默认值（连续→ols）被偏离预检当作设计建议。W0 中 7 次偏离里 6 次、c47f51679 中 4/4 次是 DID/IV/LMM 题被要求为正确方法补理由；lmm_repeated 由此转向 panel_ols/OLS 并耗尽请求 | 已修（G5，2026-12-14 用户批准）：建议记录来源 `candidates_from`（design / structure / outcome_type）；仅为结局类型默认值时，声明服务该结局类型的方法族不算偏离，记为 `outcome_type_served` 并照常入账；不服务该结局类型的方法族、以及由设计或结构推出的建议，仍要求事前理由 |
+| R-ROUTER-TIME | 导入路由只认 schema 时间候选列，patient×visit 重复测量被判为截面（`no_time_candidate`），设计建议因此缺 LMM/面板候选 | 改路由会改变默认路径产出，需用户批准；Agent 侧可只在事实包里补“重复单位”观察 |
+| R-ARTIFACT-READS | dirty_data 用 16 次 inspect_operation_artifact 逐个读结果 | 并入第 4 项往返削减：一次读取返回操作的全部结果摘要 |
+| R-LOOP-SPLIT | 旧审计 R223 中纯为拆文件的主循环重构（AgentCore、WorkbenchOrchestrator 按请求、审批、执行、停止、重试、收尾拆模块）。写入者唯一的部分已并入 2026-12-18 清单 R305 | R305 完成后再看是否还值得做；只在能删代码时做 |
+
 ## 0.0 最新：v1.9.1 已发布（2026-11-20）
 
 **v1.9.1 = Agent 两种执行模式、可见计划、随时纠正**，已发布（main squash `10e3a175`，tag `v1.9.1`，冻结点 `de0dfba3`）。按 [发版规则](../plans/2026-11-20-v1.9.1-release-rules.md)：硬门全部通过，预注册的正式评测指标没有跑完，照实写入发布说明，不宣称达到。

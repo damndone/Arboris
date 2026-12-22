@@ -1,13 +1,12 @@
 import io
 import json
-import time
 import pandas as pd
 import pytest
-from unittest.mock import patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import RunRequests, captured_workflow, post_project, post_csv_run
 from workbench.api import app, _parse_json_str_array
 from workbench.artifacts import read_json
 
@@ -19,17 +18,12 @@ def _csv() -> bytes:
 
 def test_run_endpoint_forwards_new_params(tmp_path):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "demo").json()["project_root"]
 
     # Patch _run_workflow in run_service (the module where _bg_run now lives and
     # binds the name), so a positional swap in executor.submit(_bg_run, ...) is caught.
-    with patch(
-        "workbench.services.run_service._run_workflow",
-        return_value={"run_id": "r", "status": "succeeded"},
-    ) as m:
-        resp = client.post("/runs", data={
+    with captured_workflow() as m:
+        resp = post_csv_run(client, {
             "project_root": root, "mode": "auto", "model_type": "panel_ols",
             "y": "y", "x": "x",
             "entity_col": "firm", "time_col": "yr", "covariance": "robust",
@@ -42,12 +36,7 @@ def test_run_endpoint_forwards_new_params(tmp_path):
             "analysis_weight": "analytic",
             "sampling_weight": "sample",
             "model_options": "{}",
-        }, files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")})
-        # _bg_run runs on the executor thread — poll until _run_workflow is called.
-        for _ in range(100):
-            if m.call_args is not None:
-                break
-            time.sleep(0.05)
+        }, "d.csv", io.BytesIO(_csv()))
 
     assert resp.status_code == 200
     kw = m.call_args.kwargs
@@ -71,29 +60,16 @@ def test_run_endpoint_forwards_new_params(tmp_path):
 
 def test_run_endpoint_forwards_explicit_labels(tmp_path):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "labels"}
-    ).json()["project_root"]
-    with patch(
-        "workbench.services.run_service._run_workflow",
-        return_value={"run_id": "r", "status": "succeeded"},
-    ) as m:
-        resp = client.post(
-            "/runs",
-            data={
-                "project_root": root,
-                "mode": "auto",
-                "model_type": "ols",
-                "y": "y",
-                "x": "x",
-                "labels": '{"variable_labels":{"y":"Outcome"},"value_labels":{"x":{"0":"Control"}}}',
-            },
-            files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-        )
-        for _ in range(100):
-            if m.call_args is not None:
-                break
-            time.sleep(0.05)
+    root = post_project(client, tmp_path, "labels").json()["project_root"]
+    with captured_workflow() as m:
+        resp = post_csv_run(client, {
+            "project_root": root,
+            "mode": "auto",
+            "model_type": "ols",
+            "y": "y",
+            "x": "x",
+            "labels": '{"variable_labels":{"y":"Outcome"},"value_labels":{"x":{"0":"Control"}}}',
+        }, "d.csv", io.BytesIO(_csv()))
     assert resp.status_code == 200
     assert m.call_args.kwargs["labels"] == {
         "variable_labels": {"y": "Outcome"},
@@ -103,30 +79,22 @@ def test_run_endpoint_forwards_explicit_labels(tmp_path):
 
 def test_run_endpoint_rejects_invalid_labels_shape(tmp_path):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "invalid-labels"}
-    ).json()["project_root"]
-    response = client.post(
-        "/runs",
-        data={
-            "project_root": root,
-            "mode": "auto",
-            "model_type": "ols",
-            "y": "y",
-            "x": "x",
-            "labels": '{"unexpected":{}}',
-        },
-        files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-    )
+    root = post_project(client, tmp_path, "invalid-labels").json()["project_root"]
+    response = post_csv_run(client, {
+        "project_root": root,
+        "mode": "auto",
+        "model_type": "ols",
+        "y": "y",
+        "x": "x",
+        "labels": '{"unexpected":{}}',
+    }, "d.csv", io.BytesIO(_csv()))
     assert response.status_code == 422
     assert "INVALID_LABELS" in response.json()["detail"]
 
 
 def test_run_endpoint_executes_frequency_weight_in_ols_packet(tmp_path):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "weighted"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "weighted").json()["project_root"]
     frame = pd.DataFrame(
         {
             "y": [1.0 + 2.0 * index + (5.0 if index % 3 == 0 else 0.0) for index in range(36)],
@@ -134,28 +102,18 @@ def test_run_endpoint_executes_frequency_weight_in_ols_packet(tmp_path):
             "freq": [1.0 if index < 18 else 8.0 for index in range(36)],
         }
     )
-    response = client.post(
-        "/runs",
-        data={
-            "project_root": root,
-            "mode": "auto",
-            "model_type": "ols",
-            "y": "y",
-            "x": "x",
-            "frequency_weight": "freq",
-            "covariance": "unadjusted",
-        },
-        files={"file": ("weighted.csv", io.BytesIO(frame.to_csv(index=False).encode()), "text/csv")},
-    )
+    response = post_csv_run(client, {
+        "project_root": root,
+        "mode": "auto",
+        "model_type": "ols",
+        "y": "y",
+        "x": "x",
+        "frequency_weight": "freq",
+        "covariance": "unadjusted",
+    }, "weighted.csv", io.BytesIO(frame.to_csv(index=False).encode()))
     assert response.status_code == 200
     run_id = response.json()["run_id"]
-    terminal = None
-    for _ in range(100):
-        detail = client.get(f"/runs/{run_id}", params={"project_root": root}).json()
-        terminal = detail.get("status")
-        if terminal in {"completed", "failed", "blocked", "partial"}:
-            break
-        time.sleep(0.1)
+    terminal = RunRequests(client).wait(root, run_id)
     assert terminal == "completed"
     model = read_json(
         tmp_path / "weighted" / "runs" / run_id / "model_results" / "ols_1.json"
@@ -165,9 +123,7 @@ def test_run_endpoint_executes_frequency_weight_in_ols_packet(tmp_path):
 
 def test_run_endpoint_executes_analysis_weight_in_ols_packet_and_changes_estimate(tmp_path):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "analysis-weighted"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "analysis-weighted").json()["project_root"]
     frame = pd.DataFrame(
         {
             "y": [1.0 + 2.0 * index + (5.0 if index % 3 == 0 else 0.0) for index in range(36)],
@@ -187,20 +143,10 @@ def test_run_endpoint_executes_analysis_weight_in_ols_packet_and_changes_estimat
         }
         if weighted:
             data["analysis_weight"] = "analysis"
-        response = client.post(
-            "/runs",
-            data=data,
-            files={"file": ("analysis.csv", io.BytesIO(frame.to_csv(index=False).encode()), "text/csv")},
-        )
+        response = post_csv_run(client, data, "analysis.csv", io.BytesIO(frame.to_csv(index=False).encode()))
         assert response.status_code == 200
         run_id = response.json()["run_id"]
-        terminal = None
-        for _ in range(100):
-            detail = client.get(f"/runs/{run_id}", params={"project_root": root}).json()
-            terminal = detail.get("status")
-            if terminal in {"completed", "failed", "blocked", "partial"}:
-                break
-            time.sleep(0.1)
+        terminal = RunRequests(client).wait(root, run_id)
         assert terminal == "completed"
         return read_json(tmp_path / "analysis-weighted" / "runs" / run_id / "model_results" / "ols_1.json")
 
@@ -212,17 +158,12 @@ def test_run_endpoint_executes_analysis_weight_in_ols_packet_and_changes_estimat
 
 def test_run_endpoint_forwards_cs_params(tmp_path):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "demo").json()["project_root"]
 
     # Patch _run_workflow in run_service (the module where _bg_run now lives and
     # binds the name), so a positional swap in executor.submit(_bg_run, ...) is caught.
-    with patch(
-        "workbench.services.run_service._run_workflow",
-        return_value={"run_id": "r", "status": "succeeded"},
-    ) as m:
-        resp = client.post("/runs", data={
+    with captured_workflow() as m:
+        resp = post_csv_run(client, {
             "project_root": root, "mode": "auto", "model_type": "cs_did",
             "y": "y", "x": "x",
             "entity_col": "firm", "time_col": "yr",
@@ -230,12 +171,7 @@ def test_run_endpoint_forwards_cs_params(tmp_path):
             "cs_control_group": "never", "cs_est_method": "dr",
             "cs_base_period": "varying", "cs_cluster_var": "firm",
             "cs_anticipation": "1",
-        }, files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")})
-        # _bg_run runs on the executor thread — poll until _run_workflow is called.
-        for _ in range(100):
-            if m.call_args is not None:
-                break
-            time.sleep(0.05)
+        }, "d.csv", io.BytesIO(_csv()))
 
     assert resp.status_code == 200
     kw = m.call_args.kwargs
@@ -278,9 +214,7 @@ def test_parse_json_str_array_malformed_json_raises_422():
 
 def test_run_endpoint_rejects_non_array_iv_endog(tmp_path):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "demo").json()["project_root"]
 
     resp = client.post("/runs", data={
         "project_root": root, "mode": "auto", "model_type": "iv_2sls",
@@ -292,23 +226,14 @@ def test_run_endpoint_rejects_non_array_iv_endog(tmp_path):
 
 def test_run_endpoint_accepts_valid_iv_endog(tmp_path):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
+    root = post_project(client, tmp_path, "demo").json()["project_root"]
 
-    with patch(
-        "workbench.services.run_service._run_workflow",
-        return_value={"run_id": "r", "status": "succeeded"},
-    ) as m:
-        resp = client.post("/runs", data={
+    with captured_workflow() as m:
+        resp = post_csv_run(client, {
             "project_root": root, "mode": "auto", "model_type": "iv_2sls",
             "y": "y", "x": "x",
             "iv_endog": '["educ"]', "iv_instruments": '["dist"]',
-        }, files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")})
-        for _ in range(100):
-            if m.call_args is not None:
-                break
-            time.sleep(0.05)
+        }, "d.csv", io.BytesIO(_csv()))
 
     assert resp.status_code == 200
     kw = m.call_args.kwargs
@@ -326,88 +251,26 @@ def test_run_endpoint_accepts_valid_iv_endog(tmp_path):
 # run_workflow tests already support x=[]).
 
 
-def _submit_x(client, root, x_value: str | None, model_type: str = "panel_ols"):
-    data = {
-        "project_root": root, "mode": "auto", "model_type": model_type,
-        "y": "y", "entity_col": "firm", "time_col": "yr",
-    }
-    if x_value is not None:
-        data["x"] = x_value
-    with patch(
-        "workbench.services.run_service._run_workflow",
-        return_value={"run_id": "r", "status": "succeeded"},
-    ) as m:
-        resp = client.post("/runs", data=data,
-                           files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")})
-        for _ in range(100):
-            if m.call_args is not None or resp.status_code != 200:
-                break
-            time.sleep(0.05)
-    return resp, m
-
-
-def test_run_endpoint_accepts_json_array_x(tmp_path):
+@pytest.mark.parametrize(("x", "expected"), [
+    ('["x"]', ["x"]), ("[]", []), (None, []), ('["a"', None), ("[1, 2]", None),
+], ids=["json", "empty", "omitted", "malformed", "non-string"])
+def test_run_endpoint_column_selector(tmp_path, x, expected):
     client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
-    resp, m = _submit_x(client, root, '["x"]')
-    assert resp.status_code == 200
-    assert m.call_args.args[5] == ["x"]
-
-
-def test_run_endpoint_accepts_empty_json_array_x(tmp_path):
-    client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
-    resp, m = _submit_x(client, root, "[]")
-    assert resp.status_code == 200
-    assert m.call_args.args[5] == []
-
-
-def test_run_endpoint_accepts_omitted_x_for_did_families(tmp_path):
-    client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
-    resp, m = _submit_x(client, root, None)
-    assert resp.status_code == 200
-    assert m.call_args.args[5] == []
-
-
-def test_run_endpoint_rejects_malformed_json_x(tmp_path):
-    client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
-    resp, _ = _submit_x(client, root, '["a"')
-    assert resp.status_code == 422
-    assert "x" in str(resp.json()["detail"])
-
-
-def test_run_endpoint_rejects_non_string_json_x(tmp_path):
-    client = TestClient(app)
-    root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "demo"}
-    ).json()["project_root"]
-    resp, _ = _submit_x(client, root, "[1, 2]")
-    assert resp.status_code == 422
-
-
-def _wait_api_run_terminal(client: TestClient, project_root: str, run_id: str,
-                           deadline_s: float = 60.0) -> dict:
-    deadline = time.monotonic() + deadline_s
-    while time.monotonic() < deadline:
-        response = client.get(
-            f"/runs/{run_id}", params={"project_root": project_root}
-        )
-        assert response.status_code == 200, response.text
-        detail = response.json()
-        if detail.get("status") in {"completed", "failed", "blocked", "partial"}:
-            return detail
-        time.sleep(0.1)
-    raise TimeoutError(f"run {run_id} did not reach a terminal state")
+    root = post_project(client, tmp_path, "demo").json()["project_root"]
+    data = {"project_root": root, "mode": "auto", "model_type": "panel_ols",
+            "y": "y", "entity_col": "firm", "time_col": "yr"}
+    if x is not None:
+        data["x"] = x
+    with captured_workflow() as workflow:
+        response = post_csv_run(client, data, "d.csv", io.BytesIO(_csv()))
+    if expected is None:
+        assert response.status_code == 422
+        assert "x" in str(response.json()["detail"])
+        workflow.assert_not_called()
+    else:
+        assert response.status_code == 200
+        workflow.assert_called_once()
+        assert workflow.call_args.args[5] == expected
 
 
 def _prediction_artifact_ids(client: TestClient, project_root: str, run_id: str) -> list[str]:
@@ -454,14 +317,10 @@ def _submit_http_prediction(
     }
     if extra:
         data.update(extra)
-    response = client.post(
-        "/runs",
-        data=data,
-        files={"file": ("prediction.csv", io.BytesIO(upload), "text/csv")},
-    )
+    response = post_csv_run(client, data, "prediction.csv", io.BytesIO(upload))
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
-    detail = _wait_api_run_terminal(client, project_root, run_id)
+    detail = RunRequests(client).detail(project_root, run_id, deadline_s=60)
     artifact_ids = _prediction_artifact_ids(client, project_root, run_id)
     if "prediction_ridge_1" in artifact_ids:
         artifact_response = client.get(
@@ -477,12 +336,8 @@ def _submit_http_prediction(
 
 def test_http_prediction_frequency_weight_reaches_typed_packet_and_changes_metrics(tmp_path):
     client = TestClient(app)
-    plain_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "prediction-plain"}
-    ).json()["project_root"]
-    weighted_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "prediction-weighted"}
-    ).json()["project_root"]
+    plain_root = post_project(client, tmp_path, "prediction-plain").json()["project_root"]
+    weighted_root = post_project(client, tmp_path, "prediction-weighted").json()["project_root"]
     upload = _prediction_csv_with_frequency_weights()
 
     plain_run_id, plain_detail, plain_packet = _submit_http_prediction(
@@ -529,9 +384,7 @@ def _prediction_mice_csv() -> bytes:
 
 def test_http_prediction_mice_is_fold_local_and_persists_typed_packet(tmp_path):
     client = TestClient(app)
-    project_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "prediction-mice"}
-    ).json()["project_root"]
+    project_root = post_project(client, tmp_path, "prediction-mice").json()["project_root"]
     run_id, detail, packet = _submit_http_prediction(
         client,
         project_root,
@@ -572,9 +425,7 @@ def test_http_prediction_mice_full_table_bait_is_rejected_without_artifact(
         prediction_module, "run_prediction_model_v186", full_table_bait
     )
     client = TestClient(app)
-    project_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "prediction-mice-bait"}
-    ).json()["project_root"]
+    project_root = post_project(client, tmp_path, "prediction-mice-bait").json()["project_root"]
     run_id, detail, packet = _submit_http_prediction(
         client,
         project_root,
@@ -599,9 +450,7 @@ def test_http_prediction_mice_full_table_bait_is_rejected_without_artifact(
 
 def test_http_prediction_unsupported_weight_has_stable_error_and_no_artifact(tmp_path):
     client = TestClient(app)
-    project_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "prediction-analysis-weight"}
-    ).json()["project_root"]
+    project_root = post_project(client, tmp_path, "prediction-analysis-weight").json()["project_root"]
     upload = pd.DataFrame(
         {
             "y": [float(1 + 2 * index + (index % 4)) for index in range(48)],

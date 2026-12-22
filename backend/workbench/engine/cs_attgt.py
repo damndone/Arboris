@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 
+from ..data_v2 import borrow_design_columns, finite_labels, group_slices, group_variation
+
 
 class CSSpecError(ValueError):
     """CS_*-prefixed failure → structured MODEL_FIT_FAILED (v1.5.5.1 convention)."""
@@ -193,8 +195,26 @@ def cell_influence_function(cell: dict, *, est_method: str) -> np.ndarray:
     raise CSSpecError(f"CS_BAD_EST_METHOD: '{est_method}'")
 
 
+def _exact_periods(series, periods):
+    """Whether float cell keys retain the exact membership of sorted periods."""
+    if not periods or series.dtype not in (np.dtype(np.int64), np.dtype(np.float64)):
+        return False
+    if series.dtype.kind == "i":
+        return -(2**53) <= periods[0] and periods[-1] <= 2**53
+    return np.isfinite(periods[0]) and np.isfinite(periods[-1]) and not series.hasnans
+
+
+def period_positions(series, periods):
+    """Stable source positions for exact, nonmissing period keys."""
+    if not _exact_periods(series, periods):
+        return None
+    codes = pd.Index(periods).get_indexer(series)
+    positions, offsets = group_slices(codes, len(periods))
+    return {value: positions[offsets[i]:offsets[i + 1]] for i, value in enumerate(periods)}
+
+
 def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
-                anticipation, covariates, est_method):
+                anticipation, covariates, est_method, _cohort=None, _periods=None):
     """Sant'Anna-Zhao panel ATT for one (g,t) cell on sub-sample S(g,t).
     frame must carry the canonical `_did_cohort` column (float, NaN/inf = never-treated).
     Returns att + cell counts + the intermediates the influence-function task needs.
@@ -216,12 +236,17 @@ def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
         invalid early returns (empty cell, fully-trimmed side) set valid=False and
         OMIT all seven arrays.
     """
-    cohort = frame.groupby(entity)["_did_cohort"].first()
-    treated = set(cohort.index[cohort == g])
-    comp = set(cohort.index[comparison_mask(cohort, g=g, t=t, base_t=base_t,
-                                            control_group=control_group, anticipation=anticipation)])
-    keep = treated | comp
-    sub = frame[frame[entity].isin(keep) & frame[time].isin([t, base_t])]
+    cohort = frame.groupby(entity)["_did_cohort"].first() if _cohort is None else _cohort
+    treated = cohort == g
+    comp = comparison_mask(cohort, g=g, t=t, base_t=base_t,
+                           control_group=control_group, anticipation=anticipation)
+    keep = cohort.index[treated | comp]
+    if _periods is None:
+        sub = frame.loc[frame[entity].isin(keep) & frame[time].isin([t, base_t]), [entity, time, y]]
+    else:
+        positions = np.sort(np.concatenate((_periods[t], _periods[base_t])))
+        subset = frame.iloc[positions]
+        sub = subset.loc[subset[entity].isin(keep), [entity, time, y]]
     wide = sub.pivot_table(index=entity, columns=time, values=y)
     # v1.5.6 hardening — Fix #3: if neither required period survived the
     # complete-case pivot (e.g. an all-NaN outcome empties the cell), the
@@ -234,15 +259,15 @@ def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
     ok = wide[[t, base_t]].notna().all(axis=1)        # cell-level complete-case
     units = wide.index[ok].to_numpy()
     dY = (wide.loc[units, t] - wide.loc[units, base_t]).to_numpy()
-    D = np.array([u in treated for u in units], dtype=float)
+    D = treated.reindex(units, fill_value=False).to_numpy(dtype=float)
     if D.sum() == 0 or (1.0 - D).sum() == 0:
         return {"att": float("nan"), "n_treated": int(D.sum()),
                 "n_control": int((1 - D).sum()), "valid": False, "warning": "CS_EMPTY_CELL"}
     # covariates at the base period (pre-treatment, time-invariant in this design)
     X = np.ones((len(units), 1))
     if covariates:
-        base_rows = (frame[frame[time] == base_t].drop_duplicates(entity)
-                     .set_index(entity).loc[units, covariates].to_numpy(float))
+        base = frame[frame[time] == base_t] if _periods is None else frame.iloc[_periods[base_t]]
+        base_rows = base.drop_duplicates(entity).set_index(entity).loc[units, covariates].to_numpy(float)
         # v1.5.6 hardening round 2 — Fix #1: the cell complete-case must require the
         # base-period COVARIATE values be observed too (spec §3.9). A non-finite
         # covariate row otherwise reaches `sm.Logit(D, X)` and raises a statsmodels
@@ -316,6 +341,61 @@ def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
 CS_MAX_GK = 50_000_000   # G*K guard threshold
 
 
+def entity_positions(index, units):
+    """Resolve a complete subset, refusing to scatter unmatched rows into the last slot."""
+    if index.hasnans:
+        positions = {key: i for i, key in enumerate(index.to_numpy())}
+        return np.fromiter((positions[unit] for unit in units), dtype=np.intp, count=len(units))
+    indices = index.get_indexer(units)
+    if (indices < 0).any():
+        raise KeyError(units[indices < 0])
+    return indices
+
+
+def entity_cohorts(frame, entity):
+    """Return group-first cohorts plus reusable positions for constant nonmissing-key groups."""
+    cohort = frame["_did_cohort"]
+    profile = group_variation(frame[entity], cohort, sort=True)
+    if profile is not None and not profile[3].any():
+        levels, first, _, _ = profile
+        return cohort.iloc[first].set_axis(levels.rename(entity)), first
+    return frame.groupby(entity)["_did_cohort"].first(), None
+
+
+def entity_clusters(frame, entity, column, units, error_type, prefix, first=None):
+    """Resolve the first observed cluster label for each requested entity in IF order."""
+    if not column or column == entity:
+        return np.asarray(units)
+    if column not in frame.columns:
+        raise error_type(f"{prefix}_CLUSTER_COL_MISSING: '{column}' is not a column.")
+    try:
+        if first is None:
+            first = np.flatnonzero(~frame[entity].duplicated())
+        by_unit = frame[column].iloc[first].set_axis(pd.Index(frame[entity].iloc[first]))
+        labels = by_unit.loc[units]
+    except (KeyError, TypeError) as exc:
+        raise error_type(f"{prefix}_CLUSTER_COL_BAD: could not resolve cluster column '{column}': {exc}") from exc
+    if labels.isna().any():
+        raise error_type(f"{prefix}_CLUSTER_COL_NAN: cluster column has missing values.")
+    labels = labels.to_numpy().astype(str)
+    if not len(labels) or np.all(labels == labels[0]):
+        raise error_type(f"{prefix}_CLUSTER_SINGLE: need >= 2 clusters for cluster-robust SE.")
+    return labels
+
+
+def cohort_rows(cohort, units, *, float_keys=False):
+    """Return IF-aligned cohort rows and sorted counts excluding never-treated entities."""
+    values = cohort.to_numpy()
+    if values.dtype == np.float64:
+        rows, counts = finite_labels(values, replacement=0.0)
+        if not cohort.index.equals(pd.Index(units)):
+            rows = rows[entity_positions(cohort.index, units)]
+        return rows, {float(g): n for g, n in counts.items()} if float_keys else counts
+    rows = np.array([float(cohort.loc[u]) if np.isfinite(cohort.loc[u]) else 0.0 for u in units])
+    labels = sorted({float(g) if float_keys else g for g in values if np.isfinite(g)})
+    return rows, {g: int((cohort == g).sum()) for g in labels}
+
+
 def estimate_att_gt(norm, *, control_group, est_method, base_period,
                     anticipation, covariates, cluster_var) -> EffectEstimateBundle:
     """Assemble per-(g,t) ATT + influence functions into an EffectEstimateBundle.
@@ -323,51 +403,44 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
     full (G x K) entity-row matrix (zero outside the cell sub-sample), records
     self-describing cell_metadata + the applied sample_spec."""
     frame, entity, time, y = norm.frame, norm.entity, norm.time, norm.y
-    cohort = frame.groupby(entity)["_did_cohort"].first()
+    cohort, first = entity_cohorts(frame, entity)
     units_all = np.sort(cohort.index.to_numpy())                 # stable row order
 
     # Resolve per-entity cluster id (entity-default when cluster_var is falsy).
     # Single row convention: clustering lives ONLY here (aux["row_cluster"]); the
     # influence function stays entity-level everywhere downstream.
-    if cluster_var and cluster_var != entity:
-        if cluster_var not in frame.columns:
-            raise CSSpecError(f"CS_CLUSTER_COL_MISSING: '{cluster_var}' is not a column.")
-        try:
-            cl_by_unit = frame.drop_duplicates(entity).set_index(entity)[cluster_var]
-            cl = cl_by_unit.loc[units_all]
-        except (KeyError, TypeError) as exc:
-            raise CSSpecError(f"CS_CLUSTER_COL_BAD: could not resolve cluster column "
-                              f"'{cluster_var}': {exc}") from exc
-        if cl.isna().any():
-            raise CSSpecError("CS_CLUSTER_COL_NAN: cluster column has missing values.")
-        # Coerce to string ids so mixed/object dtype can't raise a bare TypeError in the
-        # downstream np.unique/sort (escapes the stage's ValueError handler otherwise).
-        # The cluster PARTITION is unchanged; only the id labels become strings.
-        cl = cl.to_numpy().astype(str)
-        if len(np.unique(cl)) < 2:
-            raise CSSpecError("CS_CLUSTER_SINGLE: need >= 2 clusters for cluster-robust SE.")
-        row_cluster = np.asarray(cl)
-    else:
-        # cluster_var falsy OR cluster_var == entity -> default entity clustering (identity)
-        row_cluster = np.asarray(units_all)
-    cohorts = sorted({c for c in cohort.to_numpy() if np.isfinite(c)})
+    # Coerce to string ids so mixed/object dtype can't raise a bare TypeError in the
+    # downstream np.unique/sort (escapes the stage's ValueError handler otherwise).
+    # The cluster PARTITION is unchanged; only the id labels become strings.
+    # cluster_var falsy OR cluster_var == entity -> default entity clustering (identity)
+    row_cluster = entity_clusters(frame, entity, cluster_var, units_all, CSSpecError, "CS", first)
+    del first
+    row_cohort, n_by_g = cohort_rows(cohort, units_all)
+    cohorts = list(n_by_g)
     periods = sorted(pd.to_numeric(frame[time]).unique())
 
     # enumerate cells (g,t): all treated cohorts x all periods with a valid base != t
     cells = []
+    period_keys = set(periods) if _exact_periods(frame[time], periods) else periods
     for g in cohorts:
         for t in periods:
             base_t = base_period_for(g=g, t=t, base_period=base_period, anticipation=anticipation)
-            if base_t == t or base_t not in periods or t not in periods:
+            if base_t == t or base_t not in period_keys:
                 continue
             cells.append((g, float(t), float(base_t)))
+    del period_keys
     K = len(cells)
     G = len(units_all)
     if G * max(K, 1) > CS_MAX_GK:
         raise CSSpecError(f"CS_PROBLEM_TOO_LARGE: G*K={G*K} exceeds {CS_MAX_GK}; "
                           "out-of-core IF is deferred (see spec).")
 
-    pos = {u: i for i, u in enumerate(units_all)}
+    indexed = period_positions(frame[time], periods) if K > 1 else None
+    if indexed is not None:
+        columns = list(dict.fromkeys((entity, time, y, *(covariates or ()))))
+        if frame.columns.is_unique and all(name in frame for name in columns):
+            frame = borrow_design_columns(frame, columns)
+    pos = pd.Index(units_all)
     estimates = np.full(K, np.nan)
     obs_if = np.zeros((G, K))                 # observation/unit-level IF (cluster=entity default)
     meta = []
@@ -376,7 +449,7 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
         cell = att_gt_cell(frame=frame, entity=entity, time=time, y=y, g=g, t=t,
                            base_t=base_t, control_group=control_group,
                            anticipation=anticipation, covariates=covariates,
-                           est_method=est_method)
+                           est_method=est_method, _cohort=cohort, _periods=indexed)
         rec = {"g": g, "t": t, "event_time": t - g, "estimand_type": "att_gt",
                "control_group_rule": control_group,
                "reference_period": reference_period(g=g, anticipation=anticipation),
@@ -393,8 +466,7 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
             # m$inffunc to ~1e-8). Scaling preserves the mean-zero property.
             n_cell = cell["n_treated"] + cell["n_control"]
             scale = G / n_cell
-            for u, val in zip(cell["_units"], inf):
-                obs_if[pos[u], k] = val * scale
+            obs_if[entity_positions(pos, cell["_units"]), k] = inf * scale
             ps_mins.append(float(np.min(cell["_ps"])))
             ps_maxs.append(float(np.max(cell["_ps"])))
         else:
@@ -411,7 +483,6 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
     cif = obs_if
     cluster_ids = np.unique(row_cluster)
 
-    n_by_g = {g: int((cohort == g).sum()) for g in cohorts}
     total_treated = sum(n_by_g.values())
     weights = {"n_g": n_by_g,
                "p_g": {g: n_by_g[g] / total_treated for g in cohorts} if total_treated else {}}
@@ -433,8 +504,6 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
                    "omitted_cells": omitted, "sample_spec": sample_spec}
     # Entity-aligned cohort vector (0 = never-treated) for the aggregation `wif`,
     # plus the cluster assignment of each entity row and the sampling-unit count N.
-    row_cohort = np.array([float(cohort.loc[u]) if np.isfinite(cohort.loc[u]) else 0.0
-                           for u in units_all], dtype=float)
     aux = {"n_total": int(G), "row_cohort": row_cohort, "row_cluster": row_cluster}
     return EffectEstimateBundle(estimates=estimates, influence_func=cif, aux=aux,
         cluster_ids=cluster_ids, cell_metadata=meta, weights=weights,

@@ -32,7 +32,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.2", "httpx>=0.27", "jsonschema>=4.0"]
+dev = ["pytest>=8.2", "httpx>=0.27", "jsonschema>=4.0", "mpmath>=1.4", "hypothesis>=6.170"]
 panel = ["linearmodels>=6"]
 ml = ["scikit-learn>=1.5"]
 imbalanced = ["imbalanced-learn>=0.12"]
@@ -49,8 +49,8 @@ where = ["backend"]
 workbench = ["agent/guides/*.md", "agent/builtin_skills/*/SKILL.md", "agent/builtin_skills/LICENSE", "agent/builtin_skills/NOTICE.md"]
 
 [tool.pytest.ini_options]
-pythonpath = ["backend", "."]
-testpaths = ["tests"]
+pythonpath = ["backend", ".", "scripts"]
+testpaths = ["tests", "evaluations/v1.9.2/statistical-claims/test_bank.py"]
 # tmp_path is scratch: evidence worth keeping is written to tests/fixtures or,
 # through tests/evidence_retention.py, to the ignored local/test-evidence (also
 # the last 3 runs per category, failed runs always kept). Keep the last 3

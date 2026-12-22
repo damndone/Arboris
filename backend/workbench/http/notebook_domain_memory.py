@@ -10,13 +10,13 @@ from typing import Any
 from fastapi import Request
 
 from ..canonical import canonical_json_v1
-from ..agent.context_compiler import NotebookPlanningContextV1
-from ..agent.notebook.memory_defaults import (
+from ..notebook.context import NotebookPlanningContextV1
+from ..notebook.memory_defaults import (
     DEFAULT_TARGET_CONTRACTS,
     DOMAIN_MEMORY_DEFAULT_VOCABULARY_VERSION,
 )
-from ..agent.recipe_contracts import RECIPE_CONTRACTS
-from ..agent.notebook import NotebookService
+from ..contracts.workflow.recipes import RECIPE_CONTRACTS
+from ..notebook import NotebookService
 from ..domain_memory.local_runtime import (
     LocalDomainMemoryRuntime,
     LocalDomainMemoryRuntimeError,
@@ -138,13 +138,8 @@ def _domain_memory_projection(
                 code="DOMAIN_MEMORY_UNAVAILABLE",
                 message="The local memory runtime is unavailable.",
             ) from error
-        # Default-off is intentionally invisible to planning. The absence of a
-        # projection means no memory participated; an enabled-but-empty library
-        # remains observable as a bounded empty projection.
         return result.to_context_projection()
     if provider is None:
-        # A legacy service object has no local preference authority. Do not let
-        # its mere presence implicitly turn memory on for every project.
         return None
     projection = provider(
         request=request,
@@ -210,9 +205,6 @@ def _registered_default_retrieval(
     advice from influencing the provider before a model is chosen.
     """
 
-    # A retrieval truncation hides a candidate value.  Keeping the visible
-    # entries would make a high-risk default depend on result ordering, so the
-    # exact Recipe path fails closed until the candidate set is complete.
     if any(
         omission.reason in _RECIPE_DEFAULT_SCAN_INCOMPLETE_REASONS
         for omission in result.omissions
@@ -247,19 +239,6 @@ def _registered_default_retrieval(
         outcome="used" if kept else "empty",
         reason="retrieved" if kept else "no_eligible_memory",
         entries=tuple(kept),
-    )
-
-
-def _recipe_default_retrieval(
-    result: DomainMemoryRetrieval,
-    *,
-    recipe_id: str,
-    target_refs: frozenset[str],
-) -> DomainMemoryRetrieval:
-    """Compatibility wrapper for Recipe-specific callers and tests."""
-
-    return _registered_default_retrieval(
-        result, model_type=recipe_id, target_refs=target_refs
     )
 
 
@@ -338,9 +317,6 @@ def _merge_recipe_default_retrievals(
             ).encode("utf-8")
         )
 
-    # A Recipe result is an atomic default candidate group.  Filling the
-    # global entry budget one entry at a time could hide a later conflicting
-    # target from the same Recipe, so admit the group whole or not at all.
     for result in recipe_results:
         group: list[Any] = []
         group_ids: set[tuple[str, int]] = set()
@@ -373,8 +349,6 @@ def _merge_recipe_default_retrievals(
         entries_with_origin.extend((entry, recipe_id) for entry in group)
         used_bytes += group_bytes
 
-    # Generic entries have no published Recipe-default target, so they cannot
-    # materialize a model setting and may use any remaining bounded slots.
     for entry in generic_result.entries:
         identity = (entry.memory_id, entry.revision)
         if identity in selected_ids or len(entries_with_origin) >= _DOMAIN_MEMORY_CONTEXT_MAX_ENTRIES:
@@ -407,12 +381,6 @@ def _merge_recipe_default_retrievals(
             preference_ref=generic_result.preference_ref,
         )
 
-    # ``LocalDomainMemoryRuntime`` budgets entry bytes, while this API projects
-    # an envelope that also contains identifiers/reasons for omitted entries.
-    # Enforce the real, complete context budget here.  Omission detail is
-    # discarded first; if entries must be removed, generic hints are weakest.
-    # Recipe defaults are removed as an entire Recipe group, never partially,
-    # so a byte budget cannot manufacture a false unambiguous default.
     while (
         len(canonical_json_v1(result().to_context_projection()).encode("utf-8"))
         > _DOMAIN_MEMORY_CONTEXT_MAX_BYTES
@@ -461,10 +429,3 @@ def _default_model_type_for_entry(entry: Any) -> str | None:
     if len(recipe_ids) != 1:
         return None
     return next(iter(recipe_ids))
-
-
-def _recipe_id_for_default_entry(entry: Any) -> str | None:
-    """Return a published Recipe id only for an exact Recipe default entry."""
-
-    model_type = _default_model_type_for_entry(entry)
-    return model_type if model_type in RECIPE_CONTRACTS else None

@@ -189,7 +189,7 @@ def test_budget_stop_keeps_session_and_actions_before_first_response(tmp_path, r
     (httpx.ReadTimeout("no response"), False),
     (httpx.RemoteProtocolError("dropped"), False),
 ])
-def test_only_a_request_that_never_left_releases_its_reservation(tmp_path, failure, released):
+def test_only_a_request_that_never_left_releases_its_reservation(tmp_path, failure, released, fail_connection):
     """The fix1 round froze on a ConnectError: no connection, so nothing could be billed."""
     api = budget_api()
     from agent_eval.recorder import _Tape, _RecordingTransport
@@ -197,10 +197,10 @@ def test_only_a_request_that_never_left_releases_its_reservation(tmp_path, failu
              "prompt_cache_miss_tokens": 5, "completion_tokens": 10}
     attempts = []
 
-    def handle(request):
+    async def handle(request):
         attempts.append(request)
         if len(attempts) == 1:
-            raise failure
+            await fail_connection(request, failure)
         return httpx.Response(200, json={"usage": usage})
 
     budget = api.RoundBudget(tmp_path / "budget.json", cap_cny="5", context_tokens=100)
@@ -335,23 +335,23 @@ def test_the_recorded_account_restriction_stops_before_a_second_request(tmp_path
     assert record['status'] == 403 and record['usage'] is None
 
 
-def test_an_unreachable_free_gateway_stops_the_round_at_once(tmp_path):
-    def refuse(request):
-        raise httpx.ConnectError("All connection attempts failed", request=request)
+def test_an_unreachable_free_gateway_stops_the_round_at_once(tmp_path, fail_connection):
+    async def refuse(request):
+        await fail_connection(request, httpx.ConnectError("All connection attempts failed", request=request))
     reason, guard, tape = _free_call(tmp_path, refuse)
     assert guard.stopped and "unreachable (ConnectError)" in reason and FREE_BASE in reason
     [record] = [json.loads(line) for line in tape.path.read_text().splitlines()]
     assert record["sent"] is False
 
 
-def test_a_paid_round_still_retries_a_connection_that_was_never_made(tmp_path):
+def test_a_paid_round_still_retries_a_connection_that_was_never_made(tmp_path, fail_connection):
     api = budget_api()
     from agent_eval.recorder import _Tape, _RecordingTransport
 
     budget = api.RoundBudget(tmp_path / "budget.json", cap_cny="5", context_tokens=100)
 
-    def refuse(request):
-        raise httpx.ConnectError("All connection attempts failed", request=request)
+    async def refuse(request):
+        await fail_connection(request, httpx.ConnectError("All connection attempts failed", request=request))
 
     async def scenario():
         transport = _RecordingTransport(_Tape(tmp_path / "tape.jsonl", "record"), httpx.MockTransport(refuse), budget=budget)
@@ -521,3 +521,49 @@ def test_a_compacted_tape_is_still_read_by_the_grader(tmp_path):
     line = json.dumps({"elapsed_s": 1.0, "usage": {"prompt_tokens": 7, "completion_tokens": 2}}) + "\n"
     path.with_name(path.name + ".gz").write_bytes(gzip.compress(line.encode()))
     assert usage_from_tape(path)["provider_calls"] == 1
+
+
+def test_the_grader_counts_rate_limited_and_failed_attempts_apart_from_answered_calls(tmp_path):
+    """User decision 2026-12-11: panel 80dc0464 held 145 HTTP 429 records the grader counted as provider calls."""
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path("scripts")))
+    from agent_eval_grade import usage_from_tape
+
+    path = tmp_path / "provider_tape.jsonl"
+    records = [{"status": 429, "elapsed_s": 2.0, "request_bytes": 9},
+               {"status": 200, "elapsed_s": 5.0, "request_bytes": 9, "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+               {"status": 0, "elapsed_s": 1.0}, {"status": 502, "elapsed_s": 1.0},
+               {"elapsed_s": 3.0, "request_bytes": 9, "usage": {"prompt_tokens": 5, "completion_tokens": 1}}]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records))
+    usage = usage_from_tape(path)
+    assert (usage["provider_calls"], usage["rate_limited_calls"], usage["failed_calls"]) == (2, 1, 2)
+    assert usage["prompt_tokens"] == 12 and usage["provider_seconds"] == 12.0
+
+
+def _runner_module(monkeypatch, model):
+    import importlib.util
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("agent_eval_run_paid_suite_test", Path(__file__).resolve().parents[1] / "scripts/agent_eval_run.py")
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    config = SimpleNamespace(model=model, base_url="https://api.deepseek.com", is_configured=lambda: True)
+    monkeypatch.setattr(module, "load_llm_config", lambda: config)
+    return module
+
+
+@pytest.mark.parametrize(("model", "suite", "approval", "message"), [
+    ("deepseek-flash", "external", "", "a paid QRData round needs --paid-approval"),
+    ("deepseek-pro", "external", "user asked 2026-12-17", "pinned to deepseek-flash development and QRData"),
+])
+def test_the_capped_paid_budget_runs_qrdata_only_on_deepseek_flash_with_the_users_words(tmp_path, monkeypatch, capsys,
+                                                                                        model, suite, approval, message):
+    module = _runner_module(monkeypatch, model)
+    argv = ["agent_eval_run.py", "--out", str(tmp_path / "round"), "--suite", suite,
+            "--round-budget-cny", "5", "--budget-ledger", str(tmp_path / "budget.json")]
+    monkeypatch.setattr(sys, "argv", argv + (["--paid-approval", approval] if approval else []))
+    with pytest.raises(SystemExit):
+        module.main()
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "budget.json").exists()

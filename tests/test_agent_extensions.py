@@ -7,6 +7,18 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from workbench.agent.extension_runtime import dispatch_hooks, query_external
+from workbench.agent.extensions import ExtensionError, ExtensionStore
+from workbench.api_errors import register_error_handlers
+from workbench.egress import (
+    authorize_local_artifact_export,
+    egress_project,
+    EgressPolicy,
+    EgressPolicyError,
+    REMOTE_DEFAULT_ALLOW,
+    save_policy,
+)
+
 
 def manifest():
     return {"schema": "arboris.extensions.v1", "tools": [{
@@ -24,7 +36,6 @@ def digest(value):
 
 
 def install(root, doc=None):
-    from workbench.agent.extensions import ExtensionStore
     doc = manifest() if doc is None else doc
     return ExtensionStore(root).admit(doc, expected_sha256=digest(doc), previous_sha256=None)
 
@@ -47,9 +58,6 @@ def test_http_admission_and_disable_are_human_control_only(tmp_path):
 
 
 def test_version_source_and_disable_are_enforced_before_transport(tmp_path, monkeypatch):
-    from workbench.agent.extension_runtime import query_external
-    from workbench.agent.extensions import ExtensionStore, ExtensionError
-    from workbench.egress import EgressPolicy, save_policy
     install(tmp_path)
     save_policy(tmp_path, EgressPolicy(providers={"external:paper-search": frozenset({"extension"})}))
     calls = []
@@ -71,8 +79,6 @@ def test_version_source_and_disable_are_enforced_before_transport(tmp_path, monk
 
 
 def test_remote_arguments_require_sharing_permission_before_transport(tmp_path, monkeypatch):
-    from workbench.agent.extension_runtime import query_external
-    from workbench.agent.extensions import ExtensionError
     install(tmp_path)
     monkeypatch.setattr("workbench.agent.extension_runtime.fetch_json", lambda *a: pytest.fail("external send before sharing approval"))
     with pytest.raises(ExtensionError, match="EGRESS"):
@@ -80,8 +86,6 @@ def test_remote_arguments_require_sharing_permission_before_transport(tmp_path, 
 
 
 def test_hooks_deny_exports_and_cannot_grant_authority_or_execute_text(tmp_path):
-    from workbench.agent.extension_runtime import dispatch_hooks
-    from workbench.agent.extensions import ExtensionError, ExtensionStore
     install(tmp_path)
     with pytest.raises(ExtensionError, match="HOOK_DENIED"):
         dispatch_hooks(tmp_path, "before_operation", {"operation_ids": ["script.export"]}, key="export-one")
@@ -95,7 +99,6 @@ def test_hooks_deny_exports_and_cannot_grant_authority_or_execute_text(tmp_path)
 
 @pytest.mark.parametrize("field,value", [("endpoint", "file:///etc/passwd"), ("endpoint", "http://127.0.0.1"), ("endpoint", "https://user:password@example.test/"), ("input_schema", {"$ref": "https://schema.example.test/remote"})])
 def test_manifest_rejects_unbounded_authority_at_admission(tmp_path, field, value):
-    from workbench.agent.extensions import ExtensionError
     doc = manifest(); doc["tools"][0][field] = value
     with pytest.raises(ExtensionError):
         install(tmp_path, doc)
@@ -105,9 +108,7 @@ def test_external_query_uses_manual_shared_approval_and_reuses_result(tmp_path, 
     import pandas as pd
     from tests.test_manual_operations import client as manual_client, _post, _confirm
     from tests.test_data_column_cast import _source_project
-    from workbench.egress import EgressPolicy, save_policy
     from fastapi import FastAPI
-    from workbench.api_errors import register_error_handlers
     from workbench.http.operation_routes import router
     root, run_id, artifact_id = _source_project(tmp_path, pd.DataFrame({"x": [1, 2, 3]}))
     app = FastAPI(); register_error_handlers(app); app.include_router(router)
@@ -134,8 +135,6 @@ def test_external_query_uses_manual_shared_approval_and_reuses_result(tmp_path, 
 
 
 def test_real_export_boundary_runs_hook_before_export(tmp_path):
-    from workbench.egress import authorize_local_artifact_export, EgressPolicyError
-    from workbench.agent.extensions import ExtensionStore
     doc = manifest(); doc["hooks"][0]["operation_ids"] = ["script.export"]
     install(tmp_path, doc)
     with pytest.raises(EgressPolicyError, match="HOOK_DENIED"):
@@ -149,7 +148,6 @@ def test_common_lifecycle_before_and_after_hooks(tmp_path):
     from tests.test_data_column_cast import _source_project
     from tests.test_manual_operations import _post, _explore
     from fastapi import FastAPI
-    from workbench.api_errors import register_error_handlers
     from workbench.http.operation_routes import router
     root, run_id, artifact_id = _source_project(tmp_path, pd.DataFrame({"x": [1, 2, 3]}))
     doc = manifest(); doc["hooks"] = [{"id": "observe-" + event.replace("_", "-"), "version": "1", "origin": "test:rule",
@@ -221,7 +219,6 @@ def test_external_operation_is_classified_for_disclosure():
 
 def test_nested_external_response_is_withheld_from_provider_wire(tmp_path, monkeypatch):
     from tests.test_egress import _send, _conversation, REMOTE
-    from workbench.egress import egress_project, save_policy, EgressPolicy, REMOTE_DEFAULT_ALLOW
     result = {"ok": True, "output": {"steps": [{"payload": {
         "protocol_version": "external-tool/v1", "content_role": "untrusted_data",
         "observations": {"data": {"title": "PRIVATE_EXTERNAL_EVIDENCE"}}}}]}}
@@ -236,7 +233,6 @@ def test_nested_external_response_is_withheld_from_provider_wire(tmp_path, monke
 
 def test_script_export_http_reports_hook_denial_as_policy_not_server_error(tmp_path, monkeypatch):
     from workbench.app import app
-    from workbench.egress import authorize_local_artifact_export
     doc = manifest(); doc["hooks"][0]["operation_ids"] = ["script.export"]
     install(tmp_path, doc)
     def export(root, *args, **kwargs):
@@ -255,7 +251,6 @@ def test_failed_operation_also_emits_after_operation_hook(tmp_path):
     from tests.test_data_column_cast import _source_project
     from tests.test_manual_operations import _post, _explore
     from fastapi import FastAPI
-    from workbench.api_errors import register_error_handlers
     from workbench.http.operation_routes import router
     root, run_id, artifact_id = _source_project(tmp_path, pd.DataFrame({"x": [1, 2, 3]}))
     doc = manifest(); doc["hooks"] = [{"id": "observe-failure", "version": "1", "origin": "test:rule",
@@ -265,7 +260,8 @@ def test_failed_operation_also_emits_after_operation_hook(tmp_path):
     client = TestClient(app)
     body = {"mode": "execute", "request_id": "hook-failure", "target": {
         "kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": artifact_id},
-        "steps": [{**_explore(), "spec": {"operation": "summarize_detail", "selected_columns": ["x"], "options": {"quantile_method": "invalid"}}}]}
+        "steps": [{**_explore(), "spec": {"operation": "tabulate", "selected_columns": ["x"], "options": {"frequency_weight": "x"},
+        "filters": [{"column": "x", "operator": "gt", "value": 100}]}}]}
     response = _post(client, root, body)
     assert response.json()["status"] == "failed", response.text
     [receipt] = list((root / "workbench").glob("extension-event-*.json"))
@@ -274,7 +270,6 @@ def test_failed_operation_also_emits_after_operation_hook(tmp_path):
 
 def test_hook_receipt_survives_interrupted_write_without_accepting_partial_json(tmp_path, monkeypatch):
     import os
-    from workbench.agent.extension_runtime import dispatch_hooks
     doc = manifest(); doc["hooks"][0].update(event="turn_end", action="record", operation_ids=[])
     install(tmp_path, doc)
     original = os.fdopen
@@ -292,3 +287,52 @@ def test_hook_receipt_survives_interrupted_write_without_accepting_partial_json(
     dispatch_hooks(tmp_path, "turn_end", {"status": "idle"}, key="original")
     [receipt] = list((tmp_path / "workbench").glob("extension-event-*.json"))
     assert json.loads(receipt.read_text())["key"] == "original"
+
+
+@pytest.mark.parametrize(("response", "expected"), [
+    (dict(status_code=200, headers={"content-type": "application/json"}, content=b'{"title": "ok"}'), {"title": "ok"}),
+    (dict(status_code=302, headers={"location": "https://elsewhere.test/"}), "EXTENSION_RESPONSE"),
+    (dict(status_code=200, headers={"content-type": "text/html"}, content=b"<html></html>"), "EXTENSION_RESPONSE"),
+    (dict(status_code=200, headers={"content-type": "application/json"}, content=b'{"title": "' + b"x" * 40_000 + b'"}'),
+     "EXTENSION_LIMIT"),
+    (dict(status_code=200, headers={"content-type": "application/json"}, content=b"not json"), "EXTENSION_TRANSPORT"),
+])
+def test_the_external_fetch_takes_one_json_answer_and_refuses_redirects_html_and_oversized_bodies(
+        monkeypatch, response, expected):
+    """fetch_json is the one network send; every other test replaces it, so its limits are checked here."""
+    import httpx
+
+    from workbench.agent import extension_runtime
+
+    seen = []
+
+    def answer(request):
+        seen.append(request)
+        return httpx.Response(**response)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(extension_runtime.httpx, "Client",
+                        lambda **kwargs: real_client(transport=httpx.MockTransport(answer), **kwargs))
+    tool = {"endpoint": "https://papers.example.test/search"}
+    if isinstance(expected, dict):
+        assert extension_runtime.fetch_json(tool, {"query": "教育回报"}) == expected
+    else:
+        with pytest.raises(extension_runtime.ExtensionError, match=expected):
+            extension_runtime.fetch_json(tool, {"query": "教育回报"})
+    [request] = seen
+    assert request.method == "GET" and json.loads(request.url.params["arguments"]) == {"query": "教育回报"}
+
+
+def test_the_external_fetch_maps_a_transport_failure_to_one_named_error(monkeypatch):
+    import httpx
+
+    from workbench.agent import extension_runtime
+
+    def fail(request):
+        raise httpx.ConnectError("unreachable", request=request)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(extension_runtime.httpx, "Client",
+                        lambda **kwargs: real_client(transport=httpx.MockTransport(fail), **kwargs))
+    with pytest.raises(extension_runtime.ExtensionError, match="EXTENSION_TRANSPORT"):
+        extension_runtime.fetch_json({"endpoint": "https://papers.example.test/search"}, {"query": "q"})

@@ -2,38 +2,21 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
-import math
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Literal, Mapping
-import pandas as pd
-from ..artifacts import (
-    register_artifact,
-    read_json,
-    sha256_file,
-    write_bytes_durable,
-    write_json,
-    write_text_durable,
-)
-from ..tabular_io import STATISTICAL_FORMATS, read_table
-from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
+from typing import Any, Literal, Mapping, get_args
 from ..predictive_research.contracts import FeatureRecipeV1
-from ..predictive_research.feature_recipe import apply_feature_recipe
 
 
 DataCastTarget = Literal["numeric", "string", "datetime"]
 
 
-ALLOWED_CAST_TARGETS = frozenset({"numeric", "string", "datetime"})
+ALLOWED_CAST_TARGETS = frozenset(get_args(DataCastTarget))
 
 
 DataCastOutputFormat = Literal["csv", "xlsx"]
 
 
-ALLOWED_OUTPUT_FORMATS = frozenset({"csv", "xlsx"})
+ALLOWED_OUTPUT_FORMATS = frozenset(get_args(DataCastOutputFormat))
 
 
 _SCHEMA_SIDECAR_SUFFIX = ".schema.json"
@@ -41,6 +24,79 @@ _SCHEMA_SIDECAR_SUFFIX = ".schema.json"
 
 class DataColumnCastValidationError(ValueError):
     """Raised when a typed cast cannot be resolved or safely previewed."""
+
+
+class StaleDataPreview(DataColumnCastValidationError):
+    def __init__(self, fresh):
+        super().__init__("data operation preview is stale")
+        self.fingerprint = fresh.fingerprint
+
+
+class BlockedDataPreview(DataColumnCastValidationError):
+    def __init__(self, fresh):
+        super().__init__("data operation preview is blocked")
+        self.preview = fresh
+
+
+@dataclass(frozen=True)
+class WorkflowInput:
+    """A workflow step has a pinned input digest and an execution key instead of a UI preview."""
+
+    sha256: str
+    execution_key: str
+    binding: Mapping[str, Any] = field(default_factory=dict)
+    root_input: bool = False
+
+    def check_sources(self, source, secondary=None) -> None:
+        if self.root_input and self.binding.get("schema_sha256") != source.schema_digest:
+            raise DataColumnCastValidationError("workflow source type schema changed")
+        pin = self.binding.get("secondary")
+        if pin is None:
+            return
+        if secondary is None or pin != {
+            "run_id": secondary.address[1], "node_ref": secondary.address[2], "artifact_id": secondary.address[3],
+            "sha256": secondary.digest, "schema_sha256": secondary.schema_digest,
+        }:
+            raise DataColumnCastValidationError("workflow secondary source or type schema changed")
+
+
+def require_data_preview(fresh, expected: str | WorkflowInput, source, secondary=None) -> str | None:
+    if isinstance(expected, WorkflowInput):
+        if not expected.execution_key or fresh.source_sha256 != expected.sha256:
+            raise DataColumnCastValidationError("workflow source artifact fingerprint changed")
+        expected.check_sources(source, secondary)
+    elif fresh.fingerprint != expected:
+        raise StaleDataPreview(fresh)
+    if getattr(fresh, "status", "ready") != "ready":
+        raise BlockedDataPreview(fresh)
+    return expected.execution_key if isinstance(expected, WorkflowInput) else None
+
+
+def validate_operation_source(spec) -> None:
+    for name in ("source_run_id", "source_node_id", "source_artifact_id"):
+        value = getattr(spec, name)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{name} must be a non-empty string")
+
+
+def source_binding(spec, operation_id: str | None = None) -> dict[str, str]:
+    return {
+        "operation_id": spec.operation_id if operation_id is None else operation_id,
+        "operation_version": spec.operation_version,
+        "source_run_id": spec.source_run_id,
+        "source_node_id": spec.source_node_id,
+        "source_artifact_id": spec.source_artifact_id,
+    }
+
+
+def _preview_state(preview) -> dict[str, Any]:
+    return {
+        "schema_fingerprint_before": preview.schema_fingerprint_before,
+        "schema_fingerprint_after": preview.schema_fingerprint_after,
+        "fingerprint": preview.fingerprint,
+        "downstream_invalidation": list(preview.downstream_invalidation),
+        "status": preview.status,
+    }
 
 
 @dataclass(frozen=True)
@@ -53,10 +109,7 @@ class FeatureRecipeOperationSpecV1:
     operation_version: str = "v1"
 
     def __post_init__(self) -> None:
-        for field_name in ("source_run_id", "source_node_id", "source_artifact_id"):
-            value = getattr(self, field_name)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{field_name} must be a non-empty string")
+        validate_operation_source(self)
         if not isinstance(self.recipe, FeatureRecipeV1):
             raise TypeError("recipe must be a FeatureRecipeV1")
         self.recipe.validate()
@@ -65,11 +118,7 @@ class FeatureRecipeOperationSpecV1:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "operation_id": self.operation_id,
-            "operation_version": self.operation_version,
-            "source_run_id": self.source_run_id,
-            "source_node_id": self.source_node_id,
-            "source_artifact_id": self.source_artifact_id,
+            **source_binding(self),
             "recipe": self.recipe.to_dict(),
         }
 
@@ -91,28 +140,19 @@ class FeatureRecipePreview:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "operation_id": self.spec.operation_id,
-            "operation_version": self.spec.operation_version,
-            "source_run_id": self.spec.source_run_id,
-            "source_node_id": self.spec.source_node_id,
-            "source_artifact_id": self.spec.source_artifact_id,
-            "recipe": self.spec.recipe.to_dict(),
+            **self.spec.to_dict(),
             "source_sha256": self.source_sha256,
             "row_count": self.row_count,
             "input_columns": list(self.input_columns),
             "output_columns": list(self.output_columns),
-            "schema_fingerprint_before": self.schema_fingerprint_before,
-            "schema_fingerprint_after": self.schema_fingerprint_after,
-            "fingerprint": self.fingerprint,
-            "downstream_invalidation": list(self.downstream_invalidation),
-            "status": self.status,
+            **_preview_state(self),
             "reason": self.reason,
             "next_step": self.next_step,
         }
 
 
 @dataclass(frozen=True)
-class FeatureRecipeEffect:
+class DataOperationEffect:
     execution_key: str
     artifact_id: str
     artifact_path: str
@@ -129,6 +169,11 @@ class FeatureRecipeEffect:
             "recipe_path": self.recipe_path,
             "child_node_id": self.child_node_id,
         }
+
+
+@dataclass(frozen=True)
+class FeatureRecipeEffect(DataOperationEffect):
+    pass
 
 
 PreviewStatus = Literal["ready", "blocked"]
@@ -201,28 +246,25 @@ class DataTransformSpecV1:
     operation_version: str = "v1"
 
     def __post_init__(self) -> None:
-        for field_name in ("source_run_id", "source_node_id", "source_artifact_id"):
-            value = getattr(self, field_name)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{field_name} must be a non-empty string")
-        allowed = allowed_data_transform_operations()
-        if self.operation not in allowed:
+        validate_operation_source(self)
+        from ..data_operation_registry import get_data_operation
+
+        declaration = get_data_operation(self.operation) if isinstance(self.operation, str) else None
+        if declaration is None or declaration.operation != self.operation:
             raise DataColumnCastValidationError(
-                "operation must be one of: " + ", ".join(sorted(allowed))
+                "operation must be one of: " + ", ".join(sorted(allowed_data_transform_operations()))
             )
-        if self.operation in {"merge", "append"}:
-            if not all((self.secondary_run_id, self.secondary_node_id, self.secondary_artifact_id)):
-                raise ValueError(f"{self.operation} requires a secondary source artifact")
+        secondary = self.secondary_run_id, self.secondary_node_id, self.secondary_artifact_id
+        if declaration.secondary_input and not all(isinstance(value, str) and value.strip() for value in secondary):
+            raise ValueError(f"{self.operation} requires a secondary source artifact")
+        if not declaration.secondary_input and any(value is not None for value in secondary):
+            raise ValueError(f"{self.operation} does not accept a secondary source artifact")
         if not isinstance(self.parameters, Mapping):
             raise ValueError("parameters must be an object")
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "operation_id": f"data.{self.operation}",
-            "operation_version": self.operation_version,
-            "source_run_id": self.source_run_id,
-            "source_node_id": self.source_node_id,
-            "source_artifact_id": self.source_artifact_id,
+            **source_binding(self, f"data.{self.operation}"),
             "secondary_run_id": self.secondary_run_id,
             "secondary_node_id": self.secondary_node_id,
             "secondary_artifact_id": self.secondary_artifact_id,
@@ -246,24 +288,29 @@ class DataTransformPreview:
     status: PreviewStatus = "ready"
     reason: str | None = None
     next_step: str | None = None
+    impact: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             **self.spec.to_dict(),
             "source_sha256": self.source_sha256,
             "secondary_source_sha256": self.secondary_source_sha256,
+            "impact": dict(self.impact),
             "row_count_before": self.row_count_before,
             "row_count_after": self.row_count_after,
             "input_columns": list(self.input_columns),
             "output_columns": list(self.output_columns),
-            "schema_fingerprint_before": self.schema_fingerprint_before,
-            "schema_fingerprint_after": self.schema_fingerprint_after,
-            "fingerprint": self.fingerprint,
-            "downstream_invalidation": list(self.downstream_invalidation),
-            "status": self.status,
+            **_preview_state(self),
             "reason": self.reason,
             "next_step": self.next_step,
         }
+
+
+def _validate_cast(column, target_dtype) -> None:
+    if not isinstance(column, str) or not column.strip():
+        raise ValueError("column must be a non-empty string")
+    if not isinstance(target_dtype, str) or target_dtype not in ALLOWED_CAST_TARGETS:
+        raise ValueError("target_dtype must be one of: " + ", ".join(sorted(ALLOWED_CAST_TARGETS)))
 
 
 @dataclass(frozen=True)
@@ -277,32 +324,14 @@ class DataColumnCastSpecV1:
     operation_version: str = "v1"
 
     def __post_init__(self) -> None:
-        for field_name in (
-            "source_run_id",
-            "source_node_id",
-            "source_artifact_id",
-            "column",
-        ):
-            if not isinstance(getattr(self, field_name), str) or not getattr(
-                self, field_name
-            ).strip():
-                raise ValueError(f"{field_name} must be a non-empty string")
-        if self.target_dtype not in ALLOWED_CAST_TARGETS:
-            raise ValueError(
-                "target_dtype must be one of: "
-                + ", ".join(sorted(ALLOWED_CAST_TARGETS))
-            )
+        validate_operation_source(self)
+        _validate_cast(self.column, self.target_dtype)
+
+    def changes(self):
+        return {"column": self.column, "target_dtype": self.target_dtype}
 
     def to_dict(self) -> dict[str, str]:
-        return {
-            "operation_id": self.operation_id,
-            "operation_version": self.operation_version,
-            "source_run_id": self.source_run_id,
-            "source_node_id": self.source_node_id,
-            "source_artifact_id": self.source_artifact_id,
-            "column": self.column,
-            "target_dtype": self.target_dtype,
-        }
+        return {**source_binding(self), **self.changes()}
 
 
 @dataclass(frozen=True)
@@ -332,13 +361,7 @@ class DataColumnCastPreview:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "operation_id": self.spec.operation_id,
-            "operation_version": self.spec.operation_version,
-            "source_run_id": self.spec.source_run_id,
-            "source_node_id": self.spec.source_node_id,
-            "source_artifact_id": self.spec.source_artifact_id,
-            "column": self.spec.column,
-            "target_dtype": self.spec.target_dtype,
+            **self.spec.to_dict(),
             "source_sha256": self.source_sha256,
             "row_count": self.row_count,
             "before_dtype": self.before_dtype,
@@ -347,53 +370,22 @@ class DataColumnCastPreview:
             "failure_count": self.failure_count,
             "failure_examples": list(self.failure_examples),
             "new_missing_count": self.new_missing_count,
-            "schema_fingerprint_before": self.schema_fingerprint_before,
-            "schema_fingerprint_after": self.schema_fingerprint_after,
-            "fingerprint": self.fingerprint,
-            "downstream_invalidation": list(self.downstream_invalidation),
-            "status": self.status,
+            **_preview_state(self),
         }
 
 
 @dataclass(frozen=True)
-class DataColumnCastEffect:
-    execution_key: str
-    artifact_id: str
-    artifact_path: str
-    recipe_artifact_id: str
-    recipe_path: str
-    child_node_id: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {
-            "execution_key": self.execution_key,
-            "artifact_id": self.artifact_id,
-            "artifact_path": self.artifact_path,
-            "recipe_artifact_id": self.recipe_artifact_id,
-            "recipe_path": self.recipe_path,
-            "child_node_id": self.child_node_id,
-        }
+class DataColumnCastEffect(DataOperationEffect):
+    pass
 
 
-# Batch cast (data.columns.cast): N columns -> one immutable child. Same typed
-# lifecycle as the singular data.column.cast, but the operation grain
-# matches user intent: "cast these N columns" is one Operation Record, one child
-# node, one artifact, one recipe, one diff — instead of N sibling nodes that each
-# apply only one cast and never yield a fully-cast dataset. Leaf helpers
-# (_convert_strict / _schema_fingerprint / _resolve_source / _read_frame) are
-# shared with the singular path, which is left untouched.
 @dataclass(frozen=True)
 class DataCastItem:
     column: str
     target_dtype: DataCastTarget
 
     def __post_init__(self) -> None:
-        if not isinstance(self.column, str) or not self.column.strip():
-            raise ValueError("column must be a non-empty string")
-        if self.target_dtype not in ALLOWED_CAST_TARGETS:
-            raise ValueError(
-                "target_dtype must be one of: " + ", ".join(sorted(ALLOWED_CAST_TARGETS))
-            )
+        _validate_cast(self.column, self.target_dtype)
 
     def to_dict(self) -> dict[str, str]:
         return {"column": self.column, "target_dtype": self.target_dtype}
@@ -410,35 +402,44 @@ class DataColumnsCastSpecV1:
     operation_version: str = "v1"
 
     def __post_init__(self) -> None:
-        for field_name in ("source_run_id", "source_node_id", "source_artifact_id"):
-            value = getattr(self, field_name)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{field_name} must be a non-empty string")
-        items = tuple(
-            item if isinstance(item, DataCastItem) else DataCastItem(item[0], item[1])
-            for item in self.casts
-        )
+        validate_operation_source(self)
+        items = tuple(self.casts)
+        if not all(isinstance(item, DataCastItem) or isinstance(item, (tuple, list)) and len(item) == 2
+                   for item in items):
+            raise ValueError("casts must contain column and target_dtype pairs")
+        items = tuple(item if isinstance(item, DataCastItem) else DataCastItem(*item) for item in items)
         object.__setattr__(self, "casts", items)
         if not items:
             raise ValueError("casts must contain at least one column")
         columns = [item.column for item in items]
         if len(columns) != len(set(columns)):
             raise ValueError("casts must not contain a duplicate column")
-        if self.output_format not in ALLOWED_OUTPUT_FORMATS:
+        if not isinstance(self.output_format, str) or self.output_format not in ALLOWED_OUTPUT_FORMATS:
             raise ValueError(
                 "output_format must be one of: " + ", ".join(sorted(ALLOWED_OUTPUT_FORMATS))
             )
 
+    def changes(self):
+        return {"casts": [item.to_dict() for item in self.casts], "output_format": self.output_format}
+
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "operation_id": self.operation_id,
-            "operation_version": self.operation_version,
-            "source_run_id": self.source_run_id,
-            "source_node_id": self.source_node_id,
-            "source_artifact_id": self.source_artifact_id,
-            "casts": [item.to_dict() for item in self.casts],
-            "output_format": self.output_format,
-        }
+        return {**source_binding(self), **self.changes()}
+
+
+def cast_spec(operation_id, target) -> DataColumnCastSpecV1 | DataColumnsCastSpecV1:
+    """Decode one reviewed cast without coercing intent or dropping malformed entries."""
+    source = target.get("run_id"), target.get("node_ref"), target.get("artifact_id")
+    extra = target.keys() - {"run_id", "node_ref", "artifact_id"}
+    if operation_id == "data.column.cast" and extra == {"column", "target_dtype"}:
+        return DataColumnCastSpecV1(*source, target["column"], target["target_dtype"])
+    if operation_id != "data.columns.cast" or extra - {"casts", "output_format"}:
+        raise ValueError("unexpected cast target fields")
+    items = target.get("casts")
+    if not isinstance(items, list) or not items:
+        raise ValueError("casts must be a non-empty list")
+    if any(not isinstance(item, dict) or item.keys() != {"column", "target_dtype"} for item in items):
+        raise ValueError("cast items must specify exactly column and target_dtype")
+    return DataColumnsCastSpecV1(*source, tuple(DataCastItem(**item) for item in items), target.get("output_format", "csv"))
 
 
 @dataclass(frozen=True)
@@ -481,38 +482,15 @@ class DataColumnsCastPreview:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "operation_id": self.spec.operation_id,
-            "operation_version": self.spec.operation_version,
-            "source_run_id": self.spec.source_run_id,
-            "source_node_id": self.spec.source_node_id,
-            "source_artifact_id": self.spec.source_artifact_id,
+            **source_binding(self.spec),
             "casts": [item.to_dict() for item in self.spec.casts],
             "source_sha256": self.source_sha256,
             "row_count": self.row_count,
             "items": [item.to_dict() for item in self.items],
-            "schema_fingerprint_before": self.schema_fingerprint_before,
-            "schema_fingerprint_after": self.schema_fingerprint_after,
-            "fingerprint": self.fingerprint,
-            "downstream_invalidation": list(self.downstream_invalidation),
-            "status": self.status,
+            **_preview_state(self),
         }
 
 
 @dataclass(frozen=True)
-class DataColumnsCastEffect:
-    execution_key: str
-    artifact_id: str
-    artifact_path: str
-    recipe_artifact_id: str
-    recipe_path: str
-    child_node_id: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {
-            "execution_key": self.execution_key,
-            "artifact_id": self.artifact_id,
-            "artifact_path": self.artifact_path,
-            "recipe_artifact_id": self.recipe_artifact_id,
-            "recipe_path": self.recipe_path,
-            "child_node_id": self.child_node_id,
-        }
+class DataColumnsCastEffect(DataOperationEffect):
+    pass

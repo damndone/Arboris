@@ -1,0 +1,82 @@
+{
+ "handoff_id": "2026-12-12-v192-repository-archives",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-repository-archives.md",
+ "integration_branch": "codex/v192-agent-reliability",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "D1",
+   "lane": "D1",
+   "priority": "P0",
+   "title": "Archive verified event streams and a generated inventory with byte-for-byte recovery",
+   "allowed_paths": [
+    ".agent/devlines/*/events.jsonl",
+    ".agent/devlines/*/events.jsonl.gz",
+    "docs/superpowers/evaluations/2026-11-20-v1.9.2-profile-modules.md",
+    "docs/superpowers/evaluations/2026-11-20-v1.9.2-profile-modules.md.gz"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "python3 -B scripts/repo_evidence_budget.py && gzip -t docs/superpowers/evaluations/2026-11-20-v1.9.2-profile-modules.md.gz"
+    }
+   ]
+  },
+  {
+   "id": "D2",
+   "lane": "D2",
+   "priority": "P0",
+   "title": "Report verified restoration and final budgets with unchanged gates",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-repository-archives.md"
+   ],
+   "depends_on": [
+    "D1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-repository-archives.md && git diff --check 64e351a5 HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "D1": {
+   "status": "done",
+   "commits": [
+    "10021f5a"
+   ]
+  },
+  "D2": {
+   "status": "done",
+   "commits": [
+    "fcc93917"
+   ]
+  }
+ },
+ "baseline": "64e351a5f8edb5f63ca6d908afa11faf36f954ba"
+}

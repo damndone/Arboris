@@ -8,7 +8,8 @@ Extracted from ``api.py`` in v1.6.10 (D1 decomposition, Phase 4).
 """
 from __future__ import annotations
 
-from typing import Any
+
+from functools import partial
 
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict
@@ -19,11 +20,11 @@ from ..graph_store import GraphDeserializationError, GraphStore, graph_to_json
 from ..lineage.family import scan_family
 from ..lineage.headset import build_headset
 from ..lineage.node_index import NODE_INDEX_FILENAME
-from ..lineage.op_contract import resolve_operation_contract
+from ..lineage.op_contract import RerunCatalog, resolve_operation_contract
 from ..lineage.compare_nodes import CompareNodeError
 from ..lineage.project_forest import build_project_forest
+from ..services.run_lifecycle import read_run_manifest
 from ..repository.run_repository import (
-    _read_manifest,
     _resolve_project_runs_dir,
     _resolve_run_root,
 )
@@ -32,25 +33,25 @@ from ..services.compare_node_service import (
     delete_compare_node,
     list_compare_nodes,
 )
-from ._deps import _backfill_schema_values
+from ..services.draft_materialization import saved_schema_values
 from .responses.graph import CompareNodeDeleted, CompareNodeList, CompareNodeView, ForestGraph, RunGraph
 from .typed_routes import TypedAPIRoute
 
 router = APIRouter(route_class=TypedAPIRoute)
 
 
-def _annotate_editable_node(node: dict, manifest: dict, form: dict | None = None) -> None:
+def _annotate_editable_node(node: dict, manifest: dict, form: dict | None = None, *, catalog=None) -> None:
     """Guardrail #7: RESPONSE-TIME decoration only — never persisted to graph.json.
     If `form` is given (head-set view), backfill each control's current value from the
     run's run_inputs.form; otherwise keep capabilities defaults (legacy per-run shape)."""
-    contract = resolve_operation_contract(stage=node.get("stage"), manifest=manifest)
+    contract = resolve_operation_contract(stage=node.get("stage"), manifest=manifest, catalog=catalog)
     if contract is None:
         return
     node["editable"] = True
     node["op_type"] = contract.op_type
     node["schema_id"] = contract.schema_id
     if form:
-        node["editable_schema"] = _backfill_schema_values(contract.editable_schema, form)
+        node["editable_schema"] = saved_schema_values(contract.editable_schema, form)
         node["editable_schema_source"] = "run_inputs"
     else:
         node["editable_schema"] = contract.editable_schema
@@ -58,8 +59,13 @@ def _annotate_editable_node(node: dict, manifest: dict, form: dict | None = None
 
 
 def _annotate_editable_nodes(body: dict, manifest: dict) -> None:
+    annotate = _graph_annotator()
     for node in body.get("nodes", {}).values():
-        _annotate_editable_node(node, manifest)
+        annotate(node, manifest)
+
+
+def _graph_annotator():
+    return partial(_annotate_editable_node, catalog=RerunCatalog())
 
 
 @router.get("/graph")
@@ -69,7 +75,7 @@ def get_project_graph(project_root: str) -> ForestGraph:
     A zero-run project returns an EMPTY forest so the canvas can render as the
     genesis starting point. Same body shape as the per-run headset view."""
     runs_root = _resolve_project_runs_dir(project_root)  # 404 PROJECT_NOT_FOUND
-    return build_project_forest(runs_root, annotate=_annotate_editable_node)
+    return build_project_forest(runs_root, annotate=_graph_annotator())
 
 
 @router.get("/runs/{run_id}/graph")
@@ -92,12 +98,12 @@ def get_run_graph(run_id: str, project_root: str, view: str | None = None) -> Ru
     target_legacy = not (run_root / NODE_INDEX_FILENAME).is_file()
     if headset_requested and not target_legacy:
         family = scan_family(runs_root, run_id)
-        body = build_headset(runs_root, family, annotate=_annotate_editable_node)
+        body = build_headset(runs_root, family, annotate=_graph_annotator())
         return body
 
     body = graph_to_json(graph)
     try:
-        _annotate_editable_nodes(body, _read_manifest(run_root))
+        _annotate_editable_nodes(body, read_run_manifest(run_root))
     except Exception:
         pass  # legacy / manifest-less runs stay non-editable (defensive)
     if headset_requested and target_legacy:

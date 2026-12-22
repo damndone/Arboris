@@ -7,12 +7,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from workbench.agent.completion import evaluate
+from workbench.agent.completion_profiles import native_findings
+from workbench.econometrics.runner import run_panel_ols
+from workbench.engine.panel_diagnostics import panel_evidence
+from workbench.orchestrator import run_workflow
+from workbench.projects import create_project
+
 SOURCE = Path(__file__).parent / 'fixtures/admission/panel_ols/data.csv'
 
 
 def test_panel_rows_residuals_and_absorbed_parameter_rank_are_native():
-    from workbench.econometrics.runner import run_panel_ols
-    from workbench.engine.panel_diagnostics import panel_evidence
     frame = pd.read_csv(SOURCE).sample(frac=1, random_state=19).reset_index(drop=True)
     frame = frame.drop(frame.index[[2, 8, 19]]).reset_index(drop=True)
     frame['region'] = frame.g % 10
@@ -35,8 +40,6 @@ def test_panel_rows_residuals_and_absorbed_parameter_rank_are_native():
 
 
 def build_products(root, source=SOURCE, *, covariance='clustered', x=None, kind='panel_ols'):
-    from workbench.projects import create_project
-    from workbench.orchestrator import run_workflow
     from workbench.reporting import render_html_report
     from tests.test_agent_completion import artifact
     project = create_project(root, 'panel-completion')
@@ -71,7 +74,6 @@ def products(tmp_path_factory):
 
 
 def test_native_panel_completion_requires_actual_residuals_clusters_and_changed_fit(products):
-    from workbench.agent.completion import evaluate
     project, contract, evidence = products
     checked = evaluate(project, contract, evidence)
     assert checked['status'] == 'requirements_met', checked['missing']
@@ -81,7 +83,6 @@ def test_native_panel_completion_requires_actual_residuals_clusters_and_changed_
 
 
 def test_hc_without_clustering_does_not_certify_fixed_t_panel_completion(tmp_path):
-    from workbench.agent.completion import evaluate
     project, contract, evidence = build_products(tmp_path, covariance='robust')
     result = evaluate(project, contract, evidence)
     assert 'panel:diagnostics:within_dependence_inference_unverified' in result['missing']
@@ -95,7 +96,6 @@ def test_did_missing_preleads_is_not_reported_as_parallel_trends_not_rejected():
 
 
 def test_native_did_restrictions_are_machine_readable_completion_gaps():
-    from workbench.agent.completion_profiles import native_findings
     diag = {'parallel_trends': {'verdict': 'unavailable', 'n_pre_leads': 0, 'pvalue': None},
             'interpretation_restriction': 'Staggered TWFE is not a generic ATT.'}
     findings = native_findings('did', [{'diagnostics': {'did': diag}}])
@@ -104,8 +104,6 @@ def test_native_did_restrictions_are_machine_readable_completion_gaps():
 
 
 def test_balanced_two_way_residuals_agree_with_hand_double_demeaning():
-    from workbench.econometrics.runner import run_panel_ols
-    from workbench.engine.panel_diagnostics import panel_evidence
     frame = pd.DataFrame({'g': [0, 0, 0, 1, 1, 1], 'time': [0, 1, 2, 0, 1, 2], 'y': [1., 2., 4., 2., 5., 7.]})
     primary, fitted = run_panel_ols(frame, y='y', x=[], entity='g', time='time', model_id='p')
     diag, positions, _ = panel_evidence(fitted, primary, frame, y='y', x=[], entity='g', time='time')
@@ -117,8 +115,6 @@ def test_balanced_two_way_residuals_agree_with_hand_double_demeaning():
 
 @pytest.mark.parametrize('case', ['two_way', 'one_way', 'unbalanced'])
 def test_native_residuals_and_rank_match_independent_r_and_stata(case):
-    from workbench.econometrics.runner import run_panel_ols
-    from workbench.engine.panel_diagnostics import panel_evidence
     root = Path(__file__).parent / 'fixtures/agent_completion/panel'
     reference = json.loads((root / 'residual_reference_r.json').read_text())['cases'][case]
     source = pd.read_csv(SOURCE)
@@ -139,7 +135,6 @@ def test_native_residuals_and_rank_match_independent_r_and_stata(case):
 
 
 def test_few_cluster_native_fit_keeps_an_explicit_completion_gap(tmp_path):
-    from workbench.agent.completion import evaluate
     frame = pd.read_csv(SOURCE)
     source = tmp_path / 'few.csv'
     frame[frame.g <= 8].to_csv(source, index=False)
@@ -153,9 +148,6 @@ def test_few_cluster_native_fit_keeps_an_explicit_completion_gap(tmp_path):
     ('admission/did/data.csv', 'did:diagnostics:pretrends_unavailable'),
     ('panel_cluster/staggered.csv', 'did:diagnostics:staggered_interpretation_requires_revision')])
 def test_actual_native_did_producer_retains_unavailable_and_staggered_restrictions(tmp_path, source, expected):
-    from workbench.projects import create_project
-    from workbench.orchestrator import run_workflow
-    from workbench.agent.completion_profiles import native_findings
     project = create_project(tmp_path, 'did')
     result = run_workflow(project.root, [Path(__file__).parent / 'fixtures' / source],
         mode='auto', model_type='did', y='y', x=[], entity_col='g', time_col='time',
@@ -171,7 +163,6 @@ def test_actual_native_did_producer_retains_unavailable_and_staggered_restrictio
 
 
 def test_native_single_cohort_did_can_complete_with_explicit_preperiod_evidence(tmp_path):
-    from workbench.agent.completion import evaluate
     # Balanced paired patterns give known zero pre-treatment differences;
     # this is a deterministic delivery example, not a coverage simulation.
     rows = []

@@ -81,6 +81,28 @@ def test_panel_ols_clusters_at_a_coarser_nested_level(tmp_path) -> None:
     _assert_cluster_kernel(read_json(root / kernel_relative_path("panel_ols_1")), "region_")
 
 
+@pytest.mark.parametrize("model, cluster", [("panel_ols", "A B"), ("did", "地区"), ("ols", "A B")])
+def test_cluster_selection_uses_the_source_header(tmp_path, model, cluster):
+    frame = pd.read_csv(DID if model == "did" else PANEL)
+    frame["A-B"] = frame["g"]
+    frame["region"] = frame["g"] % 10
+    estimates = []
+    for header in ("region", cluster):
+        data = tmp_path / f"input_{len(estimates)}.csv"
+        frame.rename(columns={"region": header}).to_csv(data, index=False)
+        params = (dict(covariance="clustered", entity_col=header) if model == "ols" else
+                  dict(entity_col="g", time_col="time", model_options={"cluster": header}))
+        if model == "did":
+            params.update(did_mode="cohort", did_cohort_col="first_treat")
+        root = _run(tmp_path, data, f"cluster_{len(estimates)}", model_type=model, y="y",
+                    x=[] if model == "did" else ["x1", "x2"], **params)
+        result = read_json(root / "model_results" / f"{model}_1.json")
+        estimates.append(result["coefficients"])
+        if model != "ols":
+            assert read_json(root / kernel_relative_path(model + "_1"))["n_clusters"] == 10
+    assert estimates[1] == estimates[0], "Use the exact cleaned column from the selected source header"
+
+
 def test_two_by_two_did_clusters_by_unit_by_default(tmp_path) -> None:
     root = _run(tmp_path, DID, "did", model_type="did", y="y", x=[], entity_col="g", time_col="time",
                 did_mode="cohort", did_cohort_col="first_treat")

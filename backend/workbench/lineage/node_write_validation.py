@@ -7,10 +7,11 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from workbench.graph_model import Node
 from workbench.graph_store import GraphStore
 from workbench.lineage.family import scan_family
-from workbench.lineage.headset import build_headset
-from workbench.lineage.node_index import NODE_INDEX_FILENAME
+from workbench.lineage.headset import node_identity_headset, read_node_identity
+from workbench.lineage.node_index import indexed_node_hash, read_node_index
 
 SUPPORTED_CONTEXT_VERSION = "node-operation-context/v1"
 OwnerResolution = Literal[
@@ -63,6 +64,15 @@ def build_rerun_operation_context(
     active_head_run_id: str,
 ) -> NodeWriteOperationRequestV1:
     """Derive and validate one canonical read-only rerun target context."""
+    request, _ = build_rerun_operation_snapshot(runs_root, request_id=request_id, owner_run_id=owner_run_id,
+                                               op_node_id=op_node_id, active_head_run_id=active_head_run_id)
+    return request
+
+
+def build_rerun_operation_snapshot(
+    runs_root: Path, *, request_id: str, owner_run_id: str, op_node_id: str, active_head_run_id: str,
+) -> tuple[NodeWriteOperationRequestV1, Node]:
+    """Bind a target, revalidate against a fresh snapshot and return the node from that validation."""
 
     if not _is_simple_run_id(owner_run_id):
         raise ValueError("invalid_operation_target: owner_run_id")
@@ -72,11 +82,10 @@ def build_rerun_operation_context(
     run_root = runs_root / owner_run_id
     if not run_root.exists():
         raise ValueError("invalid_operation_target: owner_run_id")
-    graph = GraphStore(runs_root=runs_root).read(owner_run_id)
-    if op_node_id not in graph.nodes:
-        raise ValueError("invalid_operation_target: op_node_id")
+    _, fields = read_node_identity(GraphStore(runs_root=runs_root), owner_run_id, op_node_id)
 
-    node_hash = _read_indexed_node_hash(run_root, op_node_id)
+    index = read_node_index(run_root)
+    node_hash = indexed_node_hash(index, op_node_id)
     if node_hash is None:
         raise ValueError("context_stale: node_index")
     owner_resolution: OwnerResolution = (
@@ -98,17 +107,16 @@ def build_rerun_operation_context(
     )
     request = request.model_copy(
         update={
-            "context_fingerprint": compute_context_fingerprint(runs_root, request),
+            "context_fingerprint": _context_fingerprint(runs_root, request, fields, index),
         }
     )
-    validate_rerun_operation_target(runs_root, request)
-    return request
+    return request, validate_rerun_operation_target(runs_root, request)
 
 
 def validate_rerun_operation_target(
     runs_root: Path,
     request: NodeWriteOperationRequestV1,
-) -> None:
+) -> Node:
     if request.context_version != SUPPORTED_CONTEXT_VERSION:
         raise ValueError("unsupported_context_version")
     if not _is_simple_run_id(request.owner_run_id):
@@ -130,11 +138,10 @@ def validate_rerun_operation_target(
         ):
             raise ValueError("context_mismatch: active_head_run_id")
 
-    graph = GraphStore(runs_root=runs_root).read(request.owner_run_id)
-    if request.op_node_id not in graph.nodes:
-        raise ValueError("invalid_operation_target: op_node_id")
+    node, fields = read_node_identity(GraphStore(runs_root=runs_root), request.owner_run_id, request.op_node_id)
 
-    indexed_hash = _read_indexed_node_hash(run_root, request.op_node_id)
+    index = read_node_index(run_root)
+    indexed_hash = indexed_node_hash(index, request.op_node_id)
     if indexed_hash is None:
         raise ValueError("context_stale: node_index")
     if indexed_hash != request.node_hash:
@@ -146,19 +153,52 @@ def validate_rerun_operation_target(
     if request.forest_node_key not in valid_forest_keys:
         raise ValueError("context_mismatch: forest_node_key")
 
-    expected_fingerprint = compute_context_fingerprint(runs_root, request)
+    expected_fingerprint = _context_fingerprint(runs_root, request, fields, index)
     if request.context_fingerprint != expected_fingerprint:
         raise ValueError("context_stale: context_fingerprint")
+    return node
 
 
 def compute_context_fingerprint(
     runs_root: Path,
     request: NodeWriteOperationRequestV1,
 ) -> str:
+    if not _is_simple_run_id(request.owner_run_id):
+        raise ValueError("invalid_operation_target: owner_run_id")
+    _, fields = read_node_identity(GraphStore(runs_root=runs_root), request.owner_run_id, request.op_node_id)
+    return _context_fingerprint(runs_root, request, fields)
+
+
+def _context_fingerprint(runs_root: Path, request: NodeWriteOperationRequestV1, fields: dict, index=None) -> str:
     family = scan_family(runs_root, request.owner_run_id)
-    headset = build_headset(runs_root, family, include_card_previews=False)
+    headset = node_identity_headset(runs_root, family, (request.op_node_id,), fields, index)
+    return _fingerprint_from_headset(headset, request)
+
+
+def notebook_context_fingerprints(runs_root: Path, requests: dict[str, NodeWriteOperationRequestV1]) -> dict[str, str]:
+    """Batch display fingerprints only. Every subsequent proposal still validates independently."""
+    if not requests:
+        return {}
+    first = next(iter(requests.values()))
+    owner = first.owner_run_id
+    if not _is_simple_run_id(owner) or any(req.owner_run_id != owner or req.op_node_id != key
+                                           for key, req in requests.items()):
+        raise ValueError("invalid_operation_target: owner_run_id")
+    if len(requests) == 1:
+        return {first.op_node_id: compute_context_fingerprint(runs_root, first)}
+    headset = node_identity_headset(runs_root, scan_family(runs_root, owner), tuple(requests))
+    result = {}
+    for node_id, req in requests.items():
+        try:
+            result[node_id] = _fingerprint_from_headset(headset, req)
+        except ValueError:
+            continue
+    return result
+
+
+def _fingerprint_from_headset(headset: dict, request: NodeWriteOperationRequestV1) -> str:
     node_key, node = _find_headset_node(headset, request)
-    if node is None:
+    if node is None or request.owner_run_id not in node["runs"]:
         raise ValueError("context_stale: node_index")
 
     runs = [str(run_id) for run_id in node.get("runs") or []]
@@ -261,20 +301,3 @@ def _is_simple_run_id(run_id: str) -> bool:
         return False
     path = Path(run_id)
     return not path.is_absolute() and path.parts == (run_id,) and run_id not in {".", ".."}
-
-
-def _read_indexed_node_hash(run_root: Path, op_node_id: str) -> str | None:
-    index_path = run_root / NODE_INDEX_FILENAME
-    if not index_path.is_file():
-        return None
-    try:
-        with index_path.open("r", encoding="utf-8") as f:
-            index = json.load(f)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError("invalid_operation_target: node_index") from exc
-
-    entry = index.get(op_node_id)
-    if not isinstance(entry, dict):
-        return None
-    node_hash = entry.get("node_hash")
-    return node_hash if isinstance(node_hash, str) else None

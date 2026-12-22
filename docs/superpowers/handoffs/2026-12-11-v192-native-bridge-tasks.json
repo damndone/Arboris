@@ -1,0 +1,177 @@
+{
+ "handoff_id": "2026-12-11-v192-native-bridge",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-11-v192-native-bridge.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "F1",
+   "title": "Integrate and audit the first thirteen shared native components through stable time bins",
+   "priority": "P0",
+   "lane": "F1",
+   "allowed_paths": [
+    "backend/workbench/checks/fit_checks.py",
+    "backend/workbench/cleaning.py",
+    "backend/workbench/combinators/by_group.py",
+    "backend/workbench/data_operations/casts.py",
+    "backend/workbench/data_operations/common.py",
+    "backend/workbench/data_operations/frames.py",
+    "backend/workbench/data_operations/transforms.py",
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/figure_context.py",
+    "backend/workbench/measurement.py",
+    "backend/workbench/services/dataset_view.py",
+    "backend/workbench/statistical_exploration_compute.py",
+    "backend/workbench/statistical_test_evidence.py",
+    "backend/workbench/statistical_test_kernels.py",
+    "native/data_core/src/lib.rs",
+    "tests/test_v192_data_native_bins.py",
+    "tests/test_v192_data_native_columns.py",
+    "tests/test_v192_data_native_groups.py",
+    "tests/test_v192_data_native_pages.py",
+    "tests/test_v192_data_native_selection.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} native/data_core/build.py --check"
+    }
+   ]
+  },
+  {
+   "id": "F2",
+   "title": "Bound confirmed workflow inputs and remove redundant decoding and upload buffers",
+   "priority": "P0",
+   "lane": "F2",
+   "allowed_paths": [
+    "backend/workbench/data_operations/source_cache.py",
+    "backend/workbench/data_operations/casts.py",
+    "backend/workbench/data_operations/__init__.py",
+    "backend/workbench/lineage/upload_store.py",
+    "backend/workbench/agent/orchestrator.py",
+    "backend/workbench/agent/orchestration_operation_handler.py",
+    "backend/workbench/agent/orchestration_workflows.py",
+    "backend/workbench/agent/workflow_runtime.py",
+    "backend/workbench/agent/workflow_runtime_parts/models.py",
+    "backend/workbench/agent/workflow.py",
+    "backend/workbench/statistical_exploration_persist.py",
+    "backend/workbench/services/draft_service.py",
+    "tests/test*source*",
+    "tests/test*upload*",
+    "tests/test*workflow*",
+    "tests/test*research*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9ebce902 HEAD -- backend/workbench/lineage backend/workbench/data_operations"
+    }
+   ]
+  },
+  {
+   "id": "F3",
+   "title": "Align the guarded research operation packet with its actual accepted input shapes",
+   "priority": "P0",
+   "lane": "F3",
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/design_advisor/*",
+    "backend/workbench/research_intents.py",
+    "tests/test*agent*",
+    "tests/test*research*",
+    "tests/test*advisor*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9ebce902 HEAD -- backend/workbench/agent"
+    }
+   ]
+  },
+  {
+   "id": "F4",
+   "title": "Document reviewed provenance, functional coverage, storage, unresolved gates and registered replay",
+   "priority": "P0",
+   "lane": "F4",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-11-v192-native-bridge.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-11-v192-native-bridge.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "F1": {
+   "status": "done",
+   "commits": [
+    "9ff95479"
+   ]
+  },
+  "F2": {
+   "status": "done",
+   "commits": [
+    "361b4695"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_runtime.py",
+     "reason": "Keep both branch and covariance assertions against the active model genesis executor after retiring its test-only forwarding alias."
+    },
+    {
+     "path": "tests/test_research_intents.py",
+     "reason": "Count actual verified frame decodes during the original confirmation and retain the existing operation, research and receipt assertions."
+    }
+   ]
+  },
+  "F3": {
+   "status": "done",
+   "commits": [
+    "ee1d6b30"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_prefetch_two_period_address.py",
+     "reason": "Assert the compact packet contains only fit binding evidence and guidance. Keep the address, command, policy and hash checks."
+    }
+   ]
+  },
+  "F4": {
+   "status": "done",
+   "commits": [
+    "7f2d089d"
+   ]
+  }
+ },
+ "baseline": "9ebce90221d8faeb0a084f629c1d5ab9d61f3232"
+}

@@ -5,7 +5,7 @@ At least five baseline calibrations and five alternating pairs are mandatory. Al
 lanes must have sample SD / median below 5%; fast time, RSS and run bytes may not
 exceed 1.05x reference medians. Each engine must repeat its own bits. Cross-engine
 agreement uses the fixed, fixture/oracle-backed product tolerances, never a CLI
-knob. Reference preservation against v1.9.0 remains a separate bit-identical gate.
+knob. Reference preservation against the previous release remains a separate bit-identical gate.
 Host process snapshots cover the whole worker lifetime at 0.2s intervals (gaps
 above 1s fail); this is sampled host evidence, not OS process-event tracing.
 
@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from perf_1m import GATE_MEMORY, MEMORY_METRICS, REFERENCE_MEMORY, baseline_noise, product_sources, source_digest, source_identity, validate_family_manifest  # noqa: E402
-from perf_evidence import MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
+from perf_evidence import CANDIDATE_RELEASE, MIN_FREE_BYTES, finalize_active, require_space, retain_worker_logs  # noqa: E402
 from perf_host import HOST_MAX_GAP_SECONDS, other_heavy_runs, monitored_worker, wait_until_idle  # noqa: E402
 from workbench.estimation_engine import (  # noqa: E402
     AGREEMENT_ABSOLUTE, AGREEMENT_ABSOLUTE_PER_ROW, AGREEMENT_RELATIVE, FAST_ENGINE_NAME,
@@ -103,7 +103,7 @@ def runtime_engine_selection(active: Path, run_root: str) -> dict:
 
 
 
-def observe(out: Path, manifest: Path, engine: str, label: str, ledger: Path, commit: str) -> dict:
+def observe(out: Path, manifest: Path, engine: str, label: str, ledger: Path, commit: str, *, inherit_environment=False) -> dict:
     waited = wait_until_idle()
     free = require_space(out)  # immediately before each worker, after any host wait
     identity_before = measurement_identity()
@@ -115,8 +115,8 @@ def observe(out: Path, manifest: Path, engine: str, label: str, ledger: Path, co
     command = [sys.executable, "-B", str(ROOT / "scripts/perf_1m.py"), "--case", "iv", "--out", str(active / "worker"),
                "--manifest", str(manifest), "--estimation-engine", engine, "--request-figures"]
     host_trace = (out / "host" / f"{label}.jsonl").resolve()
-    code, stdout, stderr, monitor = monitored_worker(command, host_trace,
-                                                     cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "backend")})
+    environment = {} if inherit_environment else {"env": {**os.environ, "PYTHONPATH": str(ROOT / "backend")}}
+    code, stdout, stderr, monitor = monitored_worker(command, host_trace, cwd=ROOT, **environment)
     (active / "stdout.log").write_text(stdout)
     (active / "stderr.log").write_text(stderr)
     metrics = active / "worker" / "metrics.json"
@@ -153,7 +153,7 @@ def observe(out: Path, manifest: Path, engine: str, label: str, ledger: Path, co
                  input_manifest_sha256_after=manifest_after)
     value["retained_logs"] = retain_worker_logs(active, out / "logs" / f"{label}.logs")
     value["retention"] = finalize_active(active, ledger=ledger, record_id=label, metadata=value,
-                                         archive_dir=out / "representatives", version=f"v1.9.1-{engine}", case="iv")
+                                         archive_dir=out / "representatives", version=f"{CANDIDATE_RELEASE}-{engine}", case="iv")
     print(json.dumps({key: value.get(key) for key in ("label", "status", "seconds", "rss_bytes", "run_bytes",
                                                        "waited_for_idle_seconds")}), flush=True)
     return value
@@ -444,7 +444,7 @@ def evaluate_report(report, memory=GATE_MEMORY):
                           "covariance": "original bound plus difference / sqrt(diag_i * diag_j) <= relative",
                           "probability": "positive tails relative and log; reference survival tail from declared distribution"},
             "resource_ratio_limit": RESOURCE_RATIO_LIMIT, "memory_metric": memory,
-            "reference_bit_preservation": "separate v1.9.0 comparison required"}
+            "reference_bit_preservation": "separate previous-release comparison required"}
 
 
 def pin_input_manifest(manifest: Path, destination: Path):
@@ -478,18 +478,29 @@ def main() -> int:
     parser.add_argument("--manifest", type=Path, default=ROOT / "local/perf-inputs/iv/source.json")
     parser.add_argument("--calibrations", type=int, default=5)
     parser.add_argument("--pairs", type=int, default=5)
+    parser.add_argument("--v192-window", type=Path, help="registered v1.9.2 stop rules and separate release decisions")
     args = parser.parse_args()
     if args.calibrations < 5 or args.pairs < 5:
         parser.error("at least five calibrations and five pairs are required")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    from perf_v192_resource_window import registered_run
+    return registered_run(args.v192_window, out, "optional-iv", ["iv"], False, lambda window: run_fast(args, out, window))
+
+
+def run_fast(args, out, window):
+    if window:
+        window.details["planned_counts"] = {"calibrations": args.calibrations, "pairs": args.pairs}
     report = {"calibration": [], "pairs": []}
+    worker_options = {"inherit_environment": True} if window else {}
     def save():
         (out / "report.json").write_text(json.dumps(report, indent=2, default=str, allow_nan=False))
     def save_observation(run):
         save()
         if not has_verified_host(run):
             raise RuntimeError(f'{run["label"]}: host_exclusivity_unverified')
+        if window:
+            window.observed("iv", run)
 
     try:
         pinned_manifest = out / "input-manifest.json"
@@ -501,27 +512,46 @@ def main() -> int:
                       original_input_manifest_sha256=original_sha, pinned_manifest=str(pinned_manifest),
                       input_manifest_sha256=manifest_sha,
                       input_sha256=payload["sha256"], source_identity=measurement_identity())
+        if window:
+            window.bind({"baseline": commit, "candidate": commit}, report["source_identity"])
+            window.input("iv", payload["sha256"])
         ledger = out / "journal.jsonl"
         save()
         for index in range(args.calibrations):
-            run = observe(out, pinned_manifest, "reference", f"calibration-{index}", ledger, commit)
+            if window:
+                window.before("iv", f"calibration-{index}")
+            run = observe(out, pinned_manifest, "reference", f"calibration-{index}", ledger, commit, **worker_options)
             report["calibration"].append(run)
             save_observation(run)
+            if window and len(report["calibration"]) >= 5:
+                window.calibrated("iv", report["calibration"])
         for index in range(args.pairs):
             order = ("fast", "reference") if index % 2 == 0 else ("reference", "fast")
             pair = {}
             for engine in order:
-                run = observe(out, pinned_manifest, engine, f"pair-{index}-{engine}", ledger, commit)
+                if window:
+                    window.before("iv", f"pair-{index}-{engine}")
+                run = observe(out, pinned_manifest, engine, f"pair-{index}-{engine}", ledger, commit, **worker_options)
                 if not pair:
                     report["pairs"].append(pair)
                 pair[engine] = run
                 save_observation(run)
+            if window and len(report["pairs"]) >= 5 and index + 1 < args.pairs:
+                window.complete_case("iv")
         report["summary"] = evaluate_report(report, memory=GATE_MEMORY)
         report["reference_memory"] = evaluate_report(report, memory=REFERENCE_MEMORY)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError, SystemExit) as exc:
         report["summary"] = {"passed": False, "failures": [f"measurement_aborted: {type(exc).__name__}: {exc}"]}
+        if window:
+            save()
+            raise
     save()
     print(json.dumps(report["summary"], indent=2))
+    if window:
+        integrity = [key for key in report["summary"]["failures"] if not key.endswith(
+            (": noise_not_below_5_percent", ": resource_ratio_above_1.05"))]
+        window.complete_case("iv", integrity)
+        return 0
     return int(not report["summary"]["passed"])
 
 

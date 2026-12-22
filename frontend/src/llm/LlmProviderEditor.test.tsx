@@ -1,3 +1,4 @@
+import { changeField, clickButton, findByTestId, getButton, getByTestId, queryByTestId } from "../fixtures/testControls";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LlmProviderEditor } from "./LlmProviderEditor";
@@ -10,7 +11,7 @@ import {
 } from "./llmApi";
 import { providerPresets } from "./providerPresets";
 import type { LlmProvider } from "./llmTypes";
-import { llmModelFixture } from "../apiFixtures";
+import { modelFields, llmModelFixture } from "../apiFixtures";
 
 vi.mock("./llmApi", () => ({
   activateLlmProvider: vi.fn(),
@@ -33,12 +34,7 @@ const provider: LlmProvider = {
   model: "gpt-4o",
   timeout_s: 60,
   models: [
-    llmModelFixture({
-      display_name: "GPT-4o",
-      request_model: "gpt-4o",
-      context_window_tokens: 128000,
-      supports_1m: false,
-    }),
+    llmModelFixture(modelFields("GPT-4o", "gpt-4o", 128000)),
   ],
   key_present: true,
 };
@@ -61,7 +57,7 @@ describe("LlmProviderEditor", () => {
     last.focus();
     fireEvent.change(last, { target: { value: "nvidia/renamed-model" } });
     expect(screen.getByLabelText("request model nvidia/renamed-model")).toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    clickButton(/^save$/i);
     await waitFor(() => expect(updateLlmProvider).toHaveBeenCalledWith(provider.id, expect.objectContaining({
       models: models.map((entry, index) => index === 17 ? { ...entry, request_model: "nvidia/renamed-model" } : entry),
     })));
@@ -73,10 +69,10 @@ describe("LlmProviderEditor", () => {
     render(<LlmProviderEditor provider={{ ...provider, base_url: "http://127.0.0.1:3425/v1" }} onSaved={vi.fn()} onBack={vi.fn()} />);
     const location = screen.getByLabelText("Data processing location");
     expect(location).toHaveValue("remote");
-    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    clickButton(/^save$/i);
     await waitFor(() => expect(updateLlmProvider).toHaveBeenCalledWith("openai", expect.objectContaining({ data_location: "remote" })));
     fireEvent.change(location, { target: { value: "local" } });
-    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    clickButton(/^save$/i);
     await waitFor(() => expect(updateLlmProvider).toHaveBeenLastCalledWith("openai", expect.objectContaining({ data_location: "local" })));
   });
 
@@ -86,19 +82,14 @@ describe("LlmProviderEditor", () => {
     vi.mocked(updateLlmProvider).mockResolvedValue(savedProvider);
     vi.mocked(probeLlmProvider).mockResolvedValue(provider);
     vi.mocked(discoverLlmProviderModels).mockResolvedValue({
-      models: [llmModelFixture({ display_name: "deepseek-flash", request_model: "deepseek-flash", context_window_tokens: null, supports_1m: false })],
+      models: [llmModelFixture(modelFields("deepseek-flash", "deepseek-flash", null))],
       message: "Models discovered",
     });
     vi.mocked(refreshLlmProviderModels).mockResolvedValue({
       ...provider,
       model: "gpt-4.1",
       models: [
-        llmModelFixture({
-          display_name: "GPT-4.1",
-          request_model: "gpt-4.1",
-          context_window_tokens: 1048576,
-          supports_1m: true,
-        }),
+        llmModelFixture(modelFields("GPT-4.1", "gpt-4.1", 1048576, true)),
       ],
     });
   });
@@ -106,28 +97,28 @@ describe("LlmProviderEditor", () => {
   it("renders the full-height editor with basic, advanced, mapping, and sanitized preview sections", () => {
     render(<LlmProviderEditor provider={provider} onSaved={vi.fn()} onBack={vi.fn()} />);
 
-    expect(screen.getByTestId("llm-provider-editor")).toHaveAttribute("role", "dialog");
-    expect(screen.getByTestId("llm-provider-editor")).toHaveStyle({
+    expect(getByTestId("llm-provider-editor")).toHaveAttribute("role", "dialog");
+    expect(getByTestId("llm-provider-editor")).toHaveStyle({
       height: "100%",
       flex: "1 1 0",
       maxHeight: "100%",
       overflowY: "auto",
     });
-    expect(screen.getByRole("button", { name: /back/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /cancel/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /save/i })).toBeInTheDocument();
+    expect(getButton(/back/i)).toBeInTheDocument();
+    expect(getButton(/cancel/i)).toBeInTheDocument();
+    expect(getButton(/save/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/provider name/i)).toHaveValue("OpenAI");
     expect(screen.getByLabelText(/website url/i)).toHaveValue("https://openai.com");
     expect(screen.getByLabelText("api key")).toHaveAttribute("type", "password");
     expect(screen.getByText("Advanced options")).toBeInTheDocument();
-    expect(screen.getByTestId("llm-provider-model-row-gpt-4o")).toHaveTextContent("128,000");
-    expect(screen.getByTestId("llm-provider-model-row-gpt-4o")).toHaveTextContent("No");
+    expect(getByTestId("llm-provider-model-row-gpt-4o")).toHaveTextContent("128,000");
+    expect(getByTestId("llm-provider-model-row-gpt-4o")).toHaveTextContent("No");
     expect(screen.getByLabelText("icon")).toHaveValue("openai-mark");
     expect(screen.getByLabelText("notes")).toHaveValue("Primary coding provider");
     expect(screen.getByRole("combobox", { name: "api format" })).toBeDisabled();
-    expect(screen.getByTestId("llm-provider-config-preview")).toHaveTextContent("Primary coding provider");
-    expect(screen.getByTestId("llm-provider-config-preview")).not.toHaveTextContent("api_key");
-    expect(screen.getByTestId("llm-provider-config-preview")).not.toHaveTextContent("secret");
+    expect(getByTestId("llm-provider-config-preview")).toHaveTextContent("Primary coding provider");
+    expect(getByTestId("llm-provider-config-preview")).not.toHaveTextContent("api_key");
+    expect(getByTestId("llm-provider-config-preview")).not.toHaveTextContent("secret");
   });
 
   it("sanitizes a newly typed API key in the config preview", () => {
@@ -136,25 +127,25 @@ describe("LlmProviderEditor", () => {
 
     fireEvent.change(screen.getByLabelText("api key"), { target: { value: secret } });
 
-    const preview = screen.getByTestId("llm-provider-config-preview");
+    const preview = getByTestId("llm-provider-config-preview");
     expect(preview).not.toHaveTextContent(secret);
     expect(preview).not.toHaveTextContent("api_key");
   });
 
   it("requires name, absolute HTTP(S) Base URL, and model", async () => {
     render(<LlmProviderEditor onSaved={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    clickButton(/save/i);
 
     expect(await screen.findByText("Provider name is required")).toBeInTheDocument();
     expect(screen.getByText("Provider ID is required")).toBeInTheDocument();
     expect(screen.getByText("Base URL is required")).toBeInTheDocument();
     expect(screen.getByText("Default model is required")).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText(/provider name/i), { target: { value: "Custom" } });
-    fireEvent.change(screen.getByLabelText(/provider id/i), { target: { value: "custom-provider" } });
-    fireEvent.change(screen.getByLabelText(/base url/i), { target: { value: "localhost:9000" } });
-    fireEvent.change(screen.getByLabelText(/default model/i), { target: { value: "model" } });
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    changeField(/provider name/i, "Custom");
+    changeField(/provider id/i, "custom-provider");
+    changeField(/base url/i, "localhost:9000");
+    changeField(/default model/i, "model");
+    clickButton(/save/i);
     expect(await screen.findByText("Base URL must be an absolute http(s) URL")).toBeInTheDocument();
     expect(createLlmProvider).not.toHaveBeenCalled();
   });
@@ -163,19 +154,19 @@ describe("LlmProviderEditor", () => {
     const onSaved = vi.fn();
     render(<LlmProviderEditor onSaved={onSaved} onBack={vi.fn()} />);
 
-    fireEvent.change(screen.getByLabelText(/provider id/i), { target: { value: "bad/id" } });
-    fireEvent.change(screen.getByLabelText(/provider name/i), { target: { value: "Custom" } });
-    fireEvent.change(screen.getByLabelText(/icon/i), { target: { value: "custom-mark" } });
-    fireEvent.change(screen.getByLabelText(/notes/i), { target: { value: "Context notes" } });
-    fireEvent.change(screen.getByLabelText(/base url/i), { target: { value: "https://example.com" } });
-    fireEvent.change(screen.getByLabelText(/default model/i), { target: { value: "model" } });
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    changeField(/provider id/i, "bad/id");
+    changeField(/provider name/i, "Custom");
+    changeField(/icon/i, "custom-mark");
+    changeField(/notes/i, "Context notes");
+    changeField(/base url/i, "https://example.com");
+    changeField(/default model/i, "model");
+    clickButton(/save/i);
 
     expect(await screen.findByText("Provider ID must be a route-safe slug")).toBeInTheDocument();
     expect(createLlmProvider).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText(/provider id/i), { target: { value: "custom-provider" } });
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    changeField(/provider id/i, "custom-provider");
+    clickButton(/save/i);
     await waitFor(() => expect(createLlmProvider).toHaveBeenCalledWith(expect.objectContaining({
       id: "custom-provider",
       icon: "custom-mark",
@@ -197,8 +188,8 @@ describe("LlmProviderEditor", () => {
     render(<LlmProviderEditor provider={provider} onSaved={vi.fn()} onBack={vi.fn()} />);
     expect(screen.getByRole("option", { name: "NVIDIA NIM" })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("api key", { exact: true }), { target: { value: "local-test-key" } });
-    fireEvent.change(screen.getByLabelText("Data processing location"), { target: { value: "local" } });
-    fireEvent.change(screen.getByLabelText(/provider preset/i), { target: { value: "NVIDIA NIM" } });
+    changeField("Data processing location", "local");
+    changeField(/provider preset/i, "NVIDIA NIM");
     expect(screen.getByLabelText(/provider name/i)).toHaveValue("NVIDIA NIM");
     expect(screen.getByLabelText(/base url/i)).toHaveValue("https://integrate.api.nvidia.com/v1");
     expect(screen.getByLabelText("Data processing location")).toHaveValue("remote");
@@ -212,15 +203,15 @@ describe("LlmProviderEditor", () => {
     const deepSeekProvider = { ...provider, id: "deepseek", name: "DeepSeek", base_url: "https://api.deepseek.com" };
     render(<LlmProviderEditor provider={deepSeekProvider} onSaved={vi.fn()} onBack={vi.fn()} />);
 
-    expect(screen.queryByTestId("add-deepseek-v4-models")).not.toBeInTheDocument();
+    expect(queryByTestId("add-deepseek-v4-models")).not.toBeInTheDocument();
     vi.mocked(refreshLlmProviderModels).mockResolvedValueOnce({
       ...deepSeekProvider,
-      models: [llmModelFixture({ display_name: "deepseek-flash", request_model: "deepseek-flash", context_window_tokens: null, supports_1m: false })],
+      models: [llmModelFixture(modelFields("deepseek-flash", "deepseek-flash", null))],
     });
-    fireEvent.click(screen.getByRole("button", { name: /refresh models/i }));
-    expect(await screen.findByTestId("llm-provider-model-row-deepseek-flash")).toBeInTheDocument();
+    clickButton(/refresh models/i);
+    expect(await findByTestId("llm-provider-model-row-deepseek-flash")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    clickButton(/save/i);
     await waitFor(() => expect(updateLlmProvider).toHaveBeenCalledWith(
       "deepseek",
       expect.objectContaining({
@@ -233,10 +224,10 @@ describe("LlmProviderEditor", () => {
 
   it("discovers a new provider before saving while leaving the default model to the user", async () => {
     render(<LlmProviderEditor onSaved={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText("base url"), { target: { value: "https://api.deepseek.com" } });
-    fireEvent.change(screen.getByLabelText("api key"), { target: { value: "draft-secret" } });
+    changeField("base url", "https://api.deepseek.com");
+    changeField("api key", "draft-secret");
     fireEvent.blur(screen.getByLabelText("api key"));
-    expect(await screen.findByTestId("llm-provider-model-row-deepseek-flash")).toBeInTheDocument();
+    expect(await findByTestId("llm-provider-model-row-deepseek-flash")).toBeInTheDocument();
     expect(discoverLlmProviderModels).toHaveBeenCalledWith({
       base_url: "https://api.deepseek.com", api_key: "draft-secret", timeout_s: 60,
     });
@@ -248,50 +239,50 @@ describe("LlmProviderEditor", () => {
   it("keeps manual input available when model discovery fails", async () => {
     vi.mocked(discoverLlmProviderModels).mockRejectedValueOnce(new Error("Network unavailable"));
     render(<LlmProviderEditor onSaved={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText("base url"), { target: { value: "https://provider.example" } });
-    fireEvent.change(screen.getByLabelText("api key"), { target: { value: "draft-secret" } });
-    fireEvent.change(screen.getByLabelText("default model"), { target: { value: "my-manual-model" } });
-    fireEvent.click(screen.getByRole("button", { name: /refresh models/i }));
+    changeField("base url", "https://provider.example");
+    changeField("api key", "draft-secret");
+    changeField("default model", "my-manual-model");
+    clickButton(/refresh models/i);
     expect(await screen.findByText(/Unable to fetch models; enter a model manually/)).toBeInTheDocument();
     expect(screen.getByLabelText("default model")).toHaveValue("my-manual-model");
-    expect(screen.getByTestId("llm-provider-config-preview")).not.toHaveTextContent("draft-secret");
+    expect(getByTestId("llm-provider-config-preview")).not.toHaveTextContent("draft-secret");
   });
 
   it("ignores discovery responses for credentials edited while the request was pending", async () => {
     let resolve: (value: Awaited<ReturnType<typeof discoverLlmProviderModels>>) => void = () => undefined;
     vi.mocked(discoverLlmProviderModels).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     render(<LlmProviderEditor onSaved={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText("base url"), { target: { value: "https://old.example" } });
-    fireEvent.change(screen.getByLabelText("api key"), { target: { value: "draft-secret" } });
-    fireEvent.click(screen.getByRole("button", { name: /refresh models/i }));
+    changeField("base url", "https://old.example");
+    changeField("api key", "draft-secret");
+    clickButton(/refresh models/i);
     await waitFor(() => expect(discoverLlmProviderModels).toHaveBeenCalled());
-    fireEvent.change(screen.getByLabelText("base url"), { target: { value: "https://new.example" } });
-    resolve({ models: [llmModelFixture({ display_name: "old-model", request_model: "old-model", context_window_tokens: null, supports_1m: false })], message: "Models discovered" });
-    await waitFor(() => expect(screen.getByRole("button", { name: /refresh models/i })).not.toBeDisabled());
-    expect(screen.queryByTestId("llm-provider-model-row-old-model")).not.toBeInTheDocument();
+    changeField("base url", "https://new.example");
+    resolve({ models: [llmModelFixture(modelFields("old-model", "old-model", null))], message: "Models discovered" });
+    await waitFor(() => expect(getButton(/refresh models/i)).not.toBeDisabled());
+    expect(queryByTestId("llm-provider-model-row-old-model")).not.toBeInTheDocument();
   });
 
   it("allows model mappings to be added and removed", () => {
     render(<LlmProviderEditor provider={provider} onSaved={vi.fn()} onBack={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
-    expect(screen.getByTestId("llm-provider-model-row-new-model-2")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Remove model new-model-2" }));
-    expect(screen.queryByTestId("llm-provider-model-row-new-model-2")).not.toBeInTheDocument();
+    clickButton("Add model");
+    expect(getByTestId("llm-provider-model-row-new-model-2")).toBeInTheDocument();
+    clickButton("Remove model new-model-2");
+    expect(queryByTestId("llm-provider-model-row-new-model-2")).not.toBeInTheDocument();
   });
 
   it("reveals a masked key and supports an explicit clear action", () => {
     render(<LlmProviderEditor provider={provider} onSaved={vi.fn()} onBack={vi.fn()} />);
     const key = screen.getByLabelText("api key");
-    fireEvent.click(screen.getByRole("button", { name: /show api key/i }));
+    clickButton(/show api key/i);
     expect(key).toHaveAttribute("type", "text");
-    fireEvent.click(screen.getByRole("button", { name: /clear api key/i }));
-    expect(screen.getByTestId("llm-provider-key-cleared")).toHaveTextContent("will be cleared");
+    clickButton(/clear api key/i);
+    expect(getByTestId("llm-provider-key-cleared")).toHaveTextContent("will be cleared");
   });
 
   it("omits a blank api_key when updating an existing provider", async () => {
     render(<LlmProviderEditor provider={provider} onSaved={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    clickButton(/save/i);
 
     await waitFor(() => expect(updateLlmProvider).toHaveBeenCalledWith(
       "openai",
@@ -301,8 +292,8 @@ describe("LlmProviderEditor", () => {
 
   it("sends clear_api_key only for an explicit clear", async () => {
     render(<LlmProviderEditor provider={provider} onSaved={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /clear api key/i }));
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    clickButton(/clear api key/i);
+    clickButton(/save/i);
 
     await waitFor(() => expect(updateLlmProvider).toHaveBeenCalledWith(
       "openai",
@@ -313,14 +304,14 @@ describe("LlmProviderEditor", () => {
 
   it("probes the provider and refreshes model mappings including context and 1M", async () => {
     render(<LlmProviderEditor provider={provider} onSaved={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /test connection/i }));
+    clickButton(/test connection/i);
     await waitFor(() => expect(probeLlmProvider).toHaveBeenCalledWith("openai"));
     expect(await screen.findByText("Connection successful")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /refresh models/i }));
+    clickButton(/refresh models/i);
     await waitFor(() => expect(refreshLlmProviderModels).toHaveBeenCalledWith("openai"));
-    expect(await screen.findByTestId("llm-provider-model-row-gpt-4.1")).toHaveTextContent("1,048,576");
-    expect(screen.getByTestId("llm-provider-model-row-gpt-4.1")).toHaveTextContent("Yes");
+    expect(await findByTestId("llm-provider-model-row-gpt-4.1")).toHaveTextContent("1,048,576");
+    expect(getByTestId("llm-provider-model-row-gpt-4.1")).toHaveTextContent("Yes");
     expect(screen.getByLabelText(/default model/i)).toHaveValue("gpt-4.1");
   });
 
@@ -330,17 +321,17 @@ describe("LlmProviderEditor", () => {
       () => new Promise<LlmProvider>((res) => { resolve = res; }),
     );
     render(<LlmProviderEditor onSaved={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText(/provider id/i), { target: { value: "custom" } });
-    fireEvent.change(screen.getByLabelText(/provider name/i), { target: { value: "Custom" } });
-    fireEvent.change(screen.getByLabelText(/base url/i), { target: { value: "https://example.com" } });
-    fireEvent.change(screen.getByLabelText(/default model/i), { target: { value: "model" } });
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
-    expect(screen.getByRole("button", { name: /saving/i })).toBeDisabled();
+    changeField(/provider id/i, "custom");
+    changeField(/provider name/i, "Custom");
+    changeField(/base url/i, "https://example.com");
+    changeField(/default model/i, "model");
+    clickButton(/save/i);
+    expect(getButton(/saving/i)).toBeDisabled();
     resolve(savedProvider);
     expect(await screen.findByText("Provider saved")).toBeInTheDocument();
 
     vi.mocked(createLlmProvider).mockRejectedValueOnce(new Error("save failed"));
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    clickButton(/save/i);
     expect(await screen.findByRole("alert")).toHaveTextContent("save failed");
   });
 });

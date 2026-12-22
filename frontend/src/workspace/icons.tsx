@@ -84,13 +84,6 @@ export const StopIcon = () => (
   </svg>
 );
 
-export const ReviewIcon = () => (
-  <Icon size={14}>
-    <path d="M8 1.75 13 3.5v4c0 3.2-2.1 5.6-5 6.75C5.1 13.1 3 10.7 3 7.5v-4z" />
-    <path d="M5.75 8.1 7.3 9.6l3-3.2" />
-  </Icon>
-);
-
 export const PlusIcon = () => (
   <Icon size={13}>
     <path d="M8 3.25v9.5M3.25 8h9.5" />
@@ -120,15 +113,6 @@ const CHEVRON = {
 export const ChevronIcon = ({ direction }: { direction: keyof typeof CHEVRON }) => (
   <Icon size={14}>
     <path d={CHEVRON[direction]} />
-  </Icon>
-);
-
-export const ExpandIcon = () => (
-  <Icon size={14}>
-    <path d="M9.5 2.5h4v4" />
-    <path d="M6.5 13.5h-4v-4" />
-    <path d="M13.5 2.5 9 7" />
-    <path d="M2.5 13.5 7 9" />
   </Icon>
 );
 
@@ -210,5 +194,11 @@ export const ComposeIcon = () => (
 export const MoreIcon = () => (
   <Icon size={14}>
     <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" strokeWidth="2.25" />
+  </Icon>
+);
+
+export const FolderIcon = () => (
+  <Icon>
+    <path d="M1.75 4.25a1.5 1.5 0 0 1 1.5-1.5h2.9l1.5 1.75h5.1a1.5 1.5 0 0 1 1.5 1.5v5.75a1.5 1.5 0 0 1-1.5 1.5H3.25a1.5 1.5 0 0 1-1.5-1.5z" />
   </Icon>
 );

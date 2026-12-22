@@ -178,6 +178,14 @@ def _fenced_expectations(
             expected_status="valid",
         ),
     )
+def _reserve(store, intent, now, attempt, executor, record, key, expectations):
+    return DispatchReservation.reserve(
+        control_store=store, intent=intent, authorization_id="authorization.alpha", authorization_payload_digest="4" * 64,
+        authorization_validity_revision=1, attempt_id=attempt, lease_epoch=1, executor_idempotency_key=executor,
+        record_id=record, idempotency_key=key, expectations=expectations, now=now,
+    )
+
+
 def test_prepared_run_intent_is_content_addressed_and_round_trips():
     intent = _intent()
     payload = intent.to_dict()
@@ -305,19 +313,9 @@ def test_dispatch_reservation_fence_requires_all_pinned_subjects_and_is_idempote
     store, now = _fenced_store(intent)
     expectations = _fenced_expectations(intent)
 
-    reservation = DispatchReservation.reserve(
-        control_store=store,
-        intent=intent,
-        authorization_id="authorization.alpha",
-        authorization_payload_digest="4" * 64,
-        authorization_validity_revision=1,
-        attempt_id="attempt.fenced",
-        lease_epoch=1,
-        executor_idempotency_key="executor.fenced",
-        record_id="reservation.fenced",
-        idempotency_key="reservation-fenced-idem",
-        expectations=expectations,
-        now=now,
+    reservation = _reserve(store, intent, now,
+        attempt="attempt.fenced", executor="executor.fenced", record="reservation.fenced",
+        key="reservation-fenced-idem", expectations=expectations,
     )
     assert reservation.control_sequence == store.control_sequence
     assert len(store.records()) == 1
@@ -336,19 +334,9 @@ def test_dispatch_reservation_fence_requires_all_pinned_subjects_and_is_idempote
         ),
         expected_validity_revision=intent.binding_revision,
     )
-    repeated = DispatchReservation.reserve(
-        control_store=store,
-        intent=intent,
-        authorization_id="authorization.alpha",
-        authorization_payload_digest="4" * 64,
-        authorization_validity_revision=1,
-        attempt_id="attempt.fenced",
-        lease_epoch=1,
-        executor_idempotency_key="executor.fenced",
-        record_id="reservation.fenced",
-        idempotency_key="reservation-fenced-idem",
-        expectations=expectations,
-        now=now,
+    repeated = _reserve(store, intent, now,
+        attempt="attempt.fenced", executor="executor.fenced", record="reservation.fenced",
+        key="reservation-fenced-idem", expectations=expectations,
     )
     assert repeated == reservation
     assert len(store.records()) == 1
@@ -360,38 +348,19 @@ def test_dispatch_reservation_fence_rejects_missing_subject_or_wrong_revision():
     expectations = _fenced_expectations(intent)
 
     with pytest.raises(DispatchReservationError, match="required"):
-        DispatchReservation.reserve(
-            control_store=store,
-            intent=intent,
-            authorization_id="authorization.alpha",
-            authorization_payload_digest="4" * 64,
-            authorization_validity_revision=1,
-            attempt_id="attempt.missing",
-            lease_epoch=1,
-            executor_idempotency_key="executor.missing",
-            record_id="reservation.missing",
-            idempotency_key="reservation-missing-idem",
-            expectations=expectations[:-1],
-            now=now,
+        _reserve(store, intent, now,
+            attempt="attempt.missing", executor="executor.missing", record="reservation.missing",
+            key="reservation-missing-idem", expectations=expectations[:-1],
         )
 
     wrong_revision = expectations[:-1] + (
         replace(expectations[-1], validity_revision=2),
     )
     with pytest.raises(DispatchReservationError, match="revision"):
-        DispatchReservation.reserve(
-            control_store=store,
-            intent=intent,
-            authorization_id="authorization.alpha",
-            authorization_payload_digest="4" * 64,
-            authorization_validity_revision=1,
-            attempt_id="attempt.wrong_revision",
-            lease_epoch=1,
-            executor_idempotency_key="executor.wrong_revision",
-            record_id="reservation.wrong_revision",
-            idempotency_key="reservation-wrong-revision-idem",
+        _reserve(store, intent, now,
+            attempt="attempt.wrong_revision", executor="executor.wrong_revision",
+            record="reservation.wrong_revision", key="reservation-wrong-revision-idem",
             expectations=wrong_revision,
-            now=now,
         )
 
 
@@ -414,19 +383,9 @@ def test_dispatch_reservation_fence_serializes_revocation_before_first_reservati
     )
 
     with pytest.raises(ControlCursorConflict):
-        DispatchReservation.reserve(
-            control_store=store,
-            intent=intent,
-            authorization_id="authorization.alpha",
-            authorization_payload_digest="4" * 64,
-            authorization_validity_revision=1,
-            attempt_id="attempt.revoked",
-            lease_epoch=1,
-            executor_idempotency_key="executor.revoked",
-            record_id="reservation.revoked",
-            idempotency_key="reservation-revoked-idem",
-            expectations=_fenced_expectations(intent),
-            now=now,
+        _reserve(store, intent, now,
+            attempt="attempt.revoked", executor="executor.revoked", record="reservation.revoked",
+            key="reservation-revoked-idem", expectations=_fenced_expectations(intent),
         )
     assert not store.records()
 
@@ -436,17 +395,7 @@ def test_dispatch_reservation_fence_requires_claimed_authorization_subject():
     store, now = _fenced_store(intent, authorization_status="revoked")
 
     with pytest.raises(ControlSubjectRejected):
-        DispatchReservation.reserve(
-            control_store=store,
-            intent=intent,
-            authorization_id="authorization.alpha",
-            authorization_payload_digest="4" * 64,
-            authorization_validity_revision=1,
-            attempt_id="attempt.not_claimed",
-            lease_epoch=1,
-            executor_idempotency_key="executor.not_claimed",
-            record_id="reservation.not_claimed",
-            idempotency_key="reservation-not-claimed-idem",
-            expectations=_fenced_expectations(intent),
-            now=now,
+        _reserve(store, intent, now,
+            attempt="attempt.not_claimed", executor="executor.not_claimed", record="reservation.not_claimed",
+            key="reservation-not-claimed-idem", expectations=_fenced_expectations(intent),
         )

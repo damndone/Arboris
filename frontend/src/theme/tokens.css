@@ -43,6 +43,7 @@
   --space-8: 2rem;
   --space-10: 2.5rem;
 
+  --report-paper: #FFFFFF;
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -71,19 +72,19 @@
   color-scheme: light;
 
   /* Surfaces */
-  --bg-canvas: #F4F4F1;        /* window */
+  --bg-canvas: #FFFFFF;        /* window */
   --bg-card: #FFFFFF;          /* content surface */
-  --bg-card-2: #FAFAF8;        /* recessed rows, headers */
-  --bg-elev: #F2F2EF;          /* chips, quiet fills */
-  --bg-pressed: #E9E8E4;       /* selected segment track */
-  --separator: #E3E2DE;
-  --separator-faint: #EFEEEA;
-  --border: #DAD9D4;
-  --border-strong: #C9C8C3;
-  --graph-dot: #DCDBD6;
+  --bg-card-2: #FFFFFF;        /* recessed rows, headers */
+  --bg-elev: #F3F4F6;          /* chips, quiet fills */
+  --bg-pressed: #E9EBEF;       /* selected segment track */
+  --separator: #E2E4E8;
+  --separator-faint: #EEF0F3;
+  --border: #D9DCE1;
+  --border-strong: #C8CBD2;
+  --graph-dot: #DCDFE4;
   --scrollbar-thumb: #C9C8C3;
   --scrollbar-track: transparent;
-  --material-bar: rgba(247, 247, 244, 0.86);
+  --material-bar: rgba(255, 255, 255, 0.86);
   --material-popover: rgba(255, 255, 255, 0.96);
   --scrim: rgba(28, 28, 30, 0.24);
 
@@ -121,15 +122,17 @@
   --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.06), 0 18px 48px rgba(0, 0, 0, 0.14);
   --shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.18);
 
-  /* Pipeline stages — near-mono with a slight hue rotation */
-  --stage-source: oklch(0.50 0.010 75);
-  --stage-eda: oklch(0.50 0.04 220);
-  --stage-clean: oklch(0.48 0.05 250);
-  --stage-transform: oklch(0.55 0.13 65);
-  --stage-model: oklch(0.50 0.06 200);
-  --stage-diag: oklch(0.48 0.06 280);
-  --stage-viz: oklch(0.52 0.05 320);
-  --stage-report: oklch(0.55 0.08 75);
+  /* Pipeline stages — one distinct hue each, spaced around the wheel; red is left to warnings */
+  --stage-source: oklch(0.56 0.16 255);
+  --stage-eda: oklch(0.58 0.10 225);
+  --stage-clean: oklch(0.62 0.13 190);
+  --stage-transform: oklch(0.68 0.17 55);
+  --stage-model: oklch(0.54 0.20 300);
+  --stage-diag: oklch(0.60 0.20 345);
+  --stage-viz: oklch(0.66 0.16 125);
+  --stage-report: oklch(0.60 0.16 150);
+  --stage-compare: oklch(0.74 0.15 90);
+  --stage-color: var(--label-tertiary);
 
   /* Variable roles — badges print --on-role on these */
   --on-role: #FFFFFF;
@@ -149,7 +152,15 @@
   --chart-2: #C46A00;
   --chart-3: #1B8A5A;
   --chart-4: #8E44AD;
-  --chart-grid: #DAD9D4;
+  --chart-cb-1: #0072B2;
+  --chart-cb-2: #E69F00;
+  --chart-cb-3: #009E73;
+  --chart-cb-4: #CC79A7;
+  --chart-mono-1: #555555;
+  --chart-mono-2: #888888;
+  --chart-mono-3: #AAAAAA;
+  --chart-mono-4: #666666;
+  --chart-grid: #D9DCE1;
   --chart-axis: #8E8E93;
 
   /* Semantic aliases — each names a role, never a new colour */
@@ -235,14 +246,16 @@
   --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.4), 0 18px 48px rgba(0, 0, 0, 0.55);
   --shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.55);
 
-  --stage-source: oklch(0.58 0.008 75);
-  --stage-eda: oklch(0.66 0.04 220);
-  --stage-clean: oklch(0.66 0.04 250);
-  --stage-transform: oklch(0.72 0.10 65);
-  --stage-model: oklch(0.70 0.06 200);
-  --stage-diag: oklch(0.62 0.04 280);
-  --stage-viz: oklch(0.66 0.04 320);
-  --stage-report: oklch(0.74 0.06 75);
+  --stage-source: oklch(0.68 0.15 255);
+  --stage-eda: oklch(0.70 0.10 225);
+  --stage-clean: oklch(0.74 0.12 190);
+  --stage-transform: oklch(0.76 0.15 55);
+  --stage-model: oklch(0.68 0.18 300);
+  --stage-diag: oklch(0.70 0.18 345);
+  --stage-viz: oklch(0.78 0.15 125);
+  --stage-report: oklch(0.74 0.15 150);
+  --stage-compare: oklch(0.82 0.14 90);
+  --stage-color: var(--label-tertiary);
 
   --on-role: #141415;
   --role-outcome: oklch(0.66 0.14 250);
@@ -260,6 +273,14 @@
   --chart-2: #F2A04C;
   --chart-3: #6CCB94;
   --chart-4: #C38FE0;
+  --chart-cb-1: #56B4E9;
+  --chart-cb-2: #E69F00;
+  --chart-cb-3: #009E73;
+  --chart-cb-4: #CC79A7;
+  --chart-mono-1: #E0E0E0;
+  --chart-mono-2: #A8A8A8;
+  --chart-mono-3: #767676;
+  --chart-mono-4: #C4C4C4;
   --chart-grid: #3A3A3D;
   --chart-axis: #9D9DA3;
 

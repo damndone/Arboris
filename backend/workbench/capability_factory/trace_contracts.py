@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from ..contracts.common.envelope import TraceSchemaDescriptor, trace_descriptors
 from .contracts import _digest, _text
 
 
@@ -100,15 +101,7 @@ def build_trace_event(*, event_type: str, payload: Mapping[str, Any]) -> Capabil
 def trace_catalog() -> dict[str, "TraceSchemaDescriptor"]:
     """Expose this package's exact fields to the shared Core Trace bootstrap."""
 
-    from ..agent.trace import TraceSchemaDescriptor
-
-    return {
-        event_type: TraceSchemaDescriptor(
-            payload_schema=event_type.replace(".", "-").replace("_", "-") + "/v1",
-            required=tuple(sorted(fields)),
-        )
-        for event_type, fields in _EVENT_FIELDS.items()
-    }
+    return trace_descriptors(_EVENT_FIELDS)
 
 
 __all__ = [

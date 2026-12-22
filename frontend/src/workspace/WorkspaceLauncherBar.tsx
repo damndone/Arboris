@@ -1,13 +1,12 @@
 // v1.9.0 — the top bar on the project list: the same chrome as a project,
-// with nothing project-specific in it yet. The theme switch stays here
-// because Settings open inside a project.
+// with nothing project-specific in it yet.
 
 import { ThemeToggle } from "../theme";
-import { BrandIcon } from "./icons";
+import { BrandIcon, SettingsIcon } from "./icons";
 import "./workspace.css";
 import "./workspaceTopbar.css";
 
-export function WorkspaceLauncherBar() {
+export function WorkspaceLauncherBar({ onOpenSettings }: { onOpenSettings?: () => void }) {
   return (
     <div className="ws-topbar__row" data-testid="workspace-launcher-bar">
       <div className="ws-topbar__start">
@@ -19,6 +18,11 @@ export function WorkspaceLauncherBar() {
       <span />
       <div className="ws-topbar__end">
         <ThemeToggle />
+        {onOpenSettings ? (
+          <button type="button" className="ws-icon-button" aria-label="Settings" title="Settings" onClick={onOpenSettings}>
+            <SettingsIcon />
+          </button>
+        ) : null}
       </div>
     </div>
   );

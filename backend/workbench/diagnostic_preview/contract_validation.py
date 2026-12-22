@@ -8,14 +8,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ..domain import LIVE_RUN_STATUSES
 from .artifact_manifest import build_artifact_manifest
 
 PREVIEW_CONTRACT_VERSION = "1.0"
 SOURCE_SCHEMA_VERSION = "diagnostic_summary.v1"
 
-RUNNING_STATUSES = {"queued", "running"}
-LIFECYCLE_UNAVAILABLE_STATUSES = {"interrupted", "cancelled"}
 TERMINAL_FAILURE_STATUSES = {"failed"}
+
+
+def preview_status(lifecycle):
+    if lifecycle in LIVE_RUN_STATUSES:
+        return "pending"
+    if lifecycle in {"interrupted", "cancelled", "PERSISTENCE_INCOMPLETE"}:
+        return "lifecycle_unavailable"
+    return "complete"
 
 
 def base_unavailable(lifecycle: str, preview_status: str, trust_label: str) -> dict[str, Any]:

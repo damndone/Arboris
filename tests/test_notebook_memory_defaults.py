@@ -179,6 +179,11 @@ def test_explicit_current_request_and_legacy_projection_never_receive_a_default(
             "model_options": {"covariance": "unadjusted"},
         },
     )
+    from dataclasses import replace
+
+    nested = replace(explicit, changes={"model_params": {
+        **proposal.changes["model_params"], "model_options": {"covariance": "unadjusted"}}})
+    assert apply_memory_defaults(nested, suggestion) == nested, "Never override nested user covariance with a memory"
     legacy_projection = _projection(
         _entry(memory_id="memory-legacy", target_ref="model.genesis.ols.covariance.robust")
     )
@@ -189,6 +194,17 @@ def test_explicit_current_request_and_legacy_projection_never_receive_a_default(
 
     assert apply_memory_defaults(explicit, suggestion) == explicit
     assert apply_memory_defaults(proposal, legacy_projection) == proposal
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_explicit_cluster_column_owns_covariance_before_defaults(nested):
+    from dataclasses import replace
+    proposal = _proposal(model_type="panel_ols", entity_col="firm")
+    options = {"model_options": {"cluster": "region"}}
+    explicit = replace(proposal, changes=({"model_params": {**proposal.changes["model_params"], **options}}
+                                           if nested else {**proposal.changes, **options}))
+    suggestion = _projection(_entry(memory_id="memory-robust", target_ref="model.genesis.panel_ols.covariance.robust"))
+    assert apply_memory_defaults(explicit, suggestion) == explicit, "Do not replace explicit clustering with remembered covariance"
 
 
 def test_explicit_choice_precedes_a_memory_target_precondition() -> None:

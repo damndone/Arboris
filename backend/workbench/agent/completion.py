@@ -5,20 +5,28 @@ receipt cannot replace a fitted model, diagnostics or an actual comparison.
 """
 from __future__ import annotations
 
-import math
 import json
 import re
+from dataclasses import dataclass, field
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from ..canonical import sha256_canonical
-from .context_compiler import read_completion_artifact, read_completion_dataset_source, read_arima_completion_product, read_garch_completion_product, completion_candidate_refs, registered_model_completion_ref
-from .completion_sensitivity import INFLUENCE_DISCLOSURE, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_option, specification_options
-from .completion_profiles import NATIVE_COMPANIONS, companion_model, iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
+from .bounds import head, listed
+from ..services import research_history
+from ..services.server_run_artifacts import VerifiedCompletionArtifact
+from ..services.model_evidence import ModelEvidence, NATIVE_COMPANIONS, finite_number as _number
+from ..services import model_evidence
+from .completion_sensitivity import INFLUENCE_DISCLOSURE, INFLUENCE_NEXT_STEP, LEAVE_OUT_KEEPS_FLAGGED_STEP, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_comparison, specification_options
+from .completion_profiles import iv_ar_wrapper, native_diagnostics, native_findings, verified_iv_ar, with_iv_ar
 from .completion_targets import (TARGET_SCHEMA, TARGETS_SCHEMA, computed_result, contract_targets, matches_target,
                                  requested_outcomes, requested_targets, requested_targets_unbound)
-from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, comparison_step, not_served_step, outcome_family_types, unserved
+from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, comparison_step, not_served_step, outcome_family_types, same_outcome_families, unserved
+from ..contracts.common import artifact_ref_schema
 from .plan_criteria import REQUIREMENTS_SCHEMA, PROOFS_SCHEMA
+
+source_receipt = research_history.source_receipt
+_DATA_TYPES = research_history.DATASET_ARTIFACT_TYPES
 
 VERSION = 'analysis-completion/v1'
 PLAYBOOKS = {
@@ -31,7 +39,6 @@ PLAYBOOKS = {
     'lmm': ('linear_mixed_effects',),
     'garch': ('time_series.arma_garch',),
 }
-_DATA_TYPES = frozenset({'processed_data', 'raw_data', 'derived_data'})
 MODEL_NAMES = {key: names[0] for key, names in PLAYBOOKS.items()}
 MODEL_NAMES.update(panel='panel', garch='arma_garch', **{OUTCOME_FAMILY: 'served_family'})
 
@@ -48,9 +55,9 @@ def playbook_types(family):
     if family == OUTCOME_FAMILY:
         return outcome_family_types(name for names in PLAYBOOKS.values() for name in names)
     return PLAYBOOKS[family]
-_REF = {'type': 'object', 'required': ['run_id', 'artifact_id'], 'properties': {
-    'run_id': {'type': 'string', 'minLength': 1, 'maxLength': 200},
-    'artifact_id': {'type': 'string', 'minLength': 1, 'maxLength': 200}}, 'additionalProperties': False}
+
+
+_REF = artifact_ref_schema()
 CONTRACT_SCHEMA = {'type': 'object', 'required': ['playbooks', 'source'], 'properties': {
     'scope': {'type': 'string', 'enum': ['analysis', 'question']},
     'requirements': REQUIREMENTS_SCHEMA,
@@ -64,9 +71,6 @@ CONTRACT_SCHEMA = {'type': 'object', 'required': ['playbooks', 'source'], 'prope
     'if': {'required': ['scope'], 'properties': {'scope': {'const': 'question'}}},
     'then': {'properties': {'playbooks': {'maxItems': 0}}},
     'else': {'properties': {'playbooks': {'minItems': 1}}}}
-#: The Agent names the source; the Workbench binds its sha256 from the registered artifact
-#: (a weaker model miscopied one hex digit and retried a refused plan to the end of its
-#: nudges, free-route no-thinking round, panel_fe, 2026-10-22).
 AGENT_CONTRACT_SCHEMA = {**CONTRACT_SCHEMA, 'properties': {**CONTRACT_SCHEMA['properties'], 'source': {
     **CONTRACT_SCHEMA['properties']['source'], 'required': ['run_id', 'artifact_id'],
     'description': 'run_id and artifact_id of the registered dataset; the Workbench binds its sha256.'}}}
@@ -77,10 +81,16 @@ EVIDENCE_SCHEMA = {'type': 'object', 'properties': {
     'requirements': PROOFS_SCHEMA,
     **{key: {'type': 'array', 'maxItems': 24, 'items': _REF} for key in ('models', 'diagnostics', 'sensitivity', 'results')},
     'report': _REF}, 'additionalProperties': False}
+AGENT_EVIDENCE_SCHEMA = {**EVIDENCE_SCHEMA, 'properties': {**EVIDENCE_SCHEMA['properties'], 'report': {'oneOf': [
+    _REF, {'type': 'array', 'minItems': 1, 'maxItems': 1, 'items': _REF}]}}}
 
 
-def _number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+def single_report(evidence):
+    """Evidence with a report written as a list of one, as the object the plan keeps."""
+    report = evidence.get('report') if isinstance(evidence, dict) else None
+    if isinstance(report, list) and len(report) == 1:
+        return {**evidence, 'report': report[0]}
+    return evidence
 
 
 def _test(value):
@@ -91,60 +101,58 @@ def _test(value):
             and any(_number(value.get(key)) for key in ('p_value', 'statistic', 'max', 'first_stage_f')))
 
 
-def _model(artifact):
-    if artifact is None or artifact.artifact_type not in {'model_result', 'workflow_result', 'model_result_packet'}:
-        return None
-    value = artifact.payload or {}
-    # These are the persisted workflow/envelope owners, not arbitrary recursive
-    # searches for a model_type string somewhere in a document.
-    for _ in range(3):
-        if isinstance(value.get('result'), dict):
-            value = value['result']
-        elif isinstance(value.get('payload'), dict):
-            value = value['payload']
-        else:
-            break
-    if value.get('model_type') == 'linear_mixed_effects' and artifact.artifact_type != 'model_result_packet':
-        return None
-    if value.get('status') in {'failed', 'unavailable', 'not_applicable'} or value.get('converged') is False:
-        return None
-    if value.get('fit_scope') == 'training_only':
-        return None
-    coefficients = value.get('coefficients')
-    if not isinstance(value.get('model_id'), str) or not value['model_id']:
-        return None
-    if (not _number(value.get('nobs')) or value['nobs'] <= 0 or not isinstance(coefficients, dict)
-            or not any(isinstance(row, dict) and _number(row.get('estimate'))
-                       and _number(row.get('std_error')) and row['std_error'] >= 0 for row in coefficients.values())):
-        return None
-    if value.get('point_estimation_fingerprint') is None:
-        # Logit, probit and the other registry fits declare no fingerprint; their point
-        # estimates are the fit's own record of what it estimated (binary_logit.open.r1, 501cdda6).
-        value = {**value, 'point_estimation_fingerprint': sha256_canonical({'point_estimates': {
-            name: row['estimate'] for name, row in coefficients.items() if isinstance(row, dict) and _number(row.get('estimate'))}})}
-    return value
-
-
 def _unserved_fit(products, bound):
     """The newest source-bound fit whose family does not serve its outcome, with its check evidence.
 
     binary_logit.open.r3 (7821c4c7): no outcome fit existed, the repair asked to "bind an eligible
     primary" with no candidates, and the imported OLS that model.rerun could refit with Logit went unnamed."""
-    runs = sorted((path.name for path in products.runs.iterdir()
-                   if path.is_dir() and not path.name.startswith(('_', '.'))), reverse=True)[:DERIVE_RUN_LIMIT]
+    runs, unsearched = _recent_runs(products)
     for run in runs:
-        for ref in completion_candidate_refs(products.runs / run):
+        for ref in products.candidate_refs(run):
             artifact = products.load(ref)
             model = products.model(ref, artifact) if artifact is not None else None
             if model is not None and bound(ref) and (evidence := unserved(products, ref, model)) is not None:
-                return ref, model, evidence
-    return None
+                return (ref, model, evidence), 0
+    return None, unsearched
+
+
+def _listed_terms(model):
+    """Up to eight of a candidate's coefficient names, and how many more it has."""
+    terms, more = head(model.get('coefficients') or {}, 8)
+    return {'terms': terms, **({'terms_omitted': more} if more else {})}
+
+
+def _recent_runs(products):
+    """The newest DERIVE_RUN_LIMIT run names, newest first, and how many older runs are not searched."""
+    return products.recent_runs(DERIVE_RUN_LIMIT)
 
 
 def _different_estimation(main, alternate):
     left, right = main.get('point_estimation_fingerprint'), alternate.get('point_estimation_fingerprint')
     # Changed uncertainty alone is not a change to the fitted specification.
     return isinstance(left, str) and isinstance(right, str) and len(left) == len(right) == 64 and left != right
+
+
+def _same_specification(main, alternate):
+    """The primary's own terms at another sample, so a leave-out refit and not a different model.
+
+    leverage.open.2 (2026-12-07): a quadratic on the cleaned sample satisfied the influence
+    requirement, so the linear fit without the flagged rows was never estimated and the reported
+    slope stayed the one the flagged rows flatten.
+    """
+    left, right = _terms(main), _terms(alternate)
+    return bool(left) and left == right
+
+
+def _terms(model):
+    coefficients = model.get('coefficients')
+    rows = coefficients.values() if isinstance(coefficients, Mapping) else coefficients or ()
+    return tuple(sorted(str(row.get('coefficient_term') or row.get('term') or row.get('name') or '')
+                        for row in rows if isinstance(row, dict)))
+
+
+DIAGNOSTIC_CONTENT = {'ols': "a Breusch-Pagan test and Cook's distance",
+                      'lmm': 'complete linear mixed-model analysis evidence'}
 
 
 def _diagnostics(family, values):
@@ -164,104 +172,63 @@ def _diagnostics(family, values):
 
 
 
-class _Products:
+class CompletionReview(ModelEvidence):
     """One bounded verification pass, shared by source and dependency checks."""
+
     def __init__(self, project_root):
-        self.runs = (Path(project_root) / 'runs').resolve()
-        self.cache = {}
-        self.lineage_cache = {}
-        self.verified_lineage = {}
-        self.native_models = {}
-        self.native_diagnostics = {}
+        super().__init__(project_root)
+        self._bindings = {}
 
-    def load(self, ref):
-        if not isinstance(ref, dict):
-            return None
-        run_id, artifact_id = ref.get('run_id'), ref.get('artifact_id')
-        if not isinstance(run_id, str) or not isinstance(artifact_id, str):
-            return None
-        root = (self.runs / run_id).resolve()
-        if root.parent != self.runs:
-            return None
-        key = (run_id, artifact_id)
-        if key not in self.cache:
-            if len(self.cache) >= 256:
-                return None
-            self.cache[key] = read_completion_artifact(root, artifact_id)
-        return self.cache[key]
+    def verified_source(self, contract):
+        ref = contract.get('source') if isinstance(contract, dict) else None
+        value = self.load(ref)
+        if value is not None and value.artifact_type in _DATA_TYPES and value.sha256 == ref.get('sha256'):
+            return value
 
-    def model(self, ref, artifact):
-        if artifact is not None and (artifact.artifact_type in {'p7_analysis', 'workflow_capability_result'}
-                or (artifact.payload or {}).get('model_type') == 'time_series.arma_garch'):
-            key = (ref['run_id'], ref['artifact_id'])
-            if key not in self.native_models:
-                reader = read_arima_completion_product if artifact.artifact_type == 'p7_analysis' else read_garch_completion_product
-                projected = reader(self.runs / ref['run_id'], artifact)
-                self.native_models[key] = projected[0] if projected else None
-                if projected:
-                    self.native_diagnostics[key] = projected[1]
-            return self.native_models[key]
-        model = _model(artifact)
-        return companion_model(self, ref, artifact, model) if model is not None else None
+    def bound(self, source, ref, *, exact=None):
+        """Share source membership within this review. Every decision still rechecks file generations."""
+        if source is None or not isinstance(ref, dict):
+            return False
+        key = ref.get('run_id'), ref.get('artifact_id')
+        if not all(isinstance(item, str) for item in key) or self.cache.get(key) is None:
+            return False
+        proof = key, source.sha256
+        if proof not in self._bindings:
+            self._bindings[proof] = {owner for owner, value in self.ancestor_entries(ref).items()
+                                     if value.sha256 == source.sha256}
+        owners = self._bindings[proof]
+        return bool(owners) and not self.changed_runs and (exact is None or (
+            exact['sha256'] == source.sha256 and (exact['run_id'], exact['artifact_id']) in owners))
 
-    def diagnostic(self, ref, artifact):
-        return self.native_diagnostics.get((ref['run_id'], ref['artifact_id']), artifact.payload if artifact else None)
+    def validate_evidence(self, contract, evidence):
+        """Check concrete answer bindings; pending delivery refs stay gate-owned."""
+        source = self.verified_source(contract)
+        if source is None:
+            raise CompletionEvidenceError('Completion evidence needs a verified completion source first.')
+        if not isinstance(evidence, dict):
+            raise CompletionEvidenceError('Completion evidence must be an object of registered references.')
+        errors, corrections = _evidence_binding_errors(self, source, evidence)
+        if not self.recheck_products():
+            raise CompletionEvidenceError("The evidence changed during review. Inspect the registered source again.")
+        if errors:
+            shown_corrections, more_corrections = head(corrections, 8)
+            aliases = any(isinstance(ref, dict) and str(ref.get('artifact_id', '')).startswith('model_results:')
+                          for slot in ('models', 'diagnostics', 'sensitivity', 'results')
+                          for ref in (evidence.get(slot) if isinstance(evidence.get(slot), list) else ()))
+            raise CompletionEvidenceError(listed(errors, 4, separator='; ') + '.'
+                + (' Numeric result_ref aliases are not artifact_id values.' if aliases else '')
+                + (' Send each replacement_ref in evidence_corrections in place of its rejected_ref,'
+                   ' without rerunning or weakening completion.' if shown_corrections else
+                   ' Copy the {run_id, artifact_id} pairs inspect_completed_operations lists as completion_refs,'
+                   ' without rerunning or weakening completion.')
+                + (f' {more_corrections} further corrections are not listed; fix these and check again.'
+                   if more_corrections else ''),
+                corrections=shown_corrections)
+        return evidence
 
-    def ancestors(self, ref):
-        seen, pending, found = set(), [ref], []
-        while pending and len(seen) < 256:
-            current = pending.pop()
-            key = (current['run_id'], current['artifact_id'])
-            if key in seen:
-                continue
-            seen.add(key)
-            value = self.load(current)
-            if value is None:
-                continue
-            if value.artifact_type == 'report_collection' and value.payload and 'result_sources' in value.payload:
-                pins = value.payload['result_sources']
-                if (not isinstance(pins, list) or len(pins) > 24
-                        or any(not isinstance(pin, dict) or not isinstance(pin.get('sha256'), str)
-                            or (owned := self.load(pin)) is None or owned.sha256 != pin['sha256'] for pin in pins)):
-                    continue
-            found.append(value)
-            pending.extend({'run_id': current['run_id'], 'artifact_id': item} for item in value.inputs)
-            if value.artifact_type == 'report_collection' and value.payload:
-                collection = value.payload
-                if (collection.get('schema_version') == 'workflow-report-collection.v1'
-                        and collection.get('status') == 'completed' and isinstance(collection.get('steps'), dict)):
-                    for step in collection['steps'].values():
-                        if not isinstance(step, dict) or step.get('status') != 'completed':
-                            continue
-                        references = step.get('artifact_ids')
-                        if not isinstance(references, list):
-                            continue
-                        for item in references:
-                            if not isinstance(item, str):
-                                continue
-                            # Native workflow model outputs are run-qualified;
-                            # statistical products in the target run are local.
-                            run_id, artifact_id = item.split(':', 1) if ':' in item else (current['run_id'], item)
-                            pending.append({'run_id': run_id, 'artifact_id': artifact_id})
-                    review = collection.get('research_review')
-                    if isinstance(review, dict):
-                        pending.extend(ref for ref in review.get('result_refs', [])
-                            if isinstance(ref, dict) and all(isinstance(ref.get(key), str)
-                                for key in ['run_id', 'artifact_id']))
-                    pending.extend({'run_id': pin['run_id'], 'artifact_id': pin['artifact_id']}
-                                   for pin in collection.get('result_sources', []))
-            if value.artifact_type == 'raw_data':
-                run_id = current['run_id']
-                if run_id not in self.lineage_cache:
-                    self.lineage_cache[run_id] = read_completion_dataset_source(self.runs / run_id)
-                lineage = self.lineage_cache[run_id]
-                if lineage is not None and value.sha256 == lineage['upload_sha256']:
-                    parent = self.load(lineage['source'])
-                    if (parent is not None and parent.artifact_type in _DATA_TYPES
-                            and parent.sha256 == lineage['source']['sha256']):
-                        self.verified_lineage[run_id] = {'run_id': run_id, 'sha256': lineage['sha256']}
-                        pending.append(lineage['source'])
-        return found
+
+_model = model_evidence.fitted_model
+_Products = CompletionReview
 
 
 class CompletionEvidenceError(ValueError):
@@ -271,15 +238,24 @@ class CompletionEvidenceError(ValueError):
         self.corrections = list(corrections)
 
 
-def _source_bound(products, source, ref):
-    return source is not None and any(item.sha256 == source.sha256 for item in products.ancestors(ref))
+def _verified_binding(products, source, slot, ref, artifact):
+    if source is None or artifact is None:
+        return False
+    if slot == 'results':
+        return computed_result(products, ref, artifact) and products.bound(source, ref)
+    return slot == 'models' and products.bound(source, ref) and products.model(ref, artifact) is not None
 
 
 def report_missing_sources(products, report_ref, selected_refs):
     """Shared provenance coverage for playbooks and approved report requirements."""
-    ancestors = products.ancestors(report_ref)
-    return [ref for ref in selected_refs if (value := products.load(ref)) is None
-            or not any(item.sha256 == value.sha256 for item in ancestors)]
+    digests = {item.sha256 for item in products.ancestors(report_ref)}
+    return [ref for ref in selected_refs if (value := products.load(ref)) is None or value.sha256 not in digests]
+
+
+def _usable_report(artifact):
+    return (artifact is not None and artifact.artifact_type == 'report'
+            and ((artifact.payload and artifact.payload.get('sections'))
+                 or (artifact.suffix in {'.html', '.pdf', '.md'} and artifact.size_bytes > 0)))
 
 
 def _registered_alias_replacement(products, source, ref):
@@ -289,22 +265,30 @@ def _registered_alias_replacement(products, source, ref):
     alias = ref.get('artifact_id')
     if not isinstance(alias, str) or not alias.startswith('model_results:'):
         return None
-    root = (products.runs / ref['run_id']).resolve()
-    if root.parent != products.runs:
-        return None
     model_id = alias[len('model_results:'):]
-    registered = registered_model_completion_ref(root, {'model_id': model_id})
+    registered = products.model_registration(ref['run_id'], model_id)
     if registered is None:
         return None
     candidate = {'run_id': registered['run_id'], 'artifact_id': registered['artifact_id']}
     artifact = products.load(candidate)
     model = products.model(candidate, artifact)
     return (candidate if model is not None and model.get('model_id') == model_id
-            and _source_bound(products, source, candidate) else None)
+            and products.bound(source, candidate) else None)
+
+
+_RUN_SCAN = 64
+
+
+def _registered_run_replacement(products, source, slot, ref, search):
+    owner = search.owners.get(ref['artifact_id']) if search else None
+    if not owner or owner == ref['run_id']:
+        return None
+    candidate = {'run_id': owner, 'artifact_id': ref['artifact_id']}
+    return candidate if _verified_binding(products, source, slot, candidate, products.load(candidate)) else None
 
 
 def _evidence_binding_errors(products, source, evidence):
-    errors, corrections = [], []
+    errors, missing = [], []
     for slot in ('models', 'diagnostics', 'sensitivity', 'results', 'report'):
         values = evidence.get(slot, [])
         values = [values] if slot == 'report' and values else values
@@ -314,62 +298,199 @@ def _evidence_binding_errors(products, source, evidence):
         for index, ref in enumerate(values):
             numeric_alias = (isinstance(ref, dict) and isinstance(ref.get('artifact_id'), str)
                              and ref['artifact_id'].startswith('model_results:'))
-            # A plan can record pending delivery work. Diagnostics, comparisons
-            # and report collections keep their existing family-specific gate;
-            # a uniform ancestry rule here must not block a verified primary's
-            # progress because its report has not been composed yet.
             if slot not in ('models', 'results') and not numeric_alias:
                 continue
             artifact = products.load(ref)
-            valid = not numeric_alias and artifact is not None and _source_bound(products, source, ref)
-            if valid and slot == 'results':
-                valid = computed_result(products, ref, artifact)
-            if valid and slot == 'models':
-                valid = products.model(ref, artifact) is not None
-            if valid:
+            if not numeric_alias and _verified_binding(products, source, slot, ref, artifact):
                 continue
             field = f'{slot}[{index}]'
             errors.append(field + ': no verified source-bound registered artifact')
             if (slot == 'results' and iv_ar_wrapper(artifact) is not None
-                    and _source_bound(products, source, ref)):
+                    and products.bound(source, ref)):
                 errors.append('This iv.ar_confidence artifact belongs in completion_evidence.diagnostics: '
                     + json.dumps(ref, ensure_ascii=False)
                     + '. Nothing was saved or moved; this role hint does not certify its model, source or AR proof')
-            replacement = (_registered_alias_replacement(products, source, ref)
-                           if slot in ('models', 'results') else None)
-            if replacement is not None:
-                corrections.append({'field': field, 'rejected_ref': dict(ref),
-                                    'replacement_ref': replacement})
+            if (slot in ('models', 'results') and isinstance(ref, dict) and (numeric_alias or artifact is None)
+                    and isinstance(ref.get('run_id'), str) and ref['run_id'] and Path(ref['run_id']).name == ref['run_id']
+                    and not ref['run_id'].startswith('.') and isinstance(ref.get('artifact_id'), str)):
+                missing.append((field, slot, ref, numeric_alias))
+    if not missing:
+        return errors, []
+    keys = {ref['artifact_id'] for _, _, ref, alias in missing if not alias}
+    search = products.unique_json_owners(keys, limit=_RUN_SCAN)
+    corrections = []
+    for field, slot, ref, alias in missing:
+        replacement = (_registered_alias_replacement(products, source, ref) if alias else
+                       _registered_run_replacement(products, source, slot, ref, search))
+        if replacement is not None:
+            corrections.append({'field': field, 'rejected_ref': dict(ref), 'replacement_ref': replacement})
+    if (search and not search.current()) or products.changed_runs:
+        corrections.clear()
     return errors, corrections
 
 
 def validate_completion_evidence(project_root, contract, evidence):
-    """Check concrete answer bindings; pending delivery refs stay gate-owned."""
-    products = _Products(project_root)
-    source = products.load(contract.get('source')) if isinstance(contract, dict) else None
-    if (source is None or source.artifact_type not in _DATA_TYPES
-            or source.sha256 != contract.get('source', {}).get('sha256')):
-        raise CompletionEvidenceError('Completion evidence needs a verified completion source first.')
-    if not isinstance(evidence, dict):
-        raise CompletionEvidenceError('Completion evidence must be an object of registered references.')
-    errors, corrections = _evidence_binding_errors(products, source, evidence)
-    if errors:
-        raise CompletionEvidenceError('; '.join(errors[:4]) +
-            '. Numeric result_ref aliases are not artifact_id values. Inspect existing registered receipts; '
-            'use the explicit replacement refs when provided, without rerunning or weakening completion.',
-            corrections=corrections[:8])
-    return evidence
+    return CompletionReview(project_root).validate_evidence(contract, evidence)
 
 
-def source_receipt(project_root, ref):
-    """Discover a registered dataset identity without exposing rows or paths."""
-    value = _Products(project_root).load(ref)
-    if value is None or value.artifact_type not in _DATA_TYPES:
-        return None
-    return {'run_id': ref['run_id'], 'artifact_id': ref['artifact_id'], 'sha256': value.sha256}
+@dataclass(slots=True)
+class _PlaybookReview:
+    products: _Products
+    source: VerifiedCompletionArtifact | None
+    project_root: Path
+    groups: dict
+    missing: list
+    suggest: bool
+    options: bool
+    repairs: list = field(default_factory=list)
+    sensitivity_options: list = field(default_factory=list)
+    disclosures: list = field(default_factory=list)
+    not_served: dict = field(default_factory=dict)
+
+    def bound(self, ref):
+        return self.products.bound(self.source, ref)
+
+    def models(self, group, names):
+        for ref, artifact in self.groups[group]:
+            model = self.products.model(ref, artifact)
+            if model is not None and model.get('model_type') in names and self.bound(ref):
+                yield ref, model
+
+    def primary(self, family, names):
+        products = self.products
+        matches = []
+        for ref, model in self.models('models', names):
+            reason = unserved(products, ref, model)
+            if reason is None:
+                matches.append((ref, model))
+            elif NOT_SERVED not in self.missing:
+                self.missing.append(NOT_SERVED)
+                self.not_served.update(reason)
+        if len(matches) != 1:
+            self.missing.append(f'{family}:model:{MODEL_NAMES[family]}')
+            if self.suggest:
+                refit, unsearched = (_unserved_fit(products, self.bound)
+                                     if family == OUTCOME_FAMILY and not matches else (None, 0))
+                self.repairs.append({'family': family, 'reason': 'ambiguous_primary' if matches else 'no_eligible_primary',
+                    'candidates': [ref for ref, _ in matches],
+                    **({'older_runs_not_searched': unsearched} if unsearched else {}),
+                    **({'refit': {'operation_id': 'model.rerun', 'owner_run_id': refit[0]['run_id'],
+                                  'op_node_id': f"model:{refit[1]['model_id']}"}} if refit else {}),
+                    'action': not_served_step(refit[2]) if refit else 'Bind exactly one eligible source-bound primary model. Use the fixed specification and research question, never significance, to choose; put other fitted specifications in sensitivity. Summary artifacts are not model results.'})
+            return None, None
+        return matches[0]
+
+    def diagnostics(self, family, main_ref, main):
+        products = self.products
+        bound = [(ref, item) for ref, item in self.groups['diagnostics'] if main_ref and item and self.bound(ref)]
+        diagnostic_values = [value for ref, artifact in bound
+                             if artifact.artifact_type in {'model_diagnostic', 'lmm_analysis_evidence', 'analysis_completion_evidence', 'p7_analysis', 'workflow_capability_result', 'model_result',
+                                                                                     *(('model_checks',) if family == OUTCOME_FAMILY else ())}
+                             and ref['run_id'] == main_ref['run_id']
+                             and (value := products.diagnostic(ref, artifact)) and value.get('model_id') == main.get('model_id')
+                             and (family != 'lmm' or artifact.artifact_type == 'lmm_analysis_evidence')
+                             and (main.get('model_type') not in NATIVE_COMPANIONS
+                                  or ref['artifact_id'] == main['model_id'] + '.completion')]
+        if family == 'iv' and main_ref:
+            diagnostic_values = with_iv_ar(products, main_ref, main, diagnostic_values, bound)
+            if (self.suggest or self.options) and any(((v.get('diagnostics') or {}).get('iv', {}).get('weak_instruments') or {}).get('anderson_rubin_95', {}).get('kind') == 'not_computed' for v in diagnostic_values):
+                self.repairs.append({'family': 'iv', 'reason': 'ar_not_requested',
+                    'operation': {'operation_id': 'iv.ar_confidence',
+                                  'spec': {'model_run_id': main_ref['run_id'], 'model_ref': main['model_id']}},
+                    'action': 'Explicitly propose this fixed-model AR operation under the original permissions; do not change its specification or covariance. Include the resulting evidence in diagnostics and in a newly composed report.'})
+        if not _diagnostics(family, diagnostic_values):
+            reason = 'computed_and_model_bound' if family in {'ols', 'lmm', 'survival', 'iv', 'panel', 'did', OUTCOME_FAMILY} else 'native_profile_unverified'
+            self.missing.append(f'{family}:diagnostics:{reason}')
+            if family != OUTCOME_FAMILY and main_ref:
+                named = [ref['artifact_id'] for ref, _ in bound]
+                self.repairs.append({'family': family, 'reason': 'diagnostics_not_computed_on_primary',
+                    'action': f"No bound diagnostic holds {DIAGNOSTIC_CONTENT.get(family, 'the ' + family + ' diagnostics')} "
+                              f"computed on the primary model {main.get('model_id')} of run {main_ref['run_id']}"
+                              + (f" (bound: {', '.join(named)})" if named else '') + ". Propose them on that model, "
+                              "bind their artifacts in completion_evidence.diagnostics, then compose the report."})
+            elif self.suggest and family == OUTCOME_FAMILY and main_ref:
+                record = checks_ref(main_ref, main)
+                named = any({'run_id': r['run_id'], 'artifact_id': r['artifact_id']} == record for r, _ in self.groups['diagnostics'])
+                if products.load(record) is None or named:
+                    self.repairs.append({'family': family, 'reason': 'fit_checks_do_not_hold', 'diagnostics': [record],
+                        'action': f"The primary fit's check record {record['artifact_id']} is absent or reports a failing "
+                                  "check. Report that limitation to the user; do not refit or drop the check."})
+                else:
+                    self.repairs.append({'family': family, 'reason': 'fit_checks_not_bound', 'diagnostics': [record],
+                        'action': f"Bind {record['artifact_id']} of run {record['run_id']}, the primary fit's own check "
+                                  "record, in diagnostics: it is what this requirement reads."})
+        self.missing.extend(native_findings(family, diagnostic_values))
+        return diagnostic_values
+
+    def sensitivity(self, family, names, main_ref, main, diagnostic_values):
+        compared = (set(names) | set(same_outcome_families(main.get('model_type')))
+                    if family == OUTCOME_FAMILY and main else names)
+        comparisons = [(ref, other) for ref, other in self.models('sensitivity', compared)
+                       if main and _different_estimation(main, other)]
+        if not comparisons:
+            self.missing.append(f'{family}:sensitivity:distinct_point_estimation')
+        influential = [v['cooks_distance'] for v in diagnostic_values if (v.get('cooks_distance') or {}).get('n_high', 0) > 0]
+        influence_missing = False
+        offered = []
+        if family == 'ols' and influential:
+            sample = main.get('analysis_sample_fingerprint')
+            threshold = influential[0].get('threshold')
+            leave_outs = [(ref, alternate) for ref, alternate in comparisons
+                          if _same_specification(main, alternate)
+                          and alternate.get('analysis_sample_fingerprint')
+                          and alternate['analysis_sample_fingerprint'] != sample]
+            partial, needs_refit, option = influence_comparison(self.project_root, main_ref, main, threshold, leave_outs)
+            if partial and self.suggest:
+                self.repairs.append({'family': family, 'reason': 'leave_out_keeps_flagged_rows', 'sensitivity': partial[:4],
+                                **({'sensitivity_omitted': len(partial) - 4} if len(partial) > 4 else {}),
+                                'action': LEAVE_OUT_KEEPS_FLAGGED_STEP})
+            if needs_refit:
+                if option and 'unavailable' in option:
+                    # The data rules the refit out: the report states why instead of the gate looping.
+                    self.disclosures.append({'requirement': 'ols:sensitivity:influence_sample_comparison',
+                                        'reason': option['unavailable'], 'action': INFLUENCE_DISCLOSURE})
+                else:
+                    self.missing.append('ols:sensitivity:influence_sample_comparison')
+                    influence_missing = True
+                    offered = [option]
+        if (self.suggest or self.options) and main_ref and (influence_missing or not comparisons):
+            if not comparisons:
+                offered += specification_options(self.project_root, main_ref, main)
+            self.sensitivity_options.extend(option for option in offered if option)
+            if self.suggest:
+                action = (INFLUENCE_NEXT_STEP if influence_missing else comparison_step(main.get('model_type'))
+                          if family == OUTCOME_FAMILY else SENSITIVITY_NEXT_STEP)
+                self.repairs.append({'family': family, 'reason': 'no_distinct_sensitivity_fit', 'action': action})
 
 
-def evaluate(project_root, contract, evidence, *, suggest=False, options=False, _products=None):
+def _question_result(products, source, evidence, results, missing, targets, unbound, advise):
+    if not results or any(not _verified_binding(products, source, 'results', ref, artifact) for ref, artifact in results):
+        missing.append('question:computed_source_bound_result')
+    refused = [found for ref, artifact in results
+               if (model := products.model(ref, artifact)) is not None and (found := unserved(products, ref, model))]
+    result = {'scope': 'question'}
+    if refused:
+        missing.append(NOT_SERVED)
+        result['outcome_not_served'] = refused[0]
+    if missing and advise:
+        errors, corrections = _evidence_binding_errors(products, source, evidence)
+        if errors:
+            result['repair_steps'] = corrections or [{'reason': 'unverified_result_binding'}]
+            shown_corrections, more_corrections = head(corrections, 4)
+            refs = [item['replacement_ref'] for item in shown_corrections]
+            result['next_step'] = (
+                'Call update_plan with completion_evidence.results using these verified registered references: '
+                + json.dumps(refs, ensure_ascii=False)
+                + (f' and the {more_corrections} more in repair_steps' if more_corrections else '')
+                + '. This repairs identity only; the gate must recheck the source and result. Keep existing computed results; do not refit just to repair a reference.'
+                if refs else 'Copy the completion_refs inspect_completed_operations lists into '
+                'update_plan completion_evidence.results. The submitted result is unverified; do not invent IDs, '
+                'claim completion, or rerun merely to create plan history.')
+    return {**_result(missing, products, targets=targets, unbound=unbound), **result}
+
+
+def evaluate(project_root, contract, evidence, *, suggest=False, options=False, _products=None, _selected_primaries=None,
+             target_source=None):
     """Recheck actual products on every final answer, including after restart.
 
     Missing or unsupported evidence stays partial. There is no model-call path,
@@ -380,187 +501,87 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
     evidence = evidence or {}
     if not contract:
         return _result(['completion_contract:select_playbooks_and_source'], products)
-    else:
-        families = contract['playbooks']
-        source = products.load(contract['source'])
-        if (source is None or source.sha256 != contract['source']['sha256']
-                or source.artifact_type not in _DATA_TYPES):
-            source = None
-            missing.append('source:changed_or_unavailable')
+    source = products.verified_source(contract)
+    if source is None:
+        missing.append('source:changed_or_unavailable')
     groups = {key: [(ref, products.load(ref)) for ref in evidence.get(key, [])]
               for key in ('models', 'diagnostics', 'sensitivity', 'results')}
-    repairs = []
-    sensitivity_options = []
-    disclosures = []
-    not_served = {}
-
-    def bound(ref):
-        return source is not None and any(a.sha256 == source.sha256 for a in products.ancestors(ref))
+    results = groups['results']
 
     targets = contract_targets(contract)
-    unbound = [target for target in targets
-               if not any(bound(ref) and matches_target(target, products.load(ref), contract['source']['sha256'])
-                          for ref in evidence.get('results', []))]
+    unbound = targets
+    if source is not None and (target_source is None or contract['source'] == target_source):
+        for ref, value in results:
+            if not unbound:
+                break
+            if value is not None and products.bound(source, ref, exact=target_source):
+                unbound = [target for target in unbound if not matches_target(target, value, source.sha256)]
     if unbound:
         missing.append('target:computed_estimand_not_bound')
     if contract.get('scope') == 'question':
-        results = [(ref, products.load(ref)) for ref in evidence.get('results', [])]
-        if not results or any(not bound(ref) or not computed_result(products, ref, artifact) for ref, artifact in results):
-            missing.append('question:computed_source_bound_result')
-        refused = [found for ref, artifact in results
-                   if (model := products.model(ref, artifact)) is not None and (found := unserved(products, ref, model))]
-        if refused:
-            missing.append(NOT_SERVED)
-        result = {**_result(missing, products, targets=targets, unbound=unbound), 'scope': 'question',
-                  **({'outcome_not_served': refused[0]} if refused else {})}
-        if missing and (suggest or options):
-            errors, corrections = _evidence_binding_errors(products, source, evidence)
-            if errors:
-                result['repair_steps'] = corrections or [{'reason': 'unverified_result_binding'}]
-                refs = [item['replacement_ref'] for item in corrections[:4]]
-                result['next_step'] = (
-                    'Call update_plan with completion_evidence.results using these verified registered references: '
-                    + json.dumps(refs, ensure_ascii=False)
-                    + '. This repairs identity only; the gate must recheck the source and result. Keep existing computed results; do not refit just to repair a reference.'
-                    if refs else 'Inspect completed operation receipts and copy their canonical completion_ref into '
-                    'update_plan completion_evidence.results. The submitted result is unverified; do not invent IDs, '
-                    'claim completion, or rerun merely to create plan history.')
-                # The repair catalog has verified real products too. Expose
-                # their exact references while retaining the original missing
-                # state; discovering a replacement never accepts the alias.
-                result.update(_result(missing, products, targets=targets, unbound=unbound))
-        return result
-
-    for family in families:
+        return _question_result(products, source, evidence, results, missing, targets, unbound, suggest or options)
+    review = _PlaybookReview(products, source, project_root, groups, missing, suggest, options)
+    for family in contract['playbooks']:
         names = playbook_types(family)
-        candidates = [(ref, model) for ref, artifact in groups['models']
-                      if (model := products.model(ref, artifact)) is not None and model.get('model_type') in names and bound(ref)]
-        matches = [(ref, model) for ref, model in candidates if unserved(products, ref, model) is None]
-        if len(matches) < len(candidates) and NOT_SERVED not in missing:
-            missing.append(NOT_SERVED)
-            refused = next(unserved(products, ref, model) for ref, model in candidates if (ref, model) not in matches)
-            not_served.update(refused)
-        if len(matches) != 1:
-            missing.append(f'{family}:model:{MODEL_NAMES[family]}')
-            if suggest:
-                refit = _unserved_fit(products, bound) if family == OUTCOME_FAMILY and not matches else None
-                repairs.append({'family': family, 'reason': 'ambiguous_primary' if matches else 'no_eligible_primary',
-                    'candidates': [ref for ref, _ in matches],
-                    **({'refit': {'operation_id': 'model.rerun', 'owner_run_id': refit[0]['run_id'],
-                                  'op_node_id': f"model:{refit[1]['model_id']}"}} if refit else {}),
-                    'action': not_served_step(refit[2]) if refit else 'Bind exactly one eligible source-bound primary model. Use the fixed specification and research question, never significance, to choose; put other fitted specifications in sensitivity. Summary artifacts are not model results.'})
-        main_ref, main = matches[0] if len(matches) == 1 else (None, None)
-        diagnostic_values = [value for ref, artifact in groups['diagnostics']
-                             if artifact is not None and artifact.artifact_type in {'model_diagnostic', 'lmm_analysis_evidence', 'analysis_completion_evidence', 'p7_analysis', 'workflow_capability_result', 'model_result',
-                                                                                     *(('model_checks',) if family == OUTCOME_FAMILY else ())}
-                             and bound(ref) and main_ref and ref['run_id'] == main_ref['run_id']
-                             and (value := products.diagnostic(ref, artifact)) and value.get('model_id') == main.get('model_id')
-                             and (family != 'lmm' or artifact.artifact_type == 'lmm_analysis_evidence')
-                             and (main.get('model_type') not in NATIVE_COMPANIONS
-                                  or ref['artifact_id'] == main['model_id'] + '.completion')]
-        if family == 'iv' and main_ref:
-            diagnostic_values = with_iv_ar(products, main_ref, main, diagnostic_values,
-                [(ref, artifact) for ref, artifact in groups['diagnostics'] if artifact and bound(ref)])
-            if (suggest or options) and any(((v.get('diagnostics') or {}).get('iv', {}).get('weak_instruments') or {}).get('anderson_rubin_95', {}).get('kind') == 'not_computed' for v in diagnostic_values):
-                repairs.append({'family': 'iv', 'reason': 'ar_not_requested',
-                    'operation': {'operation_id': 'iv.ar_confidence',
-                                  'spec': {'model_run_id': main_ref['run_id'], 'model_ref': main['model_id']}},
-                    'action': 'Explicitly propose this fixed-model AR operation under the original permissions; do not change its specification or covariance. Include the resulting evidence in diagnostics and in a newly composed report.'})
-        if not _diagnostics(family, diagnostic_values):
-            reason = 'computed_and_model_bound' if family in {'ols', 'lmm', 'survival', 'iv', 'panel', 'did', OUTCOME_FAMILY} else 'native_profile_unverified'
-            missing.append(f'{family}:diagnostics:{reason}')
-            if suggest and family == OUTCOME_FAMILY and main_ref:
-                record = checks_ref(main_ref, main)
-                named = any({'run_id': r['run_id'], 'artifact_id': r['artifact_id']} == record for r, _ in groups['diagnostics'])
-                if products.load(record) is None or named:
-                    repairs.append({'family': family, 'reason': 'fit_checks_do_not_hold', 'diagnostics': [record],
-                        'action': f"The primary fit's check record {record['artifact_id']} is absent or reports a failing "
-                                  "check. Report that limitation to the user; do not refit or drop the check."})
-                else:
-                    repairs.append({'family': family, 'reason': 'fit_checks_not_bound', 'diagnostics': [record],
-                        'action': f"Bind {record['artifact_id']} of run {record['run_id']}, the primary fit's own check "
-                                  "record, in diagnostics: it is what this requirement reads."})
-        missing.extend(native_findings(family, diagnostic_values))
-        alternates = [model for ref, artifact in groups['sensitivity']
-                      if (model := products.model(ref, artifact)) is not None and model.get('model_type') in names and bound(ref)]
-        comparisons = [alternate for alternate in alternates if main and _different_estimation(main, alternate)]
-        if not comparisons:
-            missing.append(f'{family}:sensitivity:distinct_point_estimation')
-        influential = [v['cooks_distance'] for v in diagnostic_values if (v.get('cooks_distance') or {}).get('n_high', 0) > 0]
-        influence_missing = False
-        offered = []
-        if family == 'ols' and influential:
-            sample = main.get('analysis_sample_fingerprint')
-            if not sample or not any(a.get('analysis_sample_fingerprint') and a['analysis_sample_fingerprint'] != sample for a in comparisons):
-                option = influence_option(project_root, main_ref, main, influential[0].get('threshold')) if main_ref else None
-                if option and 'unavailable' in option:
-                    # The data rules the refit out: the report states why instead of the gate looping.
-                    disclosures.append({'requirement': 'ols:sensitivity:influence_sample_comparison',
-                                        'reason': option['unavailable'], 'action': INFLUENCE_DISCLOSURE})
-                else:
-                    missing.append('ols:sensitivity:influence_sample_comparison')
-                    influence_missing = True
-                    offered = [option]
-        if (suggest or options) and main_ref and (influence_missing or not comparisons):
-            if not comparisons:
-                offered += specification_options(project_root, main_ref, main)
-            sensitivity_options.extend(option for option in offered if option)
-            if suggest:
-                action = comparison_step(main.get('model_type')) if family == OUTCOME_FAMILY else SENSITIVITY_NEXT_STEP
-                repairs.append({'family': family, 'reason': 'no_distinct_sensitivity_fit', 'action': action})
+        main_ref, main = review.primary(family, names)
+        if main_ref is not None and _selected_primaries is not None and main_ref not in _selected_primaries:
+            _selected_primaries.append(main_ref)
+        diagnostics = review.diagnostics(family, main_ref, main)
+        review.sensitivity(family, names, main_ref, main, diagnostics)
     report_ref = evidence.get('report')
+    assembled_report = None
     report = products.load(report_ref)
-    json_report = report is not None and report.payload and report.payload.get('sections')
-    native_report = report is not None and report.suffix in {'.html', '.pdf', '.md'} and report.size_bytes > 0
-    if report is None or report.artifact_type != 'report' or not (json_report or native_report):
+    required = [contract['source'], *(ref for rows in groups.values() for ref, _ in rows)]
+    if not _usable_report(report):
         missing.append('report:registered_nonempty')
         if suggest:
-            repairs.append({'reason': 'unregistered_or_empty_report',
+            review.repairs.append({'reason': 'unregistered_or_empty_report',
                 'action': 'Use an exact registered report reference from the catalog or completed-operation receipt, including its actual format suffix. Never invent or append an ID. Compose a report if no verified report covers the required results.'})
-    elif not bound(report_ref) or report_missing_sources(products, report_ref,
-            [ref for ref, _ in groups['models'] + groups['diagnostics'] + groups['sensitivity'] + groups['results']]):
+    elif source is None or report_missing_sources(products, report_ref, required):
         missing.append('report:result_sources')
         if suggest:
-            repairs.append({'reason': 'report_does_not_cover_selected_evidence',
+            review.repairs.append({'reason': 'report_does_not_cover_selected_evidence',
                 'action': 'Compose a report using the exact selected primary, diagnostics, sensitivity and AR references. An earlier report cannot cover evidence produced after it; do not relabel or reuse it as complete.'})
-    catalog = _evidence_catalog(products, source, contract, evidence, bound, groups) if suggest else None
+    else:
+        assembled_report = {'run_id': report_ref['run_id'], 'artifact_id': report_ref['artifact_id'],
+                            'sha256': report.sha256}
+    catalog = _evidence_catalog(products, source, contract, evidence, review.bound, required) if suggest else None
     result = _result(missing, products, targets=targets, unbound=unbound)
+    if assembled_report is not None:
+        result['assembled_report'] = assembled_report
     if suggest:
         result['evidence_catalog'] = catalog
-    if suggest or repairs:
-        result['repair_steps'] = repairs
-    if sensitivity_options:
-        result['sensitivity_options'] = sensitivity_options[:MAX_OPTIONS]
-    if disclosures:
-        result['disclosures'] = disclosures
-    if not_served:
-        result['outcome_not_served'] = not_served
+    if suggest or review.repairs:
+        result['repair_steps'] = review.repairs
+    if review.sensitivity_options:
+        result['sensitivity_options'], options_omitted = head(review.sensitivity_options, MAX_OPTIONS)
+        if options_omitted:
+            result['sensitivity_options_omitted'] = options_omitted
+    if review.disclosures:
+        result['disclosures'] = review.disclosures
+    if review.not_served:
+        result['outcome_not_served'] = review.not_served
     return result
 
 
-def _evidence_catalog(products, source, contract, evidence, bound, groups):
+def _evidence_catalog(products, source, contract, evidence, bound, required):
     """Explicit inspection only: exact verified references, no automatic selection."""
     catalog = {'models': [], 'reports': [], 'run_limit': 4, 'references_per_run_limit': 48,
                'model_limit': 8, 'report_limit': 4, 'omitted_model_count': 0, 'omitted_report_count': 0}
     if source is None:
         return catalog
-    refs = [contract['source'], *evidence.get('models', []), *evidence.get('diagnostics', []),
-            *evidence.get('sensitivity', []), *([evidence['report']] if evidence.get('report') else [])]
+    refs = [*required, *([evidence['report']] if evidence.get('report') else [])]
     runs = list(dict.fromkeys(ref['run_id'] for ref in refs))
     catalog['omitted_run_count'] = max(0, len(runs) - 4)
-    candidates = []
-    for run in runs[:4]:
-        root = (products.runs / run).resolve()
-        if root.parent == products.runs:
-            candidates.extend((ref, products.load(ref)) for ref in completion_candidate_refs(root))
-    candidates = [(ref, artifact) for ref, artifact in candidates if artifact is not None and bound(ref)]
+    candidates = [(ref, products.load(ref)) for run in runs[:4] for ref in products.candidate_refs(run)]
+    candidates = [(ref, a) for ref, a in candidates if a is not None and (a.artifact_type == 'report' or bound(ref))]
     for ref, artifact in candidates:
         model = products.model(ref, artifact)
         if model is not None:
             for family in contract['playbooks']:
                 if model.get('model_type') not in playbook_types(family) or unserved(products, ref, model) is not None:
                     continue
-                diagnostics = [(dref, products.diagnostic(dref, diagnostic)) for dref, diagnostic in candidates
+                diagnostics = [(dref, value) for dref, diagnostic in candidates
                     if dref['run_id'] == ref['run_id']
                     and (diagnostic.artifact_type in {'model_diagnostic', 'lmm_analysis_evidence', 'analysis_completion_evidence'}
                          or (family in {'time_series', 'garch'} and dref == ref))
@@ -588,31 +609,33 @@ def _evidence_catalog(products, source, contract, evidence, bound, groups):
                         'diagnostic_findings': native_findings(family, values)})
                 else:
                     catalog['omitted_model_count'] += 1
-        elif artifact.artifact_type == 'report' and (
-                (artifact.payload and artifact.payload.get('sections'))
-                or (artifact.suffix in {'.html', '.pdf', '.md'} and artifact.size_bytes > 0)):
-            ancestors = products.ancestors(ref)
-            covers = all(value and any(a.sha256 == value.sha256 for a in ancestors)
-                         for _, value in groups['models'] + groups['diagnostics'] + groups['sensitivity'])
+        elif _usable_report(artifact):
+            missing = report_missing_sources(products, ref, required)
+            if contract['source'] in missing:
+                continue
             if len(catalog['reports']) < 4:
-                catalog['reports'].append({'ref': ref, 'covers_submitted_evidence': bool(covers)})
+                catalog['reports'].append({'ref': ref, 'covers_submitted_evidence': not missing})
             else:
                 catalog['omitted_report_count'] += 1
     return catalog
 
 
 def _result(missing, products, *, targets=(), unbound=()):
+    products.recheck_products()
     verified = [{'run_id': run, 'artifact_id': key, 'sha256': value.sha256}
                 for (run, key), value in products.cache.items() if value is not None]
+    if products.changed_runs and 'source:changed_or_unavailable' not in missing:
+        missing = [*missing, 'source:changed_or_unavailable']
+    live = {run: value for run, value in products.verified_lineage.items() if run not in products.changed_runs}
+    lineage = list(live.values())
     named = ({'target': targets[0]} if len(targets) == 1 else {'targets': list(targets)} if targets else {})
     if unbound and len(targets) > 1:
         named['unbound_targets'] = list(unbound)
     return {**named, 'version': VERSION, 'status': 'partial' if missing else 'requirements_met',
             'missing': missing, 'scientific_validity': 'not_certified', 'verified_artifacts': verified[:8],
             'verified_artifact_count': len(verified), 'omitted_verified_artifacts': max(0, len(verified) - 8),
-            'verified_lineage': list(products.verified_lineage.values())[:8],
-            'verified_lineage_count': len(products.verified_lineage),
-            'verified_manifest_sha256': sha256_canonical({'artifacts': verified, 'lineage': products.verified_lineage}),
+            'verified_lineage': lineage[:8], 'verified_lineage_count': len(lineage),
+            'verified_manifest_sha256': sha256_canonical({'artifacts': verified, 'lineage': live}),
             'limitations': ['Delivery requirements do not certify method choice, identification, inference validity, report fidelity or export rendering quality.']}
 
 
@@ -624,7 +647,10 @@ _CLAIM = re.compile(
     r'|(?:本|当前|该)?问题(?:的)?(?:全部|所有)(?:要求)?(?:已|均已)?满足(?=$|[\s。！？.!?（(，,；;])'
     r'|(?:^|\n)[ \t✅✓*#-]*(?:判断标准)?全部满足(?=$|[\s。！？.!?（(，,；;：:])'
     r'|(?:focused\s+)?question\s+(?:(?:is|has been)\s+)?complete[d]?\b'
-    r'|(?:focused\s+)?question\s+requirements\s+(?:are\s+)?satisfied\b(?!\s+(?:(?:only\s+)?partially|in\s+part)\b)', re.I)
+    r'|(?:focused\s+)?question\s+requirements\s+(?:are\s+)?satisfied\b(?!\s+(?:(?:only\s+)?partially|in\s+part)\b)'
+    r'|(?:交付|分析|统计|工作流)?报告(?:文件)?(?:已|已经|现已)(?:生成|保存|导出|写出|输出|完成)'
+    r'|(?:report|deliverable)(?:\s+file)?\s+(?:has\s+been|was)\s+(?:successfully\s+)?'
+    r'(?:generated|saved|exported|written|created|produced)(?=\s*[(\[]|\s*(?:[.,;:!?]|$))', re.I)
 _GENERIC_CLAIM = re.compile(r'全部完成|everything\s+is\s+(?:done|complete)', re.I)
 _FULL_REQUEST = re.compile(r'完整分析|全部分析|全面分析|(?:full|complete|entire|end.to.end)\s+analysis', re.I)
 
@@ -639,9 +665,49 @@ def enforce_request_scope(result, request_text):
     return result
 
 
+_QUOTED = re.compile(r'```[\s\S]*?```|`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』'
+                     r"|(?<!\w)'[^'\n]+'(?!\w)")
+_MENTION_PREFIX = re.compile(
+    r'(?:\b(?:not|never)(?:\s+(?:yet|call|consider|declare|mark|the|this|it|an))*'
+    r'|\b(?:label|field|column|phrase|term|named|called|says|means)|并非|不是|并不表示|不能说|字段(?:名)?|术语)\s*$', re.I)
+_MENTION_SUFFIX = re.compile(r'^\s*(?:\?|？|率|度|前|后|时|的含义|是什么意思|\b(?:means?|denotes?|would mean)\b)', re.I)
+
+
+def _claim_spans(content, *, generic, request_text=None):
+    """Find assertions about delivery, leaving quotations, data labels and negations intact."""
+    matches = [match for pattern in ((_CLAIM, _GENERIC_CLAIM) if generic else (_CLAIM,))
+               for match in pattern.finditer(content)]
+    if not matches:
+        return []
+    full_request = bool(_FULL_REQUEST.search(request_text or ''))
+    quotes = [m.span() for m in _QUOTED.finditer(content)]
+    spans = []
+    for match in matches:
+        start = match.start() + len(match.group()) - len(match.group().lstrip())
+        end = match.end()
+        quote = next(((left, right) for left, right in quotes if left <= start and end <= right), None)
+        if quote:
+            left, right = quote
+            heading = (full_request and not str(content)[:left].strip(' \t\n#*') and start == left + 1 and end == right - 1
+                       and re.match(r'[ \t]*(?:[—–:：-]|\n)', content[right:]))
+            if not heading:
+                continue
+        if (_MENTION_PREFIX.search(content[max(0, start - 100):start])
+                or _MENTION_SUFFIX.match(content[end:end + 25])):
+            continue
+        spans.append((start, end))
+    return sorted(set(spans))
+
+
+def qualify_completion_claims(content, replacement):
+    for start, end in reversed(_claim_spans(content, generic=True)):
+        content = str(content)[:start] + replacement + content[end:]
+    return content
+
+
 def claims_completion(content, request_text=None):
-    return bool(_CLAIM.search(content) or (_GENERIC_CLAIM.search(content)
-                and (request_text is None or _FULL_REQUEST.search(request_text))))
+    return bool(_claim_spans(content, generic=request_text is None or bool(_FULL_REQUEST.search(request_text)),
+                             request_text=request_text))
 
 
 def _missing_label(code, language):
@@ -654,11 +720,17 @@ def _missing_label(code, language):
             'The original user task requirements are unverified. Restore the user-message evidence or explicitly revise the plan as a person before certifying completion.',
             '原始用户任务要求尚未核验。需恢复真实用户消息证据，或由用户明确修订计划后才能确认完成。'),
         'target:requested_estimand_unbound': (
-            'The causal quantity you asked for has not been estimated; a regression coefficient does not stand in for it.',
-            '你要求的因果目标量还没有估计出来，普通回归系数不能代替它。'),
+            'The causal quantity you asked for is not tied to a verified estimate; a regression coefficient does not stand in for it.',
+            '你要求的因果目标量还没有对应到已核验的估计；普通回归系数不能代替它。'),
+        'target:requested_source_unbound': (
+            'The current source does not match the dataset you selected for these causal targets.',
+            '当前数据来源与您为这些因果目标指定的数据集不一致。'),
         'target:computed_estimand_not_bound': (
             'No result estimates the causal quantity you asked for with its variables.',
             '还没有结果估计出你要求的因果目标量。'),
+        'question:requested_probability_change': (
+            'The probability change you requested has no matching verified result.',
+            '你要求的概率变化尚无相符的已核验结果。'),
         'question:computed_source_bound_result': (
             'This answer is not yet tied to a result computed from this dataset.',
             '这个回答还没有对应到一个从这份数据算出来的结果。'),
@@ -737,9 +809,16 @@ def _missing_label(code, language):
         'iv:diagnostics:overidentification_rejected_requires_model_revision': (
             'The joint over-identifying restrictions were rejected; revise and justify the model.',
             '过度识别联合限制被拒绝，需明确修订模型并给出理由。'),
+        'method_choice:override_reason': (
+            'The primary fit departed from the suggested methods without a verified pre-fit reason.',
+            '主模型采用了建议之外的方法，缺少拟合前记录的选择理由。'),
         'survival:diagnostics:delayed_entry_not_validated': (
             'The Cox PH test with delayed entry has not been validated.',
             '延迟入组情形的 Cox 比例风险检验尚未验证。')}
+    if code.startswith('plan:step:'):
+        step_id = code.removeprefix('plan:step:')
+        return (f'尚未核验计划步骤 {step_id}。' if language == 'zh' else
+                f'Approved plan step {step_id} still needs verification.')
     if code in special:
         return special[code][1 if language == 'zh' else 0]
 
@@ -771,72 +850,54 @@ def _missing_label(code, language):
     return label + '：缺少真实拟合、改变点估计设定的敏感性对照。'
 
 
-def _verification_scope(result, language):
-    """What the check covered, in the Workbench's words: Agents have widened "the sources
-    verified" into "every step and conclusion verified" (Leverage Ask, 2026-10-31)."""
-    question = result.get('scope') == 'question'
-    if language == 'zh':
-        return ('\n\nWorkbench 核验范围：只核对了结果的来源绑定和交付项'
-                + ('（按单一问题交付，计划里未执行的步骤不在其中）' if question else '')
-                + ('；计划里的判据没有逐条机器核对' if result.get('criteria_not_machine_checked') else '')
-                + '，不认证方法选择、识别假设、推断有效性或科学结论。')
-    return ('\n\nWorkbench verification scope: result provenance and delivery items only'
-            + (' (delivered as a focused question; plan steps that did not run are not covered)' if question else '')
-            + ('; the plan\'s criteria were not checked one by one by machine' if result.get('criteria_not_machine_checked') else '')
-            + '. Method choice, identification, inference validity and scientific conclusions are not certified.')
+PROTOCOL_MARKERS = ("ANALYSIS COMPLETE", "分析完成")
+_BOOKKEEPING = ("completion_contract:",)
 
 
-def publication(content: str, result: dict, language: str, *, final=True, request_text=""):
-    """Publish the machine state; a rejected completion claim is not a result."""
-    result = enforce_request_scope(result, request_text)
-    active = result['missing'] != ['completion_contract:select_playbooks_and_source']
-    claim = claims_completion(content, request_text) or bool(active and _GENERIC_CLAIM.search(content))
-    if result['status'] == 'requirements_met':
-        return content + _verification_scope(result, language) if claim else content
-    if not claim and not _PARTIAL_NOTICE.search(content) and (
-            not final or result['missing'] == ['completion_contract:select_playbooks_and_source']):
-        return content
-    notice = partial_notice(result, language)
-    # Keep useful findings rather than replacing an entire answer because its
-    # closing sentence claimed completion. The remaining prose is still a draft,
-    # not newly certified evidence; final answers retain the numeric check below
-    # this publication boundary in the turn loop.
-    content = _PREVIOUS_DRAFT_HEADING.sub('', _PARTIAL_NOTICE.sub('', content)).strip()
-    if claim:
-        # Keep a claim spanning newlines together. Splitting it first would
-        # leave two unmatched fragments that join back into a completion claim.
-        # A regex's leading line anchor/newline is not part of its visible claim.
-        spans = [match.span() for pattern in (_CLAIM, _GENERIC_CLAIM)
-                 for match in pattern.finditer(content)]
-        boundaries = [0]
-        for match in re.finditer(r'(?<=\n)|(?<=[。！？])|(?<=[.!?])(?=\s|$)', content):
-            position = match.start()
-            if not any(start < position < end and content[start:position].strip()
-                       and content[position:end].strip() for start, end in spans):
-                boundaries.append(position)
-        boundaries.append(len(content))
-        sentences = [content[start:end] for start, end in zip(boundaries, boundaries[1:])]
-        content = ''.join(sentence for sentence in sentences
-                          if not claims_completion(sentence, request_text)
-                          and not _GENERIC_CLAIM.search(sentence)).strip()
-    return notice if not content else content + '\n\n' + notice
+def qualify_protocol_markers(content, replacement, request_text=None):
+    """Replace only literal completion markers used as claims; quoted or mentioned markers and other prose stay."""
+    for start, end in reversed(_claim_spans(content, generic=False, request_text=request_text)):
+        claim = content[start:end]
+        for marker in PROTOCOL_MARKERS:
+            claim = claim.replace(marker, replacement)
+        content = str(content)[:start] + claim + content[end:]
+    return content
 
 
-_PARTIAL_BOUNDARIES = {
-    'zh': '当前仍为部分交付；阶段性说明与最终核验结论须分开阅读。',
-    'en': 'The full analysis is not complete; interim prose and final verification are separate.',
-}
-_PREVIOUS_DRAFT_HEADING = re.compile(r'(?:阶段性说明（仍需核验）|Interim findings \(still require verification\))\s*')
-_PARTIAL_NOTICE = re.compile(
-    r'\*\*(?:部分完成，还缺：|Partially complete, still missing:)\*\*[\s\S]*$|'
-    r'(?:部分完成：以下必需证据尚未核验。|Partially complete: required evidence remains unverified\.)'
-    r'(?:[\s\S]*?(?:' + '|'.join(re.escape(text) for text in _PARTIAL_BOUNDARIES.values())
-    + r')\n\n---\n*|[ \t]*(?:\n[ \t]*- [^\n]*)*\n*)')
+def _plan_step_titles(check):
+    return {'plan:step:' + step['step_id']: step['title']
+            for step in (check.get('criteria_verification') or {}).get('missing_plan_steps', [])
+            if step['reason'] == 'approved_output_definition_missing'}
+
+
+def verification_view(check, *, claimed=False, evidence_changed=False):
+    """What the person reads beneath a reply: the delivery check, kept apart from the reply itself.
+
+    Internal bookkeeping (a plan or source contract the Workbench could not bind) is not shown as work the
+    person still owes, unless the reply claims completion: an unverified claim always carries its reasons.
+    """
+    if not isinstance(check, dict) or check.get("status") not in {"requirements_met", "partial"}:
+        return None
+    missing = [code for code in check.get("missing") or ()
+               if claimed or not str(code).startswith(_BOOKKEEPING)]
+    if check["status"] == "partial" and not missing:
+        return None
+    view = {"status": "verified" if check["status"] == "requirements_met" else "unverified",
+            "unverified": list(dict.fromkeys(_plan_step_titles(check).get(code) or _missing_label(code, "en")
+                                            for code in missing)),
+            "verified_results": int(check.get("verified_artifact_count") or 0)}
+    if check.get("criteria_not_machine_checked"):
+        view["criteria_not_checked"] = True
+    if evidence_changed:
+        view["evidence_changed"] = True
+    return view
 
 
 _BOUND_NAMES = {'primary': ('primary model', '主模型'), 'diagnostics': ('diagnostics', '诊断'),
                 'sensitivity': ('sensitivity fits', '敏感性拟合'), 'report': ('report', '报告')}
 _NEXT_STEPS = (
+    ('method_choice:', 'Disclose the missing prior justification when interpreting the primary result.',
+     '解释主结果时说明缺少事先记录的方法选择理由。'),
     ('completion_contract:', 'Save the analysis plan and bind its dataset source; existing results stay and nothing is refitted.',
      '保存分析计划并绑定数据来源；已有结果保留，不需要重算。'),
     (':model:', 'Fit the primary model, or choose among the fits already run.', '拟合主模型，或从已有拟合里选定一个。'),
@@ -856,7 +917,25 @@ def partial_notice(result, language):
     completion tool and the recovery message; ids reach the reader as message sources.
     """
     zh = language == 'zh'
-    missing = list(dict.fromkeys(_missing_label(item, language) for item in result['missing']))
+    if result.get('recovery_scope') == 'focused_evidence':
+        if any(code.startswith('field_measurement_level:') for code in result['missing']):
+            return ('字段证据还不足以判定所问变量的类型。' if zh else
+                    'The available field evidence does not establish the requested variable type.')
+        return ('尚未核实所问模型的数据来源、规格和拟合执行回执。' if zh else
+                'The requested model lacks a verified match between its data source, specification and fit receipt.')
+    if result['missing'] == ['question:requested_probability_change'] and result.get('probability_dictionary_conflict'):
+        from .completion_dictionary import local_answer
+        return local_answer(result, language)
+    if (result['missing'] == ['question:requested_probability_change']
+            and result.get('probability_change_clarification')):
+        from .completion_probability import contrast_clarification
+        intro = '**部分完成，还缺：**' if zh else '**Partially complete, still missing:**'
+        return intro + '\n\n' + contrast_clarification(result['probability_change_clarification'], language)
+    if result['missing'] == ['question:requested_probability_change'] and result.get('user_probability_definition'):
+        from .completion_dictionary import local_answer
+        return local_answer(result, language)
+    definition_gaps = _plan_step_titles(result)
+    missing = list(dict.fromkeys(definition_gaps.get(item) or _missing_label(item, language) for item in result['missing']))
     lines = ['**部分完成，还缺：**' if zh else '**Partially complete, still missing:**']
     lines += ['- ' + item for item in missing[:8]]
     if len(missing) > 8:
@@ -865,9 +944,15 @@ def partial_notice(result, language):
             if any(str(item).split(':')[-1] == key for item in result.get('bound_by_workbench') or ())]
     if have:
         lines += ['', ('已有：' + '、'.join(have) + '。') if zh else ('Already in place: ' + ', '.join(have) + '.')]
-    steps = [(zh and text[2]) or text[1] for text in _NEXT_STEPS
-             if any(text[0] in code for code in result['missing'])][:2]
-    steps = steps or ['补齐上面这些。' if zh else 'Fill the gaps above.']
+    if definition_gaps:
+        lines += ['', ('请确认上述产物的计算规格（如比较哪些列和组）。确认后可核对已有结果。' if zh else
+                       'Confirm the calculation for the listed output, including the columns or groups to compare. '
+                       'Workbench can then check the existing result.')]
+        return '\n'.join(lines)
+    steps, later = head([(zh and text[2]) or text[1] for text in _NEXT_STEPS
+                         if any(text[0] in code for code in result['missing'])], 2)
+    steps = (steps + ([('然后补齐上面其余各项。' if zh else ' Then the rest above.')] if later else [])
+             or ['补齐上面这些。' if zh else 'Fill the gaps above.'])
     close = '回复「继续」我就接着做；不需要的项告诉我，我按现有范围收尾。' if zh else (
         'Say "continue" and I will carry on; tell me if any of this is not needed and I will finish with what exists.')
     lines += ['', ('**下一步：**' if zh else '**Next:** ') + ''.join(steps) + (' ' if not zh else '') + close]
@@ -905,64 +990,37 @@ def _session_result_refs(project_root, session_id, *, command_ids=None):
     return [{'run_id': run, 'artifact_id': name} for run, name in refs]
 
 
-def _bind_question_results(project_root, contract, given, notes, products, session_id):
-    """A focused question names no primary fit, so nothing here is a scientific choice.
-
-    A result the Agent named stays the Agent's and is judged as it stands. With none named, what
-    this conversation computed from this source answers "is this tied to a computed result"; it
-    says nothing about the method or the number, which numeric grounding checks separately.
-    """
+def _bind_question_results(project_root, source, given, notes, products, session_id):
+    """Bind only unnamed results from this session. Numeric grounding remains independent."""
     if not session_id or given.get('results'):
         return
-    source = products.load(contract['source'])
-    if source is None or source.sha256 != contract['source'].get('sha256'):
-        return
-    bound = []
-    for ref in _session_result_refs(project_root, session_id):
-        artifact = products.load(ref)
-        if (computed_result(products, ref, artifact)
-                and any(item.sha256 == source.sha256 for item in products.ancestors(ref))):
-            bound.append(ref)
+    bound = [ref for ref in _session_result_refs(project_root, session_id)
+             if _verified_binding(products, source, 'results', ref, products.load(ref))]
     if bound:
-        given['results'] = bound[:24]
+        given['results'], omitted = head(bound, 24)
         notes['bound_by_workbench'].append('results')
+        if omitted:
+            notes.setdefault('not_bound', {})['results'] = omitted
 
 
 def derive_evidence(project_root, contract, evidence, *, _products=None, session_id=None):
     """Normalize the Agent's evidence and bind, from this source's own products, what it left out.
 
-    In the paid v1.9.1 round (candidate-small-20261021) every Ask task stalled
-    here although the fits and their diagnostics existed (panel estimate 0.514
-    for a true 0.5): the gate needed exact run/artifact ids for one primary,
-    its companion diagnostics, the alternative fits and a report composed after
-    them, and the Agent wrote ids that did not exist, listed workflow artifacts
-    and several fits as "models", or named a report collection as the report.
-
-    The Agent keeps the scientific choices: the analysis families (the
-    contract) and which eligible fit is primary. Of the eligible fits it names,
-    the first is primary and the others are alternatives; with none named, a
-    family with a single distinct specification binds it, while several stay
-    the Agent's choice and are listed. Everything else follows from verified,
-    source-bound products: references that do not resolve to the right kind
-    are dropped (and named), the primary's own diagnostics are added, the other
-    fits become alternatives when the Agent named none, and the newest report
-    whose ancestry covers them is used, or a ready ``report.compose`` is given.
-    ``evaluate`` then applies every check unchanged.
+    Keep explicit scientific choices. Bind a primary only when unambiguous, attach its
+    diagnostics and verify the report covers the selected results. Record unresolved choices
+    and dropped refs for review. Final acceptance belongs to evaluate.
     """
     given = dict(evidence or {})
     notes = {'bound_by_workbench': [], 'dropped': [], 'primary_candidates': {}}
     if not contract:
         return given, notes
     products = _products if _products is not None else _Products(project_root)
+    source = products.verified_source(contract)
+    if source is None:
+        return given, notes
     if contract.get('scope') == 'question':
-        _bind_question_results(project_root, contract, given, notes, products, session_id)
+        _bind_question_results(project_root, source, given, notes, products, session_id)
         return given, notes
-    source = products.load(contract['source'])
-    if source is None or source.sha256 != contract['source'].get('sha256'):
-        return given, notes
-
-    def bound(ref):
-        return any(a.sha256 == source.sha256 for a in products.ancestors(ref))
 
     def plain(ref):
         return {'run_id': ref['run_id'], 'artifact_id': ref['artifact_id']}
@@ -973,11 +1031,12 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
             (data := products.load({'run_id': ref['run_id'], 'artifact_id': item})) is not None
             and data.artifact_type in _DATA_TYPES and data.sha256 == source.sha256 for item in artifact.inputs)
 
-    runs = sorted((path.name for path in products.runs.iterdir()
-                   if path.is_dir() and not path.name.startswith(('_', '.'))), reverse=True)[:DERIVE_RUN_LIMIT]
+    runs, unsearched = _recent_runs(products)
+    if unsearched:
+        notes['older_runs_not_searched'] = unsearched
     models, diagnostics, reports, post_estimation = [], [], [], []
     for run in runs:
-        for ref in completion_candidate_refs(products.runs / run):
+        for ref in products.candidate_refs(run):
             artifact = products.load(ref)
             if artifact is None:
                 continue
@@ -987,17 +1046,14 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
                 post_estimation.append((ref, artifact))
             elif artifact.artifact_type == 'report':
                 reports.append((ref, artifact))
-            elif (model := products.model(ref, artifact)) is not None and bound(ref):
+            elif (model := products.model(ref, artifact)) is not None and products.bound(source, ref):
                 models.append((ref, model))
-
-    def usable_report(ref):
-        artifact = products.load(ref)
-        return (artifact is not None and artifact.artifact_type == 'report'
-                and ((artifact.payload and artifact.payload.get('sections'))
-                     or (artifact.suffix in {'.html', '.pdf', '.md'} and artifact.size_bytes > 0)))
+    if contract['source']['run_id'] not in runs and (products.runs / contract['source']['run_id']).is_dir():
+        reports += [(ref, artifact) for ref in products.candidate_refs(contract['source']['run_id'])
+                    if (artifact := products.load(ref)) is not None and artifact.artifact_type == 'report']
 
     named = [plain(ref) for ref in given.get('models') or [] if isinstance(ref, dict)]
-    eligible = {(ref['run_id'], ref['artifact_id']) for ref, _ in models}
+    eligible = {(ref['run_id'], ref['artifact_id']): model for ref, model in models}
     notes['dropped'] += [{'models': ref} for ref in named if (ref['run_id'], ref['artifact_id']) not in eligible]
     primaries, alternates = [], []
     for family in contract['playbooks']:
@@ -1009,27 +1065,30 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
             primaries.append(chosen[0])
             alternates += chosen[1:]
             continue
-        # Re-running one specification gives the same point estimates: not a choice.
         distinct = {}
         for ref, model in family_models:
             distinct.setdefault(model.get('point_estimation_fingerprint') or (ref['run_id'], ref['artifact_id']), (ref, model))
-        # A fit on data derived from the source (a refit without influential rows) is a
-        # variant of the fit on the source itself, not a rival primary (offline replay of off3 leverage).
-        on_source = [entry for entry in distinct.values() if fitted_on_source(entry[0])]
-        if len(distinct) == 1 or len(on_source) == 1:
-            primaries.append(plain((on_source if len(distinct) > 1 else list(distinct.values()))[0][0]))
+        candidates = list(distinct.values())
+        if len(candidates) > 1:
+            candidates = [entry for entry in candidates if fitted_on_source(entry[0])]
+        if len(candidates) == 1:
+            primaries.append(plain(candidates[0][0]))
             notes['bound_by_workbench'].append(f'{family}:primary')
         elif distinct:
+            shown, unlisted = head(distinct.values(), 6)
             notes['primary_candidates'][family] = [
                 {'run_id': ref['run_id'], 'artifact_id': ref['artifact_id'], 'model_type': model.get('model_type'),
-                 'nobs': model.get('nobs'), 'terms': list(model.get('coefficients') or {})[:8]}
-                for ref, model in list(distinct.values())[:6]]
+                 'nobs': model.get('nobs'), **_listed_terms(model)}
+                for ref, model in shown]
+            if unlisted:
+                notes.setdefault('primary_candidates_omitted', {})[family] = unlisted
     if not primaries:
         return {**given, 'models': named}, notes
     result = {'models': primaries, **({'results': given['results']} if 'results' in given else {})}
     primary_keys = {(ref['run_id'], ref['artifact_id']) for ref in primaries}
+    secondary_keys = eligible.keys() - primary_keys
     given_alternates = [plain(ref) for ref in given.get('sensitivity') or [] if isinstance(ref, dict)
-                        and (ref['run_id'], ref['artifact_id']) in eligible - primary_keys]
+                        and (ref['run_id'], ref['artifact_id']) in secondary_keys]
     notes['dropped'] += [{'sensitivity': ref} for ref in given.get('sensitivity') or []
                          if isinstance(ref, dict) and plain(ref) not in given_alternates]
     alternates += given_alternates
@@ -1038,7 +1097,19 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
                       and any(model.get('model_type') in playbook_types(f) for f in contract['playbooks'])]
         if alternates:
             notes['bound_by_workbench'].append('sensitivity')
-    result['sensitivity'] = list({(r['run_id'], r['artifact_id']): r for r in alternates}.values())[:24]
+    result['sensitivity'], omitted = head({(r['run_id'], r['artifact_id']): r for r in alternates}.values(), 24)
+    if omitted:
+        notes.setdefault('not_bound', {})['sensitivity'] = omitted
+    selected = [(ref, eligible[ref['run_id'], ref['artifact_id']]) for ref in primaries]
+    if given_alternates:
+        named_keys = primary_keys | {(r['run_id'], r['artifact_id']) for r in result['sensitivity']}
+        notes['unnamed_sample_fits'], unlisted = head([
+            plain(ref) for ref, model in models if (ref['run_id'], ref['artifact_id']) not in named_keys
+            and any(_same_specification(main, model) and model.get('analysis_sample_fingerprint')
+                    and model['analysis_sample_fingerprint'] != main.get('analysis_sample_fingerprint')
+                    for _, main in selected)], 6)
+        if unlisted:
+            notes['unnamed_sample_fits_omitted'] = unlisted
     given_diagnostics = [plain(ref) for ref in given.get('diagnostics') or []
                          if isinstance(ref, dict) and products.load(ref) is not None]
     notes['dropped'] += [{'diagnostics': ref} for ref in given.get('diagnostics') or []
@@ -1046,11 +1117,8 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
     # Native models require their exact companion. Another same-run result
     # cannot replace it; other models retain the existing diagnostic selection.
     own = []
-    for primary in primaries:
-        model = next(model for ref, model in models if plain(ref) == primary)
+    for primary, model in selected:
         companion = {'run_id': primary['run_id'], 'artifact_id': model['model_id'] + '.completion'}
-        # outcome_family reads the fit's own check record; naming another diagnostic must not displace it
-        # (428ee909 round, binary_logit.open.r1: diagnostics_logit_1 named, checks_logit_1 never bound).
         if OUTCOME_FAMILY in contract['playbooks'] and model.get('model_type') in playbook_types(OUTCOME_FAMILY):
             own += [checks_ref(primary, model)] if products.load(checks_ref(primary, model)) is not None else []
         if (companion in given_diagnostics if model.get('model_type') in NATIVE_COMPANIONS
@@ -1061,13 +1129,8 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
         else:
             own += [plain(ref) for ref in diagnostics if ref['run_id'] == primary['run_id']
                     and (products.diagnostic(ref, products.load(ref)) or {}).get('model_id') == model['model_id']]
-    # An IV primary's AR set: the gate accepts exactly one verified result for the
-    # model, and re-running the same request is not a choice, so the newest is
-    # used and any others are left out (paid fix3 round: two identical AR runs,
-    # stored as post_estimation, were never bound and the task could not finish).
     ar_refs = set()
-    for primary in primaries:
-        model = next(model for ref, model in models if plain(ref) == primary)
+    for primary, model in selected:
         if model.get('model_type') not in PLAYBOOKS['iv']:
             continue
         matches = [plain(ref) for ref, artifact in post_estimation
@@ -1079,35 +1142,38 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
             own.append(chosen)
             ar_refs.discard((chosen['run_id'], chosen['artifact_id']))
     given_diagnostics = [ref for ref in given_diagnostics if (ref['run_id'], ref['artifact_id']) not in ar_refs]
-    result['diagnostics'] = list({(r['run_id'], r['artifact_id']): r for r in given_diagnostics + own}.values())[:24]
+    result['diagnostics'], omitted = head(
+        {(r['run_id'], r['artifact_id']): r for r in given_diagnostics + own}.values(), 24)
+    if omitted:
+        notes.setdefault('not_bound', {})['diagnostics'] = omitted
     if own:
         notes['bound_by_workbench'].append('diagnostics')
     report = given.get('report')
-    selected_refs = [ref for key in ('models', 'diagnostics', 'sensitivity', 'results') for ref in result.get(key, [])]
-    selected = [products.load(ref) for ref in selected_refs]
+    selected_refs = [contract['source'], *(ref for key in ('models', 'diagnostics', 'sensitivity', 'results')
+                                           for ref in result.get(key, []))]
 
     def uncovered(ref):
         return report_missing_sources(products, ref, selected_refs)
 
-    # A named report counts only if it covers the selected results; otherwise it is returned
-    # with what it lacks and the ready-made compose_report below. Accepting any usable report
-    # left a weaker model with 'report:result_sources' and no way to learn which results were
-    # missing (free-route no-thinking round, iv_weak, 2026-10-22: 8 nudges).
-    lacking = uncovered(report) if isinstance(report, dict) and usable_report(report) else None
+    lacking = uncovered(report) if isinstance(report, dict) and _usable_report(products.load(report)) else None
     if lacking == []:
         result['report'] = plain(report)
     else:
         if report is not None:
-            notes['dropped'].append({'report': report, **({'does_not_cover': lacking[:12]} if lacking else {})})
+            shown, unlisted = head(lacking or [], 12)
+            notes['dropped'].append({'report': report, **({'does_not_cover': shown} if shown else {}),
+                                     **({'does_not_cover_omitted': unlisted} if unlisted else {})})
         for ref, artifact in reports:
-            if usable_report(ref) and bound(ref) and not uncovered(ref):
+            if _usable_report(artifact) and not uncovered(ref):
                 result['report'] = plain(ref)
                 notes['bound_by_workbench'].append('report')
                 break
         else:
-            notes['compose_report'] = {'operation_id': 'report.compose', 'spec': {'result_refs': (
+            result_refs, omitted = head(
                 [{**ref, 'role': 'primary'} for ref in result['models']]
                 + [{**ref, 'role': 'diagnostic'} for ref in result['diagnostics']]
                 + [{**ref, 'role': 'sensitivity'} for ref in result['sensitivity']]
-                + [{**ref, 'role': 'diagnostic'} for ref in result.get('results', [])])[:24]}}
+                + [{**ref, 'role': 'diagnostic'} for ref in result.get('results', [])], 24)
+            notes['compose_report'] = {'operation_id': 'report.compose', 'spec': {'result_refs': result_refs},
+                                       **({'result_refs_omitted': omitted} if omitted else {})}
     return result, notes

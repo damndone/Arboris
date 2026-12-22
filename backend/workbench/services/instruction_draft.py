@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from ..agent.instructions import template
+GUIDES = Path(__file__).parents[1] / "agent" / "guides"
 
 _MAX_DATASETS = 6
 _MAX_COLUMNS = 60
+
+
+def template(kind: Literal["personal", "project"]) -> str:
+    return (GUIDES / f"{kind}_template.md").read_text(encoding="utf-8")
 
 
 def _json(path: Path) -> Any:

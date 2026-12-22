@@ -13,11 +13,11 @@ alone cannot rule that out, so the rule is enforced here:
   reply that fails goes back to the model once with the offending numbers and the
   closest real values (``correction_message``); if the rewrite still fails,
   the reply is shown with a visible warning naming the unverified numbers
-  (``unverified_note``). Nothing is silently rewritten.
+  (``unverified_note``). Deterministic revisions are rechecked and journaled.
 
 Explicit sample sizes, observation counts and participant counts are checked
-as exact integers. Their evidence is still a bag of values, without a field
-or result-owner binding. Other whole numbers below 1,000 and years are not
+as exact integers from count fields or explicit user counts. Other whole
+numbers below 1,000 and years are not
 checked: counts of tests, levels and codes are too often legitimate prose.
 """
 
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import bisect
+import heapq
 import json
 import math
 import re
@@ -33,58 +34,26 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
 
+from ..services.manual_report_text import (
+    NUMBER_LITERAL as _REPLY_NUMBER,
+    is_count_label,
+    report_sample_size_labels as report_sample_size_labels,
+    report_sample_size_literal as report_sample_size_literal,
+    has_report_sample_size_literal as has_report_sample_size_literal,
+)
+from .bounds import head
+from .result_payloads import numeric_sources, payloads
+
 CHECK_MESSAGE_NAME = "numeric_check"
 # Written by agent/compaction.py for a summary whose numbers were not all supported.
 UNVERIFIED_SUMMARY_NAME = "context_compaction_unverified"
 CALCULATE_TOOL_ID = "calculate"
-MAX_REPAIRS = 1
 
-# ASCII-only boundaries: in Python's Unicode regex a Chinese character is a
-# word character, so "系数为0.099" would otherwise hide the number.
-# A number may be written in scientific notation as a statistician would:
-# 1.984×10⁻³⁸, 1.98 × 10^-38, 3.3*10**-38 -- one number, not "1.984".
-_REPLY_NUMBER = re.compile(
-    r"(?<![A-Za-z0-9_.])"
-    r"(?P<number>(?P<mantissa>[+−–-]?(?:(?:\d{1,3}(?:[,\u00a0\u2009\u202f]\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
-    r"(?:[eE][+−-]?\d+)?)"
-    r"(?:\s*[×xX*·]\s*10\s*(?:"
-    r"(?P<superscript>[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
-    r"|(?:\^|\*\*)\s*\(?\s*(?P<exponent>[-+−]?\d+)\s*\)?"
-    r"))?)"
-    r"(?![A-Za-z0-9_]|\.\d)"
-)
 _SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺−", "0123456789-+-")
 # Other whole numbers are checked from here up: smaller ones are too often
 # prose ("3 tests", "the 5% level", "1 = male"). Years are prose too.
 _MIN_CHECKED_INTEGER = 1000
 _YEARS = range(1900, 2101)
-_COUNT_BEFORE = re.compile(
-    r"(?:样本(?:量|人数)?|观测(?:数|数量)|参与者(?:人数|数量)|受试者(?:人数|数量)|人数"
-    r"|\bsample\s+size|\bnumber\s+of\s+(?:observations|participants)|\bn\s*[=:])"
-    r"\s*(?:为|是|有|共|is|was|were|[=:：])?\s*$",
-    re.IGNORECASE,
-)
-_COUNT_AFTER = re.compile(
-    r"^\s*(?:(?:个|名)\s*)?(?:观测(?:值)?|样本|参与者|受试者"
-    r"|(?:observations?|participants?|subjects?)\b)",
-    re.IGNORECASE,
-)
-# Report sample sizes are commonly labeled before the value, including in
-# headings and in the deterministic draft's fit summary.
-_REPORT_COUNT_BEFORE = re.compile(
-    r"\b(?:nobs|n_obs|n)\s*[=:：]\s*$|\bsample\s+(?:size|of)\s*(?:[:=：]|of)?\s*$",
-    re.IGNORECASE,
-)
-_REPORT_COUNT_LABEL_END = r"(?:\s*\(\s*n(?:_?obs)?\s*\))?\s*(?:[=:：]|(?:is|was|were|of)\b)?\s*$"
-_REPORT_ROWS_BEFORE = re.compile(r"(?:\b(?:observations?|rows)|观测(?:数|数量))" + _REPORT_COUNT_LABEL_END, re.IGNORECASE)
-_REPORT_ROWS_AFTER = re.compile(r"^(?:(?:panel\s+|complete-case\s+)?observations?\b|rows?\b|(?:个\s*)?观测(?:值)?)",
-                                re.IGNORECASE)
-_REPORT_UNITS_BEFORE = re.compile(
-    r"(?:\b(?:unit\s+count|number\s+of\s+(?:panel\s+)?units)|(?:^|[:·#])\s*units)" + _REPORT_COUNT_LABEL_END,
-    re.IGNORECASE,
-)
-_REPORT_UNITS_AFTER = re.compile(r"^(?:panel\s+)?units?\b", re.IGNORECASE)
-_REPORT_FIT_BEFORE = re.compile(r"\b(?:fit(?:ted)?|estimated)\s+(?:on|using)\s*$|\b(?:model|fit)\s+used\s*$", re.IGNORECASE)
 # Significance levels and coverage people state without citing a result;
 # exempt only where the wording shows they are thresholds ("p < 0.05",
 # "the 0.05 level", "α = 0.05").
@@ -93,13 +62,41 @@ _THRESHOLD_BEFORE = re.compile(
     r"(?:[<>≤≥＜＞]|α|alpha|显著性水平|低于|高于|小于|大于|超过|不到|不足|below|above|under|over|exceeds?|than)\s*=?\s*$",
     re.IGNORECASE,
 )
-_THRESHOLD_AFTER = re.compile(r"^\s*(?:的)?\s*(?:水平|显著性水平|level|significance)", re.IGNORECASE)
+_THRESHOLD_AFTER = re.compile(r"\s*(?:的)?\s*(?:水平|显著性水平|level\b|significance\s+(?:level|threshold)\b)", re.IGNORECASE)
 # An unsigned quantity in "4.91 points lower" states the magnitude only.
 _MAGNITUDE_AFTER = re.compile(
     r"^\s*%?\s*(?:(?:percentage points?|points?|days?|hours?|years?|dollars?|units?)\s+)?"
     r"(?:more|fewer|less|lower|higher)\b",
     re.IGNORECASE,
 )
+_MAGNITUDE_BEFORE = re.compile(
+    r"(?:下降|降低|减少|减小|下跌|回落|少了|\b(?:decreas|declin|reduc)(?:e|es|ed)\s+(?:by\s+)?"
+    r"|\b(?:falls?|fell|drops?|dropped)\s+(?:by\s+)?|\blower\s+by\s+)"
+    r"(?:了|约为|约|大约|大概|approximately|about|roughly|\*|\s)*"
+    r"(?:\d+(?:\.\d+)?\s*\**\s*(?:–|—|-|~|～|到|至|to)\s*(?:\*|\s)*)?$",
+    re.IGNORECASE,
+)
+
+
+_DECREASE_NOUN = re.compile(
+    r"\b(?:reduction|decrease|decline|drop|fall)\b\*{0,2}"
+    r"(?:\s+in(?:\s+(?!(?:increase|rise|gain|growth|or|and|but|of|by)\b)[^\W\d_][\w-]{0,30}){1,6})?"
+    r"\s+(?:of|by)\s+(?:(?:approximately|about|roughly)\s+)?\*{0,2}$",
+    re.IGNORECASE,
+)
+
+
+def _restates_decrease(reply, match, magnitude):
+    """A reported signed estimate followed by its unsigned magnitude in prose."""
+    before = reply[max(0, match.start() - 240):match.start()]
+    noun = _DECREASE_NOUN.search(before)
+    if not noun:
+        return False
+    context = str(before)[:noun.start()].rsplit("\n", 1)[-1]
+    if re.search(r"\b(?:not|without|no|denies|neither)\b", context[-28:], re.I):
+        return False
+    previous = [n for n in _REPLY_NUMBER.finditer(context) if "." in n["number"] or n["number"][0] in "+-−–"]
+    return bool(previous and _reply_value(previous[-1]) == -magnitude)
 
 
 @dataclass(frozen=True)
@@ -114,39 +111,68 @@ class Finding:
     text: str
     closest: tuple[str, ...] = ()
     kind: Literal["number", "group_comparison"] = "number"
+    unsourced: tuple[str, ...] = ()
+    closest_omitted: int = 0
+    status: str = ""
+    reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {"text": self.text, "closest": list(self.closest), "kind": self.kind}
+        record = {"text": self.text, "closest": list(self.closest), "kind": self.kind}
+        if self.status:
+            record.update(status=self.status, reason=self.reason)
+        if self.closest_omitted:
+            record["closest_omitted"] = self.closest_omitted
+        if self.unsourced:
+            record["unsourced_operands"] = list(self.unsourced)
+        return record
 
 
 class Evidence:
     """The numbers a reply may use, sorted for window lookups."""
 
-    def __init__(self, values: Iterable[Decimal]) -> None:
+    def __init__(self, values: Iterable[Decimal], unsourced: Sequence[tuple[Decimal, tuple[str, ...]]] = (), *,
+                 counts: Iterable[Decimal] = (), fractions=(), calculated=()) -> None:
+        self.calculated = frozenset(calculated)
+        self.fractions = frozenset(fractions)
+        self._counts = frozenset(counts)
         unique = sorted({value for value in values if value.is_finite()})
         self._values = unique
         self._floats = [float(value) for value in unique]
+        self.unsourced_calculations = tuple(unsourced)
+
+    def unsourced_operands(self, value: Decimal) -> tuple[str, ...]:
+        """Operands no result holds, of the calculations ``value`` reads as."""
+        quantum = Decimal(1).scaleb(value.as_tuple().exponent)
+        named: list[str] = []
+        for calculated, operands in self.unsourced_calculations:
+            if _rounds_to(calculated, quantum, value) or _rounds_to(calculated * 100, quantum, value):
+                named.extend(operand for operand in operands if operand not in named)
+        return tuple(named)
 
     def __len__(self) -> int:
         return len(self._values)
 
-    def supports(self, value: Decimal) -> bool:
+    def supports(self, value: Decimal, *, percentage=False) -> bool:
         quantum = Decimal(1).scaleb(value.as_tuple().exponent)
         if value == value.to_integral_value() and value.as_tuple().exponent >= 0 and value != 0:
             # 34,000 is written to the thousand: trailing zeros set the precision.
             digits = str(int(value))
             quantum = Decimal(1).scaleb(len(digits) - len(digits.rstrip("0")))
-        for candidate in self._window(value, quantum):
+        for candidate in self._window(value, quantum, percentage):
             if _rounds_to(candidate, quantum, value):
                 return True
-            if _rounds_to(candidate * 100, quantum, value):  # 0.0985 → 9.85%
+            if percentage and _rounds_to(candidate * 100, quantum, value):
                 return True
         return False
 
     def supports_integer(self, value: Decimal) -> bool:
-        """Exact value presence, without rounding, percentage scaling or field binding."""
+        """Verify exact integer values for ordinary table cells, without rounding or scaling."""
         index = bisect.bisect_left(self._values, value)
         return value == value.to_integral_value() and index < len(self._values) and self._values[index] == value
+
+    def supports_count(self, value: Decimal) -> bool:
+        """An observation count must be supported by an exact count, never an arbitrary code."""
+        return value == value.to_integral_value() and value in self._counts
 
     def closest(self, value: Decimal, limit: int = 2) -> tuple[str, ...]:
         if not self._values:
@@ -154,12 +180,12 @@ class Evidence:
         target = float(value)
         index = bisect.bisect_left(self._floats, target)
         nearby = self._values[max(index - limit, 0): index + limit]
-        ranked = sorted(nearby, key=lambda candidate: abs(float(candidate) - target))
-        return tuple(_plain(candidate) for candidate in ranked[:limit])
+        ranked = heapq.nsmallest(limit, nearby, key=lambda candidate: abs(float(candidate) - target))
+        return tuple(_plain(candidate) for candidate in ranked)
 
-    def _window(self, value: Decimal, quantum: Decimal) -> list[Decimal]:
+    def _window(self, value: Decimal, quantum: Decimal, percentage: bool) -> list[Decimal]:
         found: list[Decimal] = []
-        for scale in (Decimal(1), Decimal(100)):
+        for scale in ((1, 100) if percentage else (1,)):
             low = float((value - quantum) / scale)
             high = float((value + quantum) / scale)
             start = bisect.bisect_left(self._floats, low)
@@ -199,7 +225,29 @@ def _content_text(content: Any) -> str:
     return json.dumps(content, ensure_ascii=False)
 
 
+_SAMPLE_FIELDS = frozenset(("n", "obs", "nobs", "n_obs", "sample_size", "observations", "observation_count",
+                            "row_count", "rows", "n_rows", "filtered_row_count", "complete_n", "validation_n",
+                            "n_observations", "n_participants", "n_subjects", "n_complete", "used_rows"))
+
+
+_USER_POPULATION = re.compile(r"^\s+(?:people|patients?|adults?|respondents?|individuals?|participants?|cases)\b", re.I)
+_USER_SAMPLE = re.compile(
+    r"\bsample size of (?:[^\W\d_][\w-]*\s+){1,6}(?:is|was|will be|equals)\s+$", re.I)
+
+
+def _reported_counts(packet):
+    for node in _walk(packet):
+        for key in _SAMPLE_FIELDS.intersection(node):
+            number = node[key]
+            if (type(number) is int or type(number) is float and math.isfinite(number)) and number >= 0:
+                yield Decimal(str(number))
+
+
 def evidence_from_messages(messages: Sequence[Mapping[str, Any]]) -> Evidence:
+    return _source_evidence(numeric_sources(messages))
+
+
+def _source_evidence(sources):
     """Every number the model was given, except its own words.
 
     The Agent's replies are not evidence (a wrong number must not certify
@@ -209,34 +257,63 @@ def evidence_from_messages(messages: Sequence[Mapping[str, Any]]) -> Evidence:
     """
 
     values: list[Decimal] = []
-    calculations: list[Mapping[str, Any]] = []
-    for message in messages:
+    calculations: list[tuple[int, Mapping[str, Any]]] = []
+    counts, fractions, calculated = set(), set(), set()
+    user_values = set()
+    turn = 0
+    for message, packet in sources:
         # An unverified conversation summary kept numbers that the messages it
         # replaced did not support; it must not certify them later.
         if message.get("role") == "assistant" or message.get("name") in {CHECK_MESSAGE_NAME, UNVERIFIED_SUMMARY_NAME}:
             continue
         text = _content_text(message.get("content"))
         if message.get("role") == "tool" and message.get("name") == CALCULATE_TOOL_ID:
-            calculations.extend(_calculation_records(text))
+            calculations.extend((turn, record) for record in _calculation_records(text))
             continue
-        values.extend(value for match in _REPLY_NUMBER.finditer(text) if (value := _reply_value(match)) is not None)
-    evidence = Evidence(values)
-    for record in calculations:
-        written = record.get("operands") or ()
-        expression = record.get("expression")
-        # Old receipts stored only the constant's unsigned token.
-        if isinstance(expression, str) and "-" in expression and all(not str(token).startswith("-") for token in written):
-            try:
-                _, written = evaluate(expression)
-            except (CalculationError, OverflowError):
+        user = message.get("role") == "user" and not message.get("name")
+        if user:
+            turn += 1
+            user_values.clear()
+        if packet is not None:
+            counts.update(_reported_counts(packet))
+        for match in _REPLY_NUMBER.finditer(text):
+            value = _reply_value(match)
+            if value is None:
                 continue
+            values.append(value)
+            if user:
+                user_values.add(value)
+                before, after = text[max(0, match.start() - 96):match.start()], text[match.end():match.end() + 32]
+                if is_count_label(before, after) or _USER_SAMPLE.search(before) or _USER_POPULATION.match(after):
+                    counts.add(value)
+    evidence = Evidence(values)
+    unsourced: list[tuple[Decimal, tuple[str, ...]]] = []
+    for source_turn, record in calculations:
+        expression = record.get("expression")
+        value = _decimal(str(record.get("value")))
+        if not isinstance(expression, str) or value is None or record.get("error"):
+            continue
+        ratios = set()
+        try:
+            computed, written = evaluate(expression, _fractions=ratios)
+        except (CalculationError, ArithmeticError, TypeError, ValueError, RecursionError):
+            continue
+        if value not in (Decimal(str(computed)), Decimal(f"{computed:.15g}")):
+            continue
         operands = [_decimal(str(operand)) for operand in written]
         if all(operand is not None and (operand == operand.to_integral_value() or evidence.supports(operand)) for operand in operands):
-            value = _decimal(str(record.get("value")))
-            if value is not None:
-                values.append(value)
-                evidence = Evidence(values)
-    return evidence
+            if source_turn == turn:
+                fractions.update(pair for pair in ratios if set(pair) <= user_values)
+            calculated.add(value)
+            values.append(value)
+            evidence = Evidence(values)
+        else:
+            missing = tuple(str(text) for text, operand in zip(written, operands)
+                            if operand is not None and operand != operand.to_integral_value()
+                            and not evidence.supports(operand))
+            if missing:
+                unsourced.append((value, missing))
+    return Evidence(values, unsourced, counts=counts, fractions=fractions, calculated=calculated)
 
 
 def _calculation_records(text: str) -> list[Mapping[str, Any]]:
@@ -246,7 +323,7 @@ def _calculation_records(text: str) -> list[Mapping[str, Any]]:
         return []
     output = payload.get("output") if isinstance(payload, Mapping) else None
     results = output.get("results") if isinstance(output, Mapping) else None
-    return [item for item in results or () if isinstance(item, Mapping)]
+    return [item for item in results if isinstance(item, Mapping)] if isinstance(results, list) else []
 
 
 def _reply_value(match: re.Match[str]) -> Decimal | None:
@@ -267,61 +344,195 @@ def _reply_value(match: re.Match[str]) -> Decimal | None:
 def _is_threshold(text: str, start: int, end: int, value: Decimal) -> bool:
     if value not in _CONVENTIONAL:
         return False
-    return bool(_THRESHOLD_BEFORE.search(text[max(start - 12, 0):start]) or _THRESHOLD_AFTER.match(text[end:end + 12]))
+    return bool(_THRESHOLD_BEFORE.search(text[max(start - 12, 0):start]) or _THRESHOLD_AFTER.match(text, end, end + 48))
 
 
-def report_sample_size_labels(text: str, start: int, end: int, *, bound: bool = False) -> set[str]:
-    """Find explicit sample-size labels next to a literal or bound value."""
-    before = text[max(0, start - 64):start].rstrip(" *_`\t\r\n")
-    after = text[end:end + 64].lstrip(" *_`\t\r\n")
-    labels: set[str] = set()
-    if _REPORT_COUNT_BEFORE.search(before) or _COUNT_BEFORE.search(before) or _COUNT_AFTER.match(after):
-        labels.add("sample")
-    if _REPORT_ROWS_BEFORE.search(before) or _REPORT_ROWS_AFTER.match(after):
-        labels.add("rows")
-    # "Units" can also be the scale of a coefficient. With a trailing label,
-    # require a count marker or explicit estimation/sample wording.
-    if _REPORT_UNITS_BEFORE.search(before) or (_REPORT_UNITS_AFTER.match(after)
-            and (bound or labels or _REPORT_FIT_BEFORE.search(before))):
-        labels.add("units")
-    return labels
+_POINT_UNIT = re.compile(r"^\s*(?:个百分点|percentage[ -]points?\b)", re.I)
 
 
-def has_report_sample_size_literal(text: str) -> bool:
-    return any(report_sample_size_labels(text, match.start(), match.end()) for match in _REPLY_NUMBER.finditer(text))
+def published_artifacts(message, operation_id, artifact_type, *, require_digest=False, with_ref=False):
+    """Use the same artifact identity for a confirmed workflow and its automatic execution receipt."""
+    route = message.get("role"), message.get("name")
+    if route not in {("system", "workbench_operation_result"), ("tool", "run_operation")}:
+        return
+    for packet in payloads([message]):
+        record = None
+        steps = packet
+        if route[0] == "tool":
+            output = packet.get("output") if isinstance(packet, dict) and packet.get("ok") is True else None
+            if not isinstance(output, dict) or output.get("executed") is not True:
+                continue
+            operation = output.get("operation")
+            if not isinstance(operation, dict) or operation.get("status") != "completed":
+                continue
+            record, steps = operation.get("record_id"), output.get("results")
+            if not isinstance(record, str) or not record:
+                continue
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if (not isinstance(step, dict) or step.get("operation_id") != operation_id
+                    or step.get("status") != "completed" or not isinstance(step.get("artifacts"), list)):
+                continue
+            for artifact in step["artifacts"]:
+                if not isinstance(artifact, dict) or artifact.get("artifact_type") != artifact_type:
+                    continue
+                ref, key = artifact.get("evidence_ref"), artifact.get("artifact_id")
+                if not isinstance(ref, dict) or not isinstance(key, str) or not key or key != ref.get("artifact_id"):
+                    continue
+                if require_digest and not ref.get("sha256"):
+                    continue
+                owner = ref.get("operation_record_id")
+                if (not isinstance(owner, str) or not owner or (record is not None and record != owner)
+                        or step.get("operation_record_id", owner) != owner):
+                    continue
+                yield (ref if with_ref else (owner, key)), artifact.get("result")
 
 
-def check(reply: str, messages: Sequence[Mapping[str, Any]]) -> tuple[Finding, ...]:
+def _probability_claim(reply, messages):
+    """Directional wording applies only to the one recorded effect of this question."""
+    if not re.search(r"个百分点|percentage[ -]points?", reply, re.I):
+        return None
+    effects = {}
+    for message in reversed(messages):
+        if message.get("role") == "user" and not message.get("name"):
+            break
+        for identity, result in published_artifacts(message, "postestimation.discrete_change", "post_estimation"):
+            if identity in effects and effects[identity] != result:
+                return None
+            effects[identity] = result
+        if message.get("role") != "system" or message.get("name") != "workbench":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str) or '"post_estimation_results"' not in content:
+            continue
+        try:
+            receipt = json.loads(content)
+        except ValueError:
+            continue
+        if not isinstance(receipt, dict) or receipt.get("status") != "completed":
+            continue
+        outputs = receipt.get("outputs")
+        products = outputs.get("post_estimation_results") if isinstance(outputs, dict) else None
+        if not isinstance(products, list):
+            continue
+        for item in products:
+            if (isinstance(item, dict) and item.get("operation_id") == "postestimation.discrete_change"
+                    and item.get("artifact_type") == "post_estimation"
+                    and isinstance(item.get("run_id"), str) and isinstance(item.get("artifact_id"), str)):
+                effects[item.get("run_id"), item["artifact_id"]] = item.get("result")
+    else:
+        return None
+    if len(effects) != 1:
+        return None
+    result = next(iter(effects.values()))
+    if (not isinstance(result, dict) or result.get("operation") != "discrete_change"
+            or result.get("scale") != "response_probability" or type(result.get("estimate")) not in (float, int)):
+        return None
+    estimate = _decimal(str(result["estimate"]))
+    names = [re.escape(n) for n in (result.get("outcome_event_label"), result.get("outcome"))
+             if isinstance(n, str) and 0 < len(n) <= 120]
+    if estimate is None or not names:
+        return None
+    event = "(?:" + "|".join(names) + ")"
+    subject = (rf"(?:平均|预测|估计的)*(?P<complement>未|不)?{event}(?:的)?概率"
+               rf"|(?:the )?(?:average )?(?:predicted )?(?:probability of {event}|{event} probability)")
+    wording = re.compile(rf"(?:^|[，,。.!?;；：:\n])\s*(?:{subject})\s*"
+                         r"(?:(?P<down>下降|降低|减少|fell|decreased|declined|dropped)"
+                         r"|提高|上升|增加|rose|increased)(?:了| by)?\s*(?:约|大约|approximately|about)?\s*$", re.I)
+    se = _decimal(str(result.get("std_error")))
+    return wording, estimate * 100, se * 100 if se is not None and se >= 0 else None
+
+
+def check(reply: str, messages: Sequence[Mapping[str, Any]], *, _audit=None, _sources=None) -> tuple[Finding, ...]:
     """The decimal numbers in ``reply`` that no given number supports."""
 
+    from .completion_iv_claims import first_stage_conflict
+    sources = list(numeric_sources(messages)) if _sources is None else _sources
+    messages = [message for message, _ in sources]
+    iv = first_stage_conflict(reply or "", messages)
+    iv_findings = (Finding(iv[0], (iv[1],)),) if iv else ()
     tokens = list(_REPLY_NUMBER.finditer(reply or ""))
+    from .numeric_grounding_contrasts import contrast_checks, derived_positions
+    contrast_numbers, contrast_findings = contrast_checks(reply, messages) if tokens else (set(), ())
+    derived = None
+    from .numeric_grounding_claims import V, U, review
+    audit = _audit or review(reply or "", messages, disable="repair", sources=sources)
+    resolved = {c.start for c in audit.claims if c.status == V}
+    issues = [Finding(c.observed, status=c.status, reason=c.reason) for c in audit.claims if c.status != V]
+    issues.extend(Finding(f"{field} {role}", status=U, reason="Requested statistic missing")
+                  for field, role in audit.missing)
     if not tokens:
-        return ()
-    evidence = evidence_from_messages(messages)
+        return tuple(issues) + iv_findings
+    evidence = _source_evidence(sources)
+    probability = _probability_claim(reply, messages)
+    effect_end = None
     findings: list[Finding] = []
     seen: set[str] = set()
     for match in tokens:
         text = match.group("number")
         value = _reply_value(match)
-        if value is None or text in seen:
+        if value is None:
+            continue
+        if not probability and _POINT_UNIT.match(reply[match.end():match.end()+24]) and re.search(
+                r"概率|probability",reply[max(0,match.start()-100):match.start()],re.I) and re.search(
+                r"下降|上升|增加|提高|decreased|increased",reply[max(0,match.start()-60):match.start()],re.I):
+            issues.append(Finding(text,status=U,reason="Need one current probability effect for this event"))
+            continue
+        if probability and text[0].isdigit() and _POINT_UNIT.match(reply[match.end():match.end() + 24]):
+            wording, estimate_pp, _ = probability
+            phrase = wording.search(reply, max(0, match.start() - 220), match.start())
+            if phrase:
+                signed = -value if phrase["down"] else value
+                effect_end = match.end()
+                if phrase["complement"]:
+                    estimate_pp = -estimate_pp
+                if not _rounds_to(estimate_pp, Decimal(1).scaleb(value.as_tuple().exponent), signed):
+                    expected = f"{estimate_pp:+.{max(0, -value.as_tuple().exponent)}f} pp"
+                    findings.append(Finding(phrase[0].lstrip("，,。. !?;；：:\n") + text, (expected,)))
+                continue
+        if effect_end and probability[2] is not None and re.fullmatch(
+                r"\s*(?:个百分点|percentage[ -]points?)\s*[(（,，]\s*(?:标准误|SE\b|standard error)(?:为| is)?\s*[=:：]?\s*",
+                reply[effect_end:match.start()], re.I):
+            scaled = probability[2]
+            unit = _POINT_UNIT.match(reply[match.end():match.end()+24])
+            quantum = Decimal(1).scaleb(value.as_tuple().exponent)
+            if not _rounds_to(scaled,quantum,value) and (unit or not _rounds_to(scaled/100,quantum,value)):
+                findings.append(Finding(text,(f"{scaled} pp",)))
+            continue
+        if text in seen or match.start() in contrast_numbers or match.start() in resolved:
             continue
         scientific = bool(match.group("superscript") or match.group("exponent") or "e" in match.group("mantissa").lower())
         integer = not scientific and "." not in text
-        count = integer and bool(
-            _COUNT_BEFORE.search(reply[max(0, match.start() - 64):match.start()])
-            or _COUNT_AFTER.match(reply[match.end():match.end() + 32])
-        )
+        count = integer and is_count_label(reply[max(0, match.start() - 64):match.start()],
+                                           reply[match.end():match.end() + 32])
         if integer and not count and (abs(value) < _MIN_CHECKED_INTEGER or int(value) in _YEARS):
             continue
-        supported = value >= 0 and evidence.supports_integer(value) if count else evidence.supports(value)
+        percentage = bool(re.match(r"[ *]*(?:[%％]|percent(?:age)?\b)", reply[match.end():match.end() + 24], re.I))
+        supported = (value >= 0 and evidence.supports_count(value) if count
+                     else evidence.supports(value, percentage=percentage))
         if _is_threshold(reply, match.start(), match.end(), value) or supported:
             continue
-        opposite = not count and evidence.supports(-value)
-        if opposite and text[0] not in "+−–-" and _MAGNITUDE_AFTER.match(reply[match.end():match.end() + 40]):
+        if derived is None:
+            derived = derived_positions(reply, messages, tokens, evidence.fractions)
+        if match.start() in derived:
+            continue
+        opposite = not count and evidence.supports(-value, percentage=percentage)
+        if opposite and text[0] not in "+−–-" and (
+                _MAGNITUDE_AFTER.match(reply[match.end():match.end() + 40])
+                or _restates_decrease(reply, match, value)
+                or _MAGNITUDE_BEFORE.search(reply[max(0, match.start() - 40):match.start()])):
             continue
         seen.add(text)
-        findings.append(Finding(text, evidence.closest(-value if opposite else value)))
-    return tuple(findings) + group_comparison_findings(reply, messages)
+        findings.append(Finding(text, evidence.closest(-value if opposite else value),
+                                unsourced=evidence.unsourced_operands(value)))
+    from .numeric_grounding_terms import term_row_findings
+    flagged = {finding.text for finding in findings}
+    bound = tuple(finding for finding in term_row_findings(reply, messages, evidence.calculated)
+                  if finding.text.split(": ", 1)[1] not in flagged)
+    flagged = {issue.text for issue in issues}
+    return (tuple(issues) + tuple(item for item in findings if item.text not in flagged) + bound
+            + iv_findings + contrast_findings + group_comparison_findings(reply, messages))
 
 
 # --- group comparisons -------------------------------------------------------
@@ -399,57 +610,40 @@ def group_comparison_findings(reply: str, messages: Sequence[Mapping[str, Any]])
             return ()
     if any(value < 0.001 for value in values) and re.search(r"[<＜]\s*0?\.001", reply):
         return ()
+    cited, more = head(values, 6)
     shown = tuple(_plain(Decimal(repr(value)).quantize(Decimal("0.0001"))) if abs(value) >= 0.0001
-                  else f"{value:.2e}" for value in values[:6])
-    return (Finding(", ".join(named), shown, kind="group_comparison"),)
+                  else f"{value:.2e}" for value in cited)
+    return (Finding(", ".join(named), shown, kind="group_comparison", closest_omitted=more),)
+
+
+def _negative(finding: Finding) -> bool:
+    """Every closest value is negative, so the reply lost a minus sign rather than a digit."""
+
+    return bool(finding.closest) and all(value.lstrip().startswith(("-", "\u2212", "\u2013"))
+                                         for value in finding.closest)
 
 
 def _finding_line(finding: Finding, language: str) -> str:
+    if finding.status:
+        return f"{finding.text} ({finding.reason})"
+    typed = ", ".join(finding.unsourced)
+    if language == "zh":
+        source = (f"；它来自一次 calculate，但其中的 {typed} 不在任何结果里：从结果里取这个数，"
+                  "临界值用 calculate 的 t_critical / z_critical 算，然后重算") if typed else ""
+    else:
+        source = (f"; it comes from a calculate whose operand {typed} is in no result: take that number from a "
+                  "result, or compute a critical value with calculate's t_critical / z_critical, then calculate again"
+                  ) if typed else ""
     if not finding.closest:
-        return finding.text
+        if not source:
+            return finding.text
+        return f"{finding.text}（{source[1:]}）" if language == "zh" else f"{finding.text} ({source[2:]})"
     closest = ", ".join(finding.closest)
     if language == "zh":
-        return f"{finding.text}（最接近的结果值：{closest}）"
-    return f"{finding.text} (closest result values: {closest})"
-
-
-def _group_comparison_correction(finding: Finding) -> str:
-    if finding.closest:
-        cite = f"Its statistics and p-values are: {', '.join(finding.closest)}."
-    else:
-        cite = "No group-difference test was run, so say the groups were estimated separately and not compared by a test."
-    return (
-        f"Your last answer compared groups ({finding.text}) without citing the group-difference test. "
-        "Estimates of separate groups side by side are not a test of their difference. Cite the test "
-        f"(its statistic and p-value) for every claim that groups differ or are alike. {cite}"
-    )
-
-
-def correction_message(findings: Sequence[Finding]) -> str:
-    """What the model is told when its draft fails the check."""
-
-    comparisons = [finding for finding in findings if finding.kind == "group_comparison"]
-    findings = [finding for finding in findings if finding.kind != "group_comparison"]
-    if not findings:
-        return (
-            "[Workbench numeric check -- an automatic message, not from the user] "
-            + " ".join(_group_comparison_correction(finding) for finding in comparisons)
-            + " That answer has been withdrawn. Answer the user's question again, in full and in the "
-            "user's language. Do not mention this check."
-        )
-    lines = "\n".join(f"- {_finding_line(finding, 'en')}" for finding in findings)
-    return (
-        "[Workbench numeric check -- an automatic message, not from the user] These numbers in your "
-        "last answer do not match any result you were given, at the digits you wrote them:\n"
-        f"{lines}\n"
-        "That answer has been withdrawn. Answer the user's question again, in full and in the user's "
-        "language. Round numbers for reading (about four significant digits), always from the full "
-        "value in the results: 0.098491 is 0.098 or 0.0985, never 0.099; do not paste full precision. "
-        "For a number derived from results -- a difference, ratio, percentage, sum or odds ratio -- "
-        "call the calculate tool and quote its value. Leave out any number you cannot source. Do not "
-        "mention this check."
-        + "".join(" " + _group_comparison_correction(finding) for finding in comparisons)
-    )
+        sign = "；这个结果是负数，要带负号写" if _negative(finding) else ""
+        return f"{finding.text}（最接近的结果值：{closest}{sign}{source}）"
+    sign = "; the result is negative, so write it with its minus sign" if _negative(finding) else ""
+    return f"{finding.text} (closest result values: {closest}{sign}{source})"
 
 
 def image_in_this_turn(messages: Sequence[Mapping[str, Any]]) -> bool:
@@ -473,9 +667,16 @@ def image_in_this_turn(messages: Sequence[Mapping[str, Any]]) -> bool:
 def unverified_note(findings: Sequence[Finding], language: str, *, image: bool = False) -> str:
     """The warning shown with a reply whose rewrite still failed the check."""
 
+    scoped = [finding for finding in findings if finding.status]
+    findings = [finding for finding in findings if not finding.status]
     comparisons = [finding for finding in findings if finding.kind == "group_comparison"]
     findings = [finding for finding in findings if finding.kind != "group_comparison"]
     notes = []
+    for finding in scoped:
+        label = ("Conflicting statistic" if finding.status == "CONTRADICTED" else "Evidence needed")
+        if language == "zh":
+            label = "统计量冲突" if finding.status == "CONTRADICTED" else "需补充证据"
+        notes.append(f"⚠️ Workbench · {label} · {_finding_line(finding,language)}")
     for finding in comparisons:
         notes.append(
             f"⚠️ Workbench 核对：本条回复比较了 {finding.text} 这几组，但没有引用组间差异检验；"
@@ -515,6 +716,18 @@ _FUNCTIONS = {
     "sqrt": math.sqrt,
     "abs": abs,
 }
+_CONFIDENCE_LEVELS = frozenset(Decimal(level) for level in ("0.8", "0.9", "0.95", "0.98", "0.99", "0.995", "0.999"))
+_CRITICAL_ARITY = {"t_critical": 2, "z_critical": 1}
+
+
+def _critical_value(name: str, confidence: float, df: float | None) -> float:
+    """Two-sided critical value: the (1 + confidence) / 2 quantile of t(df) or the standard normal."""
+    from scipy import stats
+
+    upper = (1.0 + confidence) / 2.0
+    return float(stats.norm.ppf(upper) if name == "z_critical" else stats.t.ppf(upper, df))
+
+
 _BINARY = {
     ast.Add: lambda left, right: left + right,
     ast.Sub: lambda left, right: left - right,
@@ -529,23 +742,39 @@ class CalculationError(ValueError):
     pass
 
 
-def evaluate(expression: str) -> tuple[float, tuple[str, ...]]:
+def evaluate(expression: str, *, _fractions=None, _trace=None) -> tuple[float, tuple[str, ...]]:
     """Evaluate arithmetic on literal numbers; return the value and operands.
 
-    Only numbers, + - * / **, parentheses and exp/log/ln/log10/sqrt/abs are
-    accepted. The operands are returned as written so the numeric check can
-    confirm each one came from a result.
+    Only numbers, + - * / **, parentheses, exp/log/ln/log10/sqrt/abs and the
+    two-sided critical values t_critical(confidence, df) / z_critical(confidence)
+    are accepted. The operands are returned as written so the numeric check can
+    confirm each one came from a result; a conventional confidence level is a
+    choice the tool validates, not a result value, so it is not an operand.
     """
 
     if len(expression) > MAX_EXPRESSION_CHARS:
         raise CalculationError(f"expression longer than {MAX_EXPRESSION_CHARS} characters")
     try:
         tree = ast.parse(expression.replace("^", "**"), mode="eval")
+    except RecursionError as exc:
+        raise CalculationError("expression too deeply nested") from exc
     except SyntaxError as exc:
         raise CalculationError(f"not an arithmetic expression: {exc.msg}") from exc
     operands: list[str] = []
 
     def walk(node: ast.AST) -> float:
+        value = compute(node)
+        if _trace is not None and not isinstance(node, ast.Expression):
+            children = [ids[c] for c in ast.iter_child_nodes(node) if c in ids]
+            operator = (node.func.id if isinstance(node, ast.Call) else
+                        type(node.op).__name__ if hasattr(node, "op") else "literal")
+            ids[node] = len(_trace)
+            _trace.append((operator, children, value))
+        return value
+
+    ids = {}
+
+    def compute(node: ast.AST) -> float:
         if isinstance(node, ast.Expression):
             return walk(node.body)
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
@@ -560,12 +789,33 @@ def evaluate(expression: str) -> tuple[float, tuple[str, ...]]:
             return -value if isinstance(node.op, ast.USub) else value
         if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
             left, right = walk(node.left), walk(node.right)
+            if (_fractions is not None and isinstance(node.op, ast.Div)
+                    and all(isinstance(n, ast.Constant) and type(n.value) is int for n in (node.left, node.right))
+                    and 0 < node.left.value < node.right.value <= 2**53):
+                _fractions.add((node.left.value, node.right.value))
             if isinstance(node.op, ast.Pow) and abs(right) > 100:
                 raise CalculationError("exponent larger than 100")
             try:
                 return float(_BINARY[type(node.op)](left, right))
             except ZeroDivisionError as exc:
                 raise CalculationError("division by zero") from exc
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _CRITICAL_ARITY
+            and len(node.args) == _CRITICAL_ARITY[node.func.id]
+            and not node.keywords
+        ):
+            level = node.args[0]
+            written = ast.get_source_segment(source, level) if isinstance(level, ast.Constant) else None
+            if written is None or _decimal(written) not in _CONFIDENCE_LEVELS:
+                raise CalculationError(
+                    f"{node.func.id} takes a two-sided confidence level written as one of "
+                    + ", ".join(sorted(str(level) for level in _CONFIDENCE_LEVELS)))
+            df = walk(node.args[1]) if len(node.args) == 2 else None
+            if df is not None and (df != int(df) or df < 1):
+                raise CalculationError(f"{node.func.id} needs whole degrees of freedom of at least 1")
+            return _critical_value(node.func.id, float(written), df)
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
@@ -578,11 +828,15 @@ def evaluate(expression: str) -> tuple[float, tuple[str, ...]]:
             except (ValueError, OverflowError) as exc:
                 raise CalculationError(f"{node.func.id} is undefined here") from exc
         raise CalculationError(
-            "only numbers, + - * / ^, parentheses and exp, log, ln, log10, sqrt, abs are allowed"
+            "only numbers, + - * / ^, parentheses, exp, log, ln, log10, sqrt, abs, "
+            "t_critical(confidence, df) and z_critical(confidence) are allowed"
         )
 
     source = expression.replace("^", "**")
-    value = walk(tree)
+    try:
+        value = walk(tree)
+    except (TypeError, OverflowError, RecursionError) as exc:
+        raise CalculationError("expression outside the finite arithmetic budget") from exc
     if not math.isfinite(value):
         raise CalculationError("the result is not a finite number")
     return value, tuple(operands)

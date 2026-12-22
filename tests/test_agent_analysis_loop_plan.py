@@ -163,6 +163,9 @@ def test_build_plan_diff_rejects_ambiguous_target_without_side_effects() -> None
         _build_plan(source=source, requested_result_id=None)
 
     assert exc_info.value.code == "COMPARISON_TARGET_REQUIRED"
+    from workbench.refusals import refusal_fix
+
+    assert refusal_fix(exc_info.value) == {"field": "target.result_id", "choices": list(source.result_ids)}
 
 
 def test_build_plan_diff_does_not_guess_entity_col_from_untrusted_input() -> None:

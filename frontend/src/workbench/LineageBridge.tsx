@@ -70,7 +70,7 @@ export function LineageBridge({ model, children }: LineageBridgeProps) {
       model.nodes.find((n) => n.trust === "caution");
     if (!pick) return;
 
-    dispatch.selectByCanvasClick(pick.id);
+    dispatch.selectByCanvasClick(pick.id, { reveal: false });
   }, [state.activeTabId, model.nodes, dispatch]);
 
   // select(key) → open/activate a tab + set focus (normal UX for user clicks)

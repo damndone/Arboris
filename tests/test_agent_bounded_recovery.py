@@ -3,6 +3,7 @@ import asyncio
 
 import pytest
 
+from tests.operation_request_fixtures import async_test
 from tests.test_agent_core_restart import ProcessLost, setup
 from workbench.agent.model import ModelStreamEvent
 from workbench.agent.tools import ToolResult
@@ -39,63 +40,60 @@ class FailingRuntime:
 
 
 @pytest.mark.parametrize('receipt', [False, True])
-def test_second_failure_stops_without_a_third_provider_or_tool_call(tmp_path, receipt):
-    async def scenario():
-        adapter, runtime = RetryAdapter(), FailingRuntime(receipt=receipt)
-        core, store, repo = setup(tmp_path, adapter, runtime=runtime)
-        answer = await core.prompt('完成分析', budget={'max_steps': 6, 'timeout_s': 30})
-        assert runtime.calls == adapter.calls == 2
-        assert '2' in answer and ('原因' in answer or '失败' in answer)
-        assert '下一步' in answer and '部分完成' in answer
-        failures = [e for e in repo.get_branch('session-a') if e.entry_type == 'analysis_step_failure']
-        assert len(failures) == 2
-        assert core.phase == 'idle'
-        assert repo.get_metadata('session-a')['status'] == 'blocked'
-        terminal = [e for e in repo.get_branch('session-a') if e.payload.get('error') == 'analysis_recovery_limit']
-        assert len(terminal) == 1
-        assert not store.list_active()
-    asyncio.run(scenario())
+@async_test
+async def test_second_failure_stops_without_a_third_provider_or_tool_call(tmp_path, receipt):
+    adapter, runtime = RetryAdapter(), FailingRuntime(receipt=receipt)
+    core, store, repo = setup(tmp_path, adapter, runtime=runtime)
+    answer = await core.prompt('完成分析', budget={'max_steps': 6, 'timeout_s': 30})
+    assert runtime.calls == adapter.calls == 2
+    assert '2' in answer and ('原因' in answer or '失败' in answer)
+    assert '下一步' in answer and '部分完成' in answer
+    failures = [e for e in repo.get_branch('session-a') if e.entry_type == 'analysis_step_failure']
+    assert len(failures) == 2
+    assert core.phase == 'idle'
+    assert repo.get_metadata('session-a')['status'] == 'blocked'
+    terminal = [e for e in repo.get_branch('session-a') if e.payload.get('error') == 'analysis_recovery_limit']
+    assert len(terminal) == 1
+    assert not store.list_active()
 
 
-def test_restart_preserves_first_failure_and_replay_does_not_count_it_twice(tmp_path):
-    async def scenario():
-        runtime = FailingRuntime()
-        core, store, repo = setup(tmp_path, RetryAdapter(lost_after_first=True), runtime=runtime)
-        with pytest.raises(ProcessLost):
-            await core.prompt('完成分析', budget={'max_steps': 6, 'timeout_s': 30})
-        assert runtime.calls == 1
-        [turn] = store.list_active()
-        adapter = RetryAdapter()
-        resumed, fresh, repository = setup(tmp_path, adapter, runtime=runtime, create=False)
-        answer = await resumed.resume(turn.turn_id)
-        assert runtime.calls == 2 and adapter.calls == 1
-        assert '部分完成' in answer
-        assert len([e for e in repository.get_branch('session-a') if e.entry_type == 'analysis_step_failure']) == 2
-        assert fresh.get(turn.turn_id).status == 'failed'
-    asyncio.run(scenario())
+@async_test
+async def test_restart_preserves_first_failure_and_replay_does_not_count_it_twice(tmp_path):
+    runtime = FailingRuntime()
+    core, store, repo = setup(tmp_path, RetryAdapter(lost_after_first=True), runtime=runtime)
+    with pytest.raises(ProcessLost):
+        await core.prompt('完成分析', budget={'max_steps': 6, 'timeout_s': 30})
+    assert runtime.calls == 1
+    [turn] = store.list_active()
+    adapter = RetryAdapter()
+    resumed, fresh, repository = setup(tmp_path, adapter, runtime=runtime, create=False)
+    answer = await resumed.resume(turn.turn_id)
+    assert runtime.calls == 2 and adapter.calls == 1
+    assert '部分完成' in answer
+    assert len([e for e in repository.get_branch('session-a') if e.entry_type == 'analysis_step_failure']) == 2
+    assert fresh.get(turn.turn_id).status == 'failed'
 
 
-def test_original_failure_receipt_replay_does_not_double_count_or_change_receipt(tmp_path, monkeypatch):
-    async def scenario():
-        runtime = FailingRuntime()
-        core, store, repo = setup(tmp_path, RetryAdapter(), runtime=runtime)
-        original = repo.append_once
-        def lost_before_message(*args, **kwargs):
-            if kwargs.get('stage') == 'tool_result':
-                raise ProcessLost()
-            return original(*args, **kwargs)
-        monkeypatch.setattr(repo, 'append_once', lost_before_message)
-        with pytest.raises(ProcessLost):
-            await core.prompt('完成分析', budget={'max_steps': 6, 'timeout_s': 30})
-        [turn] = store.list_active()
-        resumed, fresh, repository = setup(tmp_path, RetryAdapter(), runtime=runtime, create=False)
-        assert '部分完成' in await resumed.resume(turn.turn_id)
-        assert runtime.calls == 2
-        failures = [e for e in repository.get_branch('session-a') if e.entry_type == 'analysis_step_failure']
-        assert len(failures) == 2
-        receipts = [e for e in repository.get_branch('session-a') if e.payload.get('role') == 'tool']
-        assert len(receipts) == 2
-    asyncio.run(scenario())
+@async_test
+async def test_original_failure_receipt_replay_does_not_double_count_or_change_receipt(tmp_path, monkeypatch):
+    runtime = FailingRuntime()
+    core, store, repo = setup(tmp_path, RetryAdapter(), runtime=runtime)
+    original = repo.append_once
+    def lost_before_message(*args, **kwargs):
+        if kwargs.get('stage') == 'tool_result':
+            raise ProcessLost()
+        return original(*args, **kwargs)
+    monkeypatch.setattr(repo, 'append_once', lost_before_message)
+    with pytest.raises(ProcessLost):
+        await core.prompt('完成分析', budget={'max_steps': 6, 'timeout_s': 30})
+    [turn] = store.list_active()
+    resumed, fresh, repository = setup(tmp_path, RetryAdapter(), runtime=runtime, create=False)
+    assert '部分完成' in await resumed.resume(turn.turn_id)
+    assert runtime.calls == 2
+    failures = [e for e in repository.get_branch('session-a') if e.entry_type == 'analysis_step_failure']
+    assert len(failures) == 2
+    receipts = [e for e in repository.get_branch('session-a') if e.payload.get('role') == 'tool']
+    assert len(receipts) == 2
 
 
 def test_remaining_tools_in_a_failed_batch_get_nonexecution_receipts(tmp_path):

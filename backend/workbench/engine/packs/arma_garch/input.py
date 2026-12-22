@@ -13,7 +13,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from workbench.canonical import sha256_canonical
+from workbench.native_io import canonical_frame_sha256
+from workbench.data_v2 import finite_series
 from workbench.contracts.model.arma_garch import ArmaGarchAnalysisContract
 from workbench.engine.packs.arma_garch.errors import (
     ArmaGarchDiagnostic,
@@ -223,7 +224,8 @@ def prepare_arma_garch_input(
         build_transform_profiles,
     )
 
-    profiles = build_transform_profiles(audited.analysis_view)
+    analysis_view = audited.analysis_view
+    profiles = build_transform_profiles(analysis_view)
     selected = profiles[contract.transform]
     if not selected.eligible:
         raise ArmaGarchInputError(
@@ -244,26 +246,18 @@ def prepare_arma_garch_input(
                 ),
             )
         )
-    transformed_view = apply_transform(audited.analysis_view, contract.transform)
+    transformed_view = apply_transform(analysis_view, contract.transform)
     return PreparedArmaGarchInput(
         contract=contract,
         audited=audited,
-        _analysis_view=audited.analysis_view,
+        _analysis_view=analysis_view,
         _transformed_view=transformed_view,
         transform_profiles=MappingProxyType(dict(profiles)),
     )
 
 
 def dataframe_canonical_hash(frame: pd.DataFrame) -> str:
-    payload = {
-        "columns": [_canonical_scalar(column) for column in frame.columns],
-        "index": [_canonical_scalar(value) for value in frame.index],
-        "rows": [
-            [_canonical_scalar(value) for value in row]
-            for row in frame.itertuples(index=False, name=None)
-        ],
-    }
-    return sha256_canonical(payload)
+    return canonical_frame_sha256(frame, _canonical_scalar)
 
 
 def _canonical_scalar(value: object) -> object:
@@ -312,6 +306,8 @@ def _detect_timezone(raw: pd.Series) -> str | None:
     dtype_tz = getattr(raw.dtype, "tz", None)
     if dtype_tz is not None:
         return str(dtype_tz)
+    if isinstance(raw.dtype, np.dtype) and raw.dtype.kind == "M":
+        return None
     zones: set[str] = set()
     saw_naive = False
     for value in raw.dropna():
@@ -340,20 +336,29 @@ def _build_time_audit(
     timezone: str | None,
     contract: ArmaGarchAnalysisContract,
 ) -> TimeIndexAudit:
-    missing_count = int(raw.isna().sum())
-    invalid_count = int((raw.notna() & parsed.isna()).sum())
+    missing = raw.isna()
+    missing_count = int(missing.sum())
+    invalid_count = int((~missing & parsed.isna()).sum())
     valid = parsed.dropna()
     duplicate_count = int(valid.duplicated(keep=False).sum())
-    already_sorted = bool(valid.is_monotonic_increasing and len(valid) == len(parsed))
-    ordered = valid.sort_values(kind="mergesort")
-    deltas = ordered.diff().dropna()
-    delta_distribution = Counter(_render_delta(value, time_kind) for value in deltas)
-    inferred_frequency = _infer_frequency(ordered, time_kind)
-    internal_gaps = (
-        _regular_calendar_gap_count(ordered)
-        if contract.time_index_semantics == "regular_calendar" and time_kind == "datetime"
-        else 0
-    )
+    monotonic = valid.is_monotonic_increasing
+    already_sorted = bool(monotonic and len(valid) == len(parsed))
+    ordered = valid if monotonic else valid.sort_values(kind="mergesort")
+    deltas = ordered.diff().iloc[1:]
+    inferred_frequency = _infer_frequency(ordered, time_kind, deltas)
+    internal_gaps = 0
+    if time_kind == "datetime":
+        counts = deltas.value_counts(sort=False)
+        levels = counts.index
+        if contract.time_index_semantics == "regular_calendar":
+            internal_gaps = _regular_calendar_gap_count(counts)
+    else:
+        bits = deltas.dropna().to_numpy(dtype=float).view(np.uint64)
+        counts = pd.Series(bits, copy=False).value_counts(sort=False)
+        levels = counts.index.to_numpy(dtype=np.uint64).view(np.float64)
+    delta_distribution = Counter()
+    for delta, count in zip(levels, counts):
+        delta_distribution[_render_delta(delta, time_kind)] += int(count)
     lag_unit = {
         "regular_calendar": "calendar interval",
         "business_or_trading_observations": "trading observation",
@@ -368,7 +373,7 @@ def _build_time_audit(
     )
     return TimeIndexAudit(
         original_row_count=len(raw),
-        parsed_time_count=int(parsed.notna().sum()),
+        parsed_time_count=len(valid),
         invalid_time_count=invalid_count,
         missing_time_count=missing_count,
         duplicate_timestamp_count=duplicate_count,
@@ -389,26 +394,17 @@ def _build_time_audit(
 def _build_quality_audit(
     raw: pd.Series, parsed: pd.Series, contract: ArmaGarchAnalysisContract
 ) -> DataQualityAudit:
-    parse_failures = int((raw.notna() & parsed.isna()).sum())
-    missing_values = int(raw.isna().sum())
+    missing = raw.isna()
+    parse_failures = int((~missing & parsed.isna()).sum())
+    missing_values = int(missing.sum())
     numeric = parsed.to_numpy(dtype=float, na_value=np.nan)
-    nonfinite = int(np.isinf(numeric).sum())
-    finite = numeric[np.isfinite(numeric)]
-    zero_count = int(np.count_nonzero(finite == 0.0))
-    negative_count = int(np.count_nonzero(finite < 0.0))
-    constant = bool(len(finite) > 0 and np.ptp(finite) == 0.0)
-    scale = max(1.0, abs(float(np.mean(finite)))) if len(finite) else 1.0
-    near_constant = bool(
-        len(finite) > 1 and not constant and float(np.ptp(finite)) <= scale * 1e-8
-    )
-    nonzero_abs = np.abs(finite[finite != 0.0])
-    extreme_scale = bool(
-        len(finite)
-        and (
-            float(np.max(np.abs(finite))) > 1e12
-            or (len(nonzero_abs) and float(np.min(nonzero_abs)) < 1e-12)
-        )
-    )
+    profile = finite_series(numeric)
+    finite = np.ascontiguousarray(numeric) if profile.count == len(numeric) else numeric[np.isfinite(numeric)]
+    spread = float(np.ptp(finite)) if profile.count else None
+    constant = spread == 0.0
+    scale = max(1.0, abs(float(np.mean(finite)))) if profile.count else 1.0
+    near_constant = profile.count > 1 and not constant and spread <= scale * 1e-8
+    extreme_scale = profile.max_abs > 1e12 or profile.min_nonzero_abs < 1e-12
     if contract.selection_mode == "manual":
         candidate_count = 1
     else:
@@ -428,10 +424,10 @@ def _build_quality_audit(
     return DataQualityAudit(
         numeric_parse_failure_count=parse_failures,
         missing_value_count=missing_values,
-        nonfinite_value_count=nonfinite,
-        zero_value_count=zero_count,
-        negative_value_count=negative_count,
-        finite_value_count=int(len(finite)),
+        nonfinite_value_count=profile.infinite,
+        zero_value_count=profile.zeros,
+        negative_value_count=profile.negatives,
+        finite_value_count=profile.count,
         constant_series=constant,
         near_constant_series=near_constant,
         extreme_scale=extreme_scale,
@@ -584,7 +580,7 @@ def _build_diagnostics(
     return tuple(items)
 
 
-def _infer_frequency(ordered: pd.Series, time_kind: str) -> str | None:
+def _infer_frequency(ordered: pd.Series, time_kind: str, deltas: pd.Series) -> str | None:
     if len(ordered) < 3:
         return None
     if time_kind == "datetime":
@@ -592,24 +588,22 @@ def _infer_frequency(ordered: pd.Series, time_kind: str) -> str | None:
             return pd.infer_freq(pd.DatetimeIndex(ordered))
         except ValueError:
             return None
-    differences = np.diff(ordered.to_numpy(dtype=float))
+    differences = deltas.to_numpy(dtype=float)
     if len(differences) and np.allclose(differences, differences[0]):
         return "observation_step"
     return None
 
 
-def _regular_calendar_gap_count(ordered: pd.Series) -> int:
-    if len(ordered) < 3:
+def _regular_calendar_gap_count(counts: pd.Series) -> int:
+    steps = pd.TimedeltaIndex(counts.index).asi8
+    positive = steps[steps > 0]
+    if len(positive) < 2:
         return 0
-    values = pd.DatetimeIndex(ordered).asi8
-    differences = np.diff(values)
-    positive = differences[differences > 0]
-    if not len(positive):
+    base = int(positive.min())
+    if np.any(positive % base):
         return 0
-    base = int(np.min(positive))
-    if base <= 0 or any(int(delta) % base for delta in positive):
-        return 0
-    return int(sum(max(0, int(delta) // base - 1) for delta in positive))
+    return sum((int(delta) // base - 1) * int(count)
+               for delta, count in zip(steps, counts) if delta > 0)
 
 
 def _next_timestamp(

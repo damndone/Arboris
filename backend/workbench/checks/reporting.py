@@ -60,25 +60,45 @@ def suppress_inference(run_root: Path, model_id: str, *, check_id: str, reason: 
     from the packet, and the kernel stops offering its covariance, so no
     post-estimation can be run on it either.
     """
-    from ..contracts.model.inference_kernel import validate_inference_kernel
+    import hashlib
 
-    packet_path = run_root / "model_results" / f"{model_id}.json"
-    if packet_path.is_file():
-        packet = read_json(packet_path)
-        for row in (packet.get("coefficients") or {}).values():
-            if isinstance(row, dict):
-                for field in _INFERENCE_FIELDS:
-                    if field in row:
-                        row[field] = None
-        packet["inference_suppressed"] = {"check_id": check_id, "reason": reason}
-        write_json(packet_path, packet)
-    kernel_path = run_root / kernel_relative_path(model_id)
-    if kernel_path.is_file():
-        kernel = read_json(kernel_path)
-        kernel["vcov"] = None
-        kernel["vcov_param_names"] = None
-        kernel["vcov_scope"] = "unavailable"
-        kernel["interfaces"] = [item for item in kernel.get("interfaces", []) if item != "coef_vcov"]
-        kernel["unavailable"] = {**kernel.get("unavailable", {}), "coef_vcov": reason}
-        validate_inference_kernel(kernel)
-        write_json(kernel_path, kernel)
+    from ..artifact_index import artifact_index_transaction
+    from ..artifacts import json_output_bytes, write_bytes_durable
+    from ..contracts.model.inference_kernel import kernel_artifact_id, validate_inference_kernel
+    from ..services.server_run_artifacts import read_registered_fit_for_checks
+
+    with artifact_index_transaction(run_root) as index:
+        entries = index["artifacts"]
+        packet = read_registered_fit_for_checks(
+            run_root, entries, model_id, f"model_results/{model_id}.json", "model_result")
+        kernel = read_registered_fit_for_checks(
+            run_root, entries, kernel_artifact_id(model_id), kernel_relative_path(model_id), "inference_kernel")
+        products = [item for item in (packet, kernel) if item is not None]
+        if not products or any(data.get("model_id") != model_id for _, data in products):
+            raise ValueError("Cannot withdraw inference from a different or missing model.")
+        if packet:
+            _suppress_coefficients(packet[1], check_id, reason)
+        if kernel:
+            _suppress_covariance(kernel[1], reason)
+            validate_inference_kernel(kernel[1])
+        for entry, product in products:
+            data = json_output_bytes(product)
+            write_bytes_durable(run_root / entry["path"], data)
+            entry["sha256"] = hashlib.sha256(data).hexdigest()
+
+
+def _suppress_coefficients(packet, check_id, reason):
+    for row in (packet.get("coefficients") or {}).values():
+        if isinstance(row, dict):
+            for field in _INFERENCE_FIELDS:
+                if field in row:
+                    row[field] = None
+    packet["inference_suppressed"] = {"check_id": check_id, "reason": reason}
+
+
+def _suppress_covariance(kernel, reason):
+    kernel["vcov"] = None
+    kernel["vcov_param_names"] = None
+    kernel["vcov_scope"] = "unavailable"
+    kernel["interfaces"] = [item for item in kernel.get("interfaces", []) if item != "coef_vcov"]
+    kernel["unavailable"] = {**kernel.get("unavailable", {}), "coef_vcov": reason}

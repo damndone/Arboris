@@ -551,27 +551,6 @@ def _required_finite(value: object, name: str) -> float:
     return numeric
 
 
-def _unsupported_joint_error(mean_q: int) -> ArmaGarchInputError:
-    return ArmaGarchInputError(
-        diagnostic(
-            "UNSUPPORTED_JOINT_ARMA_GARCH",
-            "v1.8 cannot jointly estimate a mean model containing MA terms.",
-            evidence={"arma_q": mean_q, "requested_strategy": "joint"},
-            impact="当前公共后端不能联合估计包含 MA 项的 ARMA-GARCH",
-            recommended_actions=(
-                {
-                    "operation": "model.rerun",
-                    "patch": {"estimation_strategy": "sequential"},
-                },
-                {
-                    "operation": "model.rerun",
-                    "patch": {"arma": {"q": 0}, "estimation_strategy": "joint"},
-                },
-            ),
-        )
-    )
-
-
 __all__ = [
     "JointArGarchResult",
     "SequentialArmaGarchResult",

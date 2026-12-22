@@ -19,11 +19,12 @@ def _shown(text: str) -> list[dict]:
     return json.loads(head[head.index(": [") + 2:])
 
 
-def test_steps_that_fit_are_whole_and_share_one_read_scope():
+def test_steps_that_fit_are_whole_and_carry_no_coordinates_to_copy():
+    """An artifact id alone reads a result now, so the receipt names no run, node or record to copy back."""
     text = results_text([_step("a", 100), _step("b", 100), _step("c", 100)], budget=2_000)
     assert [step["step_id"] for step in _shown(text)] == ["a", "b", "c"]
-    assert "read_with" not in json.dumps(_shown(text))
-    assert text.count('"owner_run_id": "run-a"') == 1
+    assert "read_with" not in text and "owner_run_id" not in text
+    assert [step["operation_record_id"] for step in _shown(text)] == ["oprec_1"] * 3
     assert "Not shown" not in text
 
 
@@ -40,9 +41,3 @@ def test_one_step_larger_than_the_room_is_bounded_not_dropped():
     text = results_text([_step("a", 50_000)], budget=4_000)
     assert len(text) < 8_000
     assert "exploration_a" in text
-
-
-def test_steps_with_different_read_scopes_keep_their_own():
-    other = {**_step("b", 10), "read_with": {**READ_WITH, "operation_record_id": "oprec_2"}}
-    shown = _shown(results_text([_step("a", 10), other]))
-    assert [step["read_with"]["operation_record_id"] for step in shown] == ["oprec_1", "oprec_2"]

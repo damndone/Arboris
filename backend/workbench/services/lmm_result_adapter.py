@@ -13,9 +13,10 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, NoReturn
 
-from workbench.canonical import sha256_canonical
+from workbench.canonical import canonical_json_v1, sha256_canonical
 from workbench.contracts.common.envelope import ContractError, PacketEnvelope
 from workbench.contracts.model.linear_mixed_effects import LMM_READABLE_ESTIMATOR_VERSIONS, LmmDiagnostic
+from workbench.contracts.model.result_versions import ResultVersions, VERSIONS_KEY, V1
 from workbench.services.pinned_run_directory import PinnedRunDirectory, PinnedRunError, open_pinned_run_directory
 
 
@@ -441,7 +442,12 @@ def _validate_execution_binding(value: object) -> dict[str, object]:
 
 
 def _parse_lmm_result_payload_v1(value: object) -> dict[str, object]:
-    payload = _exact_mapping(value, _PAYLOAD_FIELDS)
+    version_fields = {VERSIONS_KEY} if isinstance(value, Mapping) and VERSIONS_KEY in value else set()
+    payload = _exact_mapping(value, _PAYLOAD_FIELDS | version_fields)
+    if version_fields:
+        versions = ResultVersions.from_dict(payload[VERSIONS_KEY])
+        if versions.used != V1:
+            _fail_payload()
     if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
         _fail_payload()
     literal_fields = {
@@ -839,58 +845,8 @@ def read_lmm_public_results(run_root: Path) -> list[dict[str, object]]:
     except (OSError, RuntimeError, ValueError, TypeError):
         _index_error()
 
-    index_value = _read_index_value(resolved_root)
-    if not _declares_model_result_packet(index_value):
-        return []
-    records = _read_index(index_value)
-    projected: list[dict[str, object]] = []
-    identities: set[tuple[str, str, str]] = set()
-    for record in records:
-        if record["artifact_type"] != "model_result_packet":
-            continue
-        artifact_path = record["path"]
-        assert isinstance(artifact_path, str)
-        _validate_lmm_result_artifact_path(artifact_path)
-        snapshot = _read_artifact_snapshot(resolved_root, artifact_path)
-        if _sha256_bytes(snapshot) != record["sha256"]:
-            raise VersionedResultReadError(
-                "ARTIFACT_SHA256_MISMATCH", artifact_path
-            )
-        envelope = _parse_envelope(snapshot, artifact_path)
-        payload = envelope["payload"]
-        assert isinstance(payload, dict)
-        binding = payload["execution_binding"]
-        assert isinstance(binding, dict)
-        if binding["run_id"] != resolved_root.name:
-            raise VersionedResultReadError(
-                "LMM_EXECUTION_BINDING_RUN_ID_MISMATCH", artifact_path
-            )
-        identity = (
-            envelope["contract"],
-            envelope["contract_version"],
-            payload["model_id"],
-        )
-        assert all(isinstance(item, str) for item in identity)
-        if identity in identities:
-            raise VersionedResultReadError("LMM_DUPLICATE_IDENTITY", artifact_path)
-        identities.add(identity)
-        projected.append(
-            {
-                "artifact_id": record["artifact_id"],
-                "artifact_path": artifact_path,
-                "artifact_sha256": record["sha256"],
-                "model_id": payload["model_id"],
-                "model_type": payload["model_type"],
-                "source_contract": envelope["contract"],
-                "source_contract_version": envelope["contract_version"],
-                "source_producer_version": envelope["producer_version"],
-                "source_packet_digest": sha256_canonical(envelope),
-                "execution_binding": dict(payload["execution_binding"]),
-                "payload": payload,
-                "legacy_compatibility": "projected_from_versioned_packet",
-            }
-        )
-    return sorted(projected, key=lambda item: item["artifact_path"])
+    return _lmm_packets(resolved_root.name, _read_index_value(resolved_root),
+                        lambda path: _read_artifact_snapshot(resolved_root, path))[0]
 
 
 def read_lmm_public_results_from_pinned_run(
@@ -898,14 +854,24 @@ def read_lmm_public_results_from_pinned_run(
 ) -> list[dict[str, object]]:
     """Strict LMM projection using one caller-owned pinned run FD only."""
 
+    return _pinned_packets(pinned_run)[0]
+
+
+def _pinned_packets(pinned_run):
     if not isinstance(pinned_run, PinnedRunDirectory):
         raise VersionedResultReadError("ARTIFACT_INDEX_INVALID", None)
     try:
         index_value = _load_json(pinned_run.read_lmm_index())
     except (PinnedRunError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
         raise VersionedResultReadError("ARTIFACT_INDEX_INVALID", None) from None
+    return _lmm_packets(pinned_run.run_id, index_value, lambda path: pinned_run.read_lmm_terminal_packet())
+
+
+def _lmm_packets(run_id, index_value, read_snapshot):
+    """Public results, their validated inventory and the byte length of the fixed terminal file."""
     if not _declares_model_result_packet(index_value):
-        return []
+        return [], [], 0
+    size = 0
     records = _read_index(index_value)
     projected: list[dict[str, object]] = []
     identities: set[tuple[str, str, str]] = set()
@@ -916,7 +882,8 @@ def read_lmm_public_results_from_pinned_run(
         assert isinstance(artifact_path, str)
         _validate_lmm_result_artifact_path(artifact_path)
         try:
-            snapshot = pinned_run.read_lmm_terminal_packet()
+            snapshot = read_snapshot(artifact_path)
+            size = len(snapshot)
         except PinnedRunError:
             raise VersionedResultReadError("ARTIFACT_PATH_INVALID", artifact_path) from None
         if _sha256_bytes(snapshot) != record["sha256"]:
@@ -926,7 +893,7 @@ def read_lmm_public_results_from_pinned_run(
         assert isinstance(payload, dict)
         binding = payload["execution_binding"]
         assert isinstance(binding, dict)
-        if binding["run_id"] != pinned_run.run_id:
+        if binding["run_id"] != run_id:
             raise VersionedResultReadError("LMM_EXECUTION_BINDING_RUN_ID_MISMATCH", artifact_path)
         identity = (envelope["contract"], envelope["contract_version"], payload["model_id"])
         assert all(isinstance(item, str) for item in identity)
@@ -939,11 +906,12 @@ def read_lmm_public_results_from_pinned_run(
             "model_type": payload["model_type"], "source_contract": envelope["contract"],
             "source_contract_version": envelope["contract_version"],
             "source_producer_version": envelope["producer_version"],
+            **payload.get(VERSIONS_KEY, {}),
             "source_packet_digest": sha256_canonical(envelope),
             "execution_binding": dict(payload["execution_binding"]),
             "payload": payload, "legacy_compatibility": "projected_from_versioned_packet",
         })
-    return sorted(projected, key=lambda item: item["artifact_path"])
+    return sorted(projected, key=lambda item: item["artifact_path"]), records, size
 
 
 __all__ = [
@@ -952,6 +920,20 @@ __all__ = [
     "read_lmm_public_results",
     "read_lmm_public_results_from_pinned_run",
 ]
+
+
+def _legacy_positions_match(rows, expected, source_count, fingerprint):
+    """Check historical canonical integer lists in order without a second full list of positions."""
+    import numpy as np
+    from workbench.native_io import canonical_array_sha256
+
+    if len(rows) != len(expected):
+        return False
+    for row, retained in zip(rows, expected, strict=True):
+        position = row["source_row_position"]
+        if type(position) is not int or not 0 <= position < source_count or position != retained:
+            return False
+    return canonical_array_sha256(np.asarray(expected)) == fingerprint
 
 
 def read_lmm_completion_product(run_root: Path, artifact_id: str) -> dict[str, Any] | None:
@@ -965,19 +947,14 @@ def read_lmm_completion_product(run_root: Path, artifact_id: str) -> dict[str, A
     if artifact_id not in {terminal_id, evidence_id}:
         return None
     try:
-        from workbench.canonical import canonical_json_v1
         with open_pinned_run_directory(Path(run_root).parent, Path(run_root).name) as pinned:
-            results = read_lmm_public_results_from_pinned_run(pinned)
-            if len(results) != 1:
+            results, records, size = _pinned_packets(pinned)
+            if len(results) != 1 or results[0]["artifact_id"] != terminal_id:
                 return None
             result = results[0]
             payload = result['payload']
-            terminal_raw = pinned.read_lmm_terminal_packet()
-            if _sha256_bytes(terminal_raw) != result['artifact_sha256']:
-                return None
             if payload['status'] != 'complete' or payload['converged'] is not True:
                 return None
-            records = _read_index(_load_json(pinned.read_lmm_index()))
             matches = [r for r in records if r['artifact_id'] == evidence_id]
             if len(matches) != 1:
                 return None
@@ -1022,7 +999,7 @@ def read_lmm_completion_product(run_root: Path, artifact_id: str) -> dict[str, A
                 return None
             source = value['source']
             actual = pinned.read_lmm_analysis_source(artifact_id=source['artifact_id'])
-            if actual is None or actual[0]['sha256'] != source['sha256']:
+            if actual is None or actual[0] not in records or actual[0]['sha256'] != source['sha256']:
                 return None
             from workbench.engine.packs.linear_mixed_effects.analysis_evidence import (
                 DEFINITIONS, read_analysis_frame, point_estimation_fingerprint)
@@ -1046,10 +1023,8 @@ def read_lmm_completion_product(run_root: Path, artifact_id: str) -> dict[str, A
                 rows = value['rows']
                 if not isinstance(rows, list) or len(rows) != payload['nobs'] or not rows:
                     return None
-                positions = [r['source_row_position'] for r in rows]
-                if (any(type(p) is not int or p < 0 or p >= source['row_count'] for p in positions)
-                        or positions != list(prepared.source_row_positions)
-                        or sha256_canonical(positions) != value['analysis_sample_sha256']):
+                if not _legacy_positions_match(rows, prepared.source_row_positions, source['row_count'],
+                                               value['analysis_sample_sha256']):
                     return None
             if value['residual_definitions'] != DEFINITIONS:
                 return None
@@ -1070,7 +1045,7 @@ def read_lmm_completion_product(run_root: Path, artifact_id: str) -> dict[str, A
                         'point_estimation_fingerprint': value['point_estimation_fingerprint'],
                         'analysis_sample_fingerprint': value['analysis_sample_sha256']},
                         'inputs': (evidence_id, source['artifact_id']),
-                        'sha256': result['artifact_sha256'], 'size_bytes': len(terminal_raw)}
+                        'sha256': result['artifact_sha256'], 'size_bytes': size}
             return {'payload': projection, 'inputs': tuple(record['inputs']),
                     'sha256': record['sha256'], 'size_bytes': len(raw)}
     except (PinnedRunError, VersionedResultReadError, ContractError, KeyError, TypeError, ValueError, OSError):

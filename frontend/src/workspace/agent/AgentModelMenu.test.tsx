@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
-import { llmModelFixture } from "../../apiFixtures";
+import { modelFields, llmModelFixture } from "../../apiFixtures";
 import { AgentModelMenu, defaultEffort, limitOptions } from "./AgentModelMenu";
 
 // As detected from the Magpie/WorkBuddy model list (2026-10-22).
@@ -8,7 +8,7 @@ const flash = llmModelFixture({ display_name: "DeepSeek V4.1 Flash", request_mod
   context_window_tokens: 1_000_000, supports_1m: true, reasoning_efforts: ["none", "low", "high", "max"], reasoning_effort: "low" });
 const hy3 = llmModelFixture({ display_name: "Hy3", request_model: "workbuddy-ai/hy3", context_window_tokens: 192_000,
   supports_1m: false, reasoning_efforts: ["low", "high"] });
-const plain = llmModelFixture({ display_name: "Plain", request_model: "plain", context_window_tokens: null, supports_1m: false });
+const plain = llmModelFixture(modelFields("Plain", "plain", null));
 
 describe("AgentModelMenu", () => {
   test("shows the model and its thinking; switching model, saving effort and the limit", () => {
@@ -52,11 +52,15 @@ describe("AgentModelMenu", () => {
       .toEqual(["64K", "Full 66K"]);
   });
 
-  test("a model with no efforts and no known window shows neither control", () => {
-    render(<AgentModelMenu model="plain" options={[plain]} onSelect={vi.fn()} onSettings={vi.fn()} />);
+  test("a model with no known window still offers limits around the assumed window", () => {
+    const onSettings = vi.fn();
+    render(<AgentModelMenu model="plain" options={[plain]} onSelect={vi.fn()} onSettings={onSettings} />);
     fireEvent.click(screen.getByRole("button", { name: "Model: Plain" }));
     expect(screen.queryByRole("slider", { name: "Thinking" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("radiogroup", { name: "Context limit" })).not.toBeInTheDocument();
+    expect(limitOptions(plain).map(({ label }) => label)).toEqual(["64K", "Assumed 128K", "256K", "512K", "768K"]);
+    const context = screen.getByRole("slider", { name: "Context" });
+    fireEvent.keyDown(context, { key: "ArrowLeft" });
+    expect(onSettings).toHaveBeenLastCalledWith(plain.request_model, { context_limit_tokens: 64_000 });
   });
 
   test("Escape closes the menu", () => {

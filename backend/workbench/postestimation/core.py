@@ -47,7 +47,7 @@ def _require_interface(kernel: Mapping[str, Any], interface: str, operation: str
         )
 
 
-def _coefficients(kernel: Mapping[str, Any], names: Sequence[str], operation: str) -> tuple[np.ndarray, np.ndarray]:
+def coefficient_covariance_block(kernel: Mapping[str, Any], names: Sequence[str], operation: str) -> tuple[np.ndarray, np.ndarray]:
     """The estimates and covariance block of the named parameters."""
     _require_interface(kernel, "coef_vcov", operation)
     known = list(kernel["param_names"])
@@ -73,6 +73,9 @@ def _coefficients(kernel: Mapping[str, Any], names: Sequence[str], operation: st
     return beta, vcov[np.ix_(index, index)]
 
 
+_coefficients = coefficient_covariance_block
+
+
 def _uses_t(kernel: Mapping[str, Any]) -> bool:
     df = kernel.get("df_resid")
     return kernel.get("reference_distribution") == "t" and isinstance(df, (int, float)) and df > 0
@@ -89,7 +92,8 @@ def _identity(kernel: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _single_inference(kernel: Mapping[str, Any], estimate: float, std_error: float, level: float) -> dict[str, Any]:
+def single_inference(kernel: Mapping[str, Any], estimate: float, std_error: float, level: float) -> dict[str, Any]:
+    """Compute a scalar Wald test and interval using the fitted kernel's reference distribution."""
     if not 0 < level < 1:
         raise PostestimationRefusal("INVALID_LEVEL", "the confidence level must be between 0 and 1")
     if not math.isfinite(std_error) or std_error <= 0:
@@ -119,6 +123,9 @@ def _single_inference(kernel: Mapping[str, Any], estimate: float, std_error: flo
     }
 
 
+_single_inference = single_inference
+
+
 def _terms(terms: Any, operation: str) -> dict[str, float]:
     if not isinstance(terms, Mapping) or not terms:
         raise PostestimationRefusal("INVALID_SPEC", f"{operation} needs at least one parameter with a weight")
@@ -143,7 +150,7 @@ def wald_test(kernel: Mapping[str, Any], constraints: Sequence[Mapping[str, Any]
             raise PostestimationRefusal("INVALID_SPEC", "a constraint's value must be a finite number")
         parsed.append((_terms(constraint.get("terms"), "a Wald constraint"), float(value)))
     names = list(dict.fromkeys(name for terms, _ in parsed for name in terms))
-    beta, vcov = _coefficients(kernel, names, "a Wald test")
+    beta, vcov = coefficient_covariance_block(kernel, names, "a Wald test")
     restriction = np.array([[terms.get(name, 0.0) for name in names] for terms, _ in parsed])
     target = np.array([value for _, value in parsed])
     q = len(parsed)
@@ -211,7 +218,7 @@ def lincom(
     if isinstance(constant, bool) or not isinstance(constant, (int, float)) or not math.isfinite(constant):
         raise PostestimationRefusal("INVALID_SPEC", "the constant must be a finite number")
     names = list(weights)
-    beta, vcov = _coefficients(kernel, names, "lincom")
+    beta, vcov = coefficient_covariance_block(kernel, names, "lincom")
     vector = np.array([weights[name] for name in names])
     estimate = float(vector @ beta + constant)
     std_error = float(math.sqrt(max(float(vector @ vcov @ vector), 0.0)))
@@ -220,7 +227,7 @@ def lincom(
         **_identity(kernel),
         "terms": weights,
         "constant": float(constant),
-        **_single_inference(kernel, estimate, std_error, level),
+        **single_inference(kernel, estimate, std_error, level),
     }
 
 
@@ -318,7 +325,7 @@ def nlcom(kernel: Mapping[str, Any], expression: str, *, level: float = 0.95) ->
     parsed = _Expression(expression, list(kernel.get("param_names") or []))
     if not parsed.used:
         raise PostestimationRefusal("INVALID_EXPRESSION", "the expression does not use any parameter")
-    beta, vcov = _coefficients(kernel, parsed.used, "nlcom")
+    beta, vcov = coefficient_covariance_block(kernel, parsed.used, "nlcom")
     point = dict(zip(parsed.used, beta))
     estimate = parsed.evaluate(point)
     if not math.isfinite(estimate):
@@ -340,7 +347,7 @@ def nlcom(kernel: Mapping[str, Any], expression: str, *, level: float = 0.95) ->
         "operation": "nlcom",
         **_identity(kernel),
         "expression": expression.strip(),
-        **_single_inference(kernel, estimate, std_error, level),
+        **single_inference(kernel, estimate, std_error, level),
         "warnings": [],
     }
     # The delta method is a linearisation. Where one standard error away the

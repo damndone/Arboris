@@ -52,6 +52,16 @@ def generalized_capability(step):
     return survey_capability(step) or ('Weighted generalized estimation is not validated.' if step.parameters.get('weights') else None) or ('Generalized robust covariance is not validated.' if step.parameters.get('covariance') not in {None,'unadjusted'} else None)
 
 
+def poisson_capability(step):
+    p = step.parameters
+    if p.get("covariance") == "HC0":
+        if (not p.get("x") or any(p.get(field) for field in
+                ("categorical_x", "weights", "cluster", "entity", "time", "hac_lags", "model_options"))):
+            return "Poisson HC0 requires an independent unweighted additive numeric design."
+        return None
+    return generalized_capability(step)
+
+
 def nb_capability(step):
     options = step.parameters.get('model_options',{})
     if options.get('alpha') is not None or options.get('dispersion','mean') not in {'mean','constant'}:
@@ -101,12 +111,13 @@ SPECS = (
     native('data.append',data.append),native('data.aggregate',data.aggregate),native('data.reshape',data.reshape),
     native('data.lag',data.lag),native('data.tsset',data.tsset),native('data.row_index',data.row_index),
     native('model.ols',models.ols,ols_capability),native('model.logit',models.logit,generalized_capability),native('model.probit',models.probit,generalized_capability),
-    native('model.poisson',models.poisson,generalized_capability),native('model.negative_binomial',models.negative_binomial,nb_capability),native('model.glm',models.glm,glm_capability),
+    native('model.poisson',models.poisson,poisson_capability),native('model.negative_binomial',models.negative_binomial,nb_capability),native('model.glm',models.glm,glm_capability),
     native('model.glm:binomial',models.glm_binomial,generalized_capability),native('model.glm:poisson',models.glm_poisson,generalized_capability),native('model.iv_2sls',models.iv_2sls,iv_capability),
     native('model.glm:negative_binomial',models.glm_negative_binomial,glm_nb_capability),
     native('model.panel_ols',models.panel_ols,panel_capability),native('model.did',models.did,panel_capability),
     native('postestimation.wald',postestimation.wald),native('postestimation.lincom',postestimation.lincom),ExporterSpec('postestimation.nlcom',{l:LanguageExporter(postestimation.nlcom,'native_with_equivalence_note','Delta-method estimate and covariance; inference uses the fitted residual or cluster df, including t inference after Stata nlcom.') for l in LANGUAGES}),
     native('postestimation.lr',postestimation.lr),native('postestimation.margins',postestimation.margins),
+    native("postestimation.discrete_change", postestimation.discrete_change),
     snapshot('model.anova','ANOVA sums-of-squares and post-hoc export are not validated.'),
     snapshot('model.cs_did','Cohort ATT and bootstrap inference require the Workbench estimator.'),
     snapshot('model.sa_did','Interaction-weighted cohort aggregation and bootstrap inference require the Workbench estimator.'),

@@ -25,7 +25,7 @@ def _validate_choice(value: object, allowed: frozenset[str], field_name: str) ->
     return value
 
 
-def _validate_optional_component_arguments(
+def validate_component_selection(
     *,
     component_selection: str,
     n_components: int | None,
@@ -134,7 +134,7 @@ def fit_pca(
     )
     values = prepared.frame.to_numpy(dtype=float)
     n_observations, n_variables = values.shape
-    _validate_optional_component_arguments(
+    validate_component_selection(
         component_selection=selection,
         n_components=n_components,
         variance_threshold=variance_threshold,

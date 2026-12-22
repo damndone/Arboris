@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import os
 import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -26,10 +24,6 @@ from .result import (
     build_unexpected_fit_failure_result_packet,
     dataset_fingerprint_for_csv,
 )
-
-
-_TERMINAL_RESULT_ARTIFACT_ID = "model_results.linear_mixed_effects_1"
-_TERMINAL_RESULT_PATH = "artifacts/model_results/linear_mixed_effects_1.result.json"
 
 
 def _fit_prepared(prepared: Any) -> Any:
@@ -103,32 +97,6 @@ def _persist_result_packets(admission: object, result_packet: Mapping[str, Any],
     if analysis_evidence is not None:
         from workbench.services.pinned_run_directory import _persist_lmm_analysis_evidence
         _persist_lmm_analysis_evidence(admission=admission, packet=analysis_evidence, terminal=terminal)
-
-
-def _assert_terminal_result_slot_is_empty(run_root: Path, result_path: Path) -> None:
-    """Prevent a second terminal write from overwriting its evidence or index."""
-
-    if os.path.lexists(result_path):
-        raise RuntimeError("LMM_TERMINAL_RESULT_ALREADY_EXISTS")
-    index_path = run_root / "artifacts_index.json"
-    if not os.path.lexists(index_path):
-        return
-    try:
-        index = json.loads(index_path.read_text(encoding="utf-8"))
-        artifacts = index["artifacts"]
-    except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise RuntimeError("LMM_ARTIFACT_INDEX_INVALID") from exc
-    if type(artifacts) is not list:
-        raise RuntimeError("LMM_ARTIFACT_INDEX_INVALID")
-    for record in artifacts:
-        if not isinstance(record, Mapping):
-            raise RuntimeError("LMM_ARTIFACT_INDEX_INVALID")
-        if (
-            record.get("artifact_id") == _TERMINAL_RESULT_ARTIFACT_ID
-            or record.get("path") == _TERMINAL_RESULT_PATH
-            or record.get("artifact_type") == "model_result_packet"
-        ):
-            raise RuntimeError("LMM_TERMINAL_RESULT_ALREADY_EXISTS")
 
 
 def _fit_and_build_terminal_result(
@@ -353,6 +321,11 @@ def fit_from_context(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         sealed_execution_input=seal,
     )
     _require_live_seal(seal, live_pinned_run, env.run_root, options, ctx.artifacts.get("_model_options_binding"))
+    versions = ctx.artifacts.get("_result_versions")
+    if versions is not None:
+        from workbench.contracts.model.result_versions import VERSIONS_KEY
+
+        result = {**result, "payload": {**result["payload"], VERSIONS_KEY: versions.as_dict()}}
     ctx.artifacts["_linear_mixed_effects_result"] = result
     _record_fixed_effects_kernel(ctx, fitted, result_status=str(result["payload"]["status"]))
     from .analysis_evidence import build_analysis_evidence, source_binding

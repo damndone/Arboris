@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import pandas as pd
 
+from .data_v2 import numeric_traits
+
 VARIABLE_ROLE_PATTERNS: dict[str, list[str]] = {
     "treatment": ["treatment", "treated", "intervention", "policy", "program", "assigned", "did", "post"],
     "proxy": ["proxy", "index", "score", "intensity", "interaction"],
@@ -42,7 +44,7 @@ def _detect_name_hints(col_name: str) -> dict[str, list[str]]:
     return hints
 
 
-def _detect_data_hints(series: pd.Series) -> list[str]:
+def _detect_data_hints(series: pd.Series) -> tuple[list[str], int]:
     """Derive data-type hints from a pandas Series.
 
     Possible hints returned:
@@ -51,18 +53,24 @@ def _detect_data_hints(series: pd.Series) -> list[str]:
         string_dtype, no_missing, high_missing, highly_unique
     """
     hints: list[str] = []
-    series_clean = series.dropna()
-    if len(series_clean) == 0:
-        return ["all_missing"]
-    nunique = int(series_clean.nunique())
-    if nunique == 2:
-        vals = set(series_clean.unique())
-        if vals <= {0, 1} or vals <= {0.0, 1.0}:
-            hints.append("binary_0_1")
-    if pd.api.types.is_numeric_dtype(series_clean):
-        if (series_clean > 0).all():
+    traits = numeric_traits(series)
+    data = series.dropna() if traits is None else series
+    observed = len(data) if traits is None else traits.observed
+    if not observed:
+        return ["all_missing"], 0
+    if traits and not traits.binary and observed < len(series):
+        data = series.dropna()
+    nunique = 2 if traits and traits.binary else int(data.nunique())
+    if nunique == 2 and (traits.binary if traits else set(data.unique()) <= {0, 1}):
+        hints.append("binary_0_1")
+    if pd.api.types.is_numeric_dtype(data):
+        positive = traits.positive if traits else (data > 0).all()
+        if positive:
             hints.append("positive_numeric")
-        if series_clean.dtype.kind in ("i", "u") or all(s == int(s) for s in series_clean if pd.notna(s)):
+        integral = traits.integral if traits else (
+            data.dtype.kind in ("i", "u") or all(s == int(s) for s in data if pd.notna(s))
+        )
+        if integral:
             hints.append("integer")
         if nunique <= 20 and nunique >= 3:
             hints.append("low_unique_numeric")
@@ -70,15 +78,15 @@ def _detect_data_hints(series: pd.Series) -> list[str]:
     else:
         hints.append("non_numeric")
     # Only use pandas string dtype check (no isinstance fallback).
-    if pd.api.types.is_string_dtype(series_clean):
+    if pd.api.types.is_string_dtype(data):
         hints.append("string_dtype")
-    if len(series_clean) / len(series) > 0.95:
+    if observed / len(series) > 0.95:
         hints.append("no_missing")
-    elif len(series_clean) / len(series) < 0.5:
+    elif observed / len(series) < 0.5:
         hints.append("high_missing")
-    if nunique / max(len(series_clean), 1) > 0.95:
+    if nunique / max(observed, 1) > 0.95:
         hints.append("highly_unique")
-    return hints
+    return hints, nunique
 
 
 def infer_variable_roles(
@@ -97,199 +105,73 @@ def infer_variable_roles(
         role, status, confidence, evidence, needs_user_confirmation
         (and optionally context_required for exposure).
     """
-    roles: dict = {}
-    for var in x_vars:
-        if var not in frame.columns:
-            continue
-        series = frame[var]
-        # Cast to str so name-hint detection works with non-string column names.
-        name_hints = _detect_name_hints(str(var))
-        data_hints = _detect_data_hints(series)
-        nunique = int(series.dropna().nunique())
-        var_roles: list[dict] = []
+    return {
+        var: {"roles": _column_roles(frame[var], str(var), y_type)}
+        for var in x_vars if var in frame.columns
+    }
 
-        # ------- treatment --------------------------------------------------
-        # Confirmed if name hints AND binary 0/1 data.
-        # Candidate if name hints only or binary 0/1 only.
-        # Rejected otherwise.
-        treatment_hints = name_hints.get("treatment", [])
-        if treatment_hints and "binary_0_1" in data_hints:
-            var_roles.append({
-                "role": "treatment",
-                "status": "confirmed_by_rules",
-                "confidence": 0.9,
-                "evidence": {"name_hints": treatment_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
-        elif treatment_hints:
-            var_roles.append({
-                "role": "treatment",
-                "status": "candidate",
-                "confidence": 0.6,
-                "evidence": {"name_hints": treatment_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": True,
-            })
-        elif "binary_0_1" in data_hints:
-            var_roles.append({
-                "role": "treatment",
-                "status": "candidate",
-                "confidence": 0.5,
-                "evidence": {"name_hints": [], "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": True,
-            })
+
+def _column_roles(series: pd.Series, name: str, y_type: str | None) -> list[dict]:
+    name_hints = _detect_name_hints(name)
+    data_hints, nunique = _detect_data_hints(series)
+    is_datetime = pd.api.types.is_datetime64_any_dtype(series)
+    binary = "binary_0_1" in data_hints
+    low_cardinality = 3 <= nunique <= 20
+    roles: list[dict] = []
+
+    def record(role: str, status: str = "rejected", confidence: float = 0.0) -> None:
+        hints = data_hints + ["datetime_dtype"] if role == "time" and is_datetime else data_hints
+        entry = {
+            "role": role,
+            "status": status,
+            "confidence": confidence,
+            "evidence": {"name_hints": name_hints.get(role, []), "data_hints": hints, "unique_count": nunique},
+            "needs_user_confirmation": status == "candidate",
+        }
+        if role == "exposure" and status == "candidate":
+            entry["context_required"] = "count_model"
+        roles.append(entry)
+
+    if "treatment" in name_hints:
+        if binary:
+            record("treatment", "confirmed_by_rules", 0.9)
         else:
-            var_roles.append({
-                "role": "treatment",
-                "status": "rejected",
-                "confidence": 0.0,
-                "evidence": {"name_hints": treatment_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
+            record("treatment", "candidate", 0.6)
+    elif binary:
+        record("treatment", "candidate", 0.5)
+    else:
+        record("treatment")
 
-        # ------- categorical ------------------------------------------------
-        # Confirmed if string dtype, or if name hints AND low cardinality (3-20).
-        # Candidate if low cardinality (3-20), not binary, not datetime.
-        # Rejected otherwise.
-        cat_hints = name_hints.get("categorical", [])
-        if "string_dtype" in data_hints:
-            var_roles.append({
-                "role": "categorical",
-                "status": "confirmed_by_rules",
-                "confidence": 0.95,
-                "evidence": {"name_hints": cat_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
-        elif cat_hints and 3 <= nunique <= 20:
-            var_roles.append({
-                "role": "categorical",
-                "status": "confirmed_by_rules",
-                "confidence": 0.85,
-                "evidence": {"name_hints": cat_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
-        # Exclude datetime columns from categorical candidate.
-        elif 3 <= nunique <= 20 and "binary_0_1" not in data_hints and not pd.api.types.is_datetime64_any_dtype(series):
-            var_roles.append({
-                "role": "categorical",
-                "status": "candidate",
-                "confidence": 0.55,
-                "evidence": {"name_hints": cat_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": True,
-            })
-        else:
-            var_roles.append({
-                "role": "categorical",
-                "status": "rejected",
-                "confidence": 0.0,
-                "evidence": {"name_hints": cat_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
+    if "string_dtype" in data_hints:
+        record("categorical", "confirmed_by_rules", 0.95)
+    elif "categorical" in name_hints and low_cardinality:
+        record("categorical", "confirmed_by_rules", 0.85)
+    elif low_cardinality and not binary and not is_datetime:
+        record("categorical", "candidate", 0.55)
+    else:
+        record("categorical")
 
-        # ------- proxy ------------------------------------------------------
-        # Candidate if name hints are present.
-        # Rejected otherwise.
-        proxy_hints = name_hints.get("proxy", [])
-        if proxy_hints:
-            var_roles.append({
-                "role": "proxy",
-                "status": "candidate",
-                "confidence": 0.7 if "continuous" in data_hints else 0.5,
-                "evidence": {"name_hints": proxy_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": True,
-            })
-        else:
-            var_roles.append({
-                "role": "proxy",
-                "status": "rejected",
-                "confidence": 0.0,
-                "evidence": {"name_hints": proxy_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
+    if "proxy" in name_hints:
+        record("proxy", "candidate", 0.7 if "continuous" in data_hints else 0.5)
+    else:
+        record("proxy")
 
-        # ------- exposure ---------------------------------------------------
-        # Candidate if name hints AND positive numeric values.
-        # Confidence is higher when y_type is "count" (Poisson context).
-        # Rejected otherwise.
-        exposure_hints = name_hints.get("exposure", [])
-        if exposure_hints and "positive_numeric" in data_hints:
-            conf = 0.85 if y_type == "count" else 0.55
-            entry: dict = {
-                "role": "exposure",
-                "status": "candidate",
-                "confidence": conf,
-                "evidence": {"name_hints": exposure_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": True,
-                "context_required": "count_model",
-            }
-            var_roles.append(entry)
-        else:
-            var_roles.append({
-                "role": "exposure",
-                "status": "rejected",
-                "confidence": 0.0,
-                "evidence": {"name_hints": exposure_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
+    if "exposure" in name_hints and "positive_numeric" in data_hints:
+        record("exposure", "candidate", 0.85 if y_type == "count" else 0.55)
+    else:
+        record("exposure")
 
-        # ------- id ---------------------------------------------------------
-        # Confirmed if name hints AND highly-unique data.
-        # Candidate if name hints only.
-        # Rejected otherwise.
-        id_hints = name_hints.get("id", [])
-        if id_hints and "highly_unique" in data_hints:
-            var_roles.append({
-                "role": "id",
-                "status": "confirmed_by_rules",
-                "confidence": 0.85,
-                "evidence": {"name_hints": id_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
-        elif id_hints:
-            var_roles.append({
-                "role": "id",
-                "status": "candidate",
-                "confidence": 0.6,
-                "evidence": {"name_hints": id_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": True,
-            })
-        else:
-            var_roles.append({
-                "role": "id",
-                "status": "rejected",
-                "confidence": 0.0,
-                "evidence": {"name_hints": id_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
+    if "id" not in name_hints:
+        record("id")
+    elif "highly_unique" in data_hints:
+        record("id", "confirmed_by_rules", 0.85)
+    else:
+        record("id", "candidate", 0.6)
 
-        # ------- time -------------------------------------------------------
-        # Confirmed if datetime dtype.
-        # Candidate if name hints only.
-        # Rejected otherwise.
-        time_hints = name_hints.get("time", [])
-        if pd.api.types.is_datetime64_any_dtype(series):
-            var_roles.append({
-                "role": "time",
-                "status": "confirmed_by_rules",
-                "confidence": 0.95,
-                "evidence": {"name_hints": time_hints, "data_hints": data_hints + ["datetime_dtype"], "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
-        elif time_hints:
-            var_roles.append({
-                "role": "time",
-                "status": "candidate",
-                "confidence": 0.7,
-                "evidence": {"name_hints": time_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": True,
-            })
-        else:
-            var_roles.append({
-                "role": "time",
-                "status": "rejected",
-                "confidence": 0.0,
-                "evidence": {"name_hints": time_hints, "data_hints": data_hints, "unique_count": nunique},
-                "needs_user_confirmation": False,
-            })
-
-        roles[var] = {"roles": var_roles}
+    if is_datetime:
+        record("time", "confirmed_by_rules", 0.95)
+    elif "time" in name_hints:
+        record("time", "candidate", 0.7)
+    else:
+        record("time")
     return roles

@@ -1,0 +1,116 @@
+{
+ "handoff_id": "2026-12-12-v192-result-sharing",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-result-sharing.md",
+ "integration_branch": "codex/v192-agent-reliability",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "E1",
+   "lane": "E1",
+   "priority": "P0",
+   "title": "Keep complete source bindings under the existing projection budgets",
+   "allowed_paths": [
+    "backend/workbench/agent/context_tools_support/summaries_public.py",
+    "backend/workbench/agent/context_tools_support/summaries_public_values.py",
+    "tests/test_research_egress.py",
+    "tests/test_operation_binding_projection.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s tests/test_research_egress.py && git diff --check 5d08a271 HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "E2",
+   "lane": "E2",
+   "priority": "P0",
+   "title": "Apply the declared evidence permissions to structured confirmations, inline execution and artifact lookup",
+   "allowed_paths": [
+    "backend/workbench/egress.py",
+    "backend/workbench/agent/context_tools_support/workflow_results.py",
+    "tests/test_research_egress.py",
+    "tests/test_workflow_result_sharing.py",
+    "tests/test_egress.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s tests/test_workflow_result_sharing.py && git diff --check 5d08a271 HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "E3",
+   "lane": "E3",
+   "priority": "P0",
+   "title": "Reconcile policy checks, preserved sources and scoped outbound prefix against the prior recording",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-result-sharing.md"
+   ],
+   "depends_on": [
+    "E1",
+    "E2"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-result-sharing.md && git diff --check 5d08a271 HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "E1": {
+   "status": "done",
+   "commits": [
+    "5d032483",
+    "2c875b48"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_egress.py",
+     "reason": "Add public projection regression cases for repeated column orders, truncated groups and complete binding identity without changing prior expectations."
+    }
+   ]
+  },
+  "E2": {
+   "status": "done",
+   "commits": [
+    "e7fed6eb"
+   ]
+  },
+  "E3": {
+   "status": "done",
+   "commits": [
+    "b0512adb"
+   ]
+  }
+ },
+ "baseline": "5d08a271596091b0efb01ab81e95ab36677aeb96"
+}

@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from .bounds import head
 from .session import JsonlSessionRepository, SessionTreeEntry
 
 RECALL_NAME = "workbench_project_recall"
@@ -41,7 +42,8 @@ class Passage:
 def _passage(session_id: str, entry: SessionTreeEntry) -> Passage | None:
     payload = entry.payload
     if entry.entry_type == "message" and payload.get("role") in {"user", "assistant"}:
-        text = payload.get("content")
+        from .compaction import conversation_message
+        text = (conversation_message(payload) or {}).get("content")
         if isinstance(text, str) and text.strip():
             return Passage(session_id, entry.entry_id, str(payload["role"]), entry.created_at, text)
     if entry.entry_type == "compaction" and isinstance(payload.get("summary"), str):
@@ -51,6 +53,8 @@ def _passage(session_id: str, entry: SessionTreeEntry) -> Passage | None:
 
 def _conversations(repository: JsonlSessionRepository) -> Iterable[tuple[dict[str, Any], list[Passage]]]:
     for metadata in repository.list_metadata():
+        if metadata.get("trashed"):
+            continue
         session_id = str(metadata.get("session_id") or "")
         try:
             branch = repository.get_branch(session_id)
@@ -67,7 +71,10 @@ def _line(text: str, limit: int) -> str:
 
 
 def conversation_index(repository: JsonlSessionRepository, *, exclude: str | None = None, limit: int = INDEX_LIMIT) -> list[dict[str, Any]]:
-    """Earlier conversations, most recently active first."""
+    """Earlier conversations, most recently active first.
+
+    The last listed item carries ``older_conversations_not_listed`` when more exist than ``limit``.
+    """
 
     items: list[dict[str, Any]] = []
     for metadata, passages in _conversations(repository):
@@ -85,10 +92,18 @@ def conversation_index(repository: JsonlSessionRepository, *, exclude: str | Non
             "title": str(metadata.get("title") or "") or _line(users[0].text, 80),
             "last_question": _line(users[-1].text, 80),
             "messages": len(passages),
-            "chapters": [str(chapter.get("title")) for chapter in metadata.get("chapters") or []][:5],
+            **_chapters(metadata),
         })
     items.sort(key=lambda item: item["last_active"], reverse=True)
-    return items[:limit]
+    listed, older = head(items, limit)
+    if older and listed:
+        listed[-1] = {**listed[-1], "older_conversations_not_listed": older}
+    return listed
+
+
+def _chapters(metadata: dict[str, Any]) -> dict[str, Any]:
+    chapters, more = head((str(chapter.get("title")) for chapter in metadata.get("chapters") or []), 5)
+    return {"chapters": chapters, **({"chapters_omitted": more} if more else {})}
 
 
 def index_text(items: list[dict[str, Any]]) -> str:
@@ -99,9 +114,13 @@ def index_text(items: list[dict[str, Any]]) -> str:
         "inspect numbers again with the evidence tools."
     ]
     for item in items:
-        chapters = f"; chapters: {', '.join(item['chapters'])}" if item["chapters"] else ""
+        more_chapters = f" and {item['chapters_omitted']} more" if item.get("chapters_omitted") else ""
+        chapters = f"; chapters: {', '.join(item['chapters'])}{more_chapters}" if item["chapters"] else ""
         last = f'; last asked: "{item["last_question"]}"' if item["last_question"] != item["title"] else ""
         lines.append(f'- {item["started"]} "{item["title"]}" ({item["messages"]} messages{last}{chapters}) [{item["session_id"]}]')
+        if item.get("older_conversations_not_listed"):
+            lines.append(f'- {item["older_conversations_not_listed"]} older conversations are not listed; '
+                         "search_project_conversations searches every one.")
     return "\n".join(lines)
 
 
@@ -132,7 +151,8 @@ def search(repository: JsonlSessionRepository, query: str, *, limit: int = SEARC
                 scored.append((score, passage.at, passage))
     scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
     hits = []
-    for score, _, passage in scored[:limit]:
+    best, more = head(scored, limit)
+    for score, _, passage in best:
         folded = passage.text.casefold()
         first = min((folded.find(term) for term in terms if term in folded), default=0)
         start = max(first - SNIPPET_CHARS // 3, 0)
@@ -145,6 +165,8 @@ def search(repository: JsonlSessionRepository, query: str, *, limit: int = SEARC
             "matched_terms": score,
             "snippet": ("…" if start else "") + " ".join(snippet.split()) + ("…" if start + SNIPPET_CHARS < len(passage.text) else ""),
         })
+    if more:
+        hits[-1]["more_matches"] = more
     return hits
 
 

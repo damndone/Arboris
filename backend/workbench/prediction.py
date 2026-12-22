@@ -26,7 +26,7 @@ from .predictive_research.cache import PredictionIdentityCache
 from .predictive_research.graph_persistence import persist_prediction_node_index
 from .predictive_research.identity import build_prediction_identity
 from .predictive_research.prediction_protocol import dataset_snapshot_hash, run_oos_prediction
-from .predictive_research.persistence import PredictionPersistenceAdmission
+from .predictive_research.persistence import PredictionPacket, PredictionPersistenceAdmission
 from .predictive_research.split_kernel import build_split_plan
 from .lineage.hashing import node_hash
 
@@ -112,18 +112,14 @@ def run_prediction_model_v186(
             "PREDICTION_SPLIT_PROFILE_NOT_SUPPORTED",
             f"{data_structure} prediction requires a registered safety profile in a future release",
         )
-    strategy = "grouped" if data_structure == "grouped" else data_structure
-    protocol_frame = frame.copy()
-    if feature_recipe is not None:
-        protocol_frame = apply_feature_recipe(protocol_frame, feature_recipe)
-    protocol_frame.index = [str(value) for value in frame.index]
-    groups = protocol_frame[group_column].astype(str).tolist() if data_structure == "grouped" and group_column else None
-    time_values = protocol_frame[time_column].tolist() if data_structure in {"temporal", "panel"} and time_column else None
+    strategy = data_structure
+    protocol_frame = apply_feature_recipe(frame, feature_recipe) if feature_recipe is not None else frame.copy(deep=False)
+    protocol_frame.index = pd.Index(map(str, frame.index))
+    groups = protocol_frame[group_column].astype(str).array if data_structure == "grouped" and group_column else None
     split = build_split_plan(
-        row_refs=tuple(protocol_frame.index),
+        row_refs=protocol_frame.index,
         strategy=strategy,
         groups=groups,
-        time_values=time_values,
         final_holdout_fraction=final_holdout_fraction,
         cv_folds=cv_folds,
         shuffle=shuffle,
@@ -156,7 +152,7 @@ def run_prediction_model_v186(
     observed_estimator: dict[str, Any] | None = None
     consistent_estimator = True
     if caller_factory is None:
-        fit_factory = _make_v186_estimator_factory(model_type, random_seed)
+        fit_factory = make_v186_estimator_factory(model_type, random_seed)
     else:
         def fit_factory() -> Any:
             nonlocal observed_estimator, consistent_estimator
@@ -211,62 +207,32 @@ def run_prediction_model_v186(
         "transformation_hash": sample_spec.transformation_hash,
         "evaluation_hash": sample_spec.evaluation_hash,
     }
-    split_payload = {**split.to_dict(), "content_hash": split.content_hash}
+    split_payload = {**split.to_dict(), "content_hash": sample_spec.split_plan_ref}
     identity_fields = prediction_identity.to_dict()
     sample_payload.update(identity_fields)
     prediction_payload = {"model_type": model_type, **result.prediction_packet, **identity_fields}
     evaluation_payload = {"model_type": model_type, **result.evaluation_packet, **identity_fields}
     control_payload = {"model_type": model_type, **result.control_packet, **identity_fields}
+    packets = []
+    if feature_recipe is not None:
+        packets.append(PredictionPacket(
+            f"{model_id}_feature_recipe", ("prediction_splits", f"{model_id}.feature-recipe.json"),
+            "prediction_feature_recipe", "workbench.prediction.feature-recipe", feature_recipe.to_dict(), artifact_inputs,
+        ))
+    packets.extend((
+        PredictionPacket(f"{model_id}_sample_spec", ("prediction_splits", f"{model_id}.sample.json"),
+                         "prediction_sample_spec", "workbench.prediction.sample-spec", sample_payload, artifact_inputs),
+        PredictionPacket(f"{model_id}_split_plan", ("prediction_splits", f"{model_id}.json"),
+                         "prediction_split_plan", "workbench.prediction.split-plan", split_payload, artifact_inputs),
+        PredictionPacket(model_id, ("prediction_results", f"{model_id}.json"),
+                         "prediction_packet", "workbench.prediction.prediction-packet", prediction_payload, artifact_inputs),
+        PredictionPacket(f"{model_id}_evaluation", ("evaluation_results", f"{model_id}.json"),
+                         "evaluation_packet", "workbench.prediction.evaluation-packet", evaluation_payload, [model_id]),
+        PredictionPacket(f"{model_id}_controls", ("negative_controls", f"{model_id}.json"),
+                         "negative_control_packet", "workbench.prediction.negative-control-packet", control_payload, [model_id]),
+    ))
     with PredictionPersistenceAdmission.admit(run_root) as persistence:
-        sample_path = ("prediction_splits", f"{model_id}.sample.json")
-        split_path = ("prediction_splits", f"{model_id}.json")
-        prediction_path = ("prediction_results", f"{model_id}.json")
-        evaluation_path = ("evaluation_results", f"{model_id}.json")
-        control_path = ("negative_controls", f"{model_id}.json")
-        recipe_path = ("prediction_splits", f"{model_id}.feature-recipe.json")
-        sample_sha = persistence.write_json(sample_path, sample_payload)
-        split_sha = persistence.write_json(split_path, split_payload)
-        prediction_sha = persistence.write_json(prediction_path, prediction_payload)
-        evaluation_sha = persistence.write_json(evaluation_path, evaluation_payload)
-        control_sha = persistence.write_json(control_path, control_payload)
-        if feature_recipe is not None:
-            recipe_sha = persistence.write_json(recipe_path, feature_recipe.to_dict())
-            persistence.register_artifact(
-                artifact_id=f"{model_id}_feature_recipe", relative_parts=recipe_path,
-                artifact_type="prediction_feature_recipe", step="prediction", inputs=artifact_inputs,
-                sha256=recipe_sha,
-                payload_contract={"payload_schema": "workbench.prediction.feature-recipe", "schema_version": 1},
-            )
-        persistence.register_artifact(
-            artifact_id=f"{model_id}_sample_spec", relative_parts=sample_path,
-            artifact_type="prediction_sample_spec", step="prediction", inputs=artifact_inputs,
-            sha256=sample_sha,
-            payload_contract={"payload_schema": "workbench.prediction.sample-spec", "schema_version": 1},
-        )
-        persistence.register_artifact(
-            artifact_id=f"{model_id}_split_plan", relative_parts=split_path,
-            artifact_type="prediction_split_plan", step="prediction", inputs=artifact_inputs,
-            sha256=split_sha,
-            payload_contract={"payload_schema": "workbench.prediction.split-plan", "schema_version": 1},
-        )
-        persistence.register_artifact(
-            artifact_id=model_id, relative_parts=prediction_path,
-            artifact_type="prediction_packet", step="prediction", inputs=artifact_inputs,
-            sha256=prediction_sha,
-            payload_contract={"payload_schema": "workbench.prediction.prediction-packet", "schema_version": 1},
-        )
-        persistence.register_artifact(
-            artifact_id=f"{model_id}_evaluation", relative_parts=evaluation_path,
-            artifact_type="evaluation_packet", step="prediction", inputs=[model_id],
-            sha256=evaluation_sha,
-            payload_contract={"payload_schema": "workbench.prediction.evaluation-packet", "schema_version": 1},
-        )
-        persistence.register_artifact(
-            artifact_id=f"{model_id}_controls", relative_parts=control_path,
-            artifact_type="negative_control_packet", step="prediction", inputs=[model_id],
-            sha256=control_sha,
-            payload_contract={"payload_schema": "workbench.prediction.negative-control-packet", "schema_version": 1},
-        )
+        persistence.write_packets(packets)
     if graph_recorder is not None:
         prediction_node_index = _record_prediction_graph(
             graph_recorder,
@@ -551,7 +517,7 @@ def _built_estimator_identity(estimator: Any) -> dict[str, Any] | None:
         return None
 
 
-def _make_v186_estimator_factory(model_type: str, random_seed: int) -> Callable[[], Any]:
+def make_v186_estimator_factory(model_type: str, random_seed: int) -> Callable[[], Any]:
     sklearn_pipeline = require_optional_dependency(
         "sklearn.pipeline", extra="ml", engine="scikit-learn", model_type=model_type, step="prediction"
     )
@@ -684,7 +650,7 @@ def run_prediction_model(
         random_state=random_seed if shuffle else None,
     )
     if sampling_method:
-        _validate_sampling_target(target, sampling_method)
+        validate_sampling_target(target, sampling_method)
     sampler = build_sampler(
         sampling_method,
         model_type=model_type,
@@ -803,7 +769,7 @@ def _safe_metric(value: Any) -> float | None:
         return None
 
 
-def _validate_sampling_target(target: pd.Series, sampling_method: str) -> None:
+def validate_sampling_target(target: pd.Series, sampling_method: str) -> None:
     unique_count = int(target.nunique(dropna=True))
     if unique_count < 2:
         raise ValueError("Imbalanced sampling requires at least two target classes.")
@@ -812,3 +778,9 @@ def _validate_sampling_target(target: pd.Series, sampling_method: str) -> None:
             f"Imbalanced sampling requires a discrete target; {sampling_method} "
             "cannot be applied to a continuous prediction target."
         )
+
+
+_make_v186_estimator_factory = make_v186_estimator_factory
+
+
+_validate_sampling_target = validate_sampling_target

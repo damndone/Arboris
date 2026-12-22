@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import post_project, post_csv_run, fetch_run
 from workbench.app import app
 from workbench.events import get_event_manager
 from workbench.services.lmm_result_adapter import read_lmm_public_results
@@ -44,38 +45,30 @@ def test_http_lmm_run_completes_under_explicit_local_contained_profile(
 
     started = time.perf_counter()
     with TestClient(app) as client:
-        project = client.post(
-            "/projects", json={"parent": str(tmp_path), "name": "lmm-smoke"}
-        )
+        project = post_project(client, tmp_path, "lmm-smoke")
         assert project.status_code == 200
         project_root = Path(project.json()["project_root"])
         with FIXTURE.open("rb") as source:
-            submitted = client.post(
-                "/runs",
-                data={
-                    "project_root": str(project_root),
-                    "mode": "auto",
-                    "model_type": "linear_mixed_effects",
-                    "y": "score",
-                    "x": "baseline_score",
-                    "model_options": json.dumps(
-                        {
-                            "subject_id": "participant_id",
-                            "time": "week",
-                            "group": "arm",
-                            "fit_method": "reml",
-                            "random_slope": True,
-                        }
-                    ),
-                },
-                files={"file": ("known_truth.csv", source, "text/csv")},
-            )
+            submitted = post_csv_run(client, {
+                "project_root": str(project_root),
+                "mode": "auto",
+                "model_type": "linear_mixed_effects",
+                "y": "score",
+                "x": "baseline_score",
+                "model_options": json.dumps(
+                    {
+                        "subject_id": "participant_id",
+                        "time": "week",
+                        "group": "arm",
+                        "fit_method": "reml",
+                        "random_slope": True,
+                    }
+                ),
+            }, "known_truth.csv", source)
         assert submitted.status_code == 200, submitted.text
         run_id = submitted.json()["run_id"]
         for _ in range(300):
-            detail = client.get(
-                f"/runs/{run_id}", params={"project_root": str(project_root)}
-            )
+            detail = fetch_run(client, run_id, str(project_root))
             assert detail.status_code == 200
             if detail.json()["status"] in {"completed", "blocked", "failed"}:
                 break

@@ -1,10 +1,13 @@
 """Evidence from the full-sample production fit, separate from training checks."""
 from __future__ import annotations
 
+from .. import ARMA_GARCH_RESULT_ID
+
 import numpy as np
 from statsmodels.stats.diagnostic import acorr_ljungbox
 
 from workbench.canonical import sha256_canonical
+from workbench.native_io import canonical_array_sha256
 from workbench.engine.packs.time_series.completion import innovation_diagnostics
 from .input import ROW_ID_COLUMN, PARSED_TIME_COLUMN
 from .transforms import TRANSFORMED_VALUE_COLUMN
@@ -18,16 +21,22 @@ POINT_FIELDS = ('mean_order', 'mean_constant', 'variance_model', 'variance_order
 
 def input_fingerprint(prepared):
     frame = prepared.transformed_view
-    return sha256_canonical({'rows': frame[ROW_ID_COLUMN].tolist(),
-        'times': frame[PARSED_TIME_COLUMN].astype(str).tolist(),
-        'values': frame[TRANSFORMED_VALUE_COLUMN].tolist(),
+    return canonical_array_sha256({'rows': frame[ROW_ID_COLUMN],
+        'times': frame[PARSED_TIME_COLUMN].astype(str),
+        'values': frame[TRANSFORMED_VALUE_COLUMN],
         'time_column': prepared.contract.time_column, 'value_column': prepared.contract.value_column,
         'time_index_semantics': prepared.contract.time_index_semantics})
 
 
-def point_fingerprint(prepared, frozen_spec):
-    return sha256_canonical({'input': input_fingerprint(prepared),
+def input_and_point_fingerprints(prepared, frozen_spec):
+    source = input_fingerprint(prepared)
+    point = sha256_canonical({'input': source,
         'specification': {key: frozen_spec[key] for key in POINT_FIELDS}})
+    return source, point
+
+
+def point_fingerprint(prepared, frozen_spec):
+    return input_and_point_fingerprints(prepared, frozen_spec)[1]
 
 
 def fitted_evidence(values, standardized, *, burn, model_df, estimates, standard_errors,
@@ -61,15 +70,16 @@ def production_evidence(prepared, forecast):
     summary, spec = forecast['refit_summary'], forecast['frozen_spec']
     native = summary['analysis_evidence']
     frame = prepared.transformed_view
+    source, point = input_and_point_fingerprints(prepared, spec)
     return {'contract': 'garch.completion.v1', 'model_type': 'time_series.arma_garch',
-        'model_id': 'arma_garch_1:production-final', 'fit_scope': 'all_available_observations',
+        'model_id': f'{ARMA_GARCH_RESULT_ID}:production-final', 'fit_scope': 'all_available_observations',
         'nobs': len(frame), 'converged': summary['converged'],
         'coefficients': native['coefficients'],
         'diagnostics': {**native['diagnostics'], 'time_index_semantics': prepared.contract.time_index_semantics,
             'stable_frequency': prepared.audited.time_index.stable_frequency,
             'internal_gap_count': prepared.audited.time_index.internal_gap_count},
         'analysis_contract': prepared.contract.to_dict(), 'frozen_spec': spec,
-        'input_fingerprint': input_fingerprint(prepared),
-        'point_estimation_fingerprint': point_fingerprint(prepared, spec),
-        'analysis_sample_fingerprint': sha256_canonical(frame[ROW_ID_COLUMN].tolist()),
+        'input_fingerprint': source,
+        'point_estimation_fingerprint': point,
+        'analysis_sample_fingerprint': canonical_array_sha256(frame[ROW_ID_COLUMN]),
         'scientific_validity': 'not_certified'}

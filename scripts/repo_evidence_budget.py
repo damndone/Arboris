@@ -12,9 +12,10 @@ reachable from HEAD and reports, by path:
   evidence stays where it is (user decision, 2026-10-07), and new evaluation
   sources go to evaluations/<version>/ with large raw output in local/.
 
-A version may carry a higher net-growth limit only through the allowlist's
-``versions`` entry for its baseline tag, with a reason; the entry stops
-applying once the next release tag becomes the baseline.
+A version may carry a higher net-growth or added-files limit only through the
+allowlist's ``versions`` entry for its baseline tag (``net_growth_bytes``,
+optional ``added_files``), with a reason; the entry stops applying once the
+next release tag becomes the baseline.
 
 Calibration (net growth, added files, largest added file): v1.8.9 1.3 MiB,
 113, 0.09 MiB; v1.8.10 2.0 MiB, 343, 0.09 MiB; v1.8.11 52.4 MiB, 6461,
@@ -54,6 +55,7 @@ class NoReleaseBaseline(RuntimeError):
 class Report:
     base: str
     violations: list[str] = field(default_factory=list)
+    unstaged: list[str] = field(default_factory=list)
 
 
 def _git(repo: Path, *args: str, input: str | None = None) -> str:
@@ -98,6 +100,11 @@ def _index_sizes(repo: Path) -> dict[str, int]:
     return {path: int(size) for (path, _), size in zip(entries, batch.split())}
 
 
+def _unstaged_new_files(repo: Path) -> list[str]:
+    """New files neither staged nor ignored: the index check cannot see them until they are added."""
+    return sorted(path for path in _git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if path)
+
+
 def _allowlist(repo: Path, violations: list[str]) -> dict:
     path = repo / ALLOWLIST
     if not path.is_file():
@@ -125,10 +132,20 @@ def _growth_limit(listed: dict, tag: str, violations: list[str]) -> int:
     return entry["net_growth_bytes"]
 
 
+def _added_files_limit(listed: dict, tag: str, violations: list[str]) -> int:
+    entry = listed.get("versions", {}).get(tag) or {}
+    if "added_files" not in entry:
+        return BUDGET["added_files"]
+    if not str(entry.get("reason", "")).strip() or not isinstance(entry["added_files"], int):
+        violations.append(f"{ALLOWLIST}: versions.{tag} needs a reason and an integer added_files")
+        return BUDGET["added_files"]
+    return entry["added_files"]
+
+
 def check(repo: Path) -> Report:
     repo = Path(repo)
     tag = _release_tag(repo)
-    report = Report(base=tag)
+    report = Report(base=tag, unstaged=_unstaged_new_files(repo))
     before, now = _base_sizes(repo, tag), _index_sizes(repo)
     added = sorted(path for path in now if path not in before)
     grown = sorted(((now[path] - before.get(path, 0), path) for path in now if now[path] > before.get(path, 0)), reverse=True)
@@ -141,14 +158,15 @@ def check(repo: Path) -> Report:
         report.violations.append(
             f"net growth {_size(growth)} since {tag} exceeds {_size(limit)}; largest: {largest}"
         )
-    if len(added) > BUDGET["added_files"]:
+    added_limit = _added_files_limit(listed, tag, report.violations)
+    if len(added) > added_limit:
         directories: dict[str, int] = {}
         for path in added:
             parent = path.rsplit("/", 1)[0] if "/" in path else "."
             directories[parent] = directories.get(parent, 0) + 1
         busiest = ", ".join(f"{name} ({count})" for name, count in sorted(directories.items(), key=lambda item: -item[1])[:_LISTED])
         report.violations.append(
-            f"{len(added)} files added since {tag} (limit {BUDGET['added_files']}); most in: {busiest}"
+            f"{len(added)} files added since {tag} (limit {added_limit}); most in: {busiest}"
         )
     allowed = _allowed_files(listed, report.violations)
     for path in sorted(set(allowed) - set(now)):
@@ -171,6 +189,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
     report = check(args.repo)
+    if report.unstaged:
+        shown = ", ".join(report.unstaged[:_LISTED])
+        print(f"{len(report.unstaged)} new files are not staged and were not counted ({shown}); "
+              "git add them and run this check again before committing", file=sys.stderr)
     if report.violations:
         print(f"repository evidence budget exceeded since {report.base}:", file=sys.stderr)
         for item in report.violations:

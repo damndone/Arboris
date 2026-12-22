@@ -7,6 +7,12 @@ from types import MappingProxyType
 from typing import Any
 
 
+LIVE_RUN_STATUSES = frozenset({"created", "queued", "running", "cancelling"})
+UNPUBLISHED_RUN_STATUSES = LIVE_RUN_STATUSES | {"PERSISTENCE_INCOMPLETE"}
+RERUN_PARENT_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted", "partial", "blocked"})
+TERMINAL_RUN_STATUSES = RERUN_PARENT_STATUSES | {"PERSISTENCE_INCOMPLETE"}
+
+
 def _freeze_value(value: Any) -> Any:
     if isinstance(value, Mapping):
         return MappingProxyType({key: _freeze_value(item) for key, item in value.items()})
@@ -23,11 +29,6 @@ def _to_plain(value: Any) -> Any:
     if isinstance(value, Enum):
         return value.value
     return value
-
-
-class RunMode(str, Enum):
-    AUTO = "auto"
-    STEPPED = "stepped"
 
 
 class Severity(str, Enum):

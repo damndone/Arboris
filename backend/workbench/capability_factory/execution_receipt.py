@@ -1,67 +1,23 @@
-"""CF4 execution receipt and Artifact Contract 1.1 aggregate facts.
-
-The aggregate is deliberately independent from the process runner.  It is the
-server-owned commit gate that joins a precise Option revision, one execution
-attempt, one consumer projection, and one bounded lineage identity.  A fit
-that returns bytes without these joins is not a consumable Workbench result.
-"""
+"""Persisted capability dispatch, lease management and terminal reconciliation."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Mapping
 
-from ..agent.notebook.artifact_contract import (
-    FAILED,
-    PASSED,
-    PASSED_WITH_WARNINGS,
-    validate_produced_artifacts,
-)
-from ..contracts.agent.notebook_option import ArtifactContract
 from ..custom_capability.canonical import domain_digest
-from .trace_contracts import CapabilityTraceEvent, build_trace_event
-
-
-ARTIFACT_CONTRACT_V11 = "ArtifactContractValidation@1.1"
-ARTIFACT_CONTRACT_V11_PROFILE = "artifact-contract-lineage-consumer/v1"
-ARTIFACT_V11_CHECKED_DIMENSIONS = (
-    "artifact_id",
-    "artifact_type",
-    "count",
-    "step",
-    "lineage",
-    "consumer_projection",
-    "run_attempt",
-    "option_revision",
+from .artifact_validation import (
+    ARTIFACT_CONTRACT_V11, ARTIFACT_CONTRACT_V11_PROFILE, FAILED, PASSED, PASSED_WITH_WARNINGS,
+    ArtifactContractValidationV11, ExecutionReceiptError, receipt_digest as _digest, receipt_text as _text,
+    validate_artifact_contract_v11,
 )
-ARTIFACT_V11_NOT_EVALUATED_DIMENSIONS = ("payload_schema",)
-_HEX = frozenset("0123456789abcdef")
-_STATUSES = frozenset({PASSED, PASSED_WITH_WARNINGS, FAILED})
-
-
-class ExecutionReceiptError(ValueError):
-    """Raised when a receipt or aggregate cannot be trusted."""
+from .trace_contracts import CapabilityTraceEvent, build_trace_event
 
 
 def _identifier(value: Any, field: str, *, maximum: int = 512) -> str:
     text = _text(value, field, maximum=maximum)
     if text in {".", ".."} or "/" in text or "\\" in text:
         raise ExecutionReceiptError(f"{field} must be path-safe")
-    return text
-
-
-def _text(value: Any, field: str, *, maximum: int = 512) -> str:
-    if not isinstance(value, str) or not value or len(value) > maximum:
-        raise ExecutionReceiptError(f"{field} must be bounded non-empty text")
-    if any(ord(char) < 0x20 for char in value):
-        raise ExecutionReceiptError(f"{field} contains a control character")
-    return value
-
-
-def _digest(value: Any, field: str) -> str:
-    text = _text(value, field, maximum=64)
-    if len(text) != 64 or any(char not in _HEX for char in text):
-        raise ExecutionReceiptError(f"{field} must be a lowercase SHA-256 digest")
     return text
 
 
@@ -98,228 +54,12 @@ def derive_stable_side_effect_ref(
     )
 
 
-def _issue(code: str, severity: str, artifact_id: str, detail: str) -> dict[str, str]:
-    return {
-        "code": _text(code, "issue.code", maximum=128),
-        "severity": _text(severity, "issue.severity", maximum=32),
-        "artifact_id": _text(artifact_id, "issue.artifact_id", maximum=256),
-        "detail": _text(detail, "issue.detail", maximum=512),
-    }
-
-
-def _artifact_identity(record: Mapping[str, Any], index: int) -> tuple[str, ...]:
-    if not isinstance(record, Mapping):
-        raise ExecutionReceiptError(f"produced artifact {index} must be an object")
-    expected = {
-        "artifact_id",
-        "artifact_type",
-        "step",
-        "lineage_ref",
-        "consumer_projection_ref",
-        "run_attempt_ref",
-        "option_revision_ref",
-        "artifact_ref",
-        "facet",
-    }
-    if set(record) != expected:
-        raise ExecutionReceiptError(f"produced artifact {index} has unknown or missing fields")
-    return (
-        _text(record["artifact_id"], "artifact_id", maximum=256),
-        _text(record["artifact_type"], "artifact_type", maximum=256),
-        (None if record["step"] is None else _text(record["step"], "step", maximum=256)),
-        _digest(record["lineage_ref"], "lineage_ref"),
-        _digest(record["consumer_projection_ref"], "consumer_projection_ref"),
-        _digest(record["run_attempt_ref"], "run_attempt_ref"),
-        _digest(record["option_revision_ref"], "option_revision_ref"),
-        _digest(record["artifact_ref"], "artifact_ref"),
-        _text(record["facet"], "facet", maximum=256),
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class ArtifactContractValidationV11:
-    """Bounded aggregate result used by completion and active-head gates."""
-
-    aggregate_ref: str
-    option_revision_ref: str
-    run_attempt_ref: str
-    consumer_projection_ref: str
-    lineage_ref: str
-    validation_status: str
-    issues: tuple[Mapping[str, str], ...]
-    artifact_refs: tuple[str, ...]
-    checked_dimensions: tuple[str, ...] = ARTIFACT_V11_CHECKED_DIMENSIONS
-    not_evaluated_dimensions: tuple[str, ...] = ARTIFACT_V11_NOT_EVALUATED_DIMENSIONS
-    contract_version: str = ARTIFACT_CONTRACT_V11
-
-    def __post_init__(self) -> None:
-        if self.contract_version != ARTIFACT_CONTRACT_V11:
-            raise ExecutionReceiptError("artifact validation contract is unsupported")
-        object.__setattr__(self, "aggregate_ref", _digest(self.aggregate_ref, "aggregate_ref"))
-        for field in ("option_revision_ref", "run_attempt_ref", "consumer_projection_ref", "lineage_ref"):
-            object.__setattr__(self, field, _digest(getattr(self, field), field))
-        if self.validation_status not in _STATUSES:
-            raise ExecutionReceiptError("artifact validation status is unsupported")
-        if tuple(self.checked_dimensions) != ARTIFACT_V11_CHECKED_DIMENSIONS:
-            raise ExecutionReceiptError("artifact checked dimensions are not the v1.1 profile")
-        if tuple(self.not_evaluated_dimensions) != ARTIFACT_V11_NOT_EVALUATED_DIMENSIONS:
-            raise ExecutionReceiptError("artifact not-evaluated dimensions are not the v1.1 profile")
-        issues = tuple(dict(item) for item in self.issues)
-        if len(issues) > 128:
-            raise ExecutionReceiptError("artifact validation issues exceed the bounded limit")
-        if any(set(item) != {"code", "severity", "artifact_id", "detail"} for item in issues):
-            raise ExecutionReceiptError("artifact validation issue fields are invalid")
-        object.__setattr__(self, "issues", issues)
-        refs = tuple(_digest(item, "artifact_refs item") for item in self.artifact_refs)
-        if len(refs) > 256 or len(set(refs)) != len(refs):
-            raise ExecutionReceiptError("artifact refs are not a bounded unique sequence")
-        object.__setattr__(self, "artifact_refs", refs)
-        expected = self._expected_aggregate_ref
-        if self.aggregate_ref != expected:
-            raise ExecutionReceiptError("artifact aggregate ref does not match its contents")
-
-    @property
-    def _expected_aggregate_ref(self) -> str:
-        return domain_digest(
-            "workbench.capability_factory.artifact_contract_validation/v1",
-            self._payload_without_ref(),
-        )
-
-    def _payload_without_ref(self) -> dict[str, Any]:
-        return {
-            "contract_version": self.contract_version,
-            "option_revision_ref": self.option_revision_ref,
-            "run_attempt_ref": self.run_attempt_ref,
-            "consumer_projection_ref": self.consumer_projection_ref,
-            "lineage_ref": self.lineage_ref,
-            "validation_status": self.validation_status,
-            "issues": [dict(item) for item in self.issues],
-            "artifact_refs": list(self.artifact_refs),
-            "checked_dimensions": list(self.checked_dimensions),
-            "not_evaluated_dimensions": list(self.not_evaluated_dimensions),
-        }
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"contract_version": self.contract_version, "aggregate_ref": self.aggregate_ref, **self._payload_without_ref()}
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ArtifactContractValidationV11":
-        expected = {
-            "contract_version",
-            "aggregate_ref",
-            "option_revision_ref",
-            "run_attempt_ref",
-            "consumer_projection_ref",
-            "lineage_ref",
-            "validation_status",
-            "issues",
-            "artifact_refs",
-            "checked_dimensions",
-            "not_evaluated_dimensions",
-        }
-        if not isinstance(value, Mapping) or set(value) != expected:
-            raise ExecutionReceiptError("artifact validation aggregate fields are invalid")
-        result = cls(
-            aggregate_ref=value["aggregate_ref"],
-            option_revision_ref=value["option_revision_ref"],
-            run_attempt_ref=value["run_attempt_ref"],
-            consumer_projection_ref=value["consumer_projection_ref"],
-            lineage_ref=value["lineage_ref"],
-            validation_status=value["validation_status"],
-            issues=tuple(value["issues"]),
-            artifact_refs=tuple(value["artifact_refs"]),
-            checked_dimensions=tuple(value["checked_dimensions"]),
-            not_evaluated_dimensions=tuple(value["not_evaluated_dimensions"]),
-            contract_version=value["contract_version"],
-        )
-        return result
-
-
-def validate_artifact_contract_v11(
-    contract: ArtifactContract,
-    produced: Sequence[Mapping[str, Any]],
-    *,
-    option_revision_ref: str,
-    run_attempt_ref: str,
-    consumer_projection_ref: str,
-    lineage_ref: str,
-    allowed_facets: Iterable[str],
-    trace_sink: Callable[[CapabilityTraceEvent], None] | None = None,
-) -> ArtifactContractValidationV11:
-    """Validate identity/count plus every v1.1 aggregate binding."""
-
-    if not isinstance(contract, ArtifactContract):
-        raise ExecutionReceiptError("artifact contract must be an ArtifactContract")
-    pins = {
-        "option_revision_ref": _digest(option_revision_ref, "option_revision_ref"),
-        "run_attempt_ref": _digest(run_attempt_ref, "run_attempt_ref"),
-        "consumer_projection_ref": _digest(consumer_projection_ref, "consumer_projection_ref"),
-        "lineage_ref": _digest(lineage_ref, "lineage_ref"),
-    }
-    facets = {_text(item, "allowed facet", maximum=256) for item in allowed_facets}
-    normalized: list[dict[str, Any]] = []
-    issues: list[dict[str, str]] = []
-    for index, record in enumerate(produced):
-        identity = _artifact_identity(record, index)
-        normalized.append(dict(record))
-        fields = (
-            ("lineage_ref", identity[3]),
-            ("consumer_projection_ref", identity[4]),
-            ("run_attempt_ref", identity[5]),
-            ("option_revision_ref", identity[6]),
-        )
-        for field, observed in fields:
-            if observed != pins[field]:
-                issues.append(_issue("ARTIFACT_BINDING_MISMATCH", "blocking", identity[0], f"{field} does not match the execution aggregate"))
-        if identity[8] not in facets:
-            issues.append(_issue("ARTIFACT_FACET_UNDECLARED", "blocking", identity[0], "artifact facet is not declared by the admitted consumer projection"))
-
-    base = validate_produced_artifacts(contract, normalized)
-    for issue in base["issues"]:
-        issues.append(_issue(issue["code"], issue["severity"], str(issue["artifact_id"]), str(issue["detail"])))
-    if any(issue["severity"] == "blocking" for issue in issues):
-        status = FAILED
-    elif any(issue["severity"] == "warning" for issue in issues):
-        status = PASSED_WITH_WARNINGS
-    else:
-        status = PASSED
-    result = ArtifactContractValidationV11(
-        aggregate_ref=domain_digest(
-            "workbench.capability_factory.artifact_contract_validation/v1",
-            {
-                "contract_version": ARTIFACT_CONTRACT_V11,
-                **pins,
-                "validation_status": status,
-                "issues": issues,
-                "artifact_refs": [identity[7] for identity in (_artifact_identity(item, i) for i, item in enumerate(normalized))],
-                "checked_dimensions": list(ARTIFACT_V11_CHECKED_DIMENSIONS),
-                "not_evaluated_dimensions": list(ARTIFACT_V11_NOT_EVALUATED_DIMENSIONS),
-            },
-        ),
-        option_revision_ref=pins["option_revision_ref"],
-        run_attempt_ref=pins["run_attempt_ref"],
-        consumer_projection_ref=pins["consumer_projection_ref"],
-        lineage_ref=pins["lineage_ref"],
-        validation_status=status,
-        issues=tuple(issues),
-        artifact_refs=tuple(identity[7] for identity in (_artifact_identity(item, i) for i, item in enumerate(normalized))),
-    )
-    if trace_sink is not None:
-        trace_sink(
-            build_trace_event(
-                event_type="artifact_contract.v11.validation.completed",
-                payload={
-                    "aggregate_ref": result.aggregate_ref,
-                    "option_revision_ref": result.option_revision_ref,
-                    "run_attempt_ref": result.run_attempt_ref,
-                    "outcome": result.validation_status,
-                },
-            )
-        )
-    return result
-
-
 TERMINAL_RECONCILIATION_CONTRACT_VERSION = "TerminalSideEffectReconciliation@1.0"
+
+
+_RECONCILIATION_FIELDS = ("attempt_ref", "authorization_id", "lease_epoch", "artifact_aggregate_ref",
+                          "object_graph_ref", "trace_event_ref", "artifact_reconciled", "graph_reconciled",
+                          "trace_reconciled")
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,69 +87,25 @@ class TerminalSideEffectReconciliation:
             if type(getattr(self, field)) is not bool:
                 raise ExecutionReceiptError(f"{field} must be boolean")
 
+    def _payload(self):
+        return {"contract_version": TERMINAL_RECONCILIATION_CONTRACT_VERSION,
+                **{key: getattr(self, key) for key in _RECONCILIATION_FIELDS}}
+
     @property
     def content_digest(self) -> str:
-        return domain_digest(
-            "workbench.capability_factory.terminal_side_effect_reconciliation/v1",
-            {
-                "contract_version": TERMINAL_RECONCILIATION_CONTRACT_VERSION,
-                "attempt_ref": self.attempt_ref,
-                "authorization_id": self.authorization_id,
-                "lease_epoch": self.lease_epoch,
-                "artifact_aggregate_ref": self.artifact_aggregate_ref,
-                "object_graph_ref": self.object_graph_ref,
-                "trace_event_ref": self.trace_event_ref,
-                "artifact_reconciled": self.artifact_reconciled,
-                "graph_reconciled": self.graph_reconciled,
-                "trace_reconciled": self.trace_reconciled,
-            },
-        )
+        return domain_digest("workbench.capability_factory.terminal_side_effect_reconciliation/v1", self._payload())
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "contract_version": TERMINAL_RECONCILIATION_CONTRACT_VERSION,
-            "attempt_ref": self.attempt_ref,
-            "authorization_id": self.authorization_id,
-            "lease_epoch": self.lease_epoch,
-            "artifact_aggregate_ref": self.artifact_aggregate_ref,
-            "object_graph_ref": self.object_graph_ref,
-            "trace_event_ref": self.trace_event_ref,
-            "artifact_reconciled": self.artifact_reconciled,
-            "graph_reconciled": self.graph_reconciled,
-            "trace_reconciled": self.trace_reconciled,
-            "content_digest": self.content_digest,
-        }
+        return {**self._payload(), "content_digest": self.content_digest}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "TerminalSideEffectReconciliation":
-        expected = {
-            "contract_version",
-            "attempt_ref",
-            "authorization_id",
-            "lease_epoch",
-            "artifact_aggregate_ref",
-            "object_graph_ref",
-            "trace_event_ref",
-            "artifact_reconciled",
-            "graph_reconciled",
-            "trace_reconciled",
-            "content_digest",
-        }
+        expected = {"contract_version", *_RECONCILIATION_FIELDS, "content_digest"}
         if not isinstance(value, Mapping) or set(value) != expected:
             raise ExecutionReceiptError("terminal reconciliation fields are invalid")
         if value["contract_version"] != TERMINAL_RECONCILIATION_CONTRACT_VERSION:
             raise ExecutionReceiptError("terminal reconciliation contract is unsupported")
-        result = cls(
-            attempt_ref=value["attempt_ref"],
-            authorization_id=value["authorization_id"],
-            lease_epoch=value["lease_epoch"],
-            artifact_aggregate_ref=value["artifact_aggregate_ref"],
-            object_graph_ref=value["object_graph_ref"],
-            trace_event_ref=value["trace_event_ref"],
-            artifact_reconciled=value["artifact_reconciled"],
-            graph_reconciled=value["graph_reconciled"],
-            trace_reconciled=value["trace_reconciled"],
-        )
+        result = cls(**{key: value[key] for key in _RECONCILIATION_FIELDS})
         if value["content_digest"] != result.content_digest:
             raise ExecutionReceiptError("terminal reconciliation content digest mismatch")
         return result
@@ -466,33 +162,58 @@ class CapabilityDispatchReceipt:
 
     @property
     def content_digest(self) -> str:
-        return domain_digest(
-            "workbench.capability_factory.capability_dispatch_receipt/v1",
-            {
-                "authorization_id": self.authorization_id,
-                "authorization_payload_digest": self.authorization_payload_digest,
-                "intent_digest": self.intent_digest,
-                "reservation_id": self.reservation_id,
-                "attempt_id": self.attempt_id,
-                "lease_epoch": self.lease_epoch,
-                "status": self.status,
-                "plan_digest": self.plan_digest,
-            },
-        )
+        return domain_digest("workbench.capability_factory.capability_dispatch_receipt/v1", _dispatch_payload(self))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "contract_version": "CapabilityDispatchReceipt@1.0",
-            "authorization_id": self.authorization_id,
-            "authorization_payload_digest": self.authorization_payload_digest,
-            "intent_digest": self.intent_digest,
-            "reservation_id": self.reservation_id,
-            "attempt_id": self.attempt_id,
-            "lease_epoch": self.lease_epoch,
-            "status": self.status,
-            "plan_digest": self.plan_digest,
-            "content_digest": self.content_digest,
-        }
+        return {"contract_version": "CapabilityDispatchReceipt@1.0", **_dispatch_payload(self),
+                "content_digest": self.content_digest}
+
+
+def _dispatch_payload(receipt):
+    return {
+        "authorization_id": receipt.authorization_id,
+        "authorization_payload_digest": receipt.authorization_payload_digest,
+        "intent_digest": receipt.intent_digest,
+        "reservation_id": receipt.reservation_id,
+        "attempt_id": receipt.attempt_id,
+        "lease_epoch": receipt.lease_epoch,
+        "status": receipt.status,
+        "plan_digest": receipt.plan_digest,
+    }
+
+
+def _advance(receipt, *, lease_epoch, status):
+    payload = _dispatch_payload(receipt)
+    payload.update(lease_epoch=lease_epoch, status=status)
+    return CapabilityDispatchReceipt(**payload)
+
+
+def _require_plan(history, receipt):
+    reserved = next((row for row in history if row.status == "dispatch_reserved"), None)
+    metadata = dict(reserved.transition_metadata) if reserved else {}
+    if metadata.get("reservation_id") != receipt.reservation_id:
+        raise ExecutionReceiptError("dispatch receipt reservation does not match authorization")
+    if "plan_digest" not in metadata:
+        if receipt.status == "dispatch_reserved":
+            raise ExecutionReceiptError("Legacy reservation has no verified plan. Reconcile the existing attempt before dispatch.")
+        return
+    if metadata["plan_digest"] != receipt.plan_digest:
+        raise ExecutionReceiptError("dispatch receipt is bound to another plan")
+    if metadata.get("attempt_id") != receipt.attempt_id or metadata.get("intent_digest") != receipt.intent_digest:
+        raise ExecutionReceiptError("dispatch receipt is bound to another attempt or intent")
+
+
+def _check_intent(authorization, intent, plan):
+    if plan.intent_digest != intent.content_digest or plan.operation_id != intent.operation_id:
+        raise ExecutionReceiptError("dispatch plan does not match intent")
+    if plan.implementation_digest != authorization.capability_ref:
+        raise ExecutionReceiptError("dispatch plan implementation does not match authorization")
+    if (authorization.run_intent_id != intent.intent_id
+            or authorization.capability_resolution_binding_ref != intent.binding_ref
+            or any(getattr(authorization, key) != getattr(intent, key) for key in (
+                "draft_id", "draft_hash", "binding_revision", "operation_id", "input_graph_fingerprint",
+                "bundle_ref", "evidence_ref", "admission_ref", "runtime_policy_ref"))):
+        raise ExecutionReceiptError("authorization binding does not match the prepared intent")
 
 
 class CapabilityDispatchCoordinator:
@@ -549,13 +270,16 @@ class CapabilityDispatchCoordinator:
         if not isinstance(receipt, CapabilityDispatchReceipt):
             raise ExecutionReceiptError("dispatch receipt is invalid")
         try:
-            authorization = self.authorization_store.read(receipt.authorization_id)
+            history = self.authorization_store.history(receipt.authorization_id)
+            authorization = history[-1]
             attempt = self.supervisor_store.read(receipt.attempt_id)
         except Exception as error:
             raise ExecutionReceiptError("dispatch receipt references an unavailable journal record") from error
         if not isinstance(authorization, OptionExecutionAuthorization):
             raise ExecutionReceiptError("authorization receipt is invalid")
-        if authorization.payload_digest != receipt.authorization_payload_digest:
+        _require_plan(history, receipt)
+        if (attempt.authorization_payload_digest != receipt.authorization_payload_digest
+                or authorization.payload_digest != receipt.authorization_payload_digest):
             raise ExecutionReceiptError("dispatch receipt authorization payload does not match")
         if authorization.status != receipt.status:
             raise ExecutionReceiptError("dispatch receipt status does not match authorization")
@@ -565,6 +289,8 @@ class CapabilityDispatchCoordinator:
             raise ExecutionReceiptError("dispatch receipt reservation does not match attempt")
         if attempt.intent_digest != receipt.intent_digest:
             raise ExecutionReceiptError("dispatch receipt intent does not match attempt")
+        if not allow_prior_lease_epoch and authorization.lease_epoch != receipt.lease_epoch:
+            raise ExecutionReceiptError("dispatch receipt lease epoch does not match authorization")
         if attempt.lease_epoch != receipt.lease_epoch:
             if not allow_prior_lease_epoch or attempt.lease_epoch != receipt.lease_epoch + 1:
                 raise ExecutionReceiptError("dispatch receipt lease epoch does not match attempt")
@@ -606,15 +332,17 @@ class CapabilityDispatchCoordinator:
             raise ExecutionReceiptError("intent is invalid")
         if not isinstance(plan, CustomDispatchPlan):
             raise ExecutionReceiptError("custom dispatch plan is invalid")
-        if plan.intent_digest != intent.content_digest:
-            raise ExecutionReceiptError("dispatch plan does not match intent")
-        if authorization.run_intent_id != intent.intent_id or authorization.draft_hash != intent.draft_hash:
-            raise ExecutionReceiptError("authorization does not match the prepared intent")
-        if authorization.capability_resolution_binding_ref != intent.binding_ref:
-            raise ExecutionReceiptError("authorization binding does not match the prepared intent")
         current = self.authorization_store.read(authorization.authorization_id)
+        if authorization.payload_digest != current.payload_digest:
+            raise ExecutionReceiptError("authorization changed since review")
+        _check_intent(current, intent, plan)
         if current.status == "dispatch_reserved":
-            return self._replay_reserved(current, intent=intent, plan=plan)
+            return self._replay_reserved(
+                current, intent=intent, plan=plan, owner_id=owner_id, lease_epoch=lease_epoch, attempt_id=attempt_id,
+                reservation_id=reservation_id, executor_key=executor_idempotency_key, reservation_key=reservation_idempotency_key,
+            )
+        if type(lease_epoch) is not int or lease_epoch != 1:
+            raise ExecutionReceiptError("new reservations require the initial lease epoch")
         if current.status != "issued":
             raise ExecutionReceiptError(f"authorization is not claimable in status {current.status}")
         try:
@@ -624,7 +352,7 @@ class CapabilityDispatchCoordinator:
                 current_binding_ref=intent.binding_ref,
                 current_freshness_cursor_ref=authorization.freshness_cursor_ref,
                 owner_id=owner_id,
-                lease_seconds=lease_seconds,
+                lease_seconds=lease_seconds, require_issued=True,
             )
             self._emit_trace(
                 "option.authorization.changed",
@@ -681,7 +409,8 @@ class CapabilityDispatchCoordinator:
                 owner_id=claimed.claim_owner_id or owner_id,
                 lease_epoch=claimed.lease_epoch or lease_epoch,
                 prior_receipt_digest=claimed.receipt_digest,
-                metadata={"reason": "dispatch_reservation_created", "reservation_id": reservation.reservation_id},
+                metadata={"reason": "dispatch_reservation_created", "reservation_id": reservation.reservation_id,
+                          "attempt_id": attempt_id, "intent_digest": intent.content_digest, "plan_digest": plan.content_digest},
             )
             attempt = self.supervisor_store.create(reservation)
             self._emit_trace(
@@ -716,6 +445,13 @@ class CapabilityDispatchCoordinator:
             plan_digest=plan.content_digest,
         )
 
+    def _request_spawn(self, receipt, owner_id):
+        return self.supervisor_store.transition(
+            receipt.attempt_id, expected_status="reserved", target_status="spawn_requested",
+            transition_id=_identifier(f"spawn-request-{receipt.attempt_id}", "transition_id"),
+            owner_id=owner_id, lease_epoch=receipt.lease_epoch, reason="trusted executor requested spawn",
+        )
+
     def acknowledge_executor(
         self,
         receipt: CapabilityDispatchReceipt,
@@ -724,16 +460,12 @@ class CapabilityDispatchCoordinator:
         process_handle_ref: str,
     ) -> CapabilityDispatchReceipt:
         """Record a trusted B1 executor handle; never create one here."""
-
-        self._assert_receipt_binding(receipt)
-        requested = self.supervisor_store.transition(
-            receipt.attempt_id,
-            target_status="spawn_requested",
-            transition_id=_identifier(f"spawn-request-{receipt.attempt_id}", "transition_id"),
-            owner_id=owner_id,
-            lease_epoch=receipt.lease_epoch,
-            reason="trusted executor requested spawn",
-        )
+        current, requested = self._assert_receipt_binding(receipt)
+        if current.status != "dispatch_reserved" or current.claim_owner_id != owner_id:
+            raise ExecutionReceiptError("executor acknowledgement requires the current dispatch lease")
+        if requested.status == "reserved":
+            with self.authorization_store.spawn_permit(current, owner_id):
+                requested = self._request_spawn(receipt, owner_id)
         acknowledged = self.supervisor_store.transition(
             requested.attempt_id,
             target_status="spawn_acknowledged",
@@ -752,29 +484,14 @@ class CapabilityDispatchCoordinator:
             process_handle_ref=process_handle_ref,
             reason="trusted executor is running",
         )
-        current = self.authorization_store.read(receipt.authorization_id)
-        if current.status == "dispatch_reserved":
-            current = self.authorization_store.transition(
-                receipt.authorization_id,
-                transition_id=_identifier(f"running-{receipt.authorization_id}", "transition_id"),
-                idempotency_key=current.idempotency_key,
-                expected_status="dispatch_reserved",
-                target_status="running",
-                owner_id=current.claim_owner_id or owner_id,
-                lease_epoch=current.lease_epoch or receipt.lease_epoch,
-                prior_receipt_digest=current.receipt_digest,
-                metadata={"reason": "trusted_executor_acknowledged", "attempt_id": receipt.attempt_id},
-            )
-        return CapabilityDispatchReceipt(
-            authorization_id=receipt.authorization_id,
-            authorization_payload_digest=receipt.authorization_payload_digest,
-            intent_digest=receipt.intent_digest,
-            reservation_id=receipt.reservation_id,
-            attempt_id=receipt.attempt_id,
-            lease_epoch=running.lease_epoch,
-            status="running",
-            plan_digest=receipt.plan_digest,
+        self.authorization_store.transition(
+            receipt.authorization_id,
+            transition_id=_identifier(f"running-{receipt.authorization_id}", "transition_id"),
+            idempotency_key=current.idempotency_key, expected_status="dispatch_reserved", target_status="running",
+            owner_id=owner_id, lease_epoch=receipt.lease_epoch, prior_receipt_digest=current.receipt_digest,
+            metadata={"reason": "trusted_executor_acknowledged", "attempt_id": receipt.attempt_id},
         )
+        return _advance(receipt, lease_epoch=running.lease_epoch, status='running')
 
     def spawn_and_acknowledge(
         self,
@@ -812,42 +529,33 @@ class CapabilityDispatchCoordinator:
         terminate = getattr(executor, "terminate", None)
         if not callable(spawn) or not callable(terminate):
             raise ExecutionReceiptError("trusted executor lacks spawn/terminate lifecycle")
-        from ..operation_approvals import OperationApprovalStore
+        from .custom_dispatcher import require_containment_request
 
-        self.authorization_store.require_operation_approval(authorization)
-        with OperationApprovalStore(self.authorization_store.root / "workbench").dispatch_permit(
-            authorization.approval_id, execution_key=authorization.approval_execution_key,
-            credential_digest=authorization.payload_digest):
-            spawned = None
-            try:
+        if canary.status != "supported" or any(not assertion.passed for assertion in canary.assertions):
+            raise ExecutionReceiptError("executor needs a supported containment assessment")
+        require_containment_request(request, policy, attempt_id=attempt.attempt_id,
+                                    intent_digest=attempt.intent_digest, bundle_ref=authorization.bundle_ref)
+        requested = spawned = None
+        try:
+            with self.authorization_store.spawn_permit(authorization, owner_id):
+                requested = self._request_spawn(receipt, owner_id)
                 spawned = spawn(request, policy, canary)
-                process_handle_ref = _identifier(getattr(spawned, "handle_ref"), "process_handle_ref")
-                return self.acknowledge_executor(
-                    receipt,
-                    owner_id=owner_id,
-                    process_handle_ref=process_handle_ref,
-                )
-            except Exception as error:
-                if spawned is not None:
-                    try:
-                        terminate(spawned)
-                    except Exception:
-                        pass
-                self._mark_dispatch_unknown(
-                    authorization,
-                    attempt,
-                    reason="trusted executor spawn or acknowledgement was uncertain",
-                )
-                return CapabilityDispatchReceipt(
-                    authorization_id=receipt.authorization_id,
-                    authorization_payload_digest=receipt.authorization_payload_digest,
-                    intent_digest=receipt.intent_digest,
-                    reservation_id=receipt.reservation_id,
-                    attempt_id=receipt.attempt_id,
-                    lease_epoch=receipt.lease_epoch,
-                    status="dispatch_unknown",
-                    plan_digest=receipt.plan_digest,
-                )
+            return self.acknowledge_executor(
+                receipt, owner_id=owner_id,
+                process_handle_ref=_identifier(getattr(spawned, "handle_ref"), "process_handle_ref"),
+            )
+        except Exception:
+            if requested is None:
+                raise
+            if spawned is not None:
+                try:
+                    terminate(spawned)
+                except Exception:
+                    pass
+            self._mark_dispatch_unknown(
+                authorization, requested, reason="trusted executor spawn or acknowledgement was uncertain",
+            )
+            return _advance(receipt, lease_epoch=receipt.lease_epoch, status="dispatch_unknown")
 
     def take_over_lease(
         self,
@@ -929,6 +637,8 @@ class CapabilityDispatchCoordinator:
                 )
             else:
                 recovered_authorization = authorization
+            if recovered_authorization.lease_epoch != receipt_epoch + 1 or recovered_authorization.claim_owner_id != owner:
+                raise ExecutionReceiptError("lease takeover did not return the requested epoch and owner")
             recovered_attempt = self.supervisor_store.take_over_lease(
                 attempt.attempt_id,
                 owner_id=owner,
@@ -1018,16 +728,7 @@ class CapabilityDispatchCoordinator:
             attempt,
             reason=_text(reason, "reason", maximum=256),
         )
-        return CapabilityDispatchReceipt(
-            authorization_id=receipt.authorization_id,
-            authorization_payload_digest=receipt.authorization_payload_digest,
-            intent_digest=receipt.intent_digest,
-            reservation_id=receipt.reservation_id,
-            attempt_id=receipt.attempt_id,
-            lease_epoch=receipt.lease_epoch,
-            status="dispatch_unknown",
-            plan_digest=receipt.plan_digest,
-        )
+        return _advance(receipt, lease_epoch=receipt.lease_epoch, status='dispatch_unknown')
 
     def reconcile(
         self,
@@ -1051,6 +752,8 @@ class CapabilityDispatchCoordinator:
         if not isinstance(artifact_validation, ArtifactContractValidationV11):
             raise ExecutionReceiptError("artifact validation aggregate is invalid")
         _digest(object_graph_ref, "object_graph_ref")
+        if artifact_validation.consumer_projection_ref != _authorization.consumer_projection_ref:
+            raise ExecutionReceiptError("artifact validation is bound to another consumer projection")
         if artifact_validation.run_attempt_ref != attempt.content_digest:
             raise ExecutionReceiptError("artifact validation is bound to another attempt state")
         authorization = self.authorization_store.read(receipt.authorization_id)
@@ -1117,16 +820,7 @@ class CapabilityDispatchCoordinator:
                     "object_graph_ref": _digest(object_graph_ref, "object_graph_ref"),
                 },
             )
-            return CapabilityDispatchReceipt(
-                authorization_id=receipt.authorization_id,
-                authorization_payload_digest=receipt.authorization_payload_digest,
-                intent_digest=receipt.intent_digest,
-                reservation_id=receipt.reservation_id,
-                attempt_id=receipt.attempt_id,
-                lease_epoch=attempt.lease_epoch,
-                status="failed",
-                plan_digest=receipt.plan_digest,
-            )
+            return _advance(receipt, lease_epoch=attempt.lease_epoch, status='failed')
 
         if artifact_validation.validation_status not in {PASSED, PASSED_WITH_WARNINGS}:
             raise ExecutionReceiptError("artifact validation did not reach a terminal pass")
@@ -1186,18 +880,10 @@ class CapabilityDispatchCoordinator:
                 "object_graph_ref": _digest(object_graph_ref, "object_graph_ref"),
             },
         )
-        return CapabilityDispatchReceipt(
-            authorization_id=receipt.authorization_id,
-            authorization_payload_digest=receipt.authorization_payload_digest,
-            intent_digest=receipt.intent_digest,
-            reservation_id=receipt.reservation_id,
-            attempt_id=receipt.attempt_id,
-            lease_epoch=attempt.lease_epoch,
-            status="consumed",
-            plan_digest=receipt.plan_digest,
-        )
+        return _advance(receipt, lease_epoch=attempt.lease_epoch, status='consumed')
 
-    def _replay_reserved(self, authorization: Any, *, intent: Any, plan: Any) -> CapabilityDispatchReceipt:
+    def _replay_reserved(self, authorization, *, intent, plan, owner_id, lease_epoch, attempt_id, reservation_id,
+                         executor_key, reservation_key) -> CapabilityDispatchReceipt:
         from .dispatch import DispatchReservation
 
         candidates = [
@@ -1207,23 +893,34 @@ class CapabilityDispatchCoordinator:
             and record.request.value.get("authorization_id") == authorization.authorization_id
             and record.request.value.get("intent_digest") == intent.content_digest
         ]
-        if not candidates:
-            raise ExecutionReceiptError("dispatch_reserved authorization has no matching reservation")
+        if len(candidates) != 1:
+            raise ExecutionReceiptError("dispatch_reserved authorization requires one matching reservation")
         reservation = DispatchReservation.from_control_record(
             intent=intent,
             control_record=candidates[-1],
         )
-        attempt = self.supervisor_store.create(reservation)
-        return CapabilityDispatchReceipt(
+        if (reservation.authorization_payload_digest != authorization.payload_digest
+                or authorization.claim_owner_id != owner_id or type(lease_epoch) is not int
+                or authorization.lease_epoch != lease_epoch or reservation.attempt_id != attempt_id
+                or reservation.reservation_id != reservation_id or reservation.executor_idempotency_key != executor_key
+                or candidates[0].request.idempotency_key != reservation_key):
+            raise ExecutionReceiptError("retry is bound to another reservation or lease")
+        history = self.authorization_store.history(authorization.authorization_id)
+        receipt = CapabilityDispatchReceipt(
             authorization_id=authorization.authorization_id,
             authorization_payload_digest=authorization.payload_digest,
             intent_digest=intent.content_digest,
             reservation_id=reservation.reservation_id,
-            attempt_id=attempt.attempt_id,
-            lease_epoch=attempt.lease_epoch,
+            attempt_id=reservation.attempt_id,
+            lease_epoch=authorization.lease_epoch,
             status=authorization.status,
             plan_digest=plan.content_digest,
         )
+        _require_plan(history, receipt)
+        attempt = self.supervisor_store.create(reservation)
+        if attempt.status != "reserved" or attempt.lease_epoch != receipt.lease_epoch:
+            raise ExecutionReceiptError("the reserved attempt already started or needs recovery")
+        return receipt
 
 
 __all__ = [

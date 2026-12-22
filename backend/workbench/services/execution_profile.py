@@ -23,6 +23,9 @@ _LOCAL_CONTAINED_PROFILE = "local_contained"
 _DENIED_ERRNOS = {1, 13}
 
 
+LMM_MODEL_TYPE = "linear_mixed_effects"
+
+
 class ExecutionProfileError(RuntimeError):
     """A bounded execution-profile rejection suitable for an API boundary."""
 
@@ -55,6 +58,33 @@ class ExecutionProfile:
 
 _profile_lock = threading.Lock()
 _profile: ExecutionProfile | None = None
+
+
+def require_lmm_containment(model_type: object) -> dict[str, object] | None:
+    """Require the explicit local profile before any LMM materialisation.
+
+    The default keeps the prior early rejection.  A deliberately selected
+    local profile is admitted only after its real OS-sandbox canary succeeds;
+    it is local-development execution, not C2 candidate-evaluation evidence.
+    """
+
+    if model_type == LMM_MODEL_TYPE:
+        from ..model_options import ModelOptionsError
+
+        try:
+            current_execution_profile().require_lmm_admission()
+        except ExecutionProfileError as error:
+            message = (
+                "Linear mixed-effects execution is unavailable until explicit "
+                "local containment is admitted."
+            )
+            raise ModelOptionsError(error.code, message) from None
+        return {
+            "execution_profile": "local_contained",
+            "containment_evidence": "local_startup_canary",
+            "release_evaluation_eligible": False,
+        }
+    return None
 
 
 def current_execution_profile() -> ExecutionProfile:

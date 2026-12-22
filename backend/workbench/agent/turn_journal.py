@@ -15,7 +15,7 @@ from dataclasses import asdict
 from uuid import uuid4
 
 from . import tool_receipts, turn_clock
-from .session import EntryRef, SessionAppendPendingError, _payload_digest
+from ..repository.session_log import EntryRef, SessionAppendPendingError, session_payload_digest
 from .turn_store import TERMINAL, TurnStoreError
 
 
@@ -23,11 +23,48 @@ class TurnRecoveryRequired(TurnStoreError):
     """Recovery lacks evidence; operator reconciliation is required."""
 
 
+class TurnRuntimeChanged(TurnRecoveryRequired):
+    """The model, its settings, the tools or compaction differ from the checkpoint; the original runtime can resume it."""
+
+
+class TurnEffectUnknown(TurnRecoveryRequired):
+    """A tool call may have taken effect without a durable receipt; the turn is neither replayed nor discarded."""
+
+
+class TurnStepUnverified(TurnRecoveryRequired):
+    """A phase stopped mid-consumption without a replay-safe receipt; it is never replayed, but the turn can end."""
+
+
 _STATE_FIELDS = (
-    "_numeric_repairs_left", "_steps_used", "_overflow_retried",
+    "_steps_used", "_overflow_retried",
     "_last_tool_call_fingerprint", "_consecutive_identical_tool_calls",
     "_answered_tool_calls", "_tools_used", "_last_tool_failure", "_ready_proposal",
+    "_ready_recheck",
 )
+
+_RETRY_FIELDS = ("_argument_corrected", "_idle_steps", "_replays_in_a_row", "_refused_tool_calls")
+
+
+def _retry_state(core):
+    values = {name: getattr(core, name) for name in _RETRY_FIELDS}
+    if any(values.values()) or core._seen_evidence:
+        return {"retry_state": dict(values, _seen_evidence=sorted(core._seen_evidence))}
+    return {}
+
+
+def _checked_retry_state(state):
+    if "retry_state" not in state:
+        return {}
+    values = state["retry_state"]
+    if (not isinstance(values, dict) or set(values) != {*_RETRY_FIELDS, "_seen_evidence"}
+            or type(values["_argument_corrected"]) is not bool
+            or not isinstance(values["_refused_tool_calls"], dict)
+            or any(type(n) is not int or n < 0 for n in (
+                values["_idle_steps"], values["_replays_in_a_row"], *values["_refused_tool_calls"].values()))
+            or not isinstance(values["_seen_evidence"], list)
+            or not all(isinstance(item, str) for item in values["_seen_evidence"])):
+        raise TurnRecoveryRequired("invalid retry state in the Core checkpoint")
+    return dict(values, _seen_evidence=set(values["_seen_evidence"]))
 
 
 def invocation_id(session_id, command_id, step, call_id):
@@ -36,17 +73,31 @@ def invocation_id(session_id, command_id, step, call_id):
     ], separators=(",", ":")).encode()).hexdigest()
 
 
+def _contract_fields(core):
+    discovery = {}
+    if getattr(core, "progressive", False):
+        from .progressive import PROFILE
+
+        discovery["discovery"] = PROFILE
+
+    catalog = getattr(core, "tool_catalog", None)
+    tools = core.tools if catalog is None else catalog.checkpoint_fields()
+    return {"model": core.model_name, "model_config": core.model_config_identity, **discovery, "tools": tools,
+            "compaction": core.compaction_policy.to_dict() if core.compaction_policy else None}
+
+
 def _runtime_contract(core):
-    return json.loads(json.dumps({"model": core.model_name, "model_config": core.model_config_identity,
-        "tools": core.tools, "compaction": core.compaction_policy.to_dict() if core.compaction_policy else None},
-        ensure_ascii=False, allow_nan=False))
+    return json.loads(json.dumps(_contract_fields(core), ensure_ascii=False, allow_nan=False))
 
 
 def _runtime_contract_sha256(core):
-    # A session's tool schemas are about 65 KB and every checkpoint must prove them unchanged. A digest
-    # proves that; repeating the text made it 80% of the session file. Sessions written before this hold the text.
-    return hashlib.sha256(json.dumps(_runtime_contract(core), ensure_ascii=False, allow_nan=False,
-                                     sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    fields = _contract_fields(core)
+    try:
+        encoded = json.dumps(fields, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    except TypeError:
+        encoded = json.dumps(_runtime_contract(core), ensure_ascii=False, allow_nan=False,
+                             sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def _runtime_contract_unchanged(state, core):
@@ -56,9 +107,10 @@ def _runtime_contract_unchanged(state, core):
 
 
 class TurnJournal:
-    def __init__(self, store, repository, *, session_id, execution_mode="ask"):
+    def __init__(self, store, repository, *, session_id, execution_mode="ask", report_intent=None):
         self.store, self.repository = store, repository
         self.session_id, self.execution_mode = session_id, execution_mode
+        self.report_intent = report_intent
         self.record = None
         self.owner = "runtime_" + uuid4().hex
         self.started_at = None
@@ -90,6 +142,7 @@ class TurnJournal:
                                 text=text, continuation=continuation)
         entry = self.repository.append_once(self.session_id, "turn_input", {
             "command_id": command, "text": text, "continuation": continuation, "initial_checkpoint": initial,
+            **({"report_intent": self.report_intent} if self.report_intent is not None else {}),
         }, key=command, stage="turn_input")
         self.record = self.store.create(self.session_id, entry.entry_id, command_id=command, turn_id=turn_id,
             execution_mode=self.execution_mode,
@@ -108,7 +161,7 @@ class TurnJournal:
                    "phase_replay_safe": bool(getattr(core._core_phase, "replay_safe", False)),
                    "phase_checkpoint": core._core_phase.checkpoint() if core._core_phase else None,
                    "phase_messages": core._phase_messages,
-                   "state": {name: getattr(core, name) for name in _STATE_FIELDS}, **details}
+                   "state": {name: getattr(core, name) for name in _STATE_FIELDS}, **_retry_state(core), **details}
         # Match the existing message JSON boundary (e.g. domain StrEnum values)
         # before the private WAL's strict JSON-only validation.
         return json.loads(json.dumps(payload, ensure_ascii=False, allow_nan=False))
@@ -173,7 +226,7 @@ class TurnJournal:
         entry = tool_receipts.read(self.repository, **identity)
         current = self.store.get(self.record.turn_id)
         if entry is None and identity["invocation_id"] in current.tool_calls:
-            raise TurnRecoveryRequired("tool has no durable original receipt; do not reexecute")
+            raise TurnEffectUnknown("tool has no durable original receipt; do not reexecute")
         return entry.payload["tool_result"] if entry is not None else None
 
     def before_tool(self, core, call):
@@ -212,6 +265,37 @@ class TurnJournal:
             self._edit(self.store.transition, status="interrupted")
         core._final_status = "interrupted"
 
+    def end_unfinished(self, core, turn_id, guard):
+        """End this session's unfinished turn as failed, at the person's request; nothing is rerun.
+
+        Refused while a tool call may have taken effect without a durable receipt. A phase
+        stopped mid-consumption is never replayed; its reply says the step may have saved results.
+        """
+        current = self.store.get(turn_id)
+        if current.session_id != self.session_id or current.status not in {"running", "interrupted"}:
+            raise TurnRecoveryRequired("only this conversation's running or interrupted turn can be ended")
+        if current.status == "running":
+            current = self.store.interrupt_orphaned(turn_id, expected_version=current.version, guard=guard)
+        if any(call["status"] == "pending" for call in current.tool_calls.values()):
+            raise TurnEffectUnknown("tool has no durable original receipt; do not discard")
+        states = [entry.payload for entry in self.repository.turn_entries(self.session_id, current.command_id)
+                  if entry.entry_type == "turn_state"]
+        mid_step = bool(states) and states[-1].get("stage") == "phase_consuming" and states[-1].get("phase_replay_safe") is not True
+        error = "turn_ended_mid_step" if mid_step else "turn_ended"
+        if current.lease_owner != self.owner:
+            current = self.store.claim(turn_id, expected_version=current.version, owner=self.owner, lease_seconds=60)
+        self.record = current
+        core._user_text = core._last_person_text()
+        core._persist_terminal_error(error)
+        reply = next(entry for entry in reversed(self.repository.get_branch(
+                         self.session_id, payload_entry_types=frozenset({"message"})))
+                     if entry.entry_type == "message" and entry.payload.get("command_id") == current.command_id
+                     and entry.payload.get("error") == error)
+        if self.record.requires_reconcile:
+            self._edit(self.store.mark_reconciled, evidence={"ended_reply_entry_id": reply.entry_id})
+        self._edit(self.store.transition, status="failed")
+        return reply.payload
+
     def recover(self, core, turn_id, guard):
         self.record = self.store.get(turn_id)
         if self.record.session_id != self.session_id or self.record.status in TERMINAL:
@@ -222,13 +306,12 @@ class TurnJournal:
             # A compact append intent without a logged message can only be
             # completed from the exact prior input checkpoint. Other unknown
             # content still fails the repository's stage/digest checks.
-            branch = self.repository.get_branch(self.session_id)
-            inputs = [entry for entry in branch if entry.entry_type == "turn_state"
-                      and entry.payload.get("command_id") == self.record.command_id]
+            inputs = [entry for entry in self.repository.turn_entries(self.session_id, self.record.command_id)
+                      if entry.entry_type == "turn_state"]
             if not inputs or inputs[-1].payload.get("stage") != "input":
                 raise
             if (inputs[-1].idempotency is None
-                    or inputs[-1].idempotency["payload_sha256"] != _payload_digest("turn_state", inputs[-1].payload)):
+                    or inputs[-1].idempotency["payload_sha256"] != session_payload_digest("turn_state", inputs[-1].payload)):
                 raise TurnRecoveryRequired("input checkpoint digest is invalid")
             pending_input = inputs[-1].payload
             self.repository.append_once(self.session_id, "message", {"role": "user", "content": pending_input["text"],
@@ -237,13 +320,18 @@ class TurnJournal:
             self.record = self.store.interrupt_orphaned(turn_id, expected_version=self.record.version, guard=guard)
         elif self.record.lease_owner is not None:
             self.record = self.store.release_orphaned_claim(turn_id, expected_version=self.record.version, guard=guard)
-        states = [e for e in self.repository.get_branch(self.session_id)
-                  if e.entry_type == "turn_state" and e.payload.get("command_id") == self.record.command_id]
+        pending_ids = {call["checkpoint"]["intent_entry_id"] for call in self.record.tool_calls.values()
+                       if call["status"] == "pending"}
+        required = pending_ids or ({self.record.input_entry_id} if not self.record.steps_used else set())
+        branch = self.repository.turn_entries(self.session_id, self.record.command_id, required=required)
+        states = [e for e in branch if e.entry_type == "turn_state"]
+        closed = any(e.entry_type == "custom_message" for e in branch)
+        selected = {e.entry_id: e for e in branch if e.entry_type in {"turn_input", "tool_intent"}}
         if not states:
-            entry = self.repository.get_entry(EntryRef(self.session_id, self.record.input_entry_id))
-            if (entry not in self.repository.get_branch(self.session_id) or entry.entry_type != "turn_input"
+            entry = selected.get(self.record.input_entry_id)
+            if (entry is None or entry.entry_type != "turn_input"
                     or entry.idempotency != {"key": self.record.command_id, "stage": "turn_input",
-                                             "payload_sha256": _payload_digest(entry.entry_type, entry.payload)}
+                                             "payload_sha256": session_payload_digest(entry.entry_type, entry.payload)}
                     or self.record.steps_used or self.record.tool_calls):
                 raise TurnRecoveryRequired("turn has no durable Core checkpoint")
             state = entry.payload["initial_checkpoint"]
@@ -253,8 +341,9 @@ class TurnJournal:
             state_entry_id = states[-1].entry_id
         for index, entry in enumerate(states):
             if (entry.session_id != self.session_id or entry.payload.get("turn_id") != turn_id
+                    or entry.payload.get("command_id") != self.record.command_id
                     or entry.idempotency != {"key": self.record.command_id, "stage": f"checkpoint:{index}",
-                                             "payload_sha256": _payload_digest(entry.entry_type, entry.payload)}):
+                                             "payload_sha256": session_payload_digest(entry.entry_type, entry.payload)}):
                 raise TurnRecoveryRequired("Core checkpoint identity or content digest is invalid")
         if state.get("schema_version") != "agent.core_checkpoint.v1":
             raise TurnRecoveryRequired("unsupported Core checkpoint schema")
@@ -262,16 +351,18 @@ class TurnJournal:
                                       "phase_ready", "phase_received", "phase_consuming", "phase_applied"}
                 or state.get("command_id") != self.record.command_id or state.get("turn_id") != turn_id
                 or set(state.get("state", {})) != set(_STATE_FIELDS)
-                or not _runtime_contract_unchanged(state, core)
                 or {key: state["budget"][key] for key in ("max_steps", "timeout_s")} != self.record.budget
                 or state["state"]["_steps_used"] < self.record.steps_used):
             raise TurnRecoveryRequired("Core checkpoint runtime contract or cumulative budget changed")
+        if not _runtime_contract_unchanged(state, core):
+            raise TurnRuntimeChanged("Core checkpoint runtime contract changed")
+        retry_state = _checked_retry_state(state)
         if state["stage"] == "phase_consuming":
             if state.get("phase_replay_safe") is not True or core.phase_restorer is None:
-                raise TurnRecoveryRequired("phase has no durable original transition receipt; do not reexecute")
+                raise TurnStepUnverified("phase has no durable original transition receipt; do not reexecute")
             restored = core.phase_restorer(state["phase_checkpoint"])
             if not getattr(restored, "replay_safe", False):
-                raise TurnRecoveryRequired("phase has no durable original transition receipt; do not reexecute")
+                raise TurnStepUnverified("phase has no durable original transition receipt; do not reexecute")
             received = next((entry.payload for entry in reversed(states[:-1])
                 if entry.payload["stage"] == "phase_received"
                 and entry.payload["phase_checkpoint"]["episode_id"] == state["phase_checkpoint"]["episode_id"]), None)
@@ -291,13 +382,17 @@ class TurnJournal:
         for call_key, call in self.record.tool_calls.items():
             if call["status"] != "pending":
                 continue
-            intent = self.repository.get_entry(EntryRef(self.session_id, call["checkpoint"]["intent_entry_id"]))
+            intent = selected.get(call["checkpoint"]["intent_entry_id"])
+            if (intent is None or intent.entry_type != "tool_intent"
+                    or intent.payload.get("invocation_id") != call_key or intent.payload.get("command_id") != self.record.command_id
+                    or intent.payload.get("session_id") != self.session_id
+                    or intent.idempotency != {"key": call_key, "stage": "tool_intent",
+                                              "payload_sha256": session_payload_digest("tool_intent", intent.payload)}):
+                raise TurnRecoveryRequired("tool intent is not on the active branch or its binding changed")
             identity = intent.payload
-            if intent not in self.repository.get_branch(self.session_id) or identity["invocation_id"] != call_key:
-                raise TurnRecoveryRequired("tool intent is not on the active branch")
             receipt = tool_receipts.read(self.repository, **identity)
             if receipt is None:
-                raise TurnRecoveryRequired("tool has no durable original receipt; do not reexecute")
+                raise TurnEffectUnknown("tool has no durable original receipt; do not reexecute")
             receipts.append((call_key, identity, receipt))
         self.record = self.store.claim(turn_id, expected_version=self.record.version,
             owner=self.owner, lease_seconds=self.record.budget["timeout_s"] + 60)
@@ -310,6 +405,9 @@ class TurnJournal:
         core._active_command_id = self.record.command_id
         for name in _STATE_FIELDS:
             setattr(core, name, state["state"][name])
+        for name, value in retry_state.items():
+            setattr(core, name, value)
+        core._proposals_closed = closed
         core._user_text = state["user_text"]
         core._budget = type(core._budget).from_value(state["budget"])
         elapsed = max(self.record.wall_s_used, time.time() - self.started_at)
@@ -326,9 +424,16 @@ class TurnJournal:
         if settle_only and state["stage"] == "assistant":
             # Settle an already returned final answer / original receipts
             # without re-entering execution or granting another provider step.
+            awaiting = False
             for call in state["assistant"].get("tool_calls", []):
-                if tool_receipts.read(self.repository, **self.identity(core, call)) is None:
-                    exhausted = True
+                identity = self.identity(core, call)
+                known = tool_receipts.read(self.repository, **identity)
+                if known is None:
+                    if not awaiting or identity["invocation_id"] in self.record.tool_calls:
+                        exhausted = True
+                else:
+                    result = known.payload["tool_result"]
+                    awaiting = awaiting or tool_receipts.review_ready(result["ok"], result["output"])
         # A terminal checkpoint needs no provider step, including a command
         # which spent its final allowed step producing that answer.
         if state["stage"] == "terminal":

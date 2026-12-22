@@ -20,12 +20,14 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
+from ..egress import EgressPolicyError, SUMMARY_SCOPE, current_project, egress_project, project_history
 from . import numeric_grounding
 from .model import ModelAdapter, ModelRequest
 from .session import JsonlSessionRepository, SessionTreeEntry
+from .prefetch_design import PREFETCH_NAMES
 
 # pi's defaults: room for the reply, and the newest part kept word for word.
 RESERVE_TOKENS = 16_384
@@ -200,14 +202,65 @@ class CutPlan:
     first_kept: SessionTreeEntry | None
     previous_summary: str | None
     previous_verified: bool
+    previous_scope: str | None = None
+
+
+def conversation_message(payload, *, include_failed=False):
+    if not include_failed and payload.get("role") == "assistant" and payload.get("stop_reason") in {"aborted", "error"}:
+        return None
+    return model_history_message(payload)
+
+
+def model_history_message(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep locally rendered answers in the journal while projecting the conversation."""
+    check = payload.get("completion_check")
+    warning = payload.get("numeric_check")
+    if (payload.get("role") == "assistant" and isinstance(warning, Mapping)
+            and isinstance(warning.get("unverified"), list)
+            and any(isinstance(item, Mapping) and item.get("closest") for item in warning["unverified"])):
+        return {"role": "assistant", "content": (
+            "Workbench flagged unsupported numbers in this answer locally. "
+            "Recheck the original evidence under the current sharing permissions."
+        )}
+    if payload.get("role") == "assistant" and isinstance(check, Mapping) and check.get("approved_result_answer"):
+        message = {"role": "assistant", "content": (
+            "Workbench showed the user the result locally. If details are needed, "
+            "read the original source again under the current sharing permissions."
+        )}
+        if payload.get("tool_calls"):
+            message["tool_calls"] = payload["tool_calls"]
+        return message
+    if payload.get("role") == "assistant" and "early_probability_question" in payload:
+        return {"role": "assistant", "content": "Workbench asked the user to clarify the data definitions locally."}
+    return {key: value for key, value in payload.items() if key not in {"stop_reason", "command_id"}}
+
+
+def model_custom_content(payload: Mapping[str, Any], *, project_result=False) -> str | None:
+    """Use the public outcome or tool for evidence. Internal execution records only identify the operation."""
+    if payload.get("message_type") == "agent_operation_result" and payload.get("name") == "workbench_operation_result":
+        from .operation_outcome import recorded_outcome
+
+        prefix = ""
+        if project_result:
+            from .context import result_runs
+            runs = result_runs(payload.get("metadata") or {})
+            prefix = "Result runs: " + (", ".join(runs) or "unbound") + ".\n"
+        return recorded_outcome(payload, prefix=prefix)
+    if payload.get("message_type") != "operation_result":
+        return payload.get("content")
+    record = payload.get("operation_result")
+    if not isinstance(record, Mapping):
+        return None
+    status = {k: record[k] for k in ("record_id", "operation_id", "status") if isinstance(record.get(k), str)}
+    return json.dumps(status, separators=(",", ":")) if status else None
 
 
 def _entry_message(entry: SessionTreeEntry) -> dict[str, Any] | None:
     payload = entry.payload
     if entry.entry_type == "message" and isinstance(payload.get("content"), str):
-        return {key: value for key, value in payload.items() if key not in {"stop_reason", "command_id"}}
+        return conversation_message(payload)
     if entry.entry_type == "custom_message" and payload.get("audience", "model") == "model":
-        content = payload.get("content")
+        content = model_custom_content(payload)
         if isinstance(content, str):
             return {"role": "system", "content": content, "name": payload.get("name", "workbench")}
     return None
@@ -254,6 +307,7 @@ def plan_cut(branch: Sequence[SessionTreeEntry], keep_recent_tokens: int) -> Cut
         first_kept=live[cut],
         previous_summary=str(previous_summary) if isinstance(previous_summary, str) else None,
         previous_verified=previous_verified,
+        previous_scope=found[1].payload.get(SUMMARY_SCOPE) if found else None,
     )
 
 
@@ -287,29 +341,61 @@ def serialize_for_summary(entries: Sequence[SessionTreeEntry]) -> str:
     for entry in entries:
         payload = entry.payload
         if entry.entry_type == "message":
-            role = payload.get("role")
-            content = str(payload.get("content") or "")
+            message = conversation_message(payload)
+            if message is None:
+                continue
+            role = message.get("role")
+            content = str(message.get("content") or "")
             if role == "user":
                 lines.append(f"[User]: {content}")
             elif role == "assistant":
-                if payload.get("stop_reason") in {"aborted", "error"} and not content.strip():
-                    continue
                 if content.strip():
                     lines.append(f"[Assistant]: {content}")
-                for call in payload.get("tool_calls") or []:
+                for call in message.get("tool_calls") or []:
                     arguments = call.get("arguments")
                     lines.append(f"[Assistant tool call]: {call.get('tool_id') or call.get('name')} {json.dumps(arguments, ensure_ascii=False) if arguments is not None else ''}".rstrip())
             elif role == "tool":
+                tool = payload.get("name")
+                if (tool == "delegate_plan_step" or
+                        tool == "inspect_operation_artifact" and entry.session_id.startswith("research_child_")):
+                    lines.append(f"[Tool result {tool}]: Inspect the original delegated receipt.")
+                    continue
                 text = content
                 if len(text) > TOOL_RESULT_CHARS:
                     text = f"{text[:TOOL_RESULT_CHARS]} [... {len(text) - TOOL_RESULT_CHARS} more characters; inspect again by id]"
                 lines.append(f"[Tool result {payload.get('name') or ''}]: {text}")
         elif entry.entry_type == "custom_message" and payload.get("audience", "model") == "model":
-            lines.append(f"[Workbench]: {payload.get('content')}")
+            if payload.get("name") in PREFETCH_NAMES:
+                continue
+            content = model_custom_content(payload)
+            if isinstance(content, str):
+                lines.append(f"[Workbench]: {content}")
     return "\n".join(lines)
 
 
-def summary_request(plan: CutPlan, *, focus: str | None = None) -> list[dict[str, Any]]:
+def _summary_inputs(plan, standing, recipient):
+    if recipient is None:
+        return plan, standing, None
+    entries = []
+    messages = list(standing)
+    for entry in plan.summarize:
+        message = _entry_message(entry)
+        if message is None or message.get("name") in PREFETCH_NAMES:
+            continue
+        entries.append(entry)
+        messages.append(message)
+    if plan.previous_summary:
+        messages.append({"role": "system", "name": SUMMARY_NAME, "content": plan.previous_summary,
+                         SUMMARY_SCOPE: plan.previous_scope})
+    projected, scope, _ = project_history(messages, project=current_project(), config=recipient)
+    previous = projected.pop()["content"] if plan.previous_summary else None
+    values = iter(projected)
+    instructions = [next(values) for _ in standing]
+    history = tuple(replace(entry, payload=message) for entry, message in zip(entries, values, strict=True))
+    return replace(plan, summarize=history, previous_summary=previous), instructions, scope
+
+
+def summary_request(plan: CutPlan, *, focus: str | None = None, scope: str | None = None) -> list[dict[str, Any]]:
     parts: list[str] = []
     if plan.previous_summary:
         parts.append(
@@ -321,7 +407,8 @@ def summary_request(plan: CutPlan, *, focus: str | None = None) -> list[dict[str
     if focus:
         parts.append(f"The person asked the summary to keep in particular: {focus}")
     parts.append("Write the checkpoint summary now.")
-    return [{"role": "system", "content": SUMMARY_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}]
+    return [{"role": "system", "content": SUMMARY_SYSTEM},
+            {"role": "user", "content": "\n\n".join(parts), SUMMARY_SCOPE: scope}]
 
 
 def evidence_for(plan: CutPlan, standing: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -341,16 +428,21 @@ class CompactionResult:
     verified: bool
     unverified_numbers: list[str] = field(default_factory=list)
     attempts: int = 1
+    sharing_scope: str | None = None
 
 
 async def _complete(adapter: ModelAdapter, messages: list[dict[str, Any]], model_config: Mapping[str, Any],
-                    check_request_budget=None) -> str:
+                    check_request_budget, abort_event) -> str:
     chunks: list[str] = []
-    request = ModelRequest(messages=messages, tools=[], model_config=dict(model_config),
+    if abort_event is not None and abort_event.is_set():
+        raise CompactionError("aborted")
+    request = ModelRequest(messages=messages, tools=[], model_config=dict(model_config), abort_event=abort_event,
                            check_request_budget=check_request_budget)
     if check_request_budget is not None:
         check_request_budget()
     async for event in adapter.stream(request):
+        if abort_event is not None and abort_event.is_set():
+            raise CompactionError("aborted")
         if event.type == "text_delta":
             chunks.append(event.delta)
         elif event.type == "error":
@@ -383,16 +475,18 @@ async def write_summary(
     standing: Sequence[Mapping[str, Any]] = (),
     focus: str | None = None,
     check_request_budget=None,
+    abort_event=None,
 ) -> CompactionResult:
     """Ask the model for the summary and check its numbers; one rewrite."""
 
     config = summary_model_config(adapter)
-    messages = summary_request(plan, focus=focus)
+    plan, standing, scope = _summary_inputs(plan, standing, getattr(adapter, "config", None))
+    messages = summary_request(plan, focus=focus, scope=scope)
     evidence = evidence_for(plan, standing)
-    summary = await _complete(adapter, messages, config, check_request_budget)
+    summary = await _complete(adapter, messages, config, check_request_budget, abort_event)
     findings = _unsupported(summary, evidence)
     if not findings:
-        return CompactionResult(summary, True)
+        return CompactionResult(summary, True, sharing_scope=scope)
     retry = messages + [
         {"role": "assistant", "content": summary},
         {
@@ -404,9 +498,9 @@ async def write_summary(
             ),
         },
     ]
-    summary = await _complete(adapter, retry, config, check_request_budget)
+    summary = await _complete(adapter, retry, config, check_request_budget, abort_event)
     findings = _unsupported(summary, evidence)
-    return CompactionResult(summary, not findings, findings, attempts=2)
+    return CompactionResult(summary, not findings, findings, attempts=2, sharing_scope=scope)
 
 
 def _unsupported(summary: str, evidence: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -433,23 +527,35 @@ async def compact(
     focus: str | None = None,
     model: str | None = None,
     check_request_budget=None,
+    abort_event=None,
 ) -> SessionTreeEntry | None:
     """Summarize the older conversation and append a compaction entry.
 
     Returns None when there is nothing older than the kept part to summarize.
     """
 
-    branch = repository.get_branch(session_id)
+    branch = repository.get_branch(
+        session_id, payload_entry_types=frozenset({"message", "custom_message", "compaction"}),
+    )
     plan = plan_cut(branch, policy.keep_recent)
     if plan is None or not plan.summarize or plan.first_kept is None:
         return None
-    result = await write_summary(adapter, plan, standing=standing_messages(branch), focus=focus,
-                                 check_request_budget=check_request_budget)
+    project = repository.root.parent.resolve()
+    active = current_project()
+    if active is not None and active.resolve() != project:
+        raise CompactionError("The conversation belongs to a different project.")
+    with egress_project(project):
+        try:
+            result = await write_summary(adapter, plan, standing=standing_messages(branch), focus=focus,
+                                         check_request_budget=check_request_budget, abort_event=abort_event)
+        except EgressPolicyError as exc:
+            raise CompactionError("Check the project's data-sharing policy before summarizing.") from exc
     entry = repository.append(
         session_id,
         "compaction",
         {
             "summary": result.summary,
+            SUMMARY_SCOPE: result.sharing_scope,
             "first_kept_entry_id": plan.first_kept.entry_id,
             "summarized_entry_ids": [item.entry_id for item in plan.summarize],
             "tokens_before": tokens_before,

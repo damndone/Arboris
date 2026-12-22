@@ -5,20 +5,20 @@ from workbench.diagnostic_summary import (
 )
 
 
+def diagnostic_example(**overrides):
+    inputs = dict(
+        issue_dicts=[], model_results=[], routing={"kind": "cross_section"}, normalized_y="y",
+        normalized_x=["x1"], profile={"row_count": 50, "column_count": 3}, categorical_vars=set(),
+        y_type="continuous", primary_type="ols_robust", variable_roles={},
+    )
+    return build_diagnostic_summary(**(inputs | overrides))
+
 # ---- existing 4 tests ----
 
 def test_build_minimal_summary():
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
+    summary = diagnostic_example(
         normalized_x=["x1", "x2"],
         profile={"row_count": 100, "column_count": 5},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     assert summary["schema_version"] == "1.0"
     assert "run_id" in summary
@@ -34,17 +34,8 @@ def test_build_summary_sorts_issues_by_severity():
         {"severity": "WARNING", "code": "B", "message": "b"},
         {"severity": "INFO", "code": "D", "message": "d"},
     ]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     assert len(summary["diagnostics"]["blockers"]) == 1
     assert summary["diagnostics"]["blockers"][0]["code"] == "A"
@@ -71,17 +62,10 @@ def test_build_summary_with_model_results():
             "x1": {"estimate": 0.5, "p_value": 0.04, "std_error": 0.2},
         },
     }]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
         model_results=model_results,
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
         profile={"row_count": 100, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     assert summary["model_quality"]["metrics"]["r_squared"] == 0.42
     assert len(summary["coefficients_summary"]["rows"]) == 1  # x1, not Intercept
@@ -92,16 +76,10 @@ def test_build_summary_includes_narrative_contract():
         {"severity": "WARNING", "code": "TREATMENT_PROXY_CORRELATION", "message": "...",
          "variables": ["x8_treatment", "x10_interaction_proxy"], "template_key": "treatment_proxy_high"},
     ]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
         normalized_x=["x8_treatment", "x10_interaction_proxy"],
         profile={"row_count": 50, "column_count": 4},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
         variable_roles={"x8_treatment": {"roles": [{"role": "treatment", "status": "confirmed_by_rules"}]}},
     )
     nc = summary["narrative_contract"]
@@ -118,17 +96,8 @@ def test_severity_none_falls_to_info():
         {"severity": None, "code": "X", "message": "x"},
         {"severity": "UNKNOWN_LEVEL", "code": "Y", "message": "y"},
     ]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     # Both None and unknown strings land in info bucket
     assert len(summary["diagnostics"]["info"]) == 2
@@ -138,17 +107,11 @@ def test_severity_none_falls_to_info():
 
 
 def test_finalize_report_status_matches_rendered_artifact_and_issues():
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
-        model_results=[],
+    summary = diagnostic_example(
         routing={"kind": "panel"},
-        normalized_y="y",
         normalized_x=["x"],
         profile={"row_count": 4, "column_count": 2},
-        categorical_vars=set(),
-        y_type="continuous",
         primary_type="cs_did",
-        variable_roles={},
     )
     issues = [
         {
@@ -176,17 +139,12 @@ def test_finalize_report_status_matches_rendered_artifact_and_issues():
 
 
 def test_finalize_report_failure_is_visible_to_agent_contract():
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
+    summary = diagnostic_example(
         model_results=[{"model_id": "cs_did_1", "model_type": "cs_did"}],
         routing={"kind": "panel"},
-        normalized_y="y",
         normalized_x=[],
         profile={"row_count": 4, "column_count": 2},
-        categorical_vars=set(),
-        y_type="continuous",
         primary_type="cs_did",
-        variable_roles={},
     )
 
     finalized = finalize_diagnostic_summary(
@@ -214,7 +172,7 @@ def test_c_encoded_treatment_var_detects_proxy_correlation():
          "message": "...", "variables": ["x8_treatment", "x10_interaction_proxy"],
          "issue_id": "diag_001"},
     ]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
         model_results=[{
             "model_id": "ols_1",
@@ -225,13 +183,8 @@ def test_c_encoded_treatment_var_detects_proxy_correlation():
                 "C(Q('x8_treatment'))[T.1]": {"estimate": 0.5, "p_value": 0.04, "std_error": 0.2},
             },
         }],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
         normalized_x=["x8_treatment", "x10_interaction_proxy"],
         profile={"row_count": 50, "column_count": 4},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
         variable_roles={"x8_treatment": {"roles": [{"role": "treatment", "status": "confirmed_by_rules"}]},
                         "x10_interaction_proxy": {"roles": [{"role": "proxy", "status": "candidate"}]}},
     )
@@ -243,8 +196,7 @@ def test_c_encoded_treatment_var_detects_proxy_correlation():
 
 def test_treatment_var_no_proxy_sets_guide_correctly():
     """Treatment variable without proxy correlation should get treatment_direct guide."""
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
+    summary = diagnostic_example(
         model_results=[{
             "model_id": "ols_1",
             "model_type": "ols_robust",
@@ -254,13 +206,7 @@ def test_treatment_var_no_proxy_sets_guide_correctly():
                 "x8_treatment": {"estimate": 0.5, "p_value": 0.04, "std_error": 0.2},
             },
         }],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
         normalized_x=["x8_treatment", "x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
         variable_roles={"x8_treatment": {"roles": [{"role": "treatment", "status": "confirmed_by_rules"}]}},
     )
     row = summary["coefficients_summary"]["rows"][0]
@@ -269,8 +215,7 @@ def test_treatment_var_no_proxy_sets_guide_correctly():
 
 
 def test_p_value_none_returns_not_reported():
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
+    summary = diagnostic_example(
         model_results=[{
             "model_id": "ols_1",
             "model_type": "ols_robust",
@@ -278,14 +223,6 @@ def test_p_value_none_returns_not_reported():
                 "x1": {"estimate": 0.5, "p_value": None, "std_error": 0.2},
             },
         }],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     row = summary["coefficients_summary"]["rows"][0]
     assert row["significance_label"] == "not reported"
@@ -293,17 +230,9 @@ def test_p_value_none_returns_not_reported():
 
 
 def test_dropped_vars_affects_predictor_count():
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
+    summary = diagnostic_example(
         normalized_x=["x1", "x2", "x3"],
         profile={"row_count": 100, "column_count": 5},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
         dropped_vars=["x3 (dropped due to zero variance)"],
     )
     assert summary["model_identity"]["n_predictors_original"] == 3
@@ -311,8 +240,7 @@ def test_dropped_vars_affects_predictor_count():
 
 
 def test_categorical_dummy_coefs_increase_predictor_count():
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
+    summary = diagnostic_example(
         model_results=[{
             "model_id": "ols_1",
             "model_type": "ols_robust",
@@ -324,14 +252,9 @@ def test_categorical_dummy_coefs_increase_predictor_count():
                 "C(Q('x7_region_code'))[T.4]": {"estimate": 0.05, "p_value": 0.6},
             },
         }],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
         normalized_x=["x1", "x7_region_code"],
         profile={"row_count": 100, "column_count": 3},
         categorical_vars={"x7_region_code"},
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     # 2 original - 0 dropped + 3 dummy coefs = 5
     assert summary["model_identity"]["n_predictors_after_encoding"] == 5
@@ -342,8 +265,7 @@ def test_categorical_dummy_coefs_increase_predictor_count():
 
 def test_estimate_zero_is_not_skipped():
     """estimate=0.0 is a valid coefficient, not a missing value."""
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
+    summary = diagnostic_example(
         model_results=[{
             "model_id": "ols_1",
             "model_type": "ols_robust",
@@ -351,14 +273,6 @@ def test_estimate_zero_is_not_skipped():
                 "x1": {"estimate": 0.0, "p_value": 0.5, "std_error": 0.1},
             },
         }],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     assert len(summary["coefficients_summary"]["rows"]) == 1
     assert summary["coefficients_summary"]["rows"][0]["estimate"] == 0.0
@@ -366,22 +280,14 @@ def test_estimate_zero_is_not_skipped():
 
 def test_y_type_affects_primary_metric_keys():
     for y_type, expected_key in [("binary", "pseudo_r2"), ("count", "aic"), ("continuous", "r_squared")]:
-        summary = build_diagnostic_summary(
-            issue_dicts=[],
+        summary = diagnostic_example(
             model_results=[{
                 "model_id": "m",
                 "model_type": "logit" if y_type == "binary" else ("poisson" if y_type == "count" else "ols"),
                 "r_squared": 0.5, "pseudo_r2": 0.3, "aic": 100.0, "bic": 110.0,
                 "coefficients": {},
             }],
-            routing={"kind": "cross_section"},
-            normalized_y="y",
-            normalized_x=["x1"],
-            profile={"row_count": 50, "column_count": 3},
-            categorical_vars=set(),
             y_type=y_type,
-            primary_type="ols_robust",
-            variable_roles={},
         )
         keys = summary["model_quality"]["primary_metric_keys"]
         assert expected_key in keys, f"y_type={y_type}: expected {expected_key} in {keys}"

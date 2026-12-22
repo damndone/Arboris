@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.operation_request_fixtures import tool_event, tool_request
 from workbench.agent.model import ModelRequest, ModelStreamEvent
 
 
@@ -70,9 +71,7 @@ def test_events_retry_usage_provider_ids_and_tool_call_ids_roundtrip(tmp_path):
     events = [
         ModelStreamEvent.retrying(request.request_id, "temporary_429"),
         ModelStreamEvent.text_delta(request.request_id, "Inspecting"),
-        ModelStreamEvent.tool_call_delta(request.request_id, {
-            "tool_call_id": "original-tool-call", "tool_id": "inspect_schema", "arguments": {},
-        }),
+        tool_event(request.request_id, "original-tool-call", "inspect_schema", {}),
         ModelStreamEvent(
             type="done", request_id=request.request_id, finish_reason="tool_calls",
             provider_request_id="provider-original",
@@ -108,6 +107,17 @@ def test_request_drift_is_rejected_without_consumption_or_upstream(tmp_path, fie
     assert asyncio.run(_collect(replay, request))[-1].type == "done"
     with pytest.raises(api.ReplayExhausted, match="exhausted"):
         asyncio.run(_collect(replay, request))
+
+
+def test_local_clock_is_not_serialized_and_explicit_output_limits_still_bind(tmp_path):
+    request = replace(_request(), remaining_budget_s=lambda: 90, model_config={"max_tokens": 512})
+    _record(tmp_path, request)
+    assert "remaining_budget_s" not in (tmp_path / "provider.jsonl").read_text()
+    api = _api()
+    replay = api.ReplayAdapter(root=tmp_path, name="provider.jsonl")
+    with pytest.raises(api.ReplayMismatch):
+        asyncio.run(_collect(replay, replace(request, model_config={"max_tokens": 1024})))
+    assert asyncio.run(_collect(replay, replace(request, remaining_budget_s=lambda: 75)))[-1].type == "done"
 
 
 def test_terminal_provider_error_is_recorded_without_conversion_to_success(tmp_path):
@@ -286,9 +296,7 @@ def test_real_agent_core_multiround_tool_loop_records_and_replays_offline(tmp_pa
         async def stream(self, request):
             self.calls += 1
             if self.calls == 1:
-                yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                    "tool_call_id": "fixed-call-id", "tool_id": "inspect_schema", "arguments": {},
-                })
+                yield tool_event(request.request_id, "fixed-call-id", "inspect_schema", {})
                 yield ModelStreamEvent.done(request.request_id, "tool_calls")
             else:
                 yield ModelStreamEvent.text_delta(request.request_id, "The schema contains wage.")
@@ -338,7 +346,7 @@ def test_model_mutation_cannot_change_the_recorded_request_or_prior_events(tmp_p
 
     class Mutating:
         async def stream(self, request):
-            call = {"tool_call_id": "call", "tool_id": "inspect_schema", "arguments": {"items": []}}
+            call = tool_request("call", "inspect_schema", {"items": []})
             yield ModelStreamEvent.tool_call_delta(request.request_id, call)
             call["arguments"]["items"].append("later mutation")
             request.messages[0]["content"] = "mutated by provider"

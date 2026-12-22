@@ -1,0 +1,112 @@
+{
+ "handoff_id": "2026-12-12-v192-adapter-imports",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-adapter-imports.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "C1",
+   "title": "Share repeated label handling and stable row dispatch for network and survival consumers",
+   "priority": "P0",
+   "lane": "C1",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/engine/packs/survival_analysis/__init__.py",
+    "backend/workbench/network_analysis.py",
+    "tests/test_v192_data_native_label_groups.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 5228e235 HEAD -- backend/workbench && test -s tests/test_v192_data_native_label_groups.py"
+    }
+   ]
+  },
+  {
+   "id": "C2",
+   "title": "Retire unused adapter imports and catch duplicate contract import blocks without adding dependencies",
+   "priority": "P0",
+   "lane": "C2",
+   "allowed_paths": [
+    "backend/workbench/agent/p7_pack_adapters/base.py",
+    "backend/workbench/agent/p7_pack_adapters/models.py",
+    "backend/workbench/agent/p7_pack_adapters/results.py",
+    "backend/workbench/agent/p7_pack_adapters/diagnostics.py",
+    "backend/workbench/agent/p7_pack_adapters/handlers.py",
+    "backend/workbench/agent/p7_pack_adapters/time_series.py",
+    "backend/workbench/agent/p7_pack_adapters/spatial_survival.py",
+    "backend/workbench/agent/p7_pack_adapters/multivariate.py",
+    "backend/workbench/agent/p7_pack_adapters/synthetic_power.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 5228e235 HEAD -- backend/workbench/agent/p7_pack_adapters scripts/lint_rules.py && grep -q unused-adapter-import scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "C3",
+   "title": "Record caller evidence and acceptance boundaries",
+   "priority": "P0",
+   "lane": "C3",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-adapter-imports.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-adapter-imports.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "C1": {
+   "status": "done",
+   "commits": [
+    "cab6f073"
+   ]
+  },
+  "C2": {
+   "status": "done",
+   "commits": [
+    "f1c77082"
+   ]
+  },
+  "C3": {
+   "status": "done",
+   "commits": [
+    "2680f470"
+   ]
+  }
+ },
+ "baseline": "5228e235949fc9cb02139fc49d8f6e0231a373cd"
+}

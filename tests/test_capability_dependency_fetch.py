@@ -5,6 +5,15 @@ from pathlib import Path
 
 import pytest
 
+from workbench.capability_factory.dependency_fetch import (
+    FetchMetadata,
+    FetchPolicy,
+    FetchValidationError,
+    FetchWorker,
+    FetchWorkerError,
+    validate_fetch_metadata,
+)
+
 
 class _Response:
     def __init__(self, status: int, *, body: bytes = b"", headers: dict[str, str] | None = None) -> None:
@@ -28,12 +37,6 @@ class _Transport:
 
 
 def test_fetch_metadata_accepts_pinned_artifact_without_following_redirects():
-    from workbench.capability_factory.dependency_fetch import (
-        FetchPolicy,
-        FetchMetadata,
-        validate_fetch_metadata,
-    )
-
     policy = FetchPolicy(
         allowed_origins=("https://packages.example.test",),
         max_artifact_bytes=1024,
@@ -79,13 +82,6 @@ def test_fetch_metadata_accepts_pinned_artifact_without_following_redirects():
     ],
 )
 def test_fetch_metadata_rejects_hash_redirect_and_size_violations(mutator):
-    from workbench.capability_factory.dependency_fetch import (
-        FetchPolicy,
-        FetchMetadata,
-        FetchValidationError,
-        validate_fetch_metadata,
-    )
-
     policy = FetchPolicy(
         allowed_origins=("https://packages.example.test",),
         max_artifact_bytes=1024,
@@ -103,8 +99,6 @@ def test_fetch_metadata_rejects_hash_redirect_and_size_violations(mutator):
 
 
 def test_fetch_worker_follows_only_allowlisted_redirects_and_writes_content_addressed_quarantine(tmp_path: Path):
-    from workbench.capability_factory.dependency_fetch import FetchPolicy, FetchWorker
-
     body = b"immutable wheel bytes"
     digest = hashlib.sha256(body).hexdigest()
     start = "https://packages.example.test/files/start.whl"
@@ -134,8 +128,6 @@ def test_fetch_worker_follows_only_allowlisted_redirects_and_writes_content_addr
 
 
 def test_fetch_worker_rejects_redirect_escape_before_following_it(tmp_path: Path):
-    from workbench.capability_factory.dependency_fetch import FetchPolicy, FetchWorker, FetchWorkerError
-
     start = "https://packages.example.test/files/start.whl"
     transport = _Transport(
         {start: _Response(302, headers={"Location": "https://evil.example.test/file.whl"})}
@@ -156,8 +148,6 @@ def test_fetch_worker_rejects_redirect_escape_before_following_it(tmp_path: Path
 
 
 def test_fetch_worker_rejects_digest_and_size_mismatch_without_persisting(tmp_path: Path):
-    from workbench.capability_factory.dependency_fetch import FetchPolicy, FetchWorker, FetchWorkerError
-
     url = "https://packages.example.test/files/safe.whl"
     transport = _Transport(
         {url: _Response(200, body=b"not-the-locked-bytes", headers={"Content-Length": "20"})}
@@ -178,8 +168,6 @@ def test_fetch_worker_rejects_digest_and_size_mismatch_without_persisting(tmp_pa
 
 
 def test_fetch_worker_rejects_a_preexisting_hardlink_destination(tmp_path: Path):
-    from workbench.capability_factory.dependency_fetch import FetchPolicy, FetchWorker, FetchWorkerError
-
     body = b"immutable wheel bytes"
     digest = hashlib.sha256(body).hexdigest()
     root = tmp_path / "quarantine"
@@ -211,8 +199,6 @@ def test_fetch_worker_rejects_a_preexisting_hardlink_destination(tmp_path: Path)
 
 
 def test_fetch_worker_rejects_a_symlinked_quarantine_ancestor(tmp_path: Path):
-    from workbench.capability_factory.dependency_fetch import FetchPolicy, FetchWorker, FetchWorkerError
-
     body = b"immutable wheel bytes"
     digest = hashlib.sha256(body).hexdigest()
     real_root = tmp_path / "real"

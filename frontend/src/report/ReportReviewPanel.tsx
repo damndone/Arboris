@@ -1,9 +1,11 @@
+import { useAgentEnabled } from "../workbench/featureFlags";
 import type { CitableFact } from "./factTable";
 import type { ReportFigure } from "./reportClient";
 import type { ReportRecord } from "./reportHistory";
 import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { artifactDownloadUrl } from "../api";
 import { CiteChip, parseCiteSegments } from "./citeMarkup";
+import { ReportSourceEditor } from "./ReportSourceEditor";
 import { renderMarkdown } from "./markdown";
 import { useReportWorkspace } from "./ReportWorkspaceContext";
 import { displayEvidenceLabel, groupFacts } from "./reportEvidence";
@@ -43,15 +45,16 @@ export function ReportReviewPanel({
   onDragKeyDown,
 }: ReportReviewPanelProps = {}) {
   const workspace = useReportWorkspace();
+  const agentEnabled = useAgentEnabled();
   const { current } = workspace;
   const currentIncludedFacts = workspace.currentIncludedFacts ?? current?.facts ?? [];
   const currentIncludedFigures = workspace.currentIncludedFigures ?? current?.figures ?? [];
-  const { versions, refresh } = useReportVersions(workspace.projectRoot, workspace.activeRunId ?? null, workspace.history ?? []);
+  const { versions } = useReportVersions(workspace.projectRoot, workspace.activeRunId ?? null, workspace.history ?? []);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   // Nothing chosen, or the choice is gone: the newest version. An edit in progress stays on its own version.
   const selected: ReportVersion | null = versions.find((version) => version.key === selectedKey)
-    ?? (current && versions.find((version) => version.kind === "generated" && version.record.id === current.id && selectedKey === null && !versions[0]?.key.startsWith("written")))
+    ?? (current && versions.find((version) => version.kind === "generated" && version.record.id === current.id && (selectedKey === "generated" || (selectedKey === null && versions[0]?.kind !== "written"))))
     ?? versions[0] ?? null;
   const saved = selected && selected.kind !== "generated" ? selected : null;
   const isNewest = selected !== null && selected.key === versions[0]?.key;
@@ -60,6 +63,15 @@ export function ReportReviewPanel({
     if (selected?.kind === "generated" && selected.record.id !== current?.id) workspace.openReport(selected.record);
     // Deliberately partial dependency list: only a new choice opens a record
   }, [selected?.key]);
+  const selectVersion = (key: string) => {
+    const choice = versions.find((version) => version.key === key);
+    if (choice?.kind === "generated") {
+      workspace.openReport(choice.record);
+      setSelectedKey("generated");
+    } else {
+      setSelectedKey(key);
+    }
+  };
   const restore = async () => {
     if (!selected || !workspace.projectRoot || !workspace.activeRunId) return;
     setRestoreError(null);
@@ -67,7 +79,6 @@ export function ReportReviewPanel({
       if (selected.kind === "written") {
         const newest = versions.find((version): version is Extract<ReportVersion, { kind: "written" }> => version.kind === "written")?.record ?? null;
         await restoreWritten(workspace.projectRoot, workspace.activeRunId, selected.record, newest);
-        await refresh();
       } else if (selected.kind === "generated") {
         await workspace.restoreReport(selected.record);
       }
@@ -98,7 +109,7 @@ export function ReportReviewPanel({
         <div className="report-review-panel__heading">
           <h2 className="report-review-panel__title">Report review</h2>
           {versions.length > 0 && selected && (
-            <ReportVersionPicker versions={versions} selected={selected.key} onSelect={setSelectedKey} />
+            <ReportVersionPicker versions={versions} selected={selected.key} onSelect={selectVersion} />
           )}
         </div>
         <PanelWindowControls
@@ -196,11 +207,15 @@ export function ReportReviewPanel({
 
           <div className="report-review-panel__footer">
             <div className="report-review-panel__guardrail">
-              Agent may revise prose only. Source facts, results, and lineage remain read-only.
+              {agentEnabled && "Agent may revise prose only. "}Source facts, results, and lineage remain read-only.
             </div>
           </div>
         </>
       ))}
+      {!collapsed && selected && selected.kind !== "workflow" && workspace.projectRoot && workspace.activeRunId && (
+        <ReportSourceEditor key={JSON.stringify([workspace.projectRoot, workspace.activeRunId, selected.key])} root={workspace.projectRoot} run={workspace.activeRunId}
+          id={selected.record.id} kind={selected.kind === "written" ? "manual" : "ai"} />
+      )}
     </aside>
   );
 }

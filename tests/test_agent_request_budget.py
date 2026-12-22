@@ -7,6 +7,7 @@ import json
 import httpx
 import pytest
 
+from tests.operation_request_fixtures import async_test
 from tests.test_agent_core_restart import ProcessLost, setup
 from tests.test_agent_eval_nvidia_guard import BASE, MODEL, USAGE, available_test_storage, guard
 from agent_eval.budget import BudgetStop
@@ -68,61 +69,59 @@ def assert_yield(core, store, repo, *, steps, required_s=300.0):
     return record
 
 
-def test_observed_requests_admit_the_fourth_that_fits_and_yield_before_the_fifth(tmp_path):
+@async_test
+async def test_observed_requests_admit_the_fourth_that_fits_and_yield_before_the_fifth(tmp_path):
     """The recorded turn: 209 s remained, the fourth request took 161 s and the declared wait is 300 s.
 
     Admission by the declared wait stopped before a request that fit. The slowest request completed
     in this turn (183 s) admits it and still refuses the fifth with 48 s left.
     """
-    async def scenario():
-        adapter = TimedAdapter((183.381, 102.581, 104.681, 160.987))
-        runtime = Runtime()
-        core, store, repo = setup(tmp_path, adapter, runtime=runtime)
-        adapter.core = core
-        reply = await core.prompt("Inspect the saved results.", budget={"max_steps": 8, "timeout_s": 600})
-        assert len(adapter.requests) == 4, "the fifth request cannot fit the slowest observed request"
-        record = assert_yield(core, store, repo, steps=4, required_s=183.381)
-        assert len(runtime.calls) == 4 and reply
-        # A new explicit continuation owns a new unchanged budget; no tool is replayed.
-        resumed = TimedAdapter()
-        resumed.core = core
-        core.adapter = resumed
-        assert await core.continue_(budget={"max_steps": 8, "timeout_s": 600}) == "Continued from saved results."
-        assert len(runtime.calls) == 4 and len(resumed.requests) == 1
-        assert core.turn_journal.record.command_id != record.command_id
-        assert len([m for m in resumed.requests[0].messages if m["role"] == "tool"]) == 4
-    asyncio.run(scenario())
+    adapter = TimedAdapter((183.381, 102.581, 104.681, 160.987))
+    runtime = Runtime()
+    core, store, repo = setup(tmp_path, adapter, runtime=runtime)
+    adapter.core = core
+    reply = await core.prompt("Inspect the saved results.", budget={"max_steps": 8, "timeout_s": 600})
+    assert len(adapter.requests) == 4, "the fifth request cannot fit the slowest observed request"
+    record = assert_yield(core, store, repo, steps=4, required_s=183.381)
+    assert len(runtime.calls) == 4 and reply
+    # A new explicit continuation owns a new unchanged budget; no tool is replayed.
+    resumed = TimedAdapter()
+    resumed.core = core
+    core.adapter = resumed
+    assert await core.continue_(budget={"max_steps": 8, "timeout_s": 600}) == "Continued from saved results."
+    assert len(runtime.calls) == 4 and len(resumed.requests) == 1
+    assert core.turn_journal.record.command_id != record.command_id
+    assert len([m for m in resumed.requests[0].messages if m["role"] == "tool"]) == 4
 
 
-def test_technical_resume_at_551_seconds_does_not_send_a_fifth_request(tmp_path, monkeypatch):
-    async def scenario():
-        # Reproduce an already durable prefix from the pre-admission implementation.
-        original = TimedAdapter((183.381, 102.581, 104.681, 160.987), wait_s=0)
-        runtime = Runtime()
-        core, store, repo = setup(tmp_path, original, runtime=runtime)
-        original.core = core
-        save = core.turn_journal.result_message
+@async_test
+async def test_technical_resume_at_551_seconds_does_not_send_a_fifth_request(tmp_path, monkeypatch):
+    # Reproduce an already durable prefix from the pre-admission implementation.
+    original = TimedAdapter((183.381, 102.581, 104.681, 160.987), wait_s=0)
+    runtime = Runtime()
+    core, store, repo = setup(tmp_path, original, runtime=runtime)
+    original.core = core
+    save = core.turn_journal.result_message
 
-        def lose_after_four_results(agent, call, payload):
-            result = save(agent, call, payload)
-            if agent._steps_used == 4:
-                raise ProcessLost()
-            return result
+    def lose_after_four_results(agent, call, payload):
+        result = save(agent, call, payload)
+        if agent._steps_used == 4:
+            raise ProcessLost()
+        return result
 
-        monkeypatch.setattr(core.turn_journal, "result_message", lose_after_four_results)
-        with pytest.raises(ProcessLost):
-            await core.prompt("Inspect results.", budget={"max_steps": 8, "timeout_s": 600})
-        [record] = store.list_active()
-        assert record.steps_used == 4 and record.wall_s_used >= 551.63
-        adapter = TimedAdapter()
-        resumed, fresh, repo = setup(tmp_path, adapter, runtime=runtime, create=False)
-        adapter.core = resumed
-        await resumed.resume(record.turn_id)
-        assert not adapter.requests, "technical resume must retain the spent 551.63 seconds"
-        assert_yield(resumed, fresh, repo, steps=4)
-        assert resumed.turn_journal.record.command_id == record.command_id
-        assert len(runtime.calls) == 4
-    asyncio.run(scenario())
+    monkeypatch.setattr(core.turn_journal, "result_message", lose_after_four_results)
+    with pytest.raises(ProcessLost):
+        await core.prompt("Inspect results.", budget={"max_steps": 8, "timeout_s": 600})
+    [record] = store.list_active()
+    assert record.steps_used == 4 and record.wall_s_used >= 551.63
+    adapter = TimedAdapter()
+    resumed, fresh, repo = setup(tmp_path, adapter, runtime=runtime, create=False)
+    adapter.core = resumed
+    await resumed.resume(record.turn_id)
+    assert not adapter.requests, "technical resume must retain the spent 551.63 seconds"
+    assert_yield(resumed, fresh, repo, steps=4)
+    assert resumed.turn_journal.record.command_id == record.command_id
+    assert len(runtime.calls) == 4
 
 
 def success_response():
@@ -210,57 +209,69 @@ def test_inflight_comment_only_cancel_keeps_unknown_usage_stop(tmp_path, monkeyp
             LLMConfig(base_url=BASE, model=MODEL, api_key="offline", timeout_s=0.01), idle_timeout_s=1,
         )
         core, _, _ = setup(tmp_path, adapter)
+        first_comment_consumed = asyncio.Event()
+        timeout_s = 0.05
+        monkeypatch.setattr(core, "_turn_budget_elapsed",
+                            lambda: timeout_s if first_comment_consumed.is_set() else 0.0)
 
         class Comments(httpx.AsyncByteStream):
             async def __aiter__(self):
                 yield b": still queued\n\n"
-                await asyncio.Event().wait()
+                first_comment_consumed.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    assert core._timeout_requested
+                    raise
 
         monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(
             lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Comments())))
         with provider_tape(tmp_path / "tape.jsonl", budget=g):
             try:
-                reply = await core.prompt("Answer.", budget={"max_steps": 8, "timeout_s": 0.05})
+                reply = await core.prompt("Answer.", budget={"max_steps": 8, "timeout_s": timeout_s})
             except BudgetStop:
                 pass
             else:
                 assert "agent_timeout" in reply
+        assert first_comment_consumed.is_set()
         assert g.stopped and g.state["requests"] == 1 and len(g.state["reservations"]) == 1
         [row] = [json.loads(line) for line in (tmp_path / "tape.jsonl").read_text().splitlines()]
+        assert row["response_raw"] == ": still queued\n\n"
+        assert row["transport_error"] == "CancelledError"
+        assert row["budget_reservation"] in g.state["reservations"]
         assert row["usage"] is None and row["sent"] is True
     asyncio.run(scenario())
 
 
-def test_http_send_has_durable_provider_step_before_transport_and_resume_keeps_it(tmp_path, monkeypatch):
+@async_test
+async def test_http_send_has_durable_provider_step_before_transport_and_resume_keeps_it(tmp_path, monkeypatch):
     from workbench.llm import client
 
-    async def scenario():
-        adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url=BASE, model=MODEL, api_key="offline", timeout_s=300))
-        core, store, _ = setup(tmp_path, adapter)
-        calls = []
+    adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url=BASE, model=MODEL, api_key="offline", timeout_s=300))
+    core, store, _ = setup(tmp_path, adapter)
+    calls = []
 
-        def handle(request):
-            record = store.get(core.turn_journal.record.turn_id)
-            assert record.steps_used == len(calls) + 1
-            checkpoint = core.repository.get_branch("session-a")[-1]
-            assert checkpoint.entry_type == "turn_state" and checkpoint.payload["stage"] == "provider"
-            calls.append(request)
-            if len(calls) == 1:
-                raise ProcessLost()
-            return success_response()
+    def handle(request):
+        record = store.get(core.turn_journal.record.turn_id)
+        assert record.steps_used == len(calls) + 1
+        checkpoint = core.repository.get_branch("session-a")[-1]
+        assert checkpoint.entry_type == "turn_state" and checkpoint.payload["stage"] == "provider"
+        calls.append(request)
+        if len(calls) == 1:
+            raise ProcessLost()
+        return success_response()
 
-        # The supported factory seam must get the same admission/checkpoint hook.
-        monkeypatch.setattr(client, "_async_client_factory", lambda config: httpx.AsyncClient(
-            transport=httpx.MockTransport(handle)))
-        with pytest.raises(ProcessLost):
-            await core.prompt("Answer.", budget={"max_steps": 8, "timeout_s": 600})
-        [record] = store.list_active()
-        assert record.steps_used == 1
-        resumed, _, _ = setup(tmp_path, adapter, create=False)
-        core = resumed
-        assert await resumed.resume(record.turn_id) == "Saved."
-        assert len(calls) == 2 and store.get(record.turn_id).steps_used == 2
-    asyncio.run(scenario())
+    # The supported factory seam must get the same admission/checkpoint hook.
+    monkeypatch.setattr(client, "_async_client_factory", lambda config: httpx.AsyncClient(
+        transport=httpx.MockTransport(handle)))
+    with pytest.raises(ProcessLost):
+        await core.prompt("Answer.", budget={"max_steps": 8, "timeout_s": 600})
+    [record] = store.list_active()
+    assert record.steps_used == 1
+    resumed, _, _ = setup(tmp_path, adapter, create=False)
+    core = resumed
+    assert await resumed.resume(record.turn_id) == "Saved."
+    assert len(calls) == 2 and store.get(record.turn_id).steps_used == 2
 
 
 def test_provider_tape_replay_preserves_two_steps_and_one_original_tool_receipt(tmp_path):
@@ -340,79 +351,76 @@ def test_authorized_overload_retry_rechecks_after_its_wait(tmp_path, monkeypatch
     asyncio.run(scenario())
 
 
-def test_wait_larger_than_whole_turn_is_an_explicit_configuration_boundary(tmp_path):
-    async def scenario():
-        adapter = TimedAdapter()
-        core, store, repo = setup(tmp_path, adapter)
-        adapter.core = core
-        reply = await core.prompt("Answer.", budget={"max_steps": 2, "timeout_s": 60})
-        assert not adapter.requests
-        assert "adjust the existing configuration" in reply
-        assert store.get(core.turn_journal.record.turn_id).steps_used == 0
-        final = [e.payload for e in repo.get_branch("session-a") if e.entry_type == "message"][-1]
-        assert final["request_budget"]["timeout_s"] == 60
-        assert final["request_budget"]["required_s"] == 300
-    asyncio.run(scenario())
+@async_test
+async def test_wait_larger_than_whole_turn_is_an_explicit_configuration_boundary(tmp_path):
+    adapter = TimedAdapter()
+    core, store, repo = setup(tmp_path, adapter)
+    adapter.core = core
+    reply = await core.prompt("Answer.", budget={"max_steps": 2, "timeout_s": 60})
+    assert not adapter.requests
+    assert "adjust the existing configuration" in reply
+    assert store.get(core.turn_journal.record.turn_id).steps_used == 0
+    final = [e.payload for e in repo.get_branch("session-a") if e.entry_type == "message"][-1]
+    assert final["request_budget"]["timeout_s"] == 60
+    assert final["request_budget"]["required_s"] == 300
 
 
 @pytest.mark.parametrize("boundary", ["phase_applied", "phase_received"])
-def test_phase_receipt_resume_yields_without_consuming_the_phase_again(tmp_path, monkeypatch, boundary):
+@async_test
+async def test_phase_receipt_resume_yields_without_consuming_the_phase_again(tmp_path, monkeypatch, boundary):
     from tests.test_agent_phase_restart import Model, configured
 
-    async def scenario():
-        effects = []
-        class Prefix(Model):
-            async def stream(self, request):
-                async for event in super().stream(request):
-                    if len(self.requests) == 2 and event.type == "done":
-                        core._turn_started_at -= 551.63
-                        core.turn_journal._active_since -= 551.63
-                    yield event
-        core, store, repo = configured(tmp_path, Prefix(), effects, create=True)
-        save = core.turn_journal.save
-        def lose_after_checkpoint(agent, stage, **details):
-            result = save(agent, stage, **details)
-            if stage == boundary:
-                raise ProcessLost()
-            return result
-        monkeypatch.setattr(core.turn_journal, "save", lose_after_checkpoint)
-        with pytest.raises(ProcessLost):
-            await core.prompt("Plan.", budget={"max_steps": 8, "timeout_s": 600})
-        [record] = store.list_active()
-        adapter = TimedAdapter()
-        resumed, fresh, repo = configured(tmp_path, adapter, effects, create=False)
-        adapter.core = resumed
-        await resumed.resume(record.turn_id)
-        assert not adapter.requests and effects == ["consumed"]
-        assert_yield(resumed, fresh, repo, steps=2)
-        assert resumed.turn_journal.record.command_id == record.command_id
-    asyncio.run(scenario())
+    effects = []
+    class Prefix(Model):
+        async def stream(self, request):
+            async for event in super().stream(request):
+                if len(self.requests) == 2 and event.type == "done":
+                    core._turn_started_at -= 551.63
+                    core.turn_journal._active_since -= 551.63
+                yield event
+    core, store, repo = configured(tmp_path, Prefix(), effects, create=True)
+    save = core.turn_journal.save
+    def lose_after_checkpoint(agent, stage, **details):
+        result = save(agent, stage, **details)
+        if stage == boundary:
+            raise ProcessLost()
+        return result
+    monkeypatch.setattr(core.turn_journal, "save", lose_after_checkpoint)
+    with pytest.raises(ProcessLost):
+        await core.prompt("Plan.", budget={"max_steps": 8, "timeout_s": 600})
+    [record] = store.list_active()
+    adapter = TimedAdapter()
+    resumed, fresh, repo = configured(tmp_path, adapter, effects, create=False)
+    adapter.core = resumed
+    await resumed.resume(record.turn_id)
+    assert not adapter.requests and effects == ["consumed"]
+    assert_yield(resumed, fresh, repo, steps=2)
+    assert resumed.turn_journal.record.command_id == record.command_id
 
 
-def test_compaction_rewrite_uses_same_budget_without_publishing_an_unfinished_summary(tmp_path):
+@async_test
+async def test_compaction_rewrite_uses_same_budget_without_publishing_an_unfinished_summary(tmp_path):
     from workbench.agent.compaction import CompactionPolicy
 
-    async def scenario():
-        class Summary(TimedAdapter):
-            async def stream(self, request):
-                self.requests.append(request)
-                self.core._turn_started_at -= 350
-                yield ModelStreamEvent.text_delta(request.request_id, "An unsupported number: 987654321.")
-                yield ModelStreamEvent.done(request.request_id)
+    class Summary(TimedAdapter):
+        async def stream(self, request):
+            self.requests.append(request)
+            self.core._turn_started_at -= 350
+            yield ModelStreamEvent.text_delta(request.request_id, "An unsupported number: 987654321.")
+            yield ModelStreamEvent.done(request.request_id)
 
-        adapter = Summary()
-        core, store, repo = setup(tmp_path, adapter)
-        adapter.core = core
-        for text in ("old question " * 100, "old answer " * 100, "recent question", "recent answer"):
-            repo.append("session-a", "message", {"role": "user" if "question" in text else "assistant", "content": text})
-        before = [e.entry_id for e in repo.get_branch("session-a")]
-        core.compaction_policy = CompactionPolicy(window_tokens=1000, budget_tokens=10, keep_recent_tokens=10)
-        await core.prompt("Continue inspecting.", budget={"max_steps": 8, "timeout_s": 600})
-        assert len(adapter.requests) == 1, "compaction correction is also a fresh provider request"
-        assert not [e for e in repo.get_branch("session-a") if e.entry_type == "compaction"]
-        assert [e.entry_id for e in repo.get_branch("session-a")][:len(before)] == before
-        assert_yield(core, store, repo, steps=0)  # compaction retains its existing step-count contract
-    asyncio.run(scenario())
+    adapter = Summary()
+    core, store, repo = setup(tmp_path, adapter)
+    adapter.core = core
+    for text in ("old question " * 100, "old answer " * 100, "recent question", "recent answer"):
+        repo.append("session-a", "message", {"role": "user" if "question" in text else "assistant", "content": text})
+    before = [e.entry_id for e in repo.get_branch("session-a")]
+    core.compaction_policy = CompactionPolicy(window_tokens=1000, budget_tokens=10, keep_recent_tokens=10)
+    await core.prompt("Continue inspecting.", budget={"max_steps": 8, "timeout_s": 600})
+    assert len(adapter.requests) == 1, "compaction correction is also a fresh provider request"
+    assert not [e for e in repo.get_branch("session-a") if e.entry_type == "compaction"]
+    assert [e.entry_id for e in repo.get_branch("session-a")][:len(before)] == before
+    assert_yield(core, store, repo, steps=0)  # compaction retains its existing step-count contract
 
 
 def test_shorter_phase_deadline_admits_its_actual_wait_window(tmp_path, monkeypatch):
@@ -446,56 +454,54 @@ def test_shorter_phase_deadline_admits_its_actual_wait_window(tmp_path, monkeypa
     asyncio.run(scenario())
 
 
-def test_equal_remaining_window_is_admitted_but_send_rechecks_later_elapsed_time(tmp_path):
+@async_test
+async def test_equal_remaining_window_is_admitted_but_send_rechecks_later_elapsed_time(tmp_path):
     from workbench.agent.core_parts.budget import AgentRunBudget
     from workbench.llm.client import LLMRequestBudgetExceeded
 
-    async def scenario():
-        core, _, _ = setup(tmp_path, TimedAdapter())
-        core._begin(AgentRunBudget(timeout_s=600, max_steps=8))
-        try:
-            # A controlled boundary value is exact; no hidden safety margin is added.
-            core._turn_budget_elapsed = lambda: 300.0
+    core, _, _ = setup(tmp_path, TimedAdapter())
+    core._begin(AgentRunBudget(timeout_s=600, max_steps=8))
+    try:
+        # A controlled boundary value is exact; no hidden safety margin is added.
+        core._turn_budget_elapsed = lambda: 300.0
+        core._check_provider_request_budget(300.0)
+        core._turn_budget_elapsed = lambda: 300.001
+        with pytest.raises(LLMRequestBudgetExceeded):
             core._check_provider_request_budget(300.0)
-            core._turn_budget_elapsed = lambda: 300.001
-            with pytest.raises(LLMRequestBudgetExceeded):
-                core._check_provider_request_budget(300.0)
-        finally:
-            core._end()
-    asyncio.run(scenario())
+    finally:
+        core._end()
 
 
-def test_the_observed_bound_never_exceeds_the_declared_wait_and_resets_each_turn(tmp_path):
+@async_test
+async def test_the_observed_bound_never_exceeds_the_declared_wait_and_resets_each_turn(tmp_path):
     from workbench.agent.core_parts.budget import AgentRunBudget
     from workbench.llm.client import LLMRequestBudgetExceeded
 
-    async def scenario():
-        core, _, _ = setup(tmp_path, TimedAdapter())
-        core._begin(AgentRunBudget(timeout_s=600, max_steps=8))
-        try:
-            assert core._slowest_request_s == 0.0
-            core._turn_budget_elapsed = lambda: 560.0
-            with pytest.raises(LLMRequestBudgetExceeded) as nothing_observed:
-                core._check_provider_request_budget(300.0)
-            assert nothing_observed.value.details["required_s"] == 300.0
-            core._slowest_request_s = 40.0
+    core, _, _ = setup(tmp_path, TimedAdapter())
+    core._begin(AgentRunBudget(timeout_s=600, max_steps=8))
+    try:
+        assert core._slowest_request_s == 0.0
+        core._turn_budget_elapsed = lambda: 560.0
+        with pytest.raises(LLMRequestBudgetExceeded) as nothing_observed:
             core._check_provider_request_budget(300.0)
-            core._turn_budget_elapsed = lambda: 560.001
-            with pytest.raises(LLMRequestBudgetExceeded) as observed:
-                core._check_provider_request_budget(300.0)
-            assert observed.value.details["required_s"] == 40.0
-            assert observed.value.details["configured_wait_s"] == 300.0
-            core._slowest_request_s = 450.0  # a request slower than the declared wait cannot raise it
-            core._turn_budget_elapsed = lambda: 300.0
+        assert nothing_observed.value.details["required_s"] == 300.0
+        core._slowest_request_s = 40.0
+        core._check_provider_request_budget(300.0)
+        core._turn_budget_elapsed = lambda: 560.001
+        with pytest.raises(LLMRequestBudgetExceeded) as observed:
             core._check_provider_request_budget(300.0)
-        finally:
-            core._end()
-        core._begin(AgentRunBudget(timeout_s=600, max_steps=8))
-        try:
-            assert core._slowest_request_s == 0.0
-        finally:
-            core._end()
-    asyncio.run(scenario())
+        assert observed.value.details["required_s"] == 40.0
+        assert observed.value.details["configured_wait_s"] == 300.0
+        core._slowest_request_s = 450.0  # a request slower than the declared wait cannot raise it
+        core._turn_budget_elapsed = lambda: 300.0
+        core._check_provider_request_budget(300.0)
+    finally:
+        core._end()
+    core._begin(AgentRunBudget(timeout_s=600, max_steps=8))
+    try:
+        assert core._slowest_request_s == 0.0
+    finally:
+        core._end()
 
 
 def test_a_failed_request_is_not_an_observation(tmp_path):
@@ -513,3 +519,62 @@ def test_a_failed_request_is_not_an_observation(tmp_path):
         await core.prompt("Answer.", budget={"max_steps": 2, "timeout_s": 600})
         assert adapter.requests and core._slowest_request_s == 0.0
     asyncio.run(scenario())
+
+@async_test
+async def test_only_metering_survives_turn_deadline(tmp_path, monkeypatch):
+    guard_state, _ = guard(tmp_path, monkeypatch)
+    adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url=BASE, model=MODEL, api_key="offline", timeout_s=1))
+    core, _, repo = setup(tmp_path, adapter)
+    elapsed = asyncio.Event()
+    monkeypatch.setattr(core, "_turn_budget_elapsed", lambda: 2 if elapsed.is_set() else 0)
+    seen = []
+
+    class Delayed(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"reasoning_content":"in progress"}}]}\n\n'
+            await asyncio.sleep(0.01)
+            seen.append(core.stream_progress.preview())
+            elapsed.set()
+            await core._abort_event.wait()
+            await asyncio.sleep(0.01)
+            yield b'data: {"choices":[{"delta":{"content":"discard this"},"finish_reason":"stop"}]}\n\n'
+            yield ("data: " + json.dumps({"choices": [], "usage": USAGE}) + "\n\ndata: [DONE]\n\n").encode()
+
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Delayed())
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(respond))
+    with provider_tape(tmp_path / "wire.jsonl", budget=guard_state):
+        await core.prompt("Answer.", budget={"max_steps": 8, "timeout_s": 1})
+    sent, = requests
+    assert 0 < sent["max_tokens"] <= 32 and sent["stream_options"]["include_usage"] is True
+    assert "metered_output_limit" not in sent, "Send a transport limit and keep the internal budget local"
+    assert seen == [{"reasoning": "in progress"}] and core.stream_progress is None
+    messages = [e.payload for e in repo.get_branch("session-a") if e.entry_type == "message"]
+    assert messages[-1]["error"] == "agent_timeout" and "discard this" not in str(messages)
+    events = list(core.events.replay("session-a"))
+    assert "in progress" not in str([event.payload for event in events])
+    [receipt] = [e.payload for e in events if e.event_type == "provider_step"]
+    assert receipt["usage"] == USAGE and receipt["outcome"] == "cancelled"
+    assert guard_state.state["requests"] == 1 and not guard_state.stopped and not guard_state.state["reservations"]
+
+@async_test
+async def test_metered_dispatch_keeps_full_wait_even_after_quick_replies(tmp_path, monkeypatch):
+    from workbench.agent.core_parts.budget import AgentRunBudget
+    from workbench.agent.model import LLMRequestBudgetExceeded
+
+    adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url="https://offline.invalid/v1", model="example",
+                                                   api_key="offline", timeout_s=90, stream_usage=True))
+    core, _, _ = setup(tmp_path, adapter)
+    core._begin(AgentRunBudget(timeout_s=180, max_steps=8))
+    try:
+        core._slowest_request_s = 10
+        monkeypatch.setattr(core, "_turn_budget_elapsed", lambda: 150)
+        with pytest.raises(LLMRequestBudgetExceeded) as refused:
+            core._check_provider_request_budget(90)
+        assert refused.value.details["required_s"] == 90
+    finally:
+        core._end()

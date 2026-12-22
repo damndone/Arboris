@@ -8,13 +8,13 @@ a fixed ``record_type``).
 
 from __future__ import annotations
 
-from typing import Any, Literal, NotRequired
+from typing import Literal, NotRequired
 
 from typing_extensions import TypedDict
 
-from ...agent.operations import OperationRecord
-from ...agent.proposals import ProposalRevision
-from ...agent.risk import RiskAuthorization
+from ...repository.operation_records import OperationRecord
+from ...repository.proposals import ProposalRevision
+from ...repository.risk import RiskAuthorization
 from ...code_execution import CodeExecutePreview, CodeExecuteSpecV1
 from ...data_operations import (
     DataColumnCastPreview,

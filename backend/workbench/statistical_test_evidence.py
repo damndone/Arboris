@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .data_v2 import all_finite
 from .statistical_test_values import StatisticalTestContractError
 from .statistical_test_kernels import _GroupSummary, _cohens_d_from, _evidence_result, _welch_from, _welch_t_statistics, cohens_d, eta_squared, omega_squared, one_sample_t_test, paired_t_test, posthoc_anova, variance_and_normality_tests, wilcoxon_signed_rank
 from .statistical_test_pairs import _PreparedGroups, _anova, _pairwise
@@ -44,6 +45,11 @@ def _statistics_evidence_payload(
     if dataset_sha256 is not None:
         payload["dataset_ref"] = {"dataset_sha256": dataset_sha256}
     return payload
+
+
+def _observations(series: pd.Series) -> np.ndarray | None:
+    numeric = pd.to_numeric(series, errors="coerce").dropna()
+    return None if numeric.dtype.kind == "c" else numeric.to_numpy(dtype=float)
 
 
 def _build_advanced_evidence_results(
@@ -146,7 +152,9 @@ def _build_advanced_evidence_results(
             check_cancel()
         if column not in numeric:
             continue
-        observations = pd.to_numeric(frame[column], errors="coerce").dropna().tolist()
+        observations = _observations(frame[column])
+        if observations is None:
+            continue
         try:
             result = one_sample_t_test(observations, population_mean=float(population_mean))
         except (TypeError, ValueError):
@@ -166,9 +174,9 @@ def _build_advanced_evidence_results(
         if left not in numeric or right not in numeric or left == right:
             continue
         paired = _pairwise(frame, [left, right])
-        left_values = pd.to_numeric(paired[left], errors="coerce").dropna().tolist()
-        right_values = pd.to_numeric(paired[right], errors="coerce").dropna().tolist()
-        if len(left_values) != len(right_values):
+        left_values = _observations(paired[left])
+        right_values = _observations(paired[right])
+        if left_values is None or right_values is None or len(left_values) != len(right_values):
             continue
         for test_name, test_fn in (
             ("paired_t_test", paired_t_test),
@@ -212,7 +220,7 @@ def _finite_groups(
         if check_cancel is not None:
             check_cancel()
         values = prepared.sample(index).to_numpy(dtype=float)
-        if len(values) >= 2 and bool(np.isfinite(values).all()):
+        if len(values) >= 2 and all_finite(values):
             valid_labels.append(str(label))
             arrays.append(values)
     if len(arrays) < 2:

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import deque
 from contextlib import nullcontext
 from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from .. import numeric_grounding, turn_clock
+from .. import turn_clock
 from ..model import LLMRequestBudgetExceeded, ModelStreamEvent
 from ..phases import PhaseStep, RecordedProviderError
 from ..business_identity import identity_value
-from ..tools import ToolResult
 from .budget import AgentCoreBusyError, AgentCoreContinuationError, AgentRunBudget
 
 
@@ -38,10 +38,7 @@ class CommandMixin:
         return await self._command(None, budget=budget, tool_context=tool_context, continuation=True)
 
     def _last_person_text(self):
-        for entry in reversed(self.repository.get_branch(self.session_id, payload_entry_types=frozenset({"message"}))):
-            if entry.entry_type == "message" and entry.payload.get("role") == "user":
-                return entry.payload.get("content")
-        return None
+        return self.repository.last_user_text(self.session_id)
 
     async def _command(self, text, *, budget, tool_context, continuation):
         journal = self.turn_journal
@@ -49,12 +46,9 @@ class CommandMixin:
             if self.command_check is not None:
                 self.command_check()
             self._begin(AgentRunBudget.from_value(budget), command_id=(tool_context or {}).get("command_id"))
-            # A continuation has no new text; the person's last request still sets the
-            # answer language and what a completion claim answers (off3: English notices
-            # in a Chinese task after every confirmation).
-            self._user_text = text if not continuation else self._last_person_text()
             started = False
             try:
+                self._user_text = self._last_person_text() if continuation else text
                 if continuation:
                     self._assert_continuable()
                 elif self.input_checkpoint is not None:
@@ -74,7 +68,7 @@ class CommandMixin:
             finally:
                 self._end()
 
-    async def resume(self, turn_id, *, tool_context=None):
+    async def resume(self, turn_id, *, tool_context=None, restore_tool_context=None):
         """Continue an existing command, preserving its identity and budget."""
         journal = self.turn_journal
         if journal is None:
@@ -83,6 +77,8 @@ class CommandMixin:
             if self.command_check is not None:
                 self.command_check()
             record = journal.store.get(turn_id)
+            if restore_tool_context is not None:
+                tool_context = restore_tool_context(record)
             self._begin(AgentRunBudget.from_value(record.budget), command_id=record.command_id)
             try:
                 state, exhausted, cancelled = journal.recover(self, turn_id, guard)
@@ -137,21 +133,31 @@ class CommandMixin:
                     journal.interrupted(self)
                 raise
             finally:
-                self._resume_assistant = None
-                self._resume_repair = None
-                self._resume_input = None
+                self._end()
+
+    async def end_turn(self, turn_id):
+        """End an unfinished turn as failed without rerunning anything (the person's choice)."""
+        journal = self.turn_journal
+        if journal is None:
+            raise AgentCoreContinuationError("ending a turn requires a durable turn journal")
+        with journal.ownership() as guard:
+            record = journal.store.get(turn_id)
+            before = self.repository.get_metadata(self.session_id).get("status")
+            self._begin(AgentRunBudget.from_value(record.budget), command_id=record.command_id)
+            try:
+                return journal.end_unfinished(self, turn_id, guard)
+            except BaseException:
+                self._final_status = "interrupted" if journal.store.get(turn_id).status == "interrupted" else before
+                raise
+            finally:
                 self._end()
 
     async def abort(self) -> None:
         if self.phase == "idle":
             return
-        self._abort_requested = True
+        self._request_stop()
         if self.turn_journal and self.turn_journal.record:
             self.turn_journal.cancel()
-        if self._abort_event is not None:
-            self._abort_event.set()
-        if self._active_tool_task is not None and not self._active_tool_task.done():
-            self._active_tool_task.cancel()
 
     async def steer(self, text: str) -> None:
         if self.phase == "idle":
@@ -186,61 +192,78 @@ class CommandMixin:
         # unlike model arguments; share that identity with messages and events.
         if command_id is not None and (not isinstance(command_id, str) or not command_id.strip()):
             raise ValueError("command_id must be a non-empty string")
-        self.repository.update_status(self.session_id, "running")
-        self.phase = "running"
-        self._abort_requested = False
-        self._timeout_requested = False
-        self._active_command_id = identity_value(owner="agent.core.command", slot="command_id",
+        identity = identity_value(owner="agent.core.command", slot="command_id",
             inputs={"session_id": self.session_id, "command_id": command_id},
             create=lambda: command_id if command_id is not None else uuid4().hex)
+        started = asyncio.get_running_loop().time()
+        excluded = turn_clock.excluded_s()
+        self.repository.update_status(self.session_id, "running")
+        self._clear_command_result()
+        self._active_command_id = identity
         self._budget = budget
+        self._turn_started_at = started
+        self._turn_excluded_at_start = excluded
+        self.phase = "running"
+
+    def _clear_command_result(self) -> None:
+        """Keep the last question and proposal readable until the next command starts."""
+        self._user_text = None
+        self._ready_proposal: Mapping[str, Any] | None = None
+        self._ready_recheck: Mapping[str, Any] | None = None
+
+    def _reset_command(self) -> None:
+        self._active_command_id = None
+        self._abort_requested = False
+        self._timeout_requested = False
+        self._abort_event: asyncio.Event | None = None
+        self._active_tool_task: asyncio.Task[Any] | None = None
+        self._steer_queue: deque[str] = deque()
+        self._follow_up_queue: deque[str] = deque()
+        self._budget = AgentRunBudget()
         self._steps_used = 0
         self._slowest_request_s = 0.0
-        self._turn_started_at = asyncio.get_running_loop().time()
-        self._turn_excluded_at_start = turn_clock.excluded_s()
+        self._turn_started_at = 0.0
+        self._turn_excluded_at_start = 0.0
         self._standalone_phase = False
         self._phase_completed = False
         self._phase_result = None
+        self._core_phase = None
+        self._phase_messages = []
         self._overflow_retried = False
         self._argument_corrected = False
         self._final_status = None
         self._last_tool_call_fingerprint = None
         self._consecutive_identical_tool_calls = 0
-        self._answered_tool_calls = {}
-        # Facts for the server-written closing message (see turn_messages).
+        self._answered_tool_calls: dict[str, str] = {}
+        self._refused_tool_calls: dict[str, int] = {}
+        self._idle_steps = 0
+        self._replays_in_a_row = 0
+        self._proposals_closed = False
+        self._seen_evidence: set[str] = set()
         self._tools_used: list[str] = []
-        self._last_tool_failure: str | None = None
-        self._ready_proposal: Mapping[str, Any] | None = None
-        self._numeric_repairs_left = numeric_grounding.MAX_REPAIRS
+        self._last_tool_failure = None
+        self._durable_response = ""
+        self._resume_assistant = self._resume_repair = self._resume_input = None
+        self._active_context_fingerprint = None
+        self._finish_request(turn_ended=True)
+        self.phase = "idle"
 
     def _end(self) -> None:
-        if self.turn_end_observer is not None and self._active_command_id is not None:
-            from ..extensions import ExtensionError
+        status = self._final_status or "idle"
+        try:
+            self._cancel_active_tool()
+            if self.turn_end_observer is not None and self._active_command_id is not None:
+                from ..extensions import ExtensionError
+                try:
+                    self.turn_end_observer(self._active_command_id, status)
+                except (ExtensionError, OSError):
+                    self.events.emit(self.session_id, "extension_hook_error", {"event": "turn_end"},
+                                     command_id=self._active_command_id)
+        finally:
             try:
-                self.turn_end_observer(self._active_command_id, self._final_status or "idle")
-            except (ExtensionError, OSError):
-                self.events.emit(self.session_id, "extension_hook_error", {"event": "turn_end"},
-                                 command_id=self._active_command_id)
-        self.repository.update_status(self.session_id, self._final_status or "idle")
-        if self._active_tool_task is not None and not self._active_tool_task.done():
-            self._active_tool_task.cancel()
-        self.phase = "idle"
-        self._active_command_id = None
-        self._abort_event = None
-        self._active_tool_task = None
-        self._timeout_requested = False
-        self._budget = AgentRunBudget()
-        self._steps_used = 0
-        self._last_tool_call_fingerprint = None
-        self._consecutive_identical_tool_calls = 0
-        self._answered_tool_calls = {}
-        self._active_turn_started = False
-        self._active_request_id = None
-        self._active_message_started = False
-        self._active_context_fingerprint = None
-        self._final_status = None
-        self._core_phase = None
-        self._phase_messages = []
+                self.repository.update_status(self.session_id, status)
+            finally:
+                self._reset_command()
 
     def _assert_continuable(self) -> None:
         """Match the provider contract: continue only from user/tool results."""
@@ -308,16 +331,6 @@ class CommandMixin:
             encoded_arguments = repr(arguments)
         return f"{tool_id}\x00{encoded_arguments}"
 
-    @staticmethod
-    def _is_confirmation_ready(result: ToolResult) -> bool:
-        """Whether a tool produced a durable, user-owned review boundary."""
-
-        return (
-            result.ok
-            and isinstance(result.output, Mapping)
-            and result.output.get("requires_confirmation") is True
-        )
-
     async def _run_commands(
         self,
         text: str | None,
@@ -329,11 +342,21 @@ class CommandMixin:
         next_text = text
         next_append_user = append_user
         while next_text is not None or not next_append_user:
-            last_response = await self._run_turn(
-                next_text,
-                append_user=next_append_user,
-                tool_context=tool_context,
-            )
+            from ..completion_dictionary import answer_dictionary_turn, is_dictionary_turn
+            if next_append_user and is_dictionary_turn(self, next_text):
+                last_response = await answer_dictionary_turn(self, next_text, tool_context)
+            else:
+                from ..completion_early_dictionary import first_contrast
+                question = next_text if next_append_user else getattr(self, "_user_text", None)
+                contrast = first_contrast(self, question, after_refit=not next_append_user)
+                if contrast and "response" in contrast:
+                    last_response = await answer_dictionary_turn(self, next_text, tool_context, early=contrast)
+                else:
+                    self._probability_prefetch = (question, contrast["packet"]) if contrast else None
+                    try:
+                        last_response = await self._run_turn(next_text, append_user=next_append_user, tool_context=tool_context)
+                    finally:
+                        self._probability_prefetch = None
             if self._abort_requested:
                 break
             if self._steer_queue:
@@ -401,20 +424,25 @@ class CommandMixin:
         wait_s = getattr(self.adapter, "request_wait_s", 0.0)
         return min(wait_s, provider_timeout_s) if provider_timeout_s is not None else wait_s
 
+    def _remaining_turn_budget(self):
+        timeout = self._budget.timeout_s
+        return timeout - self._turn_budget_elapsed() if timeout is not None else None
+
     def _check_provider_request_budget(self, wait_s: float) -> None:
         """Read the existing Core clock; equality is admitted without a hidden margin.
 
         The configured wait is the longest a provider may queue, not what a request takes: on a
         300 s wait it closed the second half of every 600 s turn. Once a request has completed in
-        this turn, the slowest one is the requirement. In the recorded turn of 183, 103 and 105 s
-        requests, the fourth (161 s) fits its 209 remaining seconds and the fifth does not. A turn
-        with nothing observed, a resumed one included, keeps the configured wait.
+        this turn, unmetered requests may use the slowest observed request. A dispatch that
+        must collect a final receipt keeps its entire configured wait even after a fast call.
+        A resumed turn starts without observations.
         """
-        if self._budget.timeout_s is None or not wait_s:
+        remaining = self._remaining_turn_budget() if wait_s else None
+        if remaining is None:
             return
         observed = getattr(self, "_slowest_request_s", 0.0)
-        required = min(wait_s, observed) if observed > 0 else wait_s
-        remaining = self._budget.timeout_s - self._turn_budget_elapsed()
+        receipt_required = getattr(getattr(self.adapter, "config", None), "requires_stream_usage", False)
+        required = min(wait_s, observed) if observed > 0 and not receipt_required else wait_s
         if remaining < required:
             raise LLMRequestBudgetExceeded(remaining_s=max(0.0, remaining), required_s=required,
                                            timeout_s=self._budget.timeout_s, configured_wait_s=wait_s)

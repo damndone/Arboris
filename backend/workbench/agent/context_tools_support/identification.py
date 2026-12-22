@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ..bounds import head
 from .requests import _MAX_PUBLIC_MODEL_PREDICTORS
 
 
@@ -33,24 +34,30 @@ _NOT_IDENTIFIED_NOTE = (
 )
 
 
-def _omitted_terms(result: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Terms the fit omitted, Stata's way, because they add nothing to the terms before them."""
+def _omitted_terms(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Terms the fit omitted, Stata's way, because they add nothing to the terms before them.
+
+    Returned as the fields to merge into a coefficient reading: ``omitted_terms`` when there are
+    any, and ``omitted_terms_not_listed`` when more were omitted than the reading lists.
+    """
     omitted = result.get("omitted_terms")
     if not isinstance(omitted, list):
-        return []
+        return {}
     reasons = {
         "zero_variance": "constant on the analysis rows",
         "perfect_collinearity": "an exact combination of the terms before it on the analysis rows",
     }
-    return [
+    listed, unlisted = head((entry for entry in omitted if isinstance(entry, dict)), _MAX_PUBLIC_MODEL_PREDICTORS)
+    terms = [
         {
             "variable": entry.get("variable"),
             "term": entry.get("term"),
             "reason": f"omitted: {reasons.get(entry.get('reason'), 'not identified')}; it has no estimate",
         }
-        for entry in omitted[:_MAX_PUBLIC_MODEL_PREDICTORS]
-        if isinstance(entry, dict)
+        for entry in listed
     ]
+    return {**({"omitted_terms": terms} if terms else {}),
+            **({"omitted_terms_not_listed": unlisted} if unlisted else {})}
 
 
 def _identification_fields(result: Mapping[str, Any], term: str, coefficient: Mapping[str, Any]) -> dict[str, Any]:

@@ -67,6 +67,32 @@ def test_nested_panel_ols_covariance_is_bound_and_used(tmp_path):
     assert model["covariance"] == "clustered"
 
 
+@pytest.mark.parametrize("options", [{}, {"covariance": "clustered"}])
+def test_submitted_panel_records_the_covariance_used_by_the_estimator(tmp_path, options):
+    from test_v192_engine_versions import _rerun
+    from workbench.events import get_event_manager
+    from workbench.services.run_service import _submit_run
+
+    root = create_project(tmp_path, "demo").root
+    form = dict(y="profit", x="rnd", model_type="panel_ols", entity_col="firm", time_col="yr",
+                covariance="robust" if options else "", model_options=options)
+    events = get_event_manager()
+    assert events.try_acquire_slot()
+    run = _submit_run(root, form=form, upload_bytes=_panel_frame().to_csv(index=False).encode(),
+                      upload_filename="data.csv", started_at="2026-12-19T00:00:00Z")
+    events.executor.submit(int, 0).result(timeout=30)
+    path = root / "runs" / run["run_id"]
+    inputs = read_json(path / "run_inputs.json")
+    fitted = read_json(path / "model_results/panel_ols_1.json")
+    assert fitted["covariance"] == "clustered"
+    assert inputs["contract_summary"]["covariance_explicit"] is bool(options)
+    for key in ("form", "executable_payload", "contract_summary"):
+        assert inputs[key]["covariance"] == fitted["covariance"], "Resolve the declared model options before persisting a run"
+
+    rerun = read_json(_rerun(path, {}) / "run_inputs.json")
+    assert rerun["contract_summary"] == inputs["contract_summary"], "Keep implicit choices implicit on rerun"
+
+
 def test_default_covariance_runs(tmp_path):
     run_root, result = _run(
         tmp_path, mode="auto", y="profit", x=["rnd"],

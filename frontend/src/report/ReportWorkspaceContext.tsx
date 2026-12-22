@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useAgentEnabled } from "../workbench/featureFlags";
 import { useForest } from "../workbench/ForestContext";
 import { useWorkbenchOptional } from "../workbench/WorkbenchStateProvider";
 import { REPORT_REVIEW_TAB_ID } from "../workbench/state/tabsSchema";
@@ -42,6 +43,7 @@ import {
   loadReportHistory,
   makeRecordId,
   saveReportRecord,
+  useReportScope,
   type ReportRecord,
 } from "./reportHistory";
 import {
@@ -270,12 +272,9 @@ export function ReportWorkspaceProvider({
     || wb.state.view === undefined
     || wb.state.view === "report"
     || wb.state.activeTabId === REPORT_REVIEW_TAB_ID;
-  const activeRunIdRef = useRef(activeRunId);
-  activeRunIdRef.current = activeRunId;
-  const projectRootRef = useRef(projectRoot);
-  projectRootRef.current = projectRoot;
-  const reportWorkspaceEverRequestedRef = useRef(false);
-  if (reportWorkspaceRequested) reportWorkspaceEverRequestedRef.current = true;
+  const agentEnabled = useAgentEnabled();
+  const scope = useReportScope(projectRoot, activeRunId);
+  const historyRequest = useRef(0);
   const reportInteractionRef = useRef(0);
   const markReportInteraction = () => {
     reportInteractionRef.current += 1;
@@ -293,7 +292,7 @@ export function ReportWorkspaceProvider({
   const [error, setError] = useState<string | null>(null);
   const [reportLoadError, setReportLoadError] = useState<string | null>(null);
   const [postEstimationLoadError, setPostEstimationLoadError] = useState<string | null>(null);
-  const [generatingRunId, setGeneratingRunId] = useState<string | null>(null);
+  const [generatingScope, setGeneratingScope] = useState<typeof scope | null>(null);
   const [exporting, setExporting] = useState(false);
   const [resultTableExporting, setResultTableExporting] = useState(false);
   const [reportFigures, setReportFigures] = useState<ReportFigure[]>([]);
@@ -305,9 +304,30 @@ export function ReportWorkspaceProvider({
   const [modelResults, setModelResults] = useState<ModelResult[]>([]);
   const [familyEvidence, setFamilyEvidence] = useState<Record<string, unknown> | null>(null);
   const [familyEvidenceArtifacts, setFamilyEvidenceArtifacts] = useState<Record<string, unknown>>({});
+  const [selectionScope, setSelectionScope] = useState(scope);
+  if (selectionScope !== scope) {
+    setSelectionScope(scope);
+    setCurrent(null);
+    setHistory([]);
+    setEditing(false);
+    setInstruction("");
+    setRevisionInstruction("");
+    setEditorText("");
+    setExcludedIds(new Set());
+    setError(null);
+    setReportLoadError(null);
+    setPostEstimation([]);
+    setPredictionEvidence(null);
+    setModelResults([]);
+    setFamilyEvidence(null);
+    setReportFigures([]);
+    setFamilyEvidenceArtifacts({});
+    setTimeSeriesArtifacts({});
+  }
+  const evidenceRequested = reportWorkspaceRequested && (agentEnabled || current !== null);
 
   useEffect(() => {
-    if (!reportWorkspaceRequested) return undefined;
+    if (!evidenceRequested) return undefined;
     const runId = activeRunId;
     if (!runId || !projectRoot) {
       setPostEstimation([]);
@@ -344,7 +364,7 @@ export function ReportWorkspaceProvider({
     return () => {
       cancelled = true;
     };
-  }, [activeRunId, projectRoot, reportWorkspaceRequested]);
+  }, [activeRunId, projectRoot, evidenceRequested]);
 
   useEffect(() => {
     setEditing(false);
@@ -362,46 +382,6 @@ export function ReportWorkspaceProvider({
   }, [activeRunId, current?.id, reportFigures]);
 
   useEffect(() => {
-    if (!reportWorkspaceRequested) return undefined;
-    const runId = activeRunId;
-    if (!runId || !projectRoot) {
-      setFamilyEvidenceArtifacts({});
-      return;
-    }
-    let cancelled = false;
-    setFamilyEvidenceArtifacts({});
-    const familyArtifactIds = new Set([
-      "diagnostics_ordinal_logit_1",
-      "diagnostics_multinomial_logit_1",
-      "survival_evidence",
-    ]);
-    void fetchRunArtifacts(projectRoot, runId)
-      .then(async (response) => {
-        const items = response.groups
-          .flatMap((group) => group.items)
-          .filter((item) => familyArtifactIds.has(item.artifact_id));
-        const loaded = await Promise.all(items.map(async (item) => {
-          try {
-            return [item.artifact_id, await fetchArtifactJson(projectRoot, runId, item.artifact_id)] as const;
-          } catch {
-            return null;
-          }
-        }));
-        if (!cancelled) {
-          setFamilyEvidenceArtifacts(
-            Object.fromEntries(loaded.filter((entry): entry is readonly [string, unknown] => entry !== null)),
-          );
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setFamilyEvidenceArtifacts({});
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeRunId, projectRoot, reportWorkspaceRequested]);
-
-  useEffect(() => {
     if (!reportWorkspaceRequested) return;
     const stored = loadReportHistory(historyRoot);
     const scoped = reportsForRun(stored, activeRunId);
@@ -416,99 +396,82 @@ export function ReportWorkspaceProvider({
       setReportLoadError(null);
       return;
     }
-    let cancelled = false;
-    const interactionAtRequest = reportInteractionRef.current;
+    const request = ++historyRequest.current;
+    const interaction = reportInteractionRef.current;
+    const fresh = () => scope.isActive() && historyRequest.current === request && reportInteractionRef.current === interaction;
     setReportLoadError(null);
     void fetchAiReports({ projectRoot, runId })
       .then((records) => {
-        if (
-          cancelled
-          || reportInteractionRef.current !== interactionAtRequest
-          || activeRunIdRef.current !== runId
-          || projectRootRef.current !== projectRoot
-          || records.length === 0
-        ) return;
+        if (!fresh() || records.length === 0) return;
         const durable = reportsForRun(records as unknown as ReportRecord[], runId);
+        if (!durable.length) return;
         setHistory(durable);
-        setCurrent(durable[0] ?? null);
+        setCurrent(durable[0]);
       })
       .catch((err) => {
-        if (cancelled || activeRunIdRef.current !== runId || projectRootRef.current !== projectRoot) return;
+        if (!fresh()) return;
         const message = err instanceof Error ? err.message : "The report could not be loaded";
         setReportLoadError(`Report failed to load: ${message}`);
       });
-    return () => {
-      // A floating review remains mounted after the user leaves Report. Let a
-      // request that already started finish, while the run/root guards above
-      // prevent stale data from crossing project or run boundaries.
-      if (!reportWorkspaceEverRequestedRef.current) cancelled = true;
-    };
-  }, [activeRunId, projectRoot, reportWorkspaceRequested]);
+  }, [activeRunId, projectRoot, reportWorkspaceRequested, scope]);
 
   useEffect(() => {
-    if (!reportWorkspaceRequested) return undefined;
     const runId = activeRunId;
-    if (!runId || !projectRoot) {
-      setReportFigures([]);
-      setTimeSeriesArtifacts({});
-      setFigureContextLoading(false);
-      setFigureInventoryError(null);
-      return;
-    }
+    if (!evidenceRequested || !runId || !projectRoot) return;
     let cancelled = false;
     setFigureContextLoading(true);
     setFigureInventoryError(null);
+    const familyArtifactIds = new Set([
+      "diagnostics_ordinal_logit_1",
+      "diagnostics_multinomial_logit_1",
+      "survival_evidence",
+    ]);
     void fetchRunArtifacts(projectRoot, runId)
       .then(async (response) => {
+        if (cancelled) return;
         const allItems = response.groups.flatMap((group) => group.items);
-        const items = allItems.filter((item) => item.artifact_type === "figure");
-        const timeSeriesItems = allItems.filter((item) => REPORT_TIME_SERIES_ARTIFACT_IDS.has(item.artifact_id));
-        const [resolved, resolvedTimeSeries] = await Promise.all([
-          Promise.all(items.map(async (item) => {
+        const figures = allItems.filter((item) => item.artifact_type === "figure");
+        const loadArtifacts = async (ids: Set<string>) => {
+          const entries = await Promise.all(allItems.filter((item) => ids.has(item.artifact_id)).map(async ({ artifact_id }) => {
             try {
-              const context = await fetchFigureAiContext(projectRoot, runId, item.artifact_id);
-              return {
-                artifact_id: item.artifact_id,
-                chart_type: context.figure.chart_type,
-                path: context.figure.path ?? undefined,
-                source: context.source,
-              } satisfies ReportFigure;
-            } catch {
-              return {
-                artifact_id: item.artifact_id,
-                chart_type: item.artifact_id,
-                source: null,
-              } satisfies ReportFigure;
-            }
-          })),
-          Promise.all(timeSeriesItems.map(async (item) => {
-            try {
-              const value = await fetchArtifactJson(projectRoot, runId, item.artifact_id);
-              return [item.artifact_id, value] as const;
+              return [artifact_id, await fetchArtifactJson(projectRoot, runId, artifact_id)] as const;
             } catch {
               return null;
             }
+          }));
+          return Object.fromEntries(entries.filter((entry) => entry !== null));
+        };
+        const [resolved, timeSeries, family] = await Promise.all([
+          Promise.all(figures.map(async ({ artifact_id }): Promise<ReportFigure> => {
+            try {
+              const { figure, source } = await fetchFigureAiContext(projectRoot, runId, artifact_id);
+              return { artifact_id, chart_type: figure.chart_type, path: figure.path ?? undefined, source };
+            } catch {
+              return { artifact_id, chart_type: artifact_id, source: null };
+            }
           })),
+          loadArtifacts(REPORT_TIME_SERIES_ARTIFACT_IDS),
+          loadArtifacts(familyArtifactIds),
         ]);
         if (!cancelled) {
           setReportFigures(resolved);
-          setTimeSeriesArtifacts(Object.fromEntries(resolvedTimeSeries.filter((item) => item !== null)));
+          setTimeSeriesArtifacts(timeSeries);
+          setFamilyEvidenceArtifacts(family);
         }
       })
       .catch(() => {
         if (!cancelled) {
           setReportFigures([]);
           setTimeSeriesArtifacts({});
+          setFamilyEvidenceArtifacts({});
           setFigureInventoryError("Unable to load the run figure inventory; report generation is disabled.");
         }
       })
       .finally(() => {
         if (!cancelled) setFigureContextLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeRunId, projectRoot, reportWorkspaceRequested]);
+    return () => { cancelled = true; };
+  }, [activeRunId, projectRoot, evidenceRequested]);
 
   const table = useMemo<FactTable | null>(() => {
     if (!forest || !forest.activeRunId) return null;
@@ -678,7 +641,7 @@ export function ReportWorkspaceProvider({
   };
 
   async function handleGenerate(options: ReportGenerationOptions = {}): Promise<boolean> {
-    if (!table) return false;
+    if (!agentEnabled || !table || !scope.isActive()) return false;
     const evidence = options.evidence ?? {
       facts: allFacts.map(cloneFact),
       scope: {
@@ -705,7 +668,7 @@ export function ReportWorkspaceProvider({
       || DEFAULT_REPORT_INSTRUCTION;
     const recordInstruction = options.recordInstruction?.trim() || normalizedInstruction;
     markReportInteraction();
-    setGeneratingRunId(runId);
+    setGeneratingScope(scope);
     setError(null);
     try {
       const response = await generateReportRequest({
@@ -718,7 +681,7 @@ export function ReportWorkspaceProvider({
         requiredCapabilities,
         capabilityManifest,
         excludedFactIds: evidence.excludedFactIds,
-        projectRoot: projectRootRef.current,
+        projectRoot,
       });
       const baseRecord: ReportRecord = {
         id: makeRecordId(),
@@ -768,12 +731,7 @@ export function ReportWorkspaceProvider({
       if (projectRoot) {
         persistedRecord = { ...record, ...(await saveAiReport({ projectRoot, runId, record })) };
       }
-      if (activeRunIdRef.current === runId) {
-        setCurrent(persistedRecord);
-        setHistory(reportsForRun(saveReportRecord(historyRoot, persistedRecord), runId));
-      } else {
-        saveReportRecord(historyRoot, persistedRecord);
-      }
+      showSavedReport(persistedRecord);
       appendAiActivity(historyRoot, {
         kind: "report_generate",
         id: makeActivityId(),
@@ -800,15 +758,13 @@ export function ReportWorkspaceProvider({
         status: "error",
         error: failure.length <= 500 ? failure : `${failure.slice(0, 499)}…`,
       });
-      if (activeRunIdRef.current === runId && !options.preserveCurrentOnError) {
-        setCurrent(null);
-        setError(failure);
-      } else if (activeRunIdRef.current === runId) {
+      if (scope.isActive()) {
+        if (!options.preserveCurrentOnError) setCurrent(null);
         setError(failure);
       }
       return false;
     } finally {
-      setGeneratingRunId((currentRunId) => currentRunId === runId ? null : currentRunId);
+      setGeneratingScope((pending) => pending === scope ? null : pending);
     }
   }
 
@@ -832,7 +788,7 @@ export function ReportWorkspaceProvider({
       preserveCurrentOnError: true,
       evidence: currentEvidence,
     });
-    if (succeeded) setRevisionInstruction("");
+    if (succeeded && scope.isActive()) setRevisionInstruction("");
   }
 
   async function handleExport(format: "html" | "docx" | "tex" | "pdf-print"): Promise<void> {
@@ -904,6 +860,13 @@ export function ReportWorkspaceProvider({
     setCurrent(null);
   }
 
+  function showSavedReport(record: ReportRecord) {
+    const records = saveReportRecord(historyRoot, record);
+    if (!scope.isActive() || record.scope.run_id !== activeRunId) return;
+    setCurrent(record);
+    setHistory(reportsForRun(records, activeRunId));
+  }
+
   async function saveRevision(): Promise<void> {
     if (!current) return;
     setError(null);
@@ -921,12 +884,11 @@ export function ReportWorkspaceProvider({
       if (projectRoot) {
         persistedRecord = { ...record, ...(await saveAiReport({ projectRoot, runId: record.scope.run_id, record })) };
       }
-      setCurrent(persistedRecord);
-      setHistory(reportsForRun(saveReportRecord(historyRoot, persistedRecord), persistedRecord.scope.run_id));
+      showSavedReport(persistedRecord);
       writeEditDraft(historyRoot, current.id, null);
-      setEditing(false);
+      if (scope.isActive()) setEditing(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Report revision could not be saved");
+      if (scope.isActive()) setError(err instanceof Error ? err.message : "Report revision could not be saved");
     }
   }
 
@@ -935,8 +897,7 @@ export function ReportWorkspaceProvider({
     const revision = editReportRevision(current?.revision ?? createReportRevision(current ?? record), record.text);
     const restored: ReportRecord = { ...record, id: makeRecordId(), generatedAt: new Date().toISOString(), revision };
     const persisted = projectRoot ? { ...restored, ...(await saveAiReport({ projectRoot, runId: record.scope.run_id, record: restored })) } : restored;
-    setCurrent(persisted);
-    setHistory(reportsForRun(saveReportRecord(historyRoot, persisted), persisted.scope.run_id));
+    showSavedReport(persisted);
   }
 
   const currentFactsById = new Map((current?.facts ?? allFacts).map((fact) => [fact.id, fact]));
@@ -962,8 +923,8 @@ export function ReportWorkspaceProvider({
     error,
     reportLoadError,
     postEstimationLoadError,
-    generating: generatingRunId === activeRunId,
-    generatingRunId,
+    generating: generatingScope === scope,
+    generatingRunId: generatingScope?.runId ?? null,
     exporting,
     resultTableExporting,
     figureContextLoading,

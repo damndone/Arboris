@@ -1,3 +1,7 @@
+import {
+  clickButton, clickByTestId, expectContent, expectDisabledButton, expectNoTestId,
+  expectTestId, findByTestId, getButton, getByTestId, queryByTestId,
+} from "../../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,11 +97,9 @@ describe("AskAISection", () => {
     const seed = makeOwnerResolutionSeedFixture();
     renderAskAISection(seed.activeHeadRunId);
 
-    expect(screen.getByTestId("ask-ai-section")).toBeInTheDocument();
+    expectTestId("ask-ai-section");
     await waitFor(() => {
-      expect(screen.getByTestId("llm-provider-badge")).toHaveTextContent(
-        "deepseek-v4-flash",
-      );
+      expectContent("llm-provider-badge", "deepseek-v4-flash");
     });
   });
 
@@ -106,7 +108,7 @@ describe("AskAISection", () => {
     const seed = makeOwnerResolutionSeedFixture();
     renderAskAISection(seed.activeHeadRunId);
 
-    expect(screen.queryByTestId("ask-ai-section")).not.toBeInTheDocument();
+    expect(queryByTestId("ask-ai-section")).not.toBeInTheDocument();
   });
 
   it("renders the context summary beside the preview when context resolves", async () => {
@@ -114,15 +116,15 @@ describe("AskAISection", () => {
     renderAskAISection(seed.activeHeadRunId);
 
     expect(
-      screen.getByRole("button", { name: "Ask AI about this node" }),
+      getButton("Ask AI about this node"),
     ).toBeEnabled();
-    const preview = screen.getByTestId("ask-ai-context-preview");
+    const preview = getByTestId("ask-ai-context-preview");
     const packet = JSON.parse(preview.textContent ?? "{}");
     expect(packet.packet_version).toBe("ask-ai-context/v1");
     expect(packet.packet_scope.scope_type).toBe("selected_node");
     expect(packet.context_visibility_notice.full_datasets_included).toBe(false);
 
-    const summary = screen.getByTestId("llm-context-summary");
+    const summary = getByTestId("llm-context-summary");
     expect(summary).not.toHaveAttribute("open");
     expect(summary).toHaveTextContent("Packet version: ask-ai-context/v1");
     expect(summary).toHaveTextContent("Preview budget: 8,000 characters");
@@ -139,19 +141,19 @@ describe("AskAISection", () => {
     const seed = makeOwnerResolutionSeedFixture();
     renderAskAISection(seed.activeHeadRunId);
 
-    fireEvent.click(screen.getByRole("button", { name: "Ask AI about this node" }));
-    expect(screen.getByTestId("ask-ai-elapsed")).toHaveTextContent("Working · 0s");
+    clickButton("Ask AI about this node");
+    expectContent("ask-ai-elapsed", "Working · 0s");
 
     await act(async () => {
       vi.advanceTimersByTime(3_000);
     });
-    expect(screen.getByTestId("ask-ai-elapsed")).toHaveTextContent("Working · 3s");
+    expectContent("ask-ai-elapsed", "Working · 3s");
 
     await act(async () => {
       deferred.resolve(chatReplyFixture({ text: "completed" }));
       await deferred.promise;
     });
-    expect(screen.queryByTestId("ask-ai-elapsed")).toBeNull();
+    expectNoTestId("ask-ai-elapsed");
     vi.useRealTimers();
   });
 
@@ -161,23 +163,19 @@ describe("AskAISection", () => {
     const seed = makeOwnerResolutionSeedFixture();
     const { rerenderWithActiveRunId } = renderAskAISection(seed.activeHeadRunId);
 
-    fireEvent.click(screen.getByRole("button", { name: "Ask AI about this node" }));
+    clickButton("Ask AI about this node");
     expect(vi.mocked(askAiForNode)).toHaveBeenCalledTimes(1);
 
     rerenderWithActiveRunId("run_not_owner");
-    expect(screen.getByTestId("resolver-failure-state")).toHaveTextContent(
-      "ambiguous_owner_run",
-    );
+    expectContent("resolver-failure-state", "ambiguous_owner_run");
 
     await act(async () => {
       deferred.resolve(chatReplyFixture({ text: "stale answer from node A" }));
       await deferred.promise;
     });
 
-    expect(screen.queryByTestId("ask-ai-answer")).not.toBeInTheDocument();
-    expect(screen.getByTestId("resolver-failure-state")).toHaveTextContent(
-      "ambiguous_owner_run",
-    );
+    expect(queryByTestId("ask-ai-answer")).not.toBeInTheDocument();
+    expectContent("resolver-failure-state", "ambiguous_owner_run");
   });
 
   it("does not let an older response overwrite a newer answer after returning to the same context", async () => {
@@ -189,34 +187,28 @@ describe("AskAISection", () => {
     const seed = makeOwnerResolutionSeedFixture();
     const { rerenderWithActiveRunId } = renderAskAISection(seed.activeHeadRunId);
 
-    fireEvent.click(screen.getByRole("button", { name: "Ask AI about this node" }));
+    clickButton("Ask AI about this node");
     expect(vi.mocked(askAiForNode)).toHaveBeenCalledTimes(1);
 
     rerenderWithActiveRunId("run_not_owner");
-    expect(screen.getByTestId("resolver-failure-state")).toHaveTextContent(
-      "ambiguous_owner_run",
-    );
+    expectContent("resolver-failure-state", "ambiguous_owner_run");
 
     rerenderWithActiveRunId(seed.activeHeadRunId);
-    fireEvent.click(screen.getByRole("button", { name: "Ask AI about this node" }));
+    clickButton("Ask AI about this node");
     expect(vi.mocked(askAiForNode)).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       fresh.resolve(chatReplyFixture({ text: "fresh answer from node A" }));
       await fresh.promise;
     });
-    expect(screen.getByTestId("ask-ai-answer")).toHaveTextContent(
-      "fresh answer from node A",
-    );
+    expectContent("ask-ai-answer", "fresh answer from node A");
 
     await act(async () => {
       stale.resolve(chatReplyFixture({ text: "stale answer from node A" }));
       await stale.promise;
     });
 
-    expect(screen.getByTestId("ask-ai-answer")).toHaveTextContent(
-      "fresh answer from node A",
-    );
+    expectContent("ask-ai-answer", "fresh answer from node A");
   });
 
   it("renders model JSON-looking response as text, not as an action", async () => {
@@ -226,11 +218,11 @@ describe("AskAISection", () => {
     const seed = makeOwnerResolutionSeedFixture();
     renderAskAISection(seed.activeHeadRunId);
 
-    fireEvent.click(screen.getByRole("button", { name: "Ask AI about this node" }));
+    clickButton("Ask AI about this node");
 
-    const answer = await screen.findByTestId("ask-ai-answer");
+    const answer = await findByTestId("ask-ai-answer");
     expect(answer).toHaveTextContent('{"operation":"rerun","owner_run_id":"run_a"}');
-    expect(screen.queryByTestId("ask-ai-executable-action")).not.toBeInTheDocument();
+    expect(queryByTestId("ask-ai-executable-action")).not.toBeInTheDocument();
   });
 
   it("adds backend-owned source and compare facts to a rerun child packet", async () => {
@@ -289,20 +281,18 @@ describe("AskAISection", () => {
 
     });
 
-    expect(
-      screen.getByRole("button", { name: "Ask AI about this node" }),
-    ).toBeDisabled();
+    expectDisabledButton("Ask AI about this node");
 
     await waitFor(() => {
       expect(fetchAnalysisLoopPackets).toHaveBeenCalledWith("/p", "run_c");
     });
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Ask AI about this node" }),
+        getButton("Ask AI about this node"),
       ).toBeEnabled();
     });
     vi.mocked(askAiForNode).mockResolvedValueOnce(chatReplyFixture({ text: "grounded" }));
-    fireEvent.click(screen.getByRole("button", { name: "Ask AI about this node" }));
+    clickButton("Ask AI about this node");
 
     await waitFor(() => expect(askAiForNode).toHaveBeenCalledTimes(1));
     const packet = vi.mocked(askAiForNode).mock.calls[0][0] as Record<string, any>;
@@ -318,28 +308,20 @@ describe("AskAISection", () => {
   it("shows resolver failure and omits packet preview when context cannot resolve", async () => {
     renderAskAISection("run_not_owner");
 
-    expect(screen.getByTestId("resolver-failure-state")).toHaveTextContent(
-      "ambiguous_owner_run",
-    );
-    expect(screen.queryByTestId("ask-ai-context-preview")).not.toBeInTheDocument();
+    expectContent("resolver-failure-state", "ambiguous_owner_run");
+    expect(queryByTestId("ask-ai-context-preview")).not.toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByTestId("llm-provider-badge")).toHaveTextContent(
-        "deepseek-v4-flash",
-      );
+      expectContent("llm-provider-badge", "deepseek-v4-flash");
     });
   });
 
   it("does not call Ask AI when resolver fails", async () => {
     renderAskAISection("run_not_owner");
 
-    expect(screen.getByTestId("resolver-failure-state")).toHaveTextContent(
-      "ambiguous_owner_run",
-    );
+    expectContent("resolver-failure-state", "ambiguous_owner_run");
     expect(vi.mocked(askAiForNode)).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(screen.getByTestId("llm-provider-badge")).toHaveTextContent(
-        "deepseek-v4-flash",
-      );
+      expectContent("llm-provider-badge", "deepseek-v4-flash");
     });
   });
 
@@ -348,12 +330,12 @@ describe("AskAISection", () => {
     const seed = makeOwnerResolutionSeedFixture();
     renderAskAISection(seed.activeHeadRunId);
 
-    fireEvent.click(screen.getByRole("button", { name: "Ask AI about this node" }));
+    clickButton("Ask AI about this node");
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent("Ask AI failed (501)");
     });
-    expect(screen.getByTestId("ask-ai-context-preview")).toBeInTheDocument();
+    expectTestId("ask-ai-context-preview");
   });
 
   it("renders per-artifact Explain buttons that fire a focused question (A3)", async () => {
@@ -363,12 +345,10 @@ describe("AskAISection", () => {
       node.artifacts = [{ name: "data_profile.json" }] as never;
     });
 
-    fireEvent.click(screen.getByTestId("ask-ai-explain-data_profile.json"));
+    clickByTestId("ask-ai-explain-data_profile.json");
 
     await waitFor(() => {
-      expect(screen.getByTestId("ask-ai-answer")).toHaveTextContent(
-        "profile explained",
-      );
+      expectContent("ask-ai-answer", "profile explained");
     });
     const calls = vi.mocked(askAiForNode).mock.calls;
     expect(calls[calls.length - 1][1]).toContain('"data_profile.json"');
@@ -385,25 +365,23 @@ describe("AskAISection", () => {
       ] as never;
     });
 
-    expect(screen.getByTestId("ask-ai-artifact-count")).toHaveTextContent("4 total");
-    expect(screen.getByTestId("ask-ai-artifact-category-data")).toHaveTextContent("1 data");
-    expect(screen.getByTestId("ask-ai-artifact-category-tables")).toHaveTextContent("1 table");
-    expect(screen.getByTestId("ask-ai-artifact-category-analysis")).toHaveTextContent("2 analysis");
-    expect(screen.getByTestId("ask-ai-explain-data_profile.json")).toBeInTheDocument();
-    expect(screen.queryByTestId("ask-ai-explain-statistical_exploration_summary.json")).not.toBeInTheDocument();
+    expectContent("ask-ai-artifact-count", "4 total");
+    expectContent("ask-ai-artifact-category-data", "1 data");
+    expectContent("ask-ai-artifact-category-tables", "1 table");
+    expectContent("ask-ai-artifact-category-analysis", "2 analysis");
+    expectTestId("ask-ai-explain-data_profile.json");
+    expect(queryByTestId("ask-ai-explain-statistical_exploration_summary.json")).not.toBeInTheDocument();
 
-    const toggle = screen.getByTestId("ask-ai-artifacts-toggle");
+    const toggle = getByTestId("ask-ai-artifacts-toggle");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
 
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByTestId("ask-ai-explain-statistical_exploration_summary.json")).toBeInTheDocument();
-    expect(screen.getByTestId("ask-ai-explain-statistical_exploration_corr.xlsx")).toBeInTheDocument();
-    expect(screen.getByTestId("ask-ai-explain-workflow_report.pdf")).toBeInTheDocument();
+    expectTestId("ask-ai-explain-statistical_exploration_summary.json");
+    expectTestId("ask-ai-explain-statistical_exploration_corr.xlsx");
+    expectTestId("ask-ai-explain-workflow_report.pdf");
     await waitFor(() => {
-      expect(screen.getByTestId("llm-provider-badge")).toHaveTextContent(
-        "deepseek-v4-flash",
-      );
+      expectContent("llm-provider-badge", "deepseek-v4-flash");
     });
   });
 
@@ -411,12 +389,10 @@ describe("AskAISection", () => {
     const seed = makeOwnerResolutionSeedFixture();
     renderAskAISection(seed.activeHeadRunId);
     await waitFor(() => {
-      expect(screen.getByTestId("llm-provider-badge")).toHaveTextContent(
-        "deepseek-v4-flash",
-      );
+      expectContent("llm-provider-badge", "deepseek-v4-flash");
     });
     // read-only surface: no input to change the key, key never displayed
-    expect(screen.getByTestId("llm-provider-badge").textContent).not.toContain("sk-");
+    expect(getByTestId("llm-provider-badge").textContent).not.toContain("sk-");
   });
 
   it("fetches LLM config once when packet visibility rerenders", async () => {
@@ -427,9 +403,7 @@ describe("AskAISection", () => {
     rerenderWithActiveRunId(seed.activeHeadRunId);
 
     await waitFor(() => {
-      expect(screen.getByTestId("llm-provider-badge")).toHaveTextContent(
-        "deepseek-v4-flash",
-      );
+      expectContent("llm-provider-badge", "deepseek-v4-flash");
     });
     expect(vi.mocked(fetchLlmConfig)).toHaveBeenCalledTimes(1);
   });

@@ -65,6 +65,7 @@ def test_planning_module_import_graph_has_no_cycle_or_provider_back_edge():
                     module = importlib.util.resolve_name(
                         "." * statement.level + module, "workbench.agent.planning"
                     )
+                assert module != "workbench.agent.notebook", "Import Notebook owners directly to keep the package independent"
                 assert "notebook.planning_agent" not in module
                 if module.startswith("workbench.agent.planning."):
                     dependencies.add(module)
@@ -100,6 +101,22 @@ def test_semantic_validation_uses_explicit_dependencies_without_a_provider():
             proposal_validator=None,
             artifact_types_by_capability={},
         )
+
+
+def test_notebook_does_not_load_planning_or_execution_for_an_error_import():
+    script = """
+import sys
+import workbench.agent.notebook as notebook
+from workbench.agent.notebook import NotebookNotFound
+from workbench.agent.notebook.errors import NotebookNotFound as defined
+assert NotebookNotFound is defined
+assert not any(key in sys.modules for key in ("workbench.agent.notebook.producer",
+    "workbench.agent.notebook.service", "workbench.agent.workflow"))
+assert set(notebook.__all__) <= set(dir(notebook))
+from workbench.agent.notebook import *
+assert all(globals()[name] is getattr(notebook, name) for name in notebook.__all__)
+"""
+    subprocess.run([sys.executable, "-B", "-c", script], check=True)
 
 
 @pytest.mark.parametrize("first_module", ["types", "normalize", "validation", "corrections"])

@@ -1,13 +1,11 @@
-// v1.9.0 — what any part of the workspace can ask of it: open Analyze (with
-// a search) or bring the Agent forward. Provided by WorkbenchWorkspace; absent
-// in the classic shell, where callers simply do not offer the action.
-
+import type { Operation, Target } from "../manual/manualApi";
 import { createContext, useContext } from "react";
 import type { AnalysisReplay } from "../manual/OperationsPanel";
 
 export interface WorkspaceCommands {
   analyze(search?: string, replay?: AnalysisReplay): void;
   showAgent(): void;
+  dedicated?(op: Operation, target?: Target): Promise<string | null>;
 }
 
 export const WorkspaceCommandsContext = createContext<WorkspaceCommands | null>(null);

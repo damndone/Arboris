@@ -1,15 +1,8 @@
+import { jsonResponse, runResponse } from "./apiFixtures";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { RunResultView } from "./runResult";
-
-function jsonResponse(body: unknown): Response {
-  return {
-    ok: true,
-    status: 200,
-    json: () => Promise.resolve(body),
-  } as unknown as Response;
-}
 
 const artifactPayloads: Record<string, Record<string, unknown>> = {
   "ts.report": {
@@ -63,17 +56,7 @@ beforeEach(() => {
       }));
     }
     if (path.includes("/runs/run-ts")) {
-      return Promise.resolve(jsonResponse({
-        run_id: "run-ts",
-        status: "completed",
-        mode: "auto",
-        started_at: "2026-07-20T00:00:00Z",
-        y: "value",
-        x: [],
-        lineage: [],
-        artifact_counts: {},
-        errors: { issues: [] },
-      }));
+      return Promise.resolve(jsonResponse(runResponse("run-ts", { started_at: "2026-07-20T00:00:00Z", y: "value", x: [] })));
     }
     return Promise.resolve(jsonResponse({}));
   }));

@@ -9,6 +9,8 @@ from typing import AsyncIterator
 
 import pytest
 
+from tests.workflow_fixtures import dependent_step, workflow_step
+from tests.operation_request_fixtures import tool_event, tool_request, node_target, node_conditions
 from workbench.agent.model import ModelRequest, ModelStreamEvent
 from workbench.agent.notebook.evidence import DataEvidencePackV1, EvidenceRecord, InspectionRequest
 from workbench.contracts.agent.notebook_option import ExpectedArtifact
@@ -44,7 +46,7 @@ from workbench.agent.notebook.recommendation import (
 )
 from workbench.contracts.agent.notebook_option import MemoryDefaultSource
 from workbench.agent.workflow_contracts import validate_workflow_steps
-from tests.test_notebook_support import make_project
+from tests.test_notebook_support import make_project, workflow_proposal, model_proposal
 
 
 def _context(
@@ -61,6 +63,23 @@ def _context(
         analysis_contract={"revision": 1, "target": "y"},
         available_capabilities=["time_series.ets"],
         projection_source=projection_source,
+    )
+
+
+def _profile_pack(source_id, source_ref, observations, result_hash):
+    return DataEvidencePackV1(
+        source_id=source_id,
+        records=(
+            EvidenceRecord(
+                evidence_id="evidence:profile",
+                inspection_id="profile.v1",
+                source_refs=(source_ref,),
+                protocol_version="profile/v1",
+                status="completed",
+                observations=observations,
+                result_hash=result_hash,
+            ),
+        ),
     )
 
 
@@ -85,26 +104,16 @@ def _evidence() -> DataEvidencePackV1:
 
 
 def _complete_baseline_evidence() -> DataEvidencePackV1:
+    time = _evidence().records[0]
     records = []
-    for inspection_id in ("profile.v1", "quality.v1", "time_index.v1", "sample.v1"):
-        evidence_id = "evidence:time" if inspection_id == "time_index.v1" else f"evidence:{inspection_id}"
-        result_hash = "sha256:time-result" if inspection_id == "time_index.v1" else f"sha256:{inspection_id}"
-        records.append(
-            EvidenceRecord(
-                evidence_id=evidence_id,
-                inspection_id=inspection_id,
-                source_refs=(f"{inspection_id}:run_001",),
-                protocol_version=f"{inspection_id}/v1",
-                status="completed",
-                observations=(
-                    {"columns": [{"name": "when"}, {"name": "outcome"}]}
-                    if inspection_id in {"profile.v1", "sample.v1"}
-                    else {}
-                ),
-                result_hash=result_hash,
-            )
-        )
-    return DataEvidencePackV1(source_id="run:run_001", records=tuple(records))
+    for key in ("profile", "quality", "time_index", "sample"):
+        if key == "time_index":
+            records.append(replace(time, observations={}))
+        else:
+            observed = {"columns": [{"name": "when"}, {"name": "outcome"}]} if key != "quality" else {}
+            records.append(EvidenceRecord(f"evidence:{key}.v1", f"{key}.v1", (f"{key}:run_001",),
+                                          f"{key}/v1", "completed", observed, result_hash=f"sha256:{key}.v1"))
+    return DataEvidencePackV1("run:run_001", tuple(records))
 
 
 def _submit_call(*, capability_id: str = "time_series.ets", run_id: str = "notebook:nb_plan") -> dict:
@@ -121,28 +130,14 @@ def _submit_call(*, capability_id: str = "time_series.ets", run_id: str = "noteb
                     "proposal_revision": 1,
                     "operation_id": "model.rerun",
                     "operation_version": "v1",
-                    "target": {
-                        "run_id": run_id,
-                        "node_ref": "stage:model",
-                        "node_hash": "node-hash",
-                        "forest_node_key": "forest-node-key",
-                    },
-                    "preconditions": {
-                        "context_version": "node-operation-context/v1",
-                        "context_fingerprint": "nocv1:test",
-                        "active_head_run_id": run_id,
-                        "owner_resolution": "single_candidate",
-                    },
+                    "target": node_target(run_id, "stage:model", "node-hash", "forest-node-key"),
+                    "preconditions": node_conditions(
+                        "node-operation-context/v1", "nocv1:test", run_id, "single_candidate",
+                    ),
                     "changes": {"model_options": {"model_type": "ets"}},
                 },
                 "expected_artifacts": [
-                    {
-                        "artifact_id": "ets_1",
-                        "artifact_type": "model_result",
-                        "required": True,
-                        "count": 1,
-                        "step": None,
-                    }
+                    _required("ets_1", "model_result")
                 ],
                 "evidence_refs": [
                     {"evidence_id": "evidence:time", "result_hash": "sha256:time-result", "source_refs": ["time_index:run_001"]}
@@ -165,6 +160,99 @@ def _pinned_rerun_submit_call(context) -> dict:
     return call
 
 
+def _inspect(call_id, inspection_id, target_ref, arguments, *, reason=None):
+    request = {"inspection_id": inspection_id, "target_ref": target_ref, "arguments": arguments}
+    if reason is not None:
+        request["why_needed"] = reason
+    return tool_request(call_id, "request_notebook_inspections", {"requests": [request]})
+
+
+def _submit(call_id, arguments):
+    return tool_request(call_id, "submit_notebook_option_batch", arguments)
+
+
+def _submission_correction(tmp_path, invalid):
+    adapter = ScriptedAdapter([
+        _time_index_call(), _submit("submit-invalid", invalid), _submit("submit-valid", _submit_call())
+    ])
+    result = _plan_empty_run(_ets_agent(adapter), tmp_path)
+    assert len(result.option_drafts) == 1
+    assert len(adapter.requests) == 3
+    messages = adapter.requests[2].messages
+    assert any(message.get("role") == "tool" and "rejected" in message["content"] for message in messages)
+    return messages[-1]["content"]
+
+
+def _dataset_context(tmp_path, digest):
+    return _context(make_project(tmp_path), projection_source={"kind": "dataset", "upload_sha256": digest})
+
+
+def _rerun_context(tmp_path):
+    return replace(_context(make_project(tmp_path), active_head_run_id="run_001"), bounded_lineage=[{
+        "node_id": "stage:model", "kind": "model", "node_hash": "node-hash",
+        "forest_node_key": "forest-node-key", "context_fingerprint": "nocv1:test",
+    }])
+
+
+def _required(artifact_id, artifact_type):
+    return {"artifact_id": artifact_id, "artifact_type": artifact_type, "required": True, "count": 1, "step": None}
+
+
+def _citation(evidence_id, result_hash, source_refs):
+    return {"evidence_id": evidence_id, "result_hash": result_hash, "source_refs": source_refs}
+
+
+def _column_profile(source_id, source_ref, result_hash, names):
+    return _profile_pack(source_id, source_ref, {"columns": [{"name": name} for name in names]}, result_hash)
+
+
+def _profile_option(capability, option_id, *, rationale, assumptions, proposal, digest, source,
+                    model_id=None, evidence="evidence:profile", claim=True):
+    return _submission({
+        "rank": 1,
+        "rationale": rationale,
+        "assumptions": assumptions,
+        "capability_id": capability,
+        "option_id": option_id,
+        "proposal": proposal,
+        "expected_artifacts": [_required(model_id, "model_result")] if model_id else [],
+        "evidence_refs": [_citation(evidence, digest, [source])],
+        "comparative_claims": [f"{evidence} confirms the declared source columns."] if claim else [],
+    })
+
+
+def _memory_context(context, key, *, memory_id, revision, content_hash, domain, lesson, target, match):
+    return attach_domain_memory_projection(context, {
+        "contract_version": "domain-memory-context-input/v3",
+        "retrieval_ref": f"retrieval-{key}",
+        "scope_ref": f"scope-{key}",
+        "outcome": "used",
+        "reason": "approved hint",
+        "entries": [{
+            "memory_id": memory_id,
+            "revision": revision,
+            "content_hash": content_hash,
+            "memory_kind": "project_domain_fact",
+            "domain_tags": [domain],
+            "compact_lesson": lesson,
+            "recommended_effect_kind": "assumption_check_hint",
+            "recommended_target_refs": [target],
+            "source_summary_refs": [f"summary-{key}"],
+            "match_reason": [match],
+            "apply_mode": "suggest_default",
+            "apply_mode_reason": "verifier_current",
+            "vocabulary_version": "notebook-memory-defaults-v1",
+            "source_scope_ref": f"scope-{key}",
+            "memory_source": {"memory_id": memory_id, "revision": revision},
+            "memory_authority": "non_authoritative_hint",
+        }],
+        "omissions": [],
+        "bounded": True,
+        "preference_ref": f"preference-{key}",
+        "memory_authority": "non_authoritative",
+    })
+
+
 class SequencedAdapter:
     def __init__(self, submit_args: dict) -> None:
         self.submit_args = submit_args
@@ -173,23 +261,21 @@ class SequencedAdapter:
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
         self.requests.append(request)
         if len(self.requests) == 1:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
+            yield tool_event(
+                request.request_id, "inspect-1", "request_notebook_inspections",
                 {
-                    "tool_call_id": "inspect-1",
-                    "tool_id": "request_notebook_inspections",
-                    "arguments": {
-                        "requests": [
-                            {"inspection_id": "time_index.v1", "target_ref": "run:active", "arguments": {"max_rows": 10}, "why_needed": "validate index"}
-                        ]
-                    },
+                    "requests": [
+                        {
+                            "inspection_id": "time_index.v1",
+                            "target_ref": "run:active",
+                            "arguments": {"max_rows": 10},
+                            "why_needed": "validate index",
+                        },
+                    ],
                 },
             )
         else:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {"tool_call_id": "submit-1", "tool_id": "submit_notebook_option_batch", "arguments": self.submit_args},
-            )
+            yield tool_event(request.request_id, "submit-1", "submit_notebook_option_batch", self.submit_args)
         yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
 
 
@@ -235,13 +321,36 @@ class InvalidArgumentsThenSubmitAdapter:
             return
         yield ModelStreamEvent.tool_call_delta(
             request.request_id,
-            {
-                "tool_call_id": "submit-corrected",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": self.submit_args,
-            },
+            _submit("submit-corrected", self.submit_args),
         )
         yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
+
+
+def _ets_agent(adapter):
+    return NotebookPlanningAgent(
+        adapter=adapter,
+        capability_catalog={"time_series.ets": {}},
+        inspection_executor=lambda requests, current: _evidence(),
+    )
+
+
+def _time_index_call():
+    return _inspect("inspect-valid", "time_index.v1", "run:active", {})
+
+
+def _plan_empty_run(agent, tmp_path):
+    return agent.plan(
+        context=_context(make_project(tmp_path)),
+        initial_evidence=DataEvidencePackV1("run:run_001", ()),
+    )
+
+
+def _node_preconditions(context):
+    return {
+        "context_version": "node-operation-context/v1",
+        "context_fingerprint": freshness_dependency_fingerprint(context),
+        "owner_resolution": "single_candidate",
+    }
 
 
 def test_provider_plan_runs_registered_inspection_then_submits_batch(tmp_path: Path) -> None:
@@ -318,60 +427,39 @@ def test_provider_invalid_tool_json_gets_one_bounded_contract_correction(
     assert len(adapter.requests) == 2
 
 
-def test_complete_baseline_evidence_forces_direct_typed_submission_turn(tmp_path: Path) -> None:
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "submit-first",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            }
-        ]
-    )
-
+@pytest.mark.parametrize("provider", [ScriptedAdapter, NoNamedToolChoiceAdapter])
+def test_complete_baseline_evidence_allows_submission_or_refusal_without_another_inspection(tmp_path, provider):
+    adapter = provider([_submit("submit-first", _submit_call())])
     result = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {"proposal_adapter": "model.rerun"}},
-    ).plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=_complete_baseline_evidence(),
-    )
-
-    assert len(result.option_drafts) == 1
+        adapter=adapter, capability_catalog={"time_series.ets": {"proposal_adapter": "model.rerun"}},
+    ).plan(context=_context(make_project(tmp_path)), initial_evidence=_complete_baseline_evidence())
+    assert len(result.option_drafts) == len(adapter.requests) == 1
     assert [tool["tool_id"] for tool in adapter.requests[0].tools] == [
-        "submit_notebook_option_batch",
-        "decline_notebook_plan",
+        "submit_notebook_option_batch", "decline_notebook_plan",
     ]
-    # A named submit-only choice would make it impossible for the provider to
-    # refuse an unsafe or unsupported request after baseline evidence exists.
-    assert adapter.requests[0].model_config == {}
+    assert adapter.requests[0].model_config == {}, "keep the refusal tool available"
 
 
-def test_complete_baseline_evidence_respects_provider_tool_choice_capability(tmp_path: Path) -> None:
-    adapter = NoNamedToolChoiceAdapter(
-        [
-            {
-                "tool_call_id": "submit-first",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            }
-        ]
-    )
-
-    result = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {"proposal_adapter": "model.rerun"}},
-    ).plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=_complete_baseline_evidence(),
-    )
-
-    assert len(result.option_drafts) == 1
-    assert [tool["tool_id"] for tool in adapter.requests[0].tools] == [
-        "submit_notebook_option_batch",
-        "decline_notebook_plan",
-    ]
-    assert adapter.requests[0].model_config == {}
+@pytest.mark.parametrize("reason", ["complete", "spent", "absent", "unregistered"])
+def test_planner_does_not_offer_or_echo_an_unavailable_inspection(tmp_path, reason):
+    first = [_time_index_call()] if reason == "spent" else []
+    evidence = _complete_baseline_evidence() if reason == "complete" else _evidence()
+    if first:
+        evidence = replace(evidence, records=())
+    hidden = _inspect("hidden", "profile.v1", "run:active", {})
+    adapter = ScriptedAdapter([*first, hidden, _submit("final", _submit_call())])
+    calls = []
+    agent = _ets_agent(adapter)
+    agent.max_inspection_rounds = 1
+    agent.inspection_executor = None if reason == "absent" else lambda batch, _: calls.extend(batch) or _evidence()
+    if reason == "unregistered":
+        agent.available_inspections = frozenset({"not_published"})
+    result = agent.plan(context=_context(make_project(tmp_path)), initial_evidence=evidence)
+    assert len(result.option_drafts) == 1 and len(calls) == len(first)
+    assert len(adapter.requests) == len(first) + 2
+    for request in adapter.requests[len(first):]:
+        assert [t["tool_id"] for t in request.tools] == ["submit_notebook_option_batch", "decline_notebook_plan"]
+    assert "hidden" not in str(adapter.requests[-1].messages), "do not echo calls for undeclared tools"
 
 
 def test_action_mode_publishes_and_enforces_one_checked_draft_path(tmp_path: Path) -> None:
@@ -425,98 +513,47 @@ def test_run_notebook_publishes_and_accepts_one_source_pinned_composed_workflow(
         "artifact_id": "raw_source_csv",
     }
 
-    evidence = DataEvidencePackV1(
-        source_id="run:run_source",
-        records=(
-            EvidenceRecord(
-                evidence_id="evidence:profile",
-                inspection_id="profile.v1",
-                source_refs=("profile:run_source",),
-                protocol_version="profile/v1",
-                status="completed",
-                observations={
-                    "columns": [
-                        {"name": "response"},
-                        {"name": "exposure"},
-                        {"name": "stratum"},
-                    ]
-                },
-                result_hash="sha256:profile",
-            ),
-        ),
+    evidence = _column_profile(
+        "run:run_source", "profile:run_source", "sha256:profile",
+        ["response", "exposure", "stratum"],
     )
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "Fit declared categorical and quadratic terms in one reviewable workflow.",
-            "assumptions": [],
-            "capability_id": "ols",
-            "option_id": "opt_composed",
-            "proposal": {
-                "proposal_id": "prop_composed",
-                "proposal_revision": 1,
-                "operation_id": "operation.multi_step",
-                "operation_version": "v1",
-                "target": workflow["target_exact"],
-                "preconditions": workflow["preconditions_exact"],
-                "changes": {
-                    "steps": [
+    submission = _profile_option(
+        "ols", "opt_composed",
+        rationale="Fit declared categorical and quadratic terms in one reviewable workflow.",
+        assumptions=[],
+        proposal=workflow_proposal(
+            "prop_composed", workflow["target_exact"], workflow["preconditions_exact"], [
+                workflow_step("estimate", "model.genesis", {
+                    "model_family": "ols",
+                    "covariance": "unadjusted",
+                    "branches": [
                         {
-                            "step_id": "estimate",
-                            "operation_id": "model.genesis",
-                            "spec": {
-                                "model_family": "ols",
-                                "covariance": "unadjusted",
-                                "branches": [
-                                    {
-                                        "branch_id": "linear",
-                                        "outcome": "response",
-                                        "predictors": ["exposure"],
-                                    },
-                                    {
-                                        "branch_id": "curved",
-                                        "outcome": "response",
-                                        "predictors": ["exposure"],
-                                        "categorical": ["stratum"],
-                                        "polynomials": [
-                                            {"column": "exposure", "degree": 2}
-                                        ],
-                                    }
-                                ],
-                            },
+                            "branch_id": "linear",
+                            "outcome": "response",
+                            "predictors": ["exposure"],
                         },
                         {
-                            "step_id": "test_quadratic",
-                            "operation_id": "model.joint_f_test",
-                            "depends_on": ["estimate"],
-                            "spec": {
-                                "branch_id": "curved",
-                                "term_selectors": [
-                                    {"kind": "polynomial", "column": "exposure"}
-                                ],
-                            },
-                        },
-                        {
-                            "step_id": "stationary_point",
-                            "operation_id": "model.quadratic_stationary_point",
-                            "depends_on": ["estimate"],
-                            "spec": {"branch_id": "curved", "column": "exposure"},
-                        },
-                    ]
-                },
-            },
-            "expected_artifacts": [],
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:profile",
-                    "result_hash": "sha256:profile",
-                    "source_refs": ["profile:run_source"],
-                }
+                            "branch_id": "curved",
+                            "outcome": "response",
+                            "predictors": ["exposure"],
+                            "categorical": ["stratum"],
+                            "polynomials": [
+                                {"column": "exposure", "degree": 2}
+                            ],
+                        }
+                    ],
+                }),
+                dependent_step("test_quadratic", "model.joint_f_test", ["estimate"], {
+                    "branch_id": "curved",
+                    "term_selectors": [
+                        {"kind": "polynomial", "column": "exposure"}
+                    ],
+                }),
+                dependent_step("stationary_point", "model.quadratic_stationary_point", ["estimate"],
+                    {"branch_id": "curved", "column": "exposure"}),
             ],
-            "comparative_claims": [
-                "evidence:profile confirms the declared source columns."
-            ],
-        }
+        ),
+        digest="sha256:profile", source="profile:run_source",
     )
     agent = NotebookPlanningAgent(
         adapter=TextOnlyAdapter(),
@@ -544,7 +581,7 @@ def test_run_notebook_publishes_and_accepts_one_source_pinned_composed_workflow(
 
 
 def test_composed_workflow_derives_artifacts_from_each_declared_model_family(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
     """A comparison workflow is admitted from its model steps, not one outer label."""
 
@@ -564,91 +601,44 @@ def test_composed_workflow_derives_artifacts_from_each_declared_model_family(
     workflow = NotebookPlanningAgent._typed_operation_contracts(context)[
         "operation.multi_step"
     ]
-    evidence = DataEvidencePackV1(
-        source_id="run:run_source",
-        records=(
-            EvidenceRecord(
-                evidence_id="evidence:profile",
-                inspection_id="profile.v1",
-                source_refs=("profile:run_source",),
-                protocol_version="profile/v1",
-                status="completed",
-                observations={
-                    "columns": [
-                        {"name": "response"},
-                        {"name": "exposure"},
-                        {"name": "firm"},
-                        {"name": "year"},
-                    ]
-                },
-                result_hash="sha256:mixed-profile",
-            ),
-        ),
+    evidence = _column_profile(
+        "run:run_source", "profile:run_source", "sha256:mixed-profile",
+        ["response", "exposure", "firm", "year"],
     )
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "Compare two declared, reviewable estimators over the same source.",
-            "assumptions": [],
-            "capability_id": "panel_ols",
-            "option_id": "opt_mixed_models",
-            "proposal": {
-                "proposal_id": "prop_mixed_models",
-                "proposal_revision": 1,
-                "operation_id": "operation.multi_step",
-                "operation_version": "v1",
-                "target": workflow["target_exact"],
-                "preconditions": workflow["preconditions_exact"],
-                "changes": {
-                    "steps": [
+    submission = _profile_option(
+        "panel_ols", "opt_mixed_models",
+        rationale="Compare two declared, reviewable estimators over the same source.",
+        assumptions=[],
+        proposal=workflow_proposal(
+            "prop_mixed_models", workflow["target_exact"], workflow["preconditions_exact"], [
+                workflow_step("estimate_panel", "model.genesis", {
+                    "model_family": "panel_ols",
+                    "covariance": "clustered",
+                    "entity_col": "firm",
+                    "time_col": "year",
+                    "branches": [
                         {
-                            "step_id": "estimate_panel",
-                            "operation_id": "model.genesis",
-                            "spec": {
-                                "model_family": "panel_ols",
-                                "covariance": "clustered",
-                                "entity_col": "firm",
-                                "time_col": "year",
-                                "branches": [
-                                    {
-                                        "branch_id": "within",
-                                        "outcome": "response",
-                                        "predictors": ["exposure"],
-                                    }
-                                ],
-                            },
-                        },
+                            "branch_id": "within",
+                            "outcome": "response",
+                            "predictors": ["exposure"],
+                        }
+                    ],
+                }),
+                workflow_step("estimate_dummy_fe", "model.genesis", {
+                    "model_family": "ols",
+                    "covariance": "robust",
+                    "branches": [
                         {
-                            "step_id": "estimate_dummy_fe",
-                            "operation_id": "model.genesis",
-                            "spec": {
-                                "model_family": "ols",
-                                "covariance": "robust",
-                                "branches": [
-                                    {
-                                        "branch_id": "dummy_fe",
-                                        "outcome": "response",
-                                        "predictors": ["exposure"],
-                                        "categorical": ["firm", "year"],
-                                    }
-                                ],
-                            },
-                        },
-                    ]
-                },
-            },
-            "expected_artifacts": [],
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:profile",
-                    "result_hash": "sha256:mixed-profile",
-                    "source_refs": ["profile:run_source"],
-                }
+                            "branch_id": "dummy_fe",
+                            "outcome": "response",
+                            "predictors": ["exposure"],
+                            "categorical": ["firm", "year"],
+                        }
+                    ],
+                }),
             ],
-            "comparative_claims": [
-                "evidence:profile confirms the declared source columns."
-            ],
-        }
+        ),
+        digest="sha256:mixed-profile", source="profile:run_source",
     )
     catalog = {
         "ols": {"model_type": "ols"},
@@ -656,8 +646,18 @@ def test_composed_workflow_derives_artifacts_from_each_declared_model_family(
     }
     agent = NotebookPlanningAgent(adapter=TextOnlyAdapter(), capability_catalog=catalog)
 
-    normalized = agent._validate_submissions(context, evidence, (submission,), catalog)
+    from workbench.contracts.workflow import graph
 
+    checked = []
+    original = graph._validate_step_spec
+
+    def record(operation, spec):
+        checked.append(spec["model_family"])
+        return original(operation, spec)
+
+    monkeypatch.setattr(graph, "_validate_step_spec", record)
+    normalized = agent._validate_submissions(context, evidence, (submission,), catalog)
+    assert checked == ["panel_ols", "ols"], "Reuse registry admission while checking the observed columns"
     assert normalized[0].expected_artifacts == (
         ExpectedArtifact("ols_1", "model_result", required=True, count=1, step=None),
         ExpectedArtifact("panel_ols_1", "model_result", required=True, count=1, step=None),
@@ -690,84 +690,43 @@ def test_pure_p7_workflow_needs_no_synthetic_model_root(tmp_path: Path) -> None:
     workflow = NotebookPlanningAgent._typed_operation_contracts(context)[
         "operation.multi_step"
     ]
-    evidence = DataEvidencePackV1(
-        source_id="dataset:synthetic-control",
-        records=(
-            EvidenceRecord(
-                evidence_id="evidence:profile",
-                inspection_id="profile.v1",
-                source_refs=("profile:synthetic-control",),
-                protocol_version="profile/v1",
-                status="completed",
-                observations={
-                    "columns": [
-                        {"name": "treated_sc"},
-                        {"name": "d1"},
-                        {"name": "d2"},
-                        {"name": "d3"},
-                    ]
-                },
-                result_hash="sha256:synthetic-control-profile",
-            ),
-        ),
+    evidence = _column_profile(
+        "dataset:synthetic-control", "profile:synthetic-control", "sha256:synthetic-control-profile",
+        ["treated_sc", "d1", "d2", "d3"],
     )
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "Estimate the requested counterfactual from the three comparison units.",
-            "assumptions": ["Periods 0 through 2 define the pre-treatment interval."],
-            "capability_id": "synthetic_control.fit",
-            "option_id": "opt_synthetic_control",
-            "proposal": {
-                "proposal_id": "prop_synthetic_control",
-                "proposal_revision": 1,
-                "operation_id": "operation.multi_step",
-                "operation_version": "v1",
-                "target": workflow["target_exact"],
-                "preconditions": workflow["preconditions_exact"],
-                "changes": {
-                    "steps": [
-                        {
-                            "step_id": "estimate_counterfactual",
-                            "operation_id": "synthetic_control.fit",
-                            "spec": {
-                                "input_mode": "typed",
-                                "column_bindings": {
-                                    "outcomes": ["treated_sc", "d1", "d2", "d3"]
-                                },
-                                "options": {
-                                    "treated_unit": "treated_sc",
-                                    "donor_pool": ["d1", "d2", "d3"],
-                                    "periods": [0, 1, 2, 3, 4, 5],
-                                    "pre_periods": [0, 1, 2],
-                                    "post_periods": [3, 4, 5],
-                                    "solver_policy": {
-                                        "solver": "scipy_slsqp",
-                                        "max_iter": 500,
-                                        "tolerance": 1e-10,
-                                        "constraint_tolerance": 1e-8,
-                                    },
-                                    "tolerance_policy": {
-                                        "weight_sum": 1e-8,
-                                        "constraint": 1e-8,
-                                        "finite": 0.0,
-                                    },
-                                },
-                            },
-                        }
-                    ]
-                },
-            },
-            "expected_artifacts": [],
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:profile",
-                    "result_hash": "sha256:synthetic-control-profile",
-                    "source_refs": ["profile:synthetic-control"],
-                }
+    submission = _profile_option(
+        "synthetic_control.fit", "opt_synthetic_control",
+        rationale="Estimate the requested counterfactual from the three comparison units.",
+        assumptions=["Periods 0 through 2 define the pre-treatment interval."],
+        proposal=workflow_proposal(
+            "prop_synthetic_control", workflow["target_exact"], workflow["preconditions_exact"], [
+                workflow_step("estimate_counterfactual", "synthetic_control.fit", {
+                    "input_mode": "typed",
+                    "column_bindings": {
+                        "outcomes": ["treated_sc", "d1", "d2", "d3"]
+                    },
+                    "options": {
+                        "treated_unit": "treated_sc",
+                        "donor_pool": ["d1", "d2", "d3"],
+                        "periods": [0, 1, 2, 3, 4, 5],
+                        "pre_periods": [0, 1, 2],
+                        "post_periods": [3, 4, 5],
+                        "solver_policy": {
+                            "solver": "scipy_slsqp",
+                            "max_iter": 500,
+                            "tolerance": 1e-10,
+                            "constraint_tolerance": 1e-8,
+                        },
+                        "tolerance_policy": {
+                            "weight_sum": 1e-8,
+                            "constraint": 1e-8,
+                            "finite": 0.0,
+                        },
+                    },
+                })
             ],
-            "comparative_claims": [],
-        }
+        ),
+        digest="sha256:synthetic-control-profile", source="profile:synthetic-control", claim=False,
     )
     catalog = {
         "synthetic_control.fit": {
@@ -884,26 +843,15 @@ def test_ordinary_user_goal_reaches_a_typed_p7_plan_without_protocol_language(
     pin = NotebookPlanningAgent._typed_operation_contracts(context)[
         "operation.multi_step"
     ]
-    evidence = DataEvidencePackV1(
-        source_id="dataset:survey",
-        records=(
-            EvidenceRecord(
-                evidence_id="evidence:profile",
-                inspection_id="profile.v1",
-                source_refs=("profile:survey",),
-                protocol_version="profile/v1",
-                status="completed",
-                observations={"columns": [{"name": "age"}, {"name": "income"}]},
-                result_hash="sha256:survey-profile",
-            ),
-        ),
+    evidence = _column_profile(
+        "dataset:survey", "profile:survey", "sha256:survey-profile",
+        ["age", "income"],
     )
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "submit-p7",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": {
+            tool_request(
+                "submit-p7", "submit_notebook_option_batch",
+                {
                     "options": [
                         {
                             "rank": 1,
@@ -911,40 +859,22 @@ def test_ordinary_user_goal_reaches_a_typed_p7_plan_without_protocol_language(
                             "assumptions": [],
                             "capability_id": "missingness.profile",
                             "option_id": "opt_missingness",
-                            "proposal": {
-                                "proposal_id": "prop_missingness",
-                                "proposal_revision": 1,
-                                "operation_id": "operation.multi_step",
-                                "operation_version": "v1",
-                                "target": pin["target_exact"],
-                                "preconditions": pin["preconditions_exact"],
-                                "changes": {
-                                    "steps": [
-                                        {
-                                            "step_id": "profile_missingness",
-                                            "operation_id": "missingness.profile",
-                                            "spec": {
-                                                "input_mode": "frame",
-                                                "column_bindings": {},
-                                                "options": {},
-                                            },
-                                        }
-                                    ]
-                                },
-                            },
+                            "proposal": workflow_proposal(
+                                'prop_missingness', pin['target_exact'], pin['preconditions_exact'],
+                                [
+                                    workflow_step('profile_missingness', 'missingness.profile',
+                                        {'input_mode': 'frame', 'column_bindings': {}, 'options': {}}),
+                                ],
+                            ),
                             "expected_artifacts": [],
                             "evidence_refs": [
-                                {
-                                    "evidence_id": "evidence:profile",
-                                    "result_hash": "sha256:survey-profile",
-                                    "source_refs": ["profile:survey"],
-                                }
+                                _citation("evidence:profile", "sha256:survey-profile", ["profile:survey"]),
                             ],
                             "comparative_claims": [],
-                        }
-                    ]
+                        },
+                    ],
                 },
-            }
+            )
         ]
     )
 
@@ -1002,15 +932,9 @@ def test_workflow_capability_id_must_not_name_the_multi_step_envelope(tmp_path: 
             "assumptions": [],
             "capability_id": "operation.multi_step",
             "option_id": "opt_wrong_capability_id",
-            "proposal": {
-                "proposal_id": "prop_wrong_capability_id",
-                "proposal_revision": 1,
-                "operation_id": "operation.multi_step",
-                "operation_version": "v1",
-                "target": workflow["target_exact"],
-                "preconditions": workflow["preconditions_exact"],
-                "changes": {"steps": []},
-            },
+            "proposal": workflow_proposal(
+                "prop_wrong_capability_id", workflow["target_exact"], workflow["preconditions_exact"], [],
+            ),
             "expected_artifacts": [],
             "evidence_refs": [],
             "comparative_claims": [],
@@ -1064,17 +988,9 @@ def test_workflow_dependency_shape_error_gets_a_machine_actionable_correction(
 def test_workflow_dependency_shape_distinguishes_omitted_empty_and_invalid_string() -> None:
     """No dependency and an empty dependency list are valid but not conflated with a string."""
 
-    base = {
-        "step_id": "profile",
-        "operation_id": "statistical.explore",
-        "spec": {"operation": "summarize", "selected_columns": ["outcome"]},
-    }
-    explicit_empty = {
-        "step_id": "detail",
-        "operation_id": "statistical.explore",
-        "depends_on": [],
-        "spec": {"operation": "summarize_detail", "selected_columns": ["outcome"]},
-    }
+    base = workflow_step("profile", "statistical.explore", {"operation": "summarize", "selected_columns": ["outcome"]})
+    explicit_empty = dependent_step("detail", "statistical.explore", [],
+        {"operation": "summarize_detail", "selected_columns": ["outcome"]})
 
     omitted = validate_workflow_steps([base])
     empty = validate_workflow_steps([explicit_empty])
@@ -1110,24 +1026,9 @@ def test_provider_gets_workflow_step_envelope_correction_after_misplaced_spec_fi
     workflow = NotebookPlanningAgent._typed_operation_contracts(context)[
         "operation.multi_step"
     ]
-    evidence = DataEvidencePackV1(
-        source_id="dataset:source",
-        records=(
-            EvidenceRecord(
-                evidence_id="evidence:profile",
-                inspection_id="profile.v1",
-                source_refs=("profile:source",),
-                protocol_version="profile/v1",
-                status="completed",
-                observations={
-                    "columns": [
-                        {"name": "response"},
-                        {"name": "exposure"},
-                    ]
-                },
-                result_hash="sha256:profile",
-            ),
-        ),
+    evidence = _column_profile(
+        "dataset:source", "profile:source", "sha256:profile",
+        ["response", "exposure"],
     )
     option = {
         "rank": 1,
@@ -1135,32 +1036,20 @@ def test_provider_gets_workflow_step_envelope_correction_after_misplaced_spec_fi
         "assumptions": [],
         "capability_id": "ols",
         "option_id": "opt_workflow",
-        "proposal": {
-            "proposal_id": "prop_workflow",
-            "proposal_revision": 1,
-            "operation_id": "operation.multi_step",
-            "operation_version": "v1",
-            "target": workflow["target_exact"],
-            "preconditions": workflow["preconditions_exact"],
-            "changes": {
-                "steps": [
-                    {
-                        "step_id": "estimate",
-                        "operation_id": "model.genesis",
-                        "spec": {
-                            "model_family": "ols",
-                            "branches": [
-                                {
-                                    "branch_id": "primary",
-                                    "outcome": "response",
-                                    "predictors": ["exposure"],
-                                }
-                            ],
-                        },
-                    }
-                ]
-            },
-        },
+        "proposal": workflow_proposal(
+            "prop_workflow", workflow["target_exact"], workflow["preconditions_exact"], [
+                workflow_step("estimate", "model.genesis", {
+                    "model_family": "ols",
+                    "branches": [
+                        {
+                            "branch_id": "primary",
+                            "outcome": "response",
+                            "predictors": ["exposure"],
+                        }
+                    ],
+                })
+            ],
+        ),
         "expected_artifacts": [
             {
                 "artifact_id": "ols_1",
@@ -1171,11 +1060,7 @@ def test_provider_gets_workflow_step_envelope_correction_after_misplaced_spec_fi
             }
         ],
         "evidence_refs": [
-            {
-                "evidence_id": "evidence:profile",
-                "result_hash": "sha256:profile",
-                "source_refs": ["profile:source"],
-            }
+            _citation("evidence:profile", "sha256:profile", ["profile:source"])
         ],
         "comparative_claims": [
             "evidence:profile confirms the declared source columns."
@@ -1188,29 +1073,9 @@ def test_provider_gets_workflow_step_envelope_correction_after_misplaced_spec_fi
 
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-profile",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "profile.v1",
-                            "target_ref": "dataset:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": {"options": [option]},
-            },
+            _inspect("inspect-profile", "profile.v1", "dataset:active", {}),
+            _submit("submit-invalid", invalid),
+            _submit("submit-valid", {"options": [option]}),
         ]
     )
     agent = NotebookPlanningAgent(
@@ -1239,27 +1104,11 @@ def test_provider_can_request_three_distinct_bounded_inspections_before_submitti
     inspection_ids = ("profile.v1", "quality.v1", "time_index.v1")
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": f"inspect-{inspection_id}",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": inspection_id,
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            }
+            _inspect(f"inspect-{inspection_id}", inspection_id, "run:active", {})
             for inspection_id in inspection_ids
         ]
         + [
-            {
-                "tool_call_id": "submit-after-inspections",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            }
+            _submit("submit-after-inspections", _submit_call())
         ]
     )
 
@@ -1301,28 +1150,12 @@ def test_provider_reuses_an_identical_in_session_inspection_without_executing_it
 ) -> None:
     """A repeated read-only request replays bounded evidence, not work or failure."""
 
-    repeated = {
-        "tool_call_id": "inspect-time",
-        "tool_id": "request_notebook_inspections",
-        "arguments": {
-            "requests": [
-                {
-                    "inspection_id": "time_index.v1",
-                    "target_ref": "run:active",
-                    "arguments": {},
-                }
-            ]
-        },
-    }
+    repeated = _inspect("inspect-time", "time_index.v1", "run:active", {})
     adapter = ScriptedAdapter(
         [
             repeated,
             {**repeated, "tool_call_id": "inspect-time-again"},
-            {
-                "tool_call_id": "submit-after-reuse",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
+            _submit("submit-after-reuse", _submit_call()),
         ]
     )
     executions: list[tuple[InspectionRequest, ...]] = []
@@ -1349,41 +1182,16 @@ def test_provider_reuses_an_identical_in_session_inspection_without_executing_it
     assert len(adapter.requests) == 3
 
 
+@pytest.mark.parametrize(("first", "second"), [({}, {"max_rows": 5}), ({"max_rows": 1}, {"max_rows": True})])
 def test_provider_rejects_a_changed_duplicate_inspection_without_relabeling_evidence(
-    tmp_path: Path,
+    tmp_path: Path, first, second,
 ) -> None:
-    """Different bounded reads need distinct evidence, not silent reuse."""
+    """Keep arguments type-sensitive when binding evidence to a repeated inspection."""
 
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-time",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "inspect-time-changed",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {"max_rows": 5},
-                        }
-                    ]
-                },
-            },
-        ]
-    )
+    adapter = ScriptedAdapter([
+        _inspect(call_id, "time_index.v1", "run:active", arguments)
+        for call_id, arguments in (("inspect-time", first), ("inspect-time-changed", second))
+    ])
     executions: list[tuple[InspectionRequest, ...]] = []
 
     def inspect(
@@ -1471,30 +1279,10 @@ def test_provider_plan_runs_target_model_options_validator_before_accepting_batc
     calls = [_submit_call(), _submit_call()]
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-1",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                            "why_needed": "validate index",
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-1",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": calls[0],
-            },
-            {
-                "tool_call_id": "submit-2",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": calls[1],
-            },
+            _inspect("inspect-1", "time_index.v1", "run:active", {},
+                     reason="validate index"),
+            _submit("submit-1", calls[0]),
+            _submit("submit-2", calls[1]),
         ]
     )
     seen: list[dict] = []
@@ -1513,10 +1301,7 @@ def test_provider_plan_runs_target_model_options_validator_before_accepting_batc
         proposal_validator=validate_target,
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert len(seen) == 2
@@ -1540,24 +1325,14 @@ def test_provider_plan_surfaces_a_bounded_timeout(tmp_path: Path) -> None:
     )
 
     with pytest.raises(NotebookPlanningTimeout, match="exceeded"):
-        agent.plan(
-            context=_context(make_project(tmp_path)),
-            initial_evidence=DataEvidencePackV1("run:run_001", ()),
-        )
+        _plan_empty_run(agent, tmp_path)
 
 
 def test_provider_plan_enforces_one_total_planning_budget(tmp_path: Path) -> None:
     class SlowCorrectingAdapter:
         async def stream(self, request):
             await asyncio.sleep(0.03)
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": "unknown",
-                    "tool_id": "unknown_tool",
-                    "arguments": {},
-                },
-            )
+            yield tool_event(request.request_id, "unknown", "unknown_tool", {})
             yield ModelStreamEvent.done(request.request_id)
 
     agent = NotebookPlanningAgent(
@@ -1568,10 +1343,7 @@ def test_provider_plan_enforces_one_total_planning_budget(tmp_path: Path) -> Non
     )
 
     with pytest.raises(NotebookPlanningTimeout, match="total budget"):
-        agent.plan(
-            context=_context(make_project(tmp_path)),
-            initial_evidence=DataEvidencePackV1("run:run_001", ()),
-        )
+        _plan_empty_run(agent, tmp_path)
 
 
 def test_provider_plan_without_total_deadline_allows_bounded_corrections(
@@ -1585,22 +1357,11 @@ def test_provider_plan_without_total_deadline_allows_bounded_corrections(
             self.requests.append(request)
             await asyncio.sleep(0.04)
             if len(self.requests) < 4:
-                yield ModelStreamEvent.tool_call_delta(
-                    request.request_id,
-                    {
-                        "tool_call_id": f"unknown-{len(self.requests)}",
-                        "tool_id": "unknown_tool",
-                        "arguments": {},
-                    },
-                )
+                yield tool_event(request.request_id, f"unknown-{len(self.requests)}", "unknown_tool", {})
             else:
                 yield ModelStreamEvent.tool_call_delta(
                     request.request_id,
-                    {
-                        "tool_call_id": "submit-1",
-                        "tool_id": "submit_notebook_option_batch",
-                        "arguments": _submit_call(),
-                    },
+                    _submit("submit-1", _submit_call()),
                 )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
 
@@ -1634,25 +1395,9 @@ def test_unregistered_inspection_is_rejected_before_execution_and_corrected(
 ) -> None:
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "forecast-1",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "forecast_rolling_origin.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                            "why_needed": "compare candidates",
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-1",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(run_id="run_001"),
-            },
+            _inspect("forecast-1", "forecast_rolling_origin.v1", "run:active", {},
+                     reason="compare candidates"),
+            _submit("submit-1", _submit_call(run_id="run_001")),
         ]
     )
     agent = NotebookPlanningAgent(
@@ -1688,58 +1433,25 @@ def test_provider_plan_keeps_evidence_from_multiple_inspection_rounds(tmp_path: 
         result_hash="sha256:profile-result",
     )
     calls = [
-        {
-            "tool_call_id": "inspect-time",
-            "tool_id": "request_notebook_inspections",
-            "arguments": {
-                "requests": [
-                    {
-                        "inspection_id": "time_index.v1",
-                        "target_ref": "run:active",
-                        "arguments": {},
-                        "why_needed": "validate index",
-                    }
-                ]
-            },
-        },
-        {
-            "tool_call_id": "inspect-profile",
-            "tool_id": "request_notebook_inspections",
-            "arguments": {
-                "requests": [
-                    {
-                        "inspection_id": "profile.v1",
-                        "target_ref": "run:active",
-                        "arguments": {},
-                        "why_needed": "validate sample size",
-                    }
-                ]
-            },
-        },
-        {
-            "tool_call_id": "submit-both",
-            "tool_id": "submit_notebook_option_batch",
-            "arguments": {
+        _inspect("inspect-time", "time_index.v1", "run:active", {},
+                     reason="validate index"),
+        _inspect("inspect-profile", "profile.v1", "run:active", {},
+                     reason="validate sample size"),
+        tool_request(
+            "submit-both", "submit_notebook_option_batch",
+            {
                 **_submit_call(),
                 "options": [
                     {
                         **_submit_call()["options"][0],
                         "evidence_refs": [
-                            {
-                                "evidence_id": "evidence:time",
-                                "result_hash": "sha256:time-result",
-                                "source_refs": ["time_index:run_001"],
-                            },
-                            {
-                                "evidence_id": "evidence:profile",
-                                "result_hash": "sha256:profile-result",
-                                "source_refs": ["profile:run_001"],
-                            },
+                            _citation("evidence:time", "sha256:time-result", ["time_index:run_001"]),
+                            _citation("evidence:profile", "sha256:profile-result", ["profile:run_001"]),
                         ],
-                    }
+                    },
                 ],
             },
-        },
+        ),
     ]
     adapter = ScriptedAdapter(calls)
 
@@ -1755,10 +1467,7 @@ def test_provider_plan_keeps_evidence_from_multiple_inspection_rounds(tmp_path: 
         inspection_executor=inspect,
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert {record.evidence_id for record in result.evidence_pack.records} == {
         "evidence:time",
@@ -1772,37 +1481,9 @@ def test_provider_plan_keeps_evidence_from_multiple_inspection_rounds(tmp_path: 
 def test_provider_gets_bounded_correction_for_invalid_inspection_id(tmp_path: Path) -> None:
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-invalid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "inspect_head",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
+            _inspect("inspect-invalid", "inspect_head", "run:active", {}),
+            _time_index_call(),
+            _submit("submit-valid", _submit_call()),
         ]
     )
     executor_calls: list[tuple[InspectionRequest, ...]] = []
@@ -1812,10 +1493,7 @@ def test_provider_gets_bounded_correction_for_invalid_inspection_id(tmp_path: Pa
         inspection_executor=lambda requests, current: (executor_calls.append(requests) or _evidence()),
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert result.inspection_requests[0].inspection_id == "time_index.v1"
     assert len(executor_calls) == 1
@@ -1824,42 +1502,16 @@ def test_provider_gets_bounded_correction_for_invalid_inspection_id(tmp_path: Pa
     assert any(message.get("role") == "tool" and "rejected" in message["content"] for message in correction_messages)
     assert "inspect_head" in correction_messages[-1]["content"]
     assert "time_index.v1" in correction_messages[-1]["content"]
+    assert "forecast_rolling_origin.v1" not in correction_messages[-1]["content"], (
+        "suggest only the inspection ids advertised in the current phase")
 
 
 def test_provider_gets_projection_target_correction_for_failed_inspection(tmp_path: Path) -> None:
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-wrong-target",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "profile.v1",
-                            "target_ref": "dataset:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "inspect-right-target",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "profile.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
+            _inspect("inspect-wrong-target", "profile.v1", "dataset:active", {}),
+            _inspect("inspect-right-target", "profile.v1", "run:active", {}),
+            _submit("submit-valid", _submit_call()),
         ]
     )
     failed = DataEvidencePackV1(
@@ -1914,6 +1566,12 @@ def test_provider_gets_projection_target_correction_for_failed_inspection(tmp_pa
     assert len(result.option_drafts) == 1
     assert result.decision.outcome == "recommended"
     assert any("TARGET_REF_INVALID" in str(message) for message in adapter.requests[1].messages)
+    assert calls == 2
+    messages = adapter.requests[1].messages
+    assert [call["tool_call_id"] for m in messages for call in m.get("tool_calls", ())] == ["inspect-wrong-target"]
+    assert [m["tool_call_id"] for m in messages if m["role"] == "tool"] == ["inspect-wrong-target"], (
+        "Preserve exactly one receipt per failed inspection when adding the revision instructions"
+    )
     assert any(
         "target_ref exactly 'run:active'" in str(message)
         for message in adapter.requests[1].messages
@@ -1923,50 +1581,9 @@ def test_provider_gets_projection_target_correction_for_failed_inspection(tmp_pa
 def test_provider_gets_bounded_correction_for_invalid_submission(tmp_path: Path) -> None:
     invalid = _submit_call()
     invalid["options"][0]["evidence_refs"][0]["result_hash"] = "sha256:not-the-time-result"
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
-        ]
-    )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
-
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
-
-    assert len(result.option_drafts) == 1
-    assert len(adapter.requests) == 3
-    correction_messages = adapter.requests[2].messages
-    assert any(message.get("role") == "tool" and "rejected" in message["content"] for message in correction_messages)
-    assert "option evidence ref is missing, changed, or incomplete" in correction_messages[-1]["content"]
-    assert "sha256:time-result" in correction_messages[-1]["content"]
+    correction = _submission_correction(tmp_path, invalid)
+    assert "option evidence ref is missing, changed, or incomplete" in correction
+    assert "sha256:time-result" in correction
 
 
 def test_provider_rewrites_internal_protocol_vocabulary_before_user_visibility(
@@ -1980,41 +1597,14 @@ def test_provider_rewrites_internal_protocol_vocabulary_before_user_visibility(
     ]
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-protocol-leak",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-            {
-                "tool_call_id": "submit-domain-language",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
+            _time_index_call(),
+            _submit("submit-protocol-leak", invalid),
+            _submit("submit-domain-language", _submit_call()),
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 3
@@ -2049,29 +1639,9 @@ def test_provider_corrects_a_server_recommendation_validation_error(tmp_path: Pa
 
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-rejected",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
-            {
-                "tool_call_id": "submit-corrected",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
+            _time_index_call(),
+            _submit("submit-rejected", _submit_call()),
+            _submit("submit-corrected", _submit_call()),
         ]
     )
     agent = NotebookPlanningAgent(
@@ -2081,10 +1651,7 @@ def test_provider_corrects_a_server_recommendation_validation_error(tmp_path: Pa
         recommendation_validator=RejectOnceRecommendationValidator(),
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 3
@@ -2106,10 +1673,7 @@ def test_provider_accepts_comparative_claim_bound_by_structured_evidence_ref(
         inspection_executor=lambda requests, current: _evidence(),
     )
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
 
@@ -2163,14 +1727,16 @@ def test_provider_correction_names_only_completed_refs_after_partial_sample_reje
     assert "must not be cited as completed" in message
 
 
+def _first_correction(error):
+    return NotebookPlanningAgent._correction_instruction(
+        error=NotebookPlanningContractError(error), context=object(),
+        evidence=DataEvidencePackV1("dataset:active", ()), correction_number=1,
+    )
+
+
 def test_provider_correction_closes_option_batch_top_level_shape() -> None:
-    message = NotebookPlanningAgent._correction_instruction(
-        error=NotebookPlanningContractError(
-            "option tool arguments must contain only options"
-        ),
-        context=object(),  # this correction does not consult planning context
-        evidence=DataEvidencePackV1("dataset:active", ()),
-        correction_number=1,
+    message = _first_correction(
+        "option tool arguments must contain only options"
     )
 
     assert "exactly one top-level field named options" in message
@@ -2179,13 +1745,8 @@ def test_provider_correction_closes_option_batch_top_level_shape() -> None:
 
 
 def test_provider_correction_closes_option_submission_field_shape() -> None:
-    message = NotebookPlanningAgent._correction_instruction(
-        error=NotebookPlanningContractError(
-            "option submission fields are incomplete or unknown"
-        ),
-        context=object(),
-        evidence=DataEvidencePackV1("dataset:active", ()),
-        correction_number=1,
+    message = _first_correction(
+        "option submission fields are incomplete or unknown"
     )
 
     assert "rank, rationale, proposal, evidence_refs" in message
@@ -2230,55 +1791,30 @@ def test_provider_option_envelope_is_repaired_once_from_server_evidence() -> Non
     assert parsed[0].evidence_refs[0].evidence_id == "evidence:time"
 
 
-def test_model_options_policy_follows_nested_model_type_not_stale_capability_label() -> None:
-    payload = _submit_call(capability_id="ols")
-    option = payload["options"][0]
-    option["proposal"]["operation_id"] = "model.genesis"
-    option["proposal"]["target"] = {"dataset_source_id": "sha256:upload"}
-    option["proposal"]["changes"] = {
-        "model_params": {
-            "model_type": "logit",
-            "y": "outcome",
-            "x": ["treatment"],
-            "model_options": {"covariance": "robust"},
-        },
-        "model_options": {"covariance": "robust"},
-    }
-    submission = _submission(option)
-    normalized = NotebookPlanningAgent._strip_unsupported_model_options(
-        submission,
-        {
-            "ols": {
-                "model_type": "ols",
-                "notebook_model_options_policy": {
-                    "supported": True,
-                    "allowed_fields": ["covariance"],
-                },
-            },
-            "logit": {
-                "model_type": "logit",
-                "notebook_model_options_policy": {
-                    "supported": False,
-                    "allowed_fields": [],
-                },
-            },
-        },
-    )
-
-    changes = normalized.proposal.changes
-    assert "model_options" not in changes
-    assert "model_options" not in changes["model_params"]
+@pytest.mark.parametrize("stale_label", [False, True])
+@pytest.mark.parametrize("field, value", [("covariance", "robust"), ("model_options", {"covariance": "robust"})])
+def test_planner_uses_the_nested_family_to_drop_unsupported_settings(stale_label, field, value):
+    proposal = model_proposal("study", "sha256:upload", {}, {
+        "model_type": "logit", "y": "outcome", "x": ["x"], field: value,
+    })
+    proposal["changes"]["model_options"] = {"covariance": "robust"}
+    candidate = _profile_option("ols" if stale_label else "logit", "opt-logit",
+                                rationale="Binary outcome.", assumptions=[], proposal=proposal,
+                                digest="sha256:profile", source="profile:dataset", claim=False)
+    policy = {"supported": False, "allowed_fields": []}
+    if not stale_label:
+        policy.update(forbidden_fields=["covariance", "model_options"], submission_rule="omit_model_options")
+    catalog = {"logit": {"model_type": "logit", "notebook_model_options_policy": policy},
+               "ols": {"model_type": "ols", "notebook_model_options_policy": {
+                   "supported": True, "allowed_fields": ["covariance"]}}}
+    normalized = NotebookPlanningAgent._strip_unsupported_model_options(candidate, catalog)
+    assert normalized.proposal.changes == {"model_params": {"model_type": "logit", "y": "outcome", "x": ["x"]}}
 
 
 def test_provider_correction_omits_unsupported_model_options() -> None:
-    message = NotebookPlanningAgent._correction_instruction(
-        error=NotebookPlanningContractError(
-            "model_options target contract rejected [MODEL_OPTIONS_UNSUPPORTED]: "
-            "Model type panel_ols does not declare model_options."
-        ),
-        context=object(),
-        evidence=DataEvidencePackV1("dataset:active", ()),
-        correction_number=1,
+    message = _first_correction(
+        "model_options target contract rejected [MODEL_OPTIONS_UNSUPPORTED]: "
+        "Model type panel_ols does not declare model_options."
     )
 
     assert "omit model_options entirely" in message
@@ -2286,14 +1822,9 @@ def test_provider_correction_omits_unsupported_model_options() -> None:
 
 
 def test_provider_correction_omits_legacy_covariance_for_non_ols_family() -> None:
-    message = NotebookPlanningAgent._correction_instruction(
-        error=NotebookPlanningContractError(
-            "typed proposal failed registry validation: "
-            "model.genesis logit does not accept OLS covariance settings"
-        ),
-        context=object(),
-        evidence=DataEvidencePackV1("dataset:active", ()),
-        correction_number=1,
+    message = _first_correction(
+        "typed proposal failed registry validation: "
+        "model.genesis logit does not accept OLS covariance settings"
     )
 
     assert "model_params.covariance" in message
@@ -2301,128 +1832,10 @@ def test_provider_correction_omits_legacy_covariance_for_non_ols_family() -> Non
     assert "omit" in message
 
 
-def test_planner_drops_options_when_catalog_declares_family_has_no_options() -> None:
-    """A provider cannot keep retrying an explicitly unsupported option envelope."""
-
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "The binary outcome supports the registered family.",
-            "capability_id": "logit",
-            "option_id": "opt-logit",
-            "proposal": {
-                "proposal_id": "prop-logit",
-                "proposal_revision": 1,
-                "operation_id": "model.genesis",
-                "operation_version": "v1",
-                "target": {"dataset_source_id": "sha256:upload"},
-                "preconditions": {},
-                "changes": {
-                    "model_params": {
-                        "model_type": "logit",
-                        "y": "outcome",
-                        "x": ["x"],
-                        "model_options": {"covariance": "robust"},
-                    },
-                    "model_options": {"covariance": "robust"},
-                },
-            },
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:profile",
-                    "result_hash": "sha256:profile",
-                    "source_refs": ["profile:dataset"],
-                }
-            ],
-            "comparative_claims": [],
-        }
-    )
-    catalog = {
-        "logit": {
-            "model_type": "logit",
-            "notebook_model_options_policy": {
-                "supported": False,
-                "allowed_fields": [],
-                "forbidden_fields": ["covariance", "model_options"],
-                "submission_rule": "omit_model_options",
-            },
-        }
-    }
-
-    agent = NotebookPlanningAgent(adapter=TextOnlyAdapter(), capability_catalog=catalog)
-    normalized = agent._strip_unsupported_model_options(submission, catalog)
-
-    changes = normalized.proposal.changes
-    assert "model_options" not in changes
-    assert "model_options" not in changes["model_params"]
-
-
-def test_planner_drops_legacy_covariance_when_family_has_no_covariance_contract() -> None:
-    """A copied OLS legacy field must not create a retry for a non-OLS family."""
-
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "The binary outcome supports the registered family.",
-            "capability_id": "logit",
-            "option_id": "opt-logit-legacy-covariance",
-            "proposal": {
-                "proposal_id": "prop-logit-legacy-covariance",
-                "proposal_revision": 1,
-                "operation_id": "model.genesis",
-                "operation_version": "v1",
-                "target": {"dataset_source_id": "sha256:upload"},
-                "preconditions": {},
-                "changes": {
-                    "model_params": {
-                        "model_type": "logit",
-                        "y": "outcome",
-                        "x": ["x"],
-                        "covariance": "robust",
-                    },
-                    "model_options": {"covariance": "robust"},
-                },
-            },
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:profile",
-                    "result_hash": "sha256:profile",
-                    "source_refs": ["profile:dataset"],
-                }
-            ],
-            "comparative_claims": [],
-        }
-    )
-    catalog = {
-        "logit": {
-            "model_type": "logit",
-            "notebook_model_options_policy": {
-                "supported": False,
-                "allowed_fields": [],
-                "forbidden_fields": ["covariance", "model_options"],
-                "submission_rule": "omit_model_options",
-            },
-        }
-    }
-
-    normalized = NotebookPlanningAgent._strip_unsupported_model_options(
-        submission, catalog
-    )
-
-    changes = normalized.proposal.changes
-    assert "model_options" not in changes
-    assert "covariance" not in changes["model_params"]
-
-
 def test_provider_correction_keeps_ols_model_options_narrow() -> None:
-    message = NotebookPlanningAgent._correction_instruction(
-        error=NotebookPlanningContractError(
-            "model_options target contract rejected [OLS_MODEL_OPTIONS_UNKNOWN_FIELD]: "
-            "Model type ols rejected model_options: OLS model_options contains unsupported field(s): branches"
-        ),
-        context=object(),
-        evidence=DataEvidencePackV1("dataset:active", ()),
-        correction_number=1,
+    message = _first_correction(
+        "model_options target contract rejected [OLS_MODEL_OPTIONS_UNKNOWN_FIELD]: "
+        "Model type ols rejected model_options: OLS model_options contains unsupported field(s): branches"
     )
 
     assert "OLS model_options may contain" in message
@@ -2432,14 +1845,9 @@ def test_provider_correction_keeps_ols_model_options_narrow() -> None:
 
 
 def test_provider_correction_keeps_expected_artifact_with_selected_capability() -> None:
-    message = NotebookPlanningAgent._correction_instruction(
-        error=NotebookPlanningContractError(
-            "expected artifact failed published artifact vocabulary validation: "
-            "'logit_1' is not in the published artifact vocabulary"
-        ),
-        context=object(),
-        evidence=DataEvidencePackV1("dataset:active", ()),
-        correction_number=1,
+    message = _first_correction(
+        "expected artifact failed published artifact vocabulary validation: "
+        "'logit_1' is not in the published artifact vocabulary"
     )
 
     assert "selected capability" in message
@@ -2447,42 +1855,20 @@ def test_provider_correction_keeps_expected_artifact_with_selected_capability() 
     assert "ols_1" in message
 
 
-def test_provider_prompt_separates_completed_and_partial_evidence_refs(
-    tmp_path: Path,
-) -> None:
-    partial = EvidenceRecord(
-        evidence_id="evidence:sample",
-        inspection_id="sample.v1",
-        source_refs=("sample:run_001",),
-        protocol_version="sample/v1",
-        status="partial",
-        observations={"columns": [{"name": "outcome"}]},
-        omissions=({"section": "sample.columns", "reason": "sample_column_cap"},),
-        result_hash="sha256:sample-result",
-    )
-    evidence = DataEvidencePackV1(
-        source_id="run:run_001",
-        records=(*_evidence().records, partial),
-    )
-    context = replace(
-        _context(make_project(tmp_path), active_head_run_id="run_001"),
-        bounded_lineage=[
-            {
-                "node_id": "stage:model",
-                "kind": "model",
-                "node_hash": "node-hash",
-                "forest_node_key": "forest-node-key",
-                "context_fingerprint": "nocv1:test",
-            }
-        ],
-    )
+def _partial_sample_pack():
+    sample = EvidenceRecord("evidence:sample", "sample.v1", ("sample:run_001",), "sample/v1", "partial",
+                            observations={"columns": [{"name": "outcome"}]},
+                            omissions=({"section": "sample.columns", "reason": "sample_column_cap"},),
+                            result_hash="sha256:sample-result")
+    return DataEvidencePackV1("run:run_001", (*_evidence().records, sample))
+
+
+def test_provider_prompt_separates_completed_and_partial_evidence_refs(tmp_path):
+    evidence = _partial_sample_pack()
+    context = _rerun_context(tmp_path)
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "submit-1",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _pinned_rerun_submit_call(context),
-            }
+            _submit("submit-1", _pinned_rerun_submit_call(context))
         ]
     )
     agent = NotebookPlanningAgent(
@@ -2495,11 +1881,7 @@ def test_provider_prompt_separates_completed_and_partial_evidence_refs(
     payload = json.loads(adapter.requests[0].messages[1]["content"])
     policy = payload["evidence_citation_policy"]
     assert policy["completed_evidence_refs"] == [
-        {
-            "evidence_id": "evidence:time",
-            "result_hash": "sha256:time-result",
-            "source_refs": ["time_index:run_001"],
-        }
+        _citation("evidence:time", "sha256:time-result", ["time_index:run_001"])
     ]
     assert policy["non_citable_evidence"] == [
         {
@@ -2510,146 +1892,25 @@ def test_provider_prompt_separates_completed_and_partial_evidence_refs(
     ]
 
 
-def test_provider_reuses_a_canonical_terminal_partial_inspection(
-    tmp_path: Path,
-) -> None:
-    partial = EvidenceRecord(
-        evidence_id="evidence:sample",
-        inspection_id="sample.v1",
-        source_refs=("sample:run_001",),
-        protocol_version="sample/v1",
-        status="partial",
-        observations={"columns": [{"name": "outcome"}]},
-        omissions=({"section": "sample.columns", "reason": "sample_column_cap"},),
-        result_hash="sha256:sample-result",
-    )
-    evidence = DataEvidencePackV1(
-        source_id="run:run_001",
-        records=(*_evidence().records, partial),
-    )
-    context = replace(
-        _context(make_project(tmp_path), active_head_run_id="run_001"),
-        bounded_lineage=[
-            {
-                "node_id": "stage:model",
-                "kind": "model",
-                "node_hash": "node-hash",
-                "forest_node_key": "forest-node-key",
-                "context_fingerprint": "nocv1:test",
-            }
-        ],
-    )
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-sample-again",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "sample.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                            "why_needed": "remove the column cap",
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-1",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _pinned_rerun_submit_call(context),
-            },
-        ]
-    )
+@pytest.mark.parametrize("inspection_id, pack", [("sample.v1", _partial_sample_pack), ("time_index.v1", _evidence)])
+def test_provider_reuses_a_canonical_terminal_inspection(tmp_path, inspection_id, pack):
+    context = _rerun_context(tmp_path)
+    request = _inspect("repeat", inspection_id, "run:active", {},
+                       reason="remove the column cap" if inspection_id == "sample.v1" else None)
+    adapter = ScriptedAdapter([request, _submit("submit-after-reuse", _pinned_rerun_submit_call(context))])
     agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {"proposal_adapter": "model.rerun"}},
-        inspection_executor=lambda requests, current: pytest.fail(
-            "a terminal partial inspection must not execute again"
-        ),
+        adapter=adapter, capability_catalog={"time_series.ets": {"proposal_adapter": "model.rerun"}},
+        inspection_executor=lambda *_: pytest.fail("reuse completed and terminal partial inspections"),
     )
-
-    result = agent.plan(
-        context=context,
-        initial_evidence=evidence,
-    )
-
+    result = agent.plan(context=context, initial_evidence=pack())
     assert len(result.option_drafts) == 1
-    assert json.loads(adapter.requests[1].messages[-1]["content"])[
-        "reused_inspection_ids"
-    ] == ["sample.v1"]
-
-
-def test_provider_reuses_a_canonical_terminal_completed_inspection(
-    tmp_path: Path,
-) -> None:
-    """A default run-root inspection is deterministic for its pinned source."""
-
-    context = replace(
-        _context(make_project(tmp_path), active_head_run_id="run_001"),
-        bounded_lineage=[
-            {
-                "node_id": "stage:model",
-                "kind": "model",
-                "node_hash": "node-hash",
-                "forest_node_key": "forest-node-key",
-                "context_fingerprint": "nocv1:test",
-            }
-        ],
-    )
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-time-again",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-after-reuse",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _pinned_rerun_submit_call(context),
-            },
-        ]
-    )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {"proposal_adapter": "model.rerun"}},
-        inspection_executor=lambda requests, current: pytest.fail(
-            f"initial terminal evidence should be reused, got {requests!r}"
-        ),
-    )
-
-    result = agent.plan(
-        context=context,
-        initial_evidence=_evidence(),
-    )
-
-    assert len(result.option_drafts) == 1
-    assert json.loads(adapter.requests[1].messages[-1]["content"])[
-        "reused_inspection_ids"
-    ] == ["time_index.v1"]
+    assert json.loads(adapter.requests[1].messages[-1]["content"])["reused_inspection_ids"] == [inspection_id]
 
 
 def test_provider_normalizes_server_owned_dataset_pin_without_correction_turn(tmp_path: Path) -> None:
     upload_sha256 = "sha256:upload-123"
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-    )
-    genesis_preconditions = {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    context = _dataset_context(tmp_path, upload_sha256)
+    genesis_preconditions = _node_preconditions(context)
     invalid = _submit_call()
     invalid["options"][0]["proposal"] = {
         **invalid["options"][0]["proposal"],
@@ -2660,31 +1921,11 @@ def test_provider_normalizes_server_owned_dataset_pin_without_correction_turn(tm
     }
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "profile.v1",
-                            "target_ref": "dataset:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
+            _inspect("inspect-valid", "profile.v1", "dataset:active", {}),
+            _submit("submit-invalid", invalid),
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
     result = agent.plan(
         context=context,
@@ -2709,51 +1950,26 @@ def test_dataset_root_submission_is_canonicalized_to_server_owned_source_pin(
     """
 
     upload_sha256 = "sha256:canonical-upload"
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-    )
-    genesis_preconditions = {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    context = _dataset_context(tmp_path, upload_sha256)
+    genesis_preconditions = _node_preconditions(context)
     submission = _submission(
         {
             "rank": 1,
             "rationale": "The source profile supports the declared model.",
             "capability_id": "ols",
             "option_id": "opt-ols-source-pin",
-            "proposal": {
-                "proposal_id": "prop-ols-source-pin",
-                "proposal_revision": 1,
-                "operation_id": "model.genesis",
-                "operation_version": "v1",
-                "target": {"dataset_source_id": "sha256:provider-guessed"},
-                "preconditions": genesis_preconditions,
-                "changes": {
-                    "model_params": {
-                        "model_type": "ols",
-                        "y": "outcome",
-                        "x": ["treatment"],
-                    }
+            "proposal": model_proposal(
+                "prop-ols-source-pin", "sha256:provider-guessed", genesis_preconditions, {
+                    "model_type": "ols",
+                    "y": "outcome",
+                    "x": ["treatment"],
                 },
-            },
+            ),
             "expected_artifacts": [
-                {
-                    "artifact_id": "ols_1",
-                    "artifact_type": "model_result",
-                    "required": True,
-                    "count": 1,
-                    "step": None,
-                }
+                _required("ols_1", "model_result")
             ],
             "evidence_refs": [
-                {
-                    "evidence_id": "evidence:time",
-                    "result_hash": "sha256:time-result",
-                    "source_refs": ["time_index:run_001"],
-                }
+                _citation("evidence:time", "sha256:time-result", ["time_index:run_001"])
             ],
             "comparative_claims": [],
         }
@@ -2778,21 +1994,14 @@ def test_native_capability_artifacts_are_canonicalized_from_published_vocabulary
     """Native result ids are server output, not provider guesses."""
 
     upload_sha256 = "sha256:canonical-artifact-upload"
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-    )
+    context = _dataset_context(tmp_path, upload_sha256)
     payload = _submit_call(capability_id="logit")
     option = payload["options"][0]
     option["proposal"] = {
         **option["proposal"],
         "operation_id": "model.genesis",
         "target": {"dataset_source_id": upload_sha256},
-        "preconditions": {
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": freshness_dependency_fingerprint(context),
-            "owner_resolution": "single_candidate",
-        },
+        "preconditions": _node_preconditions(context),
         "changes": {
             "model_params": {
                 "model_type": "logit",
@@ -2802,13 +2011,7 @@ def test_native_capability_artifacts_are_canonicalized_from_published_vocabulary
         },
     }
     option["expected_artifacts"] = [
-        {
-            "artifact_id": "provider_guess",
-            "artifact_type": "json",
-            "required": True,
-            "count": 1,
-            "step": None,
-        }
+        _required("provider_guess", "json")
     ]
 
     (normalized,) = NotebookPlanningAgent(
@@ -2838,20 +2041,13 @@ def test_genesis_stale_capability_label_is_bound_to_nested_model_family(
     """One stale wrapper label must not select OLS policy or artifacts."""
 
     upload_sha256 = "sha256:stale-capability-label"
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-    )
+    context = _dataset_context(tmp_path, upload_sha256)
     option = _submit_call(capability_id="ols")["options"][0]
     option["proposal"] = {
         **option["proposal"],
         "operation_id": "model.genesis",
         "target": {"dataset_source_id": upload_sha256},
-        "preconditions": {
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": freshness_dependency_fingerprint(context),
-            "owner_resolution": "single_candidate",
-        },
+        "preconditions": _node_preconditions(context),
         "changes": {
             "model_params": {
                 "model_type": "logit",
@@ -2895,10 +2091,7 @@ def test_provider_normalizes_incomplete_genesis_preconditions_without_correction
     tmp_path: Path,
 ) -> None:
     upload_sha256 = "sha256:upload-preconditions"
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-    )
+    context = _dataset_context(tmp_path, upload_sha256)
     invalid = _submit_call()
     invalid["options"][0]["proposal"] = {
         **invalid["options"][0]["proposal"],
@@ -2909,41 +2102,17 @@ def test_provider_normalizes_incomplete_genesis_preconditions_without_correction
     }
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "profile.v1",
-                            "target_ref": "dataset:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
+            _inspect("inspect-valid", "profile.v1", "dataset:active", {}),
+            _submit("submit-invalid", invalid),
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
     result = agent.plan(context=context, initial_evidence=DataEvidencePackV1("dataset", ()))
 
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 2
-    assert result.option_drafts[0].proposal.preconditions == {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    assert result.option_drafts[0].proposal.preconditions == _node_preconditions(context)
 
 
 def test_provider_normalizes_custom_dataset_pin_without_provider_guess(
@@ -2952,10 +2121,7 @@ def test_provider_normalizes_custom_dataset_pin_without_provider_guess(
     """Custom dataset proposals use the same source-owned pin as Genesis."""
 
     upload_sha256 = "sha256:custom-source-pin"
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-    )
+    context = _dataset_context(tmp_path, upload_sha256)
     option = _submit_call(capability_id="custom-capability")["options"][0]
     option["proposal"] = {
         **option["proposal"],
@@ -2976,11 +2142,7 @@ def test_provider_normalizes_custom_dataset_pin_without_provider_guess(
     )
 
     assert normalized.proposal.target == {"dataset_source_id": upload_sha256}
-    assert normalized.proposal.preconditions == {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    assert normalized.proposal.preconditions == _node_preconditions(context)
 
 
 def test_notebook_agent_accepts_did_genesis_with_family_timing_and_no_covariates(
@@ -2989,78 +2151,24 @@ def test_notebook_agent_accepts_did_genesis_with_family_timing_and_no_covariates
     """The typed planner must not impose OLS X requirements on DID options."""
 
     upload_sha256 = "sha256:upload-did"
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
+    context = _dataset_context(tmp_path, upload_sha256)
+    evidence = _column_profile(
+        "dataset:active", "profile:dataset", "sha256:did-profile",
+        ["outcome", "unit", "period", "first_treat"],
     )
-    evidence = DataEvidencePackV1(
-        source_id="dataset:active",
-        records=(
-            EvidenceRecord(
-                evidence_id="evidence:profile",
-                inspection_id="profile.v1",
-                source_refs=("profile:dataset",),
-                protocol_version="profile/v1",
-                status="completed",
-                observations={
-                    "columns": [
-                        {"name": "outcome"},
-                        {"name": "unit"},
-                        {"name": "period"},
-                        {"name": "first_treat"},
-                    ]
-                },
-                result_hash="sha256:did-profile",
-            ),
-        ),
-    )
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "The declared timing fields support a cohort DID design.",
-            "assumptions": ["cohort timing is correctly recorded"],
-            "capability_id": "cs_did",
-            "option_id": "opt_cs_did",
-            "proposal": {
-                "proposal_id": "prop_cs_did",
-                "proposal_revision": 1,
-                "operation_id": "model.genesis",
-                "operation_version": "v1",
-                "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
-                "changes": {
-                    "model_params": {
-                        "model_type": "cs_did",
-                        "y": "outcome",
-                        "x": [],
-                        "entity_col": "unit",
-                        "time_col": "period",
-                        "cohort_col": "first_treat",
-                    }
-                },
-            },
-            "expected_artifacts": [
-                {
-                    "artifact_id": "cs_did_1",
-                    "artifact_type": "model_result",
-                    "required": True,
-                    "count": 1,
-                    "step": None,
-                }
-            ],
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:profile",
-                    "result_hash": "sha256:did-profile",
-                    "source_refs": ["profile:dataset"],
-                }
-            ],
-            "comparative_claims": ["evidence:profile confirms the declared source columns."],
-        }
+    submission = _profile_option(
+        "cs_did", "opt_cs_did",
+        rationale="The declared timing fields support a cohort DID design.",
+        assumptions=["cohort timing is correctly recorded"],
+        proposal=model_proposal("prop_cs_did", upload_sha256, _node_preconditions(context), {
+            "model_type": "cs_did",
+            "y": "outcome",
+            "x": [],
+            "entity_col": "unit",
+            "time_col": "period",
+            "cohort_col": "first_treat",
+        }),
+        digest="sha256:did-profile", source="profile:dataset", model_id="cs_did_1",
     )
     catalog = {"cs_did": {"model_type": "cs_did"}}
 
@@ -3077,75 +2185,22 @@ def test_notebook_agent_rejects_an_incomplete_iv_genesis_spec(
     """An IV option needs both declared endogeneity and instrument columns."""
 
     upload_sha256 = "sha256:upload-iv"
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
+    context = _dataset_context(tmp_path, upload_sha256)
+    evidence = _column_profile(
+        "dataset:active", "profile:dataset", "sha256:iv-profile",
+        ["outcome", "endogenous", "instrument"],
     )
-    evidence = DataEvidencePackV1(
-        source_id="dataset:active",
-        records=(
-            EvidenceRecord(
-                evidence_id="evidence:profile",
-                inspection_id="profile.v1",
-                source_refs=("profile:dataset",),
-                protocol_version="profile/v1",
-                status="completed",
-                observations={
-                    "columns": [
-                        {"name": "outcome"},
-                        {"name": "endogenous"},
-                        {"name": "instrument"},
-                    ]
-                },
-                result_hash="sha256:iv-profile",
-            ),
-        ),
-    )
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "The proposed IV design needs an instrument declaration.",
-            "assumptions": ["the instrument is relevant and exogenous"],
-            "capability_id": "iv_2sls",
-            "option_id": "opt_iv",
-            "proposal": {
-                "proposal_id": "prop_iv",
-                "proposal_revision": 1,
-                "operation_id": "model.genesis",
-                "operation_version": "v1",
-                "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
-                "changes": {
-                    "model_params": {
-                        "model_type": "iv_2sls",
-                        "y": "outcome",
-                        "x": [],
-                        "iv_endog": ["endogenous"],
-                    }
-                },
-            },
-            "expected_artifacts": [
-                {
-                    "artifact_id": "iv_2sls_1",
-                    "artifact_type": "model_result",
-                    "required": True,
-                    "count": 1,
-                    "step": None,
-                }
-            ],
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:profile",
-                    "result_hash": "sha256:iv-profile",
-                    "source_refs": ["profile:dataset"],
-                }
-            ],
-            "comparative_claims": ["evidence:profile confirms the declared source columns."],
-        }
+    submission = _profile_option(
+        "iv_2sls", "opt_iv",
+        rationale="The proposed IV design needs an instrument declaration.",
+        assumptions=["the instrument is relevant and exogenous"],
+        proposal=model_proposal("prop_iv", upload_sha256, _node_preconditions(context), {
+            "model_type": "iv_2sls",
+            "y": "outcome",
+            "x": [],
+            "iv_endog": ["endogenous"],
+        }),
+        digest="sha256:iv-profile", source="profile:dataset", model_id="iv_2sls_1",
     )
     catalog = {"iv_2sls": {"model_type": "iv_2sls"}}
 
@@ -3187,19 +2242,9 @@ def test_notebook_agent_admits_recipe_genesis_without_y_or_x_and_rejects_legacy_
         active_head_run_id=active_head_run_id,
         projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
     )
-    evidence = DataEvidencePackV1(
-        source_id="dataset:active",
-        records=(
-            EvidenceRecord(
-                evidence_id="evidence:profile",
-                inspection_id="profile.v1",
-                source_refs=("profile:dataset",),
-                protocol_version="profile/v1",
-                status="completed",
-                observations={"columns": [{"name": "when"}, {"name": "value"}]},
-                result_hash="sha256:recipe-profile",
-            ),
-        ),
+    evidence = _column_profile(
+        "dataset:active", "profile:dataset", "sha256:recipe-profile",
+        ["when", "value"],
     )
     model_params = {
         "model_type": "time_series.ets",
@@ -3213,46 +2258,14 @@ def test_notebook_agent_admits_recipe_genesis_without_y_or_x_and_rejects_legacy_
                 "time_index_semantics": "observation_order",
             },
         }
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "The evidence-backed time and value fields define one series.",
-            "assumptions": ["the declared observation order is meaningful"],
-            "capability_id": "time_series.ets",
-            "option_id": "opt_recipe",
-            "proposal": {
-                "proposal_id": "prop_recipe",
-                "proposal_revision": 1,
-                "operation_id": "model.genesis",
-                "operation_version": "v1",
-                "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
-                "changes": {"model_params": model_params},
-            },
-            "expected_artifacts": [
-                {
-                    "artifact_id": "ets_1",
-                    "artifact_type": "model_result",
-                    "required": True,
-                    "count": 1,
-                    "step": None,
-                }
-            ],
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:profile",
-                    "result_hash": "sha256:recipe-profile",
-                    "source_refs": ["profile:dataset"],
-                }
-            ],
-            "comparative_claims": [
-                "evidence:profile confirms the declared source columns."
-            ],
-        }
+    submission = _profile_option(
+        "time_series.ets", "opt_recipe",
+        rationale="The evidence-backed time and value fields define one series.",
+        assumptions=["the declared observation order is meaningful"],
+        proposal=model_proposal(
+            "prop_recipe", upload_sha256, _node_preconditions(context), model_params,
+        ),
+        digest="sha256:recipe-profile", source="profile:dataset", model_id="ets_1",
     )
     catalog = {"time_series.ets": {"model_type": "time_series.ets"}}
     agent = NotebookPlanningAgent(adapter=TextOnlyAdapter(), capability_catalog=catalog)
@@ -3284,47 +2297,12 @@ def test_notebook_agent_applies_recipe_memory_default_then_rechecks_current_colu
     """A bounded Recipe default remains subject to current evidence validation."""
 
     upload_sha256 = "sha256:upload-recipe-memory"
-    context = attach_domain_memory_projection(
-        _context(
-            make_project(tmp_path),
-            projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-        ),
-        {
-            "contract_version": "domain-memory-context-input/v3",
-            "retrieval_ref": "retrieval-recipe-memory",
-            "scope_ref": "scope-recipe-memory",
-            "outcome": "used",
-            "reason": "approved hint",
-            "entries": [
-                {
-                    "memory_id": "memory-recipe-observation-order",
-                    "revision": 3,
-                    "content_hash": "b" * 64,
-                    "memory_kind": "project_domain_fact",
-                    "domain_tags": ["time-series"],
-                    "compact_lesson": "This source is an observation-order series.",
-                    "recommended_effect_kind": "assumption_check_hint",
-                    "recommended_target_refs": [
-                        "model.genesis.time_series.ets.time_index_semantics.observation_order"
-                    ],
-                    "source_summary_refs": ["summary-recipe-memory"],
-                    "match_reason": ["project-domain"],
-                    "apply_mode": "suggest_default",
-                    "apply_mode_reason": "verifier_current",
-                    "vocabulary_version": "notebook-memory-defaults-v1",
-                    "source_scope_ref": "scope-recipe-memory",
-                    "memory_source": {
-                        "memory_id": "memory-recipe-observation-order",
-                        "revision": 3,
-                    },
-                    "memory_authority": "non_authoritative_hint",
-                }
-            ],
-            "omissions": [],
-            "bounded": True,
-            "preference_ref": "preference-recipe-memory",
-            "memory_authority": "non_authoritative",
-        },
+    context = _memory_context(
+        _dataset_context(tmp_path, upload_sha256), "recipe-memory",
+        memory_id="memory-recipe-observation-order", revision=3, content_hash="b" * 64,
+        domain="time-series", match="project-domain",
+        lesson="This source is an observation-order series.",
+        target="model.genesis.time_series.ets.time_index_semantics.observation_order",
     )
     complete_evidence = DataEvidencePackV1(
         source_id="dataset:active",
@@ -3340,58 +2318,23 @@ def test_notebook_agent_applies_recipe_memory_default_then_rechecks_current_colu
             ),
         ),
     )
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "The verified source contains one time-indexed series.",
-            "assumptions": ["Observation order is the approved interpretation."],
-            "capability_id": "time_series.ets",
-            "option_id": "opt-recipe-memory",
-            "proposal": {
-                "proposal_id": "prop-recipe-memory",
-                "proposal_revision": 1,
-                "operation_id": "model.genesis",
-                "operation_version": "v1",
-                "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
-                "changes": {
-                    "model_params": {
-                        "model_type": "time_series.ets",
-                        "model_options": {
-                            "time_column": "when",
-                            "value_column": "value",
-                            "error": "add",
-                            "trend": None,
-                            "seasonal": None,
-                            "damped_trend": False,
-                        },
-                    }
-                },
+    submission = _profile_option(
+        "time_series.ets", "opt-recipe-memory",
+        rationale="The verified source contains one time-indexed series.",
+        assumptions=["Observation order is the approved interpretation."],
+        proposal=model_proposal("prop-recipe-memory", upload_sha256, _node_preconditions(context), {
+            "model_type": "time_series.ets",
+            "model_options": {
+                "time_column": "when",
+                "value_column": "value",
+                "error": "add",
+                "trend": None,
+                "seasonal": None,
+                "damped_trend": False,
             },
-            "expected_artifacts": [
-                {
-                    "artifact_id": "ets_1",
-                    "artifact_type": "model_result",
-                    "required": True,
-                    "count": 1,
-                    "step": None,
-                }
-            ],
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:recipe-profile",
-                    "result_hash": "sha256:recipe-memory-profile",
-                    "source_refs": ["profile:recipe-dataset"],
-                }
-            ],
-            "comparative_claims": [
-                "evidence:recipe-profile confirms the declared source columns."
-            ],
-        }
+        }),
+        digest="sha256:recipe-memory-profile", source="profile:recipe-dataset", model_id="ets_1",
+        evidence="evidence:recipe-profile",
     )
     catalog = {"time_series.ets": {"model_type": "time_series.ets"}}
     agent = NotebookPlanningAgent(adapter=TextOnlyAdapter(), capability_catalog=catalog)
@@ -3403,6 +2346,18 @@ def test_notebook_agent_applies_recipe_memory_default_then_rechecks_current_colu
     assert normalized.proposal.changes["model_params"]["model_options"][
         "time_index_semantics"
     ] == "observation_order"
+    params = submission.proposal.changes["model_params"]
+
+    def with_options(inner, outer):
+        changes = {"model_params": inner, "model_options": outer}
+        return replace(submission, proposal=replace(submission.proposal, changes=changes))
+
+    legacy = with_options({"model_type": params["model_type"]}, params["model_options"])
+    assert agent._validate_submissions(context, complete_evidence, (legacy,), catalog) == (normalized,)
+    for patch in ({"value_column": "when"}, {"damped_trend": 0}):
+        conflicting = with_options(params, {**params["model_options"], **patch})
+        with pytest.raises(NotebookPlanningContractError, match="MODEL_OPTIONS_CONFLICT"):
+            agent._validate_submissions(context, complete_evidence, (conflicting,), catalog)
     assert normalized.proposal.memory_default_sources[0] == MemoryDefaultSource(
         memory_id="memory-recipe-observation-order",
         revision=3,
@@ -3450,108 +2405,27 @@ def test_notebook_agent_applies_a_current_memory_default_with_exact_provenance(
     """A planner cannot turn a hint into an unowned or free-text default."""
 
     upload_sha256 = "sha256:upload-memory-default"
-    context = attach_domain_memory_projection(
-        _context(
-            make_project(tmp_path),
-            projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-        ),
-        {
-            "contract_version": "domain-memory-context-input/v3",
-            "retrieval_ref": "retrieval-memory-default",
-            "scope_ref": "scope-memory-default",
-            "outcome": "used",
-            "reason": "approved hint",
-            "entries": [
-                {
-                    "memory_id": "memory-ols-covariance",
-                    "revision": 2,
-                    "content_hash": "a" * 64,
-                    "memory_kind": "project_domain_fact",
-                    "domain_tags": ["education"],
-                    "compact_lesson": "Use robust covariance for this approved default.",
-                    "recommended_effect_kind": "assumption_check_hint",
-                    "recommended_target_refs": [
-                        "model.genesis.ols.covariance.robust"
-                    ],
-                    "source_summary_refs": ["summary-memory-default"],
-                    "match_reason": ["goal"],
-                        "apply_mode": "suggest_default",
-                        "apply_mode_reason": "verifier_current",
-                        "vocabulary_version": "notebook-memory-defaults-v1",
-                        "source_scope_ref": "scope-memory-default",
-                        "memory_source": {
-                        "memory_id": "memory-ols-covariance",
-                        "revision": 2,
-                    },
-                    "memory_authority": "non_authoritative_hint",
-                }
-            ],
-            "omissions": [],
-            "bounded": True,
-            "preference_ref": "preference-memory-default",
-            "memory_authority": "non_authoritative",
-        },
+    context = _memory_context(
+        _dataset_context(tmp_path, upload_sha256), "memory-default",
+        memory_id="memory-ols-covariance", revision=2, content_hash="a" * 64,
+        domain="education", match="goal",
+        lesson="Use robust covariance for this approved default.",
+        target="model.genesis.ols.covariance.robust",
     )
-    evidence = DataEvidencePackV1(
-        source_id="dataset:active",
-        records=(
-            EvidenceRecord(
-                evidence_id="evidence:profile",
-                inspection_id="profile.v1",
-                source_refs=("profile:dataset",),
-                protocol_version="profile/v1",
-                status="completed",
-                observations={"columns": [{"name": "outcome"}, {"name": "exposure"}]},
-                result_hash="sha256:memory-default-profile",
-            ),
-        ),
+    evidence = _column_profile(
+        "dataset:active", "profile:dataset", "sha256:memory-default-profile",
+        ["outcome", "exposure"],
     )
-    submission = _submission(
-        {
-            "rank": 1,
-            "rationale": "The profile confirms the requested OLS columns.",
-            "assumptions": ["the approved covariance convention remains applicable"],
-            "capability_id": "ols",
-            "option_id": "opt_memory_default",
-            "proposal": {
-                "proposal_id": "prop_memory_default",
-                "proposal_revision": 1,
-                "operation_id": "model.genesis",
-                "operation_version": "v1",
-                "target": {"dataset_source_id": upload_sha256},
-                "preconditions": {
-                    "context_version": "node-operation-context/v1",
-                    "context_fingerprint": freshness_dependency_fingerprint(context),
-                    "owner_resolution": "single_candidate",
-                },
-                "changes": {
-                    "model_params": {
-                        "model_type": "ols",
-                        "y": "outcome",
-                        "x": ["exposure"],
-                    }
-                },
-            },
-            "expected_artifacts": [
-                {
-                    "artifact_id": "ols_1",
-                    "artifact_type": "model_result",
-                    "required": True,
-                    "count": 1,
-                    "step": None,
-                }
-            ],
-            "evidence_refs": [
-                {
-                    "evidence_id": "evidence:profile",
-                    "result_hash": "sha256:memory-default-profile",
-                    "source_refs": ["profile:dataset"],
-                }
-            ],
-            "comparative_claims": [
-                "evidence:profile confirms the declared source columns."
-            ],
-        }
+    submission = _profile_option(
+        "ols", "opt_memory_default",
+        rationale="The profile confirms the requested OLS columns.",
+        assumptions=["the approved covariance convention remains applicable"],
+        proposal=model_proposal("prop_memory_default", upload_sha256, _node_preconditions(context), {
+            "model_type": "ols",
+            "y": "outcome",
+            "x": ["exposure"],
+        }),
+        digest="sha256:memory-default-profile", source="profile:dataset", model_id="ols_1",
     )
 
     (normalized,) = NotebookPlanningAgent(
@@ -3571,58 +2445,53 @@ def test_notebook_agent_applies_a_current_memory_default_with_exact_provenance(
     )
 
 
+@pytest.mark.parametrize("status", ["partial", "failed", "completed"])
+def test_planning_validation_and_retry_share_completed_columns(tmp_path, status):
+    digest = "a" * 64
+    context = _dataset_context(tmp_path, digest)
+    profile = _column_profile("dataset:active", "profile", "profile-hash", ["outcome"])
+    other = replace(_evidence().records[0], status=status, observations={"columns": [{"name": "other"}]})
+    evidence = replace(profile, records=(*profile.records, other))
+    proposal = model_proposal("study", digest, _node_preconditions(context),
+                              {"model_type": "ols", "y": "outcome", "x": ["other"]})
+    candidate = _profile_option("ols", "study", rationale="Contrast.", assumptions=["stable sample"],
+                                proposal=proposal, digest="profile-hash", source="profile", model_id="ols_1")
+    catalog = {"ols": {"model_type": "ols"}}
+    agent = NotebookPlanningAgent(adapter=TextOnlyAdapter(), capability_catalog=catalog)
+    message = agent._correction_instruction(error=NotebookPlanningContractError("model.genesis x is not present"),
+                                            context=context, evidence=evidence, correction_number=1)
+    if status == "completed":
+        assert "other" in message and agent._validate_submissions(context, evidence, (candidate,), catalog)
+        wrong = replace(candidate.evidence_refs[0], source_refs=("elsewhere",))
+        with pytest.raises(NotebookPlanningContractError, match="option evidence ref"):
+            agent._validate_submissions(context, evidence, (replace(candidate, evidence_refs=(wrong,)),), catalog)
+    else:
+        with pytest.raises(NotebookPlanningContractError, match="column|present|input"):
+            agent._validate_submissions(context, evidence, (candidate,), catalog)
+        assert "other" not in message, "never suggest fields observed only in incomplete data"
+
+
 def test_provider_rejects_genesis_without_evidence_backed_target(tmp_path: Path) -> None:
     upload_sha256 = "a" * 64
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-    )
+    context = _dataset_context(tmp_path, upload_sha256)
     invalid = _submit_call(capability_id="time_series.ets")
     invalid["options"][0]["proposal"] = {
         **invalid["options"][0]["proposal"],
         "operation_id": "model.genesis",
         "target": {"dataset_source_id": upload_sha256},
-        "preconditions": {
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": freshness_dependency_fingerprint(context),
-            "owner_resolution": "single_candidate",
-        },
+        "preconditions": _node_preconditions(context),
         "changes": {"model_params": {"model_type": "ols", "x": ["treatment"]}},
     }
     valid = json.loads(json.dumps(invalid))
     valid["options"][0]["proposal"]["changes"]["model_params"]["y"] = "outcome"
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-profile",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "profile.v1",
-                            "target_ref": "dataset:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-missing-y",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-            {
-                "tool_call_id": "submit-with-y",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": valid,
-            },
+            _inspect("inspect-profile", "profile.v1", "dataset:active", {}),
+            _submit("submit-missing-y", invalid),
+            _submit("submit-with-y", valid),
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
     result = agent.plan(
         context=context,
@@ -3635,15 +2504,8 @@ def test_provider_rejects_genesis_without_evidence_backed_target(tmp_path: Path)
 
 def test_provider_gets_exact_genesis_changes_envelope_after_invalid_fields(tmp_path: Path) -> None:
     upload_sha256 = "sha256:upload-changes"
-    context = _context(
-        make_project(tmp_path),
-        projection_source={"kind": "dataset", "upload_sha256": upload_sha256},
-    )
-    genesis_preconditions = {
-        "context_version": "node-operation-context/v1",
-        "context_fingerprint": freshness_dependency_fingerprint(context),
-        "owner_resolution": "single_candidate",
-    }
+    context = _dataset_context(tmp_path, upload_sha256)
+    genesis_preconditions = _node_preconditions(context)
     invalid = _submit_call()
     invalid["options"][0]["proposal"] = {
         **invalid["options"][0]["proposal"],
@@ -3659,36 +2521,12 @@ def test_provider_gets_exact_genesis_changes_envelope_after_invalid_fields(tmp_p
     }
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "profile.v1",
-                            "target_ref": "dataset:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": valid,
-            },
+            _inspect("inspect-valid", "profile.v1", "dataset:active", {}),
+            _submit("submit-invalid", invalid),
+            _submit("submit-valid", valid),
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
     result = agent.plan(context=context, initial_evidence=DataEvidencePackV1("dataset", ()))
 
@@ -3709,404 +2547,64 @@ def test_provider_gets_correction_for_duplicate_executable_options(tmp_path: Pat
             "option_id": "opt_ets_duplicate",
         }
     )
-    valid = _submit_call()
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": duplicate,
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": valid,
-            },
-        ]
-    )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
-
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
-
-    assert len(result.option_drafts) == 1
-    correction = adapter.requests[2].messages[-1]["content"]
+    correction = _submission_correction(tmp_path, duplicate)
     assert "duplicate executable proposals" in correction
     assert "fewer options" in correction
 
 
-def test_provider_artifact_guess_is_ignored_for_published_capability(tmp_path: Path) -> None:
-    invalid = _submit_call()
-    invalid["options"][0]["expected_artifacts"] = [
-        {
-            "artifact_id": "regression_summary",
-            "artifact_type": "json",
-            "required": True,
-            "count": 1,
-            "step": None,
-        }
-    ]
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-        ]
-    )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
-
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
-
+@pytest.mark.parametrize("artifacts", [[], [_required("regression_summary", "json")]], ids=["omitted", "guessed"])
+def test_published_capability_owns_its_artifacts_without_an_extra_model_call(tmp_path, artifacts):
+    batch = _submit_call()
+    batch["options"][0]["expected_artifacts"] = artifacts
+    adapter = ScriptedAdapter([_time_index_call(), _submit("submit-invalid", batch)])
+    result = _plan_empty_run(_ets_agent(adapter), tmp_path)
     assert len(result.option_drafts) == 1
     assert len(adapter.requests) == 2
-    assert result.option_drafts[0].expected_artifacts == (
-        ExpectedArtifact(
-            artifact_id="ets_1",
-            artifact_type="model_result",
-            required=True,
-            count=1,
-            step=None,
-        ),
-    )
+    assert result.option_drafts[0].expected_artifacts == (ExpectedArtifact(**_required("ets_1", "model_result")),)
 
 
-def test_provider_missing_capability_artifact_is_filled_from_published_vocabulary(
-    tmp_path: Path,
-) -> None:
-    invalid = _submit_call()
-    invalid["options"][0]["expected_artifacts"] = []
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-        ]
-    )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
-
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
-
-    assert len(result.option_drafts) == 1
-    assert len(adapter.requests) == 2
-    assert result.option_drafts[0].expected_artifacts == (
-        ExpectedArtifact(
-            artifact_id="ets_1",
-            artifact_type="model_result",
-            required=True,
-            count=1,
-            step=None,
-        ),
-    )
-
-
-def test_provider_gets_bounded_correction_for_malformed_typed_fields(tmp_path: Path) -> None:
-    invalid = _submit_call()
-    invalid["options"][0]["expected_artifacts"] = [{"artifact_id": "ts.parameters"}]
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
-        ]
-    )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
-
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
-
-    assert len(result.option_drafts) == 1
-    correction = adapter.requests[2].messages[-1]["content"]
-    assert "typed fields are invalid" in correction
-    assert "not executed" in correction
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("assumptions", 7),
-        ("comparative_claims", 7),
-        ("rank", []),
-        ("capability_id", []),
-    ],
-)
-def test_provider_scalar_shape_errors_enter_bounded_correction(
-    tmp_path: Path, field: str, value: object
-) -> None:
+@pytest.mark.parametrize("field, value", [
+    ("expected_artifacts", [{"artifact_id": "ts.parameters"}]),
+    ("assumptions", 7), ("comparative_claims", 7), ("rank", []), ("capability_id", []),
+])
+def test_provider_scalar_shape_errors_enter_bounded_correction(tmp_path, field, value):
     invalid = _submit_call()
     invalid["options"][0][field] = value
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
-        ]
-    )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
-
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
-
-    assert len(result.option_drafts) == 1
-    assert "not executed" in adapter.requests[2].messages[-1]["content"]
+    correction = _submission_correction(tmp_path, invalid)
+    assert "not executed" in correction
+    if field == "expected_artifacts":
+        assert "typed fields are invalid" in correction
 
 
 def test_provider_inspection_shape_errors_enter_bounded_correction(tmp_path: Path) -> None:
     adapter = ScriptedAdapter(
         [
-            {
-                "tool_call_id": "inspect-invalid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": 7,
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
+            _inspect("inspect-invalid", "time_index.v1", 7, {}),
+            _time_index_call(),
+            _submit("submit-valid", _submit_call()),
         ]
     )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
 
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
+    result = _plan_empty_run(agent, tmp_path)
 
     assert len(result.option_drafts) == 1
     assert "inspection target_ref" in adapter.requests[1].messages[-1]["content"]
 
 
-def test_provider_rejects_unknown_nested_proposal_fields_with_correction(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing_revision", [False, True])
+def test_provider_contract_error_names_missing_and_unknown_proposal_fields(tmp_path, missing_revision):
     invalid = _submit_call()
-    invalid["options"][0]["proposal"]["unexpected"] = "do not ignore"
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
-        ]
-    )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
-
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
-
-    assert len(result.option_drafts) == 1
-    assert "typed proposal fields" in adapter.requests[2].messages[-1]["content"]
-
-
-def test_provider_contract_error_names_missing_and_unknown_proposal_fields(tmp_path: Path) -> None:
-    invalid = _submit_call()
-    invalid["options"][0]["proposal"].pop("proposal_revision")
-    invalid["options"][0]["proposal"]["unexpected"] = "do not ignore"
-    adapter = ScriptedAdapter(
-        [
-            {
-                "tool_call_id": "inspect-valid",
-                "tool_id": "request_notebook_inspections",
-                "arguments": {
-                    "requests": [
-                        {
-                            "inspection_id": "time_index.v1",
-                            "target_ref": "run:active",
-                            "arguments": {},
-                        }
-                    ]
-                },
-            },
-            {
-                "tool_call_id": "submit-invalid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": invalid,
-            },
-            {
-                "tool_call_id": "submit-valid",
-                "tool_id": "submit_notebook_option_batch",
-                "arguments": _submit_call(),
-            },
-        ]
-    )
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
-
-    result = agent.plan(
-        context=_context(make_project(tmp_path)),
-        initial_evidence=DataEvidencePackV1("run:run_001", ()),
-    )
-
-    assert len(result.option_drafts) == 1
-    correction = adapter.requests[2].messages[-1]["content"]
-    assert "missing proposal_revision" in correction
-    assert "unknown unexpected" in correction
+    proposal = invalid["options"][0]["proposal"]
+    if missing_revision:
+        proposal.pop("proposal_revision")
+    proposal["unexpected"] = "do not ignore"
+    correction = _submission_correction(tmp_path, invalid)
+    if missing_revision:
+        assert "missing proposal_revision" in correction
+        assert "unknown unexpected" in correction
+    else:
+        assert "typed proposal fields" in correction
 
 
 def test_run_execution_pins_include_the_registry_context_fingerprint(tmp_path: Path) -> None:
@@ -4165,18 +2663,10 @@ def test_model_rerun_registry_rejects_unknown_change_fields() -> None:
 
     with pytest.raises(OperationValidationError, match="unknown field"):
         definition.validate(
-            target={
-                "run_id": "run_001",
-                "node_ref": "stage:model",
-                "node_hash": "node-hash",
-                "forest_node_key": "forest-node-key",
-            },
-            preconditions={
-                "context_version": "node-operation-context/v1",
-                "context_fingerprint": "nocv1:active-model",
-                "active_head_run_id": "run_001",
-                "owner_resolution": "single_candidate",
-            },
+            target=node_target("run_001", "stage:model", "node-hash", "forest-node-key"),
+            preconditions=node_conditions(
+                "node-operation-context/v1", "nocv1:active-model", "run_001", "single_candidate",
+            ),
             changes={"capability": "ols"},
         )
 
@@ -4268,11 +2758,7 @@ def test_text_only_completion_gets_bounded_typed_tool_correction(
                 return
             yield ModelStreamEvent.tool_call_delta(
                 request.request_id,
-                {
-                    "tool_call_id": "submit-1",
-                    "tool_id": "submit_notebook_option_batch",
-                    "arguments": _submit_call(),
-                },
+                _submit("submit-1", _submit_call()),
             )
             yield ModelStreamEvent.done(request.request_id)
 
@@ -4296,16 +2782,8 @@ def test_quoted_option_array_gets_a_type_specific_correction(tmp_path: Path, mal
     if malformed_json:
         quoted = quoted.replace('"rank": 1,', '"rank": 1', 1)
     adapter = ScriptedAdapter([
-        {
-            "tool_call_id": "quoted",
-            "tool_id": "submit_notebook_option_batch",
-            "arguments": {"options": quoted},
-        },
-        {
-            "tool_call_id": "array",
-            "tool_id": "submit_notebook_option_batch",
-            "arguments": valid,
-        },
+        _submit("quoted", {"options": quoted}),
+        _submit("array", valid),
     ])
     result = NotebookPlanningAgent(
         adapter=adapter, capability_catalog={"time_series.ets": {}},
@@ -4322,22 +2800,14 @@ def test_quoted_option_array_gets_a_type_specific_correction(tmp_path: Path, mal
 
 def test_unregistered_capability_is_rejected(tmp_path: Path) -> None:
     adapter = SequencedAdapter(_submit_call(capability_id="not_registered"))
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
     with pytest.raises(NotebookPlanningUnavailable, match="not registered"):
-        agent.plan(context=_context(make_project(tmp_path)), initial_evidence=DataEvidencePackV1("run:run_001", ()))
+        _plan_empty_run(agent, tmp_path)
 
 
 def test_run_source_proposal_must_be_rerun_child_of_active_head(tmp_path: Path) -> None:
     adapter = SequencedAdapter(_submit_call(run_id="other_run"))
-    agent = NotebookPlanningAgent(
-        adapter=adapter,
-        capability_catalog={"time_series.ets": {}},
-        inspection_executor=lambda requests, current: _evidence(),
-    )
+    agent = _ets_agent(adapter)
     with pytest.raises(NotebookPlanningContractError, match="rerun-child"):
         agent.plan(context=_context(make_project(tmp_path), active_head_run_id="run_001"), initial_evidence=DataEvidencePackV1("run:run_001", ()))
 
@@ -4352,18 +2822,7 @@ def test_provider_correction_pins_a_rerun_target_when_lineage_admits_one(
     so the pass ended at a contract error with an otherwise workable request.
     """
 
-    context = replace(
-        _context(make_project(tmp_path), active_head_run_id="run_001"),
-        bounded_lineage=[
-            {
-                "node_id": "stage:model",
-                "kind": "model",
-                "node_hash": "node-hash",
-                "forest_node_key": "forest-node-key",
-                "context_fingerprint": "nocv1:test",
-            }
-        ],
-    )
+    context = _rerun_context(tmp_path)
 
     message = NotebookPlanningAgent._correction_instruction(
         error=NotebookPlanningContractError(
@@ -4406,3 +2865,46 @@ def test_provider_correction_falls_back_to_genesis_when_no_rerun_target_exists(
 
     assert "model.genesis" in message
     assert "no eligible" in message.lower()
+
+
+def test_one_evidence_projection_retains_both_historical_digests(monkeypatch):
+    pack = _evidence()
+    legacy = {**pack._content(), "content_hash": pack.content_hash, "evidence_pack_hash": pack.evidence_pack_hash}
+    original, reads = EvidenceRecord.to_dict, []
+
+    def read(record):
+        reads.append(record.evidence_id)
+        return original(record)
+
+    monkeypatch.setattr(EvidenceRecord, "to_dict", read)
+    assert pack.to_dict() == legacy
+    assert reads == [r.evidence_id for r in pack.records], "Build one immutable representation before hashing"
+
+
+def test_restarting_a_planning_episode_preserves_the_correction_limit_and_validates_before_mutating(tmp_path):
+    context = _context(make_project(tmp_path))
+    agent = NotebookPlanningAgent(adapter=TextOnlyAdapter(), max_contract_corrections=1)
+
+    def start():
+        return agent.create_phase(context=context, initial_evidence=_evidence(), episode_id="plan")
+
+    phase = start()
+    phase.request([])
+    text = [ModelStreamEvent.done("r")]
+    step = asyncio.run(phase.consume(text))
+    saved = json.loads(json.dumps(phase.checkpoint()))
+    restored = start()
+    restored.restore_checkpoint(saved)
+    restored.request(step.append_messages)
+    with pytest.raises(NotebookPlanningContractError, match="text-only"):
+        asyncio.run(restored.consume(text))
+    for change in ({"contract_corrections": -1}, {"rounds": True}, {"inspection_rounds": 99},
+                   {"context_fingerprint": "wrong"}, {"batch_id": "another"}, {"episode_id": "another"},
+                   {"evidence": {**saved["evidence"], "records": []}},
+                   {"schema_version": True}, {"checkpointed_at": None}, {"checkpointed_at": True},
+                   {"terminal_inspection_ids": ["not_a_record"]},
+                   {"requests_seen": [{"inspection_id": "not_a_record", "target_ref": "run:active"}]}):
+        fresh = start()
+        with pytest.raises(NotebookPlanningContractError):
+            fresh.restore_checkpoint({**saved, **change})
+        assert fresh.contract_corrections == fresh.round_number == 0, "Reject bad snapshots before restoring any state"

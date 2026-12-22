@@ -361,3 +361,36 @@ def test_forest_model_node_carries_stats(tmp_path):
     )
     assert all("stats" not in n or n["stats"] is None
                for n in graph["nodes"].values())
+
+
+@pytest.mark.parametrize(
+    ("parent", "name", "message"),
+    [
+        ("", "p", "Project parent path is required."),
+        ("{tmp}", " ", "Project name is required."),
+        ("{tmp}", "a/b", "Project name must not contain path separators."),
+        ("{tmp}", "..", "Project name must be a real directory name."),
+        ("relative/dir", "p", "Project parent path must be absolute."),
+    ],
+)
+def test_project_create_refuses_the_same_way_for_the_dialog_and_the_agent(tmp_path, parent, name, message):
+    from workbench.agent.launcher import proposal_from_arguments
+    from workbench.project_creation import ProjectRequestError
+
+    parent = parent.replace("{tmp}", str(tmp_path))
+    response = client.post("/projects", json={"parent": parent, "name": name})
+    assert response.status_code == 422
+    assert response.json()["error"]["message"] == message
+    if parent:
+        with pytest.raises(ProjectRequestError, match=message.replace(".", r"\.")):
+            proposal_from_arguments({"parent": parent, "name": name})
+
+
+def test_an_agent_proposal_creates_through_the_dialogs_route(tmp_path):
+    from workbench.agent.launcher import proposal_from_arguments
+
+    proposal = proposal_from_arguments({"parent": str(tmp_path), "name": "工资分析"})
+    created = client.post("/projects", json={"parent": proposal.parent, "name": proposal.name})
+    assert created.status_code == 200, created.text
+    assert created.json()["project_root"] == proposal.project_root
+    assert json.loads(Path(proposal.project_root, "project.yaml").read_text())["name"] == "工资分析"

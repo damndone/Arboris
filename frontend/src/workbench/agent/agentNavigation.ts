@@ -7,6 +7,14 @@ import {
 import type { AgentNavigationRef } from "./agentTypes";
 import {parseTabsParams, reduceOpenTab, writeTabsParams} from "../state/tabsSchema";
 
+let api: Promise<typeof import("./agentApi")> | undefined;
+export function loadNavigationApi() {
+  return api ??= import("./agentApi").catch(error => {
+    api = undefined;
+    throw error;
+  });
+}
+
 export type AgentNavigationHandler = (ref: AgentNavigationRef) => boolean;
 
 export const AgentNavigationContext = createContext<AgentNavigationHandler | null>(null);

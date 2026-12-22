@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
 from workbench.capability_factory.execution_receipt import (
@@ -33,10 +31,10 @@ def _contract() -> ArtifactContract:
     )
 
 
-def test_v11_aggregate_requires_all_execution_bindings() -> None:
-    result = validate_artifact_contract_v11(
+def _validate(records):
+    return validate_artifact_contract_v11(
         _contract(),
-        [_artifact()],
+        records,
         option_revision_ref="1" * 64,
         run_attempt_ref="2" * 64,
         consumer_projection_ref="4" * 64,
@@ -44,6 +42,75 @@ def test_v11_aggregate_requires_all_execution_bindings() -> None:
         allowed_facets=("parameters",),
     )
 
+
+
+@pytest.mark.parametrize("module, symbol", [
+    ("execution_receipt", "validate_artifact_contract_v11"), ("trace_contracts", "trace_catalog"),
+])
+def test_workbench_receipts_and_trace_catalog_run_without_agent(module, symbol):
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-B", "-c", """
+import importlib, sys
+sys.modules["workbench.agent"] = None
+module = importlib.import_module("workbench.capability_factory." + sys.argv[1])
+entry = getattr(module, sys.argv[2])
+if sys.argv[2] == "trace_catalog":
+    assert "artifact_contract.v11.validation.completed" in entry()
+else:
+    from workbench.contracts.agent.notebook_option import ExpectedArtifact, ArtifactContract
+    report = entry(ArtifactContract((ExpectedArtifact("fit", "table"),)), [],
+                   option_revision_ref="1"*64, run_attempt_ref="2"*64,
+                   consumer_projection_ref="3"*64, lineage_ref="4"*64, allowed_facets=())
+    assert report.validation_status == "failed"
+""", module, symbol], check=True)
+
+
+def test_v11_uses_one_snapshot_per_product():
+    from collections import Counter, UserDict
+
+    reads = Counter()
+
+    class Observed(UserDict):
+        def __getitem__(self, key):
+            reads[key] += 1
+            return super().__getitem__(key)
+
+    outcome = _validate([Observed(_artifact())])
+    assert outcome == _validate([_artifact()])
+    assert reads == Counter(_artifact().keys()), "Read each field once for bindings, checks and the receipt"
+
+
+def test_v11_rejects_conflicting_status_even_with_updated_digest():
+    from workbench.custom_capability.canonical import domain_digest
+
+    data = _validate([_artifact(run="9" * 64)]).to_dict()
+    data.pop("aggregate_ref")
+    data["validation_status"] = "passed"
+    data["aggregate_ref"] = domain_digest("workbench.capability_factory.artifact_contract_validation/v1", data)
+    with pytest.raises(ExecutionReceiptError, match="status"):
+        ArtifactContractValidationV11.from_dict(data)
+
+
+def test_v11_issues_cannot_change_after_publication():
+    outcome = _validate([])
+    with pytest.raises(TypeError):
+        outcome.issues[0]["severity"] = "informational"
+
+
+@pytest.mark.parametrize("dimension", ["checked_dimensions", "not_evaluated_dimensions"])
+def test_artifact_contract_does_not_convert_unchecked_dimensions_into_evidence(dimension):
+    from workbench.contracts.agent.notebook_option import NotebookContractError
+
+    data = _contract().to_dict()
+    data[dimension] = ["unknown"]
+    with pytest.raises(NotebookContractError):
+        ArtifactContract.from_dict(data)
+
+
+def test_v11_aggregate_requires_all_execution_bindings() -> None:
+    result = _validate([_artifact()])
     assert result.validation_status == "passed"
     assert result.checked_dimensions[-4:] == (
         "lineage",

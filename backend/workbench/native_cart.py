@@ -46,15 +46,15 @@ def run_cart(
         raise ValueError('CART_INVALID_COLUMNS: time used to split the sample cannot also be a predictor')
     if pd.api.types.is_bool_dtype(frame[outcome].dtype):
         raise ValueError('CART_INVALID_LABELS: outcome must contain only numeric 0 and 1')
-    values = _sample_values(frame, names, outcome, positions, checkpoint)
-    train_y, actual = values[:train_rows, -1], values[train_rows:, -1]
+    design, target = _sample_values(frame, names, outcome, positions, checkpoint)
+    train_y, actual = target[:train_rows], target[train_rows:]
     if not np.logical_or(actual == 0.0, actual == 1.0).all():
         raise ValueError('CART_INVALID_LABELS: outcome must contain only numeric 0 and 1')
     native, receipt = _loaded()
     fit, predict = getattr(native, 'fit_cart', None), getattr(native, 'predict_cart', None)
     if not callable(fit) or not callable(predict):
         raise RuntimeError('CART_BUILD_INVALID: rebuild with native/ridge/build.py and restart Workbench')
-    tree = fit(values[:train_rows, :-1].tobytes(), train_y.tobytes(), train_rows, columns, max_depth,
+    tree = fit(design[:train_rows].tobytes(), train_y.tobytes(), train_rows, columns, max_depth,
                min_samples_leaf, checkpoint)
     width = len(_NODE_FIELDS)
     count = len(tree) // (8 * width) if type(tree) is bytes else 0
@@ -62,7 +62,7 @@ def run_cart(
         raise RuntimeError('CART_BUILD_INVALID: native fit returned an invalid node count')
     nodes = _native_vector(tree, count * width, prefix='CART').reshape(count, width)
     predicted = _native_vector(
-        predict(values[train_rows:, :-1].tobytes(), actual.size, columns, tree, checkpoint), actual.size, prefix='CART',
+        predict(design[train_rows:].tobytes(), actual.size, columns, tree, checkpoint), actual.size, prefix='CART',
     )
     if not ((0 < predicted) & (predicted < 1)).all():
         raise RuntimeError('CART_BUILD_INVALID: native scoring returned a probability outside the smoothing contract')

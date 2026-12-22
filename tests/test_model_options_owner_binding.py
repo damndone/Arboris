@@ -55,6 +55,29 @@ def lmm_handler() -> ModelHandler:
     return MODEL_REGISTRY[LMM_MODEL_TYPE]
 
 
+def test_verified_rerun_covariance_is_unambiguous_and_never_repairs_a_tampered_parent():
+    bound = bind_new_model_options("ols", {"covariance": "unadjusted"})
+    source = dict(model_type="ols", covariance="unadjusted", model_options=bound.payload,
+                  model_options_binding=bound.binding.to_dict())
+    override = {"model_options": {"covariance": "robust"}}
+    child = merge_form_overrides(source, override)
+    assert child["covariance"] == child["model_options"]["covariance"] == "robust"
+    with pytest.raises(ModelOptionsError, match="same covariance"):
+        merge_form_overrides(source, {**override, "covariance": "clustered"})
+    with pytest.raises(ModelOptionsError) as tampered:
+        merge_form_overrides({**source, **override}, {"covariance": "unadjusted"})
+    assert tampered.value.code == "MODEL_OPTIONS_INTEGRITY_ERROR"
+
+
+@pytest.mark.parametrize("source", ["ols", "logit"])
+def test_rerun_covariance_must_agree_even_without_a_parent_binding(source):
+    form = {"model_type": source, "covariance": "unadjusted"}
+    override = {"model_type": "ols", "model_options": {"covariance": "robust"}}
+    with pytest.raises(ModelOptionsError, match="same covariance"):
+        merge_form_overrides(form, {**override, "covariance": "unadjusted"})
+    assert merge_form_overrides(form, override)["model_options"]["covariance"] == "robust"
+
+
 def _source_form(*, binding: dict[str, object] | None) -> dict[str, object]:
     form: dict[str, object] = {
         "mode": "auto",

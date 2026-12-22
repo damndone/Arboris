@@ -1,0 +1,193 @@
+{
+ "handoff_id": "2026-12-12-v192-input-snapshots",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-input-snapshots.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "J1",
+   "title": "Align influence rows and cohort counts through reusable Rust finite-label and grouping operations",
+   "priority": "P0",
+   "lane": "J1",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/engine/cs_aggregate.py",
+    "backend/workbench/engine/cs_attgt.py",
+    "backend/workbench/engine/sa_attgt.py",
+    "native/data_core/src/frequencies.rs",
+    "tests/test_v192_data_native_panel_groups.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 2111d5af HEAD -- native/data_core backend/workbench/data_v2 && test -s tests/test_v192_data_native_panel_groups.py"
+    }
+   ]
+  },
+  {
+   "id": "J2",
+   "title": "Materialize private upload snapshots with native copy-on-write and stream file-backed imports",
+   "priority": "P0",
+   "lane": "J2",
+   "allowed_paths": [
+    "backend/workbench/lineage/upload_store.py",
+    "backend/workbench/native_io.py",
+    "native/io_writers/io_writers.cpp",
+    "backend/workbench/ingestion.py",
+    "backend/workbench/engine/stages/source.py",
+    "backend/workbench/orchestrator/__init__.py",
+    "tests/test_lineage_upload_store.py",
+    "tests/test_ingestion_metadata.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 2111d5af HEAD -- backend/workbench/ingestion.py backend/workbench/lineage/upload_store.py native/io_writers"
+    }
+   ]
+  },
+  {
+   "id": "J3",
+   "title": "Carry registered sources from Agent and manual reruns through dispatch and verify the actual raw snapshot",
+   "priority": "P0",
+   "lane": "J3",
+   "allowed_paths": [
+    "backend/workbench/services/run_service.py",
+    "backend/workbench/services/draft_service.py",
+    "backend/workbench/services/rerun_service.py",
+    "backend/workbench/http/rerun_routes.py",
+    "backend/workbench/agent/orchestration_proposals.py",
+    "backend/workbench/cli_commands.py",
+    "backend/workbench/http/data_operation_routes.py",
+    "tests/test_rerun_service.py",
+    "tests/test_lineage_upload_store.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 2111d5af HEAD -- backend/workbench/services backend/workbench/agent backend/workbench/http"
+    }
+   ]
+  },
+  {
+   "id": "J4",
+   "title": "Use a private file-backed replay seed and enforce bounded reads on registered run inputs",
+   "priority": "P0",
+   "lane": "J4",
+   "allowed_paths": [
+    "scripts/agent_eval_run.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py",
+    "tests/test_replay_retention.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 2111d5af HEAD -- scripts/agent_eval_run.py scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "J5",
+   "title": "Track verified file identity, allocation sharing, output equality and remaining validation limits",
+   "priority": "P0",
+   "lane": "J5",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-input-snapshots.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-input-snapshots.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "J1": {
+   "status": "done",
+   "commits": [
+    "f43aa8e8"
+   ]
+  },
+  "J2": {
+   "status": "done",
+   "commits": [
+    "bb49b248"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_lineage_upload_store.py",
+     "reason": "Check independent upload publication on both clone and copy paths without whole-file reads."
+    },
+    {
+     "path": "tests/test_ingestion_metadata.py",
+     "reason": "Reject a changed input before modeling while retaining the exact ingested snapshot."
+    }
+   ]
+  },
+  "J3": {
+   "status": "done",
+   "commits": [
+    "ccb70e30"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_rerun_service.py",
+     "reason": "Exercise registered-file dispatch, equality and independent file identities through a completed rerun."
+    }
+   ]
+  },
+  "J4": {
+   "status": "done",
+   "commits": [
+    "9345965a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_replay_retention.py",
+     "reason": "Verify private permissions and independent writes for the launcher fixture."
+    },
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Prevent whole input reads while allowing small manifest reads."
+    }
+   ]
+  },
+  "J5": {
+   "status": "done",
+   "commits": [
+    "0d97e1b4"
+   ]
+  }
+ },
+ "baseline": "2111d5afd70477acbdcecc9f231c00c25db01366"
+}

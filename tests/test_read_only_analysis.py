@@ -61,8 +61,8 @@ def _recode() -> dict:
 
 
 class _Fixture:
-    def __init__(self, tmp_path: Path) -> None:
-        self.project_root, self.run_id, self.artifact_id = _source_project(tmp_path, _frame())
+    def __init__(self, tmp_path: Path, *, source=None) -> None:
+        self.project_root, self.run_id, self.artifact_id = source or _source_project(tmp_path, _frame())
         workbench_root = self.project_root / "workbench"
         self.repository = JsonlSessionRepository(workbench_root)
         self.repository.create_session("main-session", chain_id="project", role="main")
@@ -91,6 +91,20 @@ class _Fixture:
             )
 
         self.orchestrator.read_only_runner = runner
+
+    def confirm(self, pending):
+        assert pending["requires_confirmation"], pending
+        shown = pending["proposal"]
+        proposal = self.orchestrator.proposal_store.latest_revision(shown["proposal_id"])
+        assert proposal.revision == shown["revision"] and proposal.fingerprint == shown["fingerprint"]
+        record = self.orchestrator.confirm_proposal(proposal.proposal_id, revision=proposal.revision,
+            fingerprint=proposal.fingerprint, actor_type='user', current_context_fingerprint=FINGERPRINT,
+            current_active_head_run_id=self.run_id)
+        record = asyncio.run(self.orchestrator.execute_confirmed_operation(record.record_id,
+            project_root=self.project_root, current_context_fingerprint=FINGERPRINT,
+            current_active_head_run_id=self.run_id))
+        assert record.status == 'completed', record.error
+        return record
 
     def propose(self, steps: list[dict]):
         proposal = admit_proposal(self.orchestrator,
@@ -257,6 +271,7 @@ def test_identical_rows_are_kept_as_observations(tmp_path: Path, monkeypatch, wi
 
     import json
 
+    from workbench import cleaning
     from workbench.orchestrator import run_workflow
     from workbench.projects import create_project
 
@@ -266,6 +281,7 @@ def test_identical_rows_are_kept_as_observations(tmp_path: Path, monkeypatch, wi
         frame["respondent_id"] = np.arange(len(frame))
     expected_duplicates = int(frame.duplicated().sum())
     duplicated = pd.DataFrame.duplicated
+    duplicate_count = cleaning.duplicate_count
     scanned = []
 
     def count_duplicate_scan(data, *args, **kwargs):
@@ -273,6 +289,14 @@ def test_identical_rows_are_kept_as_observations(tmp_path: Path, monkeypatch, wi
             scanned.append(id(data))
         return duplicated(data, *args, **kwargs)
 
+    def count_shared_scan(data, *args, **kwargs):
+        before = len(scanned)
+        count = duplicate_count(data, *args, **kwargs)
+        if len(scanned) == before and data.shape == frame.shape and tuple(data.columns) == tuple(frame.columns):
+            scanned.append(id(data))
+        return count
+
+    monkeypatch.setattr(cleaning, "duplicate_count", count_shared_scan)
     monkeypatch.setattr(pd.DataFrame, "duplicated", count_duplicate_scan)
     source = tmp_path / "women.csv"
     frame.to_csv(source, index=False)

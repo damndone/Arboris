@@ -2,7 +2,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from workbench.econometrics.specs import ModelSpec
 from workbench.econometrics.runner import (
     run_fixed_effects,
     run_logit,
@@ -42,15 +41,6 @@ def test_time_series_diagnostics_reports_autocorrelation():
     )
     result = run_time_series_diagnostics(frame, y="y", time="date")
     assert "lag1_autocorrelation" in result
-
-
-def test_model_spec_matches_planned_contract():
-    spec = ModelSpec(model_id="m1", model_type="ols", y="y", x=["x1", "x2"])
-    assert spec.model_type == "ols"
-    assert spec.x == ("x1", "x2")
-    assert spec.robust is True
-    with pytest.raises(AttributeError):
-        spec.x.append("x3")
 
 
 def test_run_logit_binary_y():

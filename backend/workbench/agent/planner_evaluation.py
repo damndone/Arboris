@@ -309,8 +309,7 @@ def _validate_declared_section(
 
 
 def _stable_seed(seed: int, capability_id: str, scenario: str) -> int:
-    digest = hashlib.sha256(f"{seed}:{capability_id}:{scenario}".encode()).digest()
-    return int.from_bytes(digest[:8], "big")
+    return int(hashlib.sha256(f"{seed}:{capability_id}:{scenario}".encode()).hexdigest()[:16], 16)
 
 
 def _humanize(text: str, identities: Iterable[str]) -> str:

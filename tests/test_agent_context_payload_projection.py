@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from workbench.agent import session as session_module
+from workbench.repository import session_log as session_module
 from workbench.agent.context import ContextBuilder
 from workbench.agent.session import EntryRef, JsonlSessionRepository
 
@@ -31,6 +31,10 @@ def same_snapshot(repo, session_id='s', **kwargs):
     expected = ContextBuilder(FullPayloadRepository(repo)).build(session_id, **kwargs)
     actual = ContextBuilder(repo).build(session_id, **kwargs)
     assert actual == expected
+    from workbench.agent.context import messages_for_usage
+
+    usage = list(messages_for_usage(repo.get_branch(session_id), session_id))
+    assert usage == ContextBuilder(repo).build(session_id).messages
     return actual
 
 
@@ -50,7 +54,7 @@ def test_context_does_not_redecode_discarded_payloads_but_full_reader_still_does
         repo.append('s', entry_type, {'opaque': 'DO_NOT_REDECODE_DISCARDED_PAYLOAD' * 128})
     repo.append('s', 'custom_message', {'name': 'workbench_agent_protocol', 'content': 'protocol'})
     expected = ContextBuilder(FullPayloadRepository(repo)).build('s')
-    session_module._log_index(repo.sessions_dir / 's.jsonl')
+    session_module.log_index(repo.sessions_dir / 's.jsonl')
     original, parsed = session_module.json.loads, []
 
     def loads(raw, *args, **kwargs):
@@ -65,6 +69,23 @@ def test_context_does_not_redecode_discarded_payloads_but_full_reader_still_does
     full = repo.get_branch('s')
     assert len(parsed) == 5
     assert full[1].payload['opaque'].startswith('DO_NOT_REDECODE')
+
+
+@pytest.mark.parametrize('stop', ['aborted','error'])
+def test_summary_does_not_publish_a_stopped_answer_as_evidence(tmp_path, stop):
+    from workbench.agent.compaction import serialize_for_summary
+    from workbench.agent.recall import search
+
+    repo = repository(tmp_path)
+    repo.append('s', 'message', {'role':'user', 'content':'Review the estimates.'})
+    bad = repo.append('s', 'message', {'role':'assistant', 'stop_reason':stop, 'content':'UNFINISHED estimate 712.55'})
+    repo.append('s', 'message', {'role':'assistant', 'stop_reason':'stop', 'content':'Reviewed.'})
+    branch = repo.get_branch('s')
+    for text in [str(same_snapshot(repo).messages), serialize_for_summary(branch)]:
+        assert 'UNFINISHED' not in text and 'Reviewed.' in text, 'Keep interrupted prose out of model history and summaries'
+    assert not search(repo, 'UNFINISHED') and search(repo, 'Reviewed')
+    assert 'UNFINISHED' in str(same_snapshot(repo, include_failed_assistant_messages=True).messages)
+    assert branch[1] == bad
 
 
 @pytest.mark.parametrize('anchor', ['audit', 'message', 'missing'])
@@ -97,15 +118,15 @@ def test_header_validation_occurs_once_per_index_version_without_sharing_mutable
     audit = repo.append_once('s', 'turn_state', {'discarded': {'nested': [1]}}, key='audit-key', stage='state')
     repo.append('s', 'message', {'role': 'assistant', 'content': '',
         'tool_calls': [{'id': 'call', 'function': {'arguments': '{}'}}]})
-    session_module._log_index(repo.sessions_dir / 's.jsonl')
-    original, checks = session_module._identity_from, []
+    session_module.log_index(repo.sessions_dir / 's.jsonl')
+    original, checks = session_module.decode_append_identity, []
 
     def validate(value):
         if value.get('key') == 'audit-key':
             checks.append(value['key'])
         return original(value)
 
-    monkeypatch.setattr(session_module, '_identity_from', validate)
+    monkeypatch.setattr(session_module, 'decode_append_identity', validate)
     one = repo.get_branch('s', payload_entry_types=CONTEXT_TYPES)
     entry = next(entry for entry in one if entry.entry_id == audit.entry_id)
     entry.idempotency['key'] = 'caller mutation'

@@ -274,6 +274,24 @@ def run_module():
     return module
 
 
+def rejected_cli(monkeypatch, out, *args):
+    module = run_module()
+    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('invalid CLI reached provider config'))
+    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(out), *args])
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+    assert exc.value.code == 2
+    return module
+
+
+def low_space_guard(module, monkeypatch, tasks):
+    config = SimpleNamespace(provider_id='nvidia-nemotron-free', base_url=BASE, model=MODEL, is_configured=lambda: True)
+    monkeypatch.setattr(module, 'load_llm_config', lambda: config)
+    monkeypatch.setattr(module, 'dev_tasks', lambda: [SimpleNamespace(id=item) for item in tasks])
+    monkeypatch.setattr(module.shutil, 'disk_usage', lambda _: SimpleNamespace(free=1))
+    monkeypatch.setattr(module, '_seed', lambda *a: pytest.fail('storage stop reached provider setup'))
+
+
 def test_formal_development_dry_admission_never_loads_provider(tmp_path, monkeypatch, capsys):
     module = run_module()
     monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('dry admission loaded credentials'))
@@ -402,12 +420,7 @@ def test_formal_development_refuses_execution_policy_override_before_provider(tm
 @pytest.mark.parametrize('request_limit', [None, 480])
 def test_cli_builds_nvidia_guard_before_task_setup_and_keeps_billing_unknown(tmp_path, monkeypatch, request_limit):
     module = run_module()
-    config = SimpleNamespace(provider_id='nvidia-nemotron-free', base_url=BASE, model=MODEL,
-        is_configured=lambda: True)
-    monkeypatch.setattr(module, 'load_llm_config', lambda: config)
-    monkeypatch.setattr(module, 'dev_tasks', lambda: [SimpleNamespace(id='iv_weak.goal')])
-    monkeypatch.setattr(module.shutil, 'disk_usage', lambda root: SimpleNamespace(free=1))
-    monkeypatch.setattr(module, '_seed', lambda *a: pytest.fail('must stop before setup'))
+    low_space_guard(module, monkeypatch, ['iv_weak.goal'])
     monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'run'),
         '--tasks', 'iv_weak.goal', '--mode', 'ask', '--nvidia-free-ledger', str(tmp_path / 'ledger.json'),
         '--nvidia-free-round', 'dev8',
@@ -424,26 +437,15 @@ def test_cli_builds_nvidia_guard_before_task_setup_and_keeps_billing_unknown(tmp
 @pytest.mark.parametrize('extra', [[], ['--free-route-ledger', 'offline-magpie.json'],
                                  ['--round-budget-cny', '1']])
 def test_cli_custom_limit_requires_explicit_nvidia_endpoint_before_config(tmp_path, monkeypatch, capsys, extra):
-    module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('invalid limit reached provider config'))
-    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'run'),
-        '--nvidia-free-request-limit', '480', *extra])
-    with pytest.raises(SystemExit) as exc:
-        module.main()
-    assert exc.value.code == 2
+    rejected_cli(monkeypatch, tmp_path / 'run', '--nvidia-free-request-limit', '480', *extra)
     assert 'request limit requires the explicit NVIDIA endpoint guard' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('request_limit', ['0', '-1', '1.5'])
 def test_cli_custom_limit_rejects_bad_values_before_config(tmp_path, monkeypatch, request_limit):
-    module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('invalid limit reached provider config'))
-    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'run'), '--mode', 'ask',
-        '--nvidia-free-ledger', str(tmp_path / 'ledger.json'), '--nvidia-free-round', 'dev8',
-        '--nvidia-free-request-limit', request_limit])
-    with pytest.raises(SystemExit) as exc:
-        module.main()
-    assert exc.value.code == 2
+    rejected_cli(monkeypatch, tmp_path / 'run', '--mode', 'ask', '--nvidia-free-ledger',
+                  str(tmp_path / 'ledger.json'), '--nvidia-free-round', 'dev8', '--nvidia-free-request-limit',
+                  request_limit)
     assert not (tmp_path / 'ledger.json').exists()
 
 
@@ -489,22 +491,13 @@ def test_cli_passes_explicit_storage_exception_to_guard(tmp_path, monkeypatch):
 
 
 def test_cli_incomplete_skip_requires_explicit_nvidia_endpoint(tmp_path,monkeypatch):
-    module=run_module()
-    monkeypatch.setattr(module,'load_llm_config',lambda:pytest.fail('invalid skip reached provider config'))
-    monkeypatch.setattr(sys,'argv',['agent_eval_run.py','--out',str(tmp_path/'run'),'--nvidia-skip-incomplete-stream-task'])
-    with pytest.raises(SystemExit) as exc:module.main()
-    assert exc.value.code==2
+    rejected_cli(monkeypatch, tmp_path / 'run', '--nvidia-skip-incomplete-stream-task')
 
 
 @pytest.mark.parametrize('extra', [['--suite', 'heldout'], ['--transport', 'http']])
 def test_cli_rejects_nvidia_scope_or_storage_bypass_before_provider(tmp_path, monkeypatch, extra):
-    module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('invalid CLI reached provider config'))
-    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'run'), '--mode', 'ask',
-        '--nvidia-free-ledger', str(tmp_path / 'ledger.json'), '--nvidia-free-round', 'dev8', *extra])
-    with pytest.raises(SystemExit) as exc:
-        module.main()
-    assert exc.value.code == 2
+    rejected_cli(monkeypatch, tmp_path / 'run', '--mode', 'ask', '--nvidia-free-ledger',
+                  str(tmp_path / 'ledger.json'), '--nvidia-free-round', 'dev8', *extra)
 
 
 @pytest.mark.parametrize('streaming', [False, True])
@@ -675,3 +668,117 @@ def test_under_the_record_and_retry_rule_unknown_usage_is_kept_not_settled_and_c
         state['reservations']['k3'] = {'output_bound': 8192}
     with pytest.raises(budget.BudgetStop):
         guard.settle('k3', {'prompt_tokens': 1, 'completion_tokens': 1, 'credit': 0.5})
+
+
+@pytest.mark.parametrize(('tasks', 'admitted'), [
+    ('leverage.open,survival.open', True),
+    ('iv_weak.goal,panel_fe.specific', True),
+    ('iv_weak.goal,leverage.open', False),
+    ('binary_logit.goal', False),
+])
+def test_dev8_admits_a_subset_of_the_dev8_tasks_or_of_one_registered_dev_panel(tmp_path, monkeypatch, capsys,
+                                                                               tasks, admitted):
+    module = run_module()
+    low_space_guard(module, monkeypatch, tasks.split(','))
+    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'run'), '--tasks', tasks,
+        '--mode', 'auto', '--nvidia-free-ledger', str(tmp_path / 'ledger.json'), '--nvidia-free-round', 'dev8'])
+    if admitted:
+        assert module.main() == 86
+        return
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert 'NVIDIA dev8 accepts only explicit subsets of iv_weak.goal' in error and 'leverage.open' in error
+    assert json.loads((tmp_path / 'ledger.json').read_text())['requests'] == 0
+
+
+@pytest.mark.parametrize("outcome,connections,backoffs", [
+    ("settled", 2, 1), ("exhausted", 3, 2), ("cert", 1, 0), ("receipt", 2, 1),
+    ("stop", 1, 1), ("cancel", 1, 1), ("deadline", 1, 1), ("digest", 1, 1), ("prior_receipt", 1, 0),
+    ("untraced", 1, 0), ("late", 1, 0), ("unrelated", 1, 0), ("second_untraced", 2, 1),
+    ("foreign", 1, 0), ("reused", 1, 0),
+])
+def test_only_proven_connection_failures_share_one_reservation(
+    tmp_path, monkeypatch, outcome, connections, backoffs, fail_connection,
+):
+    import ssl
+    from workbench.llm.client import ConnectionTrace, LLMRequestBudgetExceeded
+    g, now = guard(tmp_path, monkeypatch, request_limit=1)
+    attempts, waits, starts = [], [], []
+    error = httpx.ConnectError("offline")
+    tape = _Tape(tmp_path / "tape.jsonl", "record")
+
+    async def pause(delay):
+        waits.append(delay)
+        now[0] += delay
+        if outcome == "stop":
+            g.stop("external stop")
+        if outcome == "digest":
+            with g._change() as state:
+                next(iter(state["reservations"].values()))["request_sha256"] = "changed"
+        if outcome == "cancel":
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(asyncio, "sleep", pause)
+
+    async def send(request):
+        attempts.append(request.content)
+        if len(attempts) == 2 and outcome in {"settled", "receipt"}:
+            return httpx.Response(200, json={"usage": USAGE} if outcome == "settled" else {})
+        if outcome in {"untraced", "reused"} or outcome == "second_untraced" and len(attempts) == 2:
+            raise error
+        if outcome == "prior_receipt":
+            with g._change() as state:
+                next(iter(state["reservations"].values()))["status"] = 200
+        if outcome == "cert":
+            error.__cause__ = ssl.SSLCertVerificationError("invalid")
+        if outcome == "late":
+            await request.extensions["trace"]("http11.send_request_headers.started", {})
+        await fail_connection(request, error, tls=True, unrelated=outcome == "unrelated")
+
+    def check():
+        if outcome == "deadline" and waits:
+            raise LLMRequestBudgetExceeded(remaining_s=1, required_s=2, timeout_s=2)
+
+    async def run():
+        transport = _RecordingTransport(tape, httpx.MockTransport(send), budget=g)
+        extensions = {"workbench_request_start": lambda: starts.append(True), "workbench_check_request_budget": check}
+        if outcome == "foreign":
+            async def trace_hook(*_):
+                pass
+            extensions["trace"] = trace_hook
+        if outcome == "reused":
+            extensions["trace"] = trace = ConnectionTrace()
+            await trace("connection.connect_tcp.started", {})
+            await trace("connection.connect_tcp.failed", {"exception": error})
+        async with httpx.AsyncClient(transport=transport) as client:
+            await client.post(BASE + "/chat/completions", json=BODY, extensions=extensions)
+    if outcome == "settled":
+        asyncio.run(run())
+    else:
+        expected = {"cancel": asyncio.CancelledError, "deadline": LLMRequestBudgetExceeded}
+        with pytest.raises(expected.get(outcome, budget.BudgetStop)):
+            asyncio.run(run())
+    s = g.state
+    assert s["requests"] == len(starts) == 1 and len(set(attempts)) == 1
+    assert s["calls"] == len(s["charges"]) == int(outcome == "settled")
+    assert s["completion_tokens"] == (3 if outcome == "settled" else 0)
+    assert s["stopped"] == (outcome != "settled")
+    assert len(attempts) == connections and waits == [1., 3.][:backoffs]
+    row = json.loads(tape.path.read_text())
+    key = row["budget_reservation"]
+    if outcome in {"exhausted", "cert", "cancel", "deadline"}:
+        assert row["sent"] is False and row["usage_status"] == "not_applicable"
+        assert not s["reservations"] and key in s["connection_not_sent"]
+        assert "TLS handshake" in s["reason"] and "unknown" not in s["reason"]
+        assert s["connection_not_sent"][key]["connection_failures"] == row["connection_failures"]
+    elif outcome == "settled":
+        assert row["usage"] == USAGE and not s["reservations"] and s["last_start"] == now[0]
+        assert row["connection_failures"][0]["phase"] == "start_tls"
+    else:
+        assert key in s["reservations"] and row["usage"] is None
+        if outcome in {"untraced", "late", "unrelated", "second_untraced", "foreign", "reused"}:
+            assert row["send_status"] == "unconfirmed" and row["usage_status"] == "unknown"
+        if outcome == "stop":
+            assert s["reason"] == "external stop"

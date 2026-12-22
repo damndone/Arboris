@@ -1,0 +1,154 @@
+{
+  "handoff_id": "2026-12-13-v192-workbench-gaps",
+  "worktree": ".worktrees/workbench-v1.9.2",
+  "integration_branch": "workbench-v1.9.2",
+  "max_concurrent_lanes": 1,
+  "readme": "docs/superpowers/plans/2026-12-13-v192-agent-workbench-first.md",
+  "always_allowed": [
+    ".agent/devlines/v1-9-2/events.jsonl*",
+    "scripts/lint_baselines/comments.json"
+  ],
+  "forbidden_paths": [
+    "AGENTS.md",
+    "local/STORAGE_BUDGET.json",
+    "scripts/agent_eval/retest_panels.py",
+    "scripts/agent_eval_grade.py",
+    "evaluations/**",
+    "backend/workbench/agent/request_projection.py",
+    "backend/workbench/agent/egress.py",
+    "backend/workbench/agent/operation_outcome.py",
+    "backend/workbench/agent/context.py",
+    "backend/workbench/agent/model.py",
+    "backend/workbench/http/agent_operation_routes.py",
+    "backend/workbench/agent/operation_schemas.py",
+    "backend/workbench/agent/progressive.py",
+    "tests/test_egress*.py",
+    "tests/test_request_projection*.py",
+    "tests/test_operation_outcome*.py",
+    "tests/test_agent_context*.py",
+    "tests/test_progressive_disclosure.py"
+  ],
+  "tasks": [
+    {
+      "id": "G1",
+      "priority": "P0",
+      "title": "Causal direction on a discrete variable refuses explicitly, names the variable and offers the declared alternatives instead of rejecting the call",
+      "allowed_paths": [
+        "backend/workbench/statistical_test_causal_direction.py",
+        "backend/workbench/statistical_tests.py",
+        "backend/workbench/agent/causal_choice_check.py",
+        "backend/workbench/services/operation_presentation.py",
+        "tests/test_statistical_causal_direction.py",
+        "tests/test_v192_agent_causal_choice*.py"
+      ],
+      "done_when": [
+        {"kind": "command", "run": "{python} -B -m pytest -q tests/test_statistical_causal_direction.py tests/test_v192_agent_causal_choice.py tests/test_v192_agent_causal_choice_rule.py"},
+        {"kind": "command", "run": "{python} -B scripts/lint_rules.py"}
+      ]
+    },
+    {
+      "id": "G2",
+      "priority": "P1",
+      "title": "When treatment is assigned at a coarser level than the observation, the design check names that level as the cluster for inference",
+      "allowed_paths": [
+        "backend/workbench/checks/design_checks.py",
+        "backend/workbench/checks/registry.py",
+        "backend/workbench/design_precheck.py",
+        "backend/workbench/design_advisor/*.py",
+        "tests/test_design_precheck_v187.py",
+        "tests/test_design_checks*.py"
+      ],
+      "done_when": [
+        {"kind": "command", "run": "{python} -B -m pytest -q tests/test_design_precheck_v187.py"},
+        {"kind": "command", "run": "{python} -B scripts/lint_rules.py"}
+      ]
+    },
+    {
+      "id": "G3",
+      "priority": "P1",
+      "title": "A recode or merge that creates duplicate observations on the declared unit reports them with their keys before any estimate uses the data",
+      "allowed_paths": [
+        "backend/workbench/data_operations/*.py",
+        "backend/workbench/cleaning.py",
+        "tests/test_data_operations.py",
+        "tests/test_data_operations_v186.py",
+        "tests/test_merge_cleaning.py"
+      ],
+      "done_when": [
+        {"kind": "command", "run": "{python} -B -m pytest -q tests/test_data_operations.py tests/test_data_operations_v186.py tests/test_merge_cleaning.py"},
+        {"kind": "command", "run": "{python} -B scripts/lint_rules.py"}
+      ]
+    },
+    {
+      "id": "G4",
+      "priority": "P1",
+      "title": "Offline table of every withdraw-style answer check (method, convention, period, causal_choice, proportion): over the recorded tapes, how often each withdrew an answer the frozen grader scored right, scored wrong, and changed from wrong to right; no product change",
+      "allowed_paths": [],
+      "done_when": [
+        {"kind": "command", "run": "test -s local/handoff/2026-12-13-v192-workbench-gaps/withdraw-check-effects.json"}
+      ]
+    }
+  ],
+  "progress": {
+    "G1": {
+      "status": "done",
+      "commits": [
+        "88f4051c6",
+        "e87233f6c"
+      ],
+      "test_changes": [
+        {
+          "path": "tests/test_statistical_causal_direction.py",
+          "reason": "Check the original estimator refusals separately from the requested non-estimating workflow result. Invalid focus still fails."
+        }
+      ],
+      "extension": {
+        "id": "G1-interface",
+        "authorization": "User approved a separate scope for the missing-column diagnostic on 2026-12-13.",
+        "allowed_paths": [
+          "backend/workbench/agent/orchestration_proposals.py",
+          "backend/workbench/agent/workflow_capability_adapters.py"
+        ],
+        "done_when": [
+          "Existing tests/test_v192_agent_reported_quantities.py remains unchanged and passes, including both missing-column cases.",
+          "A well-formed discrete request still returns a refusal without a fit. Only the two interface files may change in the outside-handoff commit."
+        ],
+        "status": "done",
+        "commits": [
+          "41b003dbd"
+        ],
+        "evidence": "local/handoff/2026-12-13-v192-workbench-gaps/g1-interface.log"
+      },
+      "replay": "local/agent-eval/replay-g1-discrete-1c15c23a-20261213/replay_report.json"
+    },
+    "G2": {
+      "status": "done",
+      "commits": [
+        "d77042458"
+      ],
+      "evidence": "Saved workflow finding plus assignment, panel advice and missing/variable arm controls. No covariance change.",
+      "test_changes": [
+        {
+          "path": "tests/test_design_precheck_v187.py",
+          "reason": "Check the registered model descriptor instead of obsolete literal syntax. Retain both guidance assertions and the real handler call."
+        }
+      ]
+    },
+    "G3": {
+      "status": "done",
+      "commits": [
+        "1c15c23a2"
+      ],
+      "evidence": "Preview and saved graph warn on a recoded key. Joint keys are checked on declaration and after expanding joins. No records removed."
+    },
+    "G4": {
+      "status": "done",
+      "commits": [
+        "c6357bb3"
+      ],
+      "evidence": "local/handoff/2026-12-13-v192-workbench-gaps/withdraw-check-effects.json",
+      "scope": "14 local recording roots, two complete panels regraded. Separate 16-panel summary adds the earlier published 14-panel counts without reopening that checkout.",
+      "supplement": "local/handoff/2026-12-13-v192-workbench-gaps/withdraw-16-panels.json"
+    }
+  }
+}

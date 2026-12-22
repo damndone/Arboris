@@ -9,7 +9,8 @@ import pytest
 from agent_eval import budget
 from agent_eval.recorder import provider_tape
 from tests.test_agent_eval_nvidia_guard import BASE, MODEL, USAGE, available_test_storage, guard
-from tests.test_agent_eval_nvidia_recovery import OVERLOAD, SUCCESS, run
+from tests.test_agent_eval_nvidia_recovery import OVERLOAD, SUCCESS, interrupted_response, run
+from tests.test_agent_eval_nvidia_guard import rejected_cli
 
 HTTP500 = b'{"error":{"message":"Failed to generate completions","type":"Internal Server Error","code":500}}'
 
@@ -97,16 +98,8 @@ def test_empty_truncated_or_non_json_500_does_not_retry(tmp_path, monkeypatch, r
 def test_interrupted_http500_never_uses_complete_response_recovery(tmp_path, monkeypatch):
     g, calls, waits = setup_http500(tmp_path, monkeypatch, [])
 
-    class Interrupted(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            yield HTTP500
-            raise httpx.ReadError('after headers and body')
-
-    def handle(request):
-        calls.append(request.content)
-        return httpx.Response(500, headers={'content-type': 'application/json'}, stream=Interrupted())
-
-    monkeypatch.setattr(httpx, 'AsyncHTTPTransport', lambda: httpx.MockTransport(handle))
+    interrupted_response(monkeypatch, calls, httpx.ReadError('after headers and body'),
+                         status=500, body=HTTP500)
     with pytest.raises(budget.BudgetStop):
         asyncio.run(run(g, tmp_path))
     assert len(calls) == 1 and not waits and g.overload_recovery.state['retries'] == 0
@@ -150,14 +143,7 @@ def test_recovery_v4_retains_the_carried_retry_charge(tmp_path, monkeypatch):
 @pytest.mark.parametrize('extra', [['--nvidia-recover-complete-http-500'],
     ['--nvidia-shared-serial-ledger', 'serial.json']])
 def test_new_cli_opt_ins_require_their_explicit_endpoint_and_recovery_policy(tmp_path, monkeypatch, extra):
-    import sys
-    from tests.test_agent_eval_nvidia_guard import run_module
-    module = run_module()
-    monkeypatch.setattr(module, 'load_llm_config', lambda: pytest.fail('invalid CLI reached provider config'))
-    monkeypatch.setattr(sys, 'argv', ['agent_eval_run.py', '--out', str(tmp_path / 'run'), *extra])
-    with pytest.raises(SystemExit) as failure:
-        module.main()
-    assert failure.value.code == 2
+    rejected_cli(monkeypatch, tmp_path / 'run', *extra)
 
 
 def test_cli_forwards_v4_and_shared_serial_flags_to_the_strict_guard(tmp_path, monkeypatch):

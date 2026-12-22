@@ -6,34 +6,31 @@ producer-specific reader, not the receipt's success flag, verifies its output.
 from __future__ import annotations
 
 from dataclasses import asdict
-import hashlib
-import json
 import math
 
 from jsonschema import Draft202012Validator
 
 from ..canonical import sha256_canonical
+from ..contracts.common import artifact_ref_schema, closed_object
+from ..repository.proposals import HUMAN_REVIEWERS
+from ..contracts.workflow.graph import same_step_spec, validate_declared_spec
+from ..contracts.workflow.registry import WORKFLOW_STEP_SPEC_CONTRACTS
+from ..research_contracts import same_request
 
 _TEXT = {'type': 'string', 'minLength': 1, 'maxLength': 200}
-_REF = {'type': 'object', 'required': ['run_id', 'artifact_id'],
-        'properties': {'run_id': _TEXT, 'artifact_id': _TEXT}, 'additionalProperties': False}
-SLOT_SCHEMA = {'oneOf': [
-    {'type': 'object', 'required': ['criterion_index'], 'properties': {
-        'criterion_index': {'type': 'integer', 'minimum': 0}}, 'additionalProperties': False},
-    {'type': 'object', 'required': ['step_id', 'output_index'], 'properties': {
-        'step_id': _TEXT, 'output_index': {'type': 'integer', 'minimum': 0}}, 'additionalProperties': False}]}
-REQUIREMENTS_SCHEMA = {'type': 'array', 'maxItems': 40, 'items': {
-    'type': 'object', 'required': ['id', 'covers', 'operation'], 'additionalProperties': False,
-    'properties': {'id': _TEXT, 'covers': {'type': 'array', 'minItems': 1, 'maxItems': 1612,
-        'uniqueItems': True, 'items': SLOT_SCHEMA}, 'allow_not_applicable': {'type': 'boolean'},
-        'operation': {'type': 'object', 'required': ['step_id', 'operation_id', 'spec'],
-            'properties': {'step_id': _TEXT, 'operation_id': _TEXT, 'spec': {'type': 'object'}},
-            'additionalProperties': False}}}}
-PROOFS_SCHEMA = {'type': 'array', 'maxItems': 40, 'items': {
-    'type': 'object', 'required': ['requirement_id', 'operation_record_id', 'workflow_step_id', 'artifacts'],
-    'properties': {'requirement_id': _TEXT, 'operation_record_id': _TEXT, 'workflow_step_id': _TEXT,
-        'artifacts': {'type': 'array', 'minItems': 1, 'maxItems': 24, 'uniqueItems': True, 'items': _REF}},
-    'additionalProperties': False}}
+SLOT_SCHEMA = {"oneOf": [
+    closed_object({"criterion_index": {"type": "integer", "minimum": 0}}),
+    closed_object({"step_id": _TEXT, "output_index": {"type": "integer", "minimum": 0}}),
+]}
+REQUIREMENTS_SCHEMA = {"type": "array", "maxItems": 40, "items": {
+    "type": "object", "required": ["id", "covers", "operation"], "additionalProperties": False,
+    "properties": {"id": _TEXT, "covers": {"type": "array", "minItems": 1, "maxItems": 1612,
+        "uniqueItems": True, "items": SLOT_SCHEMA}, "allow_not_applicable": {"type": "boolean"},
+        "operation": closed_object({"step_id": _TEXT, "operation_id": _TEXT, "spec": {"type": "object"}})}}}
+PROOFS_SCHEMA = {"type": "array", "maxItems": 40, "items": closed_object({
+    "requirement_id": _TEXT, "operation_record_id": _TEXT, "workflow_step_id": _TEXT,
+    "artifacts": {"type": "array", "minItems": 1, "maxItems": 24, "uniqueItems": True, "items": artifact_ref_schema()},
+})}
 
 
 def slots(criteria, steps):
@@ -50,6 +47,12 @@ def basis(plan):
         'completion': plan.completion})
 
 
+class RequirementSpecError(ValueError):
+    def __init__(self, index, message):
+        self.path = f"completion.requirements[{index}].operation.spec"
+        super().__init__(message)
+
+
 def validate_definitions(contract, criteria, steps):
     """Validate declarations without creating proposals or executing anything."""
     definitions = (contract or {}).get('requirements', [])
@@ -57,11 +60,9 @@ def validate_definitions(contract, criteria, steps):
         raise ValueError('completion.requirements must contain bounded typed definitions, not success flags')
     legal = {sha256_canonical(slot) for slot in slots(criteria, steps)}
     ids, producers = set(), set()
-    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
-    from .workflow_contract_parts.validation import _validate_step_spec
-    from .workflow_contract_parts.graph import _validate_source_commitment
+    from ..contracts.workflow.validation import CLUSTER_RERUN_HINT
     from ..contracts.common.errors import OperationValidationError
-    for item in definitions:
+    for index, item in enumerate(definitions):
         operation = item['operation']
         if item['id'] in ids or operation['step_id'] in producers:
             raise ValueError('requirement and producer step identities must be unique')
@@ -70,13 +71,9 @@ def validate_definitions(contract, criteria, steps):
         if any(sha256_canonical(slot) not in legal for slot in item['covers']):
             raise ValueError('requirement covers an absent criterion or expected output')
         try:
-            if operation['operation_id'] in WORKFLOW_STEP_SPEC_CONTRACTS:
-                _validate_step_spec(operation['operation_id'],
-                    {k: v for k, v in operation['spec'].items() if k != 'source'})
-            if 'source' in operation['spec']:
-                _validate_source_commitment(operation['step_id'], operation['spec']['source'])
+            validate_declared_spec(operation['step_id'], operation['operation_id'], operation['spec'])
         except OperationValidationError as exc:
-            raise ValueError(str(exc)) from exc
+            raise RequirementSpecError(index, str(exc).removesuffix(CLUSTER_RERUN_HINT)) from exc
     return definitions
 
 
@@ -89,16 +86,29 @@ def definition_addition(old, new):
     return all(incoming.get(key) == value for key, value in existing.items())
 
 
-def _approval_basis(project_root, plan):
+def approved_plan_review(project_root, plan):
+    """Use one human approval and one ledger generation for requirements and promised work."""
     from ..analysis_ledger import read
     from .plans import Plan
+
     if plan.status not in {'approved', 'completed'} or plan.approved_version is None:
-        return None, ()
+        return None, None, ()
     ledger = read(project_root)
-    entries = [row for row in ledger if row.get('event_type') == 'criteria_fixed'
-        and row.get('plan_id') == plan.plan_id and row.get('plan_version') == plan.approved_version]
-    approved = len(entries) == 1 and basis(Plan.from_dict(entries[0]['plan_snapshot'])) == basis(plan)
-    return entries[0] if approved else None, ledger
+    fixed = [row for row in ledger if isinstance(row, dict) and row.get('event_type') == 'criteria_fixed'
+             and row.get('plan_id') == plan.plan_id and row.get('plan_version') == plan.approved_version]
+    if len(fixed) != 1:
+        return None, None, ledger
+    row = fixed[0]
+    if (row.get('authorized_by') != 'user' or row.get('actor') != 'user'
+            or not row.get('session_id') or not row.get('event_id')):
+        return None, None, ledger
+    try:
+        snapshot = Plan.from_dict(row['plan_snapshot'])
+    except (KeyError, ValueError, AttributeError, TypeError, OverflowError):
+        return None, None, ledger
+    if snapshot.plan_id != plan.plan_id or snapshot.version != plan.approved_version:
+        return None, None, ledger
+    return row, snapshot, ledger
 
 
 def _require_native_forecast_preapproval(record, approval, ledger):
@@ -133,16 +143,7 @@ def _validated_record(project_root, record_id):
     if len(proposals) != 1:
         raise ValueError('original_proposal_unverified')
     proposal = proposals[0]
-    identity = {key: getattr(proposal, key) for key in ('proposal_id', 'operation_id', 'operation_version',
-        'revision', 'target', 'preconditions', 'changes', 'evidence_refs', 'expected_effect', 'risks')}
-    fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True, default=list).encode()).hexdigest()
-    if (fingerprint != proposal.fingerprint or record.operation_id != proposal.operation_id
-            or record.operation_version != proposal.operation_version or record.target != proposal.target
-            or record.preconditions != proposal.preconditions or record.changes != proposal.changes
-            or record.agent_session_id != proposal.session_id or record.chain_id != proposal.chain_id):
-        raise ValueError('executed_request_changed')
-    if record.status != 'completed' or record.error or record.verification.get('passed') is not True:
-        raise ValueError('operation_not_completed_and_verified')
+    record.require_verified_result(proposal)
     if record.operation_id != 'operation.multi_step':
         raise ValueError('producer_record_kind_not_supported')
     request = OperationRequest.from_arguments(proposal.to_dict())
@@ -178,7 +179,7 @@ def _source(products, source, ref):
 
 def _human_confirmation(record):
     confirmation = record.confirmation
-    return (record.actor_type in {'user', 'human_ui', 'human_cli'}
+    return (record.actor_type in HUMAN_REVIEWERS
             and confirmation.get('actor_type') == record.actor_type
             and confirmation.get('proposal_id') == record.proposal_id
             and confirmation.get('revision') == record.proposal_revision
@@ -205,7 +206,7 @@ def _upstream(record, step_id, definitions, *, scientific=True):
     if scientific:
         fixed = definitions.get(step_id)
         if fixed is not None:
-            if fixed['operation_id'] != step['operation_id'] or fixed['spec'] != step['spec']:
+            if not same_step_spec(fixed, step):
                 raise ValueError('upstream_scientific_spec_changed')
         elif not _human_confirmation(record):
             # An Auto execution receipt is not human approval of an unspecified
@@ -242,7 +243,6 @@ def _step_source(products, record, step, source, definitions, seen=()):
         raise ValueError('cyclic_source_binding')
     commitment = step['spec'].get('source')
     if commitment is None:
-        from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
         pending, visited = list(step.get('depends_on', [])), set()
         while pending:
             dependency = pending.pop()
@@ -271,7 +271,7 @@ def _step_source(products, record, step, source, definitions, seen=()):
 
 def _model_kernel(products, record, state, branch, source):
     from ..artifacts import read_json
-    from .context_compiler import read_completion_dataset_source
+    from ..services.server_run_artifacts import read_completion_dataset_source
     from ..contracts.model.inference_kernel import validate_inference_kernel
     model_id = branch.get('model_id')
     frozen = branch.get('branch_spec')
@@ -302,6 +302,44 @@ def _model_kernel(products, record, state, branch, source):
     return ref
 
 
+def _run_outcome(products, ref):
+    """The outcome a family without y_column in its result was fitted on, from the run manifest _model_kernel verified."""
+    from ..artifacts import read_json
+    manifest = read_json(products.runs / ref['run_id'] / 'run_manifest.json')
+    return manifest.get('y') if isinstance(manifest, dict) else None
+
+
+def _declares_nothing(value):
+    """An empty mapping or list sets nothing, so a field the fit does not record may carry one."""
+    return isinstance(value, (dict, list)) and not value
+
+
+def _recorded(spec):
+    from ..contracts.model.family import model_family_contract
+    from ..research_specifications import recorded_fields
+
+    from ..contracts.common.errors import OperationValidationError
+
+    try:
+        return recorded_fields(model_family_contract(spec.get('model_family', 'ols')))
+    except (KeyError, ValueError, OperationValidationError):
+        raise ValueError('model_scientific_spec_changed') from None
+
+
+def _declared_freeze(spec, branch):
+    """The approved declaration in the form the fit records, by the function the runtime freezes with."""
+    from ..contracts.model.family import model_family_contract
+    from ..research_specifications import frozen_branch_spec
+
+    from ..contracts.common.errors import OperationValidationError
+
+    family = spec.get('model_family', 'ols')
+    try:
+        return frozen_branch_spec({**spec, 'model_family': family}, branch, model_family_contract(family))
+    except (KeyError, TypeError, ValueError, OperationValidationError):
+        raise ValueError('model_scientific_spec_changed') from None
+
+
 def _model_output(products, definition, record, state, refs, source, definitions):
     spec = definition['operation']['spec']
     step, _ = _upstream(record, definition['operation']['step_id'], definitions)
@@ -316,6 +354,8 @@ def _model_output(products, definition, record, state, refs, source, definitions
         if len(candidates) != 1:
             raise ValueError('model_branch_ambiguous')
         branch = candidates[0]
+        executed_branch = next((b for b in step['spec'].get('branches') or []
+                                if isinstance(b, dict) and b.get('branch_id') == requested['branch_id']), {})
         ref = _model_kernel(products, record, state, branch, input_source)
         if ref not in refs or f"{ref['run_id']}:{ref['artifact_id']}" not in state.get('artifact_ids', []):
             raise ValueError('model_not_published_by_this_step')
@@ -324,7 +364,7 @@ def _model_output(products, definition, record, state, refs, source, definitions
         if model is None or model.get('model_id') != ref['artifact_id'] or not _source(products, source, ref):
             raise ValueError('model_or_source_unverified')
         frozen = branch.get('branch_spec') or {}
-        outcome = model.get('y_column')
+        outcome = model['y_column'] if 'y_column' in model else _run_outcome(products, ref)
         if model.get('model_type') == 'iv_2sls':
             actual = model.get('point_definition')
             kernel = products.load({**ref, 'artifact_id': 'inference_kernel_' + ref['artifact_id']}).payload
@@ -342,28 +382,20 @@ def _model_output(products, definition, record, state, refs, source, definitions
                     or kernel.get('covariance_estimator') != frozen.get('covariance')):
                 raise ValueError('iv_runtime_definition_unverified')
             outcome = actual['outcome'][0]
-        if (frozen.get('model_family') != spec.get('model_family', 'ols')
-                or frozen.get('outcome') != requested['outcome']
-                or frozen.get('predictors') != requested['predictors']
-                or frozen.get('categorical', []) != requested.get('categorical', [])
-                or frozen.get('polynomials', []) != requested.get('polynomials', [])
-                or outcome != requested['outcome']):
-            raise ValueError('model_scientific_spec_changed')
+        step_fields, branch_fields = _recorded(spec)
         for key, value in spec.items():
             if key in {'branches', 'source'}:
                 continue
-            if key not in frozen:
+            if (key not in step_fields and not _declares_nothing(value) or key not in step['spec']
+                    or key == 'model_options' and not isinstance(value, dict)):
                 raise ValueError('model_scientific_fields_unverified: ' + key)
-            expected_value = requested.get('covariance', value) if key == 'covariance' else value
-            if frozen[key] != expected_value:
-                raise ValueError('model_scientific_spec_changed')
         for key, value in requested.items():
             if key == 'branch_id':
                 continue
-            if key not in frozen:
+            if key not in branch_fields and not _declares_nothing(value) or key not in executed_branch:
                 raise ValueError('model_scientific_fields_unverified: branches.' + key)
-            if frozen[key] != value:
-                raise ValueError('model_scientific_spec_changed')
+        if frozen != _declared_freeze(spec, requested) or outcome != requested['outcome']:
+            raise ValueError('model_scientific_spec_changed')
         if model.get('model_type') in {'panel_ols', 'iv_2sls', 'survival_cox', 'did'}:
             companion = products.load({**ref, 'artifact_id': branch['model_id'] + '.completion'})
             if companion is None:
@@ -397,7 +429,7 @@ def _iv_ar_output(products, definition, record, state, refs, source, definitions
             if len(matches) != 1:
                 continue
             owner, executed, produced, _ = read_record(matches[0])
-            if executed['operation_id'] != producer['operation_id'] or executed['spec'] != producer['spec']:
+            if not same_step_spec(producer, executed):
                 raise ValueError('upstream_scientific_spec_changed')
             if not approved and not _human_confirmation(owner):
                 raise ValueError('human_request_confirmation_or_approved_basis_required')
@@ -561,11 +593,46 @@ def _arima_intervals(path, periods, critical):
         return False
 
 
+def _statistical_capability(operation_id):
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
+    if contract and contract.capability_kind == 'statistical_test' and contract.semantic_validator_key == 'workflow_capability':
+        return contract
+    return None
+
+
+def _statistical_output(products, step, record, state, refs, source, definitions):
+    operation = step['operation_id']
+    contract = _statistical_capability(operation)
+    _upstream(record, step['step_id'], definitions)
+    parent = _step_source(products, record, step, source, definitions)
+    expected_source = {**parent, 'operation_id': operation, 'workflow_id': record.execution['workflow_id'],
+                       'workflow_step_id': step['step_id'], 'workflow_step_fingerprint': state['fingerprint']}
+    if len(refs) != 1 or not _published(record, state, refs[0]) or state.get('result_fingerprint') != state['fingerprint']:
+        raise ValueError('statistical_test_producer_unverified')
+    ref = refs[0]
+    artifact = products.load(ref)
+    if artifact is None or artifact.artifact_type != 'workflow_capability_result' or not _source(products, source, ref):
+        raise ValueError('statistical_test_source_unverified')
+    envelope = artifact.payload or {}
+    capability = WORKFLOW_STEP_SPEC_CONTRACTS.resolve(operation)
+    request = capability.request(step['spec'])
+    if (envelope.get('schema_version') != 'workbench.workflow.capability/v1' or envelope.get('source') != expected_source
+            or not same_request(envelope.get('request'), request)
+            or envelope.get('result_schema') != contract.output_schema_ref):
+        raise ValueError('statistical_test_approved_request_unverified')
+    result = envelope.get('result')
+    capability.adapter.validate_result(operation, result)
+    computed = result.get('result')
+    if (not isinstance(computed, dict) or computed.get('error') or computed.get('status') not in (None, 'completed')
+            or not isinstance(computed.get('results'), list) or not computed['results']
+            or result.get('source_columns') != request['column_bindings']['columns']):
+        raise ValueError('statistical_test_result_unverified')
+    return [{**ref, 'sha256': artifact.sha256}]
+
+
 def _native_arima_output(products, definition, record, state, refs, source, definitions):
     from ..native_research import native_result_operation
     from ..native_time_series import _prediction_level
-    from .workflow_capability_adapters import get_workflow_capability_adapter
-    from .workflow_runtime_parts.postestimation import _workflow_request_fingerprint
 
     step_id = definition['operation']['step_id']
     step, _ = _upstream(record, step_id, definitions)
@@ -588,10 +655,8 @@ def _native_arima_output(products, definition, record, state, refs, source, defi
     spec = step['spec']
     if not {'forecast_periods', 'holdout_periods', 'confidence_level'} <= spec['options'].keys():
         raise ValueError('native_forecast_options_must_be_explicit')
-    adapter = get_workflow_capability_adapter('native_research')
-    request = adapter.validate_request(operation, {'operation_id': operation, **{
-        key: spec[key] for key in ('input_mode', 'column_bindings', 'options')}})
-    if envelope.get('request') != request or envelope.get('request_fingerprint') != _workflow_request_fingerprint(request):
+    request = WORKFLOW_STEP_SPEC_CONTRACTS.resolve(operation).request(spec)
+    if not same_request(envelope.get('request'), request):
         raise ValueError('native_forecast_request_unverified')
 
     options = request['options']
@@ -637,7 +702,7 @@ def _native_arima_output(products, definition, record, state, refs, source, defi
     return [{**ref, 'sha256': artifact.sha256}]
 
 
-def verify(project_root, plan, products, selected_evidence=None):
+def verify(project_root, plan, products, selected_evidence=None, *, answer_steps=None):
     """Return small verification metadata; never write records or replay an effect."""
     from pathlib import Path
     project_root = Path(project_root)
@@ -645,7 +710,25 @@ def verify(project_root, plan, products, selected_evidence=None):
     result = {'plan_id': plan.plan_id if plan else '', 'plan_version': plan.version if plan else 0,
         'basis_sha256': basis(plan) if plan else '', 'status': 'requirements_met',
         'requirements': [], 'unbound_slots': []}
-    if not plan or not plan.completion or plan.completion.get('scope', 'analysis') != 'analysis':
+    focused = plan and plan.completion and plan.completion.get('scope') == 'question'
+    records = {}
+    inferred_proofs = []
+    review = None
+    if focused and plan.approved_version is not None:
+        from .question_plan_obligations import verify_steps
+        review = approved_plan_review(project_root, plan)
+        missing, inferred_proofs, verified_outputs = verify_steps(project_root, plan, products, records,
+                                                                  answer_steps=answer_steps, review=review)
+        if verified_outputs:
+            result['verified_proposal_outputs'] = verified_outputs
+        if missing:
+            result.update(status='partial', missing_plan_steps=missing)
+        if not plan.completion.get('requirements'):
+            if not missing:
+                result['status'] = 'not_machine_checked' if required else 'not_required'
+                result['unbound_slots'] = required
+            return result
+    elif not plan or not plan.completion or focused:
         result['status'] = 'not_required'
         return result
     try:
@@ -657,12 +740,13 @@ def verify(project_root, plan, products, selected_evidence=None):
         return result
     proofs = (plan.completion_evidence or {}).get('requirements', [])
     proof_valid = Draft202012Validator(PROOFS_SCHEMA).is_valid(proofs)
-    approval, ledger = _approval_basis(project_root, plan)
+    approval, snapshot, ledger = review or approved_plan_review(project_root, plan)
+    if snapshot is None or basis(snapshot) != result['basis_sha256']:
+        approval = None
     approved = approval is not None
     source = plan.completion['source']
     covered = {sha256_canonical(slot) for item in definitions for slot in item['covers']}
     result['unbound_slots'] = [slot for slot in required if sha256_canonical(slot) not in covered]
-    records = {}
     definitions_by_step = {d['operation']['step_id']: d['operation'] for d in definitions}
     for definition in definitions:
         row = {'id': definition['id'], 'status': 'unverified', 'reason': '', 'verified_artifacts': []}
@@ -671,23 +755,26 @@ def verify(project_root, plan, products, selected_evidence=None):
             if plan.status == 'needs_approval':
                 raise ValueError('approved_requirement_basis_unverified')
             operation_id = definition['operation']['operation_id']
-            if operation_id not in {'model.genesis', 'model.joint_f_test', 'report.compose', 'data.subset', 'iv.ar_confidence',
+            if not _statistical_capability(operation_id) and operation_id not in {'model.genesis', 'model.joint_f_test', 'report.compose', 'data.subset', 'iv.ar_confidence',
                                     'time_series.native_arima'}:
                 raise ValueError('typed_artifact_verifier_not_available: ' + operation_id)
-            spec = definition['operation']['spec']
             matches = [p for p in proofs if p['requirement_id'] == definition['id']] if proof_valid else []
+            if not matches and proof_valid:
+                matches = [p for p in inferred_proofs if p['requirement_id'] == definition['id']]
             if len(matches) != 1:
                 raise ValueError('unique_execution_evidence_required')
             proof = matches[0]
             record, step, state, request_sha = _record(project_root, proof, records)
-            if (proof['workflow_step_id'] != definition['operation']['step_id']
-                    or step['operation_id'] != operation_id or step['spec'] != spec):
+            if not same_step_spec(definition['operation'], step):
                 raise ValueError('executed_scientific_spec_changed')
             if operation_id == 'time_series.native_arima':
                 _require_native_forecast_preapproval(record, approval, ledger)
             if not approved and not _human_confirmation(record):
                 raise ValueError('human_request_confirmation_or_approved_basis_required')
-            if operation_id == 'report.compose':
+            if _statistical_capability(operation_id):
+                row['verified_artifacts'] = _statistical_output(products, step, record, state, proof['artifacts'],
+                    source, definitions_by_step)
+            elif operation_id == 'report.compose':
                 row['verified_artifacts'] = _report_output(products, record, state, proof['artifacts'], source, selected_evidence)
             elif operation_id == 'iv.ar_confidence':
                 row['verified_artifacts'] = _iv_ar_output(products, definition, record, state, proof['artifacts'], source,
@@ -725,6 +812,8 @@ def verify(project_root, plan, products, selected_evidence=None):
         result['status'] = 'partial'  # a plan waiting for the person is never delivered
     elif unchecked or result['unbound_slots']:
         result['status'] = 'not_machine_checked'
+    if focused and (result.get('missing_plan_steps') or unchecked or result['unbound_slots']):
+        result['status'] = 'partial'
     return result
 
 

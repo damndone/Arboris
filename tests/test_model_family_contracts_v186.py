@@ -78,3 +78,15 @@ def test_each_model_family_has_an_independent_typed_request_contract() -> None:
     assert multinomial.to_dict()["base_category"] == "control"
     assert survival.to_dict()["event_column"] == "event"
     assert quantile.to_dict()["quantiles"] == [0.25, 0.5, 0.75]
+
+
+def test_every_family_declares_the_outcome_types_it_serves_as_the_engine_does():
+    import workbench.orchestrator  # noqa: F401
+    from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
+    from workbench.engine.registry import MODEL_REGISTRY
+
+    for name, contract in MODEL_FAMILY_CONTRACTS.items():
+        assert contract.serves_outcome_types, name
+        engine = MODEL_REGISTRY.get(name)
+        if engine is not None:
+            assert set(contract.serves_outcome_types) <= set(engine.serves_y_types), name

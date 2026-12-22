@@ -116,6 +116,9 @@ class _BootstrapCombiner(ReplicateCombiner):
                 "RESAMPLING_DEGENERATE_INTERVAL",
                 "BCa requires at least three observations for jackknife acceleration",
             )
+        estimates = native_kernels.jackknife_statistics(self._values, self._statistic_id)
+        if estimates is not None:
+            return estimates
         values = np.empty(len(self._values), dtype=float)
         for index in range(len(self._values)):
             values[index] = statistic_value(

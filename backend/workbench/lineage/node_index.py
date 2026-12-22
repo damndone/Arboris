@@ -12,14 +12,46 @@ payload) and the producing stage.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import stat
 
 from typing_extensions import TypedDict
 
 from ..artifacts import read_json, write_json
+from ..canonical import load_request_json
 from .rerun_provenance import node_level_rerun_from
 
 NODE_INDEX_FILENAME = "node_index.json"
+
+
+def read_node_index(run_root: Path) -> dict:
+    """Open the owner's index once, without accepting redirects or ambiguous identities."""
+    try:
+        directory = os.open(run_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(NODE_INDEX_FILENAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError
+            index = load_request_json(stream.read())
+            if not isinstance(index, dict) or any(not isinstance(v, dict) for v in index.values()):
+                raise ValueError
+            if not os.path.samestat((run_root / NODE_INDEX_FILENAME).lstat(), info):
+                raise ValueError
+            return index
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError("invalid_operation_target: node_index") from exc
+
+
+def indexed_node_hash(index: dict, node_id: str) -> str | None:
+    digest = index.get(node_id, {}).get("node_hash")
+    return digest if isinstance(digest, str) and digest else None
 
 
 class CasRef(TypedDict):

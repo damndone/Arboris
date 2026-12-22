@@ -110,7 +110,7 @@ def test_initial_plan_facts_gives_exact_scoped_seed_references_without_opening_d
         "target": {"run_id": RUN_ID, "node_ref": MODEL_REF},
         "preconditions": {"active_head_run_id": RUN_ID},
     }
-    assert model["rerun_context_request"] == {"owner_run_id": RUN_ID, "op_node_id": MODEL_REF,
+    assert model["rerun_context_request"] == {"run_id": RUN_ID, "node_id": MODEL_REF,
                                               "active_head_run_id": RUN_ID}
     assert model["clustered_ols_rerun"] == {
         **model["rerun"], "target": {**model["rerun"]["target"], "result_id": SELECTOR},
@@ -171,3 +171,37 @@ def test_initial_plan_facts_bounds_wide_profiles_and_omits_unregistered_coeffici
     assert facts["model"]["coefficient_selectors"] == []
     assert "clustered_ols_rerun" not in facts["model"]
     assert len(json.dumps(facts)) < 4096
+
+
+def test_initial_plan_facts_name_the_columns_left_out_of_the_detailed_list(panel_seed):
+    """Live qrdata.319 and qrdata.322 on 07d2913fa: with 27 columns the facts detailed 24 and only counted the
+    rest, and the model bound x1-x22 for a question about x1-x25. Every omitted name is listed, within a byte bound."""
+    from workbench.agent.initial_plan_facts import _MAX_OMITTED_NAME_BYTES, initial_plan_facts
+
+    provider, run = panel_seed
+    profile = run / "staged" / "data_profile.json"
+    value = json.loads(profile.read_text())
+    value["columns"].update({f"x{index}": {"dtype": "int64"} for index in range(1, 26)})
+    value["column_count"] = len(value["columns"])
+    write_json(profile, value)
+    index = run / "artifacts_index.json"
+    registry = json.loads(index.read_text())
+    registry["artifacts"] = [item for item in registry["artifacts"] if item["artifact_id"] != "data_profile"]
+    write_json(index, registry)
+    register_artifact(run, "data_profile", profile, "profile", "profiling", ["cleaned_dataset"])
+
+    dataset = initial_plan_facts(provider, owner_run_id=RUN_ID, active_head_run_id=RUN_ID)["dataset"]
+    shown = [column["name"] for column in dataset["columns"]]
+    assert dataset["columns_omitted"] == len(dataset["omitted_column_names"]) > 0
+    assert sorted(shown + dataset["omitted_column_names"]) == sorted(value["columns"])
+
+    value["columns"].update({f"{'w' * 100}{index}": {"dtype": "float64"} for index in range(200)})
+    value["column_count"] = len(value["columns"])
+    write_json(profile, value)
+    registry = json.loads(index.read_text())
+    registry["artifacts"] = [item for item in registry["artifacts"] if item["artifact_id"] != "data_profile"]
+    write_json(index, registry)
+    register_artifact(run, "data_profile", profile, "profile", "profiling", ["cleaned_dataset"])
+    wide = initial_plan_facts(provider, owner_run_id=RUN_ID, active_head_run_id=RUN_ID)["dataset"]
+    assert 0 < len(wide["omitted_column_names"]) < wide["columns_omitted"]
+    assert len(json.dumps(wide["omitted_column_names"]).encode()) <= _MAX_OMITTED_NAME_BYTES

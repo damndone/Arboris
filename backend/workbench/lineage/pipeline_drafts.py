@@ -4,17 +4,19 @@ import hashlib
 import json
 import os
 import re
-import tempfile
-import threading
+import stat
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
+from operator import gt, lt
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Mapping
 
+from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field
 
-from ..model_options import ModelOptionsError, canonicalize_model_options
 
 DRAFT_SCHEMA_VERSION = "pipeline_draft.v1"
 EXECUTED_DRAFT_FILENAME = "executed_pipeline_draft.json"
@@ -54,21 +56,6 @@ class DraftValidationFailure(PipelineDraftError):
     code = "DRAFT_PARAM_VALIDATION_FAILED"
 
 
-class InputDatasetNode(BaseModel):
-    node_id: str
-    node_type: Literal["input.dataset"]
-    source_type: Literal["run_input", "upload"]
-    run_input_id: str | None = None
-    upload_sha: str | None = None
-    dataset_snapshot_id: str | None = None
-    schema_fingerprint: str
-    input_fingerprint: str
-    row_count: int | None = None
-    column_count: int | None = None
-    columns_summary: list[dict[str, Any]] = Field(default_factory=list)
-    status: Literal["bound", "missing", "invalid"] = "bound"
-
-
 class SourceRef(BaseModel):
     source_run_id: str
     source_model_node_id: str
@@ -98,6 +85,8 @@ class CreatedFrom(BaseModel):
     source_node_hash: str
     source_context_fingerprint: str
     source_input_fingerprint: str
+    rerun_input_fingerprint: str | None = None
+    source_forest_node_key: str | None = None
 
 
 class GenesisCreatedFrom(BaseModel):
@@ -142,7 +131,7 @@ def new_draft_id() -> str:
 
 
 def validate_draft_id(draft_id: str) -> None:
-    if not _DRAFT_ID_RE.match(draft_id):
+    if not _DRAFT_ID_RE.fullmatch(draft_id):
         raise DraftPathError(f"Invalid draft_id: {draft_id!r}")
 
 
@@ -159,13 +148,20 @@ def executable_payload(draft: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _creation_identity(draft: dict[str, Any]) -> dict[str, Any]:
-    """Include provenance in get-or-create identity without changing draft_hash."""
+def draft_context(draft):
+    context = dict(draft.get("exploration_context") or {})
+    for key in ("workflow_id", "branch_id"):
+        legacy = f"class3_{key}"
+        if legacy in context:
+            previous = context.pop(legacy)
+            if context.setdefault(key, previous) != previous:
+                raise DraftHashConflict("Conflicting workflow draft identity")
+    return context
 
-    return {
-        "executable": executable_payload(draft),
-        "notebook_provenance": draft.get("notebook_provenance"),
-    }
+
+def same_draft_origin(left, right):
+    return (left.get("notebook_provenance") == right.get("notebook_provenance")
+            and canonical_json(draft_context(left)) == canonical_json(draft_context(right)))
 
 
 def compute_executable_draft_hash(draft: dict[str, Any]) -> str:
@@ -179,52 +175,87 @@ def schema_hash(editable_schema: list[dict[str, Any]]) -> str:
 
 
 class PipelineDraftStore:
-    _shared_locks: ClassVar[dict[tuple[str, str], threading.Lock]] = {}
-    _shared_locks_guard: ClassVar[threading.Lock] = threading.Lock()
-
     def __init__(self, project_root: Path):
         self.root = project_root
         self.drafts_dir = project_root / "data" / "pipeline_drafts"
-        self._lock_root = str(project_root.resolve())
+
+    def _check_parent(self):
+        if self.drafts_dir.parent.is_symlink() or self.drafts_dir.is_symlink():
+            raise DraftPathError("Invalid draft directory")
 
     def _path(self, draft_id: str) -> Path:
         validate_draft_id(draft_id)
         return self.drafts_dir / f"{draft_id}.json"
 
-    def _lock_for(self, draft_id: str) -> threading.Lock:
+    def execution_lock(self, draft_id: str) -> FileLock:
         validate_draft_id(draft_id)
-        key = (self._lock_root, draft_id)
-        with self._shared_locks_guard:
-            return self._shared_locks.setdefault(key, threading.Lock())
+        self._check_parent()
+        path = self.drafts_dir / f".{draft_id}.lock"
+        try:
+            state = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(state.st_mode) or state.st_nlink != 1 or state.st_size:
+                raise DraftPathError("Invalid draft lock")
+        return FileLock(str(path), mode=0o600)
+
+    @contextmanager
+    def _editing(self, draft_id, params):
+        if "model_options_binding" in params:
+            raise DraftValidationFailure("MODEL_OPTIONS_BINDING_CLIENT_MANAGED")
+        lock = self.execution_lock(draft_id)
+        try:
+            lock.acquire(blocking=False)
+        except Timeout as error:
+            raise DraftLockedForExecution("draft is locked for execution") from error
+        try:
+            yield self.get(draft_id)
+        finally:
+            lock.release()
+
+    def _save_edit(self, draft_id, draft):
+        draft.update(updated_at=utc_now(), status="draft")
+        for key in ("executed_at", "executed_draft_hash", "executed_run_id"):
+            draft.pop(key, None)
+        PipelineDraftV1(**draft)
+        self._write_atomic(self._path(draft_id), draft)
+        return StoredDraft(draft=draft, draft_hash=compute_executable_draft_hash(draft))
 
     def _write_atomic(self, path: Path, payload: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, sort_keys=True, indent=2, ensure_ascii=False)
-                fh.write("\n")
-                fh.flush()
-                try:
-                    os.fsync(fh.fileno())
-                except OSError:
-                    pass
-            os.replace(tmp_name, path)
-        finally:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
+        from ..artifacts import durable_file
+
+        self._check_parent()
+        with durable_file(path) as fh:
+            os.fchmod(fh.fileno(), 0o600)
+            json.dump(payload, fh, sort_keys=True, indent=2, ensure_ascii=False)
+            fh.write("\n")
+
+    def _read(self, path):
+        self._check_parent()
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as fh:
+            info = os.fstat(fh.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise DraftPathError("Invalid draft file")
+            data = json.load(fh)
+            after = os.fstat(fh.fileno())
+            if (after.st_nlink != 1 or after.st_mtime_ns != info.st_mtime_ns or after.st_size != info.st_size
+                    or not os.path.samestat(after, path.lstat())):
+                raise DraftPathError("Draft changed during read")
+            return data
 
     def create(self, draft: dict[str, Any]) -> StoredDraft:
         PipelineDraftV1(**draft)
         path = self._path(str(draft["draft_id"]))
-        lock = self._lock_for(str(draft["draft_id"]))
+        lock = self.execution_lock(str(draft["draft_id"]))
         with lock:
             draft_hash = compute_executable_draft_hash(draft)
             if path.exists():
                 existing = self.get(str(draft["draft_id"]))
                 if (
                     existing.draft_hash == draft_hash
-                    and _creation_identity(existing.draft) == _creation_identity(draft)
+                    and executable_payload(existing.draft) == executable_payload(draft)
+                    and same_draft_origin(existing.draft, draft)
                 ):
                     return existing
                 raise DraftHashConflict("draft already exists with different identity")
@@ -233,47 +264,40 @@ class PipelineDraftStore:
 
     def get(self, draft_id: str) -> StoredDraft:
         path = self._path(draft_id)
-        if not path.is_file():
-            raise DraftNotFound(draft_id)
-        draft = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            draft = self._read(path)
+        except FileNotFoundError as exc:
+            raise DraftNotFound(draft_id) from exc
         PipelineDraftV1(**draft)
+        if draft["draft_id"] != draft_id:
+            raise DraftPathError("Draft identity changed")
         return StoredDraft(draft=draft, draft_hash=compute_executable_draft_hash(draft))
 
-    def list(self) -> list[dict[str, Any]]:
-        """Summaries of every draft json in the store dir (for reload hydrate).
-
-        Skips unreadable / schema-invalid files rather than raising, so one
-        corrupt draft never breaks the whole forest.
-        """
-        if not self.drafts_dir.is_dir():
-            return []
-        summaries: list[dict[str, Any]] = []
+    def stored_drafts(self):
+        """Yield readable drafts in stable order without reopening each summary."""
+        self._check_parent()
         for path in sorted(self.drafts_dir.glob("*.json")):
             if path.name.endswith(".execution.json"):
                 continue
             try:
-                draft = json.loads(path.read_text(encoding="utf-8"))
-                PipelineDraftV1(**draft)
-            except Exception:
+                yield self.get(path.stem)
+            except (OSError, KeyError, TypeError, ValueError, DraftNotFound):
                 continue
+
+    def list(self) -> list[dict[str, Any]]:
+        summaries = []
+        for stored in self.stored_drafts():
+            draft = stored.draft
             created_from = draft.get("created_from") or {}
-            model_node = next(
-                (n for n in draft["graph"]["nodes"] if n.get("node_type") == "model"),
-                None,
-            )
-            summaries.append(
-                {
-                    "draft_id": draft["draft_id"],
-                    "status": draft.get("status", "draft"),
-                    "model_type": (model_node or {}).get("model_type"),
-                    "source_run_id": created_from.get("source_run_id"),
-                    "source_model_node_id": created_from.get("source_model_node_id"),
-                    "source_op_node_id": created_from.get("source_op_node_id"),
-                    "source_node_hash": created_from.get("source_node_hash"),
-                    "draft_hash": compute_executable_draft_hash(draft),
-                    "updated_at": draft.get("updated_at"),
-                }
-            )
+            model = next(iter(_nodes_by_type(draft, "model")), {})
+            summaries.append({
+                "draft_id": draft["draft_id"], "status": draft.get("status", "draft"),
+                "model_type": model.get("model_type"),
+                **{key: created_from.get(key) for key in (
+                    "source_run_id", "source_model_node_id", "source_op_node_id", "source_node_hash"
+                )},
+                "draft_hash": stored.draft_hash, "updated_at": draft.get("updated_at"),
+            })
         return summaries
 
     def delete(self, draft_id: str) -> None:
@@ -283,7 +307,7 @@ class PipelineDraftStore:
         concurrent discard). draft_id is validated to stay inside the store dir.
         """
         validate_draft_id(draft_id)
-        lock = self._lock_for(draft_id)
+        lock = self.execution_lock(draft_id)
         with lock:
             path = self._path(draft_id)
             if path.exists():
@@ -302,40 +326,16 @@ class PipelineDraftStore:
         base_draft_hash: str,
         params: dict[str, Any],
     ) -> StoredDraft:
-        if "model_options_binding" in params:
-            raise DraftValidationFailure("MODEL_OPTIONS_BINDING_CLIENT_MANAGED")
-        lock = self._lock_for(draft_id)
-        if not lock.acquire(blocking=False):
-            raise DraftLockedForExecution("draft is locked for execution")
-        try:
-            stored = self.get(draft_id)
+        with self._editing(draft_id, params) as stored:
             if stored.draft_hash != base_draft_hash:
                 raise DraftHashConflict("base_draft_hash does not match current draft")
             draft = stored.draft
-            model_node = next(
-                (
-                    node
-                    for node in draft["graph"]["nodes"]
-                    if node.get("node_type") == "model" and node.get("node_id") == model_node_id
-                ),
-                None,
-            )
+            model_node = next((n for n in _nodes_by_type(draft, "model") if n.get("node_id") == model_node_id), None)
             if model_node is None:
                 raise ValueError("MISSING_MODEL_NODE")
-            model_node["params"] = params
-            param_checks = _validate_params(model_node)
-            if param_checks:
-                codes = ", ".join(item["code"] for item in param_checks)
-                raise DraftValidationFailure(codes)
-            draft["updated_at"] = utc_now()
-            PipelineDraftV1(**draft)
-            self._write_atomic(self._path(draft_id), draft)
-            return StoredDraft(draft=draft, draft_hash=compute_executable_draft_hash(draft))
-        finally:
-            lock.release()
+            apply_model_params(model_node, params)
+            return self._save_edit(draft_id, draft)
 
-    # node_types the genesis wizard may edit; the bound source is immutable
-    # (changing the file = discard the draft and restart genesis).
     _PATCHABLE: ClassVar[frozenset[str]] = frozenset({"table", "model"})
 
     def update_node_params(
@@ -346,21 +346,8 @@ class PipelineDraftStore:
         *,
         columns: list[str] | None = None,
     ) -> StoredDraft:
-        """v1.6.8 genesis wizard step: merge params into one chain node.
-
-        Genesis-only by design — from-node drafts keep using update_params
-        (hash-guarded model-node edits).
-
-        Merge-only contract: keys cannot be removed by omission; send an
-        explicit null/empty value to unset a param.
-        """
-        if "model_options_binding" in params:
-            raise DraftValidationFailure("MODEL_OPTIONS_BINDING_CLIENT_MANAGED")
-        lock = self._lock_for(draft_id)
-        if not lock.acquire(blocking=False):
-            raise DraftLockedForExecution("draft is locked for execution")
-        try:
-            stored = self.get(draft_id)
+        """Merge explicit fields. Selecting a different model resets family-specific parameters."""
+        with self._editing(draft_id, params) as stored:
             draft = stored.draft
             if (draft.get("created_from") or {}).get("source_type") != "genesis":
                 raise DraftNodePatchConflict("NODE_PATCH_GENESIS_ONLY")
@@ -376,135 +363,48 @@ class PipelineDraftStore:
                 if any(not isinstance(column, str) or not column for column in columns):
                     raise DraftValidationFailure("GENESIS_COLUMNS_INVALID")
                 node["columns"] = list(dict.fromkeys(columns))
-            selection_only = False
-            if node["node_type"] != "model":
-                node["params"] = {**node.get("params", {}), **params}
+            nodes = draft["graph"]["nodes"]
             if node["node_type"] == "model":
-                current_type = str(
-                    node.get("params", {}).get("model_type")
-                    or node.get("model_type")
-                    or "auto"
-                )
-                next_type = str(params.get("model_type") or current_type)
-                selection_only = next_type != current_type and set(params) == {"model_type"}
-                if next_type != current_type:
-                    # Selecting a new family is an explicit semantic reset: old
-                    # family-only fields must not leak into the new closed
-                    # schema, and the server never silently filters them.
-                    node["params"] = dict(params)
-                else:
-                    node["params"] = {**node.get("params", {}), **params}
-                node["model_type"] = next_type
-                from ..services.draft_materialization import _genesis_model_editor_schema
-
-                source_upload = next(
-                    (
-                        n.get("upload", {})
-                        for n in draft["graph"]["nodes"]
-                        if n.get("node_type") == "input.upload"
-                    ),
-                    {},
-                )
-                upload_sha256 = source_upload.get("sha256")
-                if not selection_only and "model_options" in node["params"]:
-                    from ..services.draft_materialization import (
-                        bind_genesis_recipe_server_owned_options,
-                    )
-
-                    try:
-                        node["params"]["model_options"] = bind_genesis_recipe_server_owned_options(
-                            next_type,
-                            node["params"]["model_options"],
-                            upload_sha256=upload_sha256,
-                        )
-                    except ValueError as exc:
-                        raise DraftValidationFailure(str(exc)) from exc
-
-                table = next(
-                    (n for n in draft["graph"]["nodes"] if n.get("node_id") == "table_1"),
-                    {},
-                )
-                table_columns = tuple(
-                    str(column)
-                    for column in (table.get("columns") or [])
-                    if isinstance(column, str) and column
-                )
-                schema_id, editable_schema = _genesis_model_editor_schema(
-                    next_type,
-                    table_columns,
-                )
-                node["schema_id"] = schema_id
-                node["editable_schema"] = editable_schema
-                node["editable_schema_hash"] = schema_hash(editable_schema)
-                checks = (
-                    []
-                    if selection_only
-                    else _validate_genesis_model_params(
-                        node,
-                        table_columns,
-                        server_owned_values=_genesis_server_owned_values(draft),
-                    )
-                )
-                if checks:
-                    message = ", ".join(item["message"] if item["code"].startswith("ESTIMATION_ENGINE_")
-                                        else item["code"] for item in checks)
-                    raise DraftValidationFailure(message)
-            node["status"] = "pending" if node["node_type"] == "model" and selection_only else "configured"
-            if node["node_type"] == "table":
-                model = next(
-                    (n for n in draft["graph"]["nodes"] if n.get("node_id") == "model_1"),
-                    None,
-                )
+                selection_only = _edit_model(node, params, draft)
+                table = next((n for n in nodes if n.get("node_id") == "table_1"), {})
+                _refresh_editor(draft, node, table, node["model_type"], validate=not selection_only)
+                node["status"] = "pending" if selection_only else "configured"
+            else:
+                node["params"] = {**node.get("params", {}), **params}
+                node["status"] = "configured"
+                model = next((n for n in nodes if n.get("node_id") == "model_1"), None)
                 if model is not None:
-                    current_type = str(
-                        model.get("params", {}).get("model_type")
-                        or model.get("model_type")
-                        or "auto"
+                    configured = model.get("params") or {}
+                    _refresh_editor(
+                        draft, model, node, _draft_model_type(model) if configured else None,
+                        validate=bool(configured) and set(configured) != {"model_type"},
                     )
-                    from ..services.draft_materialization import _genesis_model_editor_schema
+            return self._save_edit(draft_id, draft)
 
-                    schema_id, editable_schema = _genesis_model_editor_schema(
-                        current_type if model.get("params") else None,
-                        tuple(node.get("columns") or []),
-                    )
-                    model["schema_id"] = schema_id
-                    model["editable_schema"] = editable_schema
-                    model["editable_schema_hash"] = schema_hash(editable_schema)
-                    if model.get("params") and set(model.get("params", {})) != {"model_type"}:
-                        checks = _validate_genesis_model_params(
-                            model,
-                            tuple(node.get("columns") or []),
-                            server_owned_values=_genesis_server_owned_values(draft),
-                        )
-                        if checks:
-                            message = ", ".join(item["message"] if item["code"].startswith("ESTIMATION_ENGINE_")
-                                                else item["code"] for item in checks)
-                            raise DraftValidationFailure(message)
-            draft["updated_at"] = utc_now()
-            draft["status"] = "draft"  # any edit returns to draft state; must re-validate
-            PipelineDraftV1(**draft)
-            self._write_atomic(self._path(draft_id), draft)
-            return StoredDraft(draft=draft, draft_hash=compute_executable_draft_hash(draft))
-        finally:
-            lock.release()
-
-    def execution_lock(self, draft_id: str) -> threading.Lock:
-        return self._lock_for(draft_id)
+    @staticmethod
+    def _receipt_name(key):
+        return hashlib.sha256(key.encode("utf-8")).hexdigest() + ".execution.json"
 
     def dedupe_path(self, draft_id: str, key: str) -> Path:
         validate_draft_id(draft_id)
-        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
-        return self.drafts_dir / f"{draft_id}.{digest}.execution.json"
+        return self.drafts_dir / f"{draft_id}.{self._receipt_name(key)}"
+
+    def receipt_owners(self, requests):
+        """Locate older, randomly named drafts by their original execution keys."""
+        self._check_parent()
+        keys = {self._receipt_name(value): branch for branch, value in requests.items()}
+        for path in self.drafts_dir.glob("*.execution.json"):
+            owner, _, receipt = path.name.partition(".")
+            if receipt in keys:
+                yield keys[receipt], owner
 
     def get_dedupe(self, draft_id: str, key: str) -> DedupeRecord | None:
         path = self.dedupe_path(draft_id, key)
-        if not path.is_file():
+        try:
+            payload = self._read(path)
+        except FileNotFoundError:
             return None
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        return DedupeRecord(
-            run_id=payload["run_id"],
-            executed_draft_hash=payload["executed_draft_hash"],
-        )
+        return DedupeRecord(payload["run_id"], payload["executed_draft_hash"])
 
     def record_dedupe(
         self,
@@ -526,25 +426,17 @@ class PipelineDraftStore:
         run_id: str,
         executed_draft_hash: str,
     ) -> StoredDraft:
-        """Mark a draft submitted for execution while caller holds its lock.
-
-        Execute paths already run under execution_lock(draft_id), and the
-        before-dispatch callback fires inside that critical section. Re-acquiring
-        the same lock here would deadlock; this method is intentionally lockless.
-        """
+        """While the caller holds the lock, update only metadata outside the executable payload."""
         stored = self.get(draft_id)
         if stored.draft_hash != executed_draft_hash:
             raise DraftHashConflict("executed_draft_hash does not match current draft")
         draft = stored.draft
         now = utc_now()
-        draft["status"] = "executed"
-        draft["executed_at"] = now
-        draft["executed_run_id"] = run_id
-        draft["executed_draft_hash"] = executed_draft_hash
-        draft["updated_at"] = now
+        draft.update(status="executed", executed_at=now, executed_run_id=run_id,
+                     executed_draft_hash=executed_draft_hash, updated_at=now)
         PipelineDraftV1(**draft)
         self._write_atomic(self._path(draft_id), draft)
-        return StoredDraft(draft=draft, draft_hash=compute_executable_draft_hash(draft))
+        return stored
 
 
 def check(
@@ -579,46 +471,18 @@ _GENESIS_NODE_IDS = ["source_1", "table_1", "model_1"]
 
 
 def _validate_genesis_shape(draft: dict[str, Any]) -> list[dict[str, Any]]:
-    """v1.6.8 genesis drafts are a fixed parentless chain source -> table -> model.
-
-    Structural only: column/param checks belong to validate-for-execution /
-    execute (spec F3/F4), not to the graph shape.
-    """
-    checks: list[dict[str, Any]] = []
-    nodes = draft.get("graph", {}).get("nodes", [])
+    graph = draft.get("graph", {})
+    nodes = graph.get("nodes", [])
     types = [node.get("node_type") for node in nodes]
     if types != _GENESIS_CHAIN:
-        checks.append(
-            check(
-                "GENESIS_CHAIN_SHAPE",
-                f"Genesis chain must be {_GENESIS_CHAIN}, got {types}.",
-            )
-        )
-        return checks
-    node_ids = [node.get("node_id") for node in nodes]
-    if node_ids != _GENESIS_NODE_IDS:
-        # Canonical ids are load-bearing: execute (T5) resolves the chain by
-        # these exact ids, so the validator must enforce them, not just types.
-        checks.append(
-            check(
-                "GENESIS_CHAIN_SHAPE",
-                f"Genesis chain node_ids must be {_GENESIS_NODE_IDS}, got {node_ids}.",
-            )
-        )
-        return checks
-    edges = draft.get("graph", {}).get("edges", [])
-    want = [
-        {"from": nodes[0].get("node_id"), "to": nodes[1].get("node_id")},
-        {"from": nodes[1].get("node_id"), "to": nodes[2].get("node_id")},
-    ]
-    if edges != want:
-        checks.append(
-            check(
-                "GENESIS_CHAIN_EDGES",
-                "Genesis edges must chain source -> table -> model.",
-            )
-        )
-    return checks
+        return [check("GENESIS_CHAIN_SHAPE", f"Genesis chain must be {_GENESIS_CHAIN}, got {types}.")]
+    ids = [node.get("node_id") for node in nodes]
+    if ids != _GENESIS_NODE_IDS:
+        return [check("GENESIS_CHAIN_SHAPE", f"Genesis chain node_ids must be {_GENESIS_NODE_IDS}, got {ids}.")]
+    expected_edges = [{"from": start, "to": end} for start, end in zip(ids, ids[1:])]
+    if graph.get("edges") != expected_edges:
+        return [check("GENESIS_CHAIN_EDGES", "Genesis edges must chain source -> table -> model.")]
+    return []
 
 
 def _validate_graph_shape(draft: dict[str, Any]) -> list[dict[str, Any]]:
@@ -655,120 +519,162 @@ def _validate_graph_shape(draft: dict[str, Any]) -> list[dict[str, Any]]:
     return checks
 
 
-def _editable_controls(model: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {
-        str(item["key"]): item
-        for item in model.get("editable_schema", [])
-        if item.get("key")
-    }
+def bind_genesis_editor(model, model_type, columns, *, gateway=False):
+    """A custom gateway owns its provenance envelope and cannot acquire editable controls."""
+    from .op_contract import genesis_model_editor_schema
+
+    schema_id, schema = ("custom.gateway@v1", []) if gateway else genesis_model_editor_schema(model_type, columns)
+    model.update(schema_id=schema_id, editable_schema=schema, editable_schema_hash=schema_hash(schema))
 
 
-def _option_values(options: Any) -> set[Any]:
-    if not isinstance(options, list):
-        return set()
-    return {
-        option.get("value") if isinstance(option, dict) else option
-        for option in options
-    }
+def _draft_model_type(model):
+    return str(model.get("params", {}).get("model_type") or model.get("model_type") or "auto")
 
 
-def _is_number(value: Any) -> bool:
+def _edit_model(model, params, draft):
+    from .op_contract import bind_genesis_recipe_server_owned_options
+
+    current = _draft_model_type(model)
+    selected = str(params.get("model_type") or current)
+    changed = selected != current
+    merged = dict(params) if changed else {**model.get("params", {}), **params}
+    if "model_options" in merged:
+        try:
+            merged["model_options"] = bind_genesis_recipe_server_owned_options(
+                selected, merged["model_options"], upload_sha256=_genesis_upload_digest(draft),
+            )
+        except ValueError as exc:
+            raise DraftValidationFailure(str(exc)) from exc
+    model.update(params=merged, model_type=selected)
+    return changed and set(params) == {"model_type"}
+
+
+def _table_columns(table):
+    return tuple(str(name) for name in table.get("columns") or () if isinstance(name, str) and name)
+
+
+def _refresh_editor(draft, model, table, selected, *, validate):
+    columns = _table_columns(table)
+    bind_genesis_editor(model, selected, columns)
+    if validate:
+        checks = _validate_genesis_model_params(
+            model, server_owned_values=_genesis_server_owned_values(draft),
+        )
+        if checks:
+            raise DraftValidationFailure(", ".join(
+                item["message"] if item["code"].startswith("ESTIMATION_ENGINE_") else item["code"]
+                for item in checks
+            ))
+
+
+def _editable_controls(model):
+    return {str(item["key"]): item for item in model.get("editable_schema") or ()
+            if isinstance(item, Mapping) and item.get("key")}
+
+
+def _schema_checks(model, node_id):
+    if model.get("editable_schema_hash") == schema_hash(model.get("editable_schema") or []):
+        return []
+    return [check("EDITABLE_SCHEMA_HASH_MISMATCH", "editable_schema_hash must match editable_schema.", node_id=node_id)]
+
+
+def _binding_check(node_id):
+    return check("MODEL_OPTIONS_BINDING_CLIENT_MANAGED", "model_options_binding is generated only by the server.",
+                 node_id=node_id)
+
+
+def _validate_control_value(key, value, control, *, node_id):
+    from .op_contract import control_problem
+
+    problem = control_problem(key, value, control)
+    return [check(*problem, node_id=node_id)] if problem else []
+
+
+def _nullable(schema):
+    choices = schema.get("enum")
+    return bool(schema.get("nullable")) or (isinstance(choices, list) and None in choices)
+
+
+def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _validate_control_value(
-    key: str,
-    value: Any,
-    control: dict[str, Any],
-    *,
-    node_id: str | None,
-) -> list[dict[str, Any]]:
-    checks: list[dict[str, Any]] = []
-    kind = control.get("kind")
-    options = _option_values(control.get("options"))
+def _value_type_matches(value, kind):
+    if kind in ("integer", "number"):
+        return _number(value) and (kind == "number" or isinstance(value, int))
+    if kind is None:
+        return True
+    expected = {"string": str, "boolean": bool, "array": list}.get(kind) if isinstance(kind, str) else None
+    return expected is not None and isinstance(value, expected)
 
-    if kind == "object":
+
+def _outside_columns(values, options):
+    return isinstance(options, list) and any(item not in options for item in values)
+
+
+class _OptionChecks:
+    def __init__(self, node_id):
+        self.node_id = node_id
+        self.errors = []
+
+    def reject(self, code, message):
+        self.errors.append(check(code, message, node_id=self.node_id))
+
+    def value(self, path, value, schema):
+        if value is None and _nullable(schema):
+            return
+        kind = schema.get("type")
+        if kind == "object":
+            self.fields(path, value, schema)
+            return
+        if not _value_type_matches(value, kind):
+            self.reject("INVALID_PARAM_TYPE", f"Param {path} has the wrong type.")
+            return
+        options = schema.get("enum")
+        if isinstance(options, list) and value not in options:
+            self.reject("INVALID_PARAM_OPTION", f"Param {path} is outside the server-owned options.")
+        values = value if isinstance(value, list) else (value,)
+        if _outside_columns(values, schema.get("column_options")):
+            self.reject("INVALID_PARAM_OPTION", f"Param {path} is not a column in the bound table.")
+        if _number(value):
+            for bound, code, compare in (("minimum", "PARAM_BELOW_MIN", lt), ("maximum", "PARAM_ABOVE_MAX", gt)):
+                limit = schema.get(bound)
+                if _number(limit) and compare(value, limit):
+                    self.reject(code, f"Param {path} is outside the declared {bound}.")
+        items = schema.get("items")
+        if isinstance(items, Mapping) and isinstance(value, list):
+            for index, item in enumerate(value):
+                self.value(f"{path}[{index}]", item, items)
+
+    def fields(self, path, value, schema, bindings=None):
         if not isinstance(value, dict):
-            return [
-                check(
-                    "INVALID_PARAM_TYPE",
-                    f"Param {key!r} must be an object.",
-                    node_id=node_id,
-                )
+            self.reject("INVALID_PARAM_TYPE", f"Param {path} must be an object.")
+            return
+        properties = schema.get("properties")
+        properties = properties if isinstance(properties, Mapping) else {}
+        unknown = set(value) - set(properties)
+        if unknown:
+            self.reject("INVALID_PARAM_FIELD", f"Param {path!r} contains undeclared nested field(s): "
+                        + ", ".join(sorted(map(str, unknown))))
+        required = schema.get("required")
+        if isinstance(required, list):
+            missing = [
+                str(key) for key in required
+                if key not in value or value[key] in ("", [])
+                or (value[key] is None and not _nullable(properties.get(key, {})))
             ]
-        if key == "model_options":
-            try:
-                canonicalize_model_options(value)
-            except ModelOptionsError as exc:
-                return [check(exc.code, str(exc), node_id=node_id)]
-        return checks
-
-    if kind in {"columns", "multiselect"}:
-        if not isinstance(value, list):
-            return [
-                check(
-                    "INVALID_PARAM_TYPE",
-                    f"Param {key!r} must be a list.",
-                    node_id=node_id,
-                )
-            ]
-        if options:
-            invalid = [item for item in value if item not in options]
-            if invalid:
-                checks.append(
-                    check(
-                        "INVALID_PARAM_OPTION",
-                        f"Param {key!r} contains values outside editable_schema options.",
-                        node_id=node_id,
-                    )
-                )
-        return checks
-
-    if kind == "toggle":
-        if not isinstance(value, bool):
-            checks.append(
-                check(
-                    "INVALID_PARAM_TYPE",
-                    f"Param {key!r} must be a boolean.",
-                    node_id=node_id,
-                )
-            )
-        return checks
-
-    if kind == "slider":
-        if not _is_number(value):
-            return [
-                check(
-                    "INVALID_PARAM_TYPE",
-                    f"Param {key!r} must be a number.",
-                    node_id=node_id,
-                )
-            ]
-        minimum = control.get("min")
-        maximum = control.get("max")
-        if _is_number(minimum) and value < minimum:
-            checks.append(check("PARAM_BELOW_MIN", f"Param {key!r} is below min.", node_id=node_id))
-        if _is_number(maximum) and value > maximum:
-            checks.append(check("PARAM_ABOVE_MAX", f"Param {key!r} is above max.", node_id=node_id))
-
-    if kind in {"select", "radio"} and isinstance(value, (dict, list)):
-        checks.append(
-            check(
-                "INVALID_PARAM_TYPE",
-                f"Param {key!r} must be a scalar option value.",
-                node_id=node_id,
-            )
-        )
-
-    if options and value not in options:
-        checks.append(
-            check(
-                "INVALID_PARAM_OPTION",
-                f"Param {key!r} is outside editable_schema options.",
-                node_id=node_id,
-            )
-        )
-    return checks
+            if missing:
+                self.reject("MISSING_EDITABLE_PARAM", f"Param {path!r} is missing nested field(s): "
+                            + ", ".join(sorted(missing)))
+        for key, nested in properties.items():
+            if key not in value or not isinstance(nested, Mapping):
+                continue
+            field_path = f"{path}.{key}"
+            expected = bindings.get(key) if isinstance(bindings, Mapping) else None
+            if nested.get("server_owned") and expected is not None and value[key] != expected:
+                self.reject("SERVER_OWNED_PARAM_MISMATCH",
+                            f"Param {field_path} does not match the server-owned source binding.")
+            self.value(field_path, value[key], nested)
 
 
 def _validate_genesis_object_value(
@@ -779,592 +685,224 @@ def _validate_genesis_object_value(
     node_id: str,
     server_owned_values: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Validate a recursively declared Genesis object without coercion."""
-
-    candidate = value
-    if isinstance(candidate, str):
+    if isinstance(value, str):
         try:
-            candidate = json.loads(candidate)
+            value = json.loads(value)
         except (TypeError, json.JSONDecodeError):
-            candidate = None
-    if not isinstance(candidate, dict):
-        return [
-            check(
-                "INVALID_PARAM_TYPE",
-                f"Param {key!r} must be an object.",
-                node_id=node_id,
-            )
-        ]
+            value = None
+    if not isinstance(value, dict):
+        return [check("INVALID_PARAM_TYPE", f"Param {key!r} must be an object.", node_id=node_id)]
     schema = control.get("schema") or {}
-    checks: list[dict[str, Any]] = []
+    review = _OptionChecks(node_id)
+    if isinstance(schema, Mapping):
+        review.fields(key, value, schema, server_owned_values)
+    return review.errors
 
-    def nullable(schema_node: Mapping[str, Any]) -> bool:
-        return bool(schema_node.get("nullable")) or (
-            isinstance(schema_node.get("enum"), list)
-            and None in schema_node.get("enum", [])
-        )
 
-    def missing(value_node: Any, schema_node: Mapping[str, Any]) -> bool:
-        return value_node in ("", []) or (value_node is None and not nullable(schema_node))
-
-    def validate_node(
-        path: str,
-        value_node: Any,
-        schema_node: Mapping[str, Any],
-    ) -> list[dict[str, Any]]:
-        local: list[dict[str, Any]] = []
-        if value_node is None and nullable(schema_node):
-            return local
-        declared_type = schema_node.get("type")
-        if declared_type == "object":
-            if not isinstance(value_node, dict):
-                return [
-                    check(
-                        "INVALID_PARAM_TYPE",
-                        f"Param {path} must be an object.",
-                        node_id=node_id,
-                    )
-                ]
-            return validate_object(path, value_node, schema_node)
-        type_valid = (
-            declared_type is None
-            or (declared_type == "string" and isinstance(value_node, str))
-            or (declared_type == "integer" and isinstance(value_node, int) and not isinstance(value_node, bool))
-            or (declared_type == "number" and isinstance(value_node, (int, float)) and not isinstance(value_node, bool))
-            or (declared_type == "boolean" and isinstance(value_node, bool))
-            or (declared_type == "array" and isinstance(value_node, list))
-        )
-        if not type_valid:
-            local.append(
-                check(
-                    "INVALID_PARAM_TYPE",
-                    f"Param {path} has the wrong type.",
-                    node_id=node_id,
-                )
-            )
-            return local
-        allowed_values = schema_node.get("enum")
-        if isinstance(allowed_values, list) and value_node not in allowed_values:
-            local.append(
-                check(
-                    "INVALID_PARAM_OPTION",
-                    f"Param {path} is outside the server-owned options.",
-                    node_id=node_id,
-                )
-            )
-        column_options = schema_node.get("column_options")
-        if isinstance(column_options, list):
-            values = value_node if isinstance(value_node, list) else [value_node]
-            invalid = [item for item in values if item not in column_options]
-            if invalid:
-                local.append(
-                    check(
-                        "INVALID_PARAM_OPTION",
-                        f"Param {path} is not a column in the bound table.",
-                        node_id=node_id,
-                    )
-                )
-        for bound, error_code, comparison in (
-            ("minimum", "PARAM_BELOW_MIN", lambda value, bound: value < bound),
-            ("maximum", "PARAM_ABOVE_MAX", lambda value, bound: value > bound),
-        ):
-            limit = schema_node.get(bound)
-            if (
-                isinstance(limit, (int, float))
-                and not isinstance(limit, bool)
-                and isinstance(value_node, (int, float))
-                and not isinstance(value_node, bool)
-                and comparison(value_node, limit)
-            ):
-                local.append(
-                    check(
-                        error_code,
-                        f"Param {path} is outside the declared {bound}.",
-                        node_id=node_id,
-                    )
-                )
-        item_schema = schema_node.get("items")
-        if isinstance(item_schema, Mapping) and isinstance(value_node, list):
-            for index, item in enumerate(value_node):
-                local.extend(validate_node(f"{path}[{index}]", item, item_schema))
-        return local
-
-    def validate_object(
-        path: str,
-        value_node: Mapping[str, Any],
-        schema_node: Mapping[str, Any],
-    ) -> list[dict[str, Any]]:
-        local: list[dict[str, Any]] = []
-        properties = schema_node.get("properties")
-        properties = properties if isinstance(properties, Mapping) else {}
-        unknown = set(value_node) - set(properties)
-        if unknown:
-            local.append(
-                check(
-                    "INVALID_PARAM_FIELD",
-                    f"Param {path!r} contains undeclared nested field(s): "
-                    + ", ".join(sorted(str(item) for item in unknown)),
-                    node_id=node_id,
-                )
-            )
-        required = schema_node.get("required")
-        if isinstance(required, list):
-            missing_fields = [
-                str(name)
-                for name in required
-                if name not in value_node
-                or missing(value_node.get(name), properties.get(name, {}))
-            ]
-            if missing_fields:
-                local.append(
-                    check(
-                        "MISSING_EDITABLE_PARAM",
-                        f"Param {path!r} is missing nested field(s): "
-                        + ", ".join(sorted(missing_fields)),
-                        node_id=node_id,
-                    )
-                )
-        for name, nested in properties.items():
-            if name not in value_node or not isinstance(nested, Mapping):
-                continue
-            nested_path = f"{path}.{name}"
-            expected_server_value = (
-                server_owned_values.get(name)
-                if path == key and isinstance(server_owned_values, Mapping)
-                else None
-            )
-            if nested.get("server_owned") and expected_server_value is not None:
-                if value_node[name] != expected_server_value:
-                    local.append(
-                        check(
-                            "SERVER_OWNED_PARAM_MISMATCH",
-                            f"Param {nested_path} does not match the server-owned source binding.",
-                            node_id=node_id,
-                        )
-                    )
-            local.extend(validate_node(nested_path, value_node[name], nested))
-        return local
-
-    if not isinstance(schema, Mapping):
-        return checks
-    return validate_object(key, candidate, schema)
+def _genesis_upload_digest(draft):
+    nodes = (draft.get("graph") or {}).get("nodes") or []
+    upload = next((node.get("upload") for node in nodes
+                   if isinstance(node, Mapping) and node.get("node_type") == "input.upload"), None)
+    return upload.get("sha256") if isinstance(upload, Mapping) else None
 
 
 def _genesis_server_owned_values(draft: Mapping[str, Any]) -> dict[str, str]:
-    """Derive immutable Recipe bindings from the Genesis source node."""
-
-    nodes = (draft.get("graph") or {}).get("nodes") or []
-    source = next(
-        (
-            node
-            for node in nodes
-            if isinstance(node, Mapping) and node.get("node_type") == "input.upload"
-        ),
-        {},
-    )
-    upload = source.get("upload") if isinstance(source, Mapping) else None
-    sha256 = upload.get("sha256") if isinstance(upload, Mapping) else None
-    if isinstance(sha256, str) and sha256:
-        return {"dataset_ref": f"upload:{sha256}"}
-    return {}
+    sha256 = _genesis_upload_digest(draft)
+    return {"dataset_ref": f"upload:{sha256}"} if isinstance(sha256, str) and sha256 else {}
 
 
-def _validate_genesis_model_params(
-    model: Mapping[str, Any],
-    table_columns: tuple[str, ...],
-    *,
-    server_owned_values: Mapping[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """Validate Genesis params against the current server-owned schema."""
+def _genesis_control_checks(key, control, params, node_id, bindings):
+    issue = partial(check, node_id=node_id)
+    if key not in params:
+        aliases = control.get("satisfied_by")
+        if control.get("required") is not True or (isinstance(aliases, list) and any(a in params for a in aliases)):
+            return []
+        return [issue("GENESIS_MODEL_INCOMPLETE",
+                      f"Genesis model node is missing {key!r} (configure the wizard model step).")]
+    value = params[key]
+    if key == "model_options":
+        return _validate_genesis_object_value(key, value, control, node_id=node_id, server_owned_values=bindings)
+    kind = control.get("kind")
+    options = control.get("options")
+    if kind == "column":
+        if not isinstance(value, str):
+            return [issue("INVALID_PARAM_TYPE", f"Param {key!r} must be one column name.")]
+        if value and _outside_columns((value,), options):
+            return [issue("INVALID_PARAM_OPTION", f"Param {key!r} is not a column in the bound table.")]
+    elif kind == "columns":
+        if not isinstance(value, list):
+            return [issue("INVALID_PARAM_TYPE", f"Param {key!r} must be a list of column names.")]
+        if _outside_columns(value, options):
+            return [issue("INVALID_PARAM_OPTION", f"Param {key!r} contains columns outside the bound table.")]
+    else:
+        return _validate_control_value(key, value, control, node_id=node_id)
+    return []
 
+
+def _validate_genesis_model_params(model, *, server_owned_values):
     node_id = str(model.get("node_id") or "model_1")
-    schema = model.get("editable_schema") or []
-    controls = {
-        str(item["key"]): item
-        for item in schema
-        if isinstance(item, Mapping) and item.get("key")
-    }
-    checks: list[dict[str, Any]] = []
-    if model.get("editable_schema_hash") != schema_hash(list(schema)):
-        checks.append(
-            check(
-                "EDITABLE_SCHEMA_HASH_MISMATCH",
-                "editable_schema_hash must match editable_schema.",
-                node_id=node_id,
-            )
-        )
+    issue = partial(check, node_id=node_id)
+    controls = _editable_controls(model)
+    checks = _schema_checks(model, node_id)
     params = model.get("params") or {}
     if not isinstance(params, Mapping):
-        return checks + [
-            check("INVALID_PARAM_TYPE", "Genesis model params must be an object.", node_id=node_id)
-        ]
+        return checks + [issue("INVALID_PARAM_TYPE", "Genesis model params must be an object.")]
     unknown = set(params) - set(controls)
     if unknown:
-        checks.append(
-            check(
-                "NON_EDITABLE_PARAM",
-                "Params are not declared in the server-owned Genesis schema: "
-                + ", ".join(sorted(str(item) for item in unknown)),
-                node_id=node_id,
-            )
-        )
-    if not unknown and "estimation_engine" in params:
+        checks.append(issue("NON_EDITABLE_PARAM", "Params are not declared in the server-owned Genesis schema: "
+                            + ", ".join(sorted(map(str, unknown)))))
+    elif "estimation_engine" in params:
         from ..estimation_engine import EstimationEngineError, validate_genesis_estimation_engine
 
         try:
             validate_genesis_estimation_engine(params)
         except EstimationEngineError as exc:
-            checks.append(check(str(exc).split(":", 1)[0], str(exc), node_id=node_id))
+            checks.append(issue(str(exc).split(":", 1)[0], str(exc)))
     for key, control in controls.items():
-        if key not in params:
-            if control.get("required") is True:
-                satisfied_by = control.get("satisfied_by")
-                if isinstance(satisfied_by, list) and any(
-                    alias in params for alias in satisfied_by
-                ):
-                    continue
-                checks.append(
-                    check(
-                        "GENESIS_MODEL_INCOMPLETE",
-                        f"Genesis model node is missing {key!r} (configure the wizard model step).",
-                        node_id=node_id,
-                    )
-                )
-            continue
-        value = params.get(key)
-        if key == "model_options" and isinstance(control, Mapping):
-            checks.extend(
-                _validate_genesis_object_value(
-                    key,
-                    value,
-                    control,
-                    node_id=node_id,
-                    server_owned_values=server_owned_values,
-                )
-            )
-            continue
-        kind = str(control.get("kind") or "")
-        options = control.get("options")
-        if kind == "column":
-            if not isinstance(value, str):
-                checks.append(
-                    check(
-                        "INVALID_PARAM_TYPE",
-                        f"Param {key!r} must be one column name.",
-                        node_id=node_id,
-                    )
-                )
-            elif value and isinstance(options, list) and value not in options:
-                checks.append(
-                    check(
-                        "INVALID_PARAM_OPTION",
-                        f"Param {key!r} is not a column in the bound table.",
-                        node_id=node_id,
-                    )
-                )
-            continue
-        if kind == "columns":
-            if not isinstance(value, list):
-                checks.append(
-                    check(
-                        "INVALID_PARAM_TYPE",
-                        f"Param {key!r} must be a list of column names.",
-                        node_id=node_id,
-                    )
-                )
-            elif isinstance(options, list):
-                invalid = [item for item in value if item not in options]
-                if invalid:
-                    checks.append(
-                        check(
-                            "INVALID_PARAM_OPTION",
-                            f"Param {key!r} contains columns outside the bound table.",
-                            node_id=node_id,
-                        )
-                    )
-            continue
-        checks.extend(_validate_control_value(key, value, dict(control), node_id=node_id))
+        checks.extend(_genesis_control_checks(key, control, params, node_id, server_owned_values))
     return checks
+
+
+def apply_model_params(model, params):
+    candidate = {**model, "params": params}
+    if checks := _validate_params(candidate):
+        raise DraftValidationFailure(", ".join(item["code"] for item in checks))
+    model["params"] = params
 
 
 def _validate_params(model: dict[str, Any]) -> list[dict[str, Any]]:
-    checks: list[dict[str, Any]] = []
+    """Recheck changed fields only. Unmodified and omitted fields inherit the executed source."""
+    from ..research_contracts import same_request
+
+    node_id = model.get("node_id")
+    issue = partial(check, node_id=node_id)
     controls = _editable_controls(model)
-    allowed = set(controls)
     params = model.get("params", {})
-    if "model_options_binding" in params:
-        checks.append(
-            check(
-                "MODEL_OPTIONS_BINDING_CLIENT_MANAGED",
-                "model_options_binding is generated only by the server.",
-                node_id=model.get("node_id"),
-            )
-        )
-    # P1 (v1.6.10): the inherited source values came from a real executed run and
-    # are trusted as-is. A param whose value is byte-identical to its source value
-    # is NOT re-validated against the (possibly narrower) editable_schema options —
-    # otherwise a draft forked from an auto-mode run (params["model_type"] == "auto",
-    # which is absent from the concrete-family options) would be entirely
-    # un-editable, since a full-params PATCH always re-sends the unchanged "auto".
-    # Only params the user actually CHANGED get option/type validation.
-    source_params = model.get("source_params") or {}
-    expected_schema_hash = schema_hash(model.get("editable_schema", []))
-    if model.get("editable_schema_hash") != expected_schema_hash:
-        checks.append(
-            check(
-                "EDITABLE_SCHEMA_HASH_MISMATCH",
-                "editable_schema_hash must match editable_schema.",
-                node_id=model.get("node_id"),
-            )
-        )
-    for key in params:
+    source = model.get("source_params") or {}
+    checks = [_binding_check(node_id)] if "model_options_binding" in params else []
+    checks.extend(_schema_checks(model, node_id))
+    for key, value in params.items():
         if key == "model_options_binding":
             continue
-        if key not in allowed:
-            checks.append(
-                check(
-                    "NON_EDITABLE_PARAM",
-                    f"Param {key!r} is not declared in editable_schema.",
-                    node_id=model.get("node_id"),
-                )
-            )
-            continue
-        if key in source_params and params.get(key) == source_params.get(key):
-            continue  # unchanged inherited value — trusted, skip re-validation
-        checks.extend(
-            _validate_control_value(
-                key,
-                params.get(key),
-                controls[key],
-                node_id=model.get("node_id"),
-            )
-        )
-    for key in allowed:
-        if key not in model.get("params", {}):
-            if key in source_params:
-                # A draft patch may omit an inherited source value; omission
-                # means keep the source run's parameter unchanged.
-                continue
-            checks.append(
-                check(
-                    "MISSING_EDITABLE_PARAM",
-                    f"Param {key!r} is required by editable_schema.",
-                    node_id=model.get("node_id"),
-                )
-            )
+        if key not in controls:
+            checks.append(issue("NON_EDITABLE_PARAM", f"Param {key!r} is not declared in editable_schema."))
+        elif key not in source or not same_request(value, source[key]):
+            checks.extend(_validate_control_value(key, value, controls[key], node_id=node_id))
+    for key in set(controls):
+        if key not in params and key not in source:
+            checks.append(issue("MISSING_EDITABLE_PARAM", f"Param {key!r} is required by editable_schema."))
     return checks
 
 
-def _validate_created_from_source_ref(draft: dict[str, Any]) -> list[dict[str, Any]]:
-    checks: list[dict[str, Any]] = []
-    created_from = draft.get("created_from")
+def _validate_source_reference(created_from, model, checks):
+    source = model.get("source_ref") or {}
+    fields = ("source_run_id", "source_model_node_id", "source_op_node_id",
+              "source_node_hash", "source_context_fingerprint")
+    if created_from and any(source.get(field) != created_from.get(field) for field in fields):
+        checks.append(check("MODEL_SOURCE_REF_MISMATCH", "Model source_ref must match PipelineDraft.created_from.",
+                            node_id=model.get("node_id")))
+
+
+def _rerun_execution(draft, mode, checks):
+    if mode == "new_run":
+        checks.append(check("NEW_RUN_EXECUTION_NOT_ENABLED", "new_run execution is reserved but disabled in v1.6.4."))
+    elif mode != "rerun_child":
+        checks.append(check("INVALID_EXECUTION_MODE", f"Unsupported execution_mode {mode!r}."))
+    checks.extend(_validate_graph_shape(draft))
+    source = draft.get("created_from")
     models = _nodes_by_type(draft, "model")
-    if not created_from or len(models) != 1:
-        return checks
-
-    model = models[0]
-    source_ref = model.get("source_ref") or {}
-    fields = [
-        "source_run_id",
-        "source_model_node_id",
-        "source_op_node_id",
-        "source_node_hash",
-        "source_context_fingerprint",
-    ]
-    if any(source_ref.get(field) != created_from.get(field) for field in fields):
-        checks.append(
-            check(
-                "MODEL_SOURCE_REF_MISMATCH",
-                "Model source_ref must match PipelineDraft.created_from.",
-                node_id=model.get("node_id"),
-            )
+    if len(models) == 1:
+        _validate_source_reference(source, models[0], checks)
+        checks.extend(_validate_params(models[0]))
+    if mode == "rerun_child" and not source:
+        checks.append(check("CREATED_FROM_REQUIRED_FOR_RERUN_CHILD",
+                            "rerun_child execution requires PipelineDraft.created_from."))
+    inputs = _nodes_by_type(draft, "input.dataset")
+    comparable = bool(mode == "rerun_child" and source and len(inputs) == 1)
+    if comparable:
+        node = inputs[0]
+        issue = partial(check, node_id=node.get("node_id"))
+        if node.get("source_type") != "run_input":
+            checks.append(issue("INPUT_BINDING_NOT_SUPPORTED",
+                                "v1.6.4 rerun_child execution supports only run_input bindings."))
+        if node.get("input_fingerprint") != source.get("source_input_fingerprint"):
+            checks.append(issue("SOURCE_INPUT_FINGERPRINT_MISMATCH",
+                                "InputNode fingerprint must match PipelineDraft.created_from."))
+    resolved = {"execution_mode": str(mode), "compare_source_available": comparable}
+    if source:
+        resolved.update(
+            rerun_from_run_id=source.get("source_run_id"),
+            rerun_from_model_node_id=source.get("source_model_node_id"),
+            rerun_from_op_node_id=source.get("source_op_node_id"),
         )
-    return checks
+    return resolved
 
 
-def _resolved_execution(
-    draft: dict[str, Any],
-    execution_mode: str,
-    *,
-    compare_source_available: bool,
-) -> dict[str, Any]:
-    created_from = draft.get("created_from") or {}
-    out: dict[str, Any] = {
-        "execution_mode": execution_mode,
-        "compare_source_available": compare_source_available,
-    }
-    if created_from:
-        out.update(
-            {
-                "rerun_from_run_id": created_from.get("source_run_id"),
-                "rerun_from_model_node_id": created_from.get("source_model_node_id"),
-                "rerun_from_op_node_id": created_from.get("source_op_node_id"),
-            }
-        )
-    return out
-
-
-def _validate_genesis_for_execution(
-    draft: dict[str, Any],
-    *,
-    execution_mode: str | None,
-) -> dict[str, Any]:
-    """v1.6.8 genesis validate: STRUCTURAL + REFERENCE checks only (spec F3).
-
-    Column-level checks (y/x actually present in the parsed table) belong to
-    execute's _submit_run -> orchestrator _column_checks; this function must
-    never read or parse the upload bytes.
-    """
-    mode = execution_mode or draft.get("default_execution_mode", "genesis")
-    checks: list[dict[str, Any]] = []
-
-    try:
-        PipelineDraftV1(**draft)
-    except Exception as exc:
-        checks.append(check("INVALID_PIPELINE_DRAFT", str(exc)))
-
-    checks.extend(_validate_genesis_shape(draft))
-
-    if mode != "genesis":
-        checks.append(
-            check(
-                "GENESIS_MODE_REQUIRED",
-                f"Genesis drafts execute only with execution_mode 'genesis', got {mode!r}.",
-            )
-        )
-
-    nodes = {
-        node.get("node_id"): node for node in draft.get("graph", {}).get("nodes", [])
-    }
-    source = nodes.get("source_1") or {}
-    table = nodes.get("table_1") or {}
-    model = nodes.get("model_1") or {}
-
-    if not (source.get("upload") or {}).get("sha256"):
-        checks.append(
-            check(
-                "GENESIS_SOURCE_UNBOUND",
-                "Genesis source node must be bound to an upload (sha256).",
-                node_id="source_1",
-            )
-        )
-    if len(source.get("sheet_names") or []) > 1 and not (table.get("params") or {}).get(
-        "sheet_name"
-    ):
-        checks.append(
-            check(
-                "GENESIS_SHEET_REQUIRED",
-                "Multi-sheet upload requires table params.sheet_name.",
-                node_id="table_1",
-            )
-        )
-    model_params = model.get("params") or {}
-    if model.get("editable_schema"):
-        table_columns_for_schema = tuple(
-            str(column)
-            for column in (table.get("columns") or [])
-            if isinstance(column, str) and column
-        )
-        checks.extend(
-            _validate_genesis_model_params(
-                model,
-                table_columns_for_schema,
-                server_owned_values=_genesis_server_owned_values(draft),
-            )
-        )
-    if "model_options_binding" in model_params:
-        checks.append(
-            check(
-                "MODEL_OPTIONS_BINDING_CLIENT_MANAGED",
-                "model_options_binding is generated only by the server.",
-                node_id="model_1",
-            )
-        )
-    model_type = model_params.get("model_type") or model.get("model_type")
-    from ..agent.recipe_contracts import (
-        RecipeValidationError,
-        recipe_contract_for_model_type,
-    )
-
-    recipe_contract = recipe_contract_for_model_type(model_type)
-    required_model_fields = [("model_type", model_type)]
-    if recipe_contract is None:
-        required_model_fields.append(("y", model_params.get("y")))
-    else:
-        table_columns = tuple(
-            str(column)
-            for column in (table.get("columns") or [])
-            if isinstance(column, str) and column
-        )
-        try:
-            recipe_contract.validate_genesis_params(model_params, columns=table_columns)
-        except RecipeValidationError as exc:
-            checks.append(check("GENESIS_RECIPE_INVALID", str(exc), node_id="model_1"))
-    if _genesis_model_requires_predictors(model_type):
-        required_model_fields.append(("x", model_params.get("x")))
-    missing = [key for key, value in required_model_fields if not value]
-    if missing:
-        checks.append(
-            check(
-                "GENESIS_MODEL_INCOMPLETE",
-                f"Genesis model node is missing {missing} (configure the wizard model step).",
-                node_id="model_1",
-            )
-        )
-    if "model_options" in model_params:
-        checks.extend(
-            _validate_control_value(
-                "model_options",
-                model_params["model_options"],
-                {"key": "model_options", "kind": "object"},
-                node_id="model_1",
-            )
-        )
-
-    blocking = [item for item in checks if item.get("blocking", True)]
-    executable = not blocking and mode == "genesis"
-    status = "valid" if executable else "invalid"
-
-    result: dict[str, Any] = {
-        "ok": executable,
-        "status": status,
-        "executable": executable,
-        "checks": checks,
-        "resolved_execution": {
-            "execution_mode": str(mode),
-            "compare_source_available": False,
-            "genesis": True,
-        },
-        "validated_at": utc_now(),
-    }
-    if executable:
-        result["validated_execution_mode"] = mode
-        result["validated_draft_hash"] = compute_executable_draft_hash(draft)
-    return result
-
-
-def _genesis_model_requires_predictors(model_type: Any) -> bool:
-    """Return the owning contract's predictor requirement for a Genesis model.
-
-    Genesis remains able to validate legacy model types that have not been
-    admitted to Agent workflows.  Those retain the conservative historical
-    requirement.  A workflow-admitted family, however, owns this rule through
-    its ModelFamilyContract, so a DID effect estimate with no covariates is not
-    accidentally rejected as an incomplete OLS request.
-    """
-
-    from ..agent.recipe_contracts import recipe_contract_for_model_type
-
-    recipe_contract = recipe_contract_for_model_type(model_type)
-    if recipe_contract is not None:
-        return recipe_contract.requires_nonempty_predictors
+def _genesis_model_requires_predictors(model_type, recipe):
+    """Legacy types without a family contract retain the historical predictor requirement."""
     from ..contracts.model.family import model_family_contract
     from ..contracts.common.errors import OperationValidationError
 
+    if recipe is not None:
+        return recipe.requires_nonempty_predictors
     try:
         return model_family_contract(model_type).requires_nonempty_predictors
     except OperationValidationError:
         return True
+
+
+def _check_genesis_requirements(model, table, checks):
+    from ..contracts.workflow.recipes import RecipeValidationError, recipe_contract_for_model_type
+
+    params = model.get("params") or {}
+    if not isinstance(params, Mapping):
+        if not model.get("editable_schema"):
+            checks.append(check("INVALID_PARAM_TYPE", "Genesis model params must be an object.", node_id="model_1"))
+        return
+    if "model_options_binding" in params:
+        checks.append(_binding_check("model_1"))
+    model_type = params.get("model_type") or model.get("model_type")
+    recipe = recipe_contract_for_model_type(model_type)
+    required = {"model_type": model_type}
+    if recipe is None:
+        required["y"] = params.get("y")
+    else:
+        try:
+            recipe.validate_genesis_params(params, columns=_table_columns(table))
+        except RecipeValidationError as exc:
+            checks.append(check("GENESIS_RECIPE_INVALID", str(exc), node_id="model_1"))
+    if _genesis_model_requires_predictors(model_type, recipe):
+        required["x"] = params.get("x")
+    missing = [key for key, value in required.items() if not value]
+    if missing:
+        checks.append(check("GENESIS_MODEL_INCOMPLETE",
+                            f"Genesis model node is missing {missing} (configure the wizard model step).",
+                            node_id="model_1"))
+    if "model_options" in params:
+        checks.extend(_validate_control_value("model_options", params["model_options"],
+                                              {"key": "model_options", "kind": "object"}, node_id="model_1"))
+
+
+def _genesis_execution(draft, mode, checks):
+    """Validate structure and references without reading upload bytes."""
+    checks.extend(_validate_genesis_shape(draft))
+    if mode != "genesis":
+        checks.append(check("GENESIS_MODE_REQUIRED",
+                            f"Genesis drafts execute only with execution_mode 'genesis', got {mode!r}."))
+    nodes = {node.get("node_id"): node for node in draft.get("graph", {}).get("nodes", [])}
+    source = nodes.get("source_1") or {}
+    table = nodes.get("table_1") or {}
+    model = nodes.get("model_1") or {}
+    if not (source.get("upload") or {}).get("sha256"):
+        checks.append(check("GENESIS_SOURCE_UNBOUND", "Genesis source node must be bound to an upload (sha256).",
+                            node_id="source_1"))
+    if len(source.get("sheet_names") or []) > 1 and not (table.get("params") or {}).get("sheet_name"):
+        checks.append(check("GENESIS_SHEET_REQUIRED", "Multi-sheet upload requires table params.sheet_name.",
+                            node_id="table_1"))
+    if model.get("editable_schema"):
+        checks.extend(_validate_genesis_model_params(model, server_owned_values=_genesis_server_owned_values(draft)))
+    _check_genesis_requirements(model, table, checks)
+    return {"execution_mode": str(mode), "compare_source_available": False, "genesis": True}
 
 
 def validate_draft_for_execution(
@@ -1372,80 +910,27 @@ def validate_draft_for_execution(
     *,
     execution_mode: Literal["rerun_child", "new_run", "genesis"] | None = None,
 ) -> dict[str, Any]:
-    # v1.6.8 genesis drafts branch BEFORE any from-node semantics: no
-    # editable_schema, no created_from source_ref, no rerun_child mode.
-    if (draft.get("created_from") or {}).get("source_type") == "genesis":
-        return _validate_genesis_for_execution(draft, execution_mode=execution_mode)
-
-    mode = execution_mode or draft.get("default_execution_mode", "rerun_child")
+    genesis = (draft.get("created_from") or {}).get("source_type") == "genesis"
+    required = "genesis" if genesis else "rerun_child"
+    mode = execution_mode or draft.get("default_execution_mode", required)
     checks: list[dict[str, Any]] = []
-
     try:
         PipelineDraftV1(**draft)
     except Exception as exc:
         checks.append(check("INVALID_PIPELINE_DRAFT", str(exc)))
-
-    if mode == "new_run":
-        checks.append(
-            check(
-                "NEW_RUN_EXECUTION_NOT_ENABLED",
-                "new_run execution is reserved but disabled in v1.6.4.",
-            )
-        )
-    elif mode != "rerun_child":
-        checks.append(check("INVALID_EXECUTION_MODE", f"Unsupported execution_mode {mode!r}."))
-
-    checks.extend(_validate_graph_shape(draft))
-    checks.extend(_validate_created_from_source_ref(draft))
-
-    models = _nodes_by_type(draft, "model")
-    if len(models) == 1:
-        checks.extend(_validate_params(models[0]))
-
-    created_from = draft.get("created_from")
-    if mode == "rerun_child" and not created_from:
-        checks.append(
-            check(
-                "CREATED_FROM_REQUIRED_FOR_RERUN_CHILD",
-                "rerun_child execution requires PipelineDraft.created_from.",
-            )
-        )
-
-    inputs = _nodes_by_type(draft, "input.dataset")
-    compare_source_available = bool(mode == "rerun_child" and created_from and len(inputs) == 1)
-    if mode == "rerun_child" and created_from and len(inputs) == 1:
-        input_node = inputs[0]
-        if input_node.get("source_type") != "run_input":
-            checks.append(
-                check(
-                    "INPUT_BINDING_NOT_SUPPORTED",
-                    "v1.6.4 rerun_child execution supports only run_input bindings.",
-                    node_id=input_node.get("node_id"),
-                )
-            )
-        if input_node.get("input_fingerprint") != created_from.get("source_input_fingerprint"):
-            checks.append(
-                check(
-                    "SOURCE_INPUT_FINGERPRINT_MISMATCH",
-                    "InputNode fingerprint must match PipelineDraft.created_from.",
-                    node_id=input_node.get("node_id"),
-                )
-            )
-
-    blocking = [item for item in checks if item.get("blocking", True)]
-    executable = not blocking and mode == "rerun_child"
-    status = "valid" if executable else ("blocked" if any(c["code"] == "NEW_RUN_EXECUTION_NOT_ENABLED" for c in blocking) else "invalid")
-
+    resolve = _genesis_execution if genesis else _rerun_execution
+    resolved = resolve(draft, mode, checks)
+    blocking = {item["code"] for item in checks if item.get("blocking", True)}
+    executable = not blocking and mode == required
+    status = "valid" if executable else "invalid"
+    if "NEW_RUN_EXECUTION_NOT_ENABLED" in blocking:
+        status = "blocked"
     result: dict[str, Any] = {
         "ok": executable,
         "status": status,
         "executable": executable,
         "checks": checks,
-        "resolved_execution": _resolved_execution(
-            draft,
-            str(mode),
-            compare_source_available=compare_source_available,
-        ),
+        "resolved_execution": resolved,
         "validated_at": utc_now(),
     }
     if executable:

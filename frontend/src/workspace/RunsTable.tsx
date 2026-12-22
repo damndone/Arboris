@@ -3,12 +3,14 @@
 // run opens it the way the rail did.
 
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRailRefreshToken } from "../workbench/RailRefreshContext";
-import type { RunSummary } from "../api";
+import { cancelRun, type RunSummary } from "../api";
 import { useForest } from "../workbench/ForestContext";
 import { useRunHistory } from "../lineage/runRail/useRunHistory";
 import { formatRelativeTime, statusClass } from "../lineage/runRail/runFormat";
+
+const STOP_REFRESH_MS = 3_000;
 
 function contents(run: RunSummary): string {
   if (!run.y) return run.mode ?? "—";
@@ -28,6 +30,8 @@ export function RunsTable({ projectRoot }: { projectRoot: string }) {
   const activeRunId = useForest()?.activeRunId ?? null;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+  const [stopError, setStopError] = useState<string | null>(null);
   const sorted = useMemo(
     () =>
       runs
@@ -43,6 +47,36 @@ export function RunsTable({ projectRoot }: { projectRoot: string }) {
     navigate(`/runs/${encodeURIComponent(run.run_id)}?${params.toString()}`);
   };
 
+  useEffect(() => {
+    if (stopping.size === 0) return;
+    const stillRunning = new Set(
+      sorted.filter((run) => stopping.has(run.run_id) && run.status === "running").map((run) => run.run_id),
+    );
+    if (stillRunning.size !== stopping.size) {
+      setStopping(stillRunning);
+      return;
+    }
+    const timer = window.setTimeout(refresh, STOP_REFRESH_MS);
+    return () => window.clearTimeout(timer);
+  }, [stopping, sorted, refresh]);
+
+  const stop = async (run: RunSummary) => {
+    setStopError(null);
+    setStopping((current) => new Set(current).add(run.run_id));
+    try {
+      await cancelRun(projectRoot, run.run_id);
+    } catch (failure) {
+      setStopError(failure instanceof Error ? failure.message : String(failure));
+      setStopping((current) => {
+        const next = new Set(current);
+        next.delete(run.run_id);
+        return next;
+      });
+    } finally {
+      refresh();
+    }
+  };
+
   if (error) return <p className="ws-runs__note" role="alert">Runs could not be loaded: {error.message}</p>;
   if (loading && sorted.length === 0) return <p className="ws-runs__note">Loading runs…</p>;
   if (sorted.length === 0) return <p className="ws-runs__note">No runs yet. Start one with New analysis.</p>;
@@ -50,6 +84,7 @@ export function RunsTable({ projectRoot }: { projectRoot: string }) {
   return (
     <div className="ws-runs">
       <p className="ws-runs__note">All {sorted.length} {sorted.length === 1 ? "run" : "runs"}</p>
+      {stopError && <p className="ws-runs__note" role="alert">The run could not be stopped: {stopError}</p>}
       <table className="ws-runs__table">
         <thead>
           <tr>
@@ -70,6 +105,16 @@ export function RunsTable({ projectRoot }: { projectRoot: string }) {
                 <td className="ws-runs__contents">{contents(run)}</td>
                 <td><span className={statusClass(run.status)}>{run.status ?? "unknown"}</span></td>
                 <td className="ws-runs__action">
+                  {run.status === "running" && (
+                    <button
+                      type="button"
+                      className="ws-runs__open ws-runs__stop"
+                      disabled={stopping.has(run.run_id)}
+                      onClick={() => void stop(run)}
+                    >
+                      {stopping.has(run.run_id) ? "Stopping…" : "Stop"}
+                    </button>
+                  )}
                   {active ? (
                     <span className="ws-runs__current">Showing</span>
                   ) : (

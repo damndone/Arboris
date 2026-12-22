@@ -1,0 +1,95 @@
+{
+ "handoff_id": "2026-12-12-v192-coefficient-selectors",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-model-preflight.md",
+ "integration_branch": "codex/v192-agent-alignment",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "Z1",
+   "lane": "Z1",
+   "priority": "P0",
+   "title": "Expose exact, eligible coefficient choices within existing response limits",
+   "allowed_paths": [
+    "backend/workbench/contracts/model/ols.py",
+    "backend/workbench/econometrics/ols_contract.py",
+    "backend/workbench/agent/initial_plan_facts.py",
+    "backend/workbench/agent/context_tools_support/coefficients.py",
+    "backend/workbench/agent/request_projection.py",
+    "tests/test_v192_agent_request_coefficient_receipt.py",
+    "tests/test_ols_covariance.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 98dce766 HEAD"
+    }
+   ]
+  },
+  {
+   "id": "Z2",
+   "lane": "Z2",
+   "priority": "P0",
+   "title": "Verify source and request visibility without live calls",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-coefficient-selectors.md"
+   ],
+   "depends_on": [
+    "Z1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-coefficient-selectors.md && git diff --check 98dce766 HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Z1": {
+   "status": "done",
+   "commits": [
+    "8c89348b"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_request_coefficient_receipt.py",
+     "reason": "Preserve bounded term IDs with policy checks."
+    },
+    {
+     "path": "tests/test_ols_covariance.py",
+     "reason": "Use a projected ID to rerun."
+    }
+   ]
+  },
+  "Z2": {
+   "status": "done",
+   "commits": [
+    "97db3c06"
+   ]
+  }
+ },
+ "baseline": "98dce76636c2f723ad78538d80f404db817f33f9"
+}

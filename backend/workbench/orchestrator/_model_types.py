@@ -144,9 +144,19 @@ def _registered_model_handler(model_type: str):
     return _registered_model_registry().get(model_type)
 
 
+def _automatic_request(model_type):
+    return model_type == "auto"
+
+
+def requested_model_identity(model_type):
+    if _automatic_request(model_type):
+        return {}
+    return {"model_type": model_type, "model_id": _model_id_for_type(model_type), "engine": _engine_for_type(model_type)}
+
+
 def _validate_requested_model_type(model_type: str) -> str | None:
     if (
-        model_type == "auto"
+        _automatic_request(model_type)
         or model_type in _MODEL_TYPE_MAP
         or model_type in _PREDICTION_MODEL_TYPES
         or _registered_model_handler(model_type) is not None

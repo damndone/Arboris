@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_agent_context_tools import _load_provider_type, _write_project_run
+from tests.operation_request_fixtures import write_project_run as _write_project_run
+from workbench.agent.context_tools import NodeOperationContextProvider
 
 
 def api():
@@ -22,7 +23,7 @@ def provider(tmp_path):
     value = json.loads(path.read_text())
     value['coefficients']['x1'].update(std_error=0.3, p_value=0.001, ci_lower=0.61, ci_upper=1.79)
     path.write_text(json.dumps(value))
-    return _load_provider_type()(root), path
+    return NodeOperationContextProvider(root), path
 
 
 @pytest.mark.parametrize('surface', ['main', 'chain'])

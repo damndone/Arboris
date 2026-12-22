@@ -93,14 +93,19 @@ def test_a_batch_of_three_siblings_all_stay_fresh(tmp_path: Path) -> None:
     assert len(after.existing_option_summaries) == 3
 
 
-def test_confirm_ignores_a_changed_generation_context_hash(tmp_path: Path) -> None:
-    """§9.1 criterion 7b, second half: evidence must not gate execution."""
+def _proposed_option(tmp_path):
     project = make_project(tmp_path)
     service, notebook_id = _notebook(project)
     context = service.compile_context(notebook_id)
     (option,) = service.propose_batch(
         notebook_id, context=context, drafts=[_draft(1, "robust", "p1")]
     )
+    return service, notebook_id, context, option
+
+
+def test_confirm_ignores_a_changed_generation_context_hash(tmp_path: Path) -> None:
+    """§9.1 criterion 7b, second half: evidence must not gate execution."""
+    service, notebook_id, _context, option = _proposed_option(tmp_path)
     later = service.compile_context(notebook_id)
     assert generation_context_hash(later) != option.generation_context_hash
 
@@ -121,13 +126,7 @@ def test_confirm_ignores_a_changed_generation_context_hash(tmp_path: Path) -> No
 
 
 def test_the_two_hashes_are_never_the_same_string(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service, notebook_id = _notebook(project)
-    context = service.compile_context(notebook_id)
-
-    (option,) = service.propose_batch(
-        notebook_id, context=context, drafts=[_draft(1, "robust", "p1")]
-    )
+    _service, _notebook_id, _context, option = _proposed_option(tmp_path)
 
     assert option.generation_context_hash.startswith("sha256:")
     assert option.freshness_dependency_fingerprint.startswith("fresh1:")
@@ -142,12 +141,7 @@ def test_the_two_hashes_are_never_the_same_string(tmp_path: Path) -> None:
 def test_read_time_fresh_then_upstream_change_still_refuses_at_confirm(
     tmp_path: Path,
 ) -> None:
-    project = make_project(tmp_path)
-    service, notebook_id = _notebook(project)
-    context = service.compile_context(notebook_id)
-    (option,) = service.propose_batch(
-        notebook_id, context=context, drafts=[_draft(1, "robust", "p1")]
-    )
+    service, notebook_id, context, option = _proposed_option(tmp_path)
 
     # 1. The user renders the notebook. The option is fresh, and the read says so.
     view = service.option_view(notebook_id, option.option_id, context=context)
@@ -178,12 +172,7 @@ def test_read_time_fresh_then_upstream_change_still_refuses_at_confirm(
 
 def test_a_superseded_revision_cannot_be_confirmed(tmp_path: Path) -> None:
     """§3.3's race: the user clicked revision 2's button after revision 3 existed."""
-    project = make_project(tmp_path)
-    service, notebook_id = _notebook(project)
-    context = service.compile_context(notebook_id)
-    (option,) = service.propose_batch(
-        notebook_id, context=context, drafts=[_draft(1, "robust", "p1")]
-    )
+    service, notebook_id, _context, option = _proposed_option(tmp_path)
     service.set_focus(notebook_id, user_focus={"selected_text_hash": "sha256:bbb"})
     moved = service.compile_context(notebook_id)
     service.revalidate_option(
@@ -215,12 +204,7 @@ def test_a_superseded_revision_cannot_be_confirmed(tmp_path: Path) -> None:
 
 
 def test_confirming_the_wrong_proposal_pin_is_refused(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service, notebook_id = _notebook(project)
-    context = service.compile_context(notebook_id)
-    (option,) = service.propose_batch(
-        notebook_id, context=context, drafts=[_draft(1, "robust", "p1")]
-    )
+    service, notebook_id, context, option = _proposed_option(tmp_path)
 
     with pytest.raises(OptionRevisionStale) as excinfo:
         service.confirm(

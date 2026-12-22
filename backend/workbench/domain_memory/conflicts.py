@@ -3,19 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from pathlib import Path
-import fcntl
-import json
-import os
-from threading import RLock
-from typing import Any, Iterator
+from typing import Any
 
 from ..custom_capability.canonical import domain_digest
 from .contracts import DomainMemoryContentRevision, DomainMemoryContractError, MemoryCandidate
 from .scope import MemoryScope
-from ..jsonl_store import jsonl_lines
+from .store import ReviewJournal
 
 
 class ConflictStoreError(DomainMemoryContractError):
@@ -28,11 +22,6 @@ class ConflictStoreConflict(ConflictStoreError):
 
 _STATES = frozenset({"open", "resolved", "ignored"})
 _RELATIONS = frozenset({"duplicate", "supersedes", "conflict", "scope_overlap"})
-_JOURNAL = "domain-memory-conflicts.jsonl"
-_LOCK = ".domain-memory-conflicts.lock"
-_MAX_BYTES = 4 * 1024 * 1024
-_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 
 
 def _id(value: Any, field: str) -> str:
@@ -123,124 +112,32 @@ class ConflictDetector:
         return tuple(records)
 
 
-class ConflictStore:
-    def __init__(self, root: Path | str, scope: MemoryScope, *, create: bool = True) -> None:
-        if not _O_NOFOLLOW or not _O_DIRECTORY:
-            raise ConflictStoreError("safe directory descriptors are unavailable")
-        if not isinstance(scope, MemoryScope):
-            raise ConflictStoreError("conflict scope is required")
-        self.root = Path(root).expanduser()
-        if not self.root.is_absolute():
-            raise ConflictStoreError("conflict store root must be absolute")
-        if not self.root.exists():
-            if not create:
-                raise ConflictStoreError("conflict store root is unavailable")
-            self.root.mkdir(parents=True, exist_ok=True)
-        if self.root.is_symlink() or not self.root.is_dir():
-            raise ConflictStoreError("conflict store root must be a real directory")
-        self.scope = scope
-        self.journal_path = self.root / _JOURNAL
-        self._lock = RLock()
+class ConflictStore(ReviewJournal):
+    name = "domain-memory-conflicts"
+    error = ConflictStoreError
+    records = {"memory_conflict": MemoryConflictRecord}
 
-    def append(self, record: MemoryConflictRecord) -> MemoryConflictRecord:
-        if not record.scope.exact_match(self.scope):
-            raise ConflictStoreError("conflict scope does not match store")
-        with self._locked() as fd:
-            history = [item for item in self._read_locked(fd) if item.conflict_ref == record.conflict_ref]
-            if history:
-                current = max(history, key=lambda item: item.revision)
-                if current.revision == record.revision:
-                    if current != record:
-                        raise ConflictStoreConflict("conflict revision was reused")
-                    return current
-                if record.revision != current.revision + 1 or current.status != "open" or record.status == "open":
-                    raise ConflictStoreConflict("conflict lifecycle transition is invalid")
-            elif record.revision != 1:
-                raise ConflictStoreConflict("conflict stream must start at revision one")
-            self._append_locked(fd, record)
-            return record
+    identity = "conflict_ref"
+    conflict = ConflictStoreConflict
+    initial = {"open"}
+    transitions = {"open": {"resolved", "ignored"}}
 
     def transition(self, conflict_ref: str, *, expected_revision: int, status: str) -> MemoryConflictRecord:
-        if status not in _STATES:
-            raise ConflictStoreConflict("conflict status is not registered")
-        history = [item for item in self._read() if item.conflict_ref == conflict_ref]
-        if not history:
-            raise KeyError(conflict_ref)
-        current = max(history, key=lambda item: item.revision)
-        if current.revision != expected_revision or current.status != "open":
-            raise ConflictStoreConflict("conflict revision is stale or closed")
-        return self.append(replace(current, revision=current.revision + 1, status=status))
+        return self._transition(conflict_ref, expected_revision, status)
 
-    def _read(self) -> list[MemoryConflictRecord]:
-        with self._locked() as fd:
-            return self._read_locked(fd)
-
-    @staticmethod
-    def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate JSON key")
-            result[key] = value
-        return result
-
-    def _read_locked(self, directory_fd: int) -> list[MemoryConflictRecord]:
-        try:
-            fd = os.open(_JOURNAL, os.O_RDONLY | _O_NOFOLLOW, dir_fd=directory_fd)
-        except FileNotFoundError:
-            return []
-        except OSError as error:
-            raise ConflictStoreError("conflict journal could not be opened") from error
-        with os.fdopen(fd, "rb") as handle:
-            raw = handle.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES or (raw and not raw.endswith(b"\n")):
-            raise ConflictStoreError("conflict journal is truncated or too large")
-        result: list[MemoryConflictRecord] = []
-        for number, line in enumerate(jsonl_lines(raw), start=1):
-            try:
-                event = json.loads(line.decode("utf-8"), object_pairs_hook=self._pairs)
-                if not isinstance(event, dict) or set(event) != {"record_type", "record"} or event["record_type"] != "memory_conflict":
-                    raise ValueError("invalid conflict event")
-                record = MemoryConflictRecord.from_dict(event["record"])
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, ConflictStoreError, TypeError) as error:
-                raise ConflictStoreError(f"conflict journal line {number} is invalid") from error
-            if not record.scope.exact_match(self.scope):
-                raise ConflictStoreError("conflict journal scope mismatch")
-            result.append(record)
-        return result
-
-    @staticmethod
-    def _append_locked(directory_fd: int, record: MemoryConflictRecord) -> None:
-        line = (json.dumps({"record_type": "memory_conflict", "record": record.to_dict()}, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-        try:
-            fd = os.open(_JOURNAL, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _O_NOFOLLOW, 0o600, dir_fd=directory_fd)
-            with os.fdopen(fd, "ab") as handle:
-                handle.write(line); handle.flush(); os.fsync(handle.fileno())
-            os.fsync(directory_fd)
-        except OSError as error:
-            raise ConflictStoreError("conflict journal append failed") from error
-
-    @contextmanager
-    def _locked(self) -> Iterator[int]:
-        with self._lock:
-            try:
-                directory_fd = os.open(os.fspath(self.root), os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW)
-            except OSError as error:
-                raise ConflictStoreError("conflict root could not be safely opened") from error
-            lock_fd: int | None = None
-            try:
-                lock_fd = os.open(_LOCK, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600, dir_fd=directory_fd)
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
-                yield directory_fd
-            except OSError as error:
-                raise ConflictStoreError("conflict lock or I/O failed") from error
-            finally:
-                if lock_fd is not None:
-                    try:
-                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                    finally:
-                        os.close(lock_fd)
-                os.close(directory_fd)
+    def resolve(self, records, *, confirmed):
+        with self.review() as (latest, append):
+            for record in records:
+                current = latest.get(record.conflict_ref)
+                if current is None:
+                    current = append(record)
+                if replace(current, status="open", revision=1) != record or current.status == "ignored":
+                    raise ConflictStoreConflict("conflict identity changed or was ignored")
+                if current.status == "open":
+                    if not confirmed:
+                        return False
+                    append(replace(current, revision=current.revision + 1, status="resolved"))
+            return True
 
 
 __all__ = ["ConflictDetector", "ConflictStore", "ConflictStoreConflict", "ConflictStoreError", "MemoryConflictRecord"]

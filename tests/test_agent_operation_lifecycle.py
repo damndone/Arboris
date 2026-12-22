@@ -1,10 +1,19 @@
 from tests.operation_approval_fixtures import create_approved_operation
+from dataclasses import replace
 from pathlib import Path
 import asyncio
 
 import pytest
 
-from workbench.agent.operations import OperationRecordStore
+from workbench.agent.execution import (
+    ChainExecutionLease,
+    InjectedOperationCrash,
+    OperationClaimConflict,
+    OperationEffect,
+    WorkbenchOperationLifecycle,
+    execution_key,
+)
+from workbench.agent.operations import OperationRecord, OperationRecordStore, OperationRegistry
 from workbench.agent.proposals import ProposalConfirmation
 
 
@@ -27,7 +36,6 @@ def _confirmation() -> ProposalConfirmation:
 
 
 def test_execution_key_is_deterministic() -> None:
-    from workbench.agent.execution import execution_key
 
     assert execution_key(
         proposal_id="proposal-1", revision=1, fingerprint="fingerprint-1"
@@ -39,7 +47,6 @@ def test_execution_key_is_deterministic() -> None:
 def test_claim_execution_is_idempotent_and_rejects_different_key(
     tmp_path: Path,
 ) -> None:
-    from workbench.agent.execution import OperationClaimConflict
 
     store = OperationRecordStore(tmp_path)
     record = create_approved_operation(store, _confirmation())
@@ -71,8 +78,40 @@ def test_claim_execution_is_idempotent_and_rejects_different_key(
         )
 
 
+def test_preparation_error_cannot_overwrite_another_claim_or_an_earlier_decision(tmp_path):
+    store = OperationRecordStore(tmp_path)
+    record = create_approved_operation(store, _confirmation())
+    error = {"phase": "prepare", "code": "SOURCE_CHANGED"}
+    other = OperationRecordStore(tmp_path)
+    claimed = other.claim_execution(record.record_id, execution_key="one", lease_owner="worker")
+    assert store.fail_pending(record, error) == (claimed, False)
+    assert store.fail_pending(claimed, error) == (claimed, False)
+    assert other.get(record.record_id) == claimed
+    pending = create_approved_operation(store, replace(_confirmation(), proposal_id="another"))
+    failed, published = other.fail_pending(pending, error)
+    assert published and failed.status == "failed" and failed.error == error
+    assert store.fail_pending(pending, {"code": "NEW"}) == (failed, False)
+    assert store.get(pending.record_id) == failed
+    for stale in (record, claimed, pending, failed):
+        with pytest.raises(OperationClaimConflict):
+            other.bind_pending(stale, notebook_id="first")
+    fresh = create_approved_operation(store, replace(_confirmation(), proposal_id="third"))
+    with pytest.raises(OSError):
+        with store.pending_permit(fresh, notebook_id="first") as prepared:
+            assert prepared.execution["notebook_id"] == "first" and other.get(fresh.record_id) == fresh
+            raise OSError("Option journal rejected the start")
+    assert store.get(fresh.record_id) == fresh, "Publish the binding only when the option start commits"
+    bound = store.bind_pending(fresh, notebook_id="first")
+    with pytest.raises(OperationClaimConflict):
+        with other.pending_permit(bound, notebook_id="second"):
+            pytest.fail("Check conflicting workflow bindings before updating the option journal")
+    assert other.bind_pending(fresh, notebook_id="first") == bound
+    with pytest.raises(OperationClaimConflict):
+        other.bind_pending(fresh, notebook_id="second")
+    assert store.get(bound.record_id) == bound
+
+
 def test_terminal_operation_cannot_be_claimed_again(tmp_path: Path) -> None:
-    from workbench.agent.execution import OperationClaimConflict
 
     store = OperationRecordStore(tmp_path)
     record = create_approved_operation(store, _confirmation())
@@ -91,14 +130,51 @@ def test_terminal_operation_cannot_be_claimed_again(tmp_path: Path) -> None:
         )
 
 
+def test_independent_stores_serialize_claims_without_buffering_history(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    stores = [OperationRecordStore(tmp_path), OperationRecordStore(tmp_path)]
+    record = create_approved_operation(stores[0], _confirmation())
+    barrier = Barrier(2)
+
+    def claim(index):
+        barrier.wait(timeout=5)
+        try:
+            return stores[index].claim_execution(record.record_id, execution_key="same", lease_owner=str(index))
+        except OperationClaimConflict:
+            return None
+
+    def reject_full_read(*args, **kwargs):
+        pytest.fail("Stream the operation journal instead of loading all historical states.")
+
+    monkeypatch.setattr(Path, "read_text", reject_full_read)
+    monkeypatch.setattr(Path, "read_bytes", reject_full_read)
+    with ThreadPoolExecutor(2) as pool:
+        winner, = filter(None, pool.map(claim, [0, 1]))
+    assert stores[0].get(record.record_id) == winner
+    bindings = dict(execution_key="same", bindings={"result": "one"})
+    bound = stores[0].bind_effect(record.record_id, **bindings)
+    assert stores[1].bind_effect(record.record_id, **bindings) == bound
+    assert bound.to_dict().keys() == {"record_type", *vars(record)}
+
+
+def _approved_lifecycle(tmp_path, Handler):
+    store = OperationRecordStore(tmp_path)
+    record = create_approved_operation(store, _confirmation())
+    handler = Handler()
+    lifecycle = WorkbenchOperationLifecycle(
+        operation_store=store,
+        operation_registry=OperationRegistry(),
+        handlers={"model.rerun": handler},
+        lease_owner="test-worker",
+    )
+    return store, record, handler, lifecycle
+
+
 def test_generic_lifecycle_dispatches_by_registry_hook_and_persists_effect(
     tmp_path: Path,
 ) -> None:
-    from workbench.agent.execution import (
-        OperationEffect,
-        WorkbenchOperationLifecycle,
-    )
-    from workbench.agent.operations import OperationRecord, OperationRegistry
 
     class Handler:
         def __init__(self) -> None:
@@ -121,15 +197,7 @@ def test_generic_lifecycle_dispatches_by_registry_hook_and_persists_effect(
                 verification={"passed": True},
             )
 
-    store = OperationRecordStore(tmp_path)
-    record = create_approved_operation(store, _confirmation())
-    handler = Handler()
-    lifecycle = WorkbenchOperationLifecycle(
-        operation_store=store,
-        operation_registry=OperationRegistry(),
-        handlers={"model.rerun": handler},
-        lease_owner="test-worker",
-    )
+    _store, record, handler, lifecycle = _approved_lifecycle(tmp_path, Handler)
 
     completed = asyncio.run(lifecycle.execute(record.record_id))
 
@@ -144,11 +212,6 @@ def test_async_effect_stays_nonterminal_until_reconcile(
 ) -> None:
     """A submitted child is not a failed effect or a completed projection."""
 
-    from workbench.agent.execution import (
-        OperationEffect,
-        WorkbenchOperationLifecycle,
-    )
-    from workbench.agent.operations import OperationRegistry
 
     class Handler:
         def __init__(self) -> None:
@@ -172,15 +235,7 @@ def test_async_effect_stays_nonterminal_until_reconcile(
                 verification={"passed": True},
             )
 
-    store = OperationRecordStore(tmp_path)
-    record = create_approved_operation(store, _confirmation())
-    handler = Handler()
-    lifecycle = WorkbenchOperationLifecycle(
-        operation_store=store,
-        operation_registry=OperationRegistry(),
-        handlers={"model.rerun": handler},
-        lease_owner="test-worker",
-    )
+    _store, record, handler, lifecycle = _approved_lifecycle(tmp_path, Handler)
 
     submitted = asyncio.run(lifecycle.execute(record.record_id))
 
@@ -204,11 +259,6 @@ def test_async_effect_stays_nonterminal_until_reconcile(
 def test_generic_lifecycle_commits_domain_state_before_terminalizing(
     tmp_path: Path,
 ) -> None:
-    from workbench.agent.execution import (
-        OperationEffect,
-        WorkbenchOperationLifecycle,
-    )
-    from workbench.agent.operations import OperationRecord, OperationRegistry
 
     class Handler:
         def __init__(self) -> None:
@@ -240,15 +290,7 @@ def test_generic_lifecycle_commits_domain_state_before_terminalizing(
                 verification={"domain_committed": True},
             )
 
-    store = OperationRecordStore(tmp_path)
-    record = create_approved_operation(store, _confirmation())
-    handler = Handler()
-    lifecycle = WorkbenchOperationLifecycle(
-        operation_store=store,
-        operation_registry=OperationRegistry(),
-        handlers={"model.rerun": handler},
-        lease_owner="test-worker",
-    )
+    _store, record, handler, lifecycle = _approved_lifecycle(tmp_path, Handler)
 
     completed = asyncio.run(lifecycle.execute(record.record_id))
 
@@ -261,12 +303,6 @@ def test_generic_lifecycle_commits_domain_state_before_terminalizing(
 def test_generic_lifecycle_owns_domain_lease_until_terminal_or_crash(
     tmp_path: Path,
 ) -> None:
-    from workbench.agent.execution import (
-        InjectedOperationCrash,
-        OperationEffect,
-        WorkbenchOperationLifecycle,
-    )
-    from workbench.agent.operations import OperationRegistry
 
     class Lease:
         def __init__(self) -> None:
@@ -308,15 +344,7 @@ def test_generic_lifecycle_owns_domain_lease_until_terminal_or_crash(
             self.order.append("commit")
             return effect
 
-    store = OperationRecordStore(tmp_path)
-    record = create_approved_operation(store, _confirmation())
-    handler = Handler()
-    lifecycle = WorkbenchOperationLifecycle(
-        operation_store=store,
-        operation_registry=OperationRegistry(),
-        handlers={"model.rerun": handler},
-        lease_owner="test-worker",
-    )
+    store, record, handler, lifecycle = _approved_lifecycle(tmp_path, Handler)
 
     completed = asyncio.run(lifecycle.execute(record.record_id))
 
@@ -368,12 +396,6 @@ def test_failpoint_retry_converges_to_one_effect(
     tmp_path: Path,
     crash_point: str,
 ) -> None:
-    from workbench.agent.execution import (
-        InjectedOperationCrash,
-        OperationEffect,
-        WorkbenchOperationLifecycle,
-    )
-    from workbench.agent.operations import OperationRegistry
 
     class CrashOnce:
         def __init__(self) -> None:
@@ -436,12 +458,6 @@ def test_failpoint_retry_converges_to_one_effect(
 def test_effect_commit_and_projection_terminalization_are_separate(
     tmp_path: Path,
 ) -> None:
-    from workbench.agent.execution import (
-        InjectedOperationCrash,
-        OperationEffect,
-        WorkbenchOperationLifecycle,
-    )
-    from workbench.agent.operations import OperationRegistry
 
     class CrashAfterCommit:
         triggered = False
@@ -506,7 +522,6 @@ def test_effect_commit_and_projection_terminalization_are_separate(
 
 
 def test_concurrent_same_execution_claims_fail_closed_across_owners(tmp_path: Path) -> None:
-    from workbench.agent.execution import OperationClaimConflict
 
     store = OperationRecordStore(tmp_path)
     record = create_approved_operation(store, _confirmation())
@@ -542,7 +557,6 @@ def test_concurrent_same_execution_claims_fail_closed_across_owners(tmp_path: Pa
 def test_chain_execution_lease_rejects_competing_active_head_and_releases_after_completion(
     tmp_path: Path,
 ) -> None:
-    from workbench.agent.execution import ChainExecutionLease, OperationClaimConflict
 
     first = ChainExecutionLease(
         tmp_path,
@@ -583,13 +597,6 @@ def test_jsonl_store_ignores_only_a_partial_trailing_record(tmp_path: Path) -> N
 def test_shared_lifecycle_rejects_two_different_proposals_on_one_chain(
     tmp_path: Path,
 ) -> None:
-    from workbench.agent.execution import (
-        ChainExecutionLease,
-        OperationClaimConflict,
-        OperationEffect,
-        WorkbenchOperationLifecycle,
-    )
-    from workbench.agent.operations import OperationRecord, OperationRegistry
 
     first_confirmation = _confirmation()
     second_confirmation = ProposalConfirmation(

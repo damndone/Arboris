@@ -1,0 +1,180 @@
+{
+ "handoff_id": "2026-12-11-v192-shared-contracts",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-11-v192-shared-contracts.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "G1",
+   "title": "Review and integrate N14 to N20, limit mask-only allocation and preserve missing-value semantics",
+   "priority": "P0",
+   "lane": "G1",
+   "allowed_paths": [
+    "backend/workbench/cleaning.py",
+    "backend/workbench/data_operations/common.py",
+    "backend/workbench/data_operations/transforms.py",
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/design_precheck.py",
+    "backend/workbench/orchestrator/_reliability_checks.py",
+    "backend/workbench/router.py",
+    "backend/workbench/statistical_exploration_compute.py",
+    "backend/workbench/statistical_test_pairs.py",
+    "backend/workbench/variable_roles.py",
+    "native/data_core/src/duplicates.rs",
+    "native/data_core/src/frequencies.rs",
+    "native/data_core/src/lib.rs",
+    "tests/test_v192_data_native_complete.py",
+    "tests/test_v192_data_native_duplicates.py",
+    "tests/test_v192_data_native_frequencies.py",
+    "tests/test_v192_data_native_group_filters.py",
+    "tests/test_v192_data_native_levels.py",
+    "tests/test_v192_data_native_scalar_filter.py",
+    "tests/test_v192_data_native_traits.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} native/data_core/build.py --check"
+    }
+   ]
+  },
+  {
+   "id": "G2",
+   "title": "Align field declarations and report incompatible source roles in a single validation",
+   "priority": "P0",
+   "lane": "G2",
+   "allowed_paths": [
+    "backend/workbench/agent/analysis_integrity.py",
+    "backend/workbench/agent/causal_choice_check.py",
+    "backend/workbench/agent/workflow_contract_parts/signature.py",
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/statistical_test_causal_direction.py",
+    "backend/workbench/statistical_test_adapter.py",
+    "backend/workbench/statistical_test_contracts.py",
+    "tests/test*causal*",
+    "tests/test*agent_protocol*",
+    "tests/test*signature*",
+    "tests/test*agent_reported_quantities*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check c36abba5 HEAD -- backend/workbench/statistical_test_causal_direction.py backend/workbench/agent/protocol.py"
+    }
+   ]
+  },
+  {
+   "id": "G3",
+   "title": "Avoid redundant preparation and duplicate workflow source reads without changing approval or plan scope",
+   "priority": "P0",
+   "lane": "G3",
+   "allowed_paths": [
+    "backend/workbench/agent/orchestration_tools.py",
+    "backend/workbench/agent/orchestration_proposals.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "backend/workbench/agent/plan_binding.py",
+    "backend/workbench/agent/toolsets.py",
+    "backend/workbench/agent/request_projection.py",
+    "backend/workbench/agent/core_parts/turn_loop.py",
+    "tests/test*agent*",
+    "tests/test*plan*",
+    "tests/test*workflow*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check c36abba5 HEAD -- backend/workbench/agent"
+    }
+   ]
+  },
+  {
+   "id": "G4",
+   "title": "Record evidence, registered replay, storage and remaining gates",
+   "priority": "P0",
+   "lane": "G4",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-11-v192-shared-contracts.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-11-v192-shared-contracts.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "G1": {
+   "status": "done",
+   "commits": [
+    "5cb48fd1"
+   ]
+  },
+  "G2": {
+   "status": "done",
+   "commits": [
+    "cf1ac7ee"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_protocol_inline_signatures.py",
+     "reason": "Refresh exact protocol digests for the declared binding paths and direct versus indirect guidance without changing the byte limit."
+    },
+    {
+     "path": "tests/test_statistical_causal_direction.py",
+     "reason": "Assert distinct binary and constant refusals and retain the original numerical checks."
+    },
+    {
+     "path": "tests/test_v192_agent_reported_quantities.py",
+     "reason": "Check exact binary and constant labels plus omitted counts and simultaneous eligibility blockers."
+    }
+   ]
+  },
+  "G3": {
+   "status": "done",
+   "commits": [
+    "a78b4fba"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_tool_contract_recovery.py",
+     "reason": "Exercise the verified source through its public resolver in place of raw path mocks, retaining the refusal assertions."
+    }
+   ]
+  },
+  "G4": {
+   "status": "done",
+   "commits": [
+    "3bb853b9"
+   ]
+  }
+ },
+ "baseline": "c36abba584c8e3876181a9d4c9b119743dc09738"
+}

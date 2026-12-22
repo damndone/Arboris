@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.operation_request_fixtures import write_fixture
 from workbench.analysis_loop.canonical import sha256_canonical
 from workbench.domain import ArtifactRecord
 from workbench.services import lmm_result_adapter
@@ -232,15 +233,10 @@ def _write_indexed_packet(
         config_hash="config-v1",
         code_version="1.7.3",
     )
-    (run_root / "artifacts_index.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "artifacts": [record.to_dict()],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(run_root / "artifacts_index.json", {
+        "schema_version": 1,
+        "artifacts": [record.to_dict()],
+    }, encoding="utf-8")
     return snapshot
 
 
@@ -513,7 +509,7 @@ def test_rejects_unknown_random_effects_specification() -> None:
 
 def test_rejects_path_escape(tmp_path: Path) -> None:
     outside = tmp_path.parent / "outside-lmm-result.json"
-    outside.write_text(json.dumps(_envelope(_complete_payload())), encoding="utf-8")
+    write_fixture(outside, _envelope(_complete_payload()), encoding="utf-8")
     record = ArtifactRecord(
         artifact_id="lmm-result",
         path="../outside-lmm-result.json",
@@ -524,15 +520,10 @@ def test_rejects_path_escape(tmp_path: Path) -> None:
         config_hash="config-v1",
         code_version="1.7.3",
     )
-    (tmp_path / "artifacts_index.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "artifacts": [record.to_dict()],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(tmp_path / "artifacts_index.json", {
+        "schema_version": 1,
+        "artifacts": [record.to_dict()],
+    }, encoding="utf-8")
 
     with pytest.raises(VersionedResultReadError) as raised:
         read_lmm_public_results(tmp_path)
@@ -591,9 +582,8 @@ def test_rejects_symlink_escape(tmp_path: Path) -> None:
         config_hash="config-v1",
         code_version="1.7.3",
     )
-    (tmp_path / "artifacts_index.json").write_text(
-        json.dumps({"schema_version": 1, "artifacts": [record.to_dict()]}),
-        encoding="utf-8",
+    write_fixture(
+        tmp_path / "artifacts_index.json", {"schema_version": 1, "artifacts": [record.to_dict()]}, encoding="utf-8"
     )
 
     with pytest.raises(VersionedResultReadError) as raised:
@@ -651,9 +641,8 @@ def test_rejects_huge_artifact_path_without_echoing_it(tmp_path: Path) -> None:
         config_hash="config-v1",
         code_version="1.7.3",
     )
-    (tmp_path / "artifacts_index.json").write_text(
-        json.dumps({"schema_version": 1, "artifacts": [record.to_dict()]}),
-        encoding="utf-8",
+    write_fixture(
+        tmp_path / "artifacts_index.json", {"schema_version": 1, "artifacts": [record.to_dict()]}, encoding="utf-8"
     )
 
     with pytest.raises(VersionedResultReadError) as raised:
@@ -665,9 +654,7 @@ def test_rejects_huge_artifact_path_without_echoing_it(tmp_path: Path) -> None:
 
 def test_rejects_symlinked_artifact_index(tmp_path: Path) -> None:
     outside_index = tmp_path.parent / "outside-artifacts-index.json"
-    outside_index.write_text(
-        json.dumps({"schema_version": 1, "artifacts": []}), encoding="utf-8"
-    )
+    write_fixture(outside_index, {"schema_version": 1, "artifacts": []}, encoding="utf-8")
     (tmp_path / "artifacts_index.json").symlink_to(outside_index)
 
     with pytest.raises(VersionedResultReadError) as raised:
@@ -745,7 +732,7 @@ def test_duplicate_identity_is_rejected(tmp_path: Path) -> None:
         code_version="1.7.3",
     )
     index["artifacts"].append(second_record.to_dict())
-    (tmp_path / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
+    write_fixture(tmp_path / "artifacts_index.json", index, encoding="utf-8")
 
     with pytest.raises(VersionedResultReadError) as raised:
         read_lmm_public_results(tmp_path)

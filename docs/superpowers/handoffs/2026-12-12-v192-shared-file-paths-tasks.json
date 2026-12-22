@@ -1,0 +1,210 @@
+{
+ "handoff_id": "2026-12-12-v192-shared-file-paths",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-shared-file-paths.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "K1",
+   "title": "Use one native treatment path summary for absorbing and switching DID and reuse risk sets",
+   "priority": "P0",
+   "lane": "K1",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/engine/dcdh_estimator.py",
+    "backend/workbench/engine/dcdh_spec.py",
+    "backend/workbench/engine/did_spec.py",
+    "native/data_core/src/frequencies.rs",
+    "tests/test_v192_data_native_treatment_paths.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 71fb4f2e HEAD -- backend/workbench/data_v2/__init__.py backend/workbench/data_v2/bitmaps.py backend/workbench/engine/dcdh_estimator.py backend/workbench/engine/dcdh_spec.py backend/workbench/engine/did_spec.py native/data_core/src/frequencies.rs tests/test_v192_data_native_treatment_paths.py && test -s backend/workbench/data_v2/__init__.py"
+    }
+   ]
+  },
+  {
+   "id": "K2",
+   "title": "Keep one session log buffer with line offsets and preserve strict receipt and operation checks",
+   "priority": "P0",
+   "lane": "K2",
+   "allowed_paths": [
+    "backend/workbench/agent/session.py",
+    "backend/workbench/agent/tool_receipts.py",
+    "backend/workbench/agent/operation_request_refs.py",
+    "tests/test_agent_session_log_index.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 71fb4f2e HEAD -- backend/workbench/agent/session.py backend/workbench/agent/tool_receipts.py backend/workbench/agent/operation_request_refs.py tests/test_agent_session_log_index.py && test -s backend/workbench/agent/session.py"
+    }
+   ]
+  },
+  {
+   "id": "K3",
+   "title": "Publish workflow CSV and Parquet through files without entire in-memory duplicates or clobbering existing evidence",
+   "priority": "P0",
+   "lane": "K3",
+   "allowed_paths": [
+    "backend/workbench/agent/workflow_runtime_parts/datasets.py",
+    "backend/workbench/artifacts.py",
+    "backend/workbench/agent/workflow_runtime_parts/artifacts.py",
+    "tests/test_workflow_failure_reports.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 71fb4f2e HEAD -- backend/workbench/artifacts.py backend/workbench/agent/workflow_runtime_parts/artifacts.py backend/workbench/agent/workflow_runtime_parts/datasets.py tests/test_workflow_failure_reports.py && test -s backend/workbench/agent/workflow_runtime_parts/datasets.py"
+    }
+   ]
+  },
+  {
+   "id": "K4",
+   "title": "Share file-backed imputation artifacts on materialization and restoration without loading all node payloads",
+   "priority": "P0",
+   "lane": "K4",
+   "allowed_paths": [
+    "backend/workbench/lineage/node_store.py",
+    "backend/workbench/lineage/imputation_cache.py",
+    "backend/workbench/lineage/incremental.py",
+    "tests/test_imputation_cache.py",
+    "tests/test_node_store.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 71fb4f2e HEAD -- backend/workbench/lineage/incremental.py backend/workbench/lineage/node_store.py backend/workbench/lineage/imputation_cache.py tests/test_imputation_cache.py tests/test_node_store.py && test -s backend/workbench/lineage/node_store.py"
+    }
+   ]
+  },
+  {
+   "id": "K5",
+   "title": "Align unique workflow artifact references across inserted context messages in the offline replay adapter only",
+   "priority": "P0",
+   "lane": "K5",
+   "allowed_paths": [
+    "scripts/agent_eval/recorder.py",
+    "tests/test_agent_eval_replay_ids.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 71fb4f2e HEAD -- scripts/agent_eval/recorder.py tests/test_agent_eval_replay_ids.py"
+    }
+   ]
+  },
+  {
+   "id": "K6",
+   "title": "Track numerical, artifact, receipt and replay evidence with unresolved acceptance gates",
+   "priority": "P0",
+   "lane": "K6",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-shared-file-paths.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-shared-file-paths.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "K1": {
+   "status": "done",
+   "commits": [
+    "7e450d13"
+   ]
+  },
+  "K2": {
+   "status": "done",
+   "commits": [
+    "7e450d13"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_session_log_index.py",
+     "reason": "Check byte offsets over CRLF, whitespace and multibyte content across appends."
+    }
+   ]
+  },
+  "K3": {
+   "status": "done",
+   "commits": [
+    "7e450d13"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_failure_reports.py",
+     "reason": "Compare the original CSV and Parquet bytes and reject divergent content without replacement."
+    }
+   ]
+  },
+  "K4": {
+   "status": "done",
+   "commits": [
+    "7e450d13"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_imputation_cache.py",
+     "reason": "Add an observed file read guard and independent inode checks to the existing cache miss and hit assertions."
+    },
+    {
+     "path": "tests/test_node_store.py",
+     "reason": "Verify the compatibility byte API and independent stored files."
+    }
+   ]
+  },
+  "K5": {
+   "status": "done",
+   "commits": [
+    "bc033ed1"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_replay_ids.py",
+     "reason": "Cover shifted receipts and forbid ambiguous and cross-producer identifier mappings."
+    }
+   ]
+  },
+  "K6": {
+   "status": "done",
+   "commits": [
+    "7510d3c0"
+   ]
+  }
+ },
+ "baseline": "71fb4f2e05e9085e575f84591145971e58a73492"
+}

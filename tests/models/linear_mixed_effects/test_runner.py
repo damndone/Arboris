@@ -30,6 +30,22 @@ from workbench.services.pinned_run_directory import (
 ROOT = Path(__file__).parents[2] / "fixtures" / "models" / "linear_mixed_effects"
 
 
+def _fit_known_truth(tmp_path):
+    return fit_linear_mixed_effects(
+        csv_path=ROOT / "known_truth.csv",
+        outcome="score",
+        controls=["baseline_score"],
+        options={
+"subject_id": "participant_id",
+"time": "week",
+"group": "arm",
+"fit_method": "reml",
+"random_slope": True,
+        },
+        run_root=tmp_path,
+    )
+
+
 def _sealed_lmm_execution(run_root: Path, options: dict[str, object]):
     """Test fixture mirroring the production pre-fit sealed-capability handoff."""
 
@@ -116,19 +132,7 @@ def _packet_payload(packet: dict[str, object]) -> dict[str, object]:
 def test_runner_persists_only_parsable_fixture_compatible_lmm_packets(
     tmp_path: Path,
 ) -> None:
-    packet, _ = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, _ = _fit_known_truth(tmp_path)
 
     result = PacketEnvelope.from_dict(packet)
     persisted_result = PacketEnvelope.from_dict(json.loads(_terminal_result_path(tmp_path).read_text()))
@@ -164,19 +168,7 @@ def test_runner_persists_only_parsable_fixture_compatible_lmm_packets(
 
 
 def test_runner_normalizes_primary_interaction_and_result_identity(tmp_path: Path) -> None:
-    packet, fitted = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, fitted = _fit_known_truth(tmp_path)
 
     result = _packet_payload(packet)
     primary = result["coefficients"]["group_time_interaction"]
@@ -194,19 +186,7 @@ def test_runner_normalizes_primary_interaction_and_result_identity(tmp_path: Pat
 def test_runner_emits_complete_data_only_result_and_trajectory_context(
     tmp_path: Path,
 ) -> None:
-    packet, _ = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, _ = _fit_known_truth(tmp_path)
 
     result = _packet_payload(packet)
     assert {
@@ -353,19 +333,7 @@ def test_declaration_exposes_the_locked_options_owner(
 def test_runner_keeps_estimator_warnings_internal_and_emits_covariance_diagnostics(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
-    packet, _ = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, _ = _fit_known_truth(tmp_path)
 
     assert not recwarn
     assert _packet_payload(packet)["warnings"] == ["LMM_RANDOM_EFFECTS_SINGULAR"]
@@ -418,19 +386,7 @@ def test_non_converged_fit_has_no_substantive_coefficient_claim(
 
     monkeypatch.setattr(runner, "_fit_prepared", lambda _prepared: NonConvergedFitted())
 
-    packet, fitted = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, fitted = _fit_known_truth(tmp_path)
 
     result = _packet_payload(packet)
     assert fitted.converged is False
@@ -463,19 +419,7 @@ def test_invalid_random_slope_covariance_fails_closed_as_a_terminal_packet(
         runner, "_fit_prepared", lambda _prepared: InvalidCovarianceFitted()
     )
 
-    packet, _ = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, _ = _fit_known_truth(tmp_path)
 
     result = PacketEnvelope.from_dict(packet).payload
     diagnostic = _indexed_packet(tmp_path, "lmm_diagnostic_packet").payload
@@ -501,19 +445,7 @@ def test_negative_random_slope_variance_fails_before_recovery_and_persists_no_pr
         runner, "_fit_prepared", lambda _prepared: NegativeVarianceFitted()
     )
 
-    packet, _ = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, _ = _fit_known_truth(tmp_path)
 
     result = _packet_payload(packet)
     diagnostic = _indexed_packet(tmp_path, "lmm_diagnostic_packet").to_dict()["payload"]
@@ -723,19 +655,7 @@ def test_runner_blocks_an_unidentified_random_time_slope(tmp_path: Path) -> None
 def test_runner_registers_one_terminal_packet_after_the_controlled_fit_path(
     tmp_path: Path,
 ) -> None:
-    packet, _ = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, _ = _fit_known_truth(tmp_path)
 
     assert PacketEnvelope.from_dict(json.loads(_terminal_result_path(tmp_path).read_text())) == PacketEnvelope.from_dict(packet)
     records = json.loads((tmp_path / "artifacts_index.json").read_text())["artifacts"]
@@ -777,19 +697,7 @@ def test_runner_turns_an_unexpected_fit_exception_into_a_safe_terminal_result(
 
     monkeypatch.setattr(runner, "_fit_prepared", _raise_unexpected)
 
-    packet, fitted = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, fitted = _fit_known_truth(tmp_path)
 
     payload = _packet_payload(packet)
     assert fitted is None
@@ -815,19 +723,7 @@ def test_runner_turns_an_unexpected_fit_exception_into_a_safe_terminal_result(
 
 
 def test_runner_uses_canonical_balanced_group_trajectory_context(tmp_path: Path) -> None:
-    packet, _ = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, _ = _fit_known_truth(tmp_path)
 
     context = _packet_payload(packet)["figure_context"]
     assert set(context) == {"chart_type", "time", "groups"}
@@ -903,19 +799,7 @@ def test_covariance_terminal_failure_has_converged_false_and_is_readable(
         scale = 0.5
 
     monkeypatch.setattr(runner, "_fit_prepared", lambda _prepared: InvalidCovarianceFitted())
-    packet, _ = fit_linear_mixed_effects(
-        csv_path=ROOT / "known_truth.csv",
-        outcome="score",
-        controls=["baseline_score"],
-        options={
-            "subject_id": "participant_id",
-            "time": "week",
-            "group": "arm",
-            "fit_method": "reml",
-            "random_slope": True,
-        },
-        run_root=tmp_path,
-    )
+    packet, _ = _fit_known_truth(tmp_path)
 
     payload = _packet_payload(packet)
     assert payload["status"] == "failed"
@@ -968,19 +852,7 @@ def test_result_build_failure_propagates_after_a_successful_fit(
     monkeypatch.setattr(runner, "build_lmm_result_packet", _raise_build_failure)
 
     with pytest.raises(RuntimeError, match="result normalization failed"):
-        fit_linear_mixed_effects(
-            csv_path=ROOT / "known_truth.csv",
-            outcome="score",
-            controls=["baseline_score"],
-            options={
-                "subject_id": "participant_id",
-                "time": "week",
-                "group": "arm",
-                "fit_method": "reml",
-                "random_slope": True,
-            },
-            run_root=tmp_path,
-        )
+        _fit_known_truth(tmp_path)
 
     assert not _terminal_result_path(tmp_path).exists()
 
@@ -993,8 +865,6 @@ def test_direct_csv_source_digest_is_computed_once(tmp_path, monkeypatch):
         reads.append(path)
         return original(path)
     monkeypatch.setattr(runner, 'dataset_fingerprint_for_csv', fingerprint)
-    packet, _ = fit_linear_mixed_effects(csv_path=ROOT/'known_truth.csv', outcome='score',
-        controls=['baseline_score'], options={'subject_id':'participant_id', 'time':'week',
-        'group':'arm', 'fit_method':'reml', 'random_slope':True}, run_root=tmp_path)
+    packet, _ = _fit_known_truth(tmp_path)
     assert _packet_payload(packet)['status'] == 'complete'
     assert len(reads) == 1

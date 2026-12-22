@@ -36,6 +36,91 @@ def _run(tmp_path: Path, run_id: str = "run-1") -> Path:
     return run_root
 
 
+@pytest.mark.parametrize("write", ["publish", "twice", "in_place", "link", "hardlink", "corrupt"])
+@pytest.mark.parametrize("name", ["artifacts_index.json", "run_manifest.json"])
+def test_concurrent_metadata_publication_never_mixes_generations(tmp_path, monkeypatch, write, name):
+    from workbench.services import pinned_run_directory as storage, server_run_artifacts as registry
+
+    from workbench.api_errors import WorkbenchAPIError
+    from workbench.services.run_lifecycle import read_run_manifest
+
+    directory = _run(tmp_path)
+    index = directory / name
+    if name == "artifacts_index.json":
+        fetch, error = registry.read_workflow_index, storage.PinnedRunError
+        first, final = {"artifacts": [{"label": "a"}]}, {"artifacts": [{"label": "b"}]}
+    else:
+        fetch, error = read_run_manifest, WorkbenchAPIError
+        first, final = {"status": "running"}, {"status": "completed"}
+    index.write_text(json.dumps(first))
+    replacement = json.dumps(final)
+    original = storage.PinnedRunDirectory._read_open_snapshot
+    reads = []
+
+    def read(fd, size, limit):
+        raw = original(fd, size, limit)
+        reads.append(raw)
+        if len(reads) == 1 or write == "twice":
+            temp = index.with_suffix(".next")
+            if write == "in_place":
+                index.write_text(replacement)
+            else:
+                temp.write_text("{" if write == "corrupt" else replacement)
+                if write == "link":
+                    alias = index.with_suffix(".alias")
+                    alias.symlink_to(temp)
+                    temp = alias
+                if write == "hardlink":
+                    index.with_suffix(".other").hardlink_to(temp)
+                temp.replace(index)
+        return raw
+
+    monkeypatch.setattr(storage.PinnedRunDirectory, "_read_open_snapshot", staticmethod(read))
+    if write == "publish":
+        assert fetch(directory) == final
+        assert len(reads) == 2, "After atomic replacement, validate the new owner metadata exactly once"
+    else:
+        with pytest.raises(error):
+            fetch(directory)
+        assert len(reads) <= 2
+
+
+def test_workflow_caches_only_unchanged_detached_metadata(tmp_path, monkeypatch):
+    from workbench.research_contracts import workflow_compilation
+    from workbench.services import pinned_run_directory as storage, server_run_artifacts as registry
+
+    directory = _run(tmp_path)
+    index = directory / "artifacts_index.json"
+    index.write_text('{"artifacts":[{"label":"a","inputs":["source"]}]}')
+    parsed = []
+    decode = storage._parse_json_object
+
+    def observe(raw):
+        parsed.append(raw)
+        return decode(raw)
+
+    monkeypatch.setattr(storage, "_parse_json_object", observe)
+    with workflow_compilation():
+        registry.registered_records(directory)[0]["inputs"].clear()
+        registry.read_workflow_index(directory)["artifacts"].clear()
+        assert registry.registered_records(directory) == [{"label": "a", "inputs": ["source"]}]
+        assert len(parsed) == 1, "Decode one owner index per unchanged generation and keep returned fields detached"
+        before = index.stat()
+        index.write_text(index.read_text().replace('"a"', '"b"'))
+        os.utime(index, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert registry.registered_records(directory)[0]["label"] == "b"
+        saved = index.rename(index.with_suffix(".old"))
+        index.symlink_to(saved)
+        assert registry.registered_records(directory) == [], "Never return an approved snapshot through an alias"
+        index.unlink()
+        saved.rename(index)
+        assert registry.registered_records(directory)[0]["label"] == "b"
+    count = len(parsed)
+    with workflow_compilation():
+        assert registry.registered_records(directory)[0]["label"] == "b"
+    assert len(parsed) == count + 1, "Do not share metadata across requests"
+
+
 def test_pinned_directory_rejects_unsafe_ids_before_filesystem_access(tmp_path: Path) -> None:
     from workbench.services.pinned_run_directory import PinnedRunError, open_pinned_run_directory
 

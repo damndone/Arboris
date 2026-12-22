@@ -1,24 +1,29 @@
-// v1.6.8 route inversion — `/` is the Launcher, not the Submit form.
-// T10: recent-projects grid (localStorage, see recents.ts) + create-project
-// modal (CreateProjectModal, reused by T11's topbar switcher).
-//
-// Opening a recent probes the backend first (fetchRuns) so a deleted/moved
-// project marks the card stale with a remove affordance instead of navigating
-// into a dead graph.
-
-import { useState } from "react";
+import { lazy, useState } from "react";
 import { WorkspaceLauncherBar } from "../workspace/WorkspaceLauncherBar";
+import { PlusIcon } from "../workspace/icons";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { rootToSlug } from "../workbench/projectSlug";
+import { LlmProviderManager, OptionalAgent } from "../workbench/lazyViews";
+import { useAgentEnabled } from "../workbench/featureFlags";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { listRecents, touchRecent } from "./recents";
-import type { RecentProject } from "./recents";
 import { RecentProjectsPanel } from "./RecentProjectsPanel";
+import "./launcher.css";
+
+const LauncherAgent = lazy(() => import("./LauncherAgent").then(m => ({ default: m.LauncherAgent })));
+
+function parentOf(root: string): string {
+  const trimmed = root.replace(/\/+$/, "");
+  const cut = trimmed.lastIndexOf("/");
+  return cut > 0 ? trimmed.slice(0, cut) : "";
+}
 
 export function LauncherRoute() {
   const navigate = useNavigate();
+  const agentEnabled = useAgentEnabled();
   const [searchParams] = useSearchParams();
   const [modalOpen, setModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const recents = listRecents();
 
   // v1.6.12 (V10): `/` jumps straight into the last project and `?home=1`
@@ -32,6 +37,10 @@ export function LauncherRoute() {
     return <Navigate replace to={`/p/${rootToSlug(lastProject.root)}/graph${view}`} />;
   }
 
+  if (settingsOpen) {
+    return <LlmProviderManager onBack={() => setSettingsOpen(false)} />;
+  }
+
   function goToProject(root: string, opts: { openGenesis?: boolean } = {}) {
     touchRecent(root);
     const suffix = opts.openGenesis ? "?open_genesis=1" : "";
@@ -40,35 +49,38 @@ export function LauncherRoute() {
     });
   }
 
-  const createModal = (
-    <CreateProjectModal
-      open={modalOpen}
-      onClose={() => setModalOpen(false)}
-      onCreated={(projectRoot) => {
-        setModalOpen(false);
-        goToProject(projectRoot, { openGenesis: true });
-      }}
-    />
-  );
-
   return (
-      <div className="ws-page" data-testid="workspace-launcher">
-        <header className="ws-topbar" role="banner">
-          <WorkspaceLauncherBar />
-        </header>
-        <main className="ws-launcher" aria-labelledby="launcher-heading">
-          <div className="ws-launcher__head">
-            <div>
-              <h1 id="launcher-heading" className="ws-launcher__title">Projects</h1>
-              <p className="ws-launcher__lead">Open a recent project, or start a new one with its own folder.</p>
+    <div className="ws-page" data-testid="workspace-launcher">
+      <header className="ws-topbar" role="banner">
+        <WorkspaceLauncherBar onOpenSettings={() => setSettingsOpen(true)} />
+      </header>
+      <main className="launcher">
+        <div className="launcher__column">
+          {agentEnabled && <OptionalAgent><LauncherAgent
+            onOpenSettings={() => setSettingsOpen(true)}
+            onProjectCreated={(projectRoot) => goToProject(projectRoot, { openGenesis: true })}
+          /></OptionalAgent>}
+          <section className="launcher__projects" aria-labelledby="launcher-heading">
+            <div className="launcher__projects-head">
+              <h1 id="launcher-heading" className="launcher__heading">Projects</h1>
+              <button type="button" className="launcher__new" onClick={() => setModalOpen(true)}>
+                <PlusIcon />
+                <span>New project</span>
+              </button>
             </div>
-            <button type="button" data-variant="primary" onClick={() => setModalOpen(true)}>
-              New project
-            </button>
-          </div>
-          <RecentProjectsPanel onOpenProject={goToProject} />
-        </main>
-        {createModal}
-      </div>
-    );
+            <RecentProjectsPanel onOpenProject={goToProject} />
+          </section>
+        </div>
+      </main>
+      <CreateProjectModal
+        open={modalOpen}
+        defaultParent={lastProject ? parentOf(lastProject.root) : ""}
+        onClose={() => setModalOpen(false)}
+        onCreated={(projectRoot) => {
+          setModalOpen(false);
+          goToProject(projectRoot, { openGenesis: true });
+        }}
+      />
+    </div>
+  );
 }

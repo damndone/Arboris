@@ -340,55 +340,9 @@ def test_resolve_ui_origin_probe_closed_falls_back_to_backend(
     assert cached["origin"] == "http://localhost:8000"
 
 
-def test_cli_run_stdout_is_run_id_only_stderr_carries_url(
-    tmp_path, monkeypatch, capsys
-):
-    """Reviewer P2: stdout must stay machine-readable so
-    `RUN_ID=$(workbench run ...)` keeps working. URL goes to stderr.
-    """
-    from typer.testing import CliRunner
+def test_cli_run_stdout_is_run_id_only_stderr_carries_url(tmp_path, monkeypatch):
+    from tests.test_cli_params import invoke_run
 
-    from workbench import cli as cli_module
-    from workbench.cli import app
-
-    # Stub run_workflow so the test doesn't depend on the orchestrator
-    # actually executing — we're testing the CLI surface contract,
-    # not the run logic.
-    monkeypatch.setattr(
-        cli_module,
-        "_lineage_url",
-        lambda project_root, run_id: f"http://example/runs/{run_id}",
-    )
-
-    run_ids: list[str] = []
-
-    def fake_run_workflow(*args, **_kwargs):
-        run_ids.append(args[1])
-        return {"run_id": args[1], "status": "completed"}
-
-    # The CLI submits through the run service POST /runs uses (v1.8.12);
-    # stub its workflow call.
-    import workbench.services.run_service as run_service
-
-    monkeypatch.setattr(run_service, "_run_workflow", fake_run_workflow)
-
-    # Click ≥8.2 separates stdout/stderr by default; the older
-    # `mix_stderr=False` kwarg has been removed. We rely on the
-    # default (separated) behaviour.
-    runner = CliRunner()
-    runner.invoke(app, ["create", str(tmp_path), "proj"])
-    project = tmp_path / "proj"
-    data = tmp_path / "data.csv"
-    data.write_text("y,x\n1,2\n3,4\n")
-
-    result = runner.invoke(
-        app,
-        ["run", str(project), str(data), "y", "--x", "x"],
-    )
-    assert result.exit_code == 0, result.output
-    # stdout: only the run_id, with a single trailing newline. This is
-    # the contract scripts depend on (e.g. `RUN_ID=$(workbench run ...)`).
-    assert result.stdout == f"{run_ids[0]}\n"
-    # stderr: human-facing URL line, prefixed with "Lineage:".
-    assert "Lineage:" in result.stderr
-    assert run_ids[0] in result.stderr
+    _, result, run_id = invoke_run(monkeypatch, tmp_path, [])
+    assert result.stdout == f"{run_id}\n"
+    assert f"Lineage: http://example/runs/{run_id}" in result.stderr

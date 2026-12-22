@@ -22,6 +22,7 @@ from workbench.contracts.treatment_effects import (
     TREATMENT_EFFECTS_ESTIMANDS,
     TREATMENT_EFFECTS_METHODS,
 )
+from workbench.data_v2 import all_zero_one, borrow_design_columns, missing_profile
 from workbench.engine.packs.p7_common import make_p7_scope
 
 
@@ -83,6 +84,37 @@ def _point(y: np.ndarray, t: np.ndarray, x: np.ndarray, *, estimand: str, method
     return estimate, e, len(t) * (population * (m1 - m0 - estimate) / scale + residuals)
 
 
+def treatment_sample(frame, *, treatment_column, outcome_column, covariate_columns):
+    """Validate the same complete cases for a design preview and its confirmed estimate."""
+    columns = [treatment_column, outcome_column, *covariate_columns]
+    if treatment_column in covariate_columns or outcome_column in covariate_columns or len(set(columns)) != len(columns):
+        _fail("TREATMENT_EFFECTS_INVALID_COLUMNS", "treatment, outcome and covariates must be different columns")
+    non_numeric = [c for c in columns if not pd.api.types.is_numeric_dtype(frame[c]) and not pd.api.types.is_bool_dtype(frame[c])]
+    if non_numeric:
+        _fail("TREATMENT_EFFECTS_NON_NUMERIC", f"these columns are not numeric: {', '.join(non_numeric)}. Encode them first.")
+    values = borrow_design_columns(frame, columns).astype(float)
+    infinite = [c for c in columns if np.isinf(values[c]).any()]
+    if infinite:
+        _fail("TREATMENT_EFFECTS_NON_FINITE", f"these columns hold infinite values: {', '.join(infinite)}")
+    missing, excluded = missing_profile(values, columns)
+    if missing:
+        values = values.iloc[~excluded]
+    t = values[treatment_column].to_numpy()
+    treated = int(np.count_nonzero(t))
+    controls = len(t) - treated
+    if not treated or not controls or not all_zero_one(t):
+        shown = np.sort(pd.unique(t[:64]))[:6].tolist()
+        _fail("TREATMENT_EFFECTS_TREATMENT", f"{treatment_column} must hold both 0 and 1; sample of observed levels {shown}")
+    y = values[outcome_column].to_numpy()
+    x = np.column_stack((np.ones(len(values)), values.loc[:, list(covariate_columns)].to_numpy()))
+    if min(treated, controls) <= x.shape[1]:
+        _fail("TREATMENT_EFFECTS_TOO_FEW_ROWS", f"{treated} treated and {controls} control rows cannot fit {x.shape[1]} parameters in each group")
+    for label, level in (("treated", 1), ("control", 0)):
+        if np.linalg.matrix_rank(x[t == level]) < x.shape[1]:
+            _fail("TREATMENT_EFFECTS_COLLINEAR", f"the covariates are collinear within the {label} group; drop the redundant ones")
+    return y, t, x, treated, controls, missing
+
+
 def estimate_treatment_effect(
     frame: pd.DataFrame,
     *,
@@ -102,34 +134,13 @@ def estimate_treatment_effect(
         _fail("TREATMENT_EFFECTS_INVALID_METHOD", f"method must be one of {', '.join(TREATMENT_EFFECTS_METHODS)}")
     if not 0 < trim < 0.5:
         _fail("TREATMENT_EFFECTS_INVALID_TRIM", "trim must lie strictly between 0 and 0.5")
-    columns = [treatment_column, outcome_column, *covariate_columns]
-    if treatment_column in covariate_columns or outcome_column in covariate_columns or len(set(columns)) != len(columns):
-        _fail("TREATMENT_EFFECTS_INVALID_COLUMNS", "treatment, outcome and covariates must be different columns")
-    non_numeric = [c for c in columns if not pd.api.types.is_numeric_dtype(frame[c]) and not pd.api.types.is_bool_dtype(frame[c])]
-    if non_numeric:
-        _fail("TREATMENT_EFFECTS_NON_NUMERIC", f"these columns are not numeric: {', '.join(non_numeric)}. Encode them first.")
-    values = frame.loc[:, columns].astype(float)
-    infinite = [c for c in columns if np.isinf(values[c]).any()]
-    if infinite:
-        _fail("TREATMENT_EFFECTS_NON_FINITE", f"these columns hold infinite values: {', '.join(infinite)}")
-    missing = {column: int(count) for column, count in values.isna().sum().items() if count}
-    values = values.dropna()
-    t = values[treatment_column].to_numpy()
-    if set(np.unique(t)) != {0.0, 1.0}:
-        _fail("TREATMENT_EFFECTS_TREATMENT", f"{treatment_column} must hold both 0 and 1; it holds {sorted(set(t.tolist()))[:6]}")
-    y = values[outcome_column].to_numpy()
-    x = np.column_stack((np.ones(len(values)), values.loc[:, list(covariate_columns)].to_numpy()))
-    treated, controls = int(t.sum()), int((1 - t).sum())
-    if min(treated, controls) <= x.shape[1]:
-        _fail("TREATMENT_EFFECTS_TOO_FEW_ROWS", f"{treated} treated and {controls} control rows cannot fit {x.shape[1]} parameters in each group")
-    for label, arm in (("treated", x[t == 1]), ("control", x[t == 0])):
-        if np.linalg.matrix_rank(arm) < x.shape[1]:
-            _fail("TREATMENT_EFFECTS_COLLINEAR", f"the covariates are collinear within the {label} group; drop the redundant ones")
+    y, t, x, treated, controls, missing = treatment_sample(
+        frame, treatment_column=treatment_column, outcome_column=outcome_column, covariate_columns=covariate_columns)
     try:
         estimate, e, psi = _point(y, t, x, estimand=estimand, method=method, trim=trim)
     except (np.linalg.LinAlgError, ValueError) as exc:
         _fail("TREATMENT_EFFECTS_PROPENSITY", f"{exc}. Perfect separation is the usual cause; method ra does not use a propensity model.")
-    n = len(values)
+    n = len(t)
     if psi is not None:
         std_error = float(np.std(psi, ddof=1) / math.sqrt(n))
         se_method = "influence_function" if method == "aipw" else "influence_function_estimated_propensity"
@@ -174,4 +185,4 @@ def estimate_treatment_effect(
     }
 
 
-__all__ = ["TreatmentEffectsError", "estimate_treatment_effect"]
+__all__ = ["TreatmentEffectsError", "estimate_treatment_effect", "treatment_sample"]

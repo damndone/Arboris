@@ -7,11 +7,14 @@ catch gets a regression test instead. Run: `.venv/bin/python scripts/lint_rules.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import hashlib
 import json
+import math
 import re
 import subprocess
+import symtable
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -359,6 +362,93 @@ def performance_projects_use_retention_owner(root: Path) -> Iterator[Violation]:
             )
 
 
+def replay_input_retention(root: Path) -> Iterator[Violation]:
+    path = root / "scripts/agent_eval/replay_round.py"
+    if not path.exists():
+        return
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    worker = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_replay_one"), None)
+    calls = []
+    for statement in worker.body if worker else ():
+        if isinstance(statement, (ast.Return, ast.Raise)):
+            break
+        statements = statement.body if isinstance(statement, ast.With) else [statement]
+        for line in statements:
+            value = getattr(line, "value", None)
+            if isinstance(value, ast.Attribute) and value.attr == "returncode":
+                value = value.value
+            if isinstance(value, ast.Call):
+                name = _dotted_name(value.func)
+                if name == "subprocess.run" or (value.args and _dotted_name(value.args[0]) == "folder"):
+                    calls.append(name)
+    for expected in ("subprocess.run", "replay_retention.share_closed_inputs", "compact_rounds.compact"):
+        if expected not in calls:
+            yield Violation("replay-input-retention", _relative(path, root), worker.lineno if worker else 1,
+                            "After subprocess.run call replay_retention.share_closed_inputs(folder, inputs) "
+                            "before compact_rounds.compact(folder, ...). Keep both outside success-only branches.")
+            return
+        calls = calls[calls.index(expected) + 1:]
+
+
+def provider_reports_stream(root: Path) -> Iterator[Violation]:
+    worker = root / "scripts/perf_agent_turn_replay.py"
+    if worker.is_file():
+        for node in ast.walk(ast.parse(worker.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and _dotted_name(node) == "tape.queue":
+                yield Violation("provider-report-stream", _relative(worker, root), node.lineno,
+                                "use tape.finish_replay() for the final count outside hash-pinned positions")
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+                    _dotted_name(node.func) == "gzip.decompress" or
+                    node.func.attr == "write_bytes" and any(isinstance(arg, ast.Attribute) and arg.attr == "read_bytes"
+                                                           for arg in ast.walk(node))):
+                yield Violation("provider-report-stream", _relative(worker, root), node.lineno,
+                                "reference the registered dataset directly and map replies with _seed_replay")
+    for name in ("prefix_stability.py", "dispatch_timing.py", "recorder.py", "tape_rows.py"):
+        path = root / "scripts/agent_eval" / name
+        if not path.is_file():
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+                node.func.attr in {"read_text", "read_bytes", "readlines"} or
+                node.func.attr == "read" and not node.args and not node.keywords
+            ):
+                yield Violation("provider-report-stream", _relative(path, root), node.lineno,
+                                "iterate JSONL and gzip streams one record at a time with tape_rows.rows(path)")
+
+
+def sample_buffer_retention(root: Path) -> Iterator[Violation]:
+    workbench = root / "backend/workbench"
+    paths = [root / "scripts/agent_eval_run.py", workbench / "ingestion.py", workbench / "cli_commands.py",
+             workbench / "lineage/upload_store.py", workbench / "orchestrator/__init__.py",
+             workbench / "agent/orchestration_proposals.py", workbench / "http/data_operation_routes.py",
+             workbench / "http/rerun_routes.py", workbench / "services/draft_service.py",
+             workbench / "services/rerun_service.py", workbench / "services/run_service.py"]
+    inputs = {"verify_upload", "resolve_upload", "input_files", "upload_file", "upload_path",
+              "registered_upload", "dataset", "source", "source_path", "saved_path", "data"}
+    for path in paths:
+        if not path.is_file():
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "read_bytes":
+                continue
+            if any((isinstance(part, ast.Name) and part.id in inputs)
+                   or (isinstance(part, ast.Attribute) and part.attr in inputs)
+                   for part in ast.walk(node.func.value)):
+                yield Violation("sample-buffer-retention", _relative(path, root), node.lineno,
+                                "Pass upload_file or registered_upload to dispatch. Use sha256_file or "
+                                "copy_upload for input snapshots without reading the entire file into Python.")
+    for path in (root / "backend/workbench/agent").glob("completion*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr == "tolist" and any(isinstance(part, ast.Attribute) and part.attr == "to_numpy"
+                                                  for part in ast.walk(node.func.value)):
+                yield Violation("sample-buffer-retention", _relative(path, root), node.lineno,
+                                "Pass the numeric sample buffer to a native comparison instead of materializing "
+                                "Python row lists during completion checks.")
+
+
 def _monkeypatch_stubs(scope, inherited_imports, inherited_stubs):
     nodes = list(_scope_nodes(scope))
     imports = inherited_imports | _absolute_imports(nodes)
@@ -510,14 +600,326 @@ def tighten_comment_baseline(root: Path = ROOT) -> int:
     return sum(baseline.values()) - sum(tightened.values())
 
 
+_CUT_BASELINE = "scripts/lint_baselines/agent_cuts.json"
+_TEXT_CALLS = frozenset({"str", "dumps", "strip", "rstrip", "lstrip", "join", "repr", "hexdigest", "casefold", "lower"})
+
+
+def _is_text(node: ast.AST) -> bool:
+    if isinstance(node, (ast.JoinedStr, ast.Constant)):
+        return True
+    if isinstance(node, ast.Call):
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+        return name in _TEXT_CALLS
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _is_text(node.left) or _is_text(node.right)
+    if isinstance(node, ast.BoolOp):
+        return any(_is_text(value) for value in node.values)
+    return False
+
+
+def _unstated_cuts(tree: ast.AST) -> Iterator[int]:
+    """Lines of X[:N] in a function that never takes len(X): the reader is not told what was left out."""
+
+    scopes = [tree, *(node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))]
+    seen: set[int] = set()
+    for scope in reversed(scopes):
+        nodes = list(_scope_nodes(scope)) if scope is not tree else list(ast.walk(tree))
+        measured = {ast.dump(node.args[0]) for node in nodes
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len"
+                    and len(node.args) == 1}
+        for node in nodes:
+            if (not isinstance(node, ast.Subscript) or id(node) in seen or not isinstance(node.slice, ast.Slice)
+                    or node.slice.upper is None or node.slice.step is not None
+                    or not (node.slice.lower is None or (isinstance(node.slice.lower, ast.Constant)
+                                                         and node.slice.lower.value == 0))
+                    or (isinstance(node.slice.upper, ast.Constant) and not (isinstance(node.slice.upper.value, int)
+                                                                            and node.slice.upper.value > 1))
+                    or isinstance(node.slice.upper, ast.UnaryOp) or _is_text(node.value)):
+                continue
+            seen.add(id(node))
+            if ast.dump(node.value) not in measured:
+                yield node.lineno
+
+
+def _cut_counts(root: Path) -> dict[str, list[int]]:
+    counts = {}
+    for path in sorted((root / "backend/workbench/agent").rglob("*.py")):
+        if lines := sorted(_unstated_cuts(ast.parse(path.read_text(encoding="utf-8")))):
+            counts[_relative(path, root)] = lines
+    return counts
+
+
+def agent_cuts_state_what_they_leave_out(root: Path) -> Iterator[Violation]:
+    baseline_path = root / _CUT_BASELINE
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
+    counts = _cut_counts(root)
+    for path, lines in counts.items():
+        allowed = baseline.get(path, 0)
+        if len(lines) > allowed:
+            yield Violation("agent-cuts-state-omissions", path, lines[allowed],
+                            f"{len(lines)} cuts that do not say what they leave out, baseline {allowed}: next to "
+                            "X[:N] give len(X) - N as <field>_omitted (or 'N more') and name the tool that reads "
+                            "them all; for text, cut it through str() or json.dumps()")
+    stale = sorted(path for path, allowed in baseline.items() if len(counts.get(path, ())) < allowed)
+    if stale:
+        yield Violation("agent-cuts-state-omissions", _CUT_BASELINE, 1,
+                        f"{len(stale)} files have fewer unstated cuts than the baseline (first: {stale[0]}); run "
+                        "`python3 scripts/lint_rules.py --tighten-cut-baseline` to lower it")
+
+
+def tighten_cut_baseline(root: Path = ROOT, *, create: bool = False) -> int:
+    path = root / _CUT_BASELINE
+    baseline = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    counts = _cut_counts(root)
+    tightened = ({name: len(lines) for name, lines in counts.items()} if create else
+                 {name: min(allowed, len(counts.get(name, ()))) for name, allowed in baseline.items()})
+    tightened = {name: count for name, count in sorted(tightened.items()) if count}
+    path.write_text(json.dumps(tightened, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return sum(baseline.values()) - sum(tightened.values())
+
+
+_FAMILY_BASELINE = "scripts/lint_baselines/family_literals.json"
+_FAMILY_SOURCES = ("backend/workbench/contracts/model/family.py", "backend/workbench/agent/completion.py")
+
+
+def _declared_family_names(root: Path) -> frozenset[str]:
+    names: set[str] = set()
+    for relative in _FAMILY_SOURCES:
+        path = root / relative
+        if not path.is_file():
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.keyword) and node.arg == "family" and isinstance(node.value, ast.Constant):
+                names.add(str(node.value.value))
+            if (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "PLAYBOOKS"
+                                                     for target in node.targets) and isinstance(node.value, ast.Dict)):
+                for key, value in zip(node.value.keys, node.value.values):
+                    names.update(item.value for item in ast.walk(ast.Tuple(elts=[key, value]))
+                                 if isinstance(item, ast.Constant) and isinstance(item.value, str))
+    return frozenset(name for name in names if name)
+
+
+def _family_branches(tree: ast.AST, names: frozenset[str]) -> Iterator[int]:
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare):
+            continue
+        operands = [node.left, *node.comparators]
+        if all(isinstance(operand, ast.Constant) for operand in operands):
+            continue
+        literals = [item for operand in operands
+                    for item in (operand.elts if isinstance(operand, (ast.Set, ast.Tuple, ast.List)) else [operand])]
+        if any(isinstance(item, ast.Constant) and item.value in names for item in literals):
+            yield node.lineno
+
+
+def _agent_and_workflow_sources(root: Path) -> Iterator[Path]:
+    package = root / "backend/workbench"
+    for pattern in ("agent/**/*.py", "contracts/workflow/**/*.py", "services/workflow_*.py", "services/workflow.py",
+                    "services/workflow_runtime_parts/**/*.py", "services/extensions.py", "services/extension_runtime.py",
+                    "services/operation_definitions.py", "services/operation_execution.py", "services/operation_schemas.py",
+                    "services/operation_registry.py", "services/capability_contract.py", "repository/risk.py",
+                    "repository/chains.py", "repository/notebooks.py", "repository/plans.py", "services/analysis_integrity.py",
+                    "services/research_requirements.py", "services/model_evidence.py", "services/report_sources.py",
+                    "services/network_capability.py", "postestimation/workflow_steps.py"):
+        yield from sorted(package.glob(pattern))
+
+
+def _family_counts(root: Path) -> dict[str, list[int]]:
+    names = _declared_family_names(root)
+    counts = {}
+    for path in _agent_and_workflow_sources(root):
+        if lines := sorted(_family_branches(ast.parse(path.read_text(encoding="utf-8")), names)):
+            counts[_relative(path, root)] = lines
+    return counts
+
+
+def agent_code_does_not_branch_on_family_names(root: Path) -> Iterator[Violation]:
+    baseline_path = root / _FAMILY_BASELINE
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
+    counts = _family_counts(root)
+    for path, lines in counts.items():
+        allowed = baseline.get(path, 0)
+        if len(lines) > allowed:
+            yield Violation("no-family-literal-branches", path, lines[allowed],
+                            f"{len(lines)} comparisons with a model-family or playbook name, baseline {allowed}: "
+                            "declare the property the branch needs on ModelFamilyContract (or the playbook "
+                            "declaration) and read that property instead of the name")
+    stale = sorted(path for path, allowed in baseline.items() if len(counts.get(path, ())) < allowed)
+    if stale:
+        yield Violation("no-family-literal-branches", _FAMILY_BASELINE, 1,
+                        f"{len(stale)} files compare with fewer family names than the baseline (first: {stale[0]}); "
+                        "run `python3 scripts/lint_rules.py --tighten-family-baseline` to lower it")
+
+
+def tighten_family_baseline(root: Path = ROOT, *, create: bool = False) -> int:
+    path = root / _FAMILY_BASELINE
+    baseline = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    counts = _family_counts(root)
+    tightened = ({name: len(lines) for name, lines in counts.items()} if create else
+                 {name: min(allowed, len(counts.get(name, ()))) for name, allowed in baseline.items()})
+    tightened = {name: count for name, count in sorted(tightened.items()) if count}
+    path.write_text(json.dumps(tightened, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return sum(baseline.values()) - sum(tightened.values())
+
+
+_REFUSAL_BASELINE = "scripts/lint_baselines/refusal_actions.json"
+_REFUSAL_TYPES = frozenset({"ToolVisibleError", "OperationValidationError"})
+
+
+def _text_only_refusals(tree: ast.AST) -> Iterator[int]:
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call)
+                and _dotted_name(node.exc.func).rpartition(".")[2] in _REFUSAL_TYPES):
+            yield node.lineno
+
+
+def _refusal_counts(root: Path) -> dict[str, list[int]]:
+    counts = {}
+    for path in _agent_and_workflow_sources(root):
+        if lines := sorted(_text_only_refusals(ast.parse(path.read_text(encoding="utf-8")))):
+            counts[_relative(path, root)] = lines
+    return counts
+
+
+def agent_refusals_offer_an_action(root: Path) -> Iterator[Violation]:
+    baseline_path = root / _REFUSAL_BASELINE
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
+    counts = _refusal_counts(root)
+    for path, lines in counts.items():
+        allowed = baseline.get(path, 0)
+        if len(lines) > allowed:
+            yield Violation("refusals-offer-an-action", path, lines[allowed],
+                            f"{len(lines)} refusals that state only a reason, baseline {allowed}: raise "
+                            "workbench.refusals.refuse(ErrorType, message, ...) with the one next action the "
+                            "server holds: corrected_arguments, corrected_changes, request_ref, next_call, choices with field, "
+                            "or decide for a protection")
+    stale = sorted(path for path, allowed in baseline.items() if len(counts.get(path, ())) < allowed)
+    if stale:
+        yield Violation("refusals-offer-an-action", _REFUSAL_BASELINE, 1,
+                        f"{len(stale)} files have fewer text-only refusals than the baseline (first: {stale[0]}); run "
+                        "`python3 scripts/lint_rules.py --tighten-refusal-baseline` to lower it")
+
+
+def tighten_refusal_baseline(root: Path = ROOT, *, create: bool = False) -> int:
+    path = root / _REFUSAL_BASELINE
+    baseline = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    counts = _refusal_counts(root)
+    tightened = ({name: len(lines) for name, lines in counts.items()} if create else
+                 {name: min(allowed, len(counts.get(name, ()))) for name, allowed in baseline.items()})
+    tightened = {name: count for name, count in sorted(tightened.items()) if count}
+    path.write_text(json.dumps(tightened, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return sum(baseline.values()) - sum(tightened.values())
+
+
+def _calls_of_rebound_imports(tree: ast.Module) -> Iterator[tuple[int, str]]:
+    """Calls of a module-level import inside a function that also binds that name, so the call reaches the local."""
+
+    imported = {alias.asname or alias.name.split(".")[0] for node in tree.body
+                if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        nodes = list(_scope_nodes(function))
+        arguments = function.args
+        bound = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+        bound |= {argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                                                 arguments.vararg, arguments.kwarg) if argument is not None}
+        bound -= {name for node in nodes if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
+        for node in nodes:
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in imported & bound:
+                yield node.lineno, node.func.id
+
+
+def imported_names_are_not_rebound_where_called(root: Path) -> Iterator[Violation]:
+    for path in sorted((root / "backend/workbench").rglob("*.py")):
+        for line, name in _calls_of_rebound_imports(ast.parse(path.read_text(encoding="utf-8"))):
+            yield Violation("import-rebound-before-call", _relative(path, root), line,
+                            f"this function binds {name}, which the module imports, and calls {name}: the call "
+                            f"reaches the local value; rename the local (for example {name}_value)")
+
+
+_RESEARCH_MODULES = (
+    "agent/p7_pack_adapters/*.py", "services/pack_adapters/*.py", "services/pack_registry.py", "research_*.py",
+)
+
+
+def duplicate_operation_bodies(root: Path) -> Iterator[Violation]:
+    """Compare multi-statement implementations, leaving thin API wrappers alone."""
+    base = root / "backend/workbench"
+    patterns = ("data_operations/*.py", *_RESEARCH_MODULES,
+                "agent/plan_preflight.py", "agent/plan_updates.py", "agent/operation_submissions.py", "agent/orchestration*.py",
+                "agent/operation_records.py", "repository/operation_records.py", "mcp_server.py", "services/operation_catalog.py",
+                "services/workflow_*.py", "contracts/workflow/*.py")
+    seen = {}
+    for path in sorted({path for pattern in patterns for path in base.glob(pattern)}):
+        for fn in ast.walk(ast.parse(path.read_bytes())):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.decorator_list:
+                continue
+            body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+            if len(body) < 2 or not any(isinstance(s, (ast.Assign, ast.AnnAssign)) for s in body):
+                continue
+            key = tuple(ast.dump(s) for s in body)
+            if key in seen:
+                yield Violation("duplicate-operation-body", _relative(path, root), fn.lineno,
+                                f"Share the implementation of {seen[key]} and {fn.name} behind their public wrappers")
+            seen[key] = f"{_relative(path, root)}:{fn.name}"
+
+
+def evaluation_imports_resolve(root: Path) -> Iterator[Violation]:
+    """Check explicit module imports in offline drivers without loading the product or opening tapes."""
+    symbols = {}
+    for path in sorted((root / "scripts/agent_eval").glob("*.py")):
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if not isinstance(node, ast.ImportFrom) or not (node.module or "").startswith("workbench."):
+                continue
+            owner = root.joinpath("backend", *node.module.split("."))
+            if (owner / "__init__.py").is_file():
+                continue
+            module = owner.with_suffix(".py")
+            if module not in symbols:
+                symbols[module] = set()
+                if module.is_file():
+                    table = symtable.symtable(module.read_text(encoding="utf-8"), str(module), "exec")
+                    symbols[module] = {s.get_name() for s in table.get_symbols() if s.is_local() or s.is_imported()}
+            for alias in node.names:
+                if alias.name != "*" and alias.name not in symbols[module]:
+                    yield Violation("evaluation-imports", _relative(path, root), alias.lineno,
+                                    f"restore {node.module}.{alias.name} for the evaluation driver before retiring it")
+
+
+def adapter_imports_are_used(root: Path) -> Iterator[Violation]:
+    """Keep public exports and reject unused implementation and private facade imports."""
+    base = root / "backend/workbench"
+    patterns = (*_RESEARCH_MODULES, "agent/completion*.py", "services/model_evidence.py", "services/report_sources.py",
+                "agent/orchestration*.py", "agent/core_parts/finish.py", "data_operations/casts.py",
+                "agent/operation_records.py", "repository/operation_records.py", "agent/plan_preflight.py", "mcp_server.py", "jsonl_store.py")
+    for path in sorted(path for pattern in patterns for path in base.glob(pattern)):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        for export in tree.body:
+            if isinstance(export, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__" for t in export.targets):
+                used.update(n.value for n in ast.walk(export.value) if isinstance(n, ast.Constant) and isinstance(n.value, str))
+        for node in tree.body:
+            if not isinstance(node, (ast.Import, ast.ImportFrom)) or getattr(node, "module", None) == "__future__":
+                continue
+            for alias in node.names:
+                name = alias.asname or alias.name.split(".")[0]
+                if path.name == "__init__.py" and (not name.startswith("_") or name == "__all__"):
+                    continue
+                if name != "*" and name not in used:
+                    yield Violation("unused-adapter-import", _relative(path, root), alias.lineno,
+                                    f"remove the unused import {name} or export it from the package facade")
+
+
 _FROZEN_EVALUATION_FILES = {
     "scripts/agent_eval/tasks.py": "3fe9a27f0deee09b55dec0dfc5ac3cadcbdc93c65443a3451680d9942a12a1b1",
     "scripts/agent_eval/dgps.py": "2d9c3da2bd5dd25bbdb2003a4140009f1612922d5863806cc0fa31c0ee4937cb",
     "scripts/agent_eval/heldout.py": "d75733bc8a46854512f9a2523468caa0491047157e98daa3d1e5de5ab90a0425",
     "scripts/agent_eval/external.py": "e05502636d741f62b776bce690c410e925e252d31fbfac1ef40c068640e7ec88",
     "scripts/agent_eval/judge.py": "1905491037e102d577c4059934b6877006d689f22807e1c549557c7b9158846e",
-    "scripts/agent_eval/runner.py": "971cc4a3be0aac994232a776309e6f7043af25abb1ec1c51ce24d6edb57eb454",
-    "scripts/agent_eval/retest_panels.py": "89216b0a85e5028a0c5c62a9e4022ccf1c58dfec6d4a03a322523709502dfbaf",
+    "scripts/agent_eval/runner.py": "6be4a757bac7f896a7fdda09ea56eecd8af3b81263fdeceb9b2f7e89fff29777",
+    "scripts/agent_eval/retest_panels.py": "aece6dee99e29ab2e18cc2e6ea2882f140e5eecc93b39b7d87c07aaa91a4ffd4",
 }
 
 
@@ -604,7 +1006,27 @@ def product_code_names_no_evaluation_task(root: Path) -> Iterator[Violation]:
                 yield Violation("no-evaluation-task-literals", _relative(path, root), number, message)
 
 
-_AGENTS_MD_SHA256 = "1bfe6702463be6caa57a50b27eb0571888ddcfb4a2b11ccf3f141b7d3b7564a7"
+_OWNED_LITERALS = {
+    "initial-plan-facts/v1": ("backend/workbench/egress.py", "workbench.egress.INITIAL_PLAN_FACTS_PROTOCOL",
+                              "workbench.agent.initial_plan_facts.facts_message"),
+    "workbench.initial_plan_facts.v1": ("backend/workbench/egress.py", "workbench.egress.INITIAL_PLAN_FACTS_SCHEMA",
+                                        "workbench.agent.initial_plan_facts.initial_plan_facts"),
+}
+
+
+def protocol_literals_have_one_owner(root: Path) -> Iterator[Violation]:
+    for path in sorted([*(root / "backend/workbench").rglob("*.py"), *(root / "tests").rglob("*.py")]):
+        relative = _relative(path, root)
+        for node in _python_code_strings(ast.parse(path.read_text(encoding="utf-8"))):
+            owner = _OWNED_LITERALS.get(node.value)
+            if owner is None or relative == owner[0]:
+                continue
+            yield Violation("protocol-literals-have-one-owner", relative, node.lineno,
+                            f"{node.value!r} is spelled only in {owner[0]}: import {owner[1]}, and build the "
+                            f"message or fixture with {owner[2]} rather than writing its shape by hand")
+
+
+_AGENTS_MD_SHA256 = "d6a30c6df35bed63e859f6ab821f65a9df1c7524cb83a88d225b1ccf00cbbe53"
 
 
 def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
@@ -615,7 +1037,249 @@ def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
                         "and an update to the pinned hash")
 
 
+_LOOP_EVIDENCE = "docs/superpowers/evaluations/2026-11-21-v1.9.2-integration-loop.json"
+
+
+def _paired_agent_measurements(row: dict) -> bool:
+    requests = row.get("paired_requests")
+    elapsed = row.get("paired_elapsed_seconds")
+    correct = row.get("paired_correct")
+    series = (requests, elapsed, correct)
+    if all(isinstance(items, dict) for items in series):
+        if requests.keys() != elapsed.keys() or requests.keys() != correct.keys():
+            return False
+        positions = [(requests[key], elapsed[key], correct[key]) for key in requests]
+    elif all(isinstance(items, list) for items in series) and len(requests) == len(elapsed) == len(correct):
+        positions = list(zip(requests, elapsed, correct))
+    else:
+        return False
+    if len(positions) != row["ask_positions"]:
+        return False
+    change = 0
+    for counts, times, outcomes in positions:
+        if not all(isinstance(pair, list) and len(pair) == 2 for pair in (counts, times, outcomes)):
+            return False
+        if not all(type(value) is int and value >= 0 for value in counts):
+            return False
+        if not all(_observed_number(value) for value in times):
+            return False
+        if not all(type(value) is bool for value in outcomes):
+            return False
+        change += int(outcomes[1]) - int(outcomes[0])
+    delta = row.get("accuracy_delta")
+    return (type(delta) in (int, float) and -1 <= delta <= 1
+            and math.isclose(delta, change / len(positions), rel_tol=0, abs_tol=1e-12))
+
+
+def _observed_number(value) -> bool:
+    return type(value) in (int, float) and value >= 0 and (type(value) is int or math.isfinite(value))
+
+
+def _observed_counter(value) -> bool:
+    if isinstance(value, dict):
+        return (value.get("status") == "pass" and _observed_number(value.get("baseline_median"))
+                and _observed_number(value.get("candidate_median")))
+    return _observed_number(value)
+
+
+def _observed_resource_inputs(row: dict) -> bool:
+    intervals = row.get("bootstrap_ci")
+    if not isinstance(intervals, dict):
+        return False
+    for name in ("seconds", "rss_bytes", "run_bytes"):
+        ci = intervals.get(name)
+        if not (isinstance(ci, list) and len(ci) == 2 and all(map(_observed_number, ci)) and ci[0] <= ci[1]):
+            return False
+    digest = row.get("input_sha256")
+    return (row.get("quiet_host") is True and _observed_number(row.get("swap"))
+            and bool(row.get("engine") and row.get("build"))
+            and isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
+            and all(_observed_counter(row.get(key)) for key in ("allocation_peak", "written_bytes")))
+
+
+def loop_evidence_errors(data: dict) -> Iterator[str]:
+    """A pending result stays pending until its stage-specific evidence is available."""
+    for stage in ("recovery", "replay", "agent", "resources", "coordination"):
+        row = data.get(stage)
+        if not isinstance(row, dict):
+            yield f"{stage}: missing evidence or pending reason"
+            continue
+        if row.get("status") == "pending" and row.get("reason"):
+            continue
+        if row.get("status") != "verified" or not row.get("evidence"):
+            yield f"{stage}: expected verified evidence or an explicit pending reason"
+            continue
+        try:
+            if stage == "recovery":
+                valid = (set(row["interruptions"]) == {"before_send", "after_send", "after_receipt"}
+                         and type(row["duplicate_completed_requests"]) is int
+                         and row["duplicate_completed_requests"] == 0
+                         and row["unknown_accounted"] is True and row["unknown_stops_admission"] is True)
+            elif stage == "replay":
+                valid = (bool(row["replay_command"] and row["first_divergence"] and row["state_digest"])
+                         and row["seconds_to_reproduce"] >= 0 and row["real_calls_for_fix"] >= 0)
+            elif stage == "agent":
+                valid = (row["measurement"] == "paired_live" and row["ask_positions"] == 5
+                         and row["median_preplan_requests"] <= 2 and row["early_completions"] == 0
+                         and row["approval_errors"] == 0 and row["accuracy_delta"] >= 0
+                         and _paired_agent_measurements(row))
+            elif stage == "resources":
+                valid = (row["baseline_samples"] >= 5 and row["alternating_pairs"] >= 5
+                         and 0 <= row["noise_ratio"] < 0.05
+                         and all(0 <= row[key] <= 1.05 for key in ("elapsed_ratio", "rss_ratio", "run_bytes_ratio"))
+                         and _observed_resource_inputs(row) and type(row["undecided_reruns"]) is int
+                         and row["undecided_reruns"] >= 0)
+            else:
+                valid = all(row.get(key) for key in ("owner", "next_check", "affected_tasks", "authorization"))
+                valid = valid and all(row[key] >= 0 for key in ("code_wait_s", "host_wait_s", "decision_wait_s"))
+        except (KeyError, TypeError, ValueError):
+            valid = False
+        if not valid:
+            yield f"{stage}: claim does not satisfy the release objective"
+
+
+def loop_evidence_is_supported(root: Path) -> Iterator[Violation]:
+    try:
+        record = json.loads((root / _LOOP_EVIDENCE).read_text(encoding="utf-8"))
+        errors = list(loop_evidence_errors(record)) if isinstance(record, dict) else ["expected an object"]
+    except (OSError, ValueError) as exc:
+        errors = [str(exc)]
+    for error in errors:
+        yield Violation("v192-loop-evidence", _LOOP_EVIDENCE, 1, error)
+
+
+def compaction_guards_precede_mutation(root: Path) -> Iterator[Violation]:
+    relative = "scripts/agent_eval/compact_rounds.py"
+    tree = ast.parse((root / relative).read_text(encoding="utf-8"))
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    for function in functions.values():
+        for node in ast.walk(function):
+            for field in ("body", "orelse", "finalbody"):
+                guarded = False
+                block = getattr(node, field, None)
+                if not isinstance(block, list):
+                    continue
+                for statement in block:
+                    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+                        if ast.unparse(statement.value.func) == "require_staging_space":
+                            guarded = True
+                    if isinstance(statement, ast.With) and any(
+                        isinstance(item.context_expr, ast.Call)
+                        and ast.unparse(item.context_expr.func) == "tempfile.TemporaryDirectory"
+                        for item in statement.items
+                    ) and not guarded:
+                        yield Violation("compaction-write-ahead", relative, statement.lineno,
+                                        "reserve staging space before creating the temporary directory")
+    for owner, operation in (("replace_verified", "os.replace"), ("compact_tape", "path.unlink")):
+        body = functions[owner].body if owner in functions else []
+        journalled = False
+        found = False
+        for statement in body:
+            for call in ast.walk(statement):
+                if isinstance(call, ast.Call) and ast.unparse(call.func) == operation:
+                    found = True
+                    if not journalled:
+                        yield Violation("compaction-write-ahead", relative, call.lineno,
+                                        "persist verified_before_replace before changing the original")
+            if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+                call = statement.value
+                if ast.unparse(call.func) == "note" and any(
+                    arg.arg == "status" and isinstance(arg.value, ast.Constant)
+                    and arg.value.value == "verified_before_replace" for arg in call.keywords
+                ):
+                    journalled = True
+        if not found:
+            yield Violation("compaction-write-ahead", relative, 1,
+                            f"review the verified mutation boundary for {owner}")
+
+
+def agent_code_ignores_evaluation_positions(root: Path) -> Iterator[Violation]:
+    """A named benchmark position belongs in evaluation evidence, never a live decision."""
+    position = re.compile(r"\b(?:qrdata[.:-]\d+|[a-z][\w-]*\.(?:goal|open|specific)\.r\d+)\b", re.I)
+    for package in ("agent", "analysis_loop", "orchestrator"):
+        for path in (root / "backend/workbench" / package).rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            docstrings = {
+                node.body[0].value for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body and isinstance(node.body[0], ast.Expr)
+            }
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant) and node not in docstrings
+                        and isinstance(node.value, str) and position.search(node.value)):
+                    yield Violation("agent-evaluation-position", _relative(path, root), node.lineno,
+                                    "Use the scientific task and available evidence; keep benchmark IDs in evaluation code.")
+
+
+def bounded_discovery_tools(root: Path) -> Iterator[Violation]:
+    """Count the static tool IDs across overlapping starter sets without importing the backend."""
+    name = "backend/workbench/agent/progressive.py"
+    path = root / name
+    if not path.is_file():
+        return
+    tools = set()
+    for statement in ast.parse(path.read_text(encoding="utf-8")).body:
+        if not isinstance(statement, ast.Assign) or not any(
+                isinstance(t, ast.Name) and t.id in {"_REQUIRED", "_FOLLOW_UP", "STARTER"} for t in statement.targets):
+            continue
+        for item in ast.walk(statement.value):
+            if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                tools.add(item.value)
+            elif isinstance(item, ast.Name) and item.id == "DETAIL_TOOL":
+                tools.add("inspect_request_details")
+        if len(tools) > 12:
+            yield Violation("bounded-discovery-tools", name, statement.lineno,
+                            "Keep at most 12 starter tools. Defer additional tools through inspect_request_details "
+                            "and check the serialized opening request in test_progressive_disclosure.py.")
+            return
+
+
+def handoff_task_ids(root: Path) -> Iterator[Violation]:
+    for path in sorted((root / "docs/superpowers/handoffs").glob("*-tasks.json")):
+        for task in json.loads(path.read_bytes())["tasks"]:
+            name = task.get("id")
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Z]\d+", name):
+                yield Violation("handoff-task-id", _relative(path, root), 1,
+                                f"Replace {name!r} before freezing the ledger. Use one uppercase letter "
+                                "and digits, e.g. A27, so handoff_check recognizes the commit subject.")
+
+
 RULES: tuple[Rule, ...] = (
+    Rule("handoff-task-id", "2026-12-12: double-letter task names failed handoff checks after registration",
+         handoff_task_ids),
+    Rule("bounded-discovery-tools",
+         "2026-12-12: sending all 35 tool declarations before the first read consumed over 54 KB",
+         bounded_discovery_tools),
+    Rule("duplicate-operation-body", "Single and batch data casts independently computed the same execution identity",
+         duplicate_operation_bodies),
+    Rule("evaluation-imports", "A native journal migration removed the proposal readers still used by offline replay",
+         evaluation_imports_resolve),
+    Rule("unused-adapter-import",
+         "2026-12-12: splitting pack adapters copied the same result contracts into unrelated execution modules",
+         adapter_imports_are_used),
+    Rule("agent-cuts-state-omissions",
+         "2026-12-10 interface audit: 121 cuts in Agent-visible output said nothing about what they left out; "
+         "QRData 171 read a 60-column list as the whole table and said r_heel_pain did not exist",
+         agent_cuts_state_what_they_leave_out),
+    Rule("no-family-literal-branches",
+         "2026-12-18 audit: AGENTS.md section 3 forbade branching on model-family names in shared code, yet the "
+         "Agent compared result families with names such as 'logit' and 'iv_2sls' 69 times in 25 files, 21 of them added in v1.9.2",
+         agent_code_does_not_branch_on_family_names),
+    Rule("refusals-offer-an-action",
+         "v1.9.2 refusal inventory (2026-12-16): 15 of 1891 recorded refusals carried a request the Agent could "
+         "resend; the rest stated a reason in prose and the Agent rebuilt the call by guessing",
+         agent_refusals_offer_an_action),
+    Rule("import-rebound-before-call",
+         "2026-12-10 R4 merge: confirmed_fit_preview bound head to the conversation head run and then called "
+         "bounds.head, so every confirmed refit receipt raised TypeError",
+         imported_names_are_not_rebound_where_called),
+    Rule("agent-evaluation-position",
+         "2026-12-02: fixes after same-position replays must also apply to unseen scientific tasks",
+         agent_code_ignores_evaluation_positions),
+    Rule("compaction-write-ahead", "2026-11-22 disk recovery: evidence was replaced before journalling",
+         compaction_guards_precede_mutation),
+    Rule("v192-loop-evidence", "v1.9.2 user-approved recovery, replay, latency, measurement and coordination objectives",
+         loop_evidence_is_supported),
     Rule("ols-fit-through-omission",
          "QRData 355 (6af0a0da round): a constant column was reported as an effect of 0.00 with standard error 0",
          ols_fits_go_through_the_omission_path),
@@ -626,6 +1290,8 @@ RULES: tuple[Rule, ...] = (
     Rule("gitignore-node-modules-symlink",
          "v1.6.5: node_modules/ in .gitignore missed the worktree symlinks and one merge broke every worktree",
          gitignore_names_node_modules_without_a_trailing_slash),
+    Rule("provider-report-stream", "provider and replay summaries retained complete tapes while parsing",
+         provider_reports_stream),
     Rule("jsonl-split-at-newline",
          "v1.9.1 agent pipeline (2026-11-03): one U+2028 in a message made a whole session log unreadable; "
          "21 more readers had the same split",
@@ -650,6 +1316,10 @@ RULES: tuple[Rule, ...] = (
     Rule("private-cross-package-imports",
          "2026-11-17 structure audit: http imported repository.run_repository._read_manifest across packages",
          private_cross_package_imports_stay_in_baseline),
+    Rule("replay-input-retention", "2026-12-11: closed replay tasks retained duplicate uploads below 5 MiB",
+         replay_input_retention),
+    Rule("sample-buffer-retention", "2026-12-11: influence checks made Python objects for every sample cell",
+         sample_buffer_retention),
     Rule("perf-project-retention-owner",
          "v1.9.1 storage review: interactive million-row budgets kept a full timestamped project per invocation, "
          "and offline Agent A/B replay retained a separate full project per observation",
@@ -669,6 +1339,10 @@ RULES: tuple[Rule, ...] = (
          "v1.9.2 (2026-12-04 review): the questions re-run live were the ones fixes were written against; product "
          "logic must not key on an evaluation task",
          product_code_names_no_evaluation_task),
+    Rule("protocol-literals-have-one-owner",
+         "v1.9.2 (2026-12-16, ef9c78851): the head reader and its test fixture both hand-wrote the facts message "
+         "under a key the writer never used, so the defect passed every test for a release",
+         protocol_literals_have_one_owner),
     Rule("no-comments",
          "2026-12-03 user decision: code explains itself through names and tests; comments are forbidden "
          "(existing ones are a baseline that only shrinks)",
@@ -680,9 +1354,54 @@ def run(root: Path = ROOT) -> list[Violation]:
     return [violation for rule in RULES for violation in rule.check(root)]
 
 
+def unattributed_lane_commits(root: Path, base: str, tip: str) -> list[str]:
+    """Read the actual Git trailers on the commits proposed for fast-forward."""
+    refs = [subprocess.check_output(
+        ["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
+        cwd=root, text=True,
+    ).strip() for ref in (base, tip)]
+    subprocess.run(["git", "merge-base", "--is-ancestor", *refs], cwd=root, check=True)
+    records = subprocess.check_output(
+        ["git", "log", "--format=%H%x09%(trailers:key=Co-Authored-By,valueonly,separator=%x20)",
+         "..".join(refs)], cwd=root, text=True,
+    )
+    missing = []
+    for line in records.splitlines():
+        sha, _, trailer = line.partition("\t")
+        if sha and not trailer.strip():
+            missing.append(sha)
+    return missing
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--tighten-comment-baseline"]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lane-range", nargs=2, metavar=("BASE", "TIP"),
+                        help="check the handoff co-authorship trailers before a lane fast-forward")
+    parser.add_argument("--tighten-comment-baseline", action="store_true")
+    parser.add_argument("--tighten-cut-baseline", action="store_true")
+    parser.add_argument("--tighten-refusal-baseline", action="store_true")
+    parser.add_argument("--tighten-family-baseline", action="store_true")
+    args = parser.parse_args()
+    if args.lane_range:
+        try:
+            missing = unattributed_lane_commits(ROOT, *args.lane_range)
+        except subprocess.CalledProcessError:
+            parser.error("BASE and TIP must identify commits that allow a fast-forward")
+        for sha in missing:
+            print(f"{sha}: missing Co-Authored-By trailer")
+        print(f"{len(missing)} incoming commit(s) missing a co-author trailer")
+        sys.exit(bool(missing))
+    if args.tighten_comment_baseline:
         print(f"comment baseline lowered by {tighten_comment_baseline()}")
+        sys.exit(0)
+    if args.tighten_refusal_baseline:
+        print(f"refusal baseline lowered by {tighten_refusal_baseline()}")
+        sys.exit(0)
+    if args.tighten_family_baseline:
+        print(f"family baseline lowered by {tighten_family_baseline()}")
+        sys.exit(0)
+    if args.tighten_cut_baseline:
+        print(f"cut baseline lowered by {tighten_cut_baseline()}")
         sys.exit(0)
     found = run()
     for violation in found:

@@ -1,0 +1,156 @@
+{
+ "handoff_id": "2026-12-12-v192-design-discovery",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-design-discovery.md",
+ "integration_branch": "codex/v192-agent-alignment",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "D1",
+   "lane": "D1",
+   "priority": "P0",
+   "title": "Resolve exact registered research designs on the same permission-checked inspection",
+   "allowed_paths": [
+    "backend/workbench/research_intents.py",
+    "backend/workbench/agent/context_tools_support/registration.py",
+    "backend/workbench/agent/context_tools_support/tool_specs.py",
+    "backend/workbench/research_actions.py",
+    "tests/test_research_orchestration.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check fa9cecfd HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "D2",
+   "lane": "D2",
+   "priority": "P0",
+   "title": "Keep trusted recipe dependencies pending until the executor materializes the frame",
+   "allowed_paths": [
+    "backend/workbench/agent/orchestration_proposals.py",
+    "backend/workbench/agent/orchestration_tools.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "tests/test_research_frame_handoff.py"
+   ],
+   "depends_on": [
+    "D1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check fa9cecfd HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "D3",
+   "lane": "D3",
+   "priority": "P0",
+   "title": "Explain conflicting assignment labels without changing the selected population or disclosing data",
+   "allowed_paths": [
+    "backend/workbench/agent/p7_pack_adapters/synthetic_power.py",
+    "tests/test_research_synthetic_assignment.py"
+   ],
+   "depends_on": [
+    "D1",
+    "D2"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check fa9cecfd HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "D4",
+   "lane": "D4",
+   "priority": "P0",
+   "title": "Compare the actual outbound messages and preserve the frozen diagnostic grade",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-design-discovery.md"
+   ],
+   "depends_on": [
+    "D1",
+    "D2",
+    "D3"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-design-discovery.md && git diff --check fa9cecfd HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "D1": {
+   "status": "done",
+   "commits": [
+    "4d5cfaea"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_orchestration.py",
+     "reason": "Check all declared designs and revoked access in the actual tool envelope."
+    }
+   ]
+  },
+  "D2": {
+   "status": "done",
+   "commits": [
+    "647fd4ce"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_frame_handoff.py",
+     "reason": "Cover a pending upstream recipe through direct and composed pack approval."
+    }
+   ]
+  },
+  "D3": {
+   "status": "done",
+   "commits": [
+    "c6d90be5"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_synthetic_assignment.py",
+     "reason": "Exercise one verified proposal and scope-preserving joint conflict feedback."
+    }
+   ]
+  },
+  "D4": {
+   "status": "done",
+   "commits": [
+    "96965e78"
+   ]
+  }
+ },
+ "baseline": "fa9cecfd1d88cd5fc2899da6950332015a7b0276"
+}

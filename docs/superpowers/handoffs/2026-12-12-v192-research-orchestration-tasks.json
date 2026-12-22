@@ -1,0 +1,202 @@
+{
+ "handoff_id": "2026-12-12-v192-research-orchestration",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-research-orchestration.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "O1",
+   "lane": "O1",
+   "priority": "P0",
+   "title": "Derive research capabilities and compose declared roles and dependencies with shared preflight",
+   "allowed_paths": [
+    "backend/workbench/research_orchestration.py",
+    "backend/workbench/research_intents.py",
+    "backend/workbench/research_actions.py",
+    "backend/workbench/services/manual_operations.py",
+    "backend/workbench/services/operation_catalog.py",
+    "backend/workbench/http/operation_routes.py",
+    "backend/workbench/agent/orchestration_tools.py",
+    "backend/workbench/agent/orchestration_proposals.py",
+    "backend/workbench/agent/context_tools_support/registration.py",
+    "backend/workbench/agent/context_tools_support/node_tools.py",
+    "backend/workbench/agent/context_tools_support/tool_specs.py",
+    "backend/workbench/agent/workflow_contract_parts/graph.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "backend/workbench/agent/toolsets.py",
+    "backend/workbench/agent/progressive.py",
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/agent/request_projection.py",
+    "backend/workbench/agent/permission_config.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/agent/operations.py",
+    "backend/workbench/agent/request_details.py",
+    "backend/workbench/agent/operation_handlers/proposal_arguments.py",
+    "backend/workbench/agent/operation_outcome.py",
+    "frontend/src/generated/api-schema.ts",
+    "frontend/src/apiTypes.ts",
+    "tests/test_research_orchestration.py",
+    "tests/test_research_wire.py",
+    "tests/test_research_actions.py",
+    "tests/test_progressive_disclosure.py",
+    "tests/test_agent_plan_preflight.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check dffa0507 HEAD -- 'backend/workbench/research_orchestration.py' 'backend/workbench/research_intents.py' 'backend/workbench/research_actions.py' 'backend/workbench/services/manual_operations.py' 'backend/workbench/services/operation_catalog.py' 'backend/workbench/http/operation_routes.py' 'backend/workbench/agent/orchestration_tools.py' 'backend/workbench/agent/orchestration_proposals.py' 'backend/workbench/agent/context_tools_support/registration.py' 'backend/workbench/agent/context_tools_support/node_tools.py' 'backend/workbench/agent/context_tools_support/tool_specs.py' 'backend/workbench/agent/workflow_contract_parts/graph.py' 'backend/workbench/agent/plan_preflight.py' 'backend/workbench/agent/toolsets.py' 'backend/workbench/agent/progressive.py' 'backend/workbench/agent/protocol.py' 'backend/workbench/agent/request_projection.py' 'backend/workbench/agent/permission_config.py' 'backend/workbench/egress.py' 'backend/workbench/agent/operations.py' 'backend/workbench/agent/request_details.py' 'backend/workbench/agent/operation_handlers/proposal_arguments.py' 'backend/workbench/agent/operation_outcome.py' 'frontend/src/generated/api.ts' 'frontend/src/apiTypes.ts' 'tests/test_research_orchestration.py' 'tests/test_research_wire.py' 'tests/test_research_actions.py' 'tests/test_progressive_disclosure.py' 'tests/test_agent_plan_preflight.py' && test -s tests/test_research_orchestration.py"
+    }
+   ]
+  },
+  {
+   "id": "O2",
+   "lane": "O2",
+   "priority": "P0",
+   "title": "Distinguish real pack data validation from parameter-only checks",
+   "allowed_paths": [
+    "backend/workbench/agent/p7_pack_adapters/*.py",
+    "backend/workbench/agent/p7_pack_registry.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "tests/test_agent_plan_preflight.py",
+    "tests/test_p7_pack_registry.py",
+    "tests/test_p7_frame_preflight.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check dffa0507 HEAD -- 'backend/workbench/agent/p7_pack_adapters/*.py' 'backend/workbench/agent/p7_pack_registry.py' 'backend/workbench/agent/plan_preflight.py' 'tests/test_agent_plan_preflight.py' 'tests/test_p7_pack_registry.py' 'tests/test_p7_frame_preflight.py' && test -s backend/workbench/agent/plan_preflight.py"
+    }
+   ]
+  },
+  {
+   "id": "O3",
+   "lane": "O3",
+   "priority": "P0",
+   "title": "Present on-demand capability forms in the local Research view",
+   "allowed_paths": [
+    "frontend/src/manual/*.tsx",
+    "frontend/src/manual/manualApi.ts",
+    "frontend/src/manual/schemaModel.ts",
+    "frontend/src/manual/*.css",
+    "frontend/src/styles/*manual*.css",
+    "frontend/src/styles/*operation*.css"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check dffa0507 HEAD -- 'frontend/src/manual/*.tsx' 'frontend/src/manual/manualApi.ts' 'frontend/src/manual/schemaModel.ts' 'frontend/src/manual/*.css' 'frontend/src/styles/*manual*.css' 'frontend/src/styles/*operation*.css' && test -s frontend/src/manual/ResearchIntent.tsx"
+    }
+   ]
+  },
+  {
+   "id": "O4",
+   "lane": "O4",
+   "priority": "P0",
+   "title": "Connect scoped on-demand MCP discovery and preflight to the shared compiler",
+   "allowed_paths": [
+    "backend/workbench/mcp_client.py",
+    "backend/workbench/mcp_server.py",
+    "tests/test_mcp_research.py",
+    "tests/test_mcp_research_catalog.py",
+    "tests/test_research_actions.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check dffa0507 HEAD -- 'backend/workbench/mcp_client.py' 'backend/workbench/mcp_server.py' 'tests/test_mcp_research.py' 'tests/test_mcp_research_catalog.py' 'tests/test_research_actions.py' && test -s backend/workbench/mcp_server.py"
+    }
+   ]
+  },
+  {
+   "id": "O5",
+   "lane": "O5",
+   "priority": "P0",
+   "title": "Record frozen panel coverage, cost, interruptions and integrated validation",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-research-orchestration.md"
+   ],
+   "depends_on": [
+    "O1",
+    "O2",
+    "O3",
+    "O4"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check dffa0507 HEAD -- 'docs/superpowers/evaluations/2026-12-12-v192-research-orchestration.md' && test -s docs/superpowers/evaluations/2026-12-12-v192-research-orchestration.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "O1": {
+   "status": "done",
+   "commits": [
+    "4a3cb361",
+    "40e3469f"
+   ]
+  },
+  "O2": {
+   "status": "done",
+   "commits": [
+    "02a28783",
+    "ae68b9f8",
+    "6c28b619",
+    "b7f7d953"
+   ]
+  },
+  "O3": {
+   "status": "done",
+   "commits": [
+    "1acd9ca6",
+    "d8a58286"
+   ]
+  },
+  "O4": {
+   "status": "done",
+   "commits": [
+    "c65e8fea"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_mcp_research.py",
+     "reason": "Keep the exact MCP tool allowlist while adding static capability discovery and the scoped compose preview. Confirmation and execution remain unavailable."
+    }
+   ]
+  },
+  "O5": {
+   "status": "done",
+   "commits": [
+    "10143e74"
+   ]
+  }
+ },
+ "baseline": "dffa0507eac1d1f0a785801547bfc5a3f63aeace"
+}

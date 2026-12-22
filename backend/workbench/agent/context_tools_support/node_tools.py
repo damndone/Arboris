@@ -1,33 +1,33 @@
 """Node tools: bounded read-only context projection."""
 
 from __future__ import annotations
+import re
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
+from .iv_diagnostics import selected_iv_diagnostics
 from ...artifacts import read_json
-from ...contracts.common.envelope import ContractError
 from ..chains import ChainHeadConflict, ChainStore
 from ..context_compiler import (
+    read_model_results,
     has_context_artifact_index,
     read_completion_artifact,
     read_context_artifact_index,
     read_context_run_manifest,
 )
-from ...diagnostic_preview import build_diagnostic_summary_preview
+from ...diagnostic_preview import build_diagnostic_summary_preview, read_diagnostic_summary, preview_status
+from ...domain import UNPUBLISHED_RUN_STATUSES
 from ...diagnostic_preview.artifact_manifest import build_artifact_manifest
-from ...graph_store import GraphStore, graph_to_json
-from ...lineage.node_write_validation import _read_indexed_node_hash, build_rerun_operation_context
-from ...lineage.op_contract import resolve_operation_contract
-from ...lineage.run_inputs import read_run_inputs
-from ...services.results_service import read_model_results
+from ...graph_store import GraphStore, node_to_json
+from ...lineage.node_index import indexed_node_hash, read_node_index
+from ...lineage.node_write_validation import build_rerun_operation_snapshot
+from ...lineage.op_contract import RerunCatalog, resolve_operation_contract
 from ...estimation_engine import engine_provenance
-from ...analysis_loop.time_series_compare import read_time_series_artifacts as _read_time_series_artifacts
 from ..operations import OperationRegistry
-from ..recipes.registry import build_option_vocabulary, validate_model_options_patch
+from ...contracts.workflow.options import build_option_vocabulary
+from ..bounds import head, listed
 from ..tools import ToolVisibleError
-from .coefficients import (
-    _lmm_published_results,
-)
+from ...services.lmm_coefficients import project_published_coefficients
 from .figures import (
     _bounded_run_figure_evidence,
 )
@@ -35,13 +35,13 @@ from .requests import (
     InspectArtifactPreviewRequest,
     InspectDiagnosticsRequest,
     InspectNodeContextRequest,
+    NodeInspection,
     InspectOperationContractRequest,
     InspectResultSummaryRequest,
     OperationContractUnavailableError,
     _PROJECT_RUN_ID_RE,
 )
 from .summaries import (
-    _analysis_contract_from_run_inputs,
     _bounded_artifact_manifest,
     _bounded_diagnostics,
     _bounded_node,
@@ -49,41 +49,114 @@ from .summaries import (
     _bounded_statistics_evidence,
     _executed_covariance,
     _node_public_result_evidence,
-    _read_diagnostic_summary,
     _read_manifest,
 )
 
 
+_RUN_NAMING_KEYS = frozenset({"run_id", "child_run_id", "target_run_id"})
+_PUBLISHED_FIELDS = {"owner_run_id": "run_id", "op_node_id": "node_id"}
+
+
+def _cleaning_evidence(root):
+    artifact = read_completion_artifact(root, "cleaning_actions", json_limit=256 * 1024)
+    if not artifact or artifact.artifact_type != "metadata" or not artifact.payload:
+        return {}
+    actions = artifact.payload.get("actions")
+    if isinstance(actions, list):
+        for action in actions:
+            if isinstance(action, dict) and action.get("action") == "duplicate_rows_found":
+                rows = action.get("rows")
+                if action.get("kept") is True and type(rows) is int and rows > 0:
+                    return {"cleaning": {"exact_repeats_kept": rows, "source": artifact.artifact_id,
+                            "scope": "At cleaning, before later filters. Verify observational units before deduplication."}}
+    return {}
+
+
+def _runs_named_by(record: Any) -> set[str]:
+    """Run ids named under a run key in an operation record's target, execution or outputs.
+
+    Those are where it ran, the runs its execution opened (a fork's child run) and the runs it produced
+    (a multi-step run's model branches); the proposed changes are not read, so a run the Agent merely
+    named does not enter the scope.
+    """
+    if isinstance(record, Mapping):
+        named = {value for key, value in record.items()
+                 if key in _RUN_NAMING_KEYS and isinstance(value, str) and _PROJECT_RUN_ID_RE.fullmatch(value)}
+        for value in record.values():
+            named |= _runs_named_by(value)
+        return named
+    if isinstance(record, list):
+        return {run for item in record for run in _runs_named_by(item)}
+    return set()
+
+
+def only_node_of_kind(requested: str, valid_ids: list[str]) -> str:
+    """Name the run's single node of the requested kind, such as a refit's renamed model node."""
+    kind = requested.partition(":")[0]
+    same_kind = [node_id for node_id in valid_ids if node_id.partition(":")[0] == kind]
+    if not kind or len(same_kind) != 1 or same_kind[0] == requested:
+        return ""
+    return f" The only {kind} node in this run is {same_kind[0]}; use it as node_id (target.node_ref) for this run."
+
+
+
+_NODE_HASH_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _node_named_by_hash(run_root, node_hash):
+    """The one node of a run whose indexed hash is ``node_hash``; None when it is not a hash or names no single node."""
+    if not _NODE_HASH_RE.fullmatch(node_hash):
+        return None
+    try:
+        index = read_node_index(run_root)
+    except (OSError, ValueError):
+        return None
+    named = [node for node, entry in index.items() if isinstance(entry, dict) and entry.get("node_hash") == node_hash]
+    return named[0] if len(named) == 1 else None
 
 class NodeToolsMixin:
     def __init__(self, project_root: Path | str) -> None:
         self.project_root = Path(project_root).resolve()
 
     def _tool_node_id(self, arguments: Mapping[str, Any]) -> str:
-        """A run's node id, also when given as the forest key `<node hash>::<node id>`.
+        """A run's node id, also when given as the forest key `<node hash>::<node id>` or as that node hash alone.
 
         The project context lists nodes by forest key; the tools take the run's node id.
         A key whose hash is not that node's hash in the owner run is passed on unchanged,
         so validation still refuses it and lists the run's node ids.
         """
-        raw = str(arguments["op_node_id"])
+        raw = str(arguments.get("node_id") or arguments.get("op_node_id") or "")
         node_hash, separator, node_id = raw.partition("::")
-        owner = str(arguments.get("owner_run_id") or "")
-        if not separator or not _PROJECT_RUN_ID_RE.fullmatch(owner):
+        owner = self._tool_run_id(arguments)
+        if not _PROJECT_RUN_ID_RE.fullmatch(owner):
             return raw
+        if not separator:
+            return _node_named_by_hash(self.project_root / "runs" / owner, raw) or raw
         try:
-            if _read_indexed_node_hash(self.project_root / "runs" / owner, node_id) == node_hash:
+            if indexed_node_hash(read_node_index(self.project_root / "runs" / owner), node_id) == node_hash:
                 return node_id
         except ValueError:
             pass
         return raw
 
-    def _tool_active_head(self, chain_id: str, requested: str, owner_run_id: Any = None) -> str:
+    @staticmethod
+    def _tool_run_id(arguments: Mapping[str, Any]) -> str:
+        """The run a read names: run_id, the published name, or owner_run_id from a caller of the handler itself."""
+        return str(arguments.get("run_id") or arguments.get("owner_run_id") or "")
+
+    @staticmethod
+    def _tool_node_given(arguments: Mapping[str, Any]) -> bool:
+        return bool(arguments.get("node_id") or arguments.get("op_node_id"))
+
+    def _tool_active_head(self, chain_id: str, requested: str, owner_run_id: Any = None, *,
+                          session_id: str | None = None) -> str:
         """Use the durable head when this tool belongs to a managed Chain.
 
         Legacy read-only sessions have no ChainStore record yet and retain the
-        existing selected-run behavior. Mutation canonicalization and HTTP
-        confirmation require a managed record before they can proceed.
+        existing selected-run behavior. Only read tools call this: a head that is not the
+        conversation's is replaced by the conversation's own when the run read is of this
+        conversation's lineage (see _in_read_scope). Mutation preconditions are checked elsewhere
+        and stay exact.
         """
 
         if Path(chain_id).name != chain_id:
@@ -104,23 +177,84 @@ class NodeToolsMixin:
             # refused reads and three nudges). The head is this conversation's own.
             from ..tools import ToolVisibleError, tool_note
             head = ChainStore(self.project_root / "workbench", create=False).resolve_active_head(chain_id)
-            if owner_run_id == requested and self._derives_from(requested, head):
-                # A read of that run, with the run also passed as the head: what the
-                # refusal below asks for. Read tools change nothing, so do it.
-                tool_note(f"active_head_run_id is this conversation's head {head}; read run {requested} "
-                          "as owner_run_id under it.")
+            owner = owner_run_id if isinstance(owner_run_id, str) else ""
+            if owner and self._in_read_scope(owner, head, chain_id=chain_id, session_id=session_id):
+                # A read of a run of this conversation, under a head that is not its own: what the
+                # refusal below would ask for. Read tools change nothing, so do it.
+                tool_note(f"active_head_run_id {requested} is not this conversation's head {head}; a read takes "
+                          f"the head from the conversation, so run {owner} was read under {head}. Reads may omit "
+                          "active_head_run_id.")
                 return head
             raise ToolVisibleError(
                 f"ACTIVE_HEAD_MISMATCH: active_head_run_id must be this conversation's current head {head}, "
-                f"not {requested}. To read a result in another run (for example a model's branch run), pass "
-                f"that run as owner_run_id and keep active_head_run_id {head}."
+                f"not {requested}, and run {owner or '(none given)'} is not one this conversation produced or "
+                f"derived from its head. To read a run of this conversation, pass it as run_id and omit "
+                "active_head_run_id."
             ) from exc
 
-    def _derives_from(self, run_id: str, head: str, *, limit: int = 20) -> bool:
-        """Whether ``run_id`` is ``head`` or was derived from it (dataset_source chain)."""
+    def _tool_read_head(self, chain_id: str, session_id: str, arguments: Mapping[str, Any]) -> str:
+        """The head a read tool uses: the one the call gives, else this managed chain session's current head.
+
+        A read changes nothing, and the head of a managed chain is the conversation's own, so a read that
+        omits it is checked exactly as if it had passed that head.
+        """
+        owner = self._tool_run_id(arguments)
+        if "active_head_run_id" in arguments:
+            return self._tool_active_head(chain_id, str(arguments["active_head_run_id"]), owner,
+                                          session_id=session_id)
+        from ..session import JsonlSessionRepository
+        from ..tools import tool_note
+
+        if Path(chain_id).name != chain_id:
+            if isinstance(owner, str) and owner:
+                return self._tool_active_head(chain_id, owner, owner, session_id=session_id)
+            from ...refusals import refuse
+
+            raise refuse(ToolVisibleError, "Supply run_id: a whole-project conversation reads a run named by its "
+                         "run_id. List the runs with next_call and pass one as run_id.",
+                         next_call={"tool_id": "list_project_datasets", "arguments": {}})
+        root = self.project_root / "workbench"
+        try:
+            session = JsonlSessionRepository(root, create=False).get_metadata(session_id)
+            chain = ChainStore(root, create=False).get(chain_id)
+        except KeyError:
+            session, chain = {}, {}
+        head = chain.get("active_head_run_id")
+        if (session.get("role") != "chain" or session.get("chain_id") != chain_id
+                or chain.get("chain_id") != chain_id or chain.get("agent_session_id") != session_id
+                or chain.get("status") != "active" or not isinstance(head, str) or not head):
+            raise ToolVisibleError("Supply active_head_run_id: this conversation has no managed chain head to use.")
+        tool_note(f"Used this conversation's head {head} as active_head_run_id.")
+        return self._tool_active_head(chain_id, head, owner, session_id=session_id)
+
+    def _in_read_scope(self, run_id: str, head: str, *, chain_id: str, session_id: str | None) -> bool:
+        """Whether ``run_id`` is of this conversation's lineage, decided by the records, not by the head.
+
+        In scope: the head, a run an operation of this chain (and session, when known) names as its
+        target, branch or produced run, and any run derived from one of those (dataset_source chain).
+        A multi-step run's model branches and a fork's child run open new runs while the head stays,
+        and reading them is reading this conversation's own results.
+        """
+        roots = {head}
+        if self._derives_from(run_id, roots):
+            return True
+        from ..operations import OperationRecordStore
+
+        try:
+            records = OperationRecordStore(self.project_root / "workbench", create=False).list_records()
+        except (OSError, ValueError, KeyError):
+            records = []
+        for record in records:
+            if record.chain_id == chain_id and (session_id is None or record.agent_session_id == session_id):
+                roots |= _runs_named_by([record.target, record.execution, record.outputs])
+        return self._derives_from(run_id, roots)
+
+    def _derives_from(self, run_id: str, head: str | set[str], *, limit: int = 20) -> bool:
+        """Whether ``run_id`` is ``head`` (or one of a set of runs) or was derived from it (dataset_source chain)."""
+        heads = {head} if isinstance(head, str) else set(head)
         current = run_id
         for _ in range(limit):
-            if current == head:
+            if current in heads:
                 return True
             try:
                 manifest = read_context_run_manifest(self.project_root / "runs" / current)
@@ -135,12 +269,7 @@ class NodeToolsMixin:
         self,
         request: InspectNodeContextRequest,
     ) -> dict[str, Any]:
-        canonical, node, manifest = self._read_node_snapshot(
-            request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
-        )
+        canonical, node, manifest = self._read_node_snapshot(request)
         return {
             **canonical,
             "node": _bounded_node(node),
@@ -161,104 +290,22 @@ class NodeToolsMixin:
         request: InspectOperationContractRequest,
         *,
         operation_registry: OperationRegistry,
+        include_data_schema: bool = False,
     ) -> dict[str, Any]:
         """Return the registry identity plus the lineage-owned node contract."""
 
-        operation = operation_registry.require(
-            request.operation_id,
-            request.operation_version,
-        )
-        # Registry definitions also exist for workflow children so the
-        # dispatcher can validate and execute them. They are not independent
-        # Agent proposal surfaces: inspecting one against a model node would
-        # otherwise (incorrectly) return that node's OLS/Rerun contract.
-        # Return a bounded correction that preserves the parent workflow's
-        # one-confirmation authorization boundary.
         from ..workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
-        if (
-            request.operation_id in WORKFLOW_STEP_SPEC_CONTRACTS
-            and not operation.natural_language_enabled
-        ):
+        operation = operation_registry.require(request.operation_id, request.operation_version)
+        if request.operation_id in WORKFLOW_STEP_SPEC_CONTRACTS and not operation.natural_language_enabled:
             raise OperationContractUnavailableError(
                 f"{request.operation_id}@{request.operation_version} is a workflow step, "
                 "not a top-level proposal contract. Inspect operation.multi_step@v1 "
                 "and declare this step in changes.steps."
             )
-        canonical, node, manifest = self._read_node_snapshot(
-            request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
-        )
-        if operation.contract_owner == "operation_registry" and operation.editable_schema:
-            # The operation does not act on one node's editable surface, so no
-            # lineage pack can answer for it — this definition is the contract.
-            # Without this an Agent asked to compose a workflow could not read
-            # the shape of the very operation it was told to propose, and spent
-            # its whole step budget guessing.
-            contract_payload = {
-                "op_type": operation.operation_id,
-                "schema_id": f"{operation.operation_id}@{operation.operation_version}",
-                "editable_schema": operation.editable_schema,
-                "contract_owner": "operation_registry",
-            }
-            if operation.vocabulary_builder is not None:
-                contract_payload["step_vocabulary"] = _step_vocabulary_view(
-                    operation.vocabulary_builder(), request.step_operation_ids
-                )
-        else:
-            contract = resolve_operation_contract(stage=node.get("stage"), manifest=manifest)
-            if contract is not None:
-                contract_payload = {
-                    "op_type": contract.op_type,
-                    "schema_id": contract.schema_id,
-                    "editable_schema": contract.editable_schema,
-                }
-                if request.operation_id == "model.rerun":
-                    contract_payload.update(_rerun_contract_view(contract.editable_schema, operation))
-                    contract_payload["option_vocabulary_family"] = contract.op_type
-                # A pack whose whole option surface is a single `model_options` JSON
-                # control tells the Agent nothing about what may go inside it. Where
-                # the pack publishes a vocabulary, attach it so a proposal can be
-                # written against real field names, closed value sets, and server
-                # caps instead of guesses.
-                vocabulary = build_option_vocabulary(contract.op_type)
-                if vocabulary is not None:
-                    contract_payload["option_vocabulary"] = vocabulary
-            elif "data_node" in operation.scope_requirements and operation.editable_schema:
-                # Data operations have no per-node lineage contract: `resolve_
-                # operation_contract` answers for model nodes only, and a cast's
-                # editable shape is identical on every dataset node. The registry is
-                # the contract owner here, so say so rather than raising — an Agent
-                # allowed to propose an operation must be able to read its contract.
-                #
-                # Narrow on purpose: model.rerun's registry schema is a permissive
-                # `additionalProperties` passthrough, so falling back to it when the
-                # lineage contract is missing would claim "anything goes", which is
-                # worse than failing closed.
-                contract_payload = {
-                    "op_type": operation.operation_id,
-                    "schema_id": f"{operation.operation_id}@{operation.operation_version}",
-                    "editable_schema": operation.editable_schema,
-                    "contract_owner": "operation_registry",
-                }
-            else:
-                # Step-5 asked for model.rerun's contract on stage:cleaned and read only
-                # "no contract", twice (free-route round, 2026-10-23); say where it applies.
-                from ...services.rerun_service import editable_rerun_nodes
-                try:
-                    editable = editable_rerun_nodes(self.project_root, request.owner_run_id)
-                except Exception:
-                    editable = []
-                where = (f" It edits a model node; in run {request.owner_run_id} pass op_node_id "
-                         + " or ".join(editable) + ".") if editable else ""
-                raise OperationContractUnavailableError(
-                    f"no contract for {request.operation_id}@{request.operation_version} on "
-                    f"{request.op_node_id} ({node.get('stage')}).{where}"
-                )
-
-        return {
+        canonical, node, manifest = self._read_node_snapshot(request)
+        contract_payload = self._editable_contract(request, operation, node.get("stage"), manifest)
+        result = {
             **canonical,
             "target_type": node.get("stage"),
             "operation": {
@@ -270,70 +317,67 @@ class NodeToolsMixin:
             "contract": contract_payload,
             "node": _bounded_node(node),
         }
+        if include_data_schema:
+            from .registration import inspected_address
+            from .tool_specs import DATA_SCHEMA_BUDGET
+            from ..tools import _json_size
 
-    def precheck_model_options_patch(
-        self,
-        *,
-        owner_run_id: str,
-        patch: dict[str, Any],
-        model_type: str | None = None,
-    ) -> None:
-        """Raise the owning pack's structured error if the patch cannot execute.
+            view = self._schema_at_snapshot(request, canonical, node, tabular=True)
+            if _json_size({**view, "inspected_address": inspected_address(view)}) <= DATA_SCHEMA_BUDGET:
+                result["data_schema"] = view["data_schema"]
+                if view.get("omitted_sections"):
+                    result["schema_omitted_sections"] = view["omitted_sections"]
+            else:
+                result["data_schema"] = {"available": False, "reason": "Schema exceeds the read budget. "
+                                           "Use inspect_data_schema for a bounded view."}
+        return result
 
-        ``model_type`` is the proposal's own model_type change, applied with
-        the patch exactly as the rerun service will apply it.
+    def _editable_contract(self, request, operation, stage, manifest):
+        if operation.contract_owner == "operation_registry" and operation.editable_schema:
+            view = _registry_contract(operation)
+            if (builder := operation.vocabulary_builder) is not None:
+                from ..workflow_contracts import workflow_step_vocabulary
 
-        Silent when the node's pack declares no validator, or when the node's
-        current contract cannot be resolved — refusing a patch on the basis of
-        evidence we do not have would be worse than letting execution judge it.
-        """
+                requested = request.step_operation_ids
+                vocabulary = (workflow_step_vocabulary(detailed_steps=requested)
+                              if builder is workflow_step_vocabulary else builder())
+                view["step_vocabulary"] = _step_vocabulary_view(vocabulary, requested)
+            return view
 
-        run_root = self.project_root / "runs" / owner_run_id
-        try:
-            run_inputs = read_run_inputs(run_root)
-        except (FileNotFoundError, OSError, TypeError, ValueError):
-            run_inputs = {}
-        try:
-            manifest = read_context_run_manifest(run_root)
-        except (FileNotFoundError, OSError, TypeError, ValueError):
-            manifest = {}
-        if not isinstance(manifest, dict):
-            manifest = {}
-        contract = resolve_operation_contract(stage="model", manifest=manifest)
+        catalog = RerunCatalog()
+        contract = resolve_operation_contract(stage=stage, manifest=manifest, catalog=catalog)
         if contract is not None:
-            artifacts, _metadata = _read_time_series_artifacts(run_root)
-            current = artifacts.get("ts.analysis_contract")
-            if not isinstance(current, dict):
-                current = _analysis_contract_from_run_inputs(run_inputs)
-            if isinstance(current, dict):
-                # A server-persisted analysis contract is more authoritative
-                # than a legacy form's model_type.  This matters for reruns
-                # whose historical form predates the selected model pack.
-                validate_model_options_patch(
-                    contract.op_type,
-                    current_contract=current,
-                    patch=patch,
-                )
-                return
+            view = {"op_type": contract.op_type, "schema_id": contract.schema_id,
+                    "editable_schema": contract.editable_schema}
+            if request.operation_id == "model.rerun":
+                view.update(_rerun_contract_view(contract.editable_schema, operation, catalog))
+                view["option_vocabulary_family"] = contract.op_type
+            vocabulary = build_option_vocabulary(contract.op_type)
+            if vocabulary is not None:
+                view["option_vocabulary"] = vocabulary
+            return view
+        if operation.targets_run and operation.editable_schema:
+            from ...services.rerun_service import run_record_node
 
-        source_form = run_inputs.get("form") if isinstance(run_inputs, dict) else None
-        if not isinstance(source_form, dict):
-            return
-        from ...model_options import ModelOptionsError
-        from ...services.run_service import merge_form_overrides
+            record_node = run_record_node(self.project_root, request.owner_run_id)
+            if record_node is None:
+                from ..operation_handlers.proposal_arguments import run_without_model_message
+
+                raise OperationContractUnavailableError(run_without_model_message(request.operation_id, request.owner_run_id))
+            return {"recorded_from": record_node, **_registry_contract(operation), "applies_to": "the whole run"}
+        if "data_node" in operation.scope_requirements and operation.editable_schema:
+            return _registry_contract(operation)
+        from ...services.rerun_service import editable_rerun_nodes
 
         try:
-            # This is the same pure merge/bind path the rerun service uses
-            # before allocating a child run.  It validates any model pack
-            # whose current form is the authoritative contract source.
-            merge_form_overrides(
-                source_form,
-                {"model_options": dict(patch), **({"model_type": model_type} if model_type else {})},
-            )
-        except ModelOptionsError as exc:
-            error = ContractError(str(exc))
-            error.code = exc.code  # type: ignore[attr-defined]
-            raise error from exc
+            editable = editable_rerun_nodes(self.project_root, request.owner_run_id)
+        except Exception:
+            editable = []
+        where = (f" It edits a model node; in run {request.owner_run_id} pass node_id "
+                 + " or ".join(editable) + ".") if editable else ""
+        raise OperationContractUnavailableError(
+            f"no contract for {request.operation_id}@{request.operation_version} on {request.op_node_id} ({stage}).{where}"
+        )
 
     def inspect_diagnostics(
         self,
@@ -341,13 +385,11 @@ class NodeToolsMixin:
     ) -> dict[str, Any]:
         """Return a bounded, read-only view of the existing diagnostic preview."""
 
-        canonical, node, manifest = self._read_node_snapshot(
-            request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
-        )
+        canonical, node, manifest = self._read_node_snapshot(request)
         run_root = self.project_root / "runs" / request.owner_run_id
+        if manifest.get("status") in UNPUBLISHED_RUN_STATUSES:
+            diagnostics, omitted = _bounded_diagnostics(build_diagnostic_summary_preview(run_root, manifest, []))
+            return {**canonical, "node": _bounded_node(node), "diagnostics": diagnostics, "omitted_sections": omitted}
         persisted = []
         registered = has_context_artifact_index(run_root)
         if registered:
@@ -382,7 +424,13 @@ class NodeToolsMixin:
                     value = {"model_id": model_id, "source": {"run_id": request.owner_run_id, "artifact_id": artifact_id},
                              "status": "unavailable", "reason": "Registered diagnostic exceeds the bounded read limit or could not be verified for this model; use explicit artifact inspection."}
                     payload = artifact.payload if artifact is not None else None
-                    if (artifact is not None and artifact.artifact_type == kind and isinstance(payload, dict)
+                    if (kind == "analysis_completion_evidence" and isinstance(payload, dict)
+                            and models[0].get("model_type") == "iv_2sls" and "contract" in payload):
+                        iv = selected_iv_diagnostics(run_root, model_id, model=model, companion=artifact)
+                        if iv["status"] == "available":
+                            value.update(status="available", source=iv["source"], summary={"iv": iv})
+                            value.pop("reason")
+                    elif (artifact is not None and artifact.artifact_type == kind and isinstance(payload, dict)
                             and payload.get("model_id") == model_id
                             and (kind != "analysis_completion_evidence" or payload.get("model_payload_sha256") == model_sha)):
                         value.update(status="available", source={**value["source"], "sha256": artifact.sha256},
@@ -419,27 +467,23 @@ class NodeToolsMixin:
         effective sample size from a rounded design effect would produce a figure
         that reads as authoritative and disagrees with the result panel.
         """
-        canonical, node, _manifest = self._read_node_snapshot(
-            request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
-        )
+        canonical, node, _manifest = self._read_node_snapshot(request)
         run_root = self.project_root / "runs" / request.owner_run_id
 
-        def _read(relative: str, key: str) -> list[dict[str, Any]]:
+        def _read(relative: str, key: str) -> tuple[list[dict[str, Any]], int]:
             path = run_root / relative
             if not path.exists():
-                return []
+                return [], 0
             try:
                 payload = read_json(path)
             except (OSError, ValueError):
-                return []
+                return [], 0
             entries = payload.get(key) or []
             # Bounded like every other agent-facing projection: a questionnaire
             # can raise a finding per column, and the whole list would crowd out
             # the rest of the context.
-            return [dict(entry) for entry in entries[:12]]
+            shown, omitted = head(entries, 12)
+            return [dict(entry) for entry in shown], omitted
 
         from ...measurement import split_proposable
 
@@ -447,15 +491,18 @@ class NodeToolsMixin:
         # whose value labels evidence a declaration from the ones that merely
         # share a shape with them. Batching the second kind into a proposal is a
         # guess the user cannot see afterwards.
-        proposable, uncertain = split_proposable(
-            _read("measurement/advisory.json", "entries")
-        )
+        advisories, advisories_omitted = _read("measurement/advisory.json", "entries")
+        proposable, uncertain = split_proposable(advisories)
+        findings, findings_omitted = _read("measurement/design_precheck.json", "findings")
         return {
             **canonical,
             "node": _bounded_node(node),
             "measurement_advisories": proposable,
             "measurement_uncertain": uncertain,
-            "design_findings": _read("measurement/design_precheck.json", "findings"),
+            **_cleaning_evidence(run_root),
+            **({"measurement_entries_omitted": advisories_omitted} if advisories_omitted else {}),
+            "design_findings": findings,
+            **({"design_findings_omitted": findings_omitted} if findings_omitted else {}),
             "note": (
                 "Computed by the engine. Quote these figures rather than deriving "
                 "your own, and raise them as questions, not conclusions."
@@ -474,12 +521,7 @@ class NodeToolsMixin:
         concludes the tests were never run.
         """
 
-        canonical, node, _manifest = self._read_node_snapshot(
-            request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
-        )
+        canonical, node, _manifest = self._read_node_snapshot(request)
         run_root = self.project_root / "runs" / request.owner_run_id
         return {
             **canonical,
@@ -493,18 +535,18 @@ class NodeToolsMixin:
     ) -> dict[str, Any]:
         """Return bounded result facts without exposing raw model result payloads."""
 
-        canonical, node, manifest = self._read_node_snapshot(
-            request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
-        )
+        canonical, node, manifest = self._read_node_snapshot(request)
         run_root = self.project_root / "runs" / request.owner_run_id
+        if (status := manifest.get("status")) in UNPUBLISHED_RUN_STATUSES:
+            return {**canonical, "node": _bounded_node(node), "omitted_sections": ["raw_model_results"],
+                    "result_summary": {"available": False, "summary_status": preview_status(status),
+                                       "run_lifecycle_status": status, "persisted_models": [], "coefficient_rows": []}}
         model_results = read_model_results(run_root)
-        preview = build_diagnostic_summary_preview(run_root, manifest, model_results)
-        summary, summary_status = _read_diagnostic_summary(run_root)
+        source = read_diagnostic_summary(run_root)
+        preview = build_diagnostic_summary_preview(run_root, manifest, model_results, source)
+        summary, summary_status = source
         # Include the exact published LMM estimand, beyond the rounded rows.
-        comparison_models = [*model_results, *_lmm_published_results(run_root)]
+        comparison_models = project_published_coefficients(run_root, model_results)
         node_id = node.get("id", "")
         model_id = node_id.removeprefix("model:") if node_id.startswith("model:") else None
         selected = next(
@@ -541,6 +583,8 @@ class NodeToolsMixin:
             provenance = engine_provenance(selected) if selected is not None else None
             if provenance is not None:
                 result_summary = {"engine_provenance": {"model_id": model_id, **provenance}, **result_summary}
+            if selected is not None and selected.get("model_type") == "iv_2sls":
+                result_summary = {"iv_diagnostics": selected_iv_diagnostics(run_root, model_id), **result_summary}
             result_summary = {"model_scope": scope, **result_summary}
         omitted_sections = ["raw_model_results"]
         if result_summary["coefficient_rows_omitted"]:
@@ -558,26 +602,14 @@ class NodeToolsMixin:
     ) -> dict[str, Any]:
         """Return bounded artifact availability for the canonical node target."""
 
-        canonical, node, manifest = self._read_node_snapshot(
-            request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
-        )
+        canonical, node, manifest = self._read_node_snapshot(request)
         run_root = self.project_root / "runs" / request.owner_run_id
-        artifact_manifest = _bounded_artifact_manifest(
-            build_artifact_manifest(run_root, read_model_results(run_root))
-        )
         lifecycle = str(manifest.get("status") or "completed")
-        if lifecycle in {"queued", "running"}:
-            available = False
-            preview_status = "pending"
-        elif lifecycle in {"interrupted", "cancelled"}:
-            available = False
-            preview_status = "lifecycle_unavailable"
-        else:
-            available = True
-            preview_status = "complete"
+        status = preview_status(lifecycle)
+        pending = lifecycle in UNPUBLISHED_RUN_STATUSES
+        artifact_manifest = _bounded_artifact_manifest(
+            build_artifact_manifest(run_root, None if pending else read_model_results(run_root))
+        )
         counts = {
             "sections": len(artifact_manifest),
             "expected": sum(
@@ -591,17 +623,17 @@ class NodeToolsMixin:
             **canonical,
             "node": _bounded_node(node),
             "artifact_preview": {
-                "available": available,
-                "preview_status": preview_status,
+                "available": status == "complete",
+                "preview_status": status,
                 "run_lifecycle_status": lifecycle,
                 "artifact_counts": counts,
                 "artifact_manifest": artifact_manifest,
-                "public_result_evidence": _node_public_result_evidence(
+                "public_result_evidence": [] if pending else _node_public_result_evidence(
                     self.project_root,
                     owner_run_id=request.owner_run_id,
                     op_node_id=request.op_node_id,
                 ),
-                "figure_evidence": _bounded_run_figure_evidence(
+                "figure_evidence": [] if pending else _bounded_run_figure_evidence(
                     self.project_root,
                     run_id=request.owner_run_id,
                     node=node,
@@ -610,26 +642,22 @@ class NodeToolsMixin:
             "omitted_sections": ["raw_artifact_payloads", "raw_rows", "image_pixels"],
         }
 
-    def _read_node_snapshot(
-        self,
-        *,
-        request_id: str,
-        owner_run_id: str,
-        op_node_id: str,
-        active_head_run_id: str,
-    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    def _read_node_snapshot(self, request: NodeInspection) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        owner_run_id, op_node_id = request.owner_run_id, request.op_node_id
         runs_root = self.project_root / "runs"
         try:
-            canonical = build_rerun_operation_context(
+            canonical, node = build_rerun_operation_snapshot(
                 runs_root,
-                request_id=request_id,
+                request_id=request.request_id,
                 owner_run_id=owner_run_id,
                 op_node_id=op_node_id,
-                active_head_run_id=active_head_run_id,
+                active_head_run_id=request.active_head_run_id,
             )
         except ValueError as exc:
             message = str(exc)
-            prefix = message.partition(":")[0]
+            prefix, _, field = message.partition(":")
+            if field.strip() in _PUBLISHED_FIELDS:
+                message = f"{prefix}: {_PUBLISHED_FIELDS[field.strip()]}"
             if prefix not in {
                 "invalid_operation_target",
                 "context_stale",
@@ -640,22 +668,14 @@ class NodeToolsMixin:
                 valid_ids = sorted(GraphStore(runs_root=runs_root).read(owner_run_id).nodes)
             except Exception:
                 valid_ids = []
-            targets = ", ".join(valid_ids[:24]) if valid_ids else "none"
+            targets = listed(valid_ids, 24) or "none"
             raise ToolVisibleError(
                 f"{prefix.upper()}: {message}. Valid node IDs for run "
-                f"{owner_run_id}: {targets}."
+                f"{owner_run_id}: {targets}. Use one of them exactly as node_id."
+                f"{only_node_of_kind(op_node_id, valid_ids)}"
             ) from exc
-        graph = GraphStore(runs_root=runs_root).read(owner_run_id)
-        graph_json = graph_to_json(graph)
-        node = graph_json["nodes"].get(op_node_id)
-        if not isinstance(node, dict):
-            valid_ids = ", ".join(sorted(graph_json["nodes"])[:24]) or "none"
-            raise ToolVisibleError(
-                "INVALID_OPERATION_TARGET: invalid_operation_target: op_node_id. "
-                f"Valid node IDs for run {owner_run_id}: {valid_ids}."
-            )
         manifest = _read_manifest(runs_root / owner_run_id)
-        return canonical.model_dump(), node, manifest
+        return canonical.model_dump(), node_to_json(node), manifest
 
     def _project_run_root(self, run_id: str) -> Path:
         """Resolve a project run identifier without accepting a filesystem path."""
@@ -674,28 +694,16 @@ class NodeToolsMixin:
 
 
 
-def _rerun_contract_view(editable_schema: list[dict[str, Any]], operation) -> dict[str, Any]:
-    """Project manual controls onto the actual Agent patch, without changing either executor."""
-    from ...engine.capabilities import build_capabilities
-    from ...model_options import ModelOptionsError, _resolve_model_options_handler
+def _registry_contract(operation):
+    return {"op_type": operation.operation_id, "schema_id": f"{operation.operation_id}@{operation.operation_version}",
+            "editable_schema": operation.editable_schema, "contract_owner": "operation_registry"}
 
+
+def _rerun_contract_view(editable_schema, operation, catalog):
+    """Project manual controls onto the actual Agent patch, without changing either executor."""
     branches = operation.proposal_schema["properties"]["changes"]["oneOf"]
     writable = set(branches[0]["properties"])
     legacy = set(branches[1]["properties"])
-    requirements = {}
-    for entry in build_capabilities()["model_types"]:
-        if entry["key"] == "auto":
-            continue
-        required = [field["key"] for field in entry.get("params", ()) if field.get("required")]
-        try:
-            takes_options = getattr(_resolve_model_options_handler(entry["key"]), "validate_model_options", None) is not None
-        except ModelOptionsError:
-            takes_options = False
-        requirements[entry["key"]] = {
-            "required_fields": required,
-            "not_writable_fields": [field for field in required if field not in writable],
-            "takes_model_options": takes_options,
-        }
     return {
         "editable_schema": [field for field in editable_schema if field["key"] in writable],
         "analysis_loop_editable_schema": [field for field in editable_schema if field["key"] in legacy],
@@ -703,7 +711,7 @@ def _rerun_contract_view(editable_schema: list[dict[str, Any]], operation) -> di
             "The legacy covariance/entity_col patch is only for the server-bound Analysis Loop and is "
             "never combined with model_type or any other model.rerun field. For normal OLS reruns use the model_options vocabulary."
         ),
-        "family_switch_requirements": requirements,
+        "family_switch_requirements": catalog.switch_requirements(writable),
         "family_switch_guidance": (
             "Source form fields are retained except model_options, which is owned by the target family; "
             "switching a source with nonempty options requires an explicit target-owned replacement. "
@@ -753,15 +761,36 @@ def _step_vocabulary_view(vocabulary: dict[str, Any], requested: tuple[str, ...]
                 "use (up to 12) to get their field names, types and allowed values."
             ),
         }
-    unknown = [operation_id for operation_id in requested if operation_id not in steps]
+    from ...research_orchestration import family_step_contract, family_steps
+    from ..progressive import progressive_disclosure
+    from ..workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    published = () if progressive_disclosure() else family_steps()
+    families = {operation_id: family_step_contract(operation_id) for operation_id in requested
+                if operation_id not in steps and operation_id in published}
+    unknown = [operation_id for operation_id in requested if operation_id not in steps and operation_id not in families]
+
+    if any(c.produces_model_branches for name in requested
+           if name in steps and (c := WORKFLOW_STEP_SPEC_CONTRACTS.get(name))):
+        from ...contracts.model.family import MODEL_FAMILY_CONTRACTS
+
+        shared["covariance_by_family"] = {name: list(c.genesis_covariances)
+                                          for name, c in MODEL_FAMILY_CONTRACTS.items() if c.allows_covariance}
+    from ...contracts.workflow.signature import source_bound_spec
+
+    def published_spec(operation_id):
+        spec = {key: value for key, value in steps[operation_id].items() if key not in _INTERNAL_STEP_KEYS}
+        return source_bound_spec(operation_id, spec)
+
     return {
         **shared,
         "step_operations": {
-            operation_id: {key: value for key, value in steps[operation_id].items() if key not in _INTERNAL_STEP_KEYS}
+            operation_id: published_spec(operation_id)
             for operation_id in requested
             if operation_id in steps
-        },
-        **({"unknown_step_operation_ids": unknown, "known_step_operation_ids": sorted(steps)} if unknown else {}),
+        } | families,
+        **({"unknown_step_operation_ids": unknown,
+            "known_step_operation_ids": sorted([*steps, *published])} if unknown else {}),
     }
 
 

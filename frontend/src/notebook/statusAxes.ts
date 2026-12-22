@@ -15,7 +15,7 @@ export interface Executability {
   executable: boolean;
   /** Human-readable reason, rendered next to the disabled control. */
   blockedReason: string | null;
-  /** True when the honest next step is "ask the agent to revalidate". */
+  /** True when the honest next step is to revalidate the option against the current context. */
   needsRevalidation: boolean;
 }
 
@@ -41,7 +41,7 @@ export function executability(option: NotebookOptionRevision): Executability {
       executable: false,
       needsRevalidation: true,
       blockedReason:
-        "Upstream context changed — this option must be revalidated by the agent before it can run",
+        "Upstream context changed — revalidate this option before it can run",
     };
   }
   if (option.freshness_status === "revalidating") {
@@ -120,9 +120,4 @@ export function recommendationLabel(
     default:
       return option.validation_status === "invalid" ? "Not eligible" : `Option ${option.rank}`;
   }
-}
-
-/** @deprecated Recommendation display must use recommendationLabel(option). */
-export function rankLabel(rank: number): string {
-  return `Option ${rank}`;
 }

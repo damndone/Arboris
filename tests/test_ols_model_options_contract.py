@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import pandas as pd
 
-from workbench.agent.recipes.registry import build_option_vocabulary
+from workbench.agent.recipes.registry import build_option_vocabulary, validate_model_options_patch
 from workbench.artifacts import read_json
 from workbench.engine.capabilities import build_capabilities
 from workbench.model_options import ModelOptionsError, bind_new_model_options
@@ -81,8 +81,28 @@ def test_ols_agent_vocabulary_is_bounded_to_covariance() -> None:
     ]
 
 
-def test_panel_ols_agent_vocabulary_is_published_by_the_same_owner_contract() -> None:
-    assert build_option_vocabulary("panel_ols") == build_option_vocabulary("ols")
+@pytest.mark.parametrize("family", ["panel_ols", "did"])
+def test_cluster_options_follow_the_published_owner_including_defaults(family):
+    from workbench.contracts.model.ols import PANEL_COVARIANCE_VALUES
+
+    vocabulary = build_option_vocabulary(family)
+    assert set(vocabulary["fields"]) == {"covariance", "cluster"}
+    assert vocabulary["fields"]["covariance"]["allowed_values"] == list(PANEL_COVARIANCE_VALUES)
+
+
+@pytest.mark.parametrize("family", ["panel_ols", "did"])
+@pytest.mark.parametrize("patch", [{"cluster": "region"}, {"covariance": "robust"},
+                                    {"covariance": "hac", "time_order": "year"},
+                                    {"covariance": "unadjusted", "cluster": "school"}])
+def test_patch_validation_matches_execution_owner(family, patch):
+    try:
+        target = bind_new_model_options(family, patch).payload
+    except ModelOptionsError as exc:
+        with pytest.raises(ValueError) as error:
+            validate_model_options_patch(family, current_contract={}, patch=patch)
+        assert getattr(error.value, "error_code", None) == exc.code
+    else:
+        assert validate_model_options_patch(family, current_contract={}, patch=patch) == target
 
 
 def test_ols_genesis_keeps_the_bound_agent_envelope_and_legacy_covariance_projection() -> None:

@@ -45,6 +45,7 @@ Resolve missing values with an explicit per-column strategy.
 | Field | Required | Meaning |
 |---|---|---|
 | `strategies` | yes | Per-column drop, constant, mean, median, or mode strategies. |
+| `group_by` |  | Optional grouping columns for within-group mean, median or mode. No pooled fallback. |
 
 Example, as a proposal reads it: *Missing values: fill hours with its median*
 
@@ -130,7 +131,7 @@ Subset rows and columns with closed comparison operators.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `columns` | yes | Explicit output columns. |
+| `columns` |  | Output columns, in this order; omitted keeps every column of the input table. |
 | `filters` |  | ANDed closed filters with column, op, and operator value. |
 | `equals` |  | Legacy equality map retained for compatibility. |
 | `row_indices` |  | Explicit zero-based row indices. |

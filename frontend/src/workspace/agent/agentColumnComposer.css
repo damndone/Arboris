@@ -30,6 +30,8 @@
 }
 
 .ws-composer__chip {
+  position: relative;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -46,6 +48,19 @@
   text-overflow: ellipsis;
 }
 
+.ws-composer__focus-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ws-composer__chip select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.ws-composer__chip select:disabled { cursor: default; }
+.ws-composer__chip:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ws-composer__chip:has(select:enabled):hover { background: var(--bg-pressed); }
+
 .ws-composer__dot {
   width: 6px;
   height: 6px;
@@ -55,6 +70,7 @@
 }
 
 .ws-composer textarea {
+  field-sizing: content;
   width: 100%;
   min-height: 44px;
   max-height: 200px;
@@ -80,6 +96,12 @@
   align-items: center;
   gap: var(--space-1);
   min-height: 32px;
+}
+
+.ws-composer__next {
+  font-size: var(--text-caption);
+  color: var(--label-secondary);
+  white-space: nowrap;
 }
 
 .ws-composer__spacer {

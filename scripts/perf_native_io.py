@@ -37,7 +37,7 @@ from evidence_identity import evidence_key, source_tree
 from perf_1m import (AB_ORDER, GATE_MEMORY, MEMORY_METRICS, REFERENCE_MEMORY, THRESHOLDS, baseline_noise, baseline_source_state, build_identity,
                      family_kwargs, noise_accepted, product_sources, registered_source,
                      source_identity, validate_family_manifest)
-from perf_evidence import (BASELINE, MIN_FREE_BYTES, append_record, archive_verified,
+from perf_evidence import (CANDIDATE_RELEASE, PREVIOUS_RELEASE, MIN_FREE_BYTES, append_record, archive_verified,
                            digest, finalize_active, read_records, require_space,
                            retain_worker_logs, snapshot, verify_tree_records)
 from perf_host import monitored_worker, require_idle
@@ -309,8 +309,9 @@ def driver(out, baseline):
     try:
         repos = {'A': baseline, 'B': ROOT}
         revisions = {lane: revision(repo) for lane, repo in repos.items()}
-        if revisions['A'] != BASELINE:
-            raise ValueError('baseline must be exact v1.9.0')
+        release_sha = subprocess.check_output(['git', 'rev-parse', f'{PREVIOUS_RELEASE}^{{commit}}'], cwd=ROOT, text=True).strip()
+        if revisions['A'] != release_sha:
+            raise ValueError(f'baseline must be exact {PREVIOUS_RELEASE}')
         baseline_state = baseline_source_state(baseline)
         sources = {lane: product_sources(repo) for lane, repo in repos.items()}
         builds = {lane: build_identity(repo) for lane, repo in repos.items()}
@@ -400,7 +401,7 @@ def driver(out, baseline):
                 raise ValueError(f'{label} failed; see the preserved sample')
             result['retention'] = finalize_active(
                 active, ledger=out / 'measurements.jsonl', record_id=label, metadata=result,
-                archive_dir=out / 'representatives', version='v1.9.0' if lane == 'A' else 'v1.9.1',
+                archive_dir=out / 'representatives', version=PREVIOUS_RELEASE if lane == 'A' else CANDIDATE_RELEASE,
                 case='ols-export',
             )
             destination = report['calibration'] if label in CALIBRATION else report['pairs'][lane]
@@ -424,7 +425,7 @@ def driver(out, baseline):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path)
-    parser.add_argument('--baseline-repo', type=Path, default=ROOT.parent / 'eval-v190-baseline')
+    parser.add_argument('--baseline-repo', type=Path, default=ROOT.parent / f'workbench-{PREVIOUS_RELEASE}', help='clean checkout of the previous release tag')
     parser.add_argument('--worker', nargs=2, type=Path, metavar=('ACTIVE', 'MANIFEST'), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker is not None:

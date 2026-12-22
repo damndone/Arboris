@@ -1,5 +1,6 @@
+import { expectText } from "../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { describe, it, expect } from "vitest";
 import { CSDiagnosticsCard, type CSDiagnostics } from "./CSDiagnosticsCard";
 
@@ -39,14 +40,14 @@ const diag: CSDiagnostics = {
 describe("CSDiagnosticsCard", () => {
   it("renders overall ATT and the event-study chart", () => {
     render(<CSDiagnosticsCard diagnostics={diag} />);
-    expect(screen.getByText(/2\.10/)).toBeInTheDocument();
+    expectText(/2\.10/);
     expect(screen.getByLabelText("cs-event-study-chart")).toBeInTheDocument();
   });
 
   it("renders the Callaway-Sant'Anna heading when estimator is absent", () => {
     // `diag` has no metadata.estimator → must keep the CS heading, never SA.
     render(<CSDiagnosticsCard diagnostics={diag} />);
-    expect(screen.getByText("Callaway-Sant'Anna DID")).toBeInTheDocument();
+    expectText("Callaway-Sant'Anna DID");
     expect(screen.queryByText(/Sun-Abraham/)).toBeNull();
   });
 
@@ -56,9 +57,7 @@ describe("CSDiagnosticsCard", () => {
       metadata: { ...diag.metadata, estimator: "sun_abraham" },
     };
     render(<CSDiagnosticsCard diagnostics={sa} />);
-    expect(
-      screen.getByText("Sun-Abraham (interaction-weighted) DID"),
-    ).toBeInTheDocument();
+    expectText("Sun-Abraham (interaction-weighted) DID");
     expect(screen.queryByText("Callaway-Sant'Anna DID")).toBeNull();
   });
 
@@ -68,15 +67,15 @@ describe("CSDiagnosticsCard", () => {
         diagnostics={{ available: false, error: "cs_did failed: boom" }}
       />,
     );
-    expect(screen.getByText(/unavailable/)).toBeInTheDocument();
-    expect(screen.getByText(/boom/)).toBeInTheDocument();
+    expectText(/unavailable/);
+    expectText(/boom/);
   });
 
   it("renders warning strings when warnings is non-empty", () => {
     const warned: CSDiagnostics = { ...diag,
       warnings: ["thin support in cohort 3"] };
     render(<CSDiagnosticsCard diagnostics={warned} />);
-    expect(screen.getByText(/thin support in cohort 3/)).toBeInTheDocument();
+    expectText(/thin support in cohort 3/);
   });
 
   it("renders nothing when diagnostics is undefined", () => {
@@ -94,7 +93,7 @@ describe("CSDiagnosticsCard", () => {
     expect(() =>
       render(<CSDiagnosticsCard diagnostics={partial} />),
     ).not.toThrow();
-    expect(screen.getByText(/Incomplete result/)).toBeInTheDocument();
+    expectText(/Incomplete result/);
   });
 
   it("renders both rm and sd panels when both tracks are ok", () => {
@@ -342,11 +341,11 @@ describe("CSDiagnosticsCard", () => {
     expect(
       screen.getByLabelText("cs-honest-did-rm-degraded"),
     ).toBeInTheDocument();
-    expect(screen.getByText(/rm solver did not converge/)).toBeInTheDocument();
+    expectText(/rm solver did not converge/);
     expect(
       screen.getByLabelText("cs-honest-did-sd-degraded"),
     ).toBeInTheDocument();
-    expect(screen.getByText(/sd FLCI returned non-finite/)).toBeInTheDocument();
+    expectText(/sd FLCI returned non-finite/);
     // panel wrapper still present
     expect(screen.getByLabelText("cs-honest-did-panel")).toBeInTheDocument();
     // no ok sub-panels
@@ -368,6 +367,6 @@ describe("CSDiagnosticsCard", () => {
           estimate: [], se: [], pointwise_ci: [], uniform_band: [] } } };
     render(<CSDiagnosticsCard diagnostics={noEs} />);
     expect(screen.queryByLabelText("cs-event-study-chart")).toBeNull();
-    expect(screen.getByText(/Event study unavailable/)).toBeInTheDocument();
+    expectText(/Event study unavailable/);
   });
 });

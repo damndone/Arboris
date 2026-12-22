@@ -501,4 +501,5 @@ def test_manova_has_no_formula_argument_or_agent_registration():
     operations_source = Path("backend/workbench/agent/operations.py").read_text()
     orchestrator_source = Path("backend/workbench/agent/orchestrator.py").read_text()
     assert "multivariate.manova" not in operations_source
+    assert "multivariate.manova" not in Path("backend/workbench/services/operation_registry.py").read_text()
     assert "multivariate.manova" not in orchestrator_source

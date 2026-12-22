@@ -155,9 +155,7 @@ def _finite_float(value: Any, name: str) -> float:
     return converted
 
 
-def fit_cramers_v(table: Any, *, correction: bool) -> dict[str, Any]:
-    """Fit Pearson's chi-square test and Cramér's V for a count table."""
-
+def prepare_cramers_v(table, *, correction):
     _require_bool(correction, "correction")
     values, _, n_rows, n_columns, sample_size = _validate_count_table(table)
     _validate_positive_sample_and_margins(
@@ -168,7 +166,13 @@ def fit_cramers_v(table: Any, *, correction: bool) -> dict[str, Any]:
             "CATEGORICAL_UNSUPPORTED_CORRECTION",
             "Yates correction is declared only for a 2x2 table; refusing to ignore it",
         )
+    return values, n_rows, n_columns, sample_size
 
+
+def fit_cramers_v(table: Any, *, correction: bool) -> dict[str, Any]:
+    """Fit Pearson's chi-square test and Cramér's V for a count table."""
+
+    values, n_rows, n_columns, sample_size = prepare_cramers_v(table, correction=correction)
     try:
         result = chi2_contingency(values, correction=correction)
     except (ValueError, ZeroDivisionError, FloatingPointError) as exc:
@@ -214,11 +218,7 @@ def fit_cramers_v(table: Any, *, correction: bool) -> dict[str, Any]:
     )
 
 
-def fit_mcnemar(
-    table: Any, *, exact: bool, correction: bool
-) -> dict[str, Any]:
-    """Fit an explicitly selected exact or asymptotic McNemar test."""
-
+def prepare_mcnemar(table, *, exact, correction):
     _require_bool(exact, "exact")
     _require_bool(correction, "correction")
     values, exact_table, _, _, sample_size = _validate_count_table(
@@ -241,7 +241,15 @@ def fit_mcnemar(
             "CATEGORICAL_UNSUPPORTED_CORRECTION",
             "statsmodels exact McNemar does not apply continuity correction",
         )
+    return exact_table, sample_size, b, c, discordant_total
 
+
+def fit_mcnemar(
+    table: Any, *, exact: bool, correction: bool
+) -> dict[str, Any]:
+    """Fit an explicitly selected exact or asymptotic McNemar test."""
+
+    exact_table, sample_size, b, c, discordant_total = prepare_mcnemar(table, exact=exact, correction=correction)
     try:
         result = mcnemar(
             np.asarray(exact_table, dtype=np.int64),

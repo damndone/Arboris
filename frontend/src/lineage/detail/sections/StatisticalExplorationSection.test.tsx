@@ -1,3 +1,7 @@
+import {
+  clickButton, clickByTestId, expectButton, expectContent,
+  expectTestId, findByTestId, getByTestId, queryByTestId,
+} from "../../../fixtures/testControls";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StatisticalExplorationSection } from "./StatisticalExplorationSection";
@@ -92,27 +96,27 @@ describe("StatisticalExplorationSection", () => {
   it("supports multiple typed filters combined with AND before preview and confirm", async () => {
     render(<StatisticalExplorationSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-section")).toBeInTheDocument());
-    expect(screen.getByTestId("statistical-exploration-source")).toHaveTextContent("source_data");
+    await waitFor(() => expectTestId("statistical-exploration-section"));
+    expectContent("statistical-exploration-source", "source_data");
 
-    fireEvent.click(screen.getByTestId("statistical-exploration-add-filter"));
-    fireEvent.click(screen.getByTestId("statistical-exploration-add-filter"));
-    fireEvent.change(screen.getByTestId("statistical-filter-column-0"), { target: { value: "year" } });
-    fireEvent.change(screen.getByTestId("statistical-filter-value-0"), { target: { value: "1998" } });
-    fireEvent.change(screen.getByTestId("statistical-filter-column-1"), { target: { value: "middle" } });
-    fireEvent.change(screen.getByTestId("statistical-filter-value-1"), { target: { value: "0" } });
+    clickByTestId("statistical-exploration-add-filter");
+    clickByTestId("statistical-exploration-add-filter");
+    fireEvent.change(getByTestId("statistical-filter-column-0"), { target: { value: "year" } });
+    fireEvent.change(getByTestId("statistical-filter-value-0"), { target: { value: "1998" } });
+    fireEvent.change(getByTestId("statistical-filter-column-1"), { target: { value: "middle" } });
+    fireEvent.change(getByTestId("statistical-filter-value-1"), { target: { value: "0" } });
 
-    fireEvent.click(screen.getByTestId("statistical-exploration-preview"));
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-result")).toBeInTheDocument());
+    clickByTestId("statistical-exploration-preview");
+    await waitFor(() => expectTestId("statistical-exploration-result"));
     const request = previewMock.mock.calls[0][1] as { filters: Array<{ column: string; value: number }> };
     expect(request.filters).toEqual([
       { column: "year", operator: "eq", value: 1998 },
       { column: "middle", operator: "eq", value: 0 },
     ]);
-    expect(screen.getByTestId("statistical-exploration-result")).toHaveTextContent("Rows after filters: 2");
+    expectContent("statistical-exploration-result", "Rows after filters: 2");
 
-    fireEvent.click(screen.getByTestId("statistical-exploration-confirm"));
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-complete")).toBeInTheDocument());
+    clickByTestId("statistical-exploration-confirm");
+    await waitFor(() => expectTestId("statistical-exploration-complete"));
     expect(confirmMock).toHaveBeenCalledWith("/tmp/project", expect.objectContaining({
       preview_fingerprint: "fp-1",
     }));
@@ -120,26 +124,26 @@ describe("StatisticalExplorationSection", () => {
 
   it("does not render for a model node", () => {
     render(<StatisticalExplorationSection node={{ ...node(), kind: "model" }} />);
-    expect(screen.queryByTestId("statistical-exploration-section")).not.toBeInTheDocument();
+    expect(queryByTestId("statistical-exploration-section")).not.toBeInTheDocument();
   });
 
   it("creates a reviewable OLS Draft without running a model", async () => {
     render(<StatisticalExplorationSection node={node()} />);
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-section")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("statistical-exploration-preview"));
-    await waitFor(() => expect(screen.getByTestId("statistical-ols-context")).toBeInTheDocument());
-    expect(screen.getByTestId("statistical-ols-predictors")).toHaveClass("statistical-ols-predictors-grid");
-    expect(screen.getByTestId("statistical-ols-predictor-pfl").parentElement).toHaveClass("statistical-ols-predictor-option");
-    fireEvent.change(screen.getByTestId("statistical-ols-outcome"), { target: { value: "bdsnew" } });
-    fireEvent.click(screen.getByTestId("statistical-ols-predictor-pfl"));
-    fireEvent.click(screen.getByTestId("statistical-ols-context-submit"));
-    await waitFor(() => expect(screen.getByTestId("statistical-ols-context-link")).toBeInTheDocument());
+    await waitFor(() => expectTestId("statistical-exploration-section"));
+    clickByTestId("statistical-exploration-preview");
+    await waitFor(() => expectTestId("statistical-ols-context"));
+    expect(getByTestId("statistical-ols-predictors")).toHaveClass("statistical-ols-predictors-grid");
+    expect(getByTestId("statistical-ols-predictor-pfl").parentElement).toHaveClass("statistical-ols-predictor-option");
+    fireEvent.change(getByTestId("statistical-ols-outcome"), { target: { value: "bdsnew" } });
+    clickByTestId("statistical-ols-predictor-pfl");
+    clickByTestId("statistical-ols-context-submit");
+    await waitFor(() => expectTestId("statistical-ols-context-link"));
     expect(olsMock).toHaveBeenCalledWith("/tmp/project", expect.objectContaining({
       outcome_column: "bdsnew",
       predictor_columns: ["pfl"],
       preview_fingerprint: "fp-1",
     }));
-    expect(screen.getByTestId("statistical-ols-context-link")).toHaveAttribute(
+    expect(getByTestId("statistical-ols-context-link")).toHaveAttribute(
       "href",
       "/pipeline-drafts/draft_ols_1?project_root=%2Ftmp%2Fproject",
     );
@@ -147,11 +151,11 @@ describe("StatisticalExplorationSection", () => {
 
   it("builds a typed year-wise summarize request without code", async () => {
     render(<StatisticalExplorationSection node={node()} />);
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-section")).toBeInTheDocument());
-    fireEvent.change(screen.getByTestId("statistical-exploration-group-by"), { target: { value: "year" } });
-    fireEvent.change(screen.getByTestId("statistical-exploration-group-values"), { target: { value: "1998, 2002, 2006, 2010, 2014, 2016" } });
-    fireEvent.click(screen.getByTestId("statistical-exploration-preview"));
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-result")).toBeInTheDocument());
+    await waitFor(() => expectTestId("statistical-exploration-section"));
+    fireEvent.change(getByTestId("statistical-exploration-group-by"), { target: { value: "year" } });
+    fireEvent.change(getByTestId("statistical-exploration-group-values"), { target: { value: "1998, 2002, 2006, 2010, 2014, 2016" } });
+    clickByTestId("statistical-exploration-preview");
+    await waitFor(() => expectTestId("statistical-exploration-result"));
     const request = previewMock.mock.calls[previewMock.mock.calls.length - 1]?.[1] as { options: { group_by: string; group_values: number[] } };
     expect(request.options).toEqual({
       group_by: "year",
@@ -161,14 +165,14 @@ describe("StatisticalExplorationSection", () => {
 
   it("passes compact picker changes into the typed preview request", async () => {
     render(<StatisticalExplorationSection node={node()} />);
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-section")).toBeInTheDocument());
+    await waitFor(() => expectTestId("statistical-exploration-section"));
 
-    fireEvent.click(screen.getByRole("button", { name: /4 variables selected/i }));
+    clickButton(/4 variables selected/i);
     fireEvent.click(screen.getByRole("checkbox", { name: "pfl" }));
-    expect(screen.getByRole("button", { name: /3 variables selected/i })).toBeInTheDocument();
+    expectButton(/3 variables selected/i);
 
-    fireEvent.click(screen.getByTestId("statistical-exploration-preview"));
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-result")).toBeInTheDocument());
+    clickByTestId("statistical-exploration-preview");
+    await waitFor(() => expectTestId("statistical-exploration-result"));
     const request = previewMock.mock.calls[previewMock.mock.calls.length - 1]?.[1] as { selected_columns: string[] };
     expect(request.selected_columns).toEqual(["year", "middle", "bdsnew"]);
   });
@@ -194,29 +198,29 @@ describe("StatisticalExplorationSection", () => {
       },
     });
     render(<StatisticalExplorationSection node={node()} />);
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-section")).toBeInTheDocument());
-    fireEvent.change(screen.getByTestId("statistical-exploration-group-by"), { target: { value: "year" } });
-    fireEvent.change(screen.getByTestId("statistical-exploration-group-values"), { target: { value: "1998" } });
-    fireEvent.click(screen.getByTestId("statistical-exploration-preview"));
-    const result = await screen.findByTestId("statistical-exploration-result");
+    await waitFor(() => expectTestId("statistical-exploration-section"));
+    fireEvent.change(getByTestId("statistical-exploration-group-by"), { target: { value: "year" } });
+    fireEvent.change(getByTestId("statistical-exploration-group-values"), { target: { value: "1998" } });
+    clickByTestId("statistical-exploration-preview");
+    const result = await findByTestId("statistical-exploration-result");
     expect(result).toHaveTextContent("1 group");
     expect(result).not.toHaveTextContent("bdsnew");
-    expect(screen.queryByTestId("statistical-exploration-group-0")).not.toBeInTheDocument();
+    expect(queryByTestId("statistical-exploration-group-0")).not.toBeInTheDocument();
   });
 
   it("sends the chosen standard errors with the OLS handoff", async () => {
     // The genesis Draft carries no editable_schema, so this select is the only
     // place on the whole path where the covariance can be chosen at all.
     render(<StatisticalExplorationSection node={node()} />);
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-section")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("statistical-exploration-preview"));
-    await waitFor(() => expect(screen.getByTestId("statistical-ols-context")).toBeInTheDocument());
-    fireEvent.change(screen.getByTestId("statistical-ols-outcome"), { target: { value: "bdsnew" } });
-    fireEvent.click(screen.getByTestId("statistical-ols-predictor-pfl"));
-    fireEvent.change(screen.getByTestId("statistical-ols-covariance"), { target: { value: "unadjusted" } });
-    fireEvent.click(screen.getByTestId("statistical-ols-context-submit"));
+    await waitFor(() => expectTestId("statistical-exploration-section"));
+    clickByTestId("statistical-exploration-preview");
+    await waitFor(() => expectTestId("statistical-ols-context"));
+    fireEvent.change(getByTestId("statistical-ols-outcome"), { target: { value: "bdsnew" } });
+    clickByTestId("statistical-ols-predictor-pfl");
+    fireEvent.change(getByTestId("statistical-ols-covariance"), { target: { value: "unadjusted" } });
+    clickByTestId("statistical-ols-context-submit");
 
-    await waitFor(() => expect(screen.getByTestId("statistical-ols-context-link")).toBeInTheDocument());
+    await waitFor(() => expectTestId("statistical-ols-context-link"));
     expect(olsMock).toHaveBeenCalledWith(
       "/tmp/project",
       expect.objectContaining({ covariance: "unadjusted" }),
@@ -237,13 +241,13 @@ describe("StatisticalExplorationSection", () => {
       ],
     });
     render(<StatisticalExplorationSection node={node()} />);
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-section")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("statistical-exploration-add-filter"));
-    fireEvent.change(screen.getByTestId("statistical-filter-column-0"), { target: { value: "small_school" } });
-    fireEvent.change(screen.getByTestId("statistical-filter-value-0"), { target: { value: "true" } });
-    fireEvent.click(screen.getByTestId("statistical-exploration-preview"));
+    await waitFor(() => expectTestId("statistical-exploration-section"));
+    clickByTestId("statistical-exploration-add-filter");
+    fireEvent.change(getByTestId("statistical-filter-column-0"), { target: { value: "small_school" } });
+    fireEvent.change(getByTestId("statistical-filter-value-0"), { target: { value: "true" } });
+    clickByTestId("statistical-exploration-preview");
 
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-result")).toBeInTheDocument());
+    await waitFor(() => expectTestId("statistical-exploration-result"));
     const request = previewMock.mock.calls[previewMock.mock.calls.length - 1]?.[1] as {
       filters: Array<{ value: unknown }>;
     };
@@ -269,12 +273,12 @@ describe("StatisticalExplorationSection", () => {
       },
     });
     render(<StatisticalExplorationSection node={node()} />);
-    await waitFor(() => expect(screen.getByTestId("statistical-exploration-section")).toBeInTheDocument());
-    fireEvent.change(screen.getByTestId("statistical-exploration-group-by"), { target: { value: "year" } });
-    fireEvent.change(screen.getByTestId("statistical-exploration-group-values"), { target: { value: "1998, 2061" } });
-    fireEvent.click(screen.getByTestId("statistical-exploration-preview"));
+    await waitFor(() => expectTestId("statistical-exploration-section"));
+    fireEvent.change(getByTestId("statistical-exploration-group-by"), { target: { value: "year" } });
+    fireEvent.change(getByTestId("statistical-exploration-group-values"), { target: { value: "1998, 2061" } });
+    clickByTestId("statistical-exploration-preview");
 
-    const warning = await screen.findByTestId("statistical-exploration-empty-groups");
+    const warning = await findByTestId("statistical-exploration-empty-groups");
     expect(warning).toHaveTextContent("2061");
   });
 });

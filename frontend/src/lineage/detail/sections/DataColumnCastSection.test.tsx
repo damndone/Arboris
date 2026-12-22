@@ -1,4 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  changeField, clickByTestId, expectContent, expectNoTestId,
+  expectTestId, findByTestId, getByTestId,
+} from "../../../fixtures/testControls";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DataColumnCastSection } from "./DataColumnCastSection";
 import type { GraphViewNode } from "../../api/graphViewTypes";
@@ -194,16 +198,14 @@ describe("DataColumnCastSection", () => {
     render(<DataColumnCastSection node={child} />);
 
     await waitFor(() =>
-      expect(screen.getByTestId("data-cast-provenance-diff")).toBeInTheDocument(),
+      expectTestId("data-cast-provenance-diff"),
     );
-    const diff = screen.getByTestId("data-cast-provenance-diff");
+    const diff = getByTestId("data-cast-provenance-diff");
     expect(diff).toHaveTextContent("Rows 30 → 28");
     expect(diff).toHaveTextContent("+ senior");
     expect(diff).toHaveTextContent("− region");
     expect(diff).toHaveTextContent("wage: int64 → float64");
-    expect(screen.getByTestId("data-cast-provenance")).toHaveTextContent(
-      "Created by code.execute",
-    );
+    expectContent("data-cast-provenance", "Created by code.execute");
   });
 
   it("renders durable operation provenance on a cast child node", async () => {
@@ -251,10 +253,10 @@ describe("DataColumnCastSection", () => {
     render(<DataColumnCastSection node={child} />);
 
     await waitFor(() =>
-      expect(screen.getByTestId("data-cast-provenance")).toBeInTheDocument(),
+      expectTestId("data-cast-provenance"),
     );
     expect(recordMock).toHaveBeenCalledWith("/tmp/project", "data-cast:abc123");
-    const provenance = screen.getByTestId("data-cast-provenance");
+    const provenance = getByTestId("data-cast-provenance");
     expect(provenance).toHaveTextContent("Operation Record oprec_child_1");
     expect(provenance).toHaveTextContent("completed");
     expect(provenance).toHaveTextContent("verification passed");
@@ -287,9 +289,9 @@ describe("DataColumnCastSection", () => {
     render(<DataColumnCastSection node={child} />);
 
     await waitFor(() =>
-      expect(screen.getByTestId("data-cast-provenance")).toBeInTheDocument(),
+      expectTestId("data-cast-provenance"),
     );
-    const provenance = screen.getByTestId("data-cast-provenance");
+    const provenance = getByTestId("data-cast-provenance");
     expect(provenance).toHaveTextContent("exec_abc123");
     expect(provenance).toHaveTextContent("operation record unavailable");
   });
@@ -297,16 +299,16 @@ describe("DataColumnCastSection", () => {
   it("previews a single column (batch of one) and requires a second confirm action", async () => {
     render(<DataColumnCastSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("data-cast-column-0")).toBeInTheDocument());
-    expect(screen.getByTestId("data-cast-source-artifact")).toHaveTextContent("cleaned_dataset");
+    await waitFor(() => expectTestId("data-cast-column-0"));
+    expectContent("data-cast-source-artifact", "cleaned_dataset");
 
-    fireEvent.click(screen.getByTestId("data-cast-preview"));
-    await waitFor(() => expect(screen.getByTestId("data-cast-preview-result")).toBeInTheDocument());
-    expect(screen.getByTestId("data-cast-preview-item-age")).toHaveTextContent("str → int64");
+    clickByTestId("data-cast-preview");
+    await waitFor(() => expectTestId("data-cast-preview-result"));
+    expectContent("data-cast-preview-item-age", "str → int64");
     expect(confirmMock).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId("data-cast-confirm"));
-    await waitFor(() => expect(screen.getByTestId("data-cast-complete")).toBeInTheDocument());
+    clickByTestId("data-cast-confirm");
+    await waitFor(() => expectTestId("data-cast-complete"));
     expect(confirmMock).toHaveBeenCalledWith("/tmp/project", {
       source_run_id: "run-1",
       source_node_id: "stage:cleaned",
@@ -320,19 +322,19 @@ describe("DataColumnCastSection", () => {
   it("casts multiple columns in one batch operation", async () => {
     render(<DataColumnCastSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("data-cast-column-0")).toBeInTheDocument());
+    await waitFor(() => expectTestId("data-cast-column-0"));
 
     // add a second column row; picks the next unused column (name)
-    fireEvent.click(screen.getByTestId("data-cast-add-column"));
-    await waitFor(() => expect(screen.getByTestId("data-cast-column-1")).toBeInTheDocument());
-    fireEvent.change(screen.getByTestId("data-cast-target-1"), { target: { value: "string" } });
+    clickByTestId("data-cast-add-column");
+    await waitFor(() => expectTestId("data-cast-column-1"));
+    fireEvent.change(getByTestId("data-cast-target-1"), { target: { value: "string" } });
 
-    fireEvent.click(screen.getByTestId("data-cast-preview"));
-    await waitFor(() => expect(screen.getByTestId("data-cast-preview-item-name")).toBeInTheDocument());
-    expect(screen.getByTestId("data-cast-preview-item-age")).toBeInTheDocument();
+    clickByTestId("data-cast-preview");
+    await waitFor(() => expectTestId("data-cast-preview-item-name"));
+    expectTestId("data-cast-preview-item-age");
 
-    fireEvent.click(screen.getByTestId("data-cast-confirm"));
-    await waitFor(() => expect(screen.getByTestId("data-cast-complete")).toBeInTheDocument());
+    clickByTestId("data-cast-confirm");
+    await waitFor(() => expectTestId("data-cast-complete"));
     expect(confirmMock).toHaveBeenCalledWith("/tmp/project", {
       source_run_id: "run-1",
       source_node_id: "stage:cleaned",
@@ -349,18 +351,18 @@ describe("DataColumnCastSection", () => {
   it("exposes feature recipes and data transforms from the dataset node", async () => {
     render(<DataColumnCastSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("feature-recipe-builder")).toBeInTheDocument());
-    expect(screen.getByTestId("data-transform-builder")).toBeInTheDocument();
+    await waitFor(() => expectTestId("feature-recipe-builder"));
+    expectTestId("data-transform-builder");
 
-    fireEvent.click(screen.getByTestId("feature-recipe-preview"));
-    await waitFor(() => expect(screen.getByTestId("feature-recipe-preview-result")).toHaveTextContent("ready"));
+    clickByTestId("feature-recipe-preview");
+    await waitFor(() => expectContent("feature-recipe-preview-result", "ready"));
     expect(featurePreviewMock).toHaveBeenCalledWith("/tmp/project", expect.objectContaining({
       operation_id: "interaction",
       source_artifact_id: "cleaned_dataset",
     }));
 
-    fireEvent.click(screen.getByTestId("data-transform-preview"));
-    await waitFor(() => expect(screen.getByTestId("data-transform-preview-result")).toHaveTextContent("ready"));
+    clickByTestId("data-transform-preview");
+    await waitFor(() => expectContent("data-transform-preview-result", "ready"));
     expect(transformPreviewMock).toHaveBeenCalledWith("/tmp/project", expect.objectContaining({
       operation: "subset",
       source_node_id: "stage:cleaned",
@@ -369,10 +371,10 @@ describe("DataColumnCastSection", () => {
 
   it("invalidates a data-transform preview when editable inputs change", async () => {
     render(<DataColumnCastSection node={node()}/>);
-    fireEvent.click(await screen.findByTestId("data-transform-preview"));
-    await screen.findByTestId("data-transform-confirm");
-    fireEvent.change(screen.getByLabelText("Subset row indices"), {target:{value:"0"}});
-    expect(screen.queryByTestId("data-transform-confirm")).toBeNull();
+    fireEvent.click(await findByTestId("data-transform-preview"));
+    await findByTestId("data-transform-confirm");
+    changeField("Subset row indices", "0");
+    expectNoTestId("data-transform-confirm");
   });
 
   it("exposes a real OLS run action from a numeric data node", async () => {
@@ -393,10 +395,10 @@ describe("DataColumnCastSection", () => {
 
     render(<DataColumnCastSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("data-node-model-run")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("data-node-model-run"));
+    await waitFor(() => expectTestId("data-node-model-run"));
+    clickByTestId("data-node-model-run");
 
-    await waitFor(() => expect(screen.getByTestId("data-node-model-run-result")).toHaveTextContent("run-model-child"));
+    await waitFor(() => expectContent("data-node-model-run-result", "run-model-child"));
     expect(modelStartMock).toHaveBeenCalledWith("/tmp/project", {
       source_run_id: "run-1",
       source_node_id: "stage:cleaned",
@@ -411,16 +413,16 @@ describe("DataColumnCastSection", () => {
   it("exposes and transfers merge how plus an explicit growth policy", async () => {
     render(<DataColumnCastSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("data-transform-builder")).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText("Data transform operation"), { target: { value: "merge" } });
-    fireEvent.change(screen.getByLabelText("Merge keys"), { target: { value: "id" } });
-    fireEvent.change(screen.getByLabelText("Merge how"), { target: { value: "inner" } });
-    fireEvent.change(screen.getByLabelText("Merge max rows"), { target: { value: "12" } });
-    fireEvent.change(screen.getByLabelText("Merge max growth factor"), { target: { value: "1.5" } });
-    fireEvent.change(screen.getByLabelText("Secondary run"), { target: { value: "run-right" } });
-    fireEvent.change(screen.getByLabelText("Secondary artifact"), { target: { value: "right-data" } });
+    await waitFor(() => expectTestId("data-transform-builder"));
+    changeField("Data transform operation", "merge");
+    changeField("Merge keys", "id");
+    changeField("Merge how", "inner");
+    changeField("Merge max rows", "12");
+    changeField("Merge max growth factor", "1.5");
+    changeField("Secondary run", "run-right");
+    changeField("Secondary artifact", "right-data");
 
-    fireEvent.click(screen.getByTestId("data-transform-preview"));
+    clickByTestId("data-transform-preview");
     await waitFor(() => expect(transformPreviewMock).toHaveBeenCalled());
     expect(transformPreviewMock).toHaveBeenCalledWith("/tmp/project", expect.objectContaining({
       operation: "merge",
@@ -437,15 +439,15 @@ describe("DataColumnCastSection", () => {
   it("exposes and transfers append schema compatibility plus row-growth policy", async () => {
     render(<DataColumnCastSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("data-transform-builder")).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText("Data transform operation"), { target: { value: "append" } });
-    fireEvent.change(screen.getByLabelText("Append schema policy"), { target: { value: "union" } });
-    fireEvent.change(screen.getByLabelText("Append max rows"), { target: { value: "100" } });
-    fireEvent.change(screen.getByLabelText("Append max growth factor"), { target: { value: "2" } });
-    fireEvent.change(screen.getByLabelText("Secondary run"), { target: { value: "run-right" } });
-    fireEvent.change(screen.getByLabelText("Secondary artifact"), { target: { value: "right-data" } });
+    await waitFor(() => expectTestId("data-transform-builder"));
+    changeField("Data transform operation", "append");
+    changeField("Append schema policy", "union");
+    changeField("Append max rows", "100");
+    changeField("Append max growth factor", "2");
+    changeField("Secondary run", "run-right");
+    changeField("Secondary artifact", "right-data");
 
-    fireEvent.click(screen.getByTestId("data-transform-preview"));
+    clickByTestId("data-transform-preview");
     await waitFor(() => expect(transformPreviewMock).toHaveBeenCalled());
     expect(transformPreviewMock).toHaveBeenCalledWith("/tmp/project", expect.objectContaining({
       operation: "append",
@@ -459,14 +461,14 @@ describe("DataColumnCastSection", () => {
   it("exposes complete parameters for both reshape directions", async () => {
     render(<DataColumnCastSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("data-transform-builder")).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText("Data transform operation"), { target: { value: "reshape" } });
-    fireEvent.change(screen.getByLabelText("Reshape direction"), { target: { value: "long_to_wide" } });
-    fireEvent.change(screen.getByLabelText("Long index columns"), { target: { value: "id,group" } });
-    fireEvent.change(screen.getByLabelText("Long columns column"), { target: { value: "metric" } });
-    fireEvent.change(screen.getByLabelText("Long values column"), { target: { value: "value" } });
+    await waitFor(() => expectTestId("data-transform-builder"));
+    changeField("Data transform operation", "reshape");
+    changeField("Reshape direction", "long_to_wide");
+    changeField("Long index columns", "id,group");
+    changeField("Long columns column", "metric");
+    changeField("Long values column", "value");
 
-    fireEvent.click(screen.getByTestId("data-transform-preview"));
+    clickByTestId("data-transform-preview");
     await waitFor(() => expect(transformPreviewMock).toHaveBeenCalled());
     expect(transformPreviewMock).toHaveBeenCalledWith("/tmp/project", expect.objectContaining({
       operation: "reshape",
@@ -482,9 +484,9 @@ describe("DataColumnCastSection", () => {
   it("transfers a user-visible subset row range", async () => {
     render(<DataColumnCastSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("data-transform-builder")).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText("Subset row range"), { target: { value: "2:8" } });
-    fireEvent.click(screen.getByTestId("data-transform-preview"));
+    await waitFor(() => expectTestId("data-transform-builder"));
+    changeField("Subset row range", "2:8");
+    clickByTestId("data-transform-preview");
     await waitFor(() => expect(transformPreviewMock).toHaveBeenCalled());
     expect(transformPreviewMock).toHaveBeenCalledWith("/tmp/project", expect.objectContaining({
       operation: "subset",
@@ -495,10 +497,10 @@ describe("DataColumnCastSection", () => {
   it("shows the typed FeatureRecipe payload after preview", async () => {
     render(<DataColumnCastSection node={node()} />);
 
-    await waitFor(() => expect(screen.getByTestId("feature-recipe-builder")).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId("feature-recipe-preview"));
-    await waitFor(() => expect(screen.getByTestId("feature-recipe-payload")).toBeInTheDocument());
-    expect(screen.getByTestId("feature-recipe-payload")).toHaveTextContent("interaction");
-    expect(screen.getByTestId("feature-recipe-payload")).toHaveTextContent("cleaned_dataset");
+    await waitFor(() => expectTestId("feature-recipe-builder"));
+    clickByTestId("feature-recipe-preview");
+    await waitFor(() => expectTestId("feature-recipe-payload"));
+    expectContent("feature-recipe-payload", "interaction");
+    expectContent("feature-recipe-payload", "cleaned_dataset");
   });
 });

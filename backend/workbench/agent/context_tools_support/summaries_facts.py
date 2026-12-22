@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
-from ...artifacts import read_json
+from ...services.model_evidence import model_evidence_ref
 from ..context_compiler import read_context_run_manifest
-from ..bounds import _bounded_label, _bounded_labels, _public_positive_int, _public_stat_number
+from ..bounds import _public_stat_number, head
 from .identification import _identification_fields, _omitted_terms
 from .summaries_public_values import (
     _MAX_GROUPS_PROJECTED,
@@ -22,63 +22,17 @@ def _read_manifest(run_root: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _analysis_contract_from_run_inputs(
-    run_inputs: dict[str, Any],
-) -> dict[str, Any] | None:
-    """Recover the frozen analysis contract from persisted run inputs.
+COEFFICIENT_READER = "inspect_project_model_coefficients"
 
-    A run that failed before its artifacts were written still has the options
-    it was asked to execute, and those options are the only honest basis for
-    judging a patch against that node.
+
+def persisted_model_window(model_results: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """The results a summary projects and how many it leaves out.
+
+    A by-group run is one result per group; two would hide the rest, so up to
+    _MAX_GROUPS_PROJECTED groups are projected. Otherwise the first two.
     """
-
-    for section_name in ("executed_payload", "confirmed_payload", "form"):
-        section = run_inputs.get(section_name)
-        options = section.get("model_options") if isinstance(section, dict) else None
-        if not isinstance(options, dict):
-            continue
-        try:
-            from ...contracts.model.arma_garch import ArmaGarchAnalysisContract
-
-            return ArmaGarchAnalysisContract.from_dict(options).to_dict()
-        except (KeyError, TypeError, ValueError):
-            continue
-    return None
-
-
-def _read_diagnostic_summary(run_root: Path) -> tuple[dict[str, Any] | None, str]:
-    summary_path = run_root / "diagnostic_summary.json"
-    if not summary_path.is_file():
-        return None, "missing"
-    try:
-        value = read_json(summary_path)
-    except (OSError, ValueError):
-        return None, "malformed"
-    if not isinstance(value, dict):
-        return None, "malformed"
-    return value, "complete"
-
-
-def _bounded_family_diagnostic(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        return {}
-    return {
-        "contract": _bounded_label(value.get("contract")),
-        "model_type": _bounded_label(value.get("model_type")),
-        "nobs": _public_positive_int(value.get("nobs")),
-        "outcome_levels": _bounded_labels(value.get("outcome_levels")),
-        "base_category": _bounded_label(value.get("base_category")),
-        "validation": {
-            key[:64]: label[:128]
-            for key, label in (value.get("validation") or {}).items()
-            if isinstance(key, str) and isinstance(label, str)
-        } if isinstance(value.get("validation"), dict) else {},
-    }
-
-
-def _model_evidence_ref(run_root, result):
-    from ..context_compiler import model_evidence_ref
-    return model_evidence_ref(run_root, result, run_id=run_root.name)
+    grouped = any(isinstance(result.get("by_group"), Mapping) for result in model_results if isinstance(result, dict))
+    return head(model_results, _MAX_GROUPS_PROJECTED if grouped else 2)
 
 
 def _bounded_persisted_model_facts(
@@ -96,14 +50,14 @@ def _bounded_persisted_model_facts(
     projected: list[dict[str, Any]] = []
     # A by-group run is one result per group; two would hide the rest. Each
     # projected group still states n_groups, and the coefficient tool returns all.
-    grouped = any(isinstance(result.get("by_group"), Mapping) for result in model_results if isinstance(result, dict))
-    for result in model_results[: _MAX_GROUPS_PROJECTED if grouped else 2]:
+    for result in persisted_model_window(model_results)[0]:
         model_id = result.get("model_id")
         coefficients = result.get("coefficients")
         if not isinstance(model_id, str) or not isinstance(coefficients, dict):
             continue
         rows: list[dict[str, Any]] = []
-        for term, coefficient in list(coefficients.items())[:8]:
+        shown, unlisted = head(coefficients.items(), 8)
+        for term, coefficient in shown:
             if not isinstance(term, str) or not isinstance(coefficient, dict):
                 continue
             rows.append(
@@ -121,7 +75,7 @@ def _bounded_persisted_model_facts(
         projected.append(
             {
                 "model_id": model_id,
-                **({"evidence_ref": _model_evidence_ref(run_root, result)} if run_root is not None else {}),
+                **({"evidence_ref": model_evidence_ref(run_root, result, run_id=run_root.name)} if run_root is not None else {}),
                 # What n counts: rows, or units for estimators that aggregate
                 # over units (v1.8.10: CS reported 12 units beside 120 rows).
                 "nobs": result.get("nobs") if isinstance(result.get("nobs"), int) else None,
@@ -135,7 +89,8 @@ def _bounded_persisted_model_facts(
                 "multiple_imputation": _bounded_multiple_imputation(result),
                 "by_group": _bounded_by_group(result),
                 "coefficients": rows,
-                **({"omitted_terms": _omitted_terms(result)} if _omitted_terms(result) else {}),
+                **({"coefficients_omitted": unlisted, "coefficients_reader": COEFFICIENT_READER} if unlisted else {}),
+                **_omitted_terms(result),
             }
         )
     return projected
@@ -146,6 +101,7 @@ def _bounded_by_group(result: Mapping[str, Any]) -> dict[str, Any] | None:
     block = result.get("by_group")
     if not isinstance(block, Mapping):
         return None
+    not_estimable, unlisted = head((item for item in block.get("not_estimable") or [] if isinstance(item, Mapping)), 10)
     return {
         "column": block.get("column"),
         "group": block.get("key"),
@@ -154,8 +110,9 @@ def _bounded_by_group(result: Mapping[str, Any]) -> dict[str, Any] | None:
         "semantics": block.get("semantics"),
         "not_estimable": [
             {"group": item.get("key"), "nobs": item.get("nobs"), "reason": str(item.get("reason") or "")[:300]}
-            for item in (block.get("not_estimable") or [])[:10] if isinstance(item, Mapping)
+            for item in not_estimable
         ],
+        **({"not_estimable_omitted": unlisted} if unlisted else {}),
         "difference_tests": _bounded_difference_tests(block.get("difference_tests")),
         "comparing_groups": (
             "Coefficients of separate groups side by side are not a test of a difference; "
@@ -169,6 +126,7 @@ def _bounded_difference_tests(value: Any) -> dict[str, Any] | None:
         return None
     if value.get("status") != "estimated":
         return {"status": value.get("status"), "reason": str(value.get("reason") or "")[:300]}
+    tests, unlisted = head((test for test in value.get("tests") or [] if isinstance(test, Mapping)), 12)
     return {
         "status": "estimated",
         "method": value.get("method"),
@@ -177,8 +135,9 @@ def _bounded_difference_tests(value: Any) -> dict[str, Any] | None:
         "tests": [
             {key: test.get(key) for key in ("label", "statistic", "df_num", "df_den", "p_value", "distribution",
                                              "status", "reason") if test.get(key) is not None}
-            for test in (value.get("tests") or [])[:12] if isinstance(test, Mapping)
+            for test in tests
         ],
+        **({"tests_omitted": unlisted} if unlisted else {}),
     }
 
 
@@ -207,21 +166,12 @@ def _bounded_multiple_imputation(result: Mapping[str, Any]) -> dict[str, Any] | 
 def _executed_covariance(run_root: Path | None, model_id: Any) -> str | None:
     if run_root is None or not isinstance(model_id, str):
         return None
-    from ...contracts.model.inference_kernel import kernel_relative_path, validate_inference_kernel
+    from ...contracts.common.errors import WorkflowExecutionError
+    from ...postestimation.comparison_data import load_completed_kernel
 
-    path = run_root / kernel_relative_path(model_id)
     try:
-        if not path.is_file():
-            return None
-        kernel = read_json(path)
-        validate_inference_kernel(kernel)
-        if kernel.get("model_id") != model_id:
-            return None
-        from ...postestimation.comparison_data import assert_completed_kernel
-
-        assert_completed_kernel(run_root, kernel)
-        return kernel.get("covariance_estimator")
-    except (OSError, ValueError):
+        return load_completed_kernel(run_root, model_id, suggest_owners=False).get("covariance_estimator")
+    except (OSError, ValueError, WorkflowExecutionError):
         return None
 
 

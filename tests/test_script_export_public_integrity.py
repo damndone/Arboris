@@ -230,7 +230,7 @@ def test_agent_rejects_cross_session_and_returns_only_bounded_metadata(model_pat
 
 
 def test_bound_directory_fd_survives_a_real_ancestor_swap(model_path,tmp_path,monkeypatch):
-    from workbench.script_export import storage
+    from workbench import artifact_index as storage
     project,run_id,_=clone(model_path,tmp_path)
     outside=tmp_path/'outside-fd';outside.mkdir()
     folder=project/'runs'/run_id/'exports/scripts'

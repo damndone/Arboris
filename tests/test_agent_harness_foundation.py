@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.operation_request_fixtures import async_test, tool_event, tool_definition
 from workbench.agent.core import (
     AgentCore,
     AgentCoreBusyError,
@@ -23,13 +24,24 @@ from workbench.agent.model import (
 )
 from workbench.agent.orchestrator import WorkbenchOrchestrator
 from workbench.agent.session import EntryRef, JsonlSessionRepository
-from workbench.agent.tools import ToolDefinition, ToolRegistry
+from workbench.agent.tools import ToolRegistry
 from workbench.llm.config import LLMConfig
 
 
-def test_session_repository_keeps_append_only_cross_session_branch(tmp_path: Path) -> None:
+def _chain_repository(tmp_path):
     repository = JsonlSessionRepository(tmp_path / "workbench")
     repository.create_session("session-a", chain_id="chain-a", role="chain")
+    return repository
+
+
+def _chain_agent(tmp_path, adapter, **options):
+    repository = _chain_repository(tmp_path)
+    events = AgentEventStream(repository.root)
+    return repository, events, AgentCore(repository, events, adapter, session_id="session-a", **options)
+
+
+def test_session_repository_keeps_append_only_cross_session_branch(tmp_path: Path) -> None:
+    repository = _chain_repository(tmp_path)
 
     user_entry = repository.append(
         "session-a",
@@ -67,8 +79,7 @@ def test_session_repository_keeps_append_only_cross_session_branch(tmp_path: Pat
 def test_session_repository_persists_status_metadata_without_touching_entries(
     tmp_path: Path,
 ) -> None:
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
+    repository = _chain_repository(tmp_path)
     repository.append("session-a", "message", {"role": "user", "content": "inspect"})
 
     updated = repository.update_status("session-a", "failed")
@@ -116,14 +127,7 @@ class MissingRuntimeToolAdapter:
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
         self.requests.append(request)
-        yield ModelStreamEvent.tool_call_delta(
-            request.request_id,
-            {
-                "tool_call_id": "call-without-runtime",
-                "tool_id": "inspect_node_context",
-                "arguments": {},
-            },
-        )
+        yield tool_event(request.request_id, "call-without-runtime", "inspect_node_context", {})
         yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
 
 
@@ -133,13 +137,9 @@ class RepeatingToolCallAdapter:
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
         self.requests.append(request)
-        yield ModelStreamEvent.tool_call_delta(
-            request.request_id,
-            {
-                "tool_call_id": f"repeat-{len(self.requests)}",
-                "tool_id": "inspect_node_context",
-                "arguments": {"node_ref": "model:ols_1"},
-            },
+        yield tool_event(
+            request.request_id, f"repeat-{len(self.requests)}", "inspect_node_context",
+            {"node_ref": "model:ols_1"},
         )
         yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
 
@@ -152,13 +152,8 @@ class SequencedToolCallAdapter:
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
         self.requests.append(request)
         node_ref = self.node_refs[len(self.requests) - 1]
-        yield ModelStreamEvent.tool_call_delta(
-            request.request_id,
-            {
-                "tool_call_id": f"sequence-{len(self.requests)}",
-                "tool_id": "inspect_node_context",
-                "arguments": {"node_ref": node_ref},
-            },
+        yield tool_event(
+            request.request_id, f"sequence-{len(self.requests)}", "inspect_node_context", {"node_ref": node_ref},
         )
         yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
 
@@ -205,281 +200,221 @@ class BudgetCapturingAgent:
         return "captured"
 
 
-def test_agent_core_persists_messages_and_emits_stream_events(tmp_path: Path) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = RecordingStreamAdapter(["robust covariance is safer"])
-        agent = AgentCore(repository, events, adapter, session_id="session-a")
-        repository.update_status("session-a", "failed")
+@async_test
+async def test_agent_core_persists_messages_and_emits_stream_events(tmp_path: Path) -> None:
+    adapter = RecordingStreamAdapter(["robust covariance is safer"])
+    repository, events, agent = _chain_agent(tmp_path, adapter)
+    repository.update_status("session-a", "failed")
 
-        response = await agent.prompt("check the model")
+    response = await agent.prompt("check the model")
 
-        assert response == "robust covariance is safer"
-        assert repository.get_metadata("session-a")["status"] == "idle"
-        branch = repository.get_branch("session-a")
-        assert [entry.payload["role"] for entry in branch] == ["user", "assistant"]
-        assert branch[0].payload["command_id"] == branch[1].payload["command_id"]
-        assert branch[0].payload["command_id"]
-        assert [event.event_type for event in events.replay("session-a")] == [
-            "agent_start",
-            "turn_start",
-            "message_start",
-            "message_update",
-            "message_update",
-            "provider_step",
-            "message_end",
-            "turn_end",
-            "save_point",
-            "agent_end",
-        ]
-        [observation] = [event for event in events.replay("session-a") if event.event_type == "provider_step"]
-        assert observation.payload["request_id"] == adapter.requests[0].request_id
-        assert observation.payload["usage"] is None and observation.payload["usage_state"] == "unavailable"
-        assert observation.payload["cost"] is None
-        assert adapter.requests[0].messages[-1]["content"] == "check the model"
-        assert "command_id" not in adapter.requests[0].messages[-1]
-
-    asyncio.run(scenario())
+    assert response == "robust covariance is safer"
+    assert repository.get_metadata("session-a")["status"] == "idle"
+    branch = repository.get_branch("session-a")
+    assert [entry.payload["role"] for entry in branch] == ["user", "assistant"]
+    assert branch[0].payload["command_id"] == branch[1].payload["command_id"]
+    assert branch[0].payload["command_id"]
+    assert [event.event_type for event in events.replay("session-a")] == [
+        "agent_start",
+        "turn_start",
+        "message_start",
+        "message_update",
+        "message_update",
+        "provider_step",
+        "message_end",
+        "turn_end",
+        "save_point",
+        "agent_end",
+    ]
+    [observation] = [event for event in events.replay("session-a") if event.event_type == "provider_step"]
+    assert observation.payload["request_id"] == adapter.requests[0].request_id
+    assert observation.payload["usage"] is None and observation.payload["usage_state"] == "unavailable"
+    assert observation.payload["cost"] is None
+    assert adapter.requests[0].messages[-1]["content"] == "check the model"
+    assert "command_id" not in adapter.requests[0].messages[-1]
 
 
-def test_agent_core_abort_persists_aborted_message_and_continue_reuses_context(tmp_path: Path) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = RecordingStreamAdapter(["first response", "continued response"])
-        agent = AgentCore(repository, events, adapter, session_id="session-a")
+@async_test
+async def test_agent_core_abort_persists_aborted_message_and_continue_reuses_context(tmp_path: Path) -> None:
+    adapter = RecordingStreamAdapter(["first response", "continued response"])
+    repository, events, agent = _chain_agent(tmp_path, adapter)
 
-        running = asyncio.create_task(agent.prompt("start long task"))
-        while not adapter.requests:
-            await asyncio.sleep(0)
-        await agent.abort()
-        assert await asyncio.wait_for(running, timeout=0.2) == ""
-        assert repository.get_metadata("session-a")["status"] == "cancelled"
-        assert "aborted" in [event.event_type for event in events.replay("session-a")]
+    running = asyncio.create_task(agent.prompt("start long task"))
+    while not adapter.requests:
+        await asyncio.sleep(0)
+    await agent.abort()
+    assert await asyncio.wait_for(running, timeout=0.2) == ""
+    assert repository.get_metadata("session-a")["status"] == "cancelled"
+    assert "aborted" in [event.event_type for event in events.replay("session-a")]
 
-        response = await agent.continue_()
-        assert response == "continued response"
-        assert adapter.requests[-1].messages[-1]["role"] == "user"
-        assert adapter.requests[-1].messages[-1]["content"] == "start long task"
-        assert [entry.payload["role"] for entry in repository.get_branch("session-a")] == [
-            "user",
-            "assistant",
-            "assistant",
-        ]
-
-    asyncio.run(scenario())
+    response = await agent.continue_()
+    assert response == "continued response"
+    assert adapter.requests[-1].messages[-1]["role"] == "user"
+    assert adapter.requests[-1].messages[-1]["content"] == "start long task"
+    assert [entry.payload["role"] for entry in repository.get_branch("session-a")] == [
+        "user",
+        "assistant",
+        "assistant",
+    ]
 
 
-def test_agent_core_rejects_continue_after_completed_assistant_message(
+@async_test
+async def test_agent_core_rejects_continue_after_completed_assistant_message(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = RecordingStreamAdapter(["completed response"])
-        agent = AgentCore(repository, events, adapter, session_id="session-a")
+    adapter = RecordingStreamAdapter(["completed response"])
+    repository, events, agent = _chain_agent(tmp_path, adapter)
 
-        assert await agent.prompt("finish this turn") == "completed response"
+    assert await agent.prompt("finish this turn") == "completed response"
 
-        with pytest.raises(AgentCoreContinuationError, match="last message"):
-            await agent.continue_()
+    with pytest.raises(AgentCoreContinuationError, match="last message"):
+        await agent.continue_()
 
-        assert len(adapter.requests) == 1
-        assert agent.phase == "idle"
-
-    asyncio.run(scenario())
+    assert len(adapter.requests) == 1
+    assert agent.phase == "idle"
 
 
-def test_agent_core_persists_tool_runtime_unavailable_as_terminal_error(
+@async_test
+async def test_agent_core_persists_tool_runtime_unavailable_as_terminal_error(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = MissingRuntimeToolAdapter()
-        agent = AgentCore(
-            repository,
-            events,
-            adapter,
-            session_id="session-a",
-            tools=[{"tool_id": "inspect_node_context"}],
-        )
+    adapter = MissingRuntimeToolAdapter()
+    repository, events, agent = _chain_agent(
+        tmp_path, adapter, tools=[{"tool_id": "inspect_node_context"}],
+    )
 
-        assert await agent.prompt("inspect this model") == ""
+    assert await agent.prompt("inspect this model") == ""
 
-        branch = repository.get_branch("session-a")
-        assert repository.get_metadata("session-a")["status"] == "failed"
-        assert [entry.payload["role"] for entry in branch] == ["user", "assistant"]
-        assistant = branch[-1].payload
-        assert assistant["stop_reason"] == "error"
-        assert assistant["error"] == "tool_runtime_unavailable"
-        assert len(adapter.requests) == 1
-        assert [event.event_type for event in events.replay("session-a")][-3:] == [
-            "turn_end",
-            "save_point",
-            "agent_end",
-        ]
-
-    asyncio.run(scenario())
+    branch = repository.get_branch("session-a")
+    assert repository.get_metadata("session-a")["status"] == "failed"
+    assert [entry.payload["role"] for entry in branch] == ["user", "assistant"]
+    assistant = branch[-1].payload
+    assert assistant["stop_reason"] == "error"
+    assert assistant["error"] == "tool_runtime_unavailable"
+    assert len(adapter.requests) == 1
+    assert [event.event_type for event in events.replay("session-a")][-3:] == [
+        "turn_end",
+        "save_point",
+        "agent_end",
+    ]
 
 
-def test_agent_core_persists_tool_runtime_exception_as_terminal_error(
+@async_test
+async def test_agent_core_persists_tool_runtime_exception_as_terminal_error(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = MissingRuntimeToolAdapter()
-        agent = AgentCore(
-            repository,
-            events,
-            adapter,
-            session_id="session-a",
-            tools=[{"tool_id": "inspect_node_context"}],
-            tool_runtime=ExplodingToolRuntime(),
-        )
+    adapter = MissingRuntimeToolAdapter()
+    repository, events, agent = _chain_agent(
+        tmp_path, adapter, tools=[{"tool_id": "inspect_node_context"}], tool_runtime=ExplodingToolRuntime(),
+    )
 
-        assert await agent.prompt("inspect this model") == ""
+    assert await agent.prompt("inspect this model") == ""
 
-        branch = repository.get_branch("session-a")
-        assert [entry.payload["role"] for entry in branch] == [
-            "user",
-            "assistant",
-            "tool",
-            "assistant",
-        ]
-        assert branch[-2].payload["content"]
-        assert json.loads(branch[-2].payload["content"])["error"] == "tool_runtime_error"
-        assert branch[-1].payload["error"] == "tool_runtime_error"
-        assert repository.get_metadata("session-a")["status"] == "failed"
-        event_types = [event.event_type for event in events.replay("session-a")]
-        assert "tool_execution_end" in event_types
-        assert event_types[-3:] == ["turn_end", "save_point", "agent_end"]
-
-    asyncio.run(scenario())
+    branch = repository.get_branch("session-a")
+    assert [entry.payload["role"] for entry in branch] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert branch[-2].payload["content"]
+    assert json.loads(branch[-2].payload["content"])["error"] == "tool_runtime_error"
+    assert branch[-1].payload["error"] == "tool_runtime_error"
+    assert repository.get_metadata("session-a")["status"] == "failed"
+    event_types = [event.event_type for event in events.replay("session-a")]
+    assert "tool_execution_end" in event_types
+    assert event_types[-3:] == ["turn_end", "save_point", "agent_end"]
 
 
-def test_agent_core_abort_closes_active_tool_execution_as_aborted(
+@async_test
+async def test_agent_core_abort_closes_active_tool_execution_as_aborted(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = MissingRuntimeToolAdapter()
-        runtime = BlockingToolRuntime()
-        agent = AgentCore(
-            repository,
-            events,
-            adapter,
-            session_id="session-a",
-            tools=[{"tool_id": "inspect_node_context"}],
-            tool_runtime=runtime,
-        )
+    adapter = MissingRuntimeToolAdapter()
+    runtime = BlockingToolRuntime()
+    repository, events, agent = _chain_agent(
+        tmp_path, adapter, tools=[{"tool_id": "inspect_node_context"}], tool_runtime=runtime,
+    )
 
-        running = asyncio.create_task(agent.prompt("inspect this model"))
-        await runtime.started.wait()
-        await agent.abort()
+    running = asyncio.create_task(agent.prompt("inspect this model"))
+    await runtime.started.wait()
+    await agent.abort()
 
-        assert await running == ""
-        branch = repository.get_branch("session-a")
-        assert json.loads(branch[-2].payload["content"])["error"] == "agent_aborted"
-        assert branch[-1].payload["error"] == "agent_aborted"
-        assert repository.get_metadata("session-a")["status"] == "cancelled"
-        tool_end = [
-            event for event in events.replay("session-a")
-            if event.event_type == "tool_execution_end"
-        ][-1]
-        assert tool_end.payload["error"] == "agent_aborted"
-        assert tool_end.payload["ok"] is False
-
-    asyncio.run(scenario())
+    assert await running == ""
+    branch = repository.get_branch("session-a")
+    assert json.loads(branch[-2].payload["content"])["error"] == "agent_aborted"
+    assert branch[-1].payload["error"] == "agent_aborted"
+    assert repository.get_metadata("session-a")["status"] == "cancelled"
+    tool_end = [
+        event for event in events.replay("session-a")
+        if event.event_type == "tool_execution_end"
+    ][-1]
+    assert tool_end.payload["error"] == "agent_aborted"
+    assert tool_end.payload["ok"] is False
 
 
-def test_agent_core_timeout_closes_active_tool_execution_as_timed_out(
+@async_test
+async def test_agent_core_timeout_closes_active_tool_execution_as_timed_out(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = MissingRuntimeToolAdapter()
-        runtime = BlockingToolRuntime()
-        agent = AgentCore(
-            repository,
-            events,
-            adapter,
-            session_id="session-a",
-            tools=[{"tool_id": "inspect_node_context"}],
-            tool_runtime=runtime,
-        )
+    adapter = MissingRuntimeToolAdapter()
+    runtime = BlockingToolRuntime()
+    repository, events, agent = _chain_agent(
+        tmp_path, adapter, tools=[{"tool_id": "inspect_node_context"}], tool_runtime=runtime,
+    )
 
-        loop = asyncio.get_running_loop()
-        clock = [loop.time()]
-        # Session/event writes must not spend this test's deadline before the
-        # runtime enters execute. Advance time only after the tool is active.
-        with monkeypatch.context() as controlled_clock:
-            controlled_clock.setattr(loop, "time", lambda: clock[0])
-            running = asyncio.create_task(agent.prompt("inspect this model", budget={"timeout_s": 0.01}))
-            await runtime.started.wait()
-            assert agent._active_tool_task is not None and not agent._active_tool_task.done()
-            clock[0] += 0.02
-            reply = await running
-        assert reply and "agent_timeout" in reply
+    loop = asyncio.get_running_loop()
+    clock = [loop.time()]
+    # Session/event writes must not spend this test's deadline before the
+    # runtime enters execute. Advance time only after the tool is active.
+    with monkeypatch.context() as controlled_clock:
+        controlled_clock.setattr(loop, "time", lambda: clock[0])
+        running = asyncio.create_task(agent.prompt("inspect this model", budget={"timeout_s": 0.01}))
+        await runtime.started.wait()
+        assert agent._active_tool_task is not None and not agent._active_tool_task.done()
+        clock[0] += 0.02
+        reply = await running
+    assert reply and "agent_timeout" in reply
 
-        branch = repository.get_branch("session-a")
-        assert json.loads(branch[-2].payload["content"])["error"] == "agent_timeout"
-        assert branch[-1].payload["error"] == "agent_timeout"
-        assert repository.get_metadata("session-a")["status"] == "failed"
-        tool_end = [
-            event for event in events.replay("session-a")
-            if event.event_type == "tool_execution_end"
-        ][-1]
-        assert tool_end.payload["error"] == "agent_timeout"
-        assert tool_end.payload["ok"] is False
-
-    asyncio.run(scenario())
+    branch = repository.get_branch("session-a")
+    assert json.loads(branch[-2].payload["content"])["error"] == "agent_timeout"
+    assert branch[-1].payload["error"] == "agent_timeout"
+    assert repository.get_metadata("session-a")["status"] == "failed"
+    tool_end = [
+        event for event in events.replay("session-a")
+        if event.event_type == "tool_execution_end"
+    ][-1]
+    assert tool_end.payload["error"] == "agent_timeout"
+    assert tool_end.payload["ok"] is False
 
 
-def test_agent_core_orders_steer_before_follow_up_and_publishes_queue_updates(
+@async_test
+async def test_agent_core_orders_steer_before_follow_up_and_publishes_queue_updates(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = RecordingStreamAdapter(["first", "steered", "followed"])
-        agent = AgentCore(repository, events, adapter, session_id="session-a")
+    adapter = RecordingStreamAdapter(["first", "steered", "followed"])
+    repository, events, agent = _chain_agent(tmp_path, adapter)
 
-        running = asyncio.create_task(agent.prompt("start"))
-        while not adapter.requests:
-            await asyncio.sleep(0)
-        await agent.steer("change direction")
-        await agent.follow_up("now summarize")
+    running = asyncio.create_task(agent.prompt("start"))
+    while not adapter.requests:
+        await asyncio.sleep(0)
+    await agent.steer("change direction")
+    await agent.follow_up("now summarize")
 
-        assert await running == "followed"
-        assert [request.messages[-1]["content"] for request in adapter.requests] == [
-            "start",
-            "change direction",
-            "now summarize",
-        ]
-        assert [event.event_type for event in events.replay("session-a")].count("queue_update") == 2
-
-    asyncio.run(scenario())
+    assert await running == "followed"
+    assert [request.messages[-1]["content"] for request in adapter.requests] == [
+        "start",
+        "change direction",
+        "now summarize",
+    ]
+    assert [event.event_type for event in events.replay("session-a")].count("queue_update") == 2
 
 
 def test_context_builder_projects_custom_message_and_compaction_without_mutating_history(
     tmp_path: Path,
 ) -> None:
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
+    repository = _chain_repository(tmp_path)
     repository.append("session-a", "message", {"role": "user", "content": "earlier question"})
     kept = repository.append("session-a", "message", {"role": "user", "content": "inspect"})
     custom = CustomAgentMessage(content="diagnostic evidence", name="diagnostics")
@@ -507,314 +442,263 @@ def test_context_builder_projects_custom_message_and_compaction_without_mutating
     assert len(repository.get_branch("session-a")) == 5
 
 
-def test_agent_core_rejects_concurrent_prompt(tmp_path: Path) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = RecordingStreamAdapter(["response"])
-        agent = AgentCore(repository, events, adapter, session_id="session-a")
-        running = asyncio.create_task(agent.prompt("first"))
-        while not adapter.requests:
-            await asyncio.sleep(0)
-        with pytest.raises(AgentCoreBusyError):
-            await agent.prompt("second")
-        await agent.abort()
-        await running
-
-    asyncio.run(scenario())
+@async_test
+async def test_agent_core_rejects_concurrent_prompt(tmp_path: Path) -> None:
+    adapter = RecordingStreamAdapter(["response"])
+    repository, events, agent = _chain_agent(tmp_path, adapter)
+    running = asyncio.create_task(agent.prompt("first"))
+    while not adapter.requests:
+        await asyncio.sleep(0)
+    with pytest.raises(AgentCoreBusyError):
+        await agent.prompt("second")
+    await agent.abort()
+    await running
 
 
-def test_agent_core_enforces_max_steps_before_a_queued_follow_up_call(
+@async_test
+async def test_agent_core_enforces_max_steps_before_a_queued_follow_up_call(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = RecordingStreamAdapter(["first response", "should not run"])
-        agent = AgentCore(repository, events, adapter, session_id="session-a")
+    adapter = RecordingStreamAdapter(["first response", "should not run"])
+    repository, events, agent = _chain_agent(tmp_path, adapter)
 
-        running = asyncio.create_task(
-            agent.prompt("start", budget={"max_steps": 1})
-        )
-        while not adapter.requests:
-            await asyncio.sleep(0)
-        await agent.steer("queued follow-up")
+    running = asyncio.create_task(
+        agent.prompt("start", budget={"max_steps": 1})
+    )
+    while not adapter.requests:
+        await asyncio.sleep(0)
+    await agent.steer("queued follow-up")
 
-        # A budget stop now explains itself instead of returning nothing.
-        assert (await running).startswith("This request did not finish: the step budget ran out")
-        assert len(adapter.requests) == 1
-        assert repository.get_metadata("session-a")["status"] == "blocked"
-        branch = repository.get_branch("session-a")
-        payload = dict(branch[-1].payload)
-        assert payload.pop("content").startswith("This request did not finish")
-        assert payload == {
-            "role": "assistant",
-            "stop_reason": "error",
-            "error": "max_steps_exceeded",
-        }
-        assert [event.event_type for event in events.replay("session-a")][-3:] == [
-            "turn_end",
-            "save_point",
-            "agent_end",
-        ]
-
-    asyncio.run(scenario())
+    # A budget stop now explains itself instead of returning nothing.
+    assert (await running).startswith("This request did not finish: the step budget ran out")
+    assert len(adapter.requests) == 1
+    assert repository.get_metadata("session-a")["status"] == "blocked"
+    branch = repository.get_branch("session-a")
+    payload = dict(branch[-1].payload)
+    assert payload.pop("content").startswith("This request did not finish")
+    assert payload == {
+        "role": "assistant",
+        "stop_reason": "error",
+        "error": "max_steps_exceeded",
+    }
+    assert [event.event_type for event in events.replay("session-a")][-3:] == [
+        "turn_end",
+        "save_point",
+        "agent_end",
+    ]
 
 
-def test_agent_core_blocks_consecutive_identical_tool_calls_before_max_steps(
+def _inspector(tmp_path):
+    repository = _chain_repository(tmp_path)
+    events = AgentEventStream(tmp_path / "workbench")
+    tools = ToolRegistry()
+
+    async def handler(arguments, context):
+        del context
+        return {"node_ref": arguments["node_ref"], "status": "ready"}
+
+    tools.register(
+        tool_definition("inspect_node_context", "none", {
+            "type": "object",
+            "required": ["node_ref"],
+            "properties": {"node_ref": {"type": "string"}},
+        }, handler)
+    )
+    return repository, events, tools
+
+
+@async_test
+async def test_agent_core_blocks_consecutive_identical_tool_calls_before_max_steps(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        tools = ToolRegistry()
+    repository, events, tools = _inspector(tmp_path)
+    adapter = RepeatingToolCallAdapter()
+    agent = AgentCore(
+        repository,
+        events,
+        adapter,
+        session_id="session-a",
+        tools=tools.descriptors(),
+        tool_runtime=tools,
+    )
 
-        async def handler(arguments, context):
-            del context
-            return {"node_ref": arguments["node_ref"], "status": "ready"}
+    assert (await agent.prompt("inspect the same node", budget={"max_steps": 6})).startswith(
+        "This request did not finish: the same tool call repeated"
+    )
 
-        tools.register(
-            ToolDefinition(
-                tool_id="inspect_node_context",
-                version="v1",
-                input_schema={
-                    "type": "object",
-                    "required": ["node_ref"],
-                    "properties": {"node_ref": {"type": "string"}},
-                },
-                side_effect="none",
-                handler=handler,
-            )
-        )
-        adapter = RepeatingToolCallAdapter()
-        agent = AgentCore(
-            repository,
-            events,
-            adapter,
-            session_id="session-a",
-            tools=tools.descriptors(),
-            tool_runtime=tools,
-        )
-
-        assert (await agent.prompt("inspect the same node", budget={"max_steps": 6})).startswith(
-            "This request did not finish: the same tool call repeated"
-        )
-
-        assert len(adapter.requests) == 3
-        assert repository.get_metadata("session-a")["status"] == "blocked"
-        branch = repository.get_branch("session-a")
-        payload = dict(branch[-1].payload)
-        assert payload.pop("content").startswith("This request did not finish")
-        assert payload == {
-            "role": "assistant",
-            "stop_reason": "error",
-            "error": "repeated_tool_call_limit",
-        }
-        # Filter by reason: replaying an already-answered inspection also emits
-        # a loop_guard, and that is a different, non-terminal signal.
-        guard_events = [
-            event
-            for event in events.replay("session-a")
-            if event.event_type == "loop_guard"
-            and event.payload.get("reason") == "identical_tool_call"
-        ]
-        assert len(guard_events) == 1
-        assert guard_events[0].payload == {
-            "tool_id": "inspect_node_context",
-            "repetition_count": 3,
-            "reason": "identical_tool_call",
-        }
-
-    asyncio.run(scenario())
+    assert len(adapter.requests) == 3
+    assert repository.get_metadata("session-a")["status"] == "blocked"
+    branch = repository.get_branch("session-a")
+    payload = dict(branch[-1].payload)
+    assert payload.pop("content").startswith("This request did not finish")
+    assert payload == {
+        "role": "assistant",
+        "stop_reason": "error",
+        "error": "repeated_tool_call_limit",
+    }
+    # Filter by reason: replaying an already-answered inspection also emits
+    # a loop_guard, and that is a different, non-terminal signal.
+    guard_events = [
+        event
+        for event in events.replay("session-a")
+        if event.event_type == "loop_guard"
+        and event.payload.get("reason") == "identical_tool_call"
+    ]
+    assert len(guard_events) == 1
+    assert guard_events[0].payload == {
+        "tool_id": "inspect_node_context",
+        "repetition_count": 3,
+        "reason": "identical_tool_call",
+    }
 
 
-def test_agent_core_resets_identical_tool_call_counter_when_arguments_change(
+@async_test
+async def test_agent_core_resets_identical_tool_call_counter_when_arguments_change(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        tools = ToolRegistry()
+    repository, events, tools = _inspector(tmp_path)
+    adapter = SequencedToolCallAdapter(
+        ["model:ols_1", "model:ols_2", "model:ols_2", "model:ols_2"]
+    )
+    agent = AgentCore(
+        repository,
+        events,
+        adapter,
+        session_id="session-a",
+        tools=tools.descriptors(),
+        tool_runtime=tools,
+    )
 
-        async def handler(arguments, context):
-            del context
-            return {"node_ref": arguments["node_ref"], "status": "ready"}
+    assert (await agent.prompt("inspect the requested nodes", budget={"max_steps": 6})).startswith(
+        "This request did not finish"
+    )
 
-        tools.register(
-            ToolDefinition(
-                tool_id="inspect_node_context",
-                version="v1",
-                input_schema={
-                    "type": "object",
-                    "required": ["node_ref"],
-                    "properties": {"node_ref": {"type": "string"}},
-                },
-                side_effect="none",
-                handler=handler,
-            )
-        )
-        adapter = SequencedToolCallAdapter(
-            ["model:ols_1", "model:ols_2", "model:ols_2", "model:ols_2"]
-        )
-        agent = AgentCore(
-            repository,
-            events,
-            adapter,
-            session_id="session-a",
-            tools=tools.descriptors(),
-            tool_runtime=tools,
-        )
-
-        assert (await agent.prompt("inspect the requested nodes", budget={"max_steps": 6})).startswith(
-            "This request did not finish"
-        )
-
-        assert len(adapter.requests) == 4
-        # Filter by reason: replaying an already-answered inspection also emits
-        # a loop_guard, and that is a different, non-terminal signal.
-        guard_events = [
-            event
-            for event in events.replay("session-a")
-            if event.event_type == "loop_guard"
-            and event.payload.get("reason") == "identical_tool_call"
-        ]
-        assert guard_events[0].payload["repetition_count"] == 3
-        assert guard_events[0].payload["tool_id"] == "inspect_node_context"
-
-    asyncio.run(scenario())
+    assert len(adapter.requests) == 4
+    # Filter by reason: replaying an already-answered inspection also emits
+    # a loop_guard, and that is a different, non-terminal signal.
+    guard_events = [
+        event
+        for event in events.replay("session-a")
+        if event.event_type == "loop_guard"
+        and event.payload.get("reason") == "identical_tool_call"
+    ]
+    assert guard_events[0].payload["repetition_count"] == 3
+    assert guard_events[0].payload["tool_id"] == "inspect_node_context"
 
 
-def test_agent_core_timeout_persists_terminal_error_and_returns_idle(
+@async_test
+async def test_agent_core_timeout_persists_terminal_error_and_returns_idle(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = BlockingStreamAdapter()
-        agent = AgentCore(repository, events, adapter, session_id="session-a")
+    adapter = BlockingStreamAdapter()
+    repository, events, agent = _chain_agent(tmp_path, adapter)
 
-        running = asyncio.create_task(
-            agent.prompt("wait", budget={"timeout_s": 0.01})
-        )
-        await adapter.started.wait()
-        assert repository.get_metadata("session-a")["status"] == "running"
+    running = asyncio.create_task(
+        agent.prompt("wait", budget={"timeout_s": 0.01})
+    )
+    await adapter.started.wait()
+    assert repository.get_metadata("session-a")["status"] == "running"
 
-        reply = await running
-        assert reply and "agent_timeout" in reply
-        assert agent.phase == "idle"
-        assert repository.get_metadata("session-a")["status"] == "failed"
-        branch = repository.get_branch("session-a")
-        assert branch[-1].payload == {
-            "role": "assistant",
-            "content": reply,
-            "stop_reason": "error",
-            "error": "agent_timeout",
-        }
-        event_types = [event.event_type for event in events.replay("session-a")]
-        assert "aborted" in event_types
-        assert event_types[-3:] == ["turn_end", "save_point", "agent_end"]
-
-    asyncio.run(scenario())
+    reply = await running
+    assert reply and "agent_timeout" in reply
+    assert agent.phase == "idle"
+    assert repository.get_metadata("session-a")["status"] == "failed"
+    branch = repository.get_branch("session-a")
+    assert branch[-1].payload == {
+        "role": "assistant",
+        "content": reply,
+        "stop_reason": "error",
+        "error": "agent_timeout",
+    }
+    event_types = [event.event_type for event in events.replay("session-a")]
+    assert "aborted" in event_types
+    assert event_types[-3:] == ["turn_end", "save_point", "agent_end"]
 
 
-def test_agent_core_rejects_non_positive_budget_values(tmp_path: Path) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = RecordingStreamAdapter(["unused"])
-        agent = AgentCore(repository, events, adapter, session_id="session-a")
+@async_test
+async def test_agent_core_rejects_non_positive_budget_values(tmp_path: Path) -> None:
+    adapter = RecordingStreamAdapter(["unused"])
+    repository, events, agent = _chain_agent(tmp_path, adapter)
 
-        with pytest.raises(AgentCoreBudgetError, match="max_steps"):
-            await agent.prompt("invalid", budget={"max_steps": 0})
-        assert agent.phase == "idle"
-        assert adapter.requests == []
-
-    asyncio.run(scenario())
+    with pytest.raises(AgentCoreBudgetError, match="max_steps"):
+        await agent.prompt("invalid", budget={"max_steps": 0})
+    assert agent.phase == "idle"
+    assert adapter.requests == []
 
 
-def test_workbench_orchestrator_dispatches_idempotent_scoped_chain_commands(
+@async_test
+async def test_workbench_orchestrator_dispatches_idempotent_scoped_chain_commands(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("main-session", chain_id="project", role="main")
-        repository.create_session("chain-session", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = RecordingStreamAdapter(["diagnostics inspected"])
-        chain_agent = AgentCore(repository, events, adapter, session_id="chain-session")
-        orchestrator = WorkbenchOrchestrator(
-            repository,
-            events,
-            main_session_id="main-session",
-        )
-        orchestrator.register_chain("chain-a", "chain-session", chain_agent)
+    repository = JsonlSessionRepository(tmp_path / "workbench")
+    repository.create_session("main-session", chain_id="project", role="main")
+    repository.create_session("chain-session", chain_id="chain-a", role="chain")
+    events = AgentEventStream(tmp_path / "workbench")
+    adapter = RecordingStreamAdapter(["diagnostics inspected"])
+    chain_agent = AgentCore(repository, events, adapter, session_id="chain-session")
+    orchestrator = WorkbenchOrchestrator(
+        repository,
+        events,
+        main_session_id="main-session",
+    )
+    orchestrator.register_chain("chain-a", "chain-session", chain_agent)
 
-        command = orchestrator.dispatch_to_chain(
-            "chain-a",
-            objective="检查当前模型的诊断问题",
-            allowed_operations=["inspect"],
-            budget={"max_steps": 4, "timeout_s": 30},
-        )
-        duplicate = orchestrator.dispatch_to_chain(
-            "chain-a",
-            objective="这条内容不应覆盖原 command",
-            allowed_operations=["model.rerun"],
-            budget={"max_steps": 99},
-            command_id=command.command_id,
-        )
+    command = orchestrator.dispatch_to_chain(
+        "chain-a",
+        objective="检查当前模型的诊断问题",
+        allowed_operations=["inspect"],
+        budget={"max_steps": 4, "timeout_s": 30},
+    )
+    duplicate = orchestrator.dispatch_to_chain(
+        "chain-a",
+        objective="这条内容不应覆盖原 command",
+        allowed_operations=["model.rerun"],
+        budget={"max_steps": 99},
+        command_id=command.command_id,
+    )
 
-        assert duplicate == command
-        assert command.dispatch_seq == 1
-        assert command.child_agent_id == "chain-session"
-        chain_entries = repository.get_branch("chain-session")
-        assert chain_entries[-1].entry_type == "custom_message"
-        assert chain_entries[-1].payload["message_type"] == "main_to_chain_command"
-        assert chain_entries[-1].payload["command"]["allowed_operations"] == ["inspect"]
+    assert duplicate == command
+    assert command.dispatch_seq == 1
+    assert command.child_agent_id == "chain-session"
+    chain_entries = repository.get_branch("chain-session")
+    assert chain_entries[-1].entry_type == "custom_message"
+    assert chain_entries[-1].payload["message_type"] == "main_to_chain_command"
+    assert chain_entries[-1].payload["command"]["allowed_operations"] == ["inspect"]
 
-        assert await orchestrator.execute(command.command_id) == "diagnostics inspected"
-        command_events = events.replay("main-session")
-        assert [event.event_type for event in command_events] == [
-            "command_dispatched",
-            "command_completed",
-        ]
-        assert command_events[0].payload["chain_id"] == "chain-a"
-
-    asyncio.run(scenario())
+    assert await orchestrator.execute(command.command_id) == "diagnostics inspected"
+    command_events = events.replay("main-session")
+    assert [event.event_type for event in command_events] == [
+        "command_dispatched",
+        "command_completed",
+    ]
+    assert command_events[0].payload["chain_id"] == "chain-a"
 
 
-def test_workbench_orchestrator_passes_command_budget_to_chain_agent(
+@async_test
+async def test_workbench_orchestrator_passes_command_budget_to_chain_agent(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("main-session", chain_id="project", role="main")
-        repository.create_session("chain-session", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        agent = BudgetCapturingAgent("chain-session")
-        orchestrator = WorkbenchOrchestrator(
-            repository,
-            events,
-            main_session_id="main-session",
-        )
-        orchestrator.register_chain("chain-a", "chain-session", agent)
+    repository = JsonlSessionRepository(tmp_path / "workbench")
+    repository.create_session("main-session", chain_id="project", role="main")
+    repository.create_session("chain-session", chain_id="chain-a", role="chain")
+    events = AgentEventStream(tmp_path / "workbench")
+    agent = BudgetCapturingAgent("chain-session")
+    orchestrator = WorkbenchOrchestrator(
+        repository,
+        events,
+        main_session_id="main-session",
+    )
+    orchestrator.register_chain("chain-a", "chain-session", agent)
 
-        command = orchestrator.dispatch_to_chain(
-            "chain-a",
-            objective="run within command budget",
-            allowed_operations=["inspect"],
-            budget={"max_steps": 2, "timeout_s": 5},
-        )
+    command = orchestrator.dispatch_to_chain(
+        "chain-a",
+        objective="run within command budget",
+        allowed_operations=["inspect"],
+        budget={"max_steps": 2, "timeout_s": 5},
+    )
 
-        assert await orchestrator.execute(command.command_id) == "captured"
-        assert agent.budget == {"max_steps": 2, "timeout_s": 5}
-
-    asyncio.run(scenario())
+    assert await orchestrator.execute(command.command_id) == "captured"
+    assert agent.budget == {"max_steps": 2, "timeout_s": 5}
 
 
 def test_openai_compatible_adapter_normalizes_public_stream_client(monkeypatch) -> None:
@@ -879,12 +763,7 @@ def test_step_budget_becomes_visible_before_it_is_exhausted(tmp_path: Path) -> N
     remaining steps lets a wandering turn still submit what it has.
     """
 
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
-    events = AgentEventStream(tmp_path / "workbench")
-    agent = AgentCore(
-        repository, events, RecordingStreamAdapter(["x"]), session_id="session-a"
-    )
+    repository, events, agent = _chain_agent(tmp_path, RecordingStreamAdapter(["x"]))
     agent._budget = AgentRunBudget(max_steps=10)
 
     # Early on the payload is left alone — budget noise on every result would
@@ -911,12 +790,7 @@ def test_step_budget_becomes_visible_before_it_is_exhausted(tmp_path: Path) -> N
 
 
 def test_step_budget_annotation_is_silent_without_a_budget(tmp_path: Path) -> None:
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
-    events = AgentEventStream(tmp_path / "workbench")
-    agent = AgentCore(
-        repository, events, RecordingStreamAdapter(["x"]), session_id="session-a"
-    )
+    repository, events, agent = _chain_agent(tmp_path, RecordingStreamAdapter(["x"]))
     agent._budget = AgentRunBudget(max_steps=None)
     agent._steps_used = 99
 
@@ -931,10 +805,7 @@ class RetryThenAnswerAdapter:
 
 
 def test_agent_core_records_a_provider_retry_and_keeps_the_answer(tmp_path: Path) -> None:
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
-    events = AgentEventStream(tmp_path / "workbench")
-    agent = AgentCore(repository, events, RetryThenAnswerAdapter(), session_id="session-a")
+    repository, events, agent = _chain_agent(tmp_path, RetryThenAnswerAdapter())
 
     assert asyncio.run(agent.prompt("question")) == "answer"
 
@@ -953,10 +824,7 @@ def test_a_reply_cut_off_by_the_provider_says_so_and_that_its_numbers_were_not_c
     answer left the partial text standing as if it were the reply, and the
     numeric check -- which runs only on a finished reply -- never saw it."""
 
-    repository = JsonlSessionRepository(tmp_path / "workbench")
-    repository.create_session("session-a", chain_id="chain-a", role="chain")
-    events = AgentEventStream(tmp_path / "workbench")
-    agent = AgentCore(repository, events, CutMidAnswerAdapter(), session_id="session-a")
+    repository, events, agent = _chain_agent(tmp_path, CutMidAnswerAdapter())
 
     asyncio.run(agent.prompt("What is the wage gap?"))
 
@@ -1012,69 +880,58 @@ class _ToolThenTextAdapter:
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
         self.requests.append(request)
         if len(self.requests) == 1:
-            yield ModelStreamEvent.tool_call_delta(request.request_id, {
-                "tool_call_id": "slow-1", "tool_id": "slow_tool", "arguments": {}})
+            yield tool_event(request.request_id, "slow-1", "slow_tool", {})
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
         yield ModelStreamEvent.text_delta(request.request_id, "adjusted")
         yield ModelStreamEvent.done(request.request_id)
 
 
-def test_a_steer_during_a_tool_reaches_the_model_at_the_tool_boundary(tmp_path: Path) -> None:
+@async_test
+async def test_a_steer_during_a_tool_reaches_the_model_at_the_tool_boundary(tmp_path: Path) -> None:
     """v1.9.1: the person's correction is the next thing the model reads, not after the whole turn."""
 
-    async def scenario() -> None:
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        adapter = _ToolThenTextAdapter()
-        agent = AgentCore(repository, events, adapter, session_id="session-a")
-        registry = ToolRegistry()
+    adapter = _ToolThenTextAdapter()
+    repository, events, agent = _chain_agent(tmp_path, adapter)
+    registry = ToolRegistry()
 
-        async def slow_tool(arguments, context):
-            await agent.steer("use log wages instead")
-            return {"done": True}
+    async def slow_tool(arguments, context):
+        await agent.steer("use log wages instead")
+        return {"done": True}
 
-        registry.register(ToolDefinition(tool_id="slow_tool", version="v1", side_effect="none",
-                                         input_schema={"type": "object", "properties": {}}, handler=slow_tool))
-        agent.attach_tools(registry.descriptors(), registry)
-        assert await agent.prompt("estimate the wage model") == "adjusted"
-        second = adapter.requests[1].messages
-        assert [m["role"] for m in second[-2:]] == ["tool", "user"]
-        assert second[-1]["content"] == "use log wages instead"
-        applied = [e for e in events.replay("session-a")
-                   if e.event_type == "queue_update" and (e.payload or {}).get("applied")]
-        assert len(applied) == 1
-        assert len(adapter.requests) == 2  # no extra turn after the answer
+    registry.register(tool_definition("slow_tool", "none", {"type": "object", "properties": {}}, slow_tool))
+    agent.attach_tools(registry.descriptors(), registry)
+    assert await agent.prompt("estimate the wage model") == "adjusted"
+    second = adapter.requests[1].messages
+    assert [m["role"] for m in second[-2:]] == ["tool", "user"]
+    assert second[-1]["content"] == "use log wages instead"
+    applied = [e for e in events.replay("session-a")
+               if e.event_type == "queue_update" and (e.payload or {}).get("applied")]
+    assert len(applied) == 1
+    assert len(adapter.requests) == 2  # no extra turn after the answer
+@async_test
+async def test_repeated_inspection_only_reports_unchanged_for_the_same_returned_evidence(tmp_path):
+    repository = _chain_repository(tmp_path)
+    events = AgentEventStream(tmp_path / "workbench")
+    tools = ToolRegistry()
+    revisions = iter(["draft", "confirmed", "confirmed"])
 
-    asyncio.run(scenario())
-def test_repeated_inspection_only_reports_unchanged_for_the_same_returned_evidence(tmp_path):
-    async def scenario():
-        repository = JsonlSessionRepository(tmp_path / "workbench")
-        repository.create_session("session-a", chain_id="chain-a", role="chain")
-        events = AgentEventStream(tmp_path / "workbench")
-        tools = ToolRegistry()
-        revisions = iter(["draft", "confirmed", "confirmed"])
+    async def inspect(arguments, _context):
+        reference = arguments["node_ref"]
+        return {"node_ref": reference, "status": next(revisions) if reference == "model:x" else "ready"}
 
-        async def inspect(arguments, _context):
-            reference = arguments["node_ref"]
-            return {"node_ref": reference, "status": next(revisions) if reference == "model:x" else "ready"}
-
-        tools.register(ToolDefinition(
-            tool_id="inspect_node_context", version="v1", side_effect="none", handler=inspect,
-            input_schema={"type": "object", "required": ["node_ref"], "properties": {"node_ref": {"type": "string"}}},
-        ))
-        adapter = SequencedToolCallAdapter(["model:x", "dataset:y", "model:x", "model:x"])
-        agent = AgentCore(repository, events, adapter, session_id="session-a", tools=tools.descriptors(), tool_runtime=tools)
-        await agent.prompt("Inspect the revised evidence", budget={"max_steps": 4})
-        returned = [json.loads(entry.payload["content"]) for entry in repository.get_branch("session-a")
-                    if entry.entry_type == "message" and entry.payload.get("role") == "tool"]
-        assert len(returned) == 4 and returned[0]["output"]["status"] == "draft"
-        assert returned[2]["output"]["status"] == "confirmed"
-        assert "already_answered_this_turn" not in returned[2]
-        assert returned[3]["already_answered_this_turn"] is True
-        repeated = [event for event in events.replay("session-a")
-                    if event.event_type == "loop_guard" and event.payload.get("reason") == "repeated_inspection_replayed"]
-        assert len(repeated) == 1
-
-    asyncio.run(scenario())
+    tools.register(tool_definition("inspect_node_context", "none",
+        {"type": "object", "required": ["node_ref"], "properties": {"node_ref": {"type": "string"}}},
+        inspect))
+    adapter = SequencedToolCallAdapter(["model:x", "dataset:y", "model:x", "model:x"])
+    agent = AgentCore(repository, events, adapter, session_id="session-a", tools=tools.descriptors(), tool_runtime=tools)
+    await agent.prompt("Inspect the revised evidence", budget={"max_steps": 4})
+    returned = [json.loads(entry.payload["content"]) for entry in repository.get_branch("session-a")
+                if entry.entry_type == "message" and entry.payload.get("role") == "tool"]
+    assert len(returned) == 4 and returned[0]["output"]["status"] == "draft"
+    assert returned[2]["output"]["status"] == "confirmed"
+    assert "already_answered_this_turn" not in returned[2]
+    assert returned[3]["already_answered_this_turn"] is True
+    repeated = [event for event in events.replay("session-a")
+                if event.event_type == "loop_guard" and event.payload.get("reason") == "repeated_inspection_replayed"]
+    assert len(repeated) == 1

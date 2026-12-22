@@ -43,10 +43,10 @@ from workbench.contracts.agent.notebook_option import (
 from tests.test_notebook_support import make_project, model_rerun_proposal
 
 
-def _binding_and_verifier():
+def _binding_and_verifier(operations=("fit",)):
     from workbench.capability_factory.notebook_binding import CapabilityResolutionBinding
 
-    controller, adapter, bundle, assessment, admission = _admitted_records()
+    controller, adapter, bundle, assessment, admission = _admitted_records(operations)
     validity = _validity()
     resolution = _resolution(adapter, validity)
     binding = CapabilityResolutionBinding.from_records(
@@ -167,55 +167,13 @@ def _draft(
     )
 
 
-def _service_with_catalog(tmp_path: Path):
-    binding, verifier = _binding_and_verifier()
-    catalog = CapabilityBindingCatalog(verifier=verifier)
-    catalog.register("capability.registered", binding)
-    service = NotebookService(tmp_path, capability_bindings=catalog)
-    notebook = service.create_notebook(
-        title="Capability options",
-        created_by="user_1",
-        available_capabilities=["capability.registered"],
-    )
-    return service, notebook, binding, catalog
+def _capability_notebook(service):
+    return service.create_notebook(title="Capability options", created_by="user_1",
+                                   available_capabilities=["capability.registered"])
 
 
-def test_registered_capability_generates_a_materialize_only_v12_option(tmp_path: Path) -> None:
-    project = make_project(tmp_path, name="project.alpha")
-    service, notebook, binding, _catalog = _service_with_catalog(project)
-    context = service.compile_context(notebook.notebook_id)
-    decision = _server_decision(service, notebook, context)
-
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[
-            _draft(
-                capability_id="capability.registered",
-                decision_id=decision.recommendation_decision_id,
-            )
-        ],
-        batch_id=decision.batch_id,
-        recommendation_decision=decision,
-    )
-
-    assert isinstance(revision, NotebookOptionRevisionV12)
-    assert revision.capability_resolution_binding_ref == binding.content_digest
-    assert revision.execution_modes == ("materialize_only",)
-    assert revision.execution_allowed is False
-    assert isinstance(
-        service.option_view(notebook.notebook_id, revision.option_id).current_revision,
-        NotebookOptionRevisionV12,
-    )
-
-
-def test_model_custom_proposal_is_canonicalized_to_server_binding_before_persistence(
-    tmp_path: Path,
-) -> None:
-    project = make_project(tmp_path, name="project.alpha")
-    binding, verifier = _binding_and_verifier()
-    catalog = CapabilityBindingCatalog(verifier=verifier)
-    catalog.register(
+def _register_custom(catalog, binding):
+    return catalog.register(
         "custom.adapter",
         binding,
         planner_projection={
@@ -227,6 +185,65 @@ def test_model_custom_proposal_is_canonicalized_to_server_binding_before_persist
             "artifact_types": {"custom.result": "custom_json"},
         },
     )
+
+
+def _propose(service, notebook, context, decision):
+    return service.propose_batch(
+        notebook.notebook_id, context=context,
+        drafts=[_draft(capability_id="capability.registered", decision_id=decision.recommendation_decision_id)],
+        batch_id=decision.batch_id, recommendation_decision=decision,
+    )
+
+
+def _propose_registered(service, notebook, context, name, factory=_exploration_draft):
+    decision = _server_decision(service, notebook, context, option_id=f"opt_{name}",
+                                decision_id=f"rec_{name}", batch_id=f"batch_{name}")
+    draft = factory(capability_id="capability.registered", option_id=f"opt_{name}",
+                    proposal_id=f"proposal_{name}", decision_id=decision.recommendation_decision_id)
+    revision, = service.propose_batch(notebook.notebook_id, context=context, drafts=[draft],
+                                      batch_id=decision.batch_id, recommendation_decision=decision)
+    return revision
+
+
+def _select(service, notebook, revision, actor):
+    return service.record_decision(notebook.notebook_id, revision.option_id, decision="selected", actor=actor)
+
+
+def _service_with_catalog(tmp_path: Path, operations=("fit",)):
+    binding, verifier = _binding_and_verifier(operations)
+    catalog = CapabilityBindingCatalog(verifier=verifier)
+    catalog.register("capability.registered", binding)
+    service = NotebookService(tmp_path, capability_bindings=catalog)
+    notebook = _capability_notebook(service)
+    return service, notebook, binding, catalog
+
+
+def test_registered_capability_generates_a_materialize_only_v12_option(tmp_path: Path) -> None:
+    project = make_project(tmp_path, name="project.alpha")
+    service, notebook, binding, _catalog = _service_with_catalog(project)
+    context = service.compile_context(notebook.notebook_id)
+    decision = _server_decision(service, notebook, context)
+
+    (revision,) = _propose(service, notebook, context, decision)
+
+    assert isinstance(revision, NotebookOptionRevisionV12)
+    assert revision.capability_resolution_binding_ref == binding.content_digest
+    assert revision.execution_modes == ("materialize_only",)
+    assert revision.execution_allowed is False
+    assert isinstance(
+        service.option_view(notebook.notebook_id, revision.option_id).current_revision,
+        NotebookOptionRevisionV12,
+    )
+
+
+@pytest.mark.parametrize("check", ["duplicate", "reopen"])
+def test_model_custom_proposal_is_canonicalized_to_server_binding_before_persistence(
+    tmp_path: Path, check,
+) -> None:
+    project = make_project(tmp_path, name="project.alpha")
+    binding, verifier = _binding_and_verifier()
+    catalog = CapabilityBindingCatalog(verifier=verifier)
+    _register_custom(catalog, binding)
     service = NotebookService(project, capability_bindings=catalog)
     notebook = service.create_notebook(
         title="Custom capability option",
@@ -294,6 +311,27 @@ def test_model_custom_proposal_is_canonicalized_to_server_binding_before_persist
     assert persisted.changes["binding_ref"] == binding.content_digest
     assert persisted.changes["operation"] == "fit"
     assert persisted.changes["consumer_slots"] == ["report_projection"]
+    if check == "duplicate":
+        first = replace(_draft(capability_id="custom.adapter"), proposal=proposal,
+                        expected_artifacts=tuple(revision.artifact_contract.expected))
+        second = replace(first, rank=2, option_id="duplicate", proposal=replace(proposal,
+                         changes={**proposal.changes, "input_handle": "table_1"}))
+        with pytest.raises(OptionBatchInvalid) as caught:
+            service.propose_batch(notebook.notebook_id, context=context, drafts=[first, second],
+                                  recommendation_decision=decision)
+        assert caught.value.code == "OPTION_BATCH_DUPLICATE_PROPOSAL"
+        assert service.store.option_ids(notebook.notebook_id) == ["opt_custom"]
+        return
+    supplied = _draft(capability_id="custom.adapter", option_id="opt_custom")
+    with pytest.raises(OptionValidationFailed, match="server-bound"):
+        service.revalidate_option(notebook.notebook_id, "opt_custom", context=context,
+                                  draft=replace(supplied, proposal=persisted))
+    service.set_focus(notebook.notebook_id, user_focus={"selected_text_hash": "sha256:changed"})
+    updated = service.revalidate_stored_option(
+        notebook.notebook_id, "opt_custom", context=service.compile_context(notebook.notebook_id),
+        option_revision=1, actor="user")
+    assert updated.option_revision == 2
+    assert service.option_view(notebook.notebook_id, "opt_custom").current_stored_revision.proposal == persisted
 
 
 def test_model_custom_materializes_a_dataset_bound_provenance_draft(tmp_path: Path) -> None:
@@ -309,18 +347,7 @@ def test_model_custom_materializes_a_dataset_bound_provenance_draft(tmp_path: Pa
     binding, verifier = _binding_and_verifier()
     binding = replace(binding, dependency_bundle_ref="a" * 64)
     catalog = CapabilityBindingCatalog(verifier=verifier)
-    catalog.register(
-        "custom.adapter",
-        binding,
-        planner_projection={
-            "key": "custom.adapter",
-            "label": "Verified custom adapter",
-            "model_type": "custom.adapter",
-            "notebook_proposal_adapters": ["model.custom"],
-            "params": [],
-            "artifact_types": {"custom.result": "custom_json"},
-        },
-    )
+    _register_custom(catalog, binding)
     service = NotebookService(project, capability_bindings=catalog)
     notebook = service.ensure_default_projection(
         dataset={
@@ -531,18 +558,7 @@ def test_catalog_publishes_custom_adapter_without_authority_internals(tmp_path: 
     del tmp_path
     binding, verifier = _binding_and_verifier()
     catalog = CapabilityBindingCatalog(verifier=verifier)
-    catalog.register(
-        "custom.adapter",
-        binding,
-        planner_projection={
-            "key": "custom.adapter",
-            "label": "Verified custom adapter",
-            "model_type": "custom.adapter",
-            "notebook_proposal_adapters": ["model.custom"],
-            "params": [],
-            "artifact_types": {"custom.result": "custom_json"},
-        },
-    )
+    _register_custom(catalog, binding)
 
     projection = catalog.planner_projection("custom.adapter")
     assert projection is not None
@@ -551,7 +567,7 @@ def test_catalog_publishes_custom_adapter_without_authority_internals(tmp_path: 
     assert "binding_ref" not in projection
 
 
-def test_custom_projection_artifact_types_reach_service_contract(tmp_path: Path) -> None:
+def test_custom_projection_artifact_types_reach_service_contract(tmp_path: Path, monkeypatch) -> None:
     from workbench.capability_factory.notebook_binding import CapabilityResolutionBinding
 
     project = make_project(tmp_path, name="project.alpha")
@@ -608,7 +624,10 @@ def test_custom_projection_artifact_types_reach_service_contract(tmp_path: Path)
         option_id="custom_projection_option",
     )
 
-    _proposal, contract, _risk = service._prepare(notebook, context, draft)
+    checks = []
+    monkeypatch.setattr(catalog, "_verifier", lambda item: checks.append(item) or verifier(item))
+    contract = service._prepare(notebook, context, draft).contract
+    assert checks == [binding], "Prepare identity and artifact types from one verified declaration"
 
     assert contract.expected[0].artifact_id == "custom.ols.result"
     assert isinstance(binding, CapabilityResolutionBinding)
@@ -669,7 +688,7 @@ def test_registered_capability_requires_a_recommendation_decision_before_writes(
     assert service.store.option_ids(notebook.notebook_id) == []
 
 
-def test_binding_verifier_failure_is_fail_closed_and_atomic(tmp_path: Path) -> None:
+def _revocable_notebook(tmp_path):
     project = make_project(tmp_path, name="project.alpha")
     binding, verifier = _binding_and_verifier()
     state = {"revoked": False}
@@ -682,12 +701,13 @@ def test_binding_verifier_failure_is_fail_closed_and_atomic(tmp_path: Path) -> N
     catalog = CapabilityBindingCatalog(verifier=current_verifier)
     catalog.register("capability.registered", binding)
     service = NotebookService(project, capability_bindings=catalog)
-    notebook = service.create_notebook(
-        title="Capability options",
-        created_by="user_1",
-        available_capabilities=["capability.registered"],
-    )
+    notebook = _capability_notebook(service)
     context = service.compile_context(notebook.notebook_id)
+    return binding, state, service, notebook, context
+
+
+def test_binding_verifier_failure_is_fail_closed_and_atomic(tmp_path: Path) -> None:
+    _binding, state, service, notebook, context = _revocable_notebook(tmp_path)
     decision = _decision(context)
     state["revoked"] = True
 
@@ -711,18 +731,7 @@ def test_bound_option_revalidation_cannot_silently_downgrade_to_v11(
     service, notebook, binding, _catalog = _service_with_catalog(project)
     context = service.compile_context(notebook.notebook_id)
     first_decision = _server_decision(service, notebook, context)
-    (first,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[
-            _draft(
-                capability_id="capability.registered",
-                decision_id=first_decision.recommendation_decision_id,
-            )
-        ],
-        batch_id=first_decision.batch_id,
-        recommendation_decision=first_decision,
-    )
+    (first,) = _propose(service, notebook, context, first_decision)
 
     second_decision = _server_decision(
         service,
@@ -757,37 +766,9 @@ def test_bound_option_revalidation_cannot_silently_downgrade_to_v11(
 
 
 def test_current_binding_is_rechecked_before_execution_callback(tmp_path: Path) -> None:
-    project = make_project(tmp_path, name="project.alpha")
-    binding, verifier = _binding_and_verifier()
-    state = {"revoked": False}
-
-    def current_verifier(candidate):
-        if state["revoked"]:
-            raise ValueError("admission is no longer current")
-        verifier(candidate)
-
-    catalog = CapabilityBindingCatalog(verifier=current_verifier)
-    catalog.register("capability.registered", binding)
-    service = NotebookService(project, capability_bindings=catalog)
-    notebook = service.create_notebook(
-        title="Capability options",
-        created_by="user_1",
-        available_capabilities=["capability.registered"],
-    )
-    context = service.compile_context(notebook.notebook_id)
+    _binding, state, service, notebook, context = _revocable_notebook(tmp_path)
     decision = _server_decision(service, notebook, context)
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-            drafts=[
-                _draft(
-                    capability_id="capability.registered",
-                    decision_id=decision.recommendation_decision_id,
-                )
-            ],
-        batch_id=decision.batch_id,
-        recommendation_decision=decision,
-    )
+    (revision,) = _propose(service, notebook, context, decision)
     state["revoked"] = True
 
     with pytest.raises(OptionRevisionStale, match="binding"):
@@ -807,34 +788,8 @@ def test_bound_v12_completion_rejects_client_owned_run_and_artifact_facts(
     project = make_project(tmp_path, name="project.alpha")
     service, notebook, _binding, _catalog = _service_with_catalog(project)
     context = service.compile_context(notebook.notebook_id)
-    decision = _server_decision(
-        service,
-        notebook,
-        context,
-        option_id="opt_client_facts",
-        decision_id="rec_client_facts",
-        batch_id="batch_client_facts",
-    )
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[
-            _draft(
-                capability_id="capability.registered",
-                option_id="opt_client_facts",
-                proposal_id="proposal_client_facts",
-                decision_id=decision.recommendation_decision_id,
-            )
-        ],
-        batch_id=decision.batch_id,
-        recommendation_decision=decision,
-    )
-    service.record_decision(
-        notebook.notebook_id,
-        revision.option_id,
-        decision="selected",
-        actor="user_1",
-    )
+    revision = _propose_registered(service, notebook, context, "client_facts", _draft)
+    _select(service, notebook, revision, "user_1")
 
     with pytest.raises(OptionExecutionReceiptRequired) as caught:
         service.complete_execution(
@@ -865,34 +820,8 @@ def test_confirm_and_execute_fails_closed_before_materialization_without_gateway
     project = make_project(tmp_path, name="project.alpha")
     service, notebook, _binding, _catalog = _service_with_catalog(project)
     context = service.compile_context(notebook.notebook_id)
-    decision = _server_decision(
-        service,
-        notebook,
-        context,
-        option_id="opt_no_gateway",
-        decision_id="rec_no_gateway",
-        batch_id="batch_no_gateway",
-    )
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[
-            _exploration_draft(
-                capability_id="capability.registered",
-                option_id="opt_no_gateway",
-                proposal_id="proposal_no_gateway",
-                decision_id=decision.recommendation_decision_id,
-            )
-        ],
-        batch_id=decision.batch_id,
-        recommendation_decision=decision,
-    )
-    service.record_decision(
-        notebook.notebook_id,
-        revision.option_id,
-        decision="selected",
-        actor="user_1",
-    )
+    revision = _propose_registered(service, notebook, context, "no_gateway")
+    _select(service, notebook, revision, "user_1")
 
     with pytest.raises(OptionExecutionGatewayUnavailable) as caught:
         service.confirm_and_execute(
@@ -910,12 +839,12 @@ def test_confirm_and_execute_fails_closed_before_materialization_without_gateway
     ) is None
 
 
+@pytest.mark.parametrize("operations", [("fit", "summarize"), ("fit",)])
 def test_confirm_and_execute_builds_server_authorization_before_gateway_dispatch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operations,
 ) -> None:
     project = make_project(tmp_path, name="project.alpha")
-    service, notebook, binding, _catalog = _service_with_catalog(project)
+    service, notebook, binding, _catalog = _service_with_catalog(project, operations)
     captured: dict[str, object] = {}
 
     class FakeGateway:
@@ -933,34 +862,8 @@ def test_confirm_and_execute_builds_server_authorization_before_gateway_dispatch
 
     service.execution_gateway = FakeGateway()
     context = service.compile_context(notebook.notebook_id)
-    decision = _server_decision(
-        service,
-        notebook,
-        context,
-        option_id="opt_gateway",
-        decision_id="rec_gateway",
-        batch_id="batch_gateway",
-    )
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[
-            _exploration_draft(
-                capability_id="capability.registered",
-                option_id="opt_gateway",
-                proposal_id="proposal_gateway",
-                decision_id=decision.recommendation_decision_id,
-            )
-        ],
-        batch_id=decision.batch_id,
-        recommendation_decision=decision,
-    )
-    service.record_decision(
-        notebook.notebook_id,
-        revision.option_id,
-        decision="selected",
-        actor="user_1",
-    )
+    revision = _propose_registered(service, notebook, context, "gateway")
+    _select(service, notebook, revision, "user_1")
 
     materialization = SimpleNamespace(
         materialization_id="mat_server_owned",
@@ -979,6 +882,11 @@ def test_confirm_and_execute_builds_server_authorization_before_gateway_dispatch
         return SimpleNamespace(materialization=materialization, draft=draft)
 
     monkeypatch.setattr(service, "materialize_option", fake_materialize)
+    if "summarize" not in operations:
+        with pytest.raises((OptionRevisionStale, OptionExecutionGatewayUnavailable)):
+            service.confirm_and_execute(notebook.notebook_id, revision.option_id, context=context)
+        assert not captured, "A fit grant must never substitute for the approved summary"
+        return
     dispatch = service.confirm_and_execute(
         notebook.notebook_id,
         revision.option_id,
@@ -986,6 +894,7 @@ def test_confirm_and_execute_builds_server_authorization_before_gateway_dispatch
     )
 
     authorization = captured["authorization"]
+    assert authorization.operation_id == "summarize"
     assert dispatch.status == "dispatch_reserved"
     assert authorization.materialization_id == "mat_server_owned"
     assert authorization.draft_id == "draft_server_owned"
@@ -1000,37 +909,9 @@ def test_confirm_and_execute_builds_server_authorization_before_gateway_dispatch
 def test_bound_option_revalidation_rechecks_current_binding_before_prepare(
     tmp_path: Path,
 ) -> None:
-    project = make_project(tmp_path, name="project.alpha")
-    binding, verifier = _binding_and_verifier()
-    state = {"revoked": False}
-
-    def current_verifier(candidate):
-        if state["revoked"]:
-            raise ValueError("admission is no longer current")
-        verifier(candidate)
-
-    catalog = CapabilityBindingCatalog(verifier=current_verifier)
-    catalog.register("capability.registered", binding)
-    service = NotebookService(project, capability_bindings=catalog)
-    notebook = service.create_notebook(
-        title="Capability options",
-        created_by="user_1",
-        available_capabilities=["capability.registered"],
-    )
-    context = service.compile_context(notebook.notebook_id)
+    binding, state, service, notebook, context = _revocable_notebook(tmp_path)
     decision = _server_decision(service, notebook, context)
-    (first,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-            drafts=[
-                _draft(
-                    capability_id="capability.registered",
-                    decision_id=decision.recommendation_decision_id,
-                )
-            ],
-        batch_id=decision.batch_id,
-        recommendation_decision=decision,
-    )
+    (first,) = _propose(service, notebook, context, decision)
 
     http_style_revision = service.revalidate_option(
         notebook.notebook_id,
@@ -1095,3 +976,146 @@ def test_service_rejects_bound_capability_without_fit_authorization(
         )
 
     assert caught.value.code == "OPTION_CAPABILITY_BINDING_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("change", ["scope", "duplicate"])
+def test_reopen_only_the_unique_binding_for_the_current_notebook(tmp_path, monkeypatch, change):
+    service, book, binding, catalog = _service_with_catalog(make_project(tmp_path, name="project.alpha"))
+    context = service.compile_context(book.notebook_id)
+    revision, = _propose(service, book, context, _server_decision(service, book, context))
+    service._assert_current_capability_binding(revision)
+    if change == "scope":
+        monkeypatch.setattr(service, "get_notebook", lambda _: replace(book, project_id="project.other"))
+    else:
+        catalog.register("capability.alternate", binding)
+    with pytest.raises(OptionRevisionStale):
+        service._assert_current_capability_binding(revision)
+
+
+def test_reference_cannot_become_ambiguous_during_current_verification():
+    from workbench.capability_factory.notebook_catalog import CapabilityBindingCatalogError
+
+    binding, verify = _binding_and_verifier()
+    during_read = []
+
+    def check(item):
+        verify(item)
+        if during_read:
+            catalog.register(during_read.pop(), item)
+
+    catalog = CapabilityBindingCatalog(verifier=check)
+    ref = catalog.register("capability.registered", binding)
+    during_read.append("capability.alternate")
+    with pytest.raises(CapabilityBindingCatalogError, match="multiple"):
+        catalog.capability_id_for_reference(ref)
+
+
+def test_explicit_name_cannot_bypass_unique_capability_ownership(tmp_path):
+    binding, _, service, book, context = _revocable_notebook(tmp_path)
+    first, = _propose(service, book, context, _server_decision(service, book, context))
+    service.capability_bindings.register("capability.alternate", binding)
+    with pytest.raises(OptionBatchInvalid) as caught:
+        service.revalidate_option(
+            book.notebook_id, first.option_id, context=context,
+            draft=_draft(capability_id="capability.registered", proposal_id="proposal_revalidate"))
+    assert caught.value.code == "OPTION_CAPABILITY_BINDING_UNAVAILABLE"
+    assert service.option_view(book.notebook_id, first.option_id).revisions == (first,)
+
+
+def _mixed_batch(service, book, context, batch):
+    from workbench.agent.notebook.evidence import DataEvidencePackV1, EvidenceRecord
+
+    native = replace(
+        _draft(capability_id="capability.native", option_id="opt_native"), rank=2,
+        proposal=TypedProposal.from_dict(model_rerun_proposal("native", covariance="classical")))
+    return service.derive_server_recommendation(
+        book.notebook_id, context=context, drafts=[_draft(capability_id="capability.registered"), native],
+        batch_id=batch, evidence_pack=DataEvidencePackV1("run:run_001", (EvidenceRecord(
+            evidence_id="evidence:profile", inspection_id="profile.v1", source_refs=("run:run_001",),
+            protocol_version="profile/v1", status="completed", result_hash="sha256:profile"),)))
+
+
+@pytest.mark.parametrize("replan", [False, True])
+def test_mixed_trace_uses_each_persisted_binding(tmp_path, replan):
+    from tests.test_notebook_support import make_trace
+
+    project = make_project(tmp_path, name="project.alpha")
+    service, book, binding, _ = _service_with_catalog(project)
+    nb = book.notebook_id
+    context = service.compile_context(nb)
+    if replan:
+        _propose(service, book, context, _server_decision(service, book, context))
+    drafts, decision = _mixed_batch(service, book, context, "mixed")
+    trace = make_trace(project, notebook_id=nb, run_family_id=book.run_family_id)
+    service.propose_batch(nb, context=context, drafts=drafts, recommendation_decision=decision,
+                          trace=trace, revalidate_existing=replan)
+    events = trace.replay(project, trace.trace_id)
+    rows = [event["payload"] for event in events if event["event_type"] == "option.revision.created/v1"]
+    assert [(row["option_id"], row.get("capability_resolution_binding_ref")) for row in rows] == [
+        ("opt_registered", binding.content_digest), ("opt_native", None)]
+    assert events[-1]["event_type"] == "agent.plan.completed/v1"
+
+
+def test_replan_retry_keeps_the_first_revision_and_terminal_trace(tmp_path):
+    from tests.test_notebook_support import make_trace
+
+    project = make_project(tmp_path, name="project.alpha")
+    service, book, _, _ = _service_with_catalog(project)
+    nb = book.notebook_id
+    context = service.compile_context(nb)
+    trace = make_trace(project, notebook_id=nb, run_family_id=book.run_family_id)
+
+    def submit(batch):
+        drafts, decision = _mixed_batch(service, book, context, batch)
+        return service.propose_batch(nb, context=context, drafts=drafts,
+                                     recommendation_decision=decision, revalidate_existing=True, trace=trace)
+
+    first = submit("first")
+    assert submit("first") == first
+    service.record_decision(nb, "opt_native", decision="rejected", actor="user_1")
+    updated = submit("second")
+    assert [item.option_revision for item in updated] == [2, 1]
+    assert submit("second") == updated
+    assert service.option_view(nb, "opt_native").lifecycle_status == "rejected"
+    events = trace.replay(project, trace.trace_id)
+    skipped = [e["payload"] for e in events if e["event_type"] == "option.replan.skipped_terminal/v1"]
+    assert skipped and all(row["lifecycle_status"] == "rejected" for row in skipped)
+
+
+@pytest.mark.parametrize("change", ["absent", "downgrade", "wrong_option"])
+def test_issued_binding_requires_the_original_decision(tmp_path, change):
+    service, book, _, _ = _service_with_catalog(make_project(tmp_path, name="project.alpha"))
+    context = service.compile_context(book.notebook_id)
+    decision = _server_decision(service, book, context)
+    revision, = _propose(service, book, context, decision)
+    if change == "wrong_option":
+        revision = replace(revision, option_id="other")
+    else:
+        import json
+        from workbench.agent.notebook.store import RECORD_RECOMMENDATION_DECISION
+
+        path = service.store._notebook_path(book.notebook_id)
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        row = rows.pop()
+        assert row["record_type"] == RECORD_RECOMMENDATION_DECISION
+        if change == "downgrade":
+            row["decision"] = _decision(context, decision_id=decision.recommendation_decision_id).to_dict()
+            rows.append(row)
+        path.write_text("".join(json.dumps(item) + "\n" for item in rows))
+    with pytest.raises(OptionBatchInvalid) as caught:
+        stored = service.option_view(book.notebook_id, "opt_registered").current_stored_revision
+        service._verify_option_sources(book.notebook_id, replace(stored, revision=revision))
+    assert caught.value.code == "OPTION_RECOMMENDATION_DECISION_UNAVAILABLE"
+
+
+def test_revalidation_cannot_reopen_a_rejected_option(tmp_path):
+    from workbench.agent.notebook.errors import OptionNotRevalidatable
+
+    service, book, _, _ = _service_with_catalog(make_project(tmp_path, name="project.alpha"))
+    context = service.compile_context(book.notebook_id)
+    first, = _propose(service, book, context, _server_decision(service, book, context))
+    service.record_decision(book.notebook_id, first.option_id, decision="rejected", actor="user_1")
+    with pytest.raises(OptionNotRevalidatable):
+        service.revalidate_option(book.notebook_id, first.option_id, context=context,
+                                  draft=_draft(capability_id="capability.registered"))
+    assert service.option_view(book.notebook_id, first.option_id).revisions == (first,)

@@ -75,7 +75,7 @@ def test_a_node_without_one_input_dataset_is_refused_naming_the_dataset_nodes(tm
 def test_a_confirmed_workflow_whose_source_does_not_resolve_fails_instead_of_raising(tmp_path):
     async def scenario():
         project, run_id, artifact_id = _project(tmp_path)
-        workbench_root = tmp_path / "workbench"
+        workbench_root = project / "workbench"
         repository = JsonlSessionRepository(workbench_root)
         repository.create_session("main-session", chain_id="project", role="main")
         repository.create_session("chain-session", chain_id="chain-a", role="chain")
@@ -86,22 +86,38 @@ def test_a_confirmed_workflow_whose_source_does_not_resolve_fails_instead_of_rai
         ChainStore(workbench_root).create_root(chain_id="chain-a", run_family_id="family-source",
                                                active_head_run_id=run_id, agent_session_id="chain-session")
         fingerprint = "nocv1:source"
-        # Admitted as recorded before this fix: the model node, with the dataset's artifact.
-        proposal = admit_proposal(orchestrator, chain_id="chain-a", operation_id="operation.multi_step",
+        request = dict(chain_id="chain-a", operation_id="operation.multi_step",
             target={"run_id": run_id, "node_ref": "model:ols_1", "artifact_id": artifact_id},
             preconditions={"context_version": "node-operation-context/v1", "context_fingerprint": fingerprint,
                            "active_head_run_id": run_id, "owner_resolution": "single_candidate"},
             changes={"steps": [{"step_id": "explore", "operation_id": "statistical.explore",
                                 "spec": {"operation": "summarize", "selected_columns": ["y", "x"]}}]},
             evidence_refs=["fixture"], expected_effect=["summary"], risks=["none"])
-        record = orchestrator.confirm_proposal(proposal.proposal_id, revision=proposal.revision,
-            fingerprint=proposal.fingerprint, actor_type="user", current_context_fingerprint=fingerprint,
-            current_active_head_run_id=run_id)
+        with pytest.raises(ValueError, match="dataset_stage"):
+            admit_proposal(orchestrator, proposal_id="invalid-stage", **request)
+        assert not orchestrator.proposal_store.revisions("invalid-stage")
+        from workbench.repository.proposals import ProposalStaleError
+        def confirm(proposal):
+            return orchestrator.confirm_proposal(proposal.proposal_id, revision=proposal.revision,
+                fingerprint=proposal.fingerprint, actor_type="user", current_context_fingerprint=fingerprint,
+                current_active_head_run_id=run_id)
+
+        with pytest.raises(ProposalStaleError, match="dataset_stage"):
+            confirm(orchestrator.proposal_store.create(session_id="chain-session", **request))
+        request["target"]["node_ref"] = "stage:source"
+        record = confirm(admit_proposal(orchestrator, **request))
+        store = GraphStore(project / "runs")
+        graph = store.read(run_id)
+        changed = replace(graph.nodes["stage:source"], kind=NodeKind.MODEL, stage=Stage.MODEL)
+        store.write(replace(graph, nodes={**graph.nodes, changed.id: changed}))
         terminal = await orchestrator.execute_confirmed_operation(record.record_id, project_root=project,
             current_context_fingerprint=fingerprint, current_active_head_run_id=run_id)
         assert terminal.status == "failed"
         assert terminal.error["code"] == "WORKFLOW_SOURCE_INVALID"
+        again = await orchestrator.execute_confirmed_operation(record.record_id, project_root=project,
+            current_context_fingerprint=fingerprint, current_active_head_run_id=run_id)
+        assert again.status == "failed" and not again.outputs
         told = [entry.payload for entry in repository.get_branch("chain-session")
                 if entry.entry_type == "custom_message" and entry.payload.get("message_type") == "operation_result"]
-        assert told and '"status": "failed"' in told[-1]["content"]
+        assert len(told) == 1 and '"status": "failed"' in told[-1]["content"]
     asyncio.run(scenario())

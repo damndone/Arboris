@@ -9,6 +9,17 @@ import pytest
 from test_capability_admission_contract import _adapter, _bundle
 from tests.test_notebook_support import make_project
 
+from workbench.agent.notebook.errors import OptionRevisionStale
+from workbench.capability_factory.execution_authorization import OptionExecutionAuthorizationStore
+from workbench.capability_factory.notebook_binding import CapabilityResolutionBinding
+from workbench.contracts.agent.notebook_option import (
+    ArtifactContract,
+    ExpectedArtifact,
+    NotebookOptionRevision,
+    NotebookOptionRevisionV11,
+    NotebookOptionRevisionV12,
+)
+
 
 def _validity():
     from workbench.capability_factory.freshness import ValidityCursor, ValidityCursorSnapshot
@@ -41,10 +52,10 @@ def _resolution(adapter, current_validity=None):
     )
 
 
-def _admitted_records():
+def _admitted_records(operations=("fit",)):
     from workbench.capability_factory.admission_contract import CapabilityAdmissionController
 
-    adapter = _adapter()
+    adapter = _adapter(tuple(dict.fromkeys(("fit", "predict", *operations))))
     bundle = _bundle(adapter, independent=True, case_count=2)
     controller = CapabilityAdmissionController()
     assessment = controller.assess(
@@ -62,7 +73,7 @@ def _admitted_records():
         scope_kind="project",
         scope_ref="project.alpha",
         minimum_evidence_tier="E2",
-        allowed_operations=("fit",),
+        allowed_operations=operations,
         allowed_consumers=("report_projection", "notebook_option_planner"),
     )
     admitted = controller.admit(
@@ -74,8 +85,6 @@ def _admitted_records():
 
 
 def test_resolution_binding_pins_resolution_adapter_evidence_admission_and_policy():
-    from workbench.capability_factory.notebook_binding import CapabilityResolutionBinding
-
     controller, adapter, bundle, assessment, admission = _admitted_records()
     current_validity = _validity()
     binding = CapabilityResolutionBinding.from_records(
@@ -99,8 +108,6 @@ def test_resolution_binding_pins_resolution_adapter_evidence_admission_and_polic
 
 
 def test_resolution_binding_freshness_verifier_rejects_revoked_current_admission():
-    from workbench.capability_factory.notebook_binding import CapabilityResolutionBinding
-
     controller, adapter, bundle, assessment, admission = _admitted_records()
     current_validity = _validity()
     binding = CapabilityResolutionBinding.from_records(
@@ -151,8 +158,6 @@ def test_resolution_binding_freshness_verifier_rejects_revoked_current_admission
 
 
 def test_resolution_binding_rejects_unadmitted_or_mismatched_records():
-    from workbench.capability_factory.notebook_binding import CapabilityResolutionBinding
-
     controller, adapter, bundle, assessment, admission = _admitted_records()
     current_validity = _validity()
     resolution = _resolution(adapter, current_validity)
@@ -216,14 +221,6 @@ def test_resolution_binding_rejects_unadmitted_or_mismatched_records():
         )
 
 def test_notebook_option_v12_round_trips_and_keeps_execution_grant_closed():
-    from workbench.capability_factory.notebook_binding import CapabilityResolutionBinding
-    from workbench.contracts.agent.notebook_option import (
-        ArtifactContract,
-        ExpectedArtifact,
-        NotebookOptionRevision,
-        NotebookOptionRevisionV12,
-    )
-
     controller, adapter, bundle, assessment, admission = _admitted_records()
     current_validity = _validity()
     binding = CapabilityResolutionBinding.from_records(
@@ -279,6 +276,12 @@ def test_notebook_option_v12_round_trips_and_keeps_execution_grant_closed():
 
     with pytest.raises(ValueError, match="execution_modes"):
         replace(option, execution_modes=("confirm_and_execute",))
+    with pytest.raises(ValueError, match="EvidenceRef"):
+        replace(option, evidence_refs=[{"kind": "unverified"}])
+    refs = []
+    immutable = replace(option, evidence_refs=refs)
+    refs.append("changed")
+    assert immutable.evidence_refs == (), "Freeze evidence for every notebook revision"
 
 
 def _exploration_draft(
@@ -289,8 +292,6 @@ def _exploration_draft(
     decision_id: str = "rec_exploration",
 ):
     from workbench.agent.notebook import OptionDraft, TypedProposal
-    from workbench.contracts.agent.notebook_option import ExpectedArtifact
-
     return OptionDraft(
         rank=1,
         rationale="read-only exploration is explicitly user-confirmable",
@@ -359,7 +360,7 @@ def _execution_authorization_for(revision, binding, *, notebook_id: str):
         freshness_cursor_ref=binding.validity_cursor_ref,
         input_graph_fingerprint=revision.generation_context_hash,
         freshness_dependency_fingerprint=revision.freshness_dependency_fingerprint,
-        operation_id="fit",
+        operation_id="summarize",
         execution_mode="confirm_and_execute",
         risk_level=revision.risk_level,
         artifact_contract_ref=domain_digest(
@@ -376,30 +377,12 @@ def _execution_authorization_for(revision, binding, *, notebook_id: str):
     )
 
 
-def test_option_credential_without_common_approval_cannot_authorize_execution(tmp_path):
-    from test_notebook_capability_binding import _server_decision, _service_with_catalog
-    from workbench.capability_factory.execution_authorization import (
-        OptionExecutionAuthorizationStore,
-    )
-
+def test_option_credential_without_common_approval_cannot_authorize_execution(tmp_path, monkeypatch):
+    from test_notebook_capability_binding import _propose_registered, _service_with_catalog
     project = make_project(tmp_path, name="project.alpha")
-    service, notebook, binding, _catalog = _service_with_catalog(project)
+    service, notebook, binding, _catalog = _service_with_catalog(project, operations=("fit", "summarize"))
     context = service.compile_context(notebook.notebook_id)
-    decision = _server_decision(
-        service,
-        notebook,
-        context,
-        option_id="opt_exploration",
-        decision_id="rec_exploration",
-        batch_id="batch_exploration",
-    )
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[_exploration_draft(capability_id="capability.registered")],
-        batch_id=decision.batch_id,
-        recommendation_decision=decision,
-    )
+    revision = _propose_registered(service, notebook, context, "exploration")
     assert revision.risk_level == "low"
     assert revision.execution_modes == ("materialize_only", "confirm_and_execute")
 
@@ -415,48 +398,29 @@ def test_option_credential_without_common_approval_cannot_authorize_execution(tm
         notebook_id=notebook.notebook_id,
     )
 
-    from workbench.agent.notebook.errors import OptionRevisionStale
+    checks, reads = [], []
+    verifier, reader = _catalog._verifier, service.store._notebook_records
+    monkeypatch.setattr(_catalog, "_verifier", lambda entry: checks.append(entry) or verifier(entry))
+    monkeypatch.setattr(service.store, "_notebook_records", lambda key: reads.append(key) or reader(key))
     with pytest.raises(OptionRevisionStale, match="persisted"):
         service.authorize_option_execution(notebook.notebook_id, revision.option_id,
             context=context, authorization=authorization)
+    assert checks == [binding], "Resolve one verified binding per admission"
+    assert reads == [notebook.notebook_id], "Derive both scope candidates from one notebook"
     assert service.option_view(notebook.notebook_id, revision.option_id).lifecycle_status == "selected"
 
 
 def test_unproven_gateway_failure_does_not_dispatch_again(
     tmp_path, monkeypatch
 ):
-    from test_notebook_capability_binding import _server_decision, _service_with_catalog
+    from test_notebook_capability_binding import _propose_registered, _service_with_catalog
     from workbench.agent.notebook.errors import OptionExecutionGatewayUnavailable
-    from workbench.capability_factory.execution_authorization import (
-        OptionExecutionAuthorizationStore,
-    )
     from workbench.capability_factory.notebook_bridge import NotebookExecutionDispatch
 
     project = make_project(tmp_path, name="project.alpha")
-    service, notebook, binding, _catalog = _service_with_catalog(project)
+    service, notebook, binding, _catalog = _service_with_catalog(project, operations=("fit", "summarize"))
     context = service.compile_context(notebook.notebook_id)
-    decision = _server_decision(
-        service,
-        notebook,
-        context,
-        option_id="opt_retry_gateway",
-        decision_id="rec_retry_gateway",
-        batch_id="batch_retry_gateway",
-    )
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[
-            _exploration_draft(
-                capability_id="capability.registered",
-                option_id="opt_retry_gateway",
-                proposal_id="proposal_retry_gateway",
-                decision_id=decision.recommendation_decision_id,
-            )
-        ],
-        batch_id=decision.batch_id,
-        recommendation_decision=decision,
-    )
+    revision = _propose_registered(service, notebook, context, "retry_gateway")
     service.record_decision(
         notebook.notebook_id,
         revision.option_id,
@@ -554,26 +518,12 @@ def test_unproven_gateway_failure_does_not_dispatch_again(
 
 
 def test_confirmation_rejects_receipt_with_stale_binding(tmp_path):
-    from test_notebook_capability_binding import _server_decision, _service_with_catalog
+    from test_notebook_capability_binding import _propose_registered, _service_with_catalog
 
     project = make_project(tmp_path, name="project.alpha")
-    service, notebook, binding, _catalog = _service_with_catalog(project)
+    service, notebook, binding, _catalog = _service_with_catalog(project, operations=("fit", "summarize"))
     context = service.compile_context(notebook.notebook_id)
-    decision = _server_decision(
-        service,
-        notebook,
-        context,
-        option_id="opt_exploration",
-        decision_id="rec_exploration",
-        batch_id="batch_exploration",
-    )
-    (revision,) = service.propose_batch(
-        notebook.notebook_id,
-        context=context,
-        drafts=[_exploration_draft(capability_id="capability.registered")],
-        batch_id=decision.batch_id,
-        recommendation_decision=decision,
-    )
+    revision = _propose_registered(service, notebook, context, "exploration")
     service.record_decision(
         notebook.notebook_id,
         revision.option_id,
@@ -587,8 +537,6 @@ def test_confirmation_rejects_receipt_with_stale_binding(tmp_path):
     )
     stale = replace(authorization, capability_resolution_binding_ref="0" * 64)
 
-    from workbench.agent.notebook.errors import OptionRevisionStale
-
     with pytest.raises(OptionRevisionStale, match="authorization binding"):
         service.authorize_option_execution(
             notebook.notebook_id,
@@ -601,11 +549,6 @@ def test_confirmation_rejects_receipt_with_stale_binding(tmp_path):
 def test_notebook_option_v11_fixture_still_uses_the_legacy_contract():
     import json
     from pathlib import Path
-
-    from workbench.contracts.agent.notebook_option import (
-        NotebookOptionRevision,
-        NotebookOptionRevisionV11,
-    )
 
     fixture = Path("tests/fixtures/contracts/v181/notebook_option_revision_v11.json")
     parsed = NotebookOptionRevision.from_dict(json.loads(fixture.read_text()))

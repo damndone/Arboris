@@ -26,8 +26,8 @@ from workbench.agent.workflow_runtime import (
 )
 from workbench.agent.workflow_runtime_parts.postestimation import (
     _publish_native_result_node,
-    _workflow_request_fingerprint,
 )
+from workbench.research_contracts import workflow_fingerprint
 from workbench.api import app
 from workbench.artifacts import read_json, register_artifact, sha256_file, write_json
 from workbench.events import get_event_manager
@@ -148,7 +148,7 @@ def _stationary_entries(payload):
     ]
 
 
-def test_run_detail_projects_post_estimation_results_on_the_model_run(tmp_path) -> None:
+def test_run_detail_projects_post_estimation_results_on_the_model_run(tmp_path, monkeypatch) -> None:
     """The child run the user opens carries the evidence about its own model."""
 
     project, source_run_id, model_run_id = _run_workflow(
@@ -156,9 +156,21 @@ def test_run_detail_projects_post_estimation_results_on_the_model_run(tmp_path) 
     )
     assert model_run_id != source_run_id
     api = TestClient(app)
+    from workbench.services import research_history
+
+    scans = []
+    read_index = research_history.read_workflow_index
+
+    def observed(run):
+        scans.append(run.name)
+        return read_index(run)
+
+    monkeypatch.setattr(research_history, "read_workflow_index", observed)
 
     response = api.get(f"/runs/{model_run_id}", params={"project_root": str(project)})
     assert response.status_code == 200, response.text
+    assert response.json()["post_estimation_results_total"] == len(response.json()["post_estimation_results"])
+    assert scans.count(source_run_id) == scans.count(model_run_id) == 1, "Project results and totals in one scan"
     entries = _stationary_entries(response.json())
     assert len(entries) == 1
     entry = entries[0]
@@ -170,6 +182,29 @@ def test_run_detail_projects_post_estimation_results_on_the_model_run(tmp_path) 
     assert entry["artifact_type"] == "post_estimation"
     assert entry["result"]["column"] == "exposure"
     assert entry["result"]["stationary_point_within_observed_range"] is True
+
+
+@pytest.mark.parametrize("damage", ["alias", "duplicate", "bytes"])
+def test_a_hidden_earlier_result_still_requires_a_unique_verified_file(tmp_path, damage):
+    from workbench.services.research_history import post_estimation_page
+
+    project, source, model = _run_workflow(tmp_path, with_stationary_point=True)
+    folder = project / "runs" / source
+    path = folder / "artifacts_index.json"
+    index = read_json(path)
+    entry = next(item for item in index["artifacts"] if item["artifact_type"] == "post_estimation")
+    product = folder / entry["path"]
+    if damage == "duplicate":
+        index["artifacts"].append(dict(entry))
+        write_json(path, index)
+    elif damage == "alias":
+        original = product.with_suffix(".original.json")
+        product.rename(original)
+        product.symlink_to(original.name)
+    else:
+        product.write_bytes(product.read_bytes() + b" ")
+    with pytest.raises(WorkflowExecutionError, match="registered post-estimation"):
+        post_estimation_page(project, model, limit=0)
 
 
 def test_run_detail_omits_post_estimation_results_when_none_were_declared(
@@ -236,9 +271,9 @@ def _saved_native_report_result(tmp_path, operation_id, aggregate, legacy_labels
     }
     write_json(path, {
         "schema_version": "workbench.workflow.capability/v1", "source": source, "request": request,
-        "request_fingerprint": _workflow_request_fingerprint(request),
+        "request_fingerprint": workflow_fingerprint(request),
         "result_schema": f"workbench.workflow-capability.{operation_id}/v1",
-        "result_sha256": _workflow_request_fingerprint(saved_result).removeprefix("sha256:"),
+        "result_sha256": workflow_fingerprint(saved_result).removeprefix("sha256:"),
         "result": saved_result, "local_detail": {"secret_rows": [987654321]},
     })
     register_artifact(run, artifact_id, path, "workflow_capability_result", operation_id, [source_id])
@@ -287,7 +322,7 @@ def test_manual_report_rejects_inconsistent_native_artifact_identity(tmp_path, c
     if change == "replace-and-rehash":
         payload = read_json(path)
         payload["result"]["metrics"]["rmse"] = 0.125
-        payload["result_sha256"] = _workflow_request_fingerprint(payload["result"]).removeprefix("sha256:")
+        payload["result_sha256"] = workflow_fingerprint(payload["result"]).removeprefix("sha256:")
         write_json(path, payload)
         entry["sha256"] = sha256_file(path)
     elif change == "duplicate":

@@ -84,6 +84,27 @@ def test_glm_negative_binomial_requires_explicit_alpha():
         run_glm(data(), "y", ["x1", "x2"], "glm", "negative_binomial")
 
 
+@pytest.mark.parametrize("alpha, code", [("estimate", "GLM_NB_ALPHA_FIXED"), (True, "GLM_NB_ALPHA_FIXED"),
+                                         (0, "NB_ALPHA_INVALID")])
+def test_a_glm_negative_binomial_alpha_that_is_not_a_number_names_the_family_that_estimates_it(alpha, code):
+    """Live explore7 count_overdispersed on 7ec8faae0: alpha "estimate" was sent to the fixed-alpha GLM."""
+    from workbench.contracts.model.count_models import validate_glm_family_options
+
+    with pytest.raises(ValueError) as refused:
+        validate_glm_family_options({"alpha": alpha}, "negative_binomial")
+    assert refused.value.error_code == code
+    assert ("use the negative_binomial family and leave alpha out" in str(refused.value)) == (
+        code == "GLM_NB_ALPHA_FIXED")
+
+
+def test_the_catalog_marks_an_option_a_family_holds_fixed():
+    from workbench.agent.protocol import step_vocabulary_lines
+
+    vocabulary = step_vocabulary_lines()
+    assert "glm:negative_binomial: alpha (fixed) (required: alpha)" in vocabulary
+    assert "; negative_binomial: dispersion, alpha;" in vocabulary
+
+
 def test_glm_fixed_alpha_matches_r_expected_information():
     reference = json.loads((FIXTURE / "r.json").read_text())["fixed_glm"]
     result, fitted = run_glm(data(), "y", ["x1", "x2"], "glm", "negative_binomial", alpha=.5)

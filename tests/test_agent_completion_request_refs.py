@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.operation_request_fixtures import call_tool
 from tests.test_agent_completion_sensitivity import _fit, _leverage_frame
 from tests.test_agent_operation_request_refs import origin, refs
 from tests.test_agent_workflow_integration import IdleAdapter
@@ -57,18 +58,62 @@ def analysis(tmp_path):
 
 def inspect(case, *, invocation="inspect", arguments=None):
     metadata, _ = origin(case.repository, session_id="chain-session", invocation=invocation)
-    result = asyncio.run(case.orchestrator.tool_registry("chain-a").execute({"tool_call_id": invocation,
-        "tool_id": "inspect_analysis_completion", "arguments": arguments or {}},
-        session_id="chain-session", metadata=metadata))
+    result = call_tool(case.orchestrator.tool_registry("chain-a"), invocation, "inspect_analysis_completion",
+        arguments or {}, session_id="chain-session", metadata=metadata)
     assert result.ok, (result.error, result.error_details)
     return result.output
 
 
 def run_ref(case, reference, *, call_id="run-ref", overrides=None):
-    return asyncio.run(case.orchestrator.tool_registry("chain-a").execute({"tool_call_id": call_id,
-        "tool_id": "run_operation", "arguments": {"request_ref": reference, **(overrides or {})}},
-        session_id="chain-session", metadata={"command_id": "operation-command", "provider_step": 2,
-            "tool_call_id": call_id, "invocation_id": call_id}))
+    return call_tool(case.orchestrator.tool_registry("chain-a"), call_id, "run_operation",
+        {"request_ref": reference, **(overrides or {})}, session_id="chain-session",
+        metadata={"command_id": "operation-command", "provider_step": 2,
+            "tool_call_id": call_id, "invocation_id": call_id})
+
+
+def test_request_batch_uses_one_schema_and_rechecks_on_resolution(analysis, monkeypatch):
+    agent = analysis.orchestrator
+    sid = "chain-session"
+    result = agent._completion_check(sid, suggest=True)
+    result["sensitivity_options"] *= 3
+    metadata, _ = origin(analysis.repository, session_id=sid)
+    registry = agent.operation_registry
+    schema = registry.proposal_tool_schema
+    module = refs()
+    validate = module.validate
+    built, checked = [], []
+
+    def build(**kwargs):
+        built.append(True)
+        declaration = schema(**kwargs)
+        assert [branch["properties"]["operation_id"]["const"] for branch in declaration["oneOf"]] == [
+            "operation.multi_step"], "Validate a workflow reference against its own declared operation only"
+        return declaration
+
+    def check(request, definition):
+        checked.append(request.operation_id)
+        return validate(request, definition)
+
+    monkeypatch.setattr(registry, "proposal_tool_schema", build)
+    monkeypatch.setattr(module, "validate", check)
+    items = module.offer_completion_requests(agent, session_id=sid, result=result, metadata=metadata)["operation_requests"]
+    assert (len(items), len(built), len(checked)) == (3, 1, 3), "Bind and validate against one request-local schema"
+    module.resolve_completion_request(agent, session_id=sid, request_ref=items[-1]["request_ref"])
+    assert (len(built), len(checked)) == (2, 4), "Recheck the current registry when consuming the reference"
+
+    from copy import deepcopy
+
+    result = deepcopy(result)
+    invalid = deepcopy(result["sensitivity_options"][0])
+    invalid["workflow"]["steps"] = []
+    invalid["label"] = "invalid"
+    result["sensitivity_options"] = [invalid, dict(invalid, label="incomplete", workflow=None),
+                                     dict(result["sensitivity_options"][0], label="valid")]
+    metadata, _ = origin(analysis.repository, session_id=sid, invocation="inspect-again")
+    view = module.offer_completion_requests(agent, session_id=sid, result=result, metadata=metadata)
+    only, = view["operation_requests"]
+    assert only["label"] == "valid" and len(view["operation_request_refs_unavailable"]) == 2
+    assert module.read(analysis.repository, session_id=sid, request_ref=only["request_ref"])["arguments"]["target"] == only["source"]
 
 
 def test_internal_request_validator_fault_uses_the_existing_tool_error_trace(analysis, monkeypatch, caplog):
@@ -80,8 +125,8 @@ def test_internal_request_validator_fault_uses_the_existing_tool_error_trace(ana
 
     monkeypatch.setattr(module, "validate", broken_validator)
     metadata, _ = origin(case.repository, session_id="chain-session")
-    result = asyncio.run(case.orchestrator.tool_registry("chain-a").execute({"tool_call_id": "inspection",
-        "tool_id": "inspect_analysis_completion", "arguments": {}}, session_id="chain-session", metadata=metadata))
+    result = call_tool(case.orchestrator.tool_registry("chain-a"), "inspection", "inspect_analysis_completion",
+        {}, session_id="chain-session", metadata=metadata)
     assert not result.ok and result.error == "RuntimeError" and result.error_id
     assert result.output is None and result.error_details is None
     assert "unexpected validator fault" in caplog.text
@@ -112,6 +157,16 @@ def test_sensitivity_then_report_use_real_mode_approval_execution_and_completion
     [report] = [item for item in after_fit["operation_requests"] if item["kind"] == "report"]
     registered = refs().read(case.repository, session_id="chain-session", request_ref=report["request_ref"])
     assert registered["arguments"]["changes"]["steps"][0]["spec"] == after_fit["compose_report"]["spec"]
+    if mode == "ask":
+        from copy import deepcopy
+        invalid = deepcopy(registered["arguments"])
+        invalid["changes"]["steps"][0]["spec"]["result_refs"][0]["artifact_id"] = "stale"
+        seq = case.orchestrator.events.replay("chain-session")[-1].seq
+        refused = call_tool(case.orchestrator.tool_registry("chain-a"), "stale", "run_operation", invalid,
+            session_id="chain-session")
+        assert not refused.ok and "result_refs[0]" in str(refused.error_details), "Verify sources before confirmation"
+        assert not any(e.event_type in {"proposal_ready", "needs_confirmation"}
+                       for e in case.orchestrator.events.replay("chain-session", after_seq=seq))
     rendered = run_ref(case, report["request_ref"], call_id="report-ref")
     assert rendered.ok, rendered
     if rendered.output.get("requires_confirmation"):
@@ -125,6 +180,32 @@ def test_sensitivity_then_report_use_real_mode_approval_execution_and_completion
     repeated = run_ref(case, report["request_ref"], call_id="repeated-report-ref")
     assert not repeated.ok and "OPERATION_REQUEST_REF_UNAVAILABLE" in str(repeated.error_details), repeated
     assert len([r for r in case.orchestrator.operation_store.list_records() if r.workflow_step_id is None]) == 2
+
+
+@pytest.mark.parametrize("spec, depends_on", [({}, ["primary_fit", "sensitivity_fit"]),
+                                               ({"required_steps": ["primary_fit"]}, [])])
+def test_a_lone_report_over_earlier_steps_is_refused_with_the_server_bound_report_request(analysis, spec, depends_on):
+    """Round eb562affa: three lone report steps named steps of earlier workflows and were refused with directions
+    to another tool. The refusal now carries the report request the completion check offers; nothing runs."""
+    case = analysis
+    offered = next(item for item in inspect(case)["operation_requests"] if item["kind"] == "sensitivity")
+    proposal = case.orchestrator.proposal_store.latest_revision(run_ref(case, offered["request_ref"]).output["proposal"]["proposal_id"])
+    assert asyncio.run(case.runner(proposal, "user")).status == "completed"
+    records = len(case.orchestrator.operation_store.list_records())
+    metadata, _ = origin(case.repository, session_id="chain-session", invocation="lone-report")
+    report = {"operation_id": "operation.multi_step", "target": {"run_id": case.run_id, "node_ref": "stage:cleaned"},
+              "changes": {"steps": [{"step_id": "report", "operation_id": "report.compose", "spec": spec,
+                                     "depends_on": depends_on}]}}
+    refused = call_tool(case.orchestrator.tool_registry("chain-a"), "lone-report", "run_operation", report,
+        session_id="chain-session", metadata=metadata)
+    assert not refused.ok
+    message = refused.error_details[0]["message"]
+    reference = json.loads(message[message.index('{"request_ref"'):].split("}", 1)[0] + "}")["request_ref"]
+    assert "Nothing ran" in message and len(case.orchestrator.operation_store.list_records()) == records
+    rendered = run_ref(case, reference, call_id="report-from-refusal")
+    assert rendered.ok, rendered
+    saved = refs().read(case.repository, session_id="chain-session", request_ref=reference)
+    assert saved["arguments"]["changes"]["steps"][0]["spec"]["result_refs"]
 
 
 @pytest.mark.parametrize("fault", [
@@ -187,10 +268,9 @@ def test_auto_unbound_report_keeps_the_approved_slot_for_the_verified_request(an
 
     records_before = orchestrator.operation_store.list_records()
     events_before = orchestrator.events.replay(session_id)
-    rejected = asyncio.run(orchestrator.tool_registry("chain-a").execute(
-        {"tool_call_id": "unbound-report", "tool_id": "run_operation", "arguments": unbound_request},
-        session_id=session_id, metadata={"command_id": "report-command", "provider_step": 2,
-            "tool_call_id": "unbound-report", "invocation_id": "unbound-report"}))
+    rejected = call_tool(orchestrator.tool_registry("chain-a"), "unbound-report", "run_operation",
+        unbound_request, session_id=session_id, metadata={"command_id": "report-command", "provider_step": 2,
+            "tool_call_id": "unbound-report", "invocation_id": "unbound-report"})
     assert rejected.ok, (rejected.error, rejected.error_details)
     assert rejected.output.get("error_code") == "PLAN_REPORT_RESULT_REFS_REQUIRED", rejected.output
     if fault == "missing_curve":

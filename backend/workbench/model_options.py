@@ -197,12 +197,18 @@ def parse_model_options(raw: str) -> dict[str, object]:
 
 
 def merge_model_options(
-    source: Mapping[str, object], patch: Mapping[str, object]
+    source: Mapping[str, object], patch: Mapping[str, object], *, model_type: str | None = None
 ) -> dict[str, object]:
-    """Apply a rerun patch, preserving unmentioned keys in named sections."""
+    """Merge one level and expire inherited fields when their owning option changes."""
+    from .contracts.model.ols import OLS_HAC_FIELDS, OLS_MODEL_TYPE
 
+    scopes = {OLS_MODEL_TYPE: {("covariance", "hac"): OLS_HAC_FIELDS}}
     merged = canonicalize_model_options(source)
     canonical_patch = canonicalize_model_options(patch)
+    for (field, active), keys in scopes.get(model_type, {}).items():
+        if merged.get(field) == active and field in canonical_patch and canonical_patch[field] != active:
+            for key in keys:
+                merged.pop(key, None)
     for key, value in canonical_patch.items():
         existing = merged.get(key)
         if isinstance(existing, Mapping) and isinstance(value, Mapping):
@@ -223,9 +229,14 @@ def _resolve_model_options_handler(model_type: object) -> object:
     # still loaded only through their declared, idempotent loader boundary.
     from .engine.stages import estimation as _estimation  # noqa: F401
     from .engine.packs.loader import bootstrap_builtin_packs
-    from .engine.registry import MODEL_REGISTRY
 
     bootstrap_builtin_packs()
+    return _registered_handler(model_type)
+
+
+def _registered_handler(model_type: str) -> object:
+    from .engine.registry import MODEL_REGISTRY
+
     key = model_type.split(":", 1)[0] if model_type.startswith("glm:") else model_type
     handler = MODEL_REGISTRY.get(key)
     if handler is None:
@@ -252,6 +263,15 @@ def _owner_facts(handler: object) -> tuple[str, str, ModelOptionsContract]:
             "The resolved model handler has incomplete owner identity.",
         )
     return model_type, model_id, contract
+
+
+def accepts_registered_options(model_type: str) -> bool:
+    """Check an already loaded catalog entry with the same ownership rules as binding."""
+    try:
+        _owner_facts(_registered_handler(model_type))
+    except ModelOptionsError:
+        return False
+    return True
 
 
 def _validate_payload_for_handler(handler: object, payload: dict[str, object]) -> None:

@@ -13,6 +13,7 @@ from typing import Any
 import pandas as pd
 
 from ..artifacts import register_artifact, write_json, write_text_durable
+from ..data_v2 import observed_distinct_counts
 
 
 def _variable_summary(cat_dp: Any, coer_dp: Any) -> str:
@@ -260,7 +261,7 @@ def _build_descriptive_stats(frame: pd.DataFrame, *, categorical_vars: set[str] 
     for column in frame.columns:
         col_str = str(column)
         series = frame[column]
-        present = int(series.notna().sum())
+        present, distinct = observed_distinct_counts(series)
         total = len(series)
         row: dict[str, Any] = {
             "column": col_str,
@@ -271,7 +272,7 @@ def _build_descriptive_stats(frame: pd.DataFrame, *, categorical_vars: set[str] 
             "count": present,
             "missing": total - present,
             "missing_rate": round((total - present) / total, 4) if total > 0 else 0.0,
-            "unique_count": int(series.nunique()),
+            "unique_count": distinct,
         }
         is_categorical = col_str in cat_set
         if pd.api.types.is_numeric_dtype(series) and not is_categorical:

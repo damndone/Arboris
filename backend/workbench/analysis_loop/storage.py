@@ -1,16 +1,17 @@
-"""Append-only logical storage for Agent Analysis Loop plan packets."""
+"""Shared immutable plan, validation and comparison packets with an attempt journal."""
 
 from __future__ import annotations
 
 import json
 import os
+import stat
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import RLock
-from typing import Any, Callable
+from typing import Any, Callable, Generic, TypeVar
 from uuid import uuid4
 
+from ..research_contracts import same_request
 from .compare import ComparePacket
 from .plan import PlanDiff, PlanValidationError
 from .validation import ValidationPacket
@@ -18,22 +19,6 @@ from .validation import ValidationPacket
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Load Agent JSONL storage only after package initialization completes."""
-
-    from ..jsonl_store import read_jsonl
-
-    return read_jsonl(path)
-
-
-def _append_jsonl_atomic(path: Path, value: dict[str, Any]) -> None:
-    """Append Agent JSONL storage without creating an import-time cycle."""
-
-    from ..jsonl_store import append_jsonl_atomic
-
-    append_jsonl_atomic(path, value)
 
 
 class TerminalPacketConflictError(ValueError):
@@ -73,431 +58,185 @@ class TerminalPacket:
         return packet
 
 
-class PlanDiffStore:
-    """Store attempts append-only and terminal plans write-once by logical key."""
+Packet = TypeVar("Packet", TerminalPacket, ValidationPacket, ComparePacket)
+
+
+class _PacketStore(Generic[Packet]):
+    """One terminal file per key. The journal lock serializes competing publishers."""
+
+    packet_type: type[Packet]
+    name: str
+    prefix: str
+    record_type: str
+    audit_field: str
 
     def __init__(self, root: Path | str, *, create: bool = True) -> None:
-        supplied_root = Path(root)
-        self.workbench_root = (
-            supplied_root if supplied_root.name == "workbench" else supplied_root / "workbench"
-        )
+        root = Path(root)
+        self.workbench_root = root if root.name == "workbench" else root / "workbench"
         self.root = self.workbench_root / "analysis-packets"
-        self.attempts_path = self.root / "build-attempts.jsonl"
-        self.terminals_dir = self.root / "terminal"
+        self.attempts_path = self.root / f"{self.prefix}build-attempts.jsonl"
+        self.terminals_dir = self.root / f"{self.prefix}terminal"
         if create:
             self.terminals_dir.mkdir(parents=True, exist_ok=True)
-        self._lock = RLock()
+
+    def _terminal_path(self, logical_key: str) -> Path:
+        if not logical_key or Path(logical_key).name != logical_key:
+            raise ValueError("logical_key must be path-safe")
+        return self.terminals_dir / f"{logical_key}.json"
+
+    def _read(self, path: Path) -> Packet:
+        from ..canonical import load_request_json
+
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("A terminal packet must be a regular file.")
+            packet = self.packet_type.from_dict(load_request_json(stream.read()))
+        if not self._terminal(packet) or self._terminal_path(packet.logical_key) != path:
+            raise ValueError(f"Invalid terminal {self.name} or logical key.")
+        return packet
+
+    def get_terminal_packet(self, logical_key: str) -> Packet | None:
+        try:
+            return self._read(self._terminal_path(logical_key))
+        except FileNotFoundError:
+            return None
+
+    def list_terminal_packets(self) -> list[Packet]:
+        return [self._read(path) for path in sorted(self.terminals_dir.glob("*.json"))]
+
+    def list_build_attempts(self, *, logical_key: str | None = None) -> list[dict[str, Any]]:
+        from ..jsonl_store import read_jsonl
+
+        attempts = read_jsonl(self.attempts_path)
+        if logical_key is None:
+            return attempts
+        return [item for item in attempts if item.get("logical_key") == logical_key]
+
+    def _attempt(self, key, status, packet=None, error=None):
+        return {
+            "record_type": self.record_type,
+            "attempt_id": f"attempt_{uuid4().hex}",
+            "logical_key": key,
+            "status": status,
+            self.audit_field: self._audit_value(packet) if packet is not None else None,
+            "error": error,
+            "created_at": _now(),
+        }
+
+    def _audit_value(self, packet):
+        return getattr(packet, self.audit_field)
+
+    def _terminal(self, packet):
+        return True
+
+    def _content(self, packet):
+        return packet.to_dict()
+
+    def _persist(self, packet: Packet, *, observation=False, recheck=False) -> Packet:
+        from ..artifacts import durable_file
+        from ..jsonl_store import jsonl_writer
+
+        if not isinstance(packet, self.packet_type):
+            raise TypeError(f"packet must be a {self.packet_type.__name__}")
+        terminal = self._terminal(packet)
+        if not terminal and not observation:
+            raise ValueError(f"pending {self.name}s cannot be terminalized")
+        key = packet.logical_key
+        path = self._terminal_path(key)
+        with jsonl_writer(self.attempts_path) as publish:
+            existing = self.get_terminal_packet(key)
+            if not terminal and existing is None:
+                publish(self._attempt(key, "pending", packet))
+                return packet
+            if existing is None:
+                try:
+                    with durable_file(path, require_identical=True) as stream:
+                        json.dump(packet.to_dict(), stream, ensure_ascii=False, sort_keys=True, allow_nan=False)
+                        stream.write("\n")
+                except FileExistsError:
+                    existing = self._read(path)
+                else:
+                    publish(self._attempt(key, "completed", packet))
+                    return packet
+            if (terminal or recheck) and not same_request(self._content(existing), self._content(packet)):
+                raise TerminalPacketConflictError(f"terminal {self.name} cannot be replaced: {key}")
+            publish(self._attempt(key, "reused", existing))
+            return existing
+
+    def _built(self, item, key):
+        if not isinstance(item, self.packet_type):
+            raise TypeError(f"{self.name} builder must return {self.packet_type.__name__}")
+        if item.logical_key != key:
+            raise ValueError(f"{self.name} logical key does not match requested key")
+        return item
+
+    def build(self, *, logical_key: str, builder: Callable, recheck=False) -> Packet:
+        from ..jsonl_store import append_jsonl_atomic
+
+        if not recheck and (existing := self.get_terminal_packet(logical_key)) is not None:
+            append_jsonl_atomic(self.attempts_path, self._attempt(logical_key, "reused", existing))
+            return existing
+        try:
+            packet = self._built(builder(), logical_key)
+            return self._persist(packet, observation=True, recheck=recheck)
+        except Exception as exc:
+            error = {"type": type(exc).__name__, "code": getattr(exc, "code", type(exc).__name__), "message": str(exc)}
+            append_jsonl_atomic(self.attempts_path, self._attempt(logical_key, "failed", error=error))
+            raise
+
+
+class PlanDiffStore(_PacketStore[TerminalPacket]):
+    name, prefix, audit_field = "plan", "", "plan_hash"
+    record_type = "plan_build_attempt"
+    packet_type = TerminalPacket
+
+    def _audit_value(self, packet):
+        return packet.plan_diff.plan_hash
+
+    def _content(self, packet):
+        return packet.plan_diff.to_dict()
+
+    def _built(self, item, key):
+        if not isinstance(item, PlanDiff):
+            raise TypeError("plan builder must return PlanDiff")
+        if item.logical_key != key:
+            raise PlanValidationError(
+                "built plan logical key does not match the requested key", code="PLAN_LOGICAL_KEY_MISMATCH",
+            )
+        return TerminalPacket(key, item, _now())
 
     def persist_terminal_plan(self, plan_diff: PlanDiff) -> TerminalPacket:
         if not isinstance(plan_diff, PlanDiff):
             raise TypeError("plan_diff must be a PlanDiff")
-        with self._lock:
-            existing = self.get_terminal_packet(plan_diff.logical_key)
-            candidate = TerminalPacket(
-                logical_key=plan_diff.logical_key,
-                plan_diff=plan_diff,
-                created_at=_now(),
-            )
-            if existing is not None:
-                if existing.to_dict()["plan_diff"] != candidate.to_dict()["plan_diff"]:
-                    raise TerminalPacketConflictError(
-                        f"terminal plan cannot be replaced: {plan_diff.logical_key}"
-                    )
-                self._append_attempt(
-                    logical_key=plan_diff.logical_key,
-                    status="reused",
-                    plan_hash=plan_diff.plan_hash,
-                )
-                return existing
-
-            path = self._terminal_path(plan_diff.logical_key)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-            except FileExistsError:
-                existing = self.get_terminal_packet(plan_diff.logical_key)
-                if existing is not None and existing.to_dict()["plan_diff"] == candidate.to_dict()["plan_diff"]:
-                    return existing
-                raise TerminalPacketConflictError(
-                    f"terminal plan cannot be replaced: {plan_diff.logical_key}"
-                )
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(candidate.to_dict(), handle, ensure_ascii=False, sort_keys=True)
-                handle.write("\n")
-            self._append_attempt(
-                logical_key=plan_diff.logical_key,
-                status="completed",
-                plan_hash=plan_diff.plan_hash,
-            )
-            return candidate
+        return self._persist(self._built(plan_diff, plan_diff.logical_key))
 
     persist_plan = persist_terminal_plan
     persist_terminal_packet = persist_terminal_plan
-
-    def build_plan(
-        self,
-        *,
-        logical_key: str,
-        builder: Callable[[], PlanDiff],
-    ) -> TerminalPacket:
-        existing = self.get_terminal_packet(logical_key)
-        if existing is not None:
-            self._append_attempt(
-                logical_key=logical_key,
-                status="reused",
-                plan_hash=existing.plan_diff.plan_hash,
-            )
-            return existing
-        try:
-            plan_diff = builder()
-            if not isinstance(plan_diff, PlanDiff):
-                raise TypeError("plan builder must return PlanDiff")
-            if plan_diff.logical_key != logical_key:
-                raise PlanValidationError(
-                    "built plan logical key does not match the requested key",
-                    code="PLAN_LOGICAL_KEY_MISMATCH",
-                )
-            return self.persist_terminal_plan(plan_diff)
-        except Exception as exc:
-            self._append_attempt(
-                logical_key=logical_key,
-                status="failed",
-                error={
-                    "type": type(exc).__name__,
-                    "code": getattr(exc, "code", type(exc).__name__),
-                    "message": str(exc),
-                },
-            )
-            raise
-
-    build = build_plan
-
-    def get_terminal_packet(self, logical_key: str) -> TerminalPacket | None:
-        path = self._terminal_path(logical_key)
-        if not path.exists():
-            return None
-        return TerminalPacket.from_dict(json.loads(path.read_text(encoding="utf-8")))
-
-    def list_terminal_packets(self) -> list[TerminalPacket]:
-        if not self.terminals_dir.exists():
-            return []
-        return [
-            TerminalPacket.from_dict(json.loads(path.read_text(encoding="utf-8")))
-            for path in sorted(self.terminals_dir.glob("*.json"))
-        ]
-
-    def list_build_attempts(self, *, logical_key: str | None = None) -> list[dict[str, Any]]:
-        attempts = _read_jsonl(self.attempts_path)
-        if logical_key is None:
-            return attempts
-        return [item for item in attempts if item.get("logical_key") == logical_key]
-
-    def _append_attempt(
-        self,
-        *,
-        logical_key: str,
-        status: str,
-        plan_hash: str | None = None,
-        error: dict[str, Any] | None = None,
-    ) -> None:
-        _append_jsonl_atomic(
-            self.attempts_path,
-            {
-                "record_type": "plan_build_attempt",
-                "attempt_id": f"attempt_{uuid4().hex}",
-                "logical_key": logical_key,
-                "status": status,
-                "plan_hash": plan_hash,
-                "error": error,
-                "created_at": _now(),
-            },
-        )
-
-    def _terminal_path(self, logical_key: str) -> Path:
-        if not logical_key or Path(logical_key).name != logical_key:
-            raise ValueError("logical_key must be path-safe")
-        return self.terminals_dir / f"{logical_key}.json"
+    build_plan = _PacketStore.build
 
 
-class ValidationPacketStore:
-    """Append-only attempts and write-once terminal ValidationPackets."""
+class ValidationPacketStore(_PacketStore[ValidationPacket]):
+    name, prefix, audit_field = "validation packet", "validation-", "packet_status"
+    record_type = "validation_build_attempt"
+    packet_type = ValidationPacket
 
-    def __init__(self, root: Path | str, *, create: bool = True) -> None:
-        supplied_root = Path(root)
-        self.workbench_root = (
-            supplied_root if supplied_root.name == "workbench" else supplied_root / "workbench"
-        )
-        self.root = self.workbench_root / "analysis-packets"
-        self.attempts_path = self.root / "validation-build-attempts.jsonl"
-        self.terminals_dir = self.root / "validation-terminal"
-        if create:
-            self.terminals_dir.mkdir(parents=True, exist_ok=True)
-        self._lock = RLock()
+    def _terminal(self, packet):
+        return packet.status != "pending"
 
-    def persist_terminal_packet(self, packet: ValidationPacket) -> ValidationPacket:
-        if not isinstance(packet, ValidationPacket):
-            raise TypeError("packet must be a ValidationPacket")
-        if packet.status == "pending":
-            raise ValueError("pending validation packets cannot be terminalized")
-        with self._lock:
-            existing = self.get_terminal_packet(packet.logical_key)
-            if existing is not None:
-                if existing.to_dict() != packet.to_dict():
-                    raise TerminalPacketConflictError(
-                        f"terminal validation packet cannot be replaced: {packet.logical_key}"
-                    )
-                self._append_attempt(
-                    logical_key=packet.logical_key,
-                    status="reused",
-                    packet=packet,
-                )
-                return existing
+    def _audit_value(self, packet):
+        return packet.status
 
-            path = self._terminal_path(packet.logical_key)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-            except FileExistsError:
-                existing = self.get_terminal_packet(packet.logical_key)
-                if existing is not None and existing.to_dict() == packet.to_dict():
-                    return existing
-                raise TerminalPacketConflictError(
-                    f"terminal validation packet cannot be replaced: {packet.logical_key}"
-                )
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(packet.to_dict(), handle, ensure_ascii=False, sort_keys=True)
-                handle.write("\n")
-            self._append_attempt(
-                logical_key=packet.logical_key,
-                status="completed",
-                packet=packet,
-            )
-            return packet
-
-    def build_packet(
-        self,
-        *,
-        logical_key: str,
-        builder: Callable[[], ValidationPacket],
-    ) -> ValidationPacket:
-        existing = self.get_terminal_packet(logical_key)
-        if existing is not None:
-            self._append_attempt(
-                logical_key=logical_key,
-                status="reused",
-                packet=existing,
-            )
-            return existing
-        try:
-            packet = builder()
-            if not isinstance(packet, ValidationPacket):
-                raise TypeError("validation packet builder must return ValidationPacket")
-            if packet.logical_key != logical_key:
-                raise ValueError("validation packet logical key does not match requested key")
-            if packet.status == "pending":
-                self._append_attempt(
-                    logical_key=logical_key,
-                    status="pending",
-                    packet=packet,
-                )
-                return packet
-            return self.persist_terminal_packet(packet)
-        except Exception as exc:
-            self._append_attempt(
-                logical_key=logical_key,
-                status="failed",
-                packet=None,
-                error={
-                    "type": type(exc).__name__,
-                    "code": getattr(exc, "code", type(exc).__name__),
-                    "message": str(exc),
-                },
-            )
-            raise
-
-    build = build_packet
-
-    def get_terminal_packet(self, logical_key: str) -> ValidationPacket | None:
-        path = self._terminal_path(logical_key)
-        if not path.exists():
-            return None
-        return ValidationPacket.from_dict(json.loads(path.read_text(encoding="utf-8")))
-
-    def list_terminal_packets(self) -> list[ValidationPacket]:
-        if not self.terminals_dir.exists():
-            return []
-        return [
-            ValidationPacket.from_dict(json.loads(path.read_text(encoding="utf-8")))
-            for path in sorted(self.terminals_dir.glob("*.json"))
-        ]
-
-    def list_build_attempts(self, *, logical_key: str | None = None) -> list[dict[str, Any]]:
-        attempts = _read_jsonl(self.attempts_path)
-        if logical_key is None:
-            return attempts
-        return [item for item in attempts if item.get("logical_key") == logical_key]
-
-    def _append_attempt(
-        self,
-        *,
-        logical_key: str,
-        status: str,
-        packet: ValidationPacket | None,
-        error: dict[str, Any] | None = None,
-    ) -> None:
-        _append_jsonl_atomic(
-            self.attempts_path,
-            {
-                "record_type": "validation_build_attempt",
-                "attempt_id": f"attempt_{uuid4().hex}",
-                "logical_key": logical_key,
-                "status": status,
-                "packet_status": packet.status if packet is not None else None,
-                "error": error,
-                "created_at": _now(),
-            },
-        )
-
-    def _terminal_path(self, logical_key: str) -> Path:
-        if not logical_key or Path(logical_key).name != logical_key:
-            raise ValueError("logical_key must be path-safe")
-        return self.terminals_dir / f"{logical_key}.json"
+    persist_terminal_packet = _PacketStore._persist
+    build_packet = _PacketStore.build
 
 
-class ComparePacketStore:
-    """Append-only attempts and write-once terminal ComparePackets."""
+class ComparePacketStore(_PacketStore[ComparePacket]):
+    name, prefix, audit_field = "compare packet", "compare-", "compare_status"
+    record_type = "compare_build_attempt"
+    packet_type = ComparePacket
 
-    def __init__(self, root: Path | str, *, create: bool = True) -> None:
-        supplied_root = Path(root)
-        self.workbench_root = (
-            supplied_root if supplied_root.name == "workbench" else supplied_root / "workbench"
-        )
-        self.root = self.workbench_root / "analysis-packets"
-        self.attempts_path = self.root / "compare-build-attempts.jsonl"
-        self.terminals_dir = self.root / "compare-terminal"
-        if create:
-            self.terminals_dir.mkdir(parents=True, exist_ok=True)
-        self._lock = RLock()
-
-    def persist_terminal_packet(self, packet: ComparePacket) -> ComparePacket:
-        if not isinstance(packet, ComparePacket):
-            raise TypeError("packet must be a ComparePacket")
-        with self._lock:
-            existing = self.get_terminal_packet(packet.logical_key)
-            if existing is not None:
-                if existing.to_dict() != packet.to_dict():
-                    raise TerminalPacketConflictError(
-                        f"terminal compare packet cannot be replaced: {packet.logical_key}"
-                    )
-                self._append_attempt(
-                    logical_key=packet.logical_key,
-                    status="reused",
-                    packet=packet,
-                )
-                return existing
-
-            path = self._terminal_path(packet.logical_key)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-            except FileExistsError:
-                existing = self.get_terminal_packet(packet.logical_key)
-                if existing is not None and existing.to_dict() == packet.to_dict():
-                    return existing
-                raise TerminalPacketConflictError(
-                    f"terminal compare packet cannot be replaced: {packet.logical_key}"
-                )
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(packet.to_dict(), handle, ensure_ascii=False, sort_keys=True)
-                handle.write("\n")
-            self._append_attempt(
-                logical_key=packet.logical_key,
-                status="completed",
-                packet=packet,
-            )
-            return packet
-
-    def build_packet(
-        self,
-        *,
-        logical_key: str,
-        builder: Callable[[], ComparePacket],
-    ) -> ComparePacket:
-        existing = self.get_terminal_packet(logical_key)
-        if existing is not None:
-            self._append_attempt(
-                logical_key=logical_key,
-                status="reused",
-                packet=existing,
-            )
-            return existing
-        try:
-            packet = builder()
-            if not isinstance(packet, ComparePacket):
-                raise TypeError("compare packet builder must return ComparePacket")
-            if packet.logical_key != logical_key:
-                raise ValueError("compare packet logical key does not match requested key")
-            return self.persist_terminal_packet(packet)
-        except Exception as exc:
-            self._append_attempt(
-                logical_key=logical_key,
-                status="failed",
-                packet=None,
-                error={
-                    "type": type(exc).__name__,
-                    "code": getattr(exc, "code", type(exc).__name__),
-                    "message": str(exc),
-                },
-            )
-            raise
-
-    build = build_packet
-
-    def get_terminal_packet(self, logical_key: str) -> ComparePacket | None:
-        path = self._terminal_path(logical_key)
-        if not path.exists():
-            return None
-        return ComparePacket.from_dict(json.loads(path.read_text(encoding="utf-8")))
-
-    def list_terminal_packets(self) -> list[ComparePacket]:
-        if not self.terminals_dir.exists():
-            return []
-        return [
-            ComparePacket.from_dict(json.loads(path.read_text(encoding="utf-8")))
-            for path in sorted(self.terminals_dir.glob("*.json"))
-        ]
-
-    def list_build_attempts(self, *, logical_key: str | None = None) -> list[dict[str, Any]]:
-        attempts = _read_jsonl(self.attempts_path)
-        if logical_key is None:
-            return attempts
-        return [item for item in attempts if item.get("logical_key") == logical_key]
-
-    def _append_attempt(
-        self,
-        *,
-        logical_key: str,
-        status: str,
-        packet: ComparePacket | None,
-        error: dict[str, Any] | None = None,
-    ) -> None:
-        _append_jsonl_atomic(
-            self.attempts_path,
-            {
-                "record_type": "compare_build_attempt",
-                "attempt_id": f"attempt_{uuid4().hex}",
-                "logical_key": logical_key,
-                "status": status,
-                "compare_status": packet.compare_status if packet is not None else None,
-                "error": error,
-                "created_at": _now(),
-            },
-        )
-
-    def _terminal_path(self, logical_key: str) -> Path:
-        if not logical_key or Path(logical_key).name != logical_key:
-            raise ValueError("logical_key must be path-safe")
-        return self.terminals_dir / f"{logical_key}.json"
+    persist_terminal_packet = _PacketStore._persist
+    build_packet = _PacketStore.build
 
 
 AnalysisPacketStore = PlanDiffStore

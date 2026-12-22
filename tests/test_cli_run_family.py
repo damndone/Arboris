@@ -4,7 +4,7 @@ Without an entry point the strict regime can never engage on a real project, so
 `RUN_FAMILY_REQUIRED` would only ever fire in tests. These tests drive the CLI
 the way a user would.
 """
-import json
+from tests.operation_request_fixtures import make_family_run as _make_run
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -13,16 +13,6 @@ from workbench.cli import app
 from workbench.lineage.run_family import bind_run_to_family, resolve_run_family
 
 runner = CliRunner()
-
-
-def _make_run(runs_dir: Path, run_id: str, *, rerun_of: str | None = None) -> Path:
-    run_root = runs_dir / run_id
-    run_root.mkdir(parents=True)
-    (run_root / "run_inputs.json").write_text(
-        json.dumps({"run_input_schema_version": 1, "rerun_of": rerun_of, "form": {}})
-    )
-    (run_root / "node_index.json").write_text(json.dumps({}))
-    return run_root
 
 
 def test_migrate_binds_every_run_and_reports_counts(tmp_path: Path) -> None:

@@ -128,3 +128,22 @@ def test_resource_enforcement_mode_is_bound_into_policy_digest():
     )
 
     assert hard.content_digest != _experimental_policy().content_digest
+
+
+def experimental_darwin_policy():
+    from workbench.native_containment.policy import ContainmentPolicy
+
+    return ContainmentPolicy(
+        profile_id="darwin-seatbelt-experimental-v1",
+        filesystem_mode="sealed_readonly",
+        network_mode="disabled",
+        process_mode="isolated",
+        inherited_descriptors=False,
+        dependency_tree_writable=False,
+        environment_allowlist={"LANG": "C.UTF-8"},
+        locale="C.UTF-8",
+        thread_count=1,
+        budget=_budget(),
+        allow_weaker_fallback=False,
+        resource_enforcement="observed_memory",
+    )

@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 from math import isfinite
+from threading import Lock
 from types import MappingProxyType
 from typing import Any, Callable, Sequence
 
@@ -232,7 +233,9 @@ class CapabilityBindingCatalog:
             raise TypeError("verifier must be callable")
         self._verifier = verifier
         self._bindings = ContentAddressedStore[CapabilityResolutionBinding]()
+        self._lock = Lock()
         self._refs: dict[str, str] = {}
+        self._owners: dict[str, str | None] = {}
         self._planner_projections: dict[str, Mapping[str, Any]] = {}
 
     def register(
@@ -253,21 +256,24 @@ class CapabilityBindingCatalog:
             )
         normalized_projection = _planner_projection(capability_id, planner_projection)
         digest = binding.content_digest
-        previous = self._refs.get(capability_id)
-        if previous is not None and previous != digest:
-            raise CapabilityBindingCatalogError(
-                f"capability_id {capability_id!r} is already bound to another digest"
-            )
-        previous_projection = self._planner_projections.get(capability_id)
-        if previous is not None and previous_projection != normalized_projection:
-            raise CapabilityBindingCatalogError(
-                f"capability_id {capability_id!r} has an immutable planner projection"
-            )
         self._verify(binding)
-        self._bindings.put(binding)
-        self._refs[capability_id] = digest
-        if normalized_projection is not None:
-            self._planner_projections[capability_id] = normalized_projection
+        with self._lock:
+            previous = self._refs.get(capability_id)
+            if previous is not None and previous != digest:
+                raise CapabilityBindingCatalogError(
+                    f"capability_id {capability_id!r} is already bound to another digest"
+                )
+            previous_projection = self._planner_projections.get(capability_id)
+            if previous is not None and previous_projection != normalized_projection:
+                raise CapabilityBindingCatalogError(
+                    f"capability_id {capability_id!r} has an immutable planner projection"
+                )
+            self._bindings.put(binding)
+            self._refs[capability_id] = digest
+            if self._owners.setdefault(digest, capability_id) != capability_id:
+                self._owners[digest] = None
+            if normalized_projection is not None:
+                self._planner_projections[capability_id] = normalized_projection
         return digest
 
     def resolve(
@@ -279,7 +285,8 @@ class CapabilityBindingCatalog:
         """Return a current binding, or ``None`` for an unregistered native id."""
 
         capability_id = _capability_id(capability_id)
-        digest = self._refs.get(capability_id)
+        with self._lock:
+            digest = self._refs.get(capability_id)
         if digest is None:
             return None
         try:
@@ -294,6 +301,8 @@ class CapabilityBindingCatalog:
                     f"binding scope is not valid for capability {capability_id!r}"
                 )
         self._verify(binding)
+        if binding.content_digest != digest:
+            raise CapabilityBindingCatalogError("the resolved binding changed after registration")
         return binding
 
     def require(
@@ -317,19 +326,25 @@ class CapabilityBindingCatalog:
     ) -> str | None:
         """Recover a persisted capability id only after current verification."""
 
-        matches = [
-            capability_id
-            for capability_id, digest in self._refs.items()
-            if digest == reference
-        ]
-        if not matches:
-            return None
-        if len(matches) != 1:
-            raise CapabilityBindingCatalogError(
-                "a binding reference resolves to multiple capability ids"
-            )
-        self.resolve(matches[0], scope_candidates=scope_candidates)
-        return matches[0]
+        with self._lock:
+            if reference not in self._owners:
+                return None
+        return self.require_reference(reference, scope_candidates=scope_candidates)[0]
+
+    def require_reference(
+        self, reference: str, *, scope_candidates: Sequence[ScopeCandidate] | None = None
+    ) -> tuple[str, CapabilityResolutionBinding]:
+        """Resolve one persisted reference, checking its owner again after verification."""
+        with self._lock:
+            if reference not in self._owners:
+                raise CapabilityBindingCatalogError("persisted capability binding reference is unavailable")
+            key = self._owners[reference]
+        if key is not None:
+            binding = self.require(key, scope_candidates=scope_candidates)
+            with self._lock:
+                if self._owners[reference] == key and self._refs[key] == reference:
+                    return key, binding
+        raise CapabilityBindingCatalogError("a binding reference resolves to multiple capability ids")
 
     def planner_projections(
         self,
@@ -339,13 +354,15 @@ class CapabilityBindingCatalog:
         """Return current, bounded declarations without authority internals."""
 
         projections: list[dict[str, Any]] = []
-        for capability_id in sorted(self._planner_projections):
+        with self._lock:
+            names = sorted(self._planner_projections)
+        for capability_id in names:
             projection = self.planner_projection(
                 capability_id,
                 scope_candidates=scope_candidates,
             )
             if projection is not None:
-                projections.append(deepcopy(dict(projection)))
+                projections.append(projection)
         return tuple(projections)
 
     def planner_projection(
@@ -357,11 +374,29 @@ class CapabilityBindingCatalog:
         """Return one current Agent declaration after binding verification."""
 
         capability_id = _capability_id(capability_id)
-        projection = self._planner_projections.get(capability_id)
-        if projection is None:
-            return None
-        binding = self.resolve(capability_id, scope_candidates=scope_candidates)
-        if binding is None or "fit" not in binding.allowed_operations:
+        with self._lock:
+            if capability_id not in self._planner_projections:
+                return None
+        return self.resolve_for_planning(capability_id, scope_candidates=scope_candidates)[2]
+
+    def resolve_for_planning(
+        self, capability_id: str | None, *, reference: str | None = None,
+        scope_candidates: Sequence[ScopeCandidate] | None = None,
+    ) -> tuple[str | None, CapabilityResolutionBinding | None, dict[str, Any] | None]:
+        """Read the name, current binding and its declaration from a single owner."""
+        if reference is not None:
+            capability_id, binding = self.require_reference(reference, scope_candidates=scope_candidates)
+        elif capability_id is not None:
+            binding = self.resolve(capability_id, scope_candidates=scope_candidates)
+        else:
+            binding = None
+        if binding is None:
+            return capability_id, None, None
+        with self._lock:
+            if self._owners[self._refs[capability_id]] != capability_id:
+                raise CapabilityBindingCatalogError("a binding reference resolves to multiple capability ids")
+            projection = self._planner_projections.get(capability_id)
+        if "fit" not in binding.allowed_operations:
             raise CapabilityBindingCatalogError(
                 f"capability {capability_id!r} is not authorized for the fit operation"
             )
@@ -370,7 +405,7 @@ class CapabilityBindingCatalog:
                 f"capability {capability_id!r} is not authorized for the "
                 f"{NOTEBOOK_OPTION_PLANNER_CONSUMER} consumer"
             )
-        return deepcopy(dict(projection))
+        return capability_id, binding, deepcopy(dict(projection)) if projection is not None else None
 
     def planner_artifact_types(
         self,
@@ -392,13 +427,7 @@ class CapabilityBindingCatalog:
     def assert_current_reference(self, reference: str) -> None:
         """Re-verify a persisted binding digest before a later consumer step."""
 
-        try:
-            binding = self._bindings.get(reference)
-        except KeyError as error:
-            raise CapabilityBindingCatalogError(
-                "persisted capability binding reference is unavailable"
-            ) from error
-        self._verify(binding)
+        self.require_reference(reference)
 
     def _verify(self, binding: CapabilityResolutionBinding) -> None:
         try:

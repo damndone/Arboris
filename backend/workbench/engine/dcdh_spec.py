@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from ..data_v2 import all_zero_one, binary_paths, bounded_distinct_count, duplicate_count
+
 
 class DCDHSpecError(ValueError):
     """DCDH_* failure (bad dCDH spec) -> structured MODEL_FIT_FAILED."""
@@ -38,24 +40,59 @@ def normalize_treatment_path(frame, *, entity, time, y, treatment) -> TreatmentP
         if col not in frame.columns:
             raise DCDHSpecError(f"DCDH_COLUMN_NOT_FOUND: {label} column '{col}' not in data.")
 
-    out = frame.copy()
-    t = pd.to_numeric(out[time], errors="coerce")
-    if t.dropna().nunique() < 2:
+    t = pd.to_numeric(frame[time], errors="coerce")
+    if bounded_distinct_count(t, limit=2) < 2:
         raise DCDHSpecError("DCDH_TOO_FEW_PERIODS: need >=2 time periods.")
-    d = pd.to_numeric(out[treatment], errors="coerce")
+    d = pd.to_numeric(frame[treatment], errors="coerce")
     # Missing/non-numeric treatment must fail loud — a NaN here would otherwise
     # crash `.astype(int)` with an opaque IntCastingNaNError. Do NOT silently drop.
     if d.isna().any():
         raise DCDHSpecError("DCDH_TREATMENT_NA: treatment column has missing/"
                             "non-numeric values; every (unit, period) needs a 0/1 status.")
-    if not set(pd.unique(d)) <= {0, 1}:
+    if not all_zero_one(d.to_numpy(copy=False)):
         raise DCDHSpecError("DCDH_NON_BINARY_TREATMENT: treatment must be 0/1 "
                             "(continuous intensity is deferred).")
-    if out.duplicated(subset=[entity, time]).any():
+    if duplicate_count(frame, [entity, time], stop_at_first=True):
         raise DCDHSpecError("DCDH_DUPLICATE_OBS: duplicate (entity, time) rows.")
+    out = frame.copy()
     out["_dcdh_D"] = d.astype(int)
 
     # Per-entity derivations on the time-sorted path.
+    paths = binary_paths(out[entity], out[time], out["_dcdh_D"])
+    if paths is None:
+        baseline, first_switch, direction, any_switch = _sorted_paths(out, entity, time)
+    else:
+        baseline, first_switch = paths["baseline"], paths["first_switch"]
+        any_switch = first_switch.notna().any()
+        direction = pd.Series(np.where(first_switch.isna(), "none", np.where(baseline == 0, "up", "down")),
+                              index=paths.index)
+    if not any_switch:
+        raise DCDHSpecError("DCDH_NO_SWITCHERS: no unit changes treatment over time.")
+
+    out["_dcdh_baseline"] = out[entity].map(baseline).astype(int)
+    out["_dcdh_first_switch"] = out[entity].map(first_switch).astype(float)
+    out["_dcdh_first_switch_direction"] = out[entity].map(direction)
+
+    eligible = direction.index[direction == "up"]
+    if len(eligible) == 0:
+        raise DCDHSpecError("DCDH_NO_ELIGIBLE_UP_SWITCHERS: no baseline=0 first-up "
+                            "switcher (baseline=1 / down-switch-first deferred).")
+
+    # event_time only for eligible first-up switchers; NaN otherwise.
+    is_elig = out[entity].isin(eligible)
+    ev = t - out["_dcdh_first_switch"]
+    out["_dcdh_event_time"] = np.where(is_elig, ev, np.nan)
+
+    excluded_units = sorted(baseline.index[baseline == 1], key=str)
+    summary = {"entity": entity, "time": time, "treatment": treatment,
+               "n_eligible_switchers": len(eligible),
+               "n_excluded_baseline1": len(excluded_units)}
+    return TreatmentPathPanel(frame=out, entity=entity, time=time, y=y,
+                              treatment=treatment, excluded_units=excluded_units,
+                              summary=summary)
+
+
+def _sorted_paths(out, entity, time):
     baseline: dict = {}
     first_switch: dict = {}
     direction: dict = {}
@@ -75,27 +112,4 @@ def normalize_treatment_path(frame, *, entity, time, y, treatment) -> TreatmentP
             j = int(idx[0])
             first_switch[ent] = float(tt[j + 1])
             direction[ent] = "up" if diff[j] > 0 else "down"
-    if not any_switch:
-        raise DCDHSpecError("DCDH_NO_SWITCHERS: no unit changes treatment over time.")
-
-    out["_dcdh_baseline"] = out[entity].map(baseline).astype(int)
-    out["_dcdh_first_switch"] = out[entity].map(first_switch).astype(float)
-    out["_dcdh_first_switch_direction"] = out[entity].map(direction)
-
-    eligible = {e for e in baseline if baseline[e] == 0 and direction[e] == "up"}
-    if not eligible:
-        raise DCDHSpecError("DCDH_NO_ELIGIBLE_UP_SWITCHERS: no baseline=0 first-up "
-                            "switcher (baseline=1 / down-switch-first deferred).")
-
-    # event_time only for eligible first-up switchers; NaN otherwise.
-    is_elig = out[entity].isin(eligible)
-    ev = t - out["_dcdh_first_switch"]
-    out["_dcdh_event_time"] = np.where(is_elig, ev, np.nan)
-
-    excluded_units = sorted((e for e in baseline if baseline[e] == 1), key=str)
-    summary = {"entity": entity, "time": time, "treatment": treatment,
-               "n_eligible_switchers": len(eligible),
-               "n_excluded_baseline1": len(excluded_units)}
-    return TreatmentPathPanel(frame=out, entity=entity, time=time, y=y,
-                              treatment=treatment, excluded_units=excluded_units,
-                              summary=summary)
+    return pd.Series(baseline), pd.Series(first_switch), pd.Series(direction), any_switch

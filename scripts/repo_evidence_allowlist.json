@@ -9,6 +9,11 @@
     "v1.9.0": {
       "net_growth_bytes": 8388608,
       "reason": "v1.9.1 (baseline v1.9.0): 6.04 MiB net on 2026-11-03 after merging the native-math and agent-pipeline speedup branches. Largest additions are the devline event stream (formal FMS record, not editable) and the candidate-round, performance and refusal-audit evaluation documents; compressed in git the whole version's new history is about 11 MiB. Approved by the user 2026-11-02 at 6 MiB and raised by the user 2026-11-03 to 7 MiB. At closeout, the user raised the v1.9.1 cap to 7.25 MiB. On 2026-11-09, after the pre-release risk fixes (new tests and devline records) put net growth at 7.36 MiB, the user chose to raise the cap rather than compress files; 8 MiB leaves room for the remaining closeout records (formal evaluation, browser scenarios, retrospective). These approvals apply to this version only; the default 5 MiB applies again from the v1.9.1 baseline."
+    },
+    "v1.9.1": {
+      "net_growth_bytes": 6291456,
+      "reason": "v1.9.2 (baseline v1.9.1): 5.01 MiB net on 2026-12-16 after the per-change test tools (sharded suite, refusal ranking, replay check) put it 9.4 KiB over the default 5 MiB. Largest additions are the devline event stream (formal record, not editable), the Codex task ledgers and the integration evaluation images. The user chose to raise the cap rather than move evidence out of Git (2026-12-16, \"Raise v1.9.2 limit\"); 6 MiB leaves room for the remaining v1.9.2 work and closeout records. Applies to this version only; the default 5 MiB applies again from the v1.9.2 baseline. Added files: on 2026-12-17 the QR55 certification (two recomputation scripts, judge, results, test) would put v1.9.2 at 1,010 files added against the default 1,000; the user approved 1,020 for this version only (2026-12-17, \"批准提到 1,020\").",
+      "added_files": 1020
     }
   }
 }

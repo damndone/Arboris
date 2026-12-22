@@ -1,3 +1,4 @@
+import { useAgentEnabled, isAskAIEnabled } from "../featureFlags";
 import { useEffect, useRef, useState } from "react";
 import { appendAiActivity, askAiHistoryForNode, makeActivityId } from "../../aiActivity/aiActivityLog";
 import { artifactDownloadUrl } from "../../api";
@@ -83,12 +84,7 @@ export function FigureCard({
         </div>
       )}
       {copyMessage && <div role="status" style={{ fontSize: 11, marginTop: 4 }}>{copyMessage}</div>}
-      <figcaption
-        style={{ fontSize: 12, color: "var(--label-secondary)", marginTop: 4 }}
-      >
-        {label}
-      </figcaption>
-      <FigureAskAi item={item} projectRoot={projectRoot} runId={runId} />
+      <FigureAskAi item={item} projectRoot={projectRoot} runId={runId} label={label} />
     </figure>
   );
 }
@@ -103,10 +99,12 @@ export function FigureAskAi({
   item,
   projectRoot,
   runId,
+  label,
 }: {
   item: ArtifactItem;
   projectRoot: string;
   runId: string;
+  label: string;
 }) {
   const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [answer, setAnswer] = useState<string | null>(null);
@@ -115,7 +113,9 @@ export function FigureAskAi({
   const [sendImage, setSendImage] = useState(false);
   const [llmConfig, setLlmConfig] = useState<LlmConfigInfo | null>(null);
 
+  const agentEnabled = useAgentEnabled() && isAskAIEnabled();
   useEffect(() => {
+    if (!agentEnabled) return;
     let cancelled = false;
     void fetchLlmConfig()
       .then((config) => {
@@ -127,12 +127,8 @@ export function FigureAskAi({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [agentEnabled]);
 
-  // A tab switch unmounts this component, so an answer held only in local
-  // state disappeared the moment the user looked at the graph and came back.
-  // The explanation is a real AI exchange: it belongs in the durable log, and
-  // restoring from that log is what makes it survive.
   useEffect(() => {
     if (!projectRoot) return;
     const previous = askAiHistoryForNode(projectRoot, figureActivityKey(item.artifact_id));
@@ -143,7 +139,7 @@ export function FigureAskAi({
     }
   }, [projectRoot, item.artifact_id]);
 
-  const visionAvailable = llmConfig?.configured === true && llmConfig.supports_vision === true;
+  const visionAvailable = agentEnabled && llmConfig?.configured === true && llmConfig.supports_vision === true;
 
   async function handleAsk() {
     if (!projectRoot) return;
@@ -173,8 +169,6 @@ export function FigureAskAi({
       const message = reason instanceof Error ? reason.message : String(reason);
       setError(message);
       setStatus("error");
-      // Failures are logged too: an AI activity trail that only records
-      // successes is not a record of what the AI was asked to do.
       logFigureExchange({ question: "", status: "error", error: message });
     }
   }
@@ -202,37 +196,48 @@ export function FigureAskAi({
     });
   }
 
+  const imageDestination = `Also send the rendered image to ${llmConfig?.provider_name ?? "the provider"} (${llmConfig?.model ?? "vision model"}) — leaves your machine`;
   return (
-    <div data-testid={`figure-ask-ai-${item.artifact_id}`} style={{ marginTop: 6 }}>
-      <button
-        type="button"
-        data-testid={`figure-ask-ai-button-${item.artifact_id}`}
-        disabled={status === "loading"}
-        onClick={() => void handleAsk()}
-        style={{ fontSize: 11 }}
-      >
-        {status === "loading" ? "Asking AI…" : "Ask AI about this figure"}
-      </button>
-      {/* G2 step 2 — opt-in only, default off, and it names the destination:
-       *  this is the one place the binaries-excluded policy is broken, so the
-       *  user must see exactly what leaves the machine and to whom. */}
-      {visionAvailable && (
-        <label
-          data-testid={`figure-send-image-${item.artifact_id}`}
-          style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 11, marginTop: 4 }}
-        >
-          <input
-            type="checkbox"
-            aria-label={`Also send the ${humanize(item.artifact_id)} image to the model`}
-            checked={sendImage}
+    <>
+      <figcaption className="wb-figure-caption">
+        <span>{label}</span>
+        {agentEnabled && <span className="wb-figure-caption__actions">
+          {visionAvailable && (
+            <label
+              data-testid={`figure-send-image-${item.artifact_id}`}
+              className="wb-figure-icon"
+              data-on={sendImage || undefined}
+              title={imageDestination}
+            >
+              <input
+                type="checkbox"
+                className="wb-figure-icon__check"
+                aria-label={`Also send the ${humanize(item.artifact_id)} image to the model`}
+                checked={sendImage}
+                disabled={status === "loading"}
+                onChange={(event) => setSendImage(event.target.checked)}
+              />
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" /><circle cx="6" cy="7" r="1.3" /><path d="m3.5 12 3.5-3.5 2.5 2.5 1.5-1.5 2 2" /></svg>
+              <span className="visually-hidden">{imageDestination}</span>
+            </label>
+          )}
+          <button
+            type="button"
+            className="wb-figure-icon"
+            data-testid={`figure-ask-ai-button-${item.artifact_id}`}
             disabled={status === "loading"}
-            onChange={(event) => setSendImage(event.target.checked)}
-          />
-          <span style={{ color: "var(--label-tertiary)" }}>
-            Also send the rendered image to {llmConfig?.provider_name ?? "the provider"} (
-            {llmConfig?.model ?? "vision model"}) — leaves your machine
-          </span>
-        </label>
+            onClick={() => void handleAsk()}
+            aria-label={status === "loading" ? "Asking AI about this figure" : "Ask AI about this figure"}
+            title="Ask AI about this figure"
+            aria-busy={status === "loading" || undefined}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 9.4 6.6 14.2 8 9.4 9.4 8 14.2 6.6 9.4 1.8 8 6.6 6.6Z" /></svg>
+          </button>
+        </span>}
+      </figcaption>
+      <div data-testid={`figure-ask-ai-${item.artifact_id}`}>
+      {sendImage && visionAvailable && status === "idle" && (
+        <div className="wb-figure-note">{imageDestination}</div>
       )}
       {chartType && status !== "idle" && (
         <div style={{ fontSize: 11, color: "var(--label-tertiary)", marginTop: 4 }}>
@@ -263,6 +268,7 @@ export function FigureAskAi({
           {renderMarkdown(answer)}
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }

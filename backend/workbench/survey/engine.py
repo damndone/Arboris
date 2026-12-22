@@ -12,7 +12,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
-import pandas as pd
 from scipy import stats
 
 from .design import DF_CONVENTIONS, SurveyDesign
@@ -178,9 +177,9 @@ def _replicate_covariance(
     *,
     replicate_type: str | None,
 ) -> tuple[np.ndarray, ReplicateSummary]:
-    from .replicates import build_replicates
+    from .replicates import replicate_columns
 
-    rep_weights, scales = build_replicates(design, replicate_type)
+    columns, scales = replicate_columns(design, replicate_type)
     mask = design.subpop_mask()
     frame = design.frame.loc[mask]
     theta0 = np.array([point[t] for t in terms])
@@ -188,7 +187,7 @@ def _replicate_covariance(
     thetas: list[np.ndarray] = []
     used_scales: list[float] = []
     reasons: dict[str, int] = {}
-    for column, scale in zip(rep_weights.T, scales, strict=True):
+    for column, scale in zip(columns, scales, strict=True):
         try:
             fitted = estimator.refit(frame, column[mask])
             thetas.append(np.array([float(fitted[t]) for t in terms]))
@@ -197,7 +196,7 @@ def _replicate_covariance(
             reason = type(exc).__name__
             reasons[reason] = reasons.get(reason, 0) + 1
 
-    attempted = rep_weights.shape[1]
+    attempted = len(scales)
     succeeded = len(thetas)
     summary = ReplicateSummary(
         attempted=attempted,

@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import assert_status, project_get
 from tests.test_data_column_cast import _source_project
 from tests.test_native_random_forest_adapter import frame
 from tests.test_native_prediction_apply import independent_predictions
@@ -85,13 +86,13 @@ def _request(run_id, request_id, operation, options, bindings=None):
 
 def _confirm(client, root, body):
     response = client.post("/operations/run", params={"project_root": str(root)}, json=body)
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     preview = response.json()
     assert preview["status"] == "awaiting_confirmation" and preview["confirmation_required"]
     response = client.post("/operations/run", params={"project_root": str(root)}, json={
         "mode": "confirm", **{key: preview[key] for key in ("request_id", "preview_id", "fingerprint")},
     })
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     assert response.json()["status"] == "completed", response.text
     return response.json()
 
@@ -177,7 +178,7 @@ def test_classification_apply_catalog_exports_labels_probabilities_and_binds_dep
     [annotation] = [item for item in GraphStore(root / "runs").read(run_id).nodes[node_id].annotations
                     if item.get("type") == "prediction_model_source"]
     assert annotation["sha256"] == options["model_sha256"]
-    download = client.get(f"/runs/{run_id}/artifacts/{dataset['artifact_id']}", params={"project_root": str(root)})
+    download = project_get(client, f"/runs/{run_id}/artifacts/{dataset['artifact_id']}", root)
     assert download.status_code == 200 and download.content == path.read_bytes()
     assert "prediction_basis" not in json.dumps(outcome) and "trees" not in json.dumps(outcome)
 
@@ -241,7 +242,7 @@ def test_manual_train_save_apply_reopen_and_csv_export(project):
     assert annotation["type"] == "prediction_model_source" and annotation["sha256"] == options["model_sha256"]
     assert "trees" not in json.dumps(outcome) and "prediction_basis" not in json.dumps(outcome)
     assert dataset["sha256"] == sha256_file(run / dataset["path"])
-    download = client.get(f"/runs/{run_id}/artifacts/{dataset['artifact_id']}", params={"project_root": str(root)})
+    download = project_get(client, f"/runs/{run_id}/artifacts/{dataset['artifact_id']}", root)
     assert download.status_code == 200 and download.content == (run / dataset["path"]).read_bytes()
     assert "attachment" in download.headers["content-disposition"]
 
@@ -279,12 +280,12 @@ def test_preview_rejects_invalid_saved_model_or_new_data_before_mutation(project
     before = set((root / "workbench" / "proposals").iterdir())
     response = client.post("/operations/run", params={"project_root": str(root)},
                            json=_request(run_id, "invalid", APPLY, options))
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert set((root / "workbench" / "proposals").iterdir()) == before
     assert not (root / "runs" / run_id / "derived").exists()
 
 
-@pytest.mark.parametrize("change", ["bytes", "graph", "node_index", "duplicate"])
+@pytest.mark.parametrize("change", ["bytes", "graph", "node_index", "duplicate", "parent", "parent_duplicate", "alias", "location", "training_bytes"])
 @pytest.mark.parametrize("project", [TRAIN, CLASSIFY], indirect=True)
 def test_confirmation_rechecks_saved_model_identity(project, change):
     client, root, run_id, options, _, artifact = project
@@ -302,21 +303,42 @@ def test_confirmation_rechecks_saved_model_identity(project, change):
         graph = read_json(path)
         graph["nodes"][node_id]["payload_ref"] = "data.csv"
         write_json(path, graph)
-    elif change == "node_index":
+    elif change == "training_bytes":
+        path = model_run / "data.csv"
+        path.write_bytes(path.read_bytes() + b"\n")
+    elif change in {"node_index", "location"}:
         path = model_run / "node_index.json"
         index = read_json(path)
-        index[node_id]["node_hash"] = "0" * 64
+        if change == "location":
+            index[node_id]["cas_ref"]["artifact"] = "other.json"
+        else:
+            index[node_id]["node_hash"] = "0" * 64
         write_json(path, index)
     else:
         path = model_run / "artifacts_index.json"
         index = read_json(path)
-        index["artifacts"].append(artifact)
+        entries = index["artifacts"]
+        if change in {"parent", "parent_duplicate"}:
+            parent = next(entry for entry in entries if entry["artifact_id"] == artifact["inputs"][0])
+            if change == "parent":
+                parent["sha256"] = "0" * 64
+            else:
+                entries.append(parent)
+        else:
+            entries.append(artifact if change == "duplicate" else dict(artifact, artifact_id="alias"))
         write_json(path, index)
+    from workbench.services.native_prediction_apply import saved_forest_choices
+
+    choices = saved_forest_choices(root)
+    if change in {"location", "alias"}:
+        url = f"/runs/{model_run.name}/artifacts/{artifact['artifact_id']}"
+        assert client.get(url, params={**params, "view": "local"}).status_code == 409
     confirmation = client.post("/operations/run", params=params, json={
         "mode": "confirm", **{key: preview[key] for key in ("request_id", "preview_id", "fingerprint")},
     })
-    assert confirmation.status_code == 409, confirmation.text
+    assert_status(confirmation, 409)
     assert "FOREST_APPLY_MODEL_INVALID" in confirmation.text
+    assert choices == [], "Only offer models whose registration and training input are still unique and unchanged"
     assert not (root / "runs" / run_id / "derived").exists()
 
 
@@ -430,27 +452,27 @@ def test_offline_agent_uses_the_same_saved_model_and_shared_permission_path(proj
                 "role": "chain", "chain_id": f"run:{run_id}", "run_id": run_id, "context_packet": {},
                 "focus": {"kind": "node", "id": "stage:source", "run_id": run_id, "label": "New data"},
             })
-            assert created.status_code == 200, created.text
+            assert_status(created, 200)
             path = "/agent/sessions/" + created.json()["session_id"]
             response = client.post(path + "/turns", params=params, json={
                 "question": "Score new data with the saved forest.", "execution_policy": "proposal_only", "execution_mode": mode,
             })
-            assert response.status_code == 200, response.text
+            assert_status(response, 200)
             assert not (root / "runs" / run_id / "derived").exists()
             if mode == "auto":
                 plan = client.get(path + "/plan", params=params).json()["plan"]
                 approved = client.post(path + "/plan/approve", params=params, json={"version": plan["version"]})
-                assert approved.status_code == 200, approved.text
+                assert_status(approved, 200)
             else:
                 proposals = client.get(path + "/proposals", params=params).json()["proposals"]
                 [proposal] = [item for item in proposals if item["status"] == "pending"]
                 confirmed = client.post(path + f"/proposals/{proposal['proposal_id']}/confirm", params=params, json={
                     "revision": proposal["revision"], "fingerprint": proposal["fingerprint"], "active_head_run_id": run_id,
                 })
-                assert confirmed.status_code == 200, confirmed.text
+                assert_status(confirmed, 200)
                 assert confirmed.json()["operation"]["status"] == "completed", confirmed.text
             continued = client.post(path + "/continue", params=params, json={"execution_mode": mode})
-            assert continued.status_code == 200, continued.text
+            assert_status(continued, 200)
     records = [record for record in OperationRecordStore(root / "workbench", create=False).list_records()
                if record.actor_type == ("user" if mode == "ask" else "approved_plan")]
     assert len(records) == 1 and records[0].status == "completed"

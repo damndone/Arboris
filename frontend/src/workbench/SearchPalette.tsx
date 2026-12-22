@@ -214,7 +214,7 @@ export function SearchPalette() {
                 commands.analyze(input);
               }}
             >
-              Analyze operations{input.trim() ? ` matching “${input}”` : ""}
+              Add step operations{input.trim() ? ` matching “${input}”` : ""}
             </button>
           )}
           {results.length === 0 && input.trim() !== "" && (

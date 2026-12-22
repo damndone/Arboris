@@ -18,7 +18,7 @@ class RoutingStage:
     def run(self, ctx: ModelingContext, env: RunEnv) -> ModelingContext:
         # Lazy import to avoid a module-load cycle: orchestrator imports this
         # stage at the top of its module, and _normalized_existing lives there.
-        from ...cleaning import normalize_column_name
+        from ...cleaning import cleaned_column
         from ...orchestrator import _normalized_existing
 
         cleaned = ctx.data.frame
@@ -28,12 +28,8 @@ class RoutingStage:
         env.step("routing", "start", "Classifying dataset...")
         time_candidates = _normalized_existing(schema.time_candidates, cleaned)
         id_candidates = _normalized_existing(schema.id_candidates, cleaned)
-        # V1.5.4.2: user-supplied panel columns override auto-detection.
-        # Normalize raw user input to match the cleaned (normalized) column
-        # names, consistent with ytype.py. normalize_column_name("") == "" so
-        # the empty short-circuit below still holds.
-        entity_col = normalize_column_name(ctx.artifacts.get("_entity_col") or "")
-        time_col = normalize_column_name(ctx.artifacts.get("_time_col") or "")
+        entity_col = cleaned_column(ctx.artifacts, ctx.artifacts.get("_entity_col") or "")
+        time_col = cleaned_column(ctx.artifacts, ctx.artifacts.get("_time_col") or "")
         declared_entity = entity_col if entity_col and entity_col in cleaned.columns else None
         declared_time = time_col if time_col and time_col in cleaned.columns else None
         if declared_entity:

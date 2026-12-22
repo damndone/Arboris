@@ -154,47 +154,65 @@ def series_summary(frame: Any, time_column: str, columns: list[str], *,
     observation: those are single rows, not summaries.
     """
 
+    ordered = frame.sort_values(time_column, kind="mergesort")
+    return _ordered_series_summary(ordered, time_column, columns, max_bins)[0]
+
+
+def _ordered_series_summary(ordered, time_column, columns, max_bins):
     import numpy as np
     import pandas as pd
 
-    ordered = frame.sort_values(time_column, kind="mergesort")
+    from .data_v2 import bounded_distinct_count, sorted_run_bins
+
     time = ordered[time_column]
-    distinct = pd.Series(pd.unique(time.dropna()))
+    native = sorted_run_bins(time, max_bins)
+    if native is None:
+        distinct = pd.Series(pd.unique(time.dropna()))
+        count = len(distinct)
+        groups = np.array_split(np.arange(count), min(max_bins, count)) if max_bins and count else []
+        bin_of = {distinct.iloc[index]: number for number, members in enumerate(groups) for index in members}
+    else:
+        count, bounds = native
     if pd.api.types.is_datetime64_any_dtype(time):
         axis, per = (time - time.min()) / pd.Timedelta(days=1), "day"
     elif pd.api.types.is_numeric_dtype(time) and not pd.api.types.is_bool_dtype(time):
         axis, per = time.astype(float), time_column
     else:
         axis, per = time.map({value: position for position, value in enumerate(distinct)}).astype(float), "time position"
-    groups = np.array_split(np.arange(len(distinct)), min(max_bins, len(distinct))) if max_bins and len(distinct) else []
-    bin_of = {distinct.iloc[index]: number for number, members in enumerate(groups) for index in members}
     series: dict[str, Any] = {}
+    time_valid = time.notna()
     for column in columns:
         values = pd.to_numeric(ordered[column], errors="coerce")
-        valid = values.notna() & time.notna()
-        kept, kept_axis, kept_time = values[valid], axis[valid], time[valid]
-        entry: dict[str, Any] = {"n": int(valid.sum()), "missing": int((~valid).sum())}
+        valid = values.notna() & time_valid
+        kept, kept_axis = values[valid], axis[valid]
+        entry: dict[str, Any] = {"n": len(kept), "missing": len(values) - len(kept)}
         if len(kept):
             entry.update({
                 "min": _json_scalar(kept.min()), "max": _json_scalar(kept.max()), "mean": _json_scalar(kept.mean()),
                 "std": _json_scalar(kept.std()) if len(kept) > 1 else None,
             })
-            if kept_axis.nunique() > 1:
+            if bounded_distinct_count(kept_axis, limit=2) > 1:
                 entry["trend"] = {"slope": float(np.polyfit(kept_axis.to_numpy(float), kept.to_numpy(float), 1)[0]),
                                   "per": per}
-        if groups:
-            numbers = kept_time.map(bin_of)
+        if count and max_bins:
+            if native is None:
+                numbers = time[valid].map(bin_of)
+                parts = ((distinct.iloc[members[0]], distinct.iloc[members[-1]], kept[numbers == number])
+                         for number, members in enumerate(groups))
+            else:
+                parts = ((time.iloc[start], time.iloc[last], values.iloc[start:stop].dropna())
+                         for start, last, stop in bounds)
             entry["bins"] = [
-                {"time_start": _json_scalar(distinct.iloc[members[0]]), "time_end": _json_scalar(distinct.iloc[members[-1]]),
+                {"time_start": _json_scalar(start), "time_end": _json_scalar(end),
                  "n": int(len(part)), "mean": _json_scalar(part.mean()) if len(part) else None}
-                for number, members in enumerate(groups) for part in [kept[numbers == number]]
+                for start, end, part in parts
             ]
             means = [entry_bin["mean"] for entry_bin in entry["bins"] if entry_bin["mean"] is not None]
             if len(means) > 1:
                 entry["change_in_bin_mean"] = means[-1] - means[0]
         series[column] = entry
-    return {"time_column": time_column, "rows_summarized": int(len(frame)), "series": series,
-            "bins": "consecutive distinct time values, at most %d bins" % max_bins if groups else "none"}
+    return {"time_column": time_column, "rows_summarized": int(len(ordered)), "series": series,
+            "bins": "consecutive distinct time values, at most %d bins" % max_bins if count and max_bins else "none"}, count
 
 
 def _event_study_payload(payload: Any) -> Any:
@@ -263,8 +281,9 @@ def _time_trend_payload(run_root: Path, source_record: dict[str, Any]) -> Any | 
 
         # The summary covers every row and keeps as many bins as fit; the row sample
         # takes the space left.
+        ordered = frame[[time_column, *columns]].sort_values(time_column, kind="mergesort")
         for bins in (MAX_SUMMARY_BINS, 25, 12, 6, 3, 1, 0):
-            summary = series_summary(frame, time_column, columns, max_bins=bins)
+            summary, count = _ordered_series_summary(ordered, time_column, columns, bins)
             if len(_dumps(payload(summary, []))) <= MAX_SOURCE_PREVIEW_CHARS:
                 break
         low, high = 0, len(rows)
@@ -275,7 +294,7 @@ def _time_trend_payload(run_root: Path, source_record: dict[str, Any]) -> Any | 
             else:
                 high = middle - 1
         result = payload(summary, rows[:low])
-        if bins < min(MAX_SUMMARY_BINS, len(frame[time_column].dropna().unique())) or low < len(rows):
+        if bins < min(MAX_SUMMARY_BINS, count) or low < len(rows):
             result["_preview_cut"] = True
         return result
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):

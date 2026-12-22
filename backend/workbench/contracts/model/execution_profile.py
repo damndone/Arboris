@@ -9,6 +9,15 @@ def family_takes_covariance(model_type: str) -> bool:
     return True if contract is None else bool(contract.allows_covariance)
 
 
+def require_cluster_binding(model_type, covariance):
+    if covariance not in ("clustered", "one-way", "OneWayClusteredCovariance"):
+        return
+    from .family import MODEL_FAMILY_CONTRACTS
+    contract = MODEL_FAMILY_CONTRACTS.get(model_type)
+    if contract and contract.allows_covariance and not contract.supports_clustering:
+        raise ValueError(f"{model_type} cannot bind a cluster column. Clustered inference is unavailable.")
+
+
 def resolve_request_covariance(model_type: str, covariance: str, options: Mapping[str, Any]) -> str:
     from .family import MODEL_FAMILY_CONTRACTS
     contract = MODEL_FAMILY_CONTRACTS.get(model_type)

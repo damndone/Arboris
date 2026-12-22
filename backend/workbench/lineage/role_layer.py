@@ -37,6 +37,7 @@ MUTUALLY_EXCLUSIVE: frozenset[Role] = frozenset({
     Role.EXPLANATORY_UNSPECIFIED, Role.INSTRUMENTS, Role.EXPOSURE,
 })
 DIMENSION_ROLES: frozenset[Role] = frozenset({Role.UNIT, Role.TIME, Role.CLUSTER})
+FOCUS_ROLES: frozenset[Role] = frozenset({Role.FOCAL, Role.TREATMENT})
 
 
 def _edge_kind(op: str) -> str:
@@ -73,7 +74,8 @@ def canonicalize_focal_x(raw: "str | list[str] | None", resolved_rhs: list[str])
     if raw is None:
         tokens: list[str] = []
     elif isinstance(raw, str):
-        tokens = [t.strip() for t in raw.split(",") if t.strip()]
+        from ..run_request import parse_column_selector
+        tokens = parse_column_selector(raw, "focal_x")
     else:
         tokens = [str(t).strip() for t in raw if str(t).strip()]
     wanted = set(tokens)

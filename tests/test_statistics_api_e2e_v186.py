@@ -8,6 +8,7 @@ import pandas as pd
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
+from tests.operation_request_fixtures import post_project, post_csv_run, fetch_run
 from workbench.agent.context_tools import (
     NodeOperationContextProvider,
     _bounded_statistics_evidence,
@@ -41,9 +42,7 @@ def _wait_for_completed_run(
     terminal = {"completed", "failed", "blocked", "partial", "interrupted"}
     last_detail: dict = {}
     for _ in range(240):
-        response = client.get(
-            f"/runs/{run_id}", params={"project_root": project_root}
-        )
+        response = fetch_run(client, run_id, project_root)
         assert response.status_code == 200, response.text
         last_detail = response.json()
         if last_detail.get("status") in terminal:
@@ -54,25 +53,19 @@ def _wait_for_completed_run(
 
 def test_http_run_exposes_advanced_statistics_evidence_to_consumers(tmp_path):
     client = TestClient(app)
-    project_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "statistics-http"}
-    ).json()["project_root"]
+    project_root = post_project(client, tmp_path, "statistics-http").json()["project_root"]
 
-    response = client.post(
-        "/runs",
-        data={
-            "project_root": project_root,
-            "mode": "auto",
-            "model_type": "ols",
-            "y": "y",
-            "x": "x,group",
-            "labels": json.dumps({
-                "variable_labels": {"y": "Outcome"},
-                "value_labels": {"group": {"a": "Group A"}},
-            }),
-        },
-        files={"file": ("grouped.csv", io.BytesIO(_grouped_csv()), "text/csv")},
-    )
+    response = post_csv_run(client, {
+        "project_root": project_root,
+        "mode": "auto",
+        "model_type": "ols",
+        "y": "y",
+        "x": "x,group",
+        "labels": json.dumps({
+            "variable_labels": {"y": "Outcome"},
+            "value_labels": {"group": {"a": "Group A"}},
+        }),
+    }, "grouped.csv", io.BytesIO(_grouped_csv()))
 
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]

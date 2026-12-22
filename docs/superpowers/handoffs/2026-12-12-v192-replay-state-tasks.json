@@ -1,0 +1,86 @@
+{
+ "handoff_id": "2026-12-12-v192-replay-state",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-research-turn.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "M1",
+   "lane": "M1",
+   "priority": "P0",
+   "title": "Isolate offline worker state and reject all-transport-error replays without changing recorded outcomes",
+   "allowed_paths": [
+    "scripts/agent_eval/replay_round.py",
+    "tests/test_agent_eval_replay_registration.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check a6fd12b7 HEAD -- scripts/agent_eval/replay_round.py tests/test_agent_eval_replay_registration.py && test -s scripts/agent_eval/replay_round.py"
+    }
+   ]
+  },
+  {
+   "id": "M2",
+   "lane": "M2",
+   "priority": "P0",
+   "title": "Track the replay failure and recovery, checks and unmeasured targets in the current plan",
+   "allowed_paths": [
+    "docs/superpowers/plans/2026-12-12-v192-research-turn.md"
+   ],
+   "depends_on": [
+    "M1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check a6fd12b7 HEAD -- docs/superpowers/plans/2026-12-12-v192-research-turn.md && test -s docs/superpowers/plans/2026-12-12-v192-research-turn.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "M1": {
+   "status": "done",
+   "commits": [
+    "b97b4361"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_replay_registration.py",
+     "reason": "Keep replay worker state inside the task and flag all-transport-error runs without losing the closed input index."
+    }
+   ]
+  },
+  "M2": {
+   "status": "done",
+   "commits": [
+    "0a41f5cc"
+   ]
+  }
+ },
+ "baseline": "a6fd12b70c6b897f836c9d04d1bb4183d4d14396"
+}

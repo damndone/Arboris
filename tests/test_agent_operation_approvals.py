@@ -3,20 +3,75 @@
 from tests.operation_request_fixtures import admit_proposal
 from datetime import datetime, timedelta, timezone
 import pytest
-from tests.test_agent_proposal_operations import make_orchestrator, proposal_kwargs
+from tests.test_agent_proposal_operations import (
+    _confirm_current, _confirmed_request as _confirmed, make_orchestrator, proposal_kwargs,
+)
+
+from workbench.agent.operations import OperationDefinition
+from workbench.capability_factory.execution_authorization import OptionExecutionAuthorizationStore
+from workbench.operation_approvals import OperationApprovalStore
 
 
-def _confirmed(tmp_path):
+@pytest.mark.parametrize(("name", "changed"), [
+    ("workflow_id", "second"), ("workflow_plan_fingerprint", "altered"),
+    ("workflow_step_count", 1.0), ("workflow_step_count", True),
+    ("confirmed_plan", {"version": 1.0}), ("approval_id", "other"), ("execution_key", "changed"),
+    ("bindings", {"workflow_id": "other"}),
+])
+def test_partial_updates_cannot_drop_or_rebind_prepared_steps(tmp_path, name, changed):
+    from workbench.agent.operation_definitions import OperationRecordTransitionError
+
+    orchestrator, _, record = _confirmed(tmp_path)
+    store = orchestrator.operation_store
+    frozen = dict(workflow_id="first", workflow_plan_fingerprint="original", workflow_step_count=1)
+    frozen["confirmed_plan"] = record.execution.get("confirmed_plan", {"version": 1})
+    store.append_status(record.record_id, record.status, execution={**record.execution, **frozen})
+    key = orchestrator._operation_execution_key(record)
+    store.claim_execution(record.record_id, execution_key=key, lease_owner="test")
+    pinned = store.bind_effect(record.record_id, execution_key=key, bindings={"workflow_id": "first"})
+    next_record = store.append_status(record.record_id, pinned.status, execution={"retry": 1})
+    assert next_record.execution == {**pinned.execution, "retry": 1}, "Retain approval, execution and effects together"
+    with pytest.raises(OperationRecordTransitionError):
+        store.append_status(record.record_id, pinned.status, execution={name: changed})
+    restarted = type(store)(store.root)
+    assert restarted.get(record.record_id) == next_record
+    assert restarted.append_status(record.record_id, pinned.status, execution={"retry": 1}) == next_record, (
+        "Preserve the durable version on a no-op retry")
+
+
+def test_duplicate_confirmation_publishes_one_durable_receipt(tmp_path):
+    orchestrator, proposal, record = _confirmed(tmp_path)
+    again = _confirm_current(orchestrator, proposal)
+    assert record == again
+    entries = orchestrator.repository.get_branch(proposal.session_id)
+    assert [entry.payload["operation_record_id"] for entry in entries
+            if entry.payload.get("message_type") == "operation_confirmation"] == [record.record_id]
+
+
+@pytest.mark.parametrize("with_plan", [True, False])
+def test_late_receipt_cannot_advance_a_changed_or_new_plan(tmp_path, with_plan):
+    from dataclasses import replace
+    from workbench.agent import plans
+    from workbench.agent.operation_outcome import outcome_extras
+
     orchestrator = make_orchestrator(tmp_path)
+    store = orchestrator.plan_store
+    step = {"step_id": "fit", "title": "Fit", "operation_ids": ["model.rerun"]}
+    plan = plans.merge(None, question="First?", criteria=[], steps=plans.parse_steps([step], {"model.rerun"}),
+                       budget=None, allowed_classes=None)
+    session = "chain-session"
+    if with_plan:
+        store.save(session, plan)
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(proposal.proposal_id, revision=proposal.revision,
-        fingerprint=proposal.fingerprint, actor_type="user",
-        current_context_fingerprint="ctx-1", current_active_head_run_id="run-1")
-    return orchestrator, proposal, record
+    record = _confirm_current(orchestrator, proposal)
+    updated = store.save(session, replace(plan, question="Different?", version=plan.version + 1))
+    final = replace(record, status="completed")
+    reply = outcome_extras(orchestrator.repository.root.parent, session, final)
+    assert store.current(session) == updated, "Bind a receipt to the plan observed at confirmation"
+    assert reply.get("plan_update_conflict") and "plan_steps_marked" not in reply
 
 
 def test_common_confirmation_issues_one_approval_and_restart_keeps_it(tmp_path):
-    from workbench.operation_approvals import OperationApprovalStore
     orchestrator, proposal, record = _confirmed(tmp_path)
     store = OperationApprovalStore(orchestrator.repository.root)
     approval = store.read(record.execution["approval_id"])
@@ -31,23 +86,19 @@ def test_common_confirmation_issues_one_approval_and_restart_keeps_it(tmp_path):
 
 
 def test_unclaimed_approval_expires_and_confirmation_retry_cannot_extend_it(tmp_path):
-    from workbench.operation_approvals import OperationApprovalStore
     orchestrator, proposal, record = _confirmed(tmp_path)
     initial = OperationApprovalStore(orchestrator.repository.root).read(record.execution["approval_id"])
     after = datetime.fromisoformat(initial["expires_at"]) + timedelta(seconds=1)
     store = OperationApprovalStore(orchestrator.repository.root, clock=lambda:after)
     with pytest.raises(ValueError, match="expired"):
         store.claim(initial["approval_id"], execution_key="first")
-    retry = orchestrator.confirm_proposal(proposal.proposal_id, revision=proposal.revision,
-        fingerprint=proposal.fingerprint, actor_type="user",
-        current_context_fingerprint="ctx-1", current_active_head_run_id="run-1")
+    retry = _confirm_current(orchestrator, proposal)
     assert retry.execution["approval_id"] == initial["approval_id"]
     assert store.read(initial["approval_id"])["expires_at"] == initial["expires_at"]
 
 
 @pytest.mark.parametrize("claimed", [False, True])
 def test_revocation_survives_restart_and_blocks_new_dispatch(tmp_path, claimed):
-    from workbench.operation_approvals import OperationApprovalStore
     orchestrator, _, record = _confirmed(tmp_path)
     store = OperationApprovalStore(orchestrator.repository.root)
     approval_id = record.execution["approval_id"]
@@ -66,16 +117,13 @@ def test_confirmation_obeys_current_project_deny_rule(tmp_path):
     (root / "agent-permissions.json").write_text(json.dumps({"deny":[{"class":"derive"}]}))
     proposal = admit_proposal(orchestrator, **proposal_kwargs())
     with pytest.raises(PermissionError, match="denies"):
-        orchestrator.confirm_proposal(proposal.proposal_id, revision=proposal.revision,
-            fingerprint=proposal.fingerprint, actor_type="user",
-            current_context_fingerprint="ctx-1", current_active_head_run_id="run-1")
+        _confirm_current(orchestrator, proposal)
     assert orchestrator.proposal_store.latest_status(proposal.proposal_id) == "pending"
 
 
 def test_capability_lease_without_common_approval_cannot_dispatch(tmp_path):
     from datetime import datetime, timezone
     from tests.test_capability_execution_authorization import _authorization
-    from workbench.capability_factory.execution_authorization import OptionExecutionAuthorizationStore
     now = datetime.now(timezone.utc)
     lease = _authorization(now=now)
     store = OptionExecutionAuthorizationStore(tmp_path, clock=lambda:now)
@@ -98,7 +146,6 @@ def test_public_revocation_checks_session_and_rejects_execution(tmp_path):
         assert response.json()["status"] == "revoked"
         forbidden = client.post(url.replace("chain-session", "main-session"), params={"project_root":str(project)})
         assert forbidden.status_code == 404
-    from workbench.operation_approvals import OperationApprovalStore
     with pytest.raises(ValueError, match="revoked"):
         OperationApprovalStore(orchestrator.repository.root).claim(record.execution["approval_id"], execution_key="run")
 
@@ -108,8 +155,6 @@ def test_capability_credentials_share_common_approval_state_after_restart(tmp_pa
     from dataclasses import replace
     from tests.test_capability_execution_authorization import _authorization
     from tests.operation_approval_fixtures import with_operation_approval
-    from workbench.capability_factory.execution_authorization import OptionExecutionAuthorizationStore
-    from workbench.operation_approvals import OperationApprovalStore
     now = datetime.now(timezone.utc)
     lease = with_operation_approval(tmp_path, _authorization(now=now))
     store = OptionExecutionAuthorizationStore(tmp_path, clock=lambda:now)
@@ -135,7 +180,6 @@ def test_capability_credentials_share_common_approval_state_after_restart(tmp_pa
 
 def test_auto_plan_and_project_allow_cannot_approve_high_risk(tmp_path):
     import json
-    from workbench.agent.operations import OperationDefinition
     orchestrator = make_orchestrator(tmp_path)
     orchestrator.operation_registry.register(OperationDefinition(operation_id="test.high", risk_level="high"))
     arguments = {**proposal_kwargs(), "operation_id":"test.high"}
@@ -153,7 +197,6 @@ def test_auto_plan_and_project_allow_cannot_approve_high_risk(tmp_path):
 
 def test_proposal_revision_and_confirmation_bound_context_without_losing_audit(tmp_path):
     import json
-    from workbench.agent.operations import OperationDefinition
     orchestrator = make_orchestrator(tmp_path)
     arguments = proposal_kwargs()
     full_text = "Full audit evidence. " * 4000
@@ -162,9 +205,7 @@ def test_proposal_revision_and_confirmation_bound_context_without_losing_audit(t
         "changes":{"parameters":full_text}, "expected_effect":[full_text]})
     revised = orchestrator.revise_proposal(proposal.proposal_id, base_revision=proposal.revision,
         changes=proposal.changes, expected_effect=[full_text + " Revised."])
-    orchestrator.confirm_proposal(revised.proposal_id, revision=revised.revision,
-        fingerprint=revised.fingerprint, actor_type="user",
-        current_context_fingerprint="ctx-1", current_active_head_run_id="run-1")
+    _confirm_current(orchestrator, revised)
     entries = orchestrator.repository.get_branch("chain-session")
     assert len(entries) == 3
     for entry in entries:

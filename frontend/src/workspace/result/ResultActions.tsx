@@ -1,3 +1,4 @@
+import { useWorkspaceCommands } from "../workspaceCommands";
 import {PostEstimationResults} from './PostEstimationResults';
 import type {PostEstimationResult} from '../../api';
 import {useForest} from '../../workbench/ForestContext';
@@ -11,6 +12,7 @@ export function ResultActions({projectRoot, runId, modelId, label, onRefresh, en
   const [search, setSearch] = useState<string | null>(null);
   const {dispatch} = useWorkbench();
   const forest = useForest();
+  const dedicated = useWorkspaceCommands()?.dedicated;
   const openView = (view: "table" | "report", owner = runId) => {forest?.setActiveRunId(owner);dispatch.setView(view);};
   const scroll = (button: HTMLButtonElement, section: string) => {
     const region = Array.from(button.closest('.detail-drawer')?.querySelectorAll('section[aria-label]') ?? [])
@@ -35,6 +37,10 @@ export function ResultActions({projectRoot, runId, modelId, label, onRefresh, en
       initialTarget={{kind: 'model_node', run_id: runId, node_id: `model:${modelId}`}}
       onClose={() => setSearch(null)} onRefresh={onRefresh}
       onOpenRun={owner => openView('table', owner)}
-      onDedicated={() => setSearch(null)}/>}
+      onDedicated={dedicated && (async (op, target) => {
+        const problem = await dedicated(op, target);
+        if (!problem) setSearch(null);
+        return problem;
+      })}/>}
   </section>;
 }

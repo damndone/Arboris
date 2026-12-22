@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   confirmDataTransform,
@@ -32,6 +32,7 @@ const FILTER_OPS = [
 type Condition = { column: string; op: string; value: string; high: string };
 
 type Preview = {
+  impact?: Record<string, number>;
   rowsBefore: number;
   rowsAfter: number;
   outputColumns: string[];
@@ -79,6 +80,9 @@ export function TransformPanel({
   const [rulesText, setRulesText] = useState("");
   const [computeOp, setComputeOp] = useState("add");
   const [fillStrategy, setFillStrategy] = useState("mean");
+  const [groupBy, setGroupBy] = useState<string[]>([]);
+  const groupedFill = operation === "fill" && ["mean", "median", "mode"].includes(fillStrategy);
+  const revision = useRef(0);
   const [fillValue, setFillValue] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [built, setBuilt] = useState<Built | null>(null);
@@ -88,6 +92,7 @@ export function TransformPanel({
   const source = { source_run_id: runId, source_node_id: nodeId, source_artifact_id: artifactId };
 
   function reset() {
+    revision.current += 1;
     setPreview(null);
     setBuilt(null);
     setError(null);
@@ -127,7 +132,10 @@ export function TransformPanel({
       case "fill": {
         const strategy: Record<string, unknown> = { column, strategy: fillStrategy };
         if (fillStrategy === "constant") strategy.value = literal(fillValue, numeric.has(column));
-        return transform("fill_missing", { strategies: [strategy] });
+        return transform("fill_missing", {
+          strategies: [strategy],
+          ...(groupedFill && groupBy.length ? { group_by: groupBy } : {}),
+        });
       }
       case "compute": {
         if (!output.trim()) throw new Error("name the new variable");
@@ -152,17 +160,21 @@ export function TransformPanel({
   async function runPreview() {
     setBusy(true);
     reset();
+    const requested = revision.current;
     try {
       const next = build();
       if (next.kind === "transform") {
         const { preview: result } = await previewDataTransform(projectRoot, next.request);
+        if (requested !== revision.current) return;
         setPreview({
+          impact: result.impact,
           rowsBefore: result.row_count_before, rowsAfter: result.row_count_after,
           outputColumns: result.output_columns, invalidates: result.downstream_invalidation,
           blocked: result.status === "ready" ? null : result.reason ?? "blocked", fingerprint: result.fingerprint,
         });
       } else {
         const { preview: result } = await previewFeatureRecipe(projectRoot, next.request);
+        if (requested !== revision.current) return;
         setPreview({
           rowsBefore: result.row_count, rowsAfter: result.row_count,
           outputColumns: result.output_columns, invalidates: result.downstream_invalidation,
@@ -171,7 +183,7 @@ export function TransformPanel({
       }
       setBuilt(next);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Preview failed");
+      if (requested === revision.current) setError(caught instanceof Error ? caught.message : "Preview failed");
     } finally {
       setBusy(false);
     }
@@ -274,7 +286,10 @@ export function TransformPanel({
         <div className="dv-row">
           <label className="dv-field">
             {operation === "compute" ? "First variable" : "Variable"}
-            {select("Variable", column, setColumn, operation === "compute" ? numericNames : names)}
+            {select("Variable", column, (value) => {
+              setGroupBy((all) => all.filter((name) => name !== value));
+              setColumn(value);
+            }, operation === "compute" ? numericNames : names)}
           </label>
           {operation === "compute" && (
             <>
@@ -324,6 +339,23 @@ export function TransformPanel({
           )}
         </div>
       )}
+      {groupedFill && names.length > 1 && (
+        <div className="dv-sheet__section">
+          <span>Group by</span>
+          <div className="dv-chips" role="group" aria-label="Group by">
+            {names.filter((name) => name !== column).map((name) => (
+              <label key={name} className="dv-chip">
+                <input type="checkbox" checked={groupBy.includes(name)} onChange={(event) => {
+                  const checked = event.target.checked;
+                  setGroupBy((all) => checked ? [...all, name] : all.filter((item) => item !== name));
+                  reset();
+                }} />
+                {name}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
       {operation === "recode" && (
         <label className="dv-field">
           Rules
@@ -355,6 +387,9 @@ export function TransformPanel({
           ) : (
             <p className="dv-result">
               Rows {preview.rowsBefore.toLocaleString("en")} → {preview.rowsAfter.toLocaleString("en")} · {preview.outputColumns.length} variables
+              {Object.entries(preview.impact ?? {}).map(([key, value]) => (
+                <span key={key}> · {key.replace(/_/g, " ")} {value.toLocaleString("en")}</span>
+              ))}
               {preview.invalidates.length > 0 && ` · results built on this dataset (${preview.invalidates.join(", ")}) stay tied to the original`}
             </p>
           )}

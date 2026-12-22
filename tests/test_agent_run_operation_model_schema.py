@@ -2,7 +2,8 @@
 
 2026-11-13: the declaration was 38 KB of every request, and half of it was full branches for typed
 operations outside the envelope's operation_id enum (seven data.* ones), which no call could
-select. Callable operations keep their whole contract; validation uses the complete declaration.
+select. Callable operations keep their whole contract; the validator alone also accepts a proposal_ref or
+plan_step_id sent with or beside it, which the handler checks against the proposal it names.
 """
 from __future__ import annotations
 
@@ -29,16 +30,34 @@ def test_every_callable_operation_keeps_its_whole_contract(tmp_path):
     full, model = _branches(definition.input_schema), _branches(sent)
     callable_ids = set(definition.input_schema["properties"]["operation_id"]["enum"])
     assert set(model) == callable_ids
-    assert all(model[operation] == full[operation] for operation in callable_ids)
+    for operation in callable_ids:
+        branch = dict(full[operation])
+        assert branch.pop("not") == {"required": ["proposal_ref", "plan_step_id"]}
+        properties = dict(branch["properties"])
+        assert properties.pop("proposal_ref") == definition.input_schema["properties"]["proposal_ref"]
+        assert properties.pop("plan_step_id") == definition.input_schema["properties"]["plan_step_id"]
+        assert model[operation] == {**branch, "properties": properties}
 
 
-def test_only_uncallable_branches_are_left_out(tmp_path):
+def test_only_uncallable_operations_and_the_legacy_reference_are_left_out(tmp_path):
     definition, sent = _schemas(tmp_path)
-    dropped = [branch for branch in definition.input_schema["oneOf"] if branch not in sent["oneOf"]]
-    callable_ids = set(definition.input_schema["properties"]["operation_id"]["enum"])
-    assert dropped and all(branch["properties"]["operation_id"]["const"] not in callable_ids for branch in dropped)
-    assert {key: value for key, value in sent.items() if key != "oneOf"} == \
-        {key: value for key, value in definition.input_schema.items() if key != "oneOf"}
+    full = definition.input_schema
+    callable_ids = set(full["properties"]["operation_id"]["enum"])
+    assert set(_branches(full)) > callable_ids
+    assert set(_branches(sent)) == callable_ids
+    named = {key: full["properties"][key] for key in ("operation_id", "operation_version")}
+    selectors = [b for b in full["oneOf"] if "const" not in b["properties"].get("operation_id", {})]
+    [legacy] = [b for b in selectors if b["required"] == ["proposal_ref"]]
+    assert legacy == {"type": "object", "required": ["proposal_ref"],
+                      "properties": {"proposal_ref": full["properties"]["proposal_ref"], **named},
+                      "additionalProperties": False}
+    sent_selectors = [b for b in sent["oneOf"] if "operation_id" not in b["properties"]]
+    assert sent_selectors == [{**b, "properties": {k: v for k, v in b["properties"].items() if k not in named}}
+                              for b in selectors if b != legacy]
+    properties = dict(full["properties"])
+    properties.pop("proposal_ref")
+    assert {k: v for k, v in sent.items() if k != "oneOf"} == {
+        **{k: v for k, v in full.items() if k != "oneOf"}, "properties": properties}
 
 
 def test_the_declaration_sent_is_shorter(tmp_path):

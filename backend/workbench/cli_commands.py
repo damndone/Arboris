@@ -17,7 +17,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-TERMINAL_EVENT_PREFIX = "workflow_"
 
 
 class CommandError(Exception):
@@ -74,7 +73,7 @@ def submit_run(
     try:
         try:
             result = _submit_run(
-                root, form=form, upload_bytes=data.read_bytes(), upload_filename=data.name,
+                root, form=form, upload_file=data, upload_filename=data.name,
                 started_at=datetime.now(timezone.utc).isoformat(), rerun_reason="initial",
             )
         except ModelOptionsError as exc:
@@ -82,7 +81,7 @@ def submit_run(
         except ValueError as exc:
             raise CommandError(str(exc)) from exc
         run_id = str(result["run_id"])
-    except Exception:
+    except BaseException:
         events.release_slot(run_id)
         raise
     record_ui_action(
@@ -96,138 +95,48 @@ def submit_run(
 
 
 def _wait_for_terminal(root: Path, run_id: str, on_event: Callable[[dict], None]) -> str:
-    """Follow the run's event stream (as the UI's live log does) to its end.
-
-    A stream closed without a workflow_* event leaves the status the run's
-    manifest records.
-    """
-
-    from .artifacts import read_json
-    from .events import get_event_manager
+    import time
+    from .events import get_event_manager, run_key, terminal_status
+    from .services.run_lifecycle import follow_run
 
     events = get_event_manager()
-    subscriber, history = events.subscribe(run_id)
+    key = run_key(run_id, root / "runs" / run_id)
+    subscriber, history = events.subscribe(key)
     try:
-        for event in history:
-            on_event(event)
-            if str(event.get("event", "")).startswith(TERMINAL_EVENT_PREFIX):
-                return str(event.get("status"))
-        while True:
-            event = subscriber.get()
+        for event in follow_run(events, key, subscriber, history):
             if event is None:
-                break
+                time.sleep(.1)
+                continue
             on_event(event)
-            if str(event.get("event", "")).startswith(TERMINAL_EVENT_PREFIX):
-                return str(event.get("status"))
+            if status := terminal_status(event):
+                return status
     finally:
-        events.unsubscribe(run_id, subscriber)
-    manifest = root / "runs" / run_id / "run_manifest.json"
-    return str(read_json(manifest).get("status") or "unknown") if manifest.is_file() else "unknown"
+        events.unsubscribe(key, subscriber)
+    raise CommandError("Workflow ended without a recorded result.")
 
 
-def _model_source(root: Path, run_id: str, model_ref: str) -> dict[str, str]:
-    """The dataset node and artifact a model was estimated from, with its SHA-256.
+def run_postestimation(project_root: Path, run_id: str, operation: str, spec: Mapping[str, Any],
+                       *, request_id: str | None = None) -> dict[str, Any]:
+    """Use the same review, pinned inputs and verified workflow receipt as a manual model action."""
+    from .research_specifications import POSTESTIMATION_PREFIX
 
-    The workflow records them as the post-estimation step's source; the
-    fingerprint is the artifact's content hash, not a placeholder. The
-    dataset is the one the run's lineage graph draws into the model node,
-    resolved through the same binding the workflow runtime uses, which
-    re-checks the artifact's hash.
-    """
-
-    from .agent.postestimation_steps import model_id_from_ref
-    from .artifacts import read_json
-    from .data_operations import resolve_data_column_cast_context
-
-    run_root = root / "runs" / run_id
-    if not (run_root / "run_manifest.json").is_file():
-        raise CommandError(f"run not found: {run_id}")
-    model_node = "model:" + model_id_from_ref(model_ref)
-    graph = read_json(run_root / "graph.json")
-    nodes = graph.get("nodes") or {}
-    if not isinstance(nodes.get(model_node), Mapping):
-        raise CommandError(f"{model_node} is not a model node of run {run_id}")
-    inputs = {
-        str(edge.get("source_id")) for edge in (graph.get("edges") or {}).values()
-        if isinstance(edge, Mapping) and edge.get("target_id") == model_node
-        and (nodes.get(edge.get("source_id")) or {}).get("kind") == "dataset_stage"
-    }
-    if len(inputs) != 1:
-        raise CommandError(f"the lineage graph of run {run_id} does not name one dataset {model_node} was estimated from")
-    [source_node] = inputs
-    try:
-        context = resolve_data_column_cast_context(root, source_run_id=run_id, source_node_id=source_node)
-    except ValueError as exc:
-        raise CommandError(f"the dataset {model_node} was estimated from is unavailable: {exc}") from exc
-    records = read_json(run_root / "artifacts_index.json").get("artifacts", [])
-    record = next((item for item in records if item.get("artifact_id") == context["source_artifact_id"]), None)
-    if record is None or not record.get("sha256"):
-        raise CommandError(f"the dataset {model_node} was estimated from has no registered content hash")
-    return {
-        "node_ref": source_node,
-        "artifact_id": str(record["artifact_id"]),
-        "fingerprint": "sha256:" + str(record["sha256"]),
-    }
-
-
-def run_postestimation(project_root: Path, run_id: str, operation: str, spec: Mapping[str, Any]) -> dict[str, Any]:
-    """Run one post-estimation operation as a one-step workflow, as the Agent does."""
-
-    from .contracts.common.errors import OperationValidationError
-    from .agent.workflow import WorkflowExecutor, compile_workflow
-    from .agent.workflow_runtime import build_workflow_step_executor
-    from .analysis_ledger import record_ui_action
-
-    root = _project(project_root)
     source_run = str(spec.get("model_run_id") or run_id)
-    source = _model_source(root, source_run, str(spec.get("model_ref", "")))
-    workflow_id = f"cli-{operation}-{uuid.uuid4().hex[:12]}"
-    try:
-        draft = compile_workflow(
-            workflow_id=workflow_id,
-            target={"run_id": source_run, "node_ref": source["node_ref"], "artifact_id": source["artifact_id"]},
-            preconditions={
-                "context_version": "workbench-cli/v1",
-                "context_fingerprint": source["fingerprint"],
-                "source_artifact_fingerprint": source["fingerprint"],
-                "active_head_run_id": run_id,
-                "owner_resolution": "explicit_run",
-            },
-            steps=[{"step_id": operation, "operation_id": "postestimation." + operation, "spec": dict(spec)}],
-        )
-    except OperationValidationError as exc:
-        raise CommandError(str(exc)) from exc
-    state = WorkflowExecutor(root).execute(draft, build_workflow_step_executor(root, draft))
-    step = state.steps[operation]
-    if state.status != "completed":
-        raise CommandError(f"postestimation {operation} {state.status}: {step.error or 'no detail'}", code=1)
-    record_ui_action(
-        root, source="workbench postestimation (CLI)", steps=["postestimation." + operation],
-        run_id=source_run, node_id=source["node_ref"], summary=f"{operation} on {spec.get('model_ref')}",
-    )
-    artifacts = {item["artifact_id"]: item for item in _artifact_records(root, source_run)}
-    return {
-        "workflow_id": workflow_id,
-        "status": state.status,
-        "run_id": source_run,
-        "artifact_ids": list(step.artifact_ids),
-        "results": [_read_result(root, source_run, artifacts.get(artifact_id)) for artifact_id in step.artifact_ids],
-    }
+    result = _manual_cli_request(project_root, {
+        "mode": "execute", "request_id": f"cli-{operation}-{uuid.uuid4().hex}" if request_id is None else request_id,
+        "target": {"kind": "model_node", "run_id": source_run, "node_id": spec.get("model_ref")},
+        "steps": [{"step_id": operation, "operation_id": POSTESTIMATION_PREFIX + operation, "spec": dict(spec)}],
+    })
+    if result["status"] == "awaiting_confirmation":
+        return result
+    if result["status"] != "completed":
+        raise CommandError(f"postestimation {operation} {result['status']}: {result.get('error')}", code=1)
+    return {key: result[key] for key in ("workflow_id", "status", "run_id", "artifact_ids", "results")}
 
 
 def _artifact_records(root: Path, run_id: str) -> list[dict]:
     from .artifacts import read_json
 
     return list(read_json(root / "runs" / run_id / "artifacts_index.json").get("artifacts", []))
-
-
-def _read_result(root: Path, run_id: str, record: Mapping[str, Any] | None) -> Any:
-    from .artifacts import read_json
-
-    if not record or not str(record.get("path", "")).endswith(".json"):
-        return None
-    payload = read_json(root / "runs" / run_id / str(record["path"]))
-    return payload.get("result", payload) if isinstance(payload, Mapping) else payload
 
 
 def export_targets(project_root: Path, run_id: str, model_target: str) -> dict[str, Any]:
@@ -306,20 +215,66 @@ def _manual_cli_request(project_root: Path, request: Mapping[str, Any]) -> dict[
         raise CommandError(f"{exc.code}: {exc.message}") from exc
 
 
+def _preview(project_root, prefix, request_id, target, **design):
+    from .canonical import sha256_canonical
+
+    semantic = {"target": dict(target), **design}
+    identity = request_id if request_id is not None else prefix + sha256_canonical(semantic)[:32]
+    return _manual_cli_request(project_root, {"mode": "preview", "request_id": identity, **semantic})
+
+
+def _dataset_target(run_id, node, artifact):
+    return {"kind": "dataset_node", "run_id": run_id, "node_id": node, "artifact_id": artifact}
+
+
+def analysis_target(project, run, node, artifact, file, upload, filename, sheet, *, research=False):
+    """Select one local input, preserving its immutable identity until confirmation."""
+    if file is not None or upload is not None:
+        if any(value is not None for value in (run, node, artifact)):
+            raise CommandError("Choose a run or an upload, not both.")
+        if file is not None:
+            from .config import load_config
+            from .lineage.upload_store import store_upload_file
+            from .services.manual_operations import validate_upload_selection
+
+            if upload is not None or filename is not None:
+                raise CommandError("Use --file on its own, or --upload with --filename.")
+            root = _project(project)
+            file = file.expanduser()
+            if file.is_symlink() or not file.is_file():
+                raise CommandError("--file must name a regular data file.")
+            if file.stat().st_size > load_config(root / "config.yml").max_single_file_gb * 1024**3:
+                raise CommandError("The file exceeds the configured upload limit.")
+            validate_upload_selection(file.name, [sheet] if sheet is not None else [])
+            filename, upload = file.name, store_upload_file(root, file)
+        if not filename or not upload:
+            raise CommandError("Use --upload SHA256 with --filename for a stored file.")
+        return {"kind": "upload", "upload_sha256": upload, "filename": filename,
+                "sheet_names": [sheet] if sheet is not None else []}
+    if sheet is not None or filename is not None or not run or not node:
+        raise CommandError("Choose --run and --node, --file, or --upload with --filename.")
+    if artifact:
+        return _dataset_target(run, node, artifact)
+    if research or artifact is not None:
+        raise CommandError("A dataset node requires --artifact.")
+    return {"kind": "model_node", "run_id": run, "node_id": node}
+
+
+def preview_research(
+    project_root: Path, run_id: str | None, node: str | None, artifact: str | None, intent: Mapping[str, Any],
+    *, request_id: str | None = None, file=None, upload=None, filename=None, sheet=None,
+) -> dict[str, Any]:
+    target = analysis_target(project_root, run_id, node, artifact, file, upload, filename, sheet, research=True)
+    return _preview(project_root, "cli-research-", request_id, target, intent=dict(intent))
+
+
 def preview_data_operation(
     project_root: Path, run_id: str, source_node: str, source_artifact: str,
     operation_id: str, spec: Mapping[str, Any], *, request_id: str | None = None,
 ) -> dict[str, Any]:
     """Preview the same server-owned plan as POST /operations/run."""
-    from .canonical import sha256_canonical
-
-    semantic = {
-        "target": {"kind": "dataset_node", "run_id": run_id,
-                   "node_id": source_node, "artifact_id": source_artifact},
-        "steps": [{"step_id": "operation", "operation_id": operation_id, "spec": dict(spec)}],
-    }
-    identity = request_id if request_id is not None else "cli-data-" + sha256_canonical(semantic)[:32]
-    return _manual_cli_request(project_root, {"mode": "preview", "request_id": identity, **semantic})
+    return _preview(project_root, "cli-data-", request_id, _dataset_target(run_id, source_node, source_artifact),
+                    steps=[{"step_id": "operation", "operation_id": operation_id, "spec": dict(spec)}])
 
 
 def preview_operation(
@@ -327,14 +282,8 @@ def preview_operation(
     *, request_id: str | None = None,
 ) -> dict[str, Any]:
     """Preview any catalog workflow operation on an explicit dataset or model target."""
-    from .canonical import sha256_canonical
-
-    semantic = {
-        "target": dict(target),
-        "steps": [{"step_id": "operation", "operation_id": operation_id, "spec": dict(spec)}],
-    }
-    identity = request_id if request_id is not None else "cli-analyze-" + sha256_canonical(semantic)[:32]
-    return _manual_cli_request(project_root, {"mode": "preview", "request_id": identity, **semantic})
+    return _preview(project_root, "cli-analyze-", request_id, target,
+                    steps=[{"step_id": "operation", "operation_id": operation_id, "spec": dict(spec)}])
 
 
 def confirm_data_operation(project_root: Path, request_id: str, preview_id: str, fingerprint: str) -> dict[str, Any]:

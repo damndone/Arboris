@@ -124,6 +124,20 @@ def test_local_scanner_runs_a_pinned_external_worker_and_validates_exact_build(t
         )
 
 
+def test_local_scanner_checks_the_tree_before_starting_its_worker(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from workbench.capability_factory.dependency_service import DependencyPreparationError
+
+    scanner = _scanner(tmp_path)
+    service, prepared = _prepared_dependency(tmp_path, scanner)
+    other = tmp_path / "other"
+    other.mkdir(mode=0o555)
+    wrong = replace(prepared, quarantine_build=replace(prepared.quarantine_build, root=other))
+    monkeypatch.setattr(scanner, "_run", lambda *args: pytest.fail("Check the tree before calling the scanner"))
+    with pytest.raises(DependencyPreparationError):
+        scanner.scan_and_validate(service=service, preparation=wrong)
+
+
 def test_local_scanner_rejects_an_expired_advisory_snapshot(tmp_path):
     from workbench.capability_factory.local_supply_chain import LocalSupplyChainScannerError
 

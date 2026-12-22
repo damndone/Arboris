@@ -3,28 +3,8 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from statsmodels.stats.outliers_influence import variance_inflation_factor
 
 from .normalize import _json_safe_float
-
-# ============================================================
-# AUTO-DETECTION (computed from data, dataset-agnostic):
-#   - VIF: computed from exog matrix
-#   - Heteroskedasticity: Breusch-Pagan test on residuals
-#   - Autocorrelation: Durbin-Watson statistic
-#   - Normality: Jarque-Bera test on residuals
-#   - Separation: large coefficients / extreme predicted probs
-#   - Overdispersion: Pearson chi-sq / df ratio, zero rate
-#   - Influential obs: Cook's distance
-#
-# HARDCODED THRESHOLDS (configurable defaults):
-#   _ZERO_RATE_HINT_THRESHOLD = 0.5
-#   Jarque-Bera min obs: n < 30 -> skipped
-#   Separation: |coef| > 10 or pred prob < 1e-6
-#   Overdispersion mild: ratio > 1.5
-#   Overdispersion severe: ratio > 2.0
-#   Cook's severe: > 0.5
-# ============================================================
 
 _ZERO_RATE_HINT_THRESHOLD = 0.5
 
@@ -56,27 +36,6 @@ def compute_diagnostics(
         _check_overdispersion(fitted, diag)
 
     return diag
-
-
-def _compute_vif(exog: Any, diag: dict[str, Any]) -> None:
-    if exog.shape[1] < 2:
-        diag["vif"] = {}
-        return
-    try:
-        import pandas as pd
-        import statsmodels.api as sm
-
-        exog_array = sm.add_constant(exog)
-        vif_values: dict[str, float | None] = {}
-        for i, col in enumerate(exog_array.columns if isinstance(exog_array, pd.DataFrame) else range(exog_array.shape[1])):
-            try:
-                vif = float(variance_inflation_factor(exog_array.values, i))
-                vif_values[str(col)] = None if not np.isfinite(vif) else round(vif, 2)
-            except Exception:
-                vif_values[str(col)] = None
-        diag["vif"] = vif_values
-    except Exception:
-        diag["vif"] = {"error": "VIF computation failed"}
 
 
 def _compute_breusch_pagan(fitted: Any, resid: Any, diag: dict[str, Any]) -> None:
@@ -116,45 +75,6 @@ def _compute_jarque_bera(resid: Any, n: int, diag: dict[str, Any]) -> None:
         }
     except Exception:
         diag["jarque_bera"] = {"statistic": None, "p_value": None}
-
-
-def _check_separation(fitted: Any, diag: dict[str, Any]) -> None:
-    separation: dict[str, Any] = {
-        "converged": bool(getattr(fitted, "converged", True)),
-        "max_abs_coef": None,
-        "max_std_error": None,
-        "pred_prob_min": None,
-        "pred_prob_max": None,
-        "warning": None,
-    }
-    try:
-        params = getattr(fitted, "params", None)
-        if params is not None:
-            import numpy as np
-            vals = np.abs([float(v) for v in params.values() if hasattr(params, "values")] if hasattr(params, "values") else np.abs(list(params)))
-            if len(vals) > 0:
-                separation["max_abs_coef"] = round(float(np.max(vals)), 2)
-        bse = getattr(fitted, "bse", None)
-        if bse is not None:
-            import numpy as np
-            se_vals = [float(v) for v in (bse.values if hasattr(bse, "values") else bse)]
-            if se_vals:
-                separation["max_std_error"] = round(float(np.max(se_vals)), 2)
-        fittedvals = getattr(fitted, "fittedvalues", None)
-        if fittedvals is not None:
-            import numpy as np
-            fv = np.asarray(fittedvals, dtype=float)
-            separation["pred_prob_min"] = round(float(np.min(fv)), 6)
-            separation["pred_prob_max"] = round(float(np.max(fv)), 6)
-    except Exception:
-        pass
-    if not separation["converged"]:
-        separation["warning"] = "Model did not converge. Check for complete or quasi-complete separation."
-    elif separation["max_abs_coef"] is not None and separation["max_abs_coef"] > 10:
-        separation["warning"] = "Large coefficients detected (max |coef| > 10). Possible quasi-separation."
-    elif separation["pred_prob_min"] is not None and separation["pred_prob_min"] < 1e-6:
-        separation["warning"] = "Very small predicted probabilities. Possible quasi-separation."
-    diag["separation"] = separation
 
 
 def _check_overdispersion(fitted: Any, diag: dict[str, Any]) -> None:
@@ -240,13 +160,14 @@ def _check_overdispersion(fitted: Any, diag: dict[str, Any]) -> None:
             elif overdispersion > 2.0:
                 od["warning"] = (
                     f"Severe overdispersion detected (ratio={overdispersion:.2f}). "
-                    f"Poisson model is unreliable. Consider Negative Binomial "
-                    f"or robust standard errors."
+                    "Conventional model-based standard errors can be too small when "
+                    "the conditional variance exceeds the Poisson mean."
                 )
             elif overdispersion > 1.5:
                 od["warning"] = (
                     f"Moderate overdispersion detected (ratio={overdispersion:.2f}). "
-                    f"Consider Negative Binomial or robust standard errors."
+                    "Conventional model-based standard errors can be too small when "
+                    "the conditional variance exceeds the Poisson mean."
                 )
 
         diag["overdispersion"] = od

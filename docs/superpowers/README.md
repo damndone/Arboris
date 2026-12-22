@@ -120,6 +120,14 @@
    - **推送护栏入库**:`scripts/git_hooks/pre-push`,新机器或新 clone 运行 `python3 scripts/install_git_hooks.py`
      (只写 `.git/hooks/pre-push`;已有不同内容的钩子不覆盖,除非 `--force`)。
 
+9. **改动按批验证,一批只验一次**(2026-12-16 用户要求杜绝"修一处跑一轮"):
+   - 每处改动只跑它的定向测试(秒级)。
+   - 一批改动做完后跑一次 `.venv/bin/python scripts/verify_batch.py`:存储守卫一次,然后依次跑分片全量测试(含 lint)
+     与回放检查(并行会把机器压满,两者都慢三倍、计时测试失败);同一树状态通过后不再重跑;运行中树有改动则拒绝出结论(`tests/test_verify_batch.py`)。
+   - 运行期间不改代码。真机评测只在用户批准的节点跑,不为单个修复跑。
+   - 做完的证据目录用 `scripts/archive_store.py pack <目录> --remove-originals` 打包进 `local/archive-store/`
+     (逐成员核对后才删原件,`verify`/`restore` 可查可还原);`local/` 文件越少,每次守卫越快。
+
 > 反面教材(2026-07-08 与 2026-07-15 两次整理前的状态):根目录躺着 v1.5.4.3 的 HANDOFF、
 > superpowers 顶层裸放两份 HANDOFF、plans/ 混进 progress 文件、五份 followups 各自 14+ 个
 > 没人勾的 checkbox、specs/plans 积了 47 份跨 15 个版本的历史无人能辨认哪份现役。

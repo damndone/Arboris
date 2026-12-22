@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 from workbench.contracts.model.linear_mixed_effects import (
@@ -12,6 +13,7 @@ from workbench.contracts.model.linear_mixed_effects import (
     LmmModelInput,
 )
 from workbench.contracts.common.envelope import ContractError
+from workbench.data_v2 import group_variation, missing_profile
 from workbench.formula_terms import quote_column
 
 
@@ -61,7 +63,7 @@ class PreparedLmmInput:
     formula: str
     fixed_effects: tuple[str, ...]
     random_effects: tuple[str, ...]
-    source_row_positions: tuple[int, ...]
+    source_row_positions: memoryview
     outcome: str
     primary_result_id: str = LMM_PRIMARY_RESULT_ID
 
@@ -119,7 +121,9 @@ def prepare_lmm_input(
     if overlapping_controls:
         raise LmmInputError(
             "LMM_INVALID_CONFIGURATION",
-            f"control column {overlapping_controls[0]!r} duplicates a structural field",
+            f"control column {overlapping_controls[0]!r} duplicates a structural field: the model already "
+            f"estimates {model_input.group!r}, {model_input.time!r} and their interaction, and groups rows by "
+            f"{model_input.subject_id!r}; list only further controls",
             evidence={"column": overlapping_controls[0]},
         )
     required_columns = (outcome, model_input.time, model_input.group, *ordered_controls)
@@ -154,12 +158,14 @@ def prepare_lmm_input(
             evidence={"column": model_input.time},
         )
 
-    exclusion_counts = {
-        column: int(frame[column].isna().sum())
-        for column in required_columns
-        if int(frame[column].isna().sum())
-    }
-    retained = frame.dropna(subset=list(required_columns)).copy()
+    exclusion_counts, excluded = missing_profile(frame, required_columns)
+    if exclusion_counts:
+        retained_positions = np.flatnonzero(np.logical_not(excluded, out=excluded))
+        retained = frame.iloc[retained_positions]
+    else:
+        retained_positions = np.arange(len(frame), dtype=np.intp)
+        retained = frame.copy()
+    del excluded
     group_values = [
         value.item() if hasattr(value, "item") else value
         for value in retained[model_input.group].unique()
@@ -172,57 +178,61 @@ def prepare_lmm_input(
             "retained rows must contain exactly two groups",
             evidence={"groups": groups},
         )
-    group_counts = retained.groupby(model_input.subject_id, sort=False)[
-        model_input.group
-    ].nunique(dropna=True)
-    varying_subjects = [
-        str(subject) for subject, count in group_counts.items() if int(count) != 1
-    ]
-    if varying_subjects:
+    columns = [retained[model_input.group]]
+    if model_input.random_slope:
+        columns.append(retained[model_input.time])
+    profile = group_variation(retained[model_input.subject_id], *columns, sort=False)
+    if profile is None:
+        subjects = retained.groupby(model_input.subject_id, sort=False)
+        group_counts = subjects[model_input.group].nunique(dropna=True)
+        subject_ids = group_counts.index
+        varying_subjects = subject_ids[group_counts != 1]
+    else:
+        subject_ids, _, row_counts, changed = profile
+        varying_subjects = subject_ids[changed[0]]
+    if len(varying_subjects):
         raise LmmInputError(
             "LMM_GROUP_VARIES_WITHIN_SUBJECT",
             "group must remain constant within every subject",
-            evidence={"subjects": sorted(varying_subjects)},
+            evidence={"subjects": sorted(map(str, varying_subjects))},
         )
-    if len(group_counts) < 4:
+    if len(subject_ids) < 4:
         raise LmmInputError(
             "LMM_INSUFFICIENT_REPEATED_OBSERVATIONS",
             "at least four retained subjects are required",
-            evidence={"n_subjects": int(len(group_counts))},
+            evidence={"n_subjects": int(len(subject_ids))},
         )
-    row_counts = retained.groupby(model_input.subject_id, sort=False).size()
-    insufficient_subjects = [
-        str(subject) for subject, count in row_counts.items() if int(count) < 2
-    ]
-    if insufficient_subjects:
+    if profile is None:
+        row_counts = subjects.size()
+        insufficient_subjects = row_counts.index[row_counts < 2]
+    else:
+        insufficient_subjects = subject_ids[row_counts < 2]
+    if len(insufficient_subjects):
         raise LmmInputError(
             "LMM_INSUFFICIENT_REPEATED_OBSERVATIONS",
             "each retained subject must have at least two rows",
-            evidence={"subjects": sorted(insufficient_subjects)},
+            evidence={"subjects": sorted(map(str, insufficient_subjects))},
         )
     if model_input.random_slope:
-        time_counts = retained.groupby(model_input.subject_id, sort=False)[
-            model_input.time
-        ].nunique(dropna=True)
-        static_time_subjects = [
-            str(subject)
-            for subject, count in time_counts.items()
-            if int(count) < 2
-        ]
-        if static_time_subjects:
+        if profile is None:
+            time_counts = subjects[model_input.time].nunique(dropna=True)
+            static_time_subjects = time_counts.index[time_counts < 2]
+        else:
+            static_time_subjects = subject_ids[~changed[1]]
+        if len(static_time_subjects):
             raise LmmInputError(
                 "LMM_INVALID_RANDOM_SLOPE_CONFIGURATION",
                 "a random time slope requires time to vary within every subject",
                 evidence={
                     "time": model_input.time,
-                    "subjects": sorted(static_time_subjects),
+                    "subjects": sorted(map(str, static_time_subjects)),
                 },
             )
 
     return PreparedLmmInput(
         frame=retained,
         outcome=outcome,
-        source_row_positions=tuple(i for i, keep in enumerate(frame[list(required_columns)].notna().all(axis=1)) if keep),
+        source_row_positions=memoryview(retained_positions).toreadonly(),
         input=model_input,
         reference_group=groups[0],
         comparison_group=groups[1],

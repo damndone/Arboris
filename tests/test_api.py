@@ -1,13 +1,17 @@
 import json
+import threading
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from workbench import api
+from workbench.api_errors import WorkbenchAPIError
+from tests.operation_request_fixtures import RunRequests, post_project, post_csv_run, fetch_run
 from workbench.api import app
-from workbench.events import get_event_manager
+from workbench.events import get_event_manager, terminal_status
+from workbench.projects import create_project, create_run
+from workbench.artifacts import write_json
 
 
 @pytest.fixture(autouse=True)
@@ -33,76 +37,48 @@ def test_app_execution_gateway_bootstrap_accepts_only_authorized_gateway():
     configure_notebook_execution_gateway(None)
 
 
-@pytest.fixture
-def completed_run(tmp_path: Path):
-    import time
+def _upload_fixture(tmp_path, *, disturbance=False):
     client = TestClient(app)
-    response = client.post(
-        "/projects",
-        json={"parent": str(tmp_path), "name": "demo"},
-    )
-    project_root = response.json()["project_root"]
-    data = tmp_path / "data.csv"
-    pd.DataFrame(
-        # v1.8.10: a small deterministic disturbance; y = 1 + 2x exactly is a
-        # perfect fit, which the check library reports as an issue.
-        {"y": [1 + 2 * i + 0.5 * ((i * 7) % 5 - 2) for i in range(35)], "x": list(range(35))}
-    ).to_csv(data, index=False)
-    with data.open("rb") as handle:
-        run_response = client.post(
-            "/runs",
-            data={"project_root": project_root, "mode": "auto", "y": "y", "x": "x"},
-            files={"file": ("data.csv", handle, "text/csv")},
-        )
-    assert run_response.status_code == 200
-    run_id = run_response.json()["run_id"]
-    # Poll until terminal (POST is now async)
-    for _ in range(120):
-        detail = client.get(
-            f"/runs/{run_id}", params={"project_root": project_root}
-        )
-        status = detail.json()["status"]
-        if status in ("completed", "blocked", "failed"):
-            break
-        time.sleep(0.5)
-    else:
-        pytest.fail(f"Run {run_id} did not reach terminal status within 60s")
-    # Give the background thread a moment to release its slot
-    time.sleep(0.2)
-    return client, project_root, run_id
-
-
-def test_api_creates_project_and_runs_upload(tmp_path: Path):
-    client = TestClient(app)
-    response = client.post(
-        "/projects",
-        json={"parent": str(tmp_path), "name": "demo"},
-    )
+    response = post_project(client, tmp_path, "demo")
     assert response.status_code == 200
     project_root = response.json()["project_root"]
     data = tmp_path / "data.csv"
-    pd.DataFrame(
-        {"y": [1 + 2 * i for i in range(35)], "x": list(range(35))}
-    ).to_csv(data, index=False)
-    with data.open("rb") as handle:
-        run_response = client.post(
-            "/runs",
-            data={"project_root": project_root, "mode": "auto", "y": "y", "x": "x"},
-            files={"file": ("data.csv", handle, "text/csv")},
-        )
-    assert run_response.status_code == 200
-    assert run_response.json()["status"] == "running"
-    # Wait for background thread to finish so slot is released for next test
-    run_id = run_response.json()["run_id"]
-    import time
-    for _ in range(120):
-        detail = client.get(
-            f"/runs/{run_id}", params={"project_root": project_root}
-        )
-        if detail.json()["status"] in ("completed", "blocked", "failed"):
-            break
-        time.sleep(0.5)
-    time.sleep(0.2)
+    y = [1 + 2 * i for i in range(35)]
+    if disturbance:
+        y = [value + 0.5 * ((i * 7) % 5 - 2) for i, value in enumerate(y)]
+    pd.DataFrame({"y": y, "x": list(range(35))}).to_csv(data, index=False)
+
+    def submit():
+        with data.open("rb") as handle:
+            return post_csv_run(client, {"project_root": project_root, "mode": "auto", "y": "y", "x": "x"}, data.name, handle)
+
+    return client, project_root, submit
+
+
+def _start_upload(tmp_path, *, disturbance=False):
+    client, root, submit = _upload_fixture(tmp_path, disturbance=disturbance)
+    response = submit()
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+    return client, root, response.json()["run_id"]
+
+
+def _drain(client, root, run_id):
+    status = RunRequests(client, tries=120).wait(root, run_id, interval=0.5)
+    assert status in ("completed", "blocked", "failed"), f"Run {run_id} did not reach a terminal status within 60s"
+    get_event_manager().executor.submit(lambda: None).result(timeout=10)
+    return status
+
+
+@pytest.fixture
+def completed_run(tmp_path: Path):
+    run = _start_upload(tmp_path, disturbance=True)
+    assert _drain(*run) == "completed"
+    return run
+
+
+def test_api_creates_project_and_runs_upload(tmp_path: Path):
+    _drain(*_start_upload(tmp_path))
 
 
 def test_create_project_invalid_parent_returns_structured_422(tmp_path: Path):
@@ -110,10 +86,7 @@ def test_create_project_invalid_parent_returns_structured_422(tmp_path: Path):
     parent_file.write_text("not a directory", encoding="utf-8")
     client = TestClient(app, raise_server_exceptions=False)
 
-    response = client.post(
-        "/projects",
-        json={"parent": str(parent_file), "name": "demo"},
-    )
+    response = post_project(client, parent_file, "demo")
 
     assert response.status_code == 422
     payload = response.json()
@@ -125,10 +98,7 @@ def test_create_project_rejects_dot_names(tmp_path: Path):
     client = TestClient(app, raise_server_exceptions=False)
 
     for name in (".", ".."):
-        response = client.post(
-            "/projects",
-            json={"parent": str(tmp_path), "name": name},
-        )
+        response = post_project(client, tmp_path, name)
         assert response.status_code == 422
         payload = response.json()
         assert payload["error"]["code"] == "INVALID_PATH"
@@ -142,10 +112,7 @@ def test_api_rejects_oversized_upload_and_slot_released(
     tmp_path: Path,
 ):
     client = TestClient(app)
-    response = client.post(
-        "/projects",
-        json={"parent": str(tmp_path), "name": "demo"},
-    )
+    response = post_project(client, tmp_path, "demo")
     project_root = Path(response.json()["project_root"])
     (project_root / "config.yml").write_text(
         "max_single_file_gb: 0.000000001\n", encoding="utf-8"
@@ -162,10 +129,7 @@ def test_api_rejects_oversized_upload_and_slot_released(
 
     assert run_response.status_code == 413
     # Slot should be released — a subsequent run in a different project should succeed
-    r2 = client.post(
-        "/projects",
-        json={"parent": str(tmp_path), "name": "demo2"},
-    )
+    r2 = post_project(client, tmp_path, "demo2")
     proot2 = r2.json()["project_root"]
     small = tmp_path / "small.csv"
     pd.DataFrame({"y": [1, 2, 3], "x": [4, 5, 6]}).to_csv(small, index=False)
@@ -177,18 +141,7 @@ def test_api_rejects_oversized_upload_and_slot_released(
         )
     assert rr2.status_code == 200
     assert rr2.json()["status"] == "running"
-    # Drain rr2 so its background thread releases the process-global run slot
-    # before the next slot-acquiring test — otherwise the leftover run 429s the
-    # next test under a combined `-k` selection (full gate stays green because
-    # intervening tests give the run time to finish).
-    run_id2 = rr2.json()["run_id"]
-    import time
-    for _ in range(120):
-        detail = client.get(f"/runs/{run_id2}", params={"project_root": proot2})
-        if detail.json()["status"] in ("completed", "blocked", "failed"):
-            break
-        time.sleep(0.5)
-    time.sleep(0.2)
+    _drain(client, proot2, rr2.json()["run_id"])
 
 
 def test_list_runs_returns_summary_for_completed_run(completed_run):
@@ -233,10 +186,7 @@ def test_list_runs_falls_back_to_the_directory_name_for_a_manifest_without_run_i
 
 def test_list_runs_returns_empty_for_project_with_no_runs(tmp_path: Path):
     client = TestClient(app)
-    response = client.post(
-        "/projects",
-        json={"parent": str(tmp_path), "name": "demo"},
-    )
+    response = post_project(client, tmp_path, "demo")
     project_root = response.json()["project_root"]
 
     list_response = client.get("/runs", params={"project_root": project_root})
@@ -264,9 +214,7 @@ def test_list_runs_returns_invalid_path_for_missing_project(tmp_path: Path):
 def test_get_run_detail_returns_artifact_counts(completed_run):
     client, project_root, run_id = completed_run
 
-    detail_response = client.get(
-        f"/runs/{run_id}", params={"project_root": project_root}
-    )
+    detail_response = fetch_run(client, run_id, project_root)
 
     assert detail_response.status_code == 200
     detail = detail_response.json()
@@ -283,8 +231,6 @@ def test_get_run_detail_returns_artifact_counts(completed_run):
 
 
 def test_get_run_detail_normalizes_stale_categorical_candidate(tmp_path: Path):
-    from workbench.artifacts import write_json
-    from workbench.projects import create_project, create_run
 
     client = TestClient(app)
     project = create_project(tmp_path, "demo")
@@ -326,9 +272,7 @@ def test_get_run_detail_normalizes_stale_categorical_candidate(tmp_path: Path):
         },
     )
 
-    detail_response = client.get(
-        f"/runs/{run.run_id}", params={"project_root": str(project.root)}
-    )
+    detail_response = fetch_run(client, run.run_id, str(project.root))
 
     assert detail_response.status_code == 200
     issues = detail_response.json()["errors"]["issues"]
@@ -352,12 +296,19 @@ def test_get_run_detail_normalizes_stale_categorical_candidate(tmp_path: Path):
     assert auto_dummy[0]["is_user_action_required"] is False
 
 
-def test_get_run_detail_returns_diagnostic_summary_preview(completed_run):
+def test_get_run_detail_returns_diagnostic_summary_preview(completed_run, monkeypatch):
+    reads = []
+    read = Path.read_text
+
+    def tracked(path, *args, **kwargs):
+        if path.name == "diagnostic_summary.json":
+            reads.append(path)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", tracked)
     client, project_root, run_id = completed_run
 
-    detail_response = client.get(
-        f"/runs/{run_id}", params={"project_root": project_root}
-    )
+    detail_response = fetch_run(client, run_id, project_root)
 
     assert detail_response.status_code == 200
     preview = detail_response.json()["diagnostic_summary_preview"]
@@ -365,6 +316,7 @@ def test_get_run_detail_returns_diagnostic_summary_preview(completed_run):
     assert preview["preview_contract_version"] == "1.0"
     assert preview["preview_status"] == "complete"
     assert preview["run_lifecycle_status"] == "completed"
+    assert len(reads) == 1, "Build the preview and tables from one diagnostic summary"
     assert "run_status" in preview
     assert "trust_label" in preview
     assert "trust_counts" in preview
@@ -375,12 +327,42 @@ def test_get_run_detail_returns_diagnostic_summary_preview(completed_run):
     assert "recommended_actions" in preview
 
 
+@pytest.mark.parametrize("published", [False, True])
+def test_run_detail_uses_only_the_published_generation(tmp_path, published):
+    root = create_project(tmp_path, "demo").root
+    run = create_run(root, mode="auto")
+    client = TestClient(app)
+    manager = get_event_manager()
+    key = manager.register_run(run.run_id, run.root / "workflow_log.jsonl")
+    manager.mark_active(key)
+    try:
+        manifest = {"run_id": run.run_id, "status": "running", "mode": "auto", "lineage": [], "y": "y", "x": ["x"]}
+        write_json(run.root / "run_manifest.json", manifest)
+        path = "model_results/fit.json"
+        write_json(run.root / path, {"model_id": "fit", "model_type": "ols", "coefficients": {"x": {"estimate": 7}}})
+        if published:
+            write_json(run.root / "artifacts_index.json", {"schema_version": 1, "artifacts": [
+                {"artifact_id": "fit", "artifact_type": "model_result", "path": path, "sha256": "0" * 64}]})
+        write_json(run.root / "diagnostic_summary.json", {"table_1": [{"value": 7}]})
+        response = fetch_run(client, run.run_id, str(root))
+        assert response.status_code == 200, response.text
+        detail = response.json()
+        assert detail["status"] == "running" and detail["diagnostic_summary_preview"]["preview_status"] == "pending"
+        assert detail["model_results"] == detail["table_1"] == []
+        export = client.post(f"/runs/{run.run_id}/report/result-table-export", params={"project_root": str(root)},
+                             json={"sections": ["table_1"]})
+        assert export.status_code == 409 and export.json()["error"]["code"] == "RESULT_TABLE_EXPORT_UNAVAILABLE"
+        if published:
+            write_json(run.root / "run_manifest.json", dict(manifest, status="completed"))
+            response = fetch_run(client, run.run_id, str(root))
+            assert response.status_code == 422 and response.json()["error"]["code"] == "MODEL_RESULT_SOURCE_CHANGED"
+    finally:
+        manager.release_slot(key)
+
+
 def test_running_run_returns_pending_preview(tmp_path: Path):
     """A manually-written 'running' manifest returns preview_status=pending
     only when the worker is still active."""
-    from workbench.artifacts import write_json
-    from workbench.events import get_event_manager
-    from workbench.projects import create_project, create_run
 
     client = TestClient(app)
     project = create_project(tmp_path, "demo")
@@ -398,12 +380,10 @@ def test_running_run_returns_pending_preview(tmp_path: Path):
     )
     # Register the run as active so _mark_interrupted_if_dead leaves it alone
     events = get_event_manager()
-    events.register_run(run.run_id)
+    events.register_run(run.run_id, run.root / "workflow_log.jsonl")
     events.mark_active(run.run_id)
 
-    detail_response = client.get(
-        f"/runs/{run.run_id}", params={"project_root": str(project.root)}
-    )
+    detail_response = fetch_run(client, run.run_id, str(project.root))
 
     assert detail_response.status_code == 200
     preview = detail_response.json()["diagnostic_summary_preview"]
@@ -415,8 +395,6 @@ def test_running_run_returns_pending_preview(tmp_path: Path):
 
 def test_legacy_run_without_diagnostic_summary_returns_legacy_fallback(tmp_path: Path):
     """Completed run with no diagnostic_summary.json → legacy_unavailable."""
-    from workbench.artifacts import write_json
-    from workbench.projects import create_project, create_run
 
     client = TestClient(app)
     project = create_project(tmp_path, "demo")
@@ -433,9 +411,7 @@ def test_legacy_run_without_diagnostic_summary_returns_legacy_fallback(tmp_path:
         },
     )
 
-    detail_response = client.get(
-        f"/runs/{run.run_id}", params={"project_root": str(project.root)}
-    )
+    detail_response = fetch_run(client, run.run_id, str(project.root))
 
     assert detail_response.status_code == 200
     preview = detail_response.json()["diagnostic_summary_preview"]
@@ -447,8 +423,6 @@ def test_legacy_run_without_diagnostic_summary_returns_legacy_fallback(tmp_path:
 
 def test_malformed_diagnostic_summary_via_api_returns_contract_unavailable(tmp_path: Path):
     """diagnostic_summary.json with invalid JSON → contract_unavailable."""
-    from workbench.artifacts import write_json
-    from workbench.projects import create_project, create_run
 
     client = TestClient(app)
     project = create_project(tmp_path, "demo")
@@ -466,9 +440,7 @@ def test_malformed_diagnostic_summary_via_api_returns_contract_unavailable(tmp_p
     )
     (run.root / "diagnostic_summary.json").write_text("not json", encoding="utf-8")
 
-    detail_response = client.get(
-        f"/runs/{run.run_id}", params={"project_root": str(project.root)}
-    )
+    detail_response = fetch_run(client, run.run_id, str(project.root))
 
     assert detail_response.status_code == 200
     preview = detail_response.json()["diagnostic_summary_preview"]
@@ -479,10 +451,7 @@ def test_malformed_diagnostic_summary_via_api_returns_contract_unavailable(tmp_p
 
 def test_get_run_detail_returns_run_not_found(tmp_path: Path):
     client = TestClient(app)
-    response = client.post(
-        "/projects",
-        json={"parent": str(tmp_path), "name": "demo"},
-    )
+    response = post_project(client, tmp_path, "demo")
     project_root = response.json()["project_root"]
 
     detail_response = client.get(
@@ -495,13 +464,9 @@ def test_get_run_detail_returns_run_not_found(tmp_path: Path):
 
 def test_resolve_run_root_rejects_path_escape(tmp_path: Path):
     from workbench.api import _resolve_run_root
-    from workbench.api_errors import WorkbenchAPIError
 
     client = TestClient(app)
-    response = client.post(
-        "/projects",
-        json={"parent": str(tmp_path), "name": "demo"},
-    )
+    response = post_project(client, tmp_path, "demo")
     project_root = response.json()["project_root"]
 
     with pytest.raises(WorkbenchAPIError) as exc_info:
@@ -560,7 +525,6 @@ def test_download_artifact_returns_artifact_not_found(completed_run):
 
 def test_resolve_artifact_path_rejects_escape(tmp_path: Path):
     from workbench.api import _resolve_artifact_path
-    from workbench.api_errors import WorkbenchAPIError
 
     run_root = tmp_path / "runs" / "r1"
     run_root.mkdir(parents=True)
@@ -603,7 +567,6 @@ def test_get_report_returns_html(completed_run):
 
 
 def test_get_report_returns_report_not_found_when_missing(tmp_path: Path):
-    from workbench.projects import create_project, create_run
 
     create_project(tmp_path, "demo")
     project_root = tmp_path / "demo"
@@ -618,106 +581,28 @@ def test_get_report_returns_report_not_found_when_missing(tmp_path: Path):
     assert report_response.json()["error"]["code"] == "REPORT_NOT_FOUND"
 
 
-def test_artifacts_index_missing_schema_version_is_ok(tmp_path: Path):
+@pytest.mark.parametrize(("version", "error"), [
+    (None, None), (1, None), (2, "REGISTRY_VERSION_UNSUPPORTED"), ("1", "REGISTRY_VERSION_INVALID"),
+    (0, "REGISTRY_VERSION_INVALID"), (True, "REGISTRY_VERSION_INVALID"),
+], ids=["legacy", "current", "future", "string", "zero", "bool"])
+def test_artifacts_index_schema_version(tmp_path, version, error):
     from workbench.api import _read_artifacts_index
-    from workbench.projects import create_project
 
-    project = tmp_path / "proj"
-    create_project(tmp_path, "proj")
-    run_root = project / "runs" / "r1"
-    run_root.mkdir(parents=True)
-    index = {"artifacts": [{"artifact_id": "a", "path": "a.txt", "artifact_type": "data", "step": "ingest", "sha256": "x"}]}
-    (run_root / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
-    (run_root / "a.txt").write_text("content", encoding="utf-8")
-
-    data = _read_artifacts_index(run_root)
-    assert len(data["artifacts"]) == 1
-    assert data["artifacts"][0]["artifact_id"] == "a"
-
-
-def test_artifacts_index_version_1_is_ok(tmp_path: Path):
-    from workbench.api import _read_artifacts_index
-    from workbench.projects import create_project
-
-    project = tmp_path / "proj"
-    create_project(tmp_path, "proj")
-    run_root = project / "runs" / "r1"
-    run_root.mkdir(parents=True)
-    index = {"schema_version": 1, "artifacts": [{"artifact_id": "a", "path": "a.txt", "artifact_type": "data", "step": "ingest", "sha256": "x"}]}
-    (run_root / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
-    (run_root / "a.txt").write_text("content", encoding="utf-8")
-
-    data = _read_artifacts_index(run_root)
-    assert len(data["artifacts"]) == 1
-
-
-def test_artifacts_index_version_2_rejected(tmp_path: Path):
-    from workbench.api import _read_artifacts_index
-    from workbench.api_errors import WorkbenchAPIError
-    from workbench.projects import create_project
-
-    project = tmp_path / "proj"
-    create_project(tmp_path, "proj")
-    run_root = project / "runs" / "r1"
-    run_root.mkdir(parents=True)
-    index = {"schema_version": 2, "artifacts": []}
-    (run_root / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
-
-    with pytest.raises(WorkbenchAPIError) as exc:
-        _read_artifacts_index(run_root)
-    assert exc.value.code == "REGISTRY_VERSION_UNSUPPORTED"
-
-
-def test_artifacts_index_version_string_rejected(tmp_path: Path):
-    from workbench.api import _read_artifacts_index
-    from workbench.api_errors import WorkbenchAPIError
-    from workbench.projects import create_project
-
-    project = tmp_path / "proj"
-    create_project(tmp_path, "proj")
-    run_root = project / "runs" / "r1"
-    run_root.mkdir(parents=True)
-    index = {"schema_version": "1", "artifacts": []}
-    (run_root / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
-
-    with pytest.raises(WorkbenchAPIError) as exc:
-        _read_artifacts_index(run_root)
-    assert exc.value.code == "REGISTRY_VERSION_INVALID"
-
-
-def test_artifacts_index_version_zero_rejected(tmp_path: Path):
-    from workbench.api import _read_artifacts_index
-    from workbench.api_errors import WorkbenchAPIError
-    from workbench.projects import create_project
-
-    project = tmp_path / "proj"
-    create_project(tmp_path, "proj")
-    run_root = project / "runs" / "r1"
-    run_root.mkdir(parents=True)
-    index = {"schema_version": 0, "artifacts": []}
-    (run_root / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
-
-    with pytest.raises(WorkbenchAPIError) as exc:
-        _read_artifacts_index(run_root)
-    assert exc.value.code == "REGISTRY_VERSION_INVALID"
-
-
-def test_artifacts_index_version_bool_true_rejected(tmp_path: Path):
-    """JSON boolean true is an int subclass in Python; must be rejected."""
-    from workbench.api import _read_artifacts_index
-    from workbench.api_errors import WorkbenchAPIError
-    from workbench.projects import create_project
-
-    project = tmp_path / "proj"
-    create_project(tmp_path, "proj")
-    run_root = project / "runs" / "r1"
-    run_root.mkdir(parents=True)
-    index = {"schema_version": True, "artifacts": []}
-    (run_root / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
-
-    with pytest.raises(WorkbenchAPIError) as exc:
-        _read_artifacts_index(run_root)
-    assert exc.value.code == "REGISTRY_VERSION_INVALID"
+    root = create_project(tmp_path, "proj").root / "runs/r1"
+    root.mkdir()
+    index = {"artifacts": []}
+    if version is not None:
+        index["schema_version"] = version
+    if not error:
+        index["artifacts"].append({"artifact_id": "a", "path": "a.txt", "artifact_type": "data", "step": "ingest", "sha256": "x"})
+        (root / "a.txt").write_text("content", encoding="utf-8")
+    (root / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
+    if error:
+        with pytest.raises(WorkbenchAPIError) as exc:
+            _read_artifacts_index(root)
+        assert exc.value.code == error
+    else:
+        assert _read_artifacts_index(root)["artifacts"] == index["artifacts"]
 
 
 def test_artifacts_list_and_download_use_schema_validated_index(completed_run):
@@ -736,191 +621,54 @@ def test_artifacts_list_and_download_use_schema_validated_index(completed_run):
     assert dl_resp.status_code == 200
 
 
-# --- V1.2.2 async/SSE tests ---
+@pytest.mark.parametrize("retry", [False, True], ids=["immediate", "busy"])
+def test_running_upload_holds_its_slot(tmp_path, monkeypatch, retry):
+    from workbench.services import run_service
 
-import threading
-
-
-def test_post_runs_returns_immediately_running(tmp_path: Path):
-    """POST returns immediately with status 'running', proven by blocking worker."""
-    from workbench.orchestrator import _run_workflow as orig_run
-
-    client = TestClient(app)
-    r = client.post("/projects", json={"parent": str(tmp_path), "name": "demo"})
-    proot = r.json()["project_root"]
-
-    data = tmp_path / "data.csv"
-    pd.DataFrame(
-        {"y": [1 + 2 * i for i in range(35)], "x": list(range(35))}
-    ).to_csv(data, index=False)
-
+    client, root, submit = _upload_fixture(tmp_path)
+    worker = run_service._run_workflow
     blocker = threading.Event()
-    def _slow_run(*args, **kwargs):
-        blocker.wait()
-        return {"run_id": "x", "status": "completed"}
 
-    import workbench.services.run_service as run_svc
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(run_svc, "_run_workflow", _slow_run)
+    def hold(*args, **kwargs):
+        assert blocker.wait(15)
+        return worker(*args, **kwargs)
 
+    monkeypatch.setattr(run_service, "_run_workflow", hold)
     try:
-        with data.open("rb") as handle:
-            rr = client.post(
-                "/runs",
-                data={"project_root": proot, "mode": "auto", "y": "y", "x": "x"},
-                files={"file": ("data.csv", handle, "text/csv")},
-            )
-        assert rr.status_code == 200
-        body = rr.json()
-        assert body["status"] == "running"
-        assert "run_id" in body
+        response = submit()
+        assert response.status_code == 200
+        assert response.json()["status"] == "running"
+        assert "run_id" in response.json()
+        if retry:
+            assert submit().status_code == 429
     finally:
         blocker.set()
-        monkeypatch.undo()
+    _drain(client, root, response.json()["run_id"])
 
 
-def test_post_runs_429_when_busy(tmp_path: Path):
-    """Second concurrent POST returns 429 when worker slot is occupied."""
-    from workbench.orchestrator import _run_workflow as orig_run
-
-    client = TestClient(app)
-    r = client.post("/projects", json={"parent": str(tmp_path), "name": "demo"})
-    proot = r.json()["project_root"]
-
-    data = tmp_path / "data.csv"
-    pd.DataFrame(
-        {"y": [1 + 2 * i for i in range(35)], "x": list(range(35))}
-    ).to_csv(data, index=False)
-
-    blocker = threading.Event()
-    def _slow_run(*args, **kwargs):
-        blocker.wait()
-        return {"run_id": "x", "status": "completed"}
-
-    import workbench.services.run_service as run_svc
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(run_svc, "_run_workflow", _slow_run)
-
-    try:
-        with data.open("rb") as handle:
-            rr1 = client.post(
-                "/runs",
-                data={"project_root": proot, "mode": "auto", "y": "y", "x": "x"},
-                files={"file": ("data.csv", handle, "text/csv")},
-            )
-        assert rr1.status_code == 200
-
-        with data.open("rb") as handle:
-            rr2 = client.post(
-                "/runs",
-                data={"project_root": proot, "mode": "auto", "y": "y", "x": "x"},
-                files={"file": ("data.csv", handle, "text/csv")},
-            )
-        assert rr2.status_code == 429
-    finally:
-        blocker.set()
-        monkeypatch.undo()
+def _stream(client, root, run_id):
+    with client.stream("GET", f"/runs/{run_id}/events", params={"project_root": root}) as stream:
+        assert stream.status_code == 200
+        return [json.loads(line[6:]) for line in stream.iter_lines() if line.startswith("data: ")]
 
 
-def test_sse_streams_step_events(tmp_path: Path):
-    """SSE endpoint streams step_start, step_complete, and a terminal event."""
-    client = TestClient(app)
-    r = client.post("/projects", json={"parent": str(tmp_path), "name": "demo"})
-    proot = r.json()["project_root"]
-
-    data = tmp_path / "data.csv"
-    pd.DataFrame(
-        {"y": [1 + 2 * i for i in range(35)], "x": list(range(35))}
-    ).to_csv(data, index=False)
-
-    with data.open("rb") as handle:
-        rr = client.post(
-            "/runs",
-            data={"project_root": proot, "mode": "auto", "y": "y", "x": "x"},
-            files={"file": ("data.csv", handle, "text/csv")},
-        )
-    assert rr.status_code == 200
-    run_id = rr.json()["run_id"]
-
-    events_seen: list[str] = []
-    terminal_seen = False
-    import time
-    # Poll the run first to make sure it completes (so SSE has full history)
-    for _ in range(120):
-        d = client.get(f"/runs/{run_id}", params={"project_root": proot})
-        if d.json()["status"] in ("completed", "blocked", "failed"):
-            break
-        time.sleep(0.5)
-
-    # Connect SSE after completion; should get snapshot replay
-    with client.stream(
-        "GET", f"/runs/{run_id}/events", params={"project_root": proot}
-    ) as stream:
-        for line in stream.iter_lines():
-            if line.startswith("event: "):
-                event_name = line[len("event: "):].strip()
-                events_seen.append(event_name)
-                if event_name.startswith("workflow_"):
-                    terminal_seen = True
-                    break
-
-    assert terminal_seen
-    assert any(e == "step_start" for e in events_seen)
-    assert any(e == "step_complete" for e in events_seen)
-
-
-def test_sse_replay_on_reconnect(tmp_path: Path):
-    """A late SSE connection receives snapshot replay of past events."""
-    client = TestClient(app)
-    r = client.post("/projects", json={"parent": str(tmp_path), "name": "demo"})
-    proot = r.json()["project_root"]
-
-    data = tmp_path / "data.csv"
-    pd.DataFrame(
-        {"y": [1 + 2 * i for i in range(35)], "x": list(range(35))}
-    ).to_csv(data, index=False)
-
-    with data.open("rb") as handle:
-        rr = client.post(
-            "/runs",
-            data={"project_root": proot, "mode": "auto", "y": "y", "x": "x"},
-            files={"file": ("data.csv", handle, "text/csv")},
-        )
-    assert rr.status_code == 200
-    run_id = rr.json()["run_id"]
-
-    import time
-    for _ in range(120):
-        d = client.get(f"/runs/{run_id}", params={"project_root": proot})
-        if d.json()["status"] in ("completed", "blocked", "failed"):
-            break
-        time.sleep(0.5)
-    time.sleep(0.5)  # let cleanup thread settle
-
-    # Second SSE connection: should get same events via snapshot replay
-    events2: list[str] = []
-    terminal2 = False
-    with client.stream(
-        "GET", f"/runs/{run_id}/events", params={"project_root": proot}
-    ) as stream:
-        for line in stream.iter_lines():
-            if line.startswith("event: "):
-                event_name = line[len("event: "):].strip()
-                events2.append(event_name)
-                if event_name.startswith("workflow_"):
-                    terminal2 = True
-                    break
-
-    assert terminal2
-    assert any(e == "step_start" for e in events2)
-    assert any(e == "step_complete" for e in events2)
+@pytest.mark.parametrize("reconnect", [False, True], ids=["live", "reconnect"])
+def test_sse_streams_step_events(tmp_path, reconnect):
+    run = _start_upload(tmp_path)
+    if reconnect:
+        _drain(*run)
+    events = _stream(*run)
+    names = [e["event"] for e in events]
+    assert "step_start" in names and "step_complete" in names
+    assert [e["sequence"] for e in events] == list(range(len(events)))
+    assert [terminal_status(e) for e in events if terminal_status(e)] == [_drain(*run)]
+    if reconnect:
+        assert _stream(*run) == events
 
 
 def test_sse_interrupted_for_dead_run(tmp_path: Path):
     """Manually-written 'running' manifest with no worker → SSE returns interrupted."""
-    from workbench.projects import create_project, create_run
     from workbench.orchestrator import _write_manifest, _lineage
-    from workbench.artifacts import write_json
     from datetime import datetime, timezone
 
     client = TestClient(app)
@@ -953,67 +701,22 @@ def test_sse_interrupted_for_dead_run(tmp_path: Path):
     assert "WORKFLOW_INTERRUPTED" in codes
 
 
-def test_post_runs_file_persisted_in_run_dir(tmp_path: Path):
-    """Uploaded file is saved under _uploads/ in the run directory, not temp."""
-    client = TestClient(app)
-    r = client.post("/projects", json={"parent": str(tmp_path), "name": "demo"})
-    proot = Path(r.json()["project_root"])
-
-    data = tmp_path / "data.csv"
-    pd.DataFrame(
-        {"y": [1 + 2 * i for i in range(35)], "x": list(range(35))}
-    ).to_csv(data, index=False)
-
-    with data.open("rb") as handle:
-        rr = client.post(
-            "/runs",
-            data={"project_root": str(proot), "mode": "auto", "y": "y", "x": "x"},
-            files={"file": ("data.csv", handle, "text/csv")},
-        )
-    assert rr.status_code == 200
-    run_id = rr.json()["run_id"]
-
-    uploads_dir = proot / "runs" / run_id / "_uploads"
-    assert uploads_dir.is_dir()
-    assert (uploads_dir / "data.csv").is_file()
-
-    # Manifest lineage should reference the persistent path
-    import time
-    for _ in range(120):
-        d = client.get(f"/runs/{run_id}", params={"project_root": str(proot)})
-        if d.json()["status"] in ("completed", "blocked", "failed"):
-            break
-        time.sleep(0.5)
-
-    detail = client.get(f"/runs/{run_id}", params={"project_root": str(proot)})
-    lineage = detail.json().get("lineage", [])
-    assert any("_uploads" in l.get("source", "") for l in lineage)
+def test_post_runs_file_persisted_in_run_dir(tmp_path):
+    client, root, run_id = _start_upload(tmp_path)
+    uploads = Path(root) / "runs" / run_id / "_uploads"
+    assert uploads.is_dir() and (uploads / "data.csv").is_file()
+    _drain(client, root, run_id)
+    detail = fetch_run(client, run_id, root)
+    assert any("_uploads" in item.get("source", "") for item in detail.json().get("lineage", []))
 
 
-def test_runs_rejects_missing_project_with_404(tmp_path: Path):
-    client = TestClient(app)
+@pytest.mark.parametrize(("route", "outcome"), [("/runs", "y"), ("/runs/batch", "y_list")])
+def test_runs_reject_missing_project_with_404(tmp_path, route, outcome):
     data = tmp_path / "data.csv"
     data.write_text("y,x\n1,2\n3,4\n", encoding="utf-8")
-    missing = tmp_path / "does_not_exist"
     with data.open("rb") as handle:
-        resp = client.post(
-            "/runs",
-            data={"project_root": str(missing), "mode": "auto", "y": "y", "x": "x"},
-            files={"file": ("data.csv", handle, "text/csv")},
-        )
-    assert resp.status_code == 404
-    assert resp.json()["error"]["code"] == "PROJECT_NOT_FOUND"
-
-
-def test_batch_runs_rejects_missing_project_with_404(tmp_path: Path):
-    client = TestClient(app)
-    data = tmp_path / "data.csv"
-    data.write_text("y,x\n1,2\n3,4\n", encoding="utf-8")
-    missing = tmp_path / "does_not_exist"
-    with data.open("rb") as handle:
-        resp = client.post(
-            "/runs/batch",
-            data={"project_root": str(missing), "mode": "auto", "y_list": "y", "x": "x"},
+        resp = TestClient(app).post(
+            route, data={"project_root": str(tmp_path / "does_not_exist"), "mode": "auto", outcome: "y", "x": "x"},
             files={"file": ("data.csv", handle, "text/csv")},
         )
     assert resp.status_code == 404

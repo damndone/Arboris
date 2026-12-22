@@ -5,7 +5,6 @@ artifact_manifest, contract_validation, coefficient_risk, and guidance.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +12,8 @@ from ..artifacts import read_json
 from ._shared import issue_list
 from .artifact_manifest import build_artifact_manifest
 from .contract_validation import (
-    LIFECYCLE_UNAVAILABLE_STATUSES,
     PREVIEW_CONTRACT_VERSION,
-    RUNNING_STATUSES,
+    preview_status,
     SOURCE_SCHEMA_VERSION,
     TERMINAL_FAILURE_STATUSES,
     base_unavailable,
@@ -35,35 +33,45 @@ from .guidance import (
 )
 
 
+def read_diagnostic_summary(run_root: Path) -> tuple[dict | None, str]:
+    path = run_root / "diagnostic_summary.json"
+    if path.is_symlink():
+        return None, "malformed"
+    if not path.is_file():
+        return None, "missing"
+    try:
+        summary = read_json(path)
+    except (ValueError, OSError, TypeError):
+        return None, "malformed"
+    if not isinstance(summary, dict) or not isinstance(summary.get("diagnostics", {}), dict):
+        return None, "malformed"
+    return summary, "complete"
+
+
 def build_diagnostic_summary_preview(
     run_root: Path,
     manifest: dict[str, Any],
     model_results: list[dict[str, Any]],
+    source: tuple[dict | None, str] | None = None,
 ) -> dict[str, Any]:
     lifecycle = str(manifest.get("status") or "completed")
-    if lifecycle in RUNNING_STATUSES:
-        return base_unavailable(lifecycle, "pending", "analysis_running")
-    if lifecycle in LIFECYCLE_UNAVAILABLE_STATUSES:
-        return base_unavailable(lifecycle, "lifecycle_unavailable", "lifecycle_unavailable")
+    status = preview_status(lifecycle)
+    if status != "complete":
+        return base_unavailable(lifecycle, status, "analysis_running" if status == "pending" else status)
     if lifecycle in TERMINAL_FAILURE_STATUSES:
         return failed_preview(run_root, manifest, model_results)
-
-    summary_path = run_root / "diagnostic_summary.json"
-    if not summary_path.is_file():
+    summary, state = source or read_diagnostic_summary(run_root)
+    if summary is not None:
+        return _complete_or_partial_preview(run_root, manifest, summary, model_results)
+    if state == "missing":
         preview = base_unavailable(lifecycle, "unavailable", "legacy_unavailable")
-        preview["contract_warnings"].append("diagnostic_summary.json is missing; using legacy/debug fallback.")
-        preview["artifact_manifest"] = build_artifact_manifest(run_root, model_results)
-        return preview
-
-    try:
-        summary = read_json(summary_path)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+        message = "diagnostic_summary.json is missing; using legacy/debug fallback."
+    else:
         preview = base_unavailable(lifecycle, "malformed", "contract_unavailable")
-        preview["contract_warnings"].append(f"diagnostic_summary.json could not be parsed: {exc}")
-        preview["artifact_manifest"] = build_artifact_manifest(run_root, model_results)
-        return preview
-
-    return _complete_or_partial_preview(run_root, manifest, summary, model_results)
+        message = "diagnostic_summary.json could not be parsed."
+    preview["contract_warnings"].append(message)
+    preview["artifact_manifest"] = build_artifact_manifest(run_root, model_results)
+    return preview
 
 
 def _complete_or_partial_preview(

@@ -23,6 +23,7 @@ import pandas as pd
 import statsmodels.formula.api as smf
 from statsmodels.stats.anova import anova_lm
 
+from ....data_v2 import stable_groups
 from ....formula_terms import quote_column
 
 SUPPORTED_SUMS_OF_SQUARES = (1, 2, 3)
@@ -32,7 +33,7 @@ class AnovaOptionsError(ValueError):
     """An ANOVA request that cannot be admitted."""
 
 
-def validate_anova_model_options(options: Any) -> None:
+def validate_anova_model_options(options: Any, *, predictors=None) -> None:
     if not isinstance(options, dict):
         raise AnovaOptionsError("ANOVA_OPTIONS_INVALID: model_options must be an object")
 
@@ -43,7 +44,7 @@ def validate_anova_model_options(options: Any) -> None:
             "Type I, and on an unbalanced design they disagree."
         )
     ss_type = options["sums_of_squares"]
-    if ss_type not in SUPPORTED_SUMS_OF_SQUARES:
+    if type(ss_type) is not int or ss_type not in SUPPORTED_SUMS_OF_SQUARES:
         raise AnovaOptionsError(
             f"ANOVA_SUMS_OF_SQUARES_INVALID: {ss_type!r} is not one of "
             f"{SUPPORTED_SUMS_OF_SQUARES}"
@@ -55,8 +56,18 @@ def validate_anova_model_options(options: Any) -> None:
             "ANOVA_FACTORS_REQUIRED: at least one categorical factor must be declared"
         )
 
+    interactions = options.get("interactions", [])
+    if not isinstance(interactions, list):
+        raise AnovaOptionsError("ANOVA_TERMS_INVALID: provide interactions as a list of predictor lists.")
+    for name, terms, minimum in [("categorical", categorical, 1), *(("interactions", pair, 2) for pair in interactions)]:
+        if (not isinstance(terms, list) or len(terms) < minimum
+                or any(not isinstance(term, str) or not term.strip() for term in terms)
+                or len(set(terms)) != len(terms)):
+            raise AnovaOptionsError(f"ANOVA_TERMS_INVALID: name at least {minimum} distinct predictors in {name}.")
+        if predictors is not None and not set(terms).issubset(predictors):
+            raise AnovaOptionsError(f"ANOVA_TERMS_INVALID: choose {name} only from the predictors.")
     posthoc = options.get("posthoc")
-    if posthoc is not None and posthoc not in {"tukey", "bonferroni"}:
+    if posthoc is not None and posthoc not in ("tukey", "bonferroni"):
         raise AnovaOptionsError(
             f"ANOVA_POSTHOC_INVALID: {posthoc!r} is not one of ('tukey', 'bonferroni')"
         )
@@ -104,7 +115,7 @@ def _public_term(label: str, columns: list[str]) -> str:
 def fit_anova(
     frame: pd.DataFrame, *, y: str, x: list[str], options: dict[str, Any], model_id: str
 ) -> dict[str, Any]:
-    validate_anova_model_options(options)
+    validate_anova_model_options(options, predictors=x)
     ss_type = int(options["sums_of_squares"])
     categorical = list(options.get("categorical") or [])
     interactions = [list(pair) for pair in (options.get("interactions") or [])]
@@ -173,12 +184,12 @@ def _posthoc(frame: pd.DataFrame, *, y: str, categorical: list[str], correction:
 
     comparisons: list[dict[str, Any]] = []
     for factor in categorical:
-        groups = {
-            str(level): pd.to_numeric(frame.loc[frame[factor] == level, y], errors="coerce")
-            .dropna()
-            .tolist()
-            for level in sorted(frame[factor].dropna().unique(), key=str)
-        }
+        observed = np.flatnonzero(frame[factor].notna())
+        levels = frame[factor].array.take(observed)
+        groups = {}
+        for level, rows in sorted(stable_groups(levels), key=lambda item: str(item[0])):
+            sample = pd.to_numeric(frame[y].iloc[observed[rows]], errors="coerce").dropna()
+            groups[str(level)] = sample.to_numpy(dtype=object if sample.dtype.kind == "c" else None)
         groups = {k: v for k, v in groups.items() if len(v) >= 2}
         if len(groups) < 2:
             continue

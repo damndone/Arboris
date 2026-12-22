@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tests.test_agent_iv_plan_criteria import iv_products as _iv_products, _confirm
+from tests.test_agent_iv_plan_criteria import iv_products as _iv_products
 from workbench.agent.completion import _Products
 from workbench.agent.context_tools import InspectOperationArtifactRequest, InspectResultSummaryRequest
 
@@ -100,7 +100,7 @@ def test_real_service_whole_line_is_a_certified_set_not_an_implied_first_stage_v
     monkeypatch.setattr(sample, '_frame', lambda: frame)
     runtime = sample._Fixture(tmp_path)
     _register_source_node_identity(runtime.project_root, runtime.run_id)
-    record = _confirm(runtime, runtime.propose([
+    record = runtime.confirm(runtime.propose([
         {'step_id': 'fit', 'operation_id': 'model.genesis', 'spec': {
             'model_family': 'iv_2sls', 'covariance': 'robust', 'iv_endog': ['endogenous'],
             'iv_instruments': ['instrument'],

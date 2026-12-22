@@ -75,8 +75,13 @@ def _ask(api, project, run_id):
         "response_guardrails": packet["response_guardrails"], "project_root": str(project)})
 
 
-def test_a_restricted_column_s_chart_values_never_reach_the_provider(tmp_path, seen):
+@pytest.mark.parametrize("alias", [False, True])
+def test_a_restricted_column_s_chart_values_never_reach_the_provider(tmp_path, seen, alias):
     project, run_id = _trend_project(tmp_path)
+    if alias:
+        link = tmp_path / "alias"
+        link.symlink_to(project, target_is_directory=True)
+        project = link
     with TestClient(app) as api:
         response = _ask(api, project, run_id)
     assert response.status_code == 200, response.text
@@ -104,3 +109,5 @@ def test_an_unknown_project_root_is_refused(tmp_path, seen):
             "mode": "workbench_figure_context_v1", "question": "Explain this chart",
             "packet": {"figure_context_version": "figure-ai-context/v1"}, "project_root": str(tmp_path / "absent")})
     assert response.status_code == 404 and not seen
+    error = response.json()["error"]
+    assert error["code"] == "PROJECT_NOT_FOUND" and error["details"] == {"project_root": str(tmp_path.resolve() / "absent")}

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import pandas as pd
 import pytest
+from tests.workflow_fixtures import model_branch, workflow_step
 from tests.test_data_column_cast import _source_project
 from workbench.contracts.common.errors import OperationValidationError
 from workbench.agent.workflow import WorkflowExecutor, WorkflowExecutionError, compile_workflow
@@ -17,14 +18,14 @@ ORACLE = json.loads((DATA.parent / 'oracle.json').read_text())['families']['ols'
 
 def _steps():
     return [
-        {'step_id': 'full', 'operation_id': 'model.genesis', 'spec': {
-            'model_family': 'ols', 'covariance': 'unadjusted',
-            'branches': [{'branch_id': 'full', 'outcome': 'y', 'predictors': ['x1','x2','x3']}]}},
-        {'step_id': 'restricted', 'operation_id': 'model.genesis', 'spec': {
-            'model_family': 'ols', 'covariance': 'unadjusted',
-            'branches': [{'branch_id': 'restricted', 'outcome': 'y', 'predictors': ['x1']}]}},
-        {'step_id': 'lr', 'operation_id': 'postestimation.lr', 'spec': {
-            'model_ref': 'step:full:full', 'restricted_model_ref': 'step:restricted:restricted'}},
+        workflow_step('full', 'model.genesis', {
+        'model_family': 'ols', 'covariance': 'unadjusted',
+        'branches': [model_branch('full', 'y', ['x1','x2','x3'])]}),
+        workflow_step('restricted', 'model.genesis', {
+        'model_family': 'ols', 'covariance': 'unadjusted',
+        'branches': [model_branch('restricted', 'y', ['x1'])]}),
+        workflow_step('lr', 'postestimation.lr', {
+        'model_ref': 'step:full:full', 'restricted_model_ref': 'step:restricted:restricted'}),
     ]
 
 def _compile(steps, run_id='run_source', artifact='source_data'):
@@ -91,8 +92,8 @@ def test_resume_retains_fitted_bindings_without_refitting(tmp_path):
     assert resumed.steps['full'].artifact_ids==first.steps['full'].artifact_ids
 
 def test_future_reference_to_a_non_model_producer_is_refused():
-    steps=_steps(); steps[0]={'step_id':'full','operation_id':'postestimation.wald',
-        'spec':{'model_ref':'model:ols_1','constraints':[{'terms':{'x1':1},'value':0}]}}
+    steps=_steps(); steps[0]=workflow_step(
+        'full', 'postestimation.wald', {'model_ref':'model:ols_1','constraints':[{'terms':{'x1':1},'value':0}]})
     with pytest.raises(OperationValidationError,match='does not produce model branches'): _compile(steps)
 
 def test_future_model_dependency_cycle_is_refused():
@@ -123,8 +124,8 @@ def test_future_model_binding_is_not_guessed_when_evidence_changes(tmp_path,tamp
 def test_wald_after_fit_preserves_the_declared_robust_covariance(tmp_path):
     root,draft=_project(tmp_path)
     steps=_steps()[:1];steps[0]['spec']['covariance']='robust'
-    steps.append({'step_id':'wald','operation_id':'postestimation.wald','spec':{
-        'model_ref':'step:full:full','constraints':[{'terms':{'x1':1},'value':0},{'terms':{'x2':1},'value':0}]}})
+    steps.append(workflow_step('wald', 'postestimation.wald', {
+        'model_ref':'step:full:full','constraints':[{'terms':{'x1':1},'value':0},{'terms':{'x2':1},'value':0}]}))
     draft=_compile(steps)
     state=WorkflowExecutor(root).execute(draft,build_workflow_step_executor(root,draft))
     assert state.status=='completed',{k:s.error for k,s in state.steps.items() if s.error}

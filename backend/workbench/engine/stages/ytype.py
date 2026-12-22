@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ...cleaning import normalize_column_name
+from ...cleaning import cleaned_column
 from ...router import detect_y_kind
 from ..context import ModelingContext, RunEnv
 
@@ -30,8 +30,8 @@ class YTypeStage:
         model_type = ctx.requested_model_type
 
         env.step("y_type", "start", "Detecting y variable type...")
-        normalized_y = normalize_column_name(y)
-        normalized_x = [normalize_column_name(column) for column in x]
+        normalized_y = cleaned_column(ctx.artifacts, y)
+        normalized_x = [cleaned_column(ctx.artifacts, column) for column in x]
 
         _missing_values_dp = dpf.handle_missing_values(
             variables=[normalized_y, *normalized_x],
@@ -70,6 +70,10 @@ class YTypeStage:
         ctx.y_type = y_type
         ctx.artifacts["_normalized_y"] = normalized_y
         ctx.artifacts["_normalized_x"] = normalized_x
+        if focal := ctx.artifacts.get("_focal_x"):
+            from ...lineage.role_layer import canonicalize_focal_x
+            columns = canonicalize_focal_x(focal, x)
+            ctx.artifacts["_focal_x"] = [cleaned_column(ctx.artifacts, name) for name in columns]
         ctx.artifacts["_missing_values_dp"] = _missing_values_dp
         ctx.artifacts["_data_detected_y_type"] = data_detected_y_type
         ctx.artifacts["_glm_family"] = glm_family

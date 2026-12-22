@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
-from ..artifacts import read_json, sha256_file
+from ..artifacts import read_json
+from .split_kernel import split_content_hash
 from .schema import PayloadContractError, default_v1_prediction_registry
 
 
@@ -22,6 +25,20 @@ _LEGACY_MESSAGE = (
     "Legacy evaluation — split protocol was not persisted. The result remains "
     "readable but is not comparable with v1.8.6 predictive-research results."
 )
+
+
+def _verified_packet(path: Path, expected: str, schema: str | None = None) -> dict:
+    data = path.read_bytes() if path.is_file() else None
+    if data is None or hashlib.sha256(data).hexdigest() != expected:
+        raise PayloadContractError("ARTIFACT_PAYLOAD_HASH_MISMATCH", "prediction evidence hash does not match index")
+    packet = json.loads(data.decode("utf-8"))
+    if not isinstance(packet, dict):
+        raise PayloadContractError("ARTIFACT_PAYLOAD_VALIDATION_FAILED", "prediction payload must be an object")
+    if schema and (packet.get("payload_schema") != schema or packet.get("schema_version") != 1):
+        raise PayloadContractError("ARTIFACT_PAYLOAD_CONTRACT_MISMATCH", "prediction evidence payload is inconsistent")
+    if schema == "workbench.prediction.split-plan" and "assignments" not in packet:
+        raise PayloadContractError("PREDICTION_SPLIT_BINDING_MISMATCH", "persisted split lacks row assignments")
+    return packet
 
 
 def read_prediction_evidence_from_run_root(
@@ -41,7 +58,7 @@ def read_prediction_evidence_from_run_root(
         "evaluation_packet": "workbench.prediction.evaluation-packet",
         "negative_control_packet": "workbench.prediction.negative-control-packet",
     }
-    payloads: list[dict[str, Any]] = []
+    packets = []
     legacy_records: list[dict[str, Any]] = []
     seen: set[str] = set()
     resolved_root = run_root.resolve()
@@ -70,14 +87,9 @@ def read_prediction_evidence_from_run_root(
             path.relative_to(resolved_root)
         except ValueError as error:
             raise PayloadContractError("ARTIFACT_PATH_INVALID", "prediction evidence path escapes run root") from error
-        if not path.is_file() or sha256_file(path) != raw_record.get("sha256"):
-            raise PayloadContractError("ARTIFACT_PAYLOAD_HASH_MISMATCH", "prediction evidence hash does not match index")
-        payload = read_json(path)
-        if not isinstance(payload, dict) or payload.get("payload_schema") != payload_schema or payload.get("schema_version") != 1:
-            raise PayloadContractError("ARTIFACT_PAYLOAD_CONTRACT_MISMATCH", "prediction evidence payload is inconsistent")
-        payloads.append(payload)
+        packets.append((path, raw_record.get("sha256"), payload_schema))
         seen.add(payload_schema)
-    if legacy_records and payloads:
+    if legacy_records and packets:
         raise PayloadContractError(
             "ARTIFACT_PAYLOAD_MIXED_GENERATIONS",
             "legacy and v1.8.6 prediction evidence cannot share one projection",
@@ -89,7 +101,7 @@ def read_prediction_evidence_from_run_root(
             resolved_root=resolved_root,
             consumer=consumer,
         )
-    return project_prediction_evidence(payloads, consumer=consumer)
+    return project_prediction_evidence((_verified_packet(*packet) for packet in packets), consumer=consumer)
 
 
 def _has_payload_contract(value: Any) -> bool:
@@ -120,11 +132,7 @@ def _project_legacy_prediction_evidence(
             path.relative_to(resolved_root)
         except ValueError as error:
             raise PayloadContractError("ARTIFACT_PATH_INVALID", "legacy prediction path escapes run root") from error
-        if not path.is_file() or sha256_file(path) != record.get("sha256"):
-            raise PayloadContractError("ARTIFACT_PAYLOAD_HASH_MISMATCH", "legacy prediction hash does not match index")
-        payload = read_json(path)
-        if not isinstance(payload, dict):
-            raise PayloadContractError("ARTIFACT_PAYLOAD_VALIDATION_FAILED", "legacy prediction payload must be an object")
+        payload = _verified_packet(path, record.get("sha256"))
         legacy_results.append(
             {
                 "artifact_id": record.get("artifact_id"),
@@ -159,12 +167,22 @@ def project_prediction_evidence(
         raise PayloadContractError("ARTIFACT_CONSUMER_UNSUPPORTED", f"unsupported consumer {consumer!r}")
     registry = default_v1_prediction_registry()
     by_schema: dict[str, dict[str, Any]] = {}
+    verified_assignments = False
     for payload in payloads:
         validated = registry.validate(dict(payload))
         schema = str(validated["payload_schema"])
         if schema in by_schema:
             raise PayloadContractError("ARTIFACT_PAYLOAD_DUPLICATE_SCHEMA", f"duplicate payload schema {schema!r}")
+        if schema == "workbench.prediction.split-plan" and "assignments" in validated:
+            assignments = validated.pop("assignments")
+            if (not isinstance(assignments, list)
+                    or split_content_hash(validated, assignments) != validated.get("content_hash")):
+                raise PayloadContractError("PREDICTION_SPLIT_BINDING_MISMATCH", "split assignments disagree with their digest")
+            verified_assignments = True
+            del assignments
+        validated.pop("row_predictions", None)
         by_schema[schema] = validated
+        del payload
     missing = _REQUIRED - by_schema.keys()
     if missing:
         raise PayloadContractError("ARTIFACT_PAYLOAD_VALIDATION_FAILED", f"missing evidence packets: {sorted(missing)}")
@@ -181,6 +199,8 @@ def project_prediction_evidence(
         evaluation.get("split_plan_hash"),
         controls.get("split_plan_hash"),
     }
+    if (verified_assignments or sample.get("split_plan_ref") is not None) and sample.get("split_plan_ref") != split_hash:
+        raise PayloadContractError("PREDICTION_SPLIT_BINDING_MISMATCH", "the sample refers to a different SplitPlan")
     if observed_hashes != {split_hash}:
         raise PayloadContractError("PREDICTION_SPLIT_BINDING_MISMATCH", "consumer packets do not share one SplitPlan")
     model_id = prediction.get("model_id")

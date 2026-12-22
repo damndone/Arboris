@@ -149,3 +149,18 @@ def test_two_counted_rows_are_the_groups_and_a_one_valued_group_column_says_so()
     with pytest.raises(StatisticalTestContractError, match="exactly two groups; group_column has 1: treatment"):
         _run(counted.assign(group="treatment"), ["group", "mi", "mi_none"], group_column="group",
              events_column="mi", non_events_column="mi_none")
+
+
+@pytest.mark.parametrize("roles", [
+    {"group_column": "y", "outcome_column": "y"},
+    {"group_column": "arm", "events_column": "e", "trials_column": "e"},
+    {"group_column": "e", "events_column": "e", "non_events_column": "n"},
+])
+def test_one_column_in_two_roles_is_refused_by_name(roles):
+    """qrdata.070 (panel qr55-ask-6380e031-20261210): group_column equal to outcome_column raised AttributeError."""
+    frame = pd.DataFrame({"arm": ["a", "b"], "y": [1, 0], "e": [5, 9], "n": [4, 20]})
+    columns = sorted(set(roles.values()))
+    with pytest.raises(StatisticalTestContractError, match="names one column in two roles"):
+        _run(frame, columns, **roles)
+    with pytest.raises(StatisticalTestContractError, match="names one column in two roles"):
+        TEST_FAMILIES["proportions"].preflight(frame.loc[:, columns], roles)

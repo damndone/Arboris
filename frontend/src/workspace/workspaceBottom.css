@@ -36,6 +36,7 @@
   gap: 2px;
   flex: 1;
   min-width: 0;
+  overflow-x: auto;
 }
 
 .ws-bottom-panel__tab {
@@ -129,6 +130,16 @@
   font-size: var(--text-small);
   font-weight: 400;
   cursor: pointer;
+}
+
+.ws-runs__stop {
+  margin-right: 12px;
+  color: var(--red);
+}
+
+.ws-runs__stop:disabled {
+  color: var(--label-tertiary);
+  cursor: default;
 }
 
 .ws-runs__open:focus-visible {

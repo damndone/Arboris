@@ -17,11 +17,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from ..services.model_evidence import CHECKS_ARTIFACT_TYPE
 from ..checks.fit_checks import OUTCOME_TYPE_SERVED
 
 OUTCOME_FAMILY = "outcome_family"
 NOT_SERVED = "outcome:family_not_served"
-CHECKS_ARTIFACT_TYPE = "model_checks"
 
 
 def outcome_family_types(owned: Iterable[str]) -> tuple[str, ...]:
@@ -30,7 +30,31 @@ def outcome_family_types(owned: Iterable[str]) -> tuple[str, ...]:
     owned = set(owned)
     kinds = {kind for kind, default in DEFAULT_BY_Y_TYPE.items() if default not in owned}
     return tuple(sorted(name for name, handler in MODEL_REGISTRY.items()
-                        if name not in owned and kinds.intersection(handler.serves_y_types)))
+                        if name not in owned and (kinds.intersection(handler.serves_y_types)
+                                                  or handler.serves_y_types and _design_free(name))))
+
+
+def same_outcome_families(model_type: str | None) -> tuple[str, ...]:
+    """Design-free families serving an outcome type the given family serves: a fit of one of them on the same
+    outcome is a distinct point estimation of it (the OLS mean effect beside a quantile fit)."""
+    from ..engine.registry import MODEL_REGISTRY
+
+    handler = MODEL_REGISTRY.get(model_type or "")
+    kinds = set(handler.serves_y_types) if handler else set()
+    return tuple(sorted(name for name, other in MODEL_REGISTRY.items()
+                        if name != model_type and kinds.intersection(other.serves_y_types) and _design_free(name)))
+
+
+def _design_free(family: str) -> bool:
+    """A family that declares no design roles estimates from the outcome and predictors alone, so no
+    design playbook can own it (quantile regression of a continuous outcome)."""
+    from ..contracts.common.errors import OperationValidationError
+    from ..contracts.model.family import model_family_contract
+
+    try:
+        return not model_family_contract(family).context_spec_fields
+    except OperationValidationError:
+        return False
 
 
 def checks_ref(ref: Mapping[str, Any], model: Mapping[str, Any]) -> dict[str, str]:

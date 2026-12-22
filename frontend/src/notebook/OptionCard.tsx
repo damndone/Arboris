@@ -18,7 +18,19 @@ export interface OptionCardProps {
   onReject?: (option: NotebookOptionRevision) => void;
   onRevalidate?: (option: NotebookOptionRevision) => void;
   onConfirmAndExecute?: (option: NotebookOptionRevision) => void;
+  changedDependencies?: string[] | null;
 }
+
+const DEPENDENCY_LABELS: Record<string, string> = {
+  analysis_contract: "analysis settings",
+  dataset_profile: "data",
+  run_family_id: "run family",
+  active_head_run_id: "active run",
+  current_family_head_run_id: "latest run",
+  available_capabilities: "available methods",
+  user_focus: "goal or mode",
+  source_manifest: "source files",
+};
 
 function Axis({
   axis,
@@ -57,6 +69,7 @@ export function OptionCard({
   onReject,
   onRevalidate,
   onConfirmAndExecute,
+  changedDependencies,
 }: OptionCardProps) {
   const gate = executability(option);
   const notes = axisNote(option);
@@ -198,6 +211,11 @@ export function OptionCard({
           {gate.blockedReason}
         </p>
       ) : null}
+      {gate.needsRevalidation && changedDependencies?.length ? (
+        <p className="nb-option-blocked" data-testid="option-changed-dependencies">
+          {`Changed: ${changedDependencies.map((field) => DEPENDENCY_LABELS[field] ?? field).join(", ")}`}
+        </p>
+      ) : null}
 
       <footer className="nb-option-actions">
         <button
@@ -229,7 +247,7 @@ export function OptionCard({
           disabled={!gate.needsRevalidation}
           onClick={() => onRevalidate?.(option)}
         >
-          Request revalidation
+          Revalidate
         </button>
         <button
           type="button"

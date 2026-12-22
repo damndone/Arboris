@@ -1,14 +1,79 @@
-// v1.6.11 slice C-3 — report history (localStorage, per project).
-//
-// Every generated report persists as a typed record: instruction, output,
-// model, AND the full fact-table snapshot including user-excluded facts.
-// Integrity by construction: the UI lets users OMIT facts, never edit values,
-// and each record keeps what was excluded — a curated report is auditable
-// against the facts its author chose to leave out.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { reportHistory, saveReport, type Report } from "../manual/manualApi";
 import type { CitableFact, ReportScope } from "./factTable";
 import type { ReportFigure, ReportQualitySummary } from "./reportClient";
 import type { ReportCapabilityManifestEntry } from "./reportEvidence";
 import type { ReportRevision } from "./reportDocument";
+
+export function useReportScope(projectRoot: string | undefined, runId: string | null) {
+  const active = useRef<symbol | null>(null);
+  const scope = useMemo(() => {
+    const token = Symbol();
+    return { projectRoot, runId, token, isActive: () => active.current === token };
+  }, [projectRoot, runId]);
+  useLayoutEffect(() => {
+    active.current = scope.token;
+    return () => { active.current = null; };
+  }, [scope]);
+  return scope;
+}
+
+type WrittenList = { reports: Report[]; error?: string };
+type OpenReports = { value: WrittenList; readers: Set<(value: WrittenList) => void>; revision: number };
+const openReports = new Map<string, OpenReports>();
+
+function publish(entry: OpenReports, value: WrittenList) {
+  entry.value = value;
+  for (const reader of entry.readers) reader(value);
+}
+
+function newVersions(saved: Report[], older: Report[]) {
+  const seen = new Set(saved.map((item) => item.id));
+  return [...saved, ...older.filter((item) => !seen.has(item.id))];
+}
+
+export async function saveWrittenReport(root: string, run: string, body: Parameters<typeof saveReport>[2]) {
+  const saved = await saveReport(root, run, body);
+  const entry = openReports.get(JSON.stringify([root, run]));
+  if (entry) publish(entry, { reports: newVersions([saved.record], entry.value.reports) });
+  return saved;
+}
+
+export function useWrittenReports(root: string | undefined, run: string | null) {
+  const key = JSON.stringify([root, run]);
+  const [state, setState] = useState<{ key: string; value: WrittenList }>();
+  const refresh = useCallback(async () => {
+    const entry = openReports.get(key);
+    if (!entry || !root || !run) return;
+    const revision = ++entry.revision;
+    const prior = entry.value;
+    try {
+      const { reports } = await reportHistory(root, run);
+      if (revision !== entry.revision) return;
+      const previous = prior === entry.value ? null : new Set(prior.reports);
+      const additions = previous ? entry.value.reports.filter((report) => !previous.has(report)) : [];
+      publish(entry, { reports: additions.length ? newVersions(additions, reports) : reports });
+    } catch (error) {
+      if (revision !== entry.revision) return;
+      publish(entry, { reports: entry.value.reports, error: error instanceof Error ? error.message : String(error) });
+    }
+  }, [key, root, run]);
+  useEffect(() => {
+    if (!root || !run) return;
+    const entry = openReports.get(key) ?? { value: { reports: [] }, readers: new Set(), revision: 0 };
+    openReports.set(key, entry);
+    const update = (value: WrittenList) => setState({ key, value });
+    entry.readers.add(update);
+    update(entry.value);
+    if (entry.readers.size === 1) void refresh();
+    return () => {
+      entry.readers.delete(update);
+      if (!entry.readers.size) openReports.delete(key);
+    };
+  }, [key, refresh, root, run]);
+  const value = state?.key === key ? state.value : undefined;
+  return { reports: value?.reports, error: value?.error, refresh };
+}
 
 export interface ReportRecord {
   id: string;

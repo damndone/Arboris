@@ -8,6 +8,9 @@ keeps its ``KEEP`` newest runs. A run is never removed when it is marked:
 * ``.failed`` -- a test that wrote into it failed (attributed per test);
 * ``.keep``   -- the session ran with ``WORKBENCH_KEEP_EVIDENCE=1``.
 
+* its stamp names another process that is still running -- a concurrent
+  session (one shard of a sharded suite) is still writing into it.
+
 Only directories whose names are run stamps, directly inside a category of
 ``local/test-evidence``, are ever removed; symlinks, other names and anything
 outside that root are left alone. This is the one bounded exception to the
@@ -21,6 +24,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -31,6 +35,22 @@ _RUN_NAME = re.compile(r"^\d{8}T\d{6}-\d+$")
 
 def _stamp() -> str:
     return f"{datetime.now():%Y%m%dT%H%M%S}-{os.getpid()}"
+
+
+def _process_alive(pid: int) -> bool:
+    """Whether a process with this id runs now; one we may not signal still runs."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _written_by_another_live_session(name: str) -> bool:
+    pid = int(name.rsplit("-", 1)[1])
+    return pid != os.getpid() and _process_alive(pid)
 
 
 def _current_test() -> str | None:
@@ -86,9 +106,11 @@ class EvidenceStore:
                 if _RUN_NAME.fullmatch(path.name) and path.is_dir() and not path.is_symlink()
             )
             for path in runs[:-keep] if keep else runs:
-                if (path / ".failed").exists() or (path / ".keep").exists():
+                if ((path / ".failed").exists() or (path / ".keep").exists()
+                        or _written_by_another_live_session(path.name)):
                     continue
-                shutil.rmtree(path)
+                with suppress(FileNotFoundError):
+                    shutil.rmtree(path)
                 removed.append(path)
         return removed
 

@@ -50,6 +50,38 @@ def _artifact(artifact_id: str, artifact_type: str = "time_series_json", step: s
     return {"artifact_id": artifact_id, "artifact_type": artifact_type, "step": step}
 
 
+@pytest.mark.parametrize("change", ["owner", "directory", "index", "product", "identity", "path"])
+def test_server_owned_product_requires_one_unaliased_registration(tmp_path, change):
+    from workbench.artifacts import initialize_artifact_index, register_artifact
+
+    run = tmp_path / "runs" / "saved"
+    run.mkdir(parents=True)
+    result = run / "plot.txt"
+    result.write_text("verified")
+    initialize_artifact_index(run)
+    register_artifact(run, "plot", result, "figure", "render", [])
+    index = run / "artifacts_index.json"
+    owner = run.name
+    assert len(read_server_owned_run_artifacts(tmp_path, owner, required=True)) == 1
+    if change == "owner":
+        owner = "../runs/saved"
+    elif change in ("index", "product", "directory"):
+        selected = {"index": index, "product": result, "directory": run}[change]
+        selected.symlink_to(selected.rename(selected.with_name("redirected")))
+    else:
+        import json
+
+        manifest = json.loads(index.read_bytes())
+        second = run / "copy.txt"
+        second.write_text(result.read_text())
+        original, = manifest["artifacts"]
+        override = {"path": second.name} if change == "identity" else {"artifact_id": "other"}
+        manifest["artifacts"].append({**original, **override})
+        index.write_text(json.dumps(manifest))
+    with pytest.raises(ServerOwnedArtifactManifestError):
+        read_server_owned_run_artifacts(tmp_path, owner, required=True)
+
+
 def test_server_owned_reader_rejects_a_non_object_artifact_index(tmp_path: Path) -> None:
     """Malformed compiler-owned state must become a typed completion refusal."""
 

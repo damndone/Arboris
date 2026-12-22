@@ -5,9 +5,9 @@ reviews (about 95k reasoning tokens) because every nudge started a new command
 and each command reviewed twice. Within one command the revision and its recheck
 remain (tests/test_agent_isolated_reviewer.py).
 """
-import asyncio
 import json
 
+from tests.operation_request_fixtures import async_test
 from tests.test_agent_core_restart import setup
 from tests.test_agent_isolated_reviewer import wire
 from workbench.agent.model import ModelStreamEvent
@@ -44,89 +44,83 @@ def _nudge(core):
     return core.prompt('请继续，把这项分析做完。', budget={'max_steps': 10, 'timeout_s': 30})
 
 
-def test_a_later_command_reuses_the_blocking_review_of_unchanged_evidence(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, _, repo = setup(tmp_path, adapter)
-        wire(core)
-        await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
-        assert adapter.reviews == 2  # review, revision, recheck: unchanged
-        first = _results(repo)[-1]
-        for _ in range(2):
-            answer = await _nudge(core)
-            assert '部分完成' in answer and 'Plan criterion 2 has no supporting fit.' in answer
-        assert adapter.reviews == 2  # two nudges, no further reviewer call (a third reviews afresh)
-        reused = _results(repo)[-2:]
-        assert all(r['reused_from_review_id'] == first['review_id'] for r in reused)
-        assert all(r['reuse_reason'] == 'verified_evidence_unchanged' for r in reused)
-        assert all(r['findings'] == first['findings'] for r in reused)
-        # No intent was written for a reuse, so nothing waits on a provider reply.
-        assert len([e for e in repo.get_branch('session-a') if e.entry_type == 'research_review_intent']) == 2
-    asyncio.run(scenario())
+@async_test
+async def test_a_later_command_reuses_the_blocking_review_of_unchanged_evidence(tmp_path):
+    adapter = Adapter()
+    core, _, repo = setup(tmp_path, adapter)
+    wire(core)
+    await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
+    assert adapter.reviews == 2  # review, revision, recheck: unchanged
+    first = _results(repo)[-1]
+    for _ in range(2):
+        answer = await _nudge(core)
+        assert '部分完成' in answer and 'Plan criterion 2 has no supporting fit.' in answer
+    assert adapter.reviews == 2  # two nudges, no further reviewer call (a third reviews afresh)
+    reused = _results(repo)[-2:]
+    assert all(r['reused_from_review_id'] == first['review_id'] for r in reused)
+    assert all(r['reuse_reason'] == 'verified_evidence_unchanged' for r in reused)
+    assert all(r['findings'] == first['findings'] for r in reused)
+    # No intent was written for a reuse, so nothing waits on a provider reply.
+    assert len([e for e in repo.get_branch('session-a') if e.entry_type == 'research_review_intent']) == 2
 
 
-def test_a_reused_verdict_gets_no_further_revision_turn(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, _, _ = setup(tmp_path, adapter)
-        wire(core)
-        await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
-        before = adapter.main
-        await _nudge(core)
-        assert adapter.main == before + 1  # the nudge's answer only; no revision of an already-returned finding
-    asyncio.run(scenario())
+@async_test
+async def test_a_reused_verdict_gets_no_further_revision_turn(tmp_path):
+    adapter = Adapter()
+    core, _, _ = setup(tmp_path, adapter)
+    wire(core)
+    await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
+    before = adapter.main
+    await _nudge(core)
+    assert adapter.main == before + 1  # the nudge's answer only; no revision of an already-returned finding
 
 
-def test_changed_evidence_is_reviewed_again(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, _, _ = setup(tmp_path, adapter)
-        wire(core)
-        await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
-        manifest = {'sha': 'evidence-sha-2'}
-        core.completion_check = lambda: {'status': 'requirements_met', 'missing': [], 'verified_manifest_sha256': manifest['sha']}
-        original = core.research_review_context
-        core.research_review_context = lambda candidate: {**original(candidate), 'manifest_sha256': manifest['sha']}
-        await _nudge(core)
-        assert adapter.reviews == 4
-    asyncio.run(scenario())
+@async_test
+async def test_changed_evidence_is_reviewed_again(tmp_path):
+    adapter = Adapter()
+    core, _, _ = setup(tmp_path, adapter)
+    wire(core)
+    await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
+    manifest = {'sha': 'evidence-sha-2'}
+    core.completion_check = lambda: {'status': 'requirements_met', 'missing': [], 'verified_manifest_sha256': manifest['sha']}
+    original = core.research_review_context
+    core.research_review_context = lambda candidate: {**original(candidate), 'manifest_sha256': manifest['sha']}
+    await _nudge(core)
+    assert adapter.reviews == 4
 
 
-def test_a_warning_only_review_is_not_reused(tmp_path):
-    async def scenario():
-        adapter = Adapter(verdict=WARNING)
-        core, _, _ = setup(tmp_path, adapter)
-        wire(core)
-        await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
-        before = adapter.reviews
-        await _nudge(core)
-        assert adapter.reviews == before + 1
-    asyncio.run(scenario())
+@async_test
+async def test_a_warning_only_review_is_not_reused(tmp_path):
+    adapter = Adapter(verdict=WARNING)
+    core, _, _ = setup(tmp_path, adapter)
+    wire(core)
+    await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
+    before = adapter.reviews
+    await _nudge(core)
+    assert adapter.reviews == before + 1
 
 
-def test_an_explicit_review_request_asks_the_reviewer_again(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, _, _ = setup(tmp_path, adapter)
-        wire(core, mode='ask')
-        await core.prompt('/review', budget={'max_steps': 2, 'timeout_s': 30})
-        assert adapter.reviews == 1
-        await core.prompt('/review', budget={'max_steps': 2, 'timeout_s': 30})
-        assert adapter.reviews == 2
-    asyncio.run(scenario())
+@async_test
+async def test_an_explicit_review_request_asks_the_reviewer_again(tmp_path):
+    adapter = Adapter()
+    core, _, _ = setup(tmp_path, adapter)
+    wire(core, mode='ask')
+    await core.prompt('/review', budget={'max_steps': 2, 'timeout_s': 30})
+    assert adapter.reviews == 1
+    await core.prompt('/review', budget={'max_steps': 2, 'timeout_s': 30})
+    assert adapter.reviews == 2
 
 
-def test_another_reviewer_model_reviews_again(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, _, _ = setup(tmp_path, adapter)
-        wire(core)
-        core.model_name = 'model-a'
-        await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
-        core.model_name = 'model-b'
-        await _nudge(core)
-        assert adapter.reviews == 4
-    asyncio.run(scenario())
+@async_test
+async def test_another_reviewer_model_reviews_again(tmp_path):
+    adapter = Adapter()
+    core, _, _ = setup(tmp_path, adapter)
+    wire(core)
+    core.model_name = 'model-a'
+    await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
+    core.model_name = 'model-b'
+    await _nudge(core)
+    assert adapter.reviews == 4
 
 
 def test_a_reviewer_side_failure_keeps_a_met_completion_but_a_partial_one_stays_partial():
@@ -162,27 +156,25 @@ WORDING = {'verdict': 'issues_found', 'findings': [{'severity': 'blocking',
            'message': 'The candidate says the test is absent; it is present.', 'evidence_refs': ['candidate', 'plan']}]}
 
 
-def test_a_blocking_finding_about_the_answer_is_reviewed_again_for_a_new_answer(tmp_path):
-    async def scenario():
-        adapter = Adapter(verdict=WORDING)
-        core, _, _ = setup(tmp_path, adapter)
-        wire(core)
-        await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
-        before = adapter.reviews
-        await _nudge(core)
-        assert adapter.reviews > before  # the new answer is reviewed, not handed the old verdict
-    asyncio.run(scenario())
+@async_test
+async def test_a_blocking_finding_about_the_answer_is_reviewed_again_for_a_new_answer(tmp_path):
+    adapter = Adapter(verdict=WORDING)
+    core, _, _ = setup(tmp_path, adapter)
+    wire(core)
+    await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
+    before = adapter.reviews
+    await _nudge(core)
+    assert adapter.reviews > before  # the new answer is reviewed, not handed the old verdict
 
 
-def test_after_two_reuses_in_a_row_the_next_answer_is_reviewed_afresh(tmp_path):
-    async def scenario():
-        adapter = Adapter()
-        core, _, repo = setup(tmp_path, adapter)
-        wire(core)
-        await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
-        first = adapter.reviews
-        await _nudge(core); await _nudge(core)
-        assert adapter.reviews == first  # two reuses
-        await _nudge(core)
-        assert adapter.reviews > first  # then a fresh review
-    asyncio.run(scenario())
+@async_test
+async def test_after_two_reuses_in_a_row_the_next_answer_is_reviewed_afresh(tmp_path):
+    adapter = Adapter()
+    core, _, repo = setup(tmp_path, adapter)
+    wire(core)
+    await core.prompt('完成分析', budget={'max_steps': 10, 'timeout_s': 30})
+    first = adapter.reviews
+    await _nudge(core); await _nudge(core)
+    assert adapter.reviews == first  # two reuses
+    await _nudge(core)
+    assert adapter.reviews > first  # then a fresh review

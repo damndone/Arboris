@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { expectNoText, expectText } from "../fixtures/testControls";
+import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { PredictionResearchEvidenceCard } from "./PredictionResearchEvidenceCard";
 
@@ -23,17 +24,17 @@ describe("PredictionResearchEvidenceCard", () => {
       ],
       limits: ["final holdout is not sealed across reruns"],
     }} />);
-    expect(screen.getByText("grouped")).toBeInTheDocument();
-    expect(screen.getByText("0.420")).toBeInTheDocument();
-    expect(screen.getByText("2 receipt(s)")).toBeInTheDocument();
-    expect(screen.getByText(/CONTROL_BEHAVED_AS_EXPECTED/)).toBeInTheDocument();
-    expect(screen.getByText(/NOISE_NOT_STABLE/)).toBeInTheDocument();
-    expect(screen.getByText(/final holdout is not sealed/i)).toBeInTheDocument();
+    expectText("grouped");
+    expectText("0.420");
+    expectText("2 receipt(s)");
+    expectText(/CONTROL_BEHAVED_AS_EXPECTED/);
+    expectText(/NOISE_NOT_STABLE/);
+    expectText(/final holdout is not sealed/i);
   });
 
   it("does not present unavailable packets as model evidence", () => {
     render(<PredictionResearchEvidenceCard evidence={{ status: "unavailable" }} />);
-    expect(screen.getByText(/failed contract validation/i)).toBeInTheDocument();
+    expectText(/failed contract validation/i);
   });
 
   it("labels a readable historical result as legacy and not comparable", () => {
@@ -57,9 +58,9 @@ describe("PredictionResearchEvidenceCard", () => {
       }],
     }} />);
 
-    expect(screen.getByText(/Legacy evaluation — split protocol was not persisted\./)).toBeInTheDocument();
-    expect(screen.getByText("legacy_random_split_v0")).toBeInTheDocument();
-    expect(screen.getByText("legacy_only")).toBeInTheDocument();
-    expect(screen.queryByText(/Final OOS R²/)).not.toBeInTheDocument();
+    expectText(/Legacy evaluation — split protocol was not persisted\./);
+    expectText("legacy_random_split_v0");
+    expectText("legacy_only");
+    expectNoText(/Final OOS R²/);
   });
 });

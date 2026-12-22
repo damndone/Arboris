@@ -1,4 +1,4 @@
-import { apiUrl, readResponse } from "../api";
+import { apiUrl, readResponse, jsonInit } from "../api";
 import type { ResponseOf, Schema } from "../apiTypes";
 
 export type DatasetNode = Schema<"DatasetNode">;
@@ -78,11 +78,7 @@ export async function saveMetadata(
 ): Promise<ResponseOf<"/runs/{run_id}/metadata", "post">> {
   const response = await fetch(
     apiUrl(`${runPath(runId, "/metadata")}?${query({ project_root: projectRoot })}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ labels }),
-    },
+    jsonInit("POST", { labels }),
   );
   return readResponse(response);
 }
@@ -100,11 +96,8 @@ export async function patchColumnSensitivity(
   projectRoot: string,
   columns: Record<string, SensitivityLevel | null>,
 ): Promise<EgressView> {
-  const response = await fetch(apiUrl(`/projects/egress/columns?${query({ project_root: projectRoot })}`), {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ columns }),
-  });
+  const response = await fetch(apiUrl(`/projects/egress/columns?${query({ project_root: projectRoot })}`),
+    jsonInit("PATCH", { columns }));
   return readResponse<EgressView>(response);
 }
 
@@ -112,11 +105,8 @@ export async function replaceEgressPolicy(
   projectRoot: string,
   policy: EgressView["policy"],
 ): Promise<EgressView> {
-  const response = await fetch(apiUrl(`/projects/egress/policy?${query({ project_root: projectRoot })}`), {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(policy),
-  });
+  const response = await fetch(apiUrl(`/projects/egress/policy?${query({ project_root: projectRoot })}`),
+    jsonInit("PUT", policy));
   return readResponse<EgressView>(response);
 }
 

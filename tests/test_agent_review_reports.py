@@ -9,10 +9,14 @@ from tests.test_agent_completion_time_series import products, series
 from tests.test_agent_core_restart import setup
 from workbench.agent.completion import evaluate
 from workbench.agent.model import ModelStreamEvent
-from workbench.agent.plans import Plan
+from workbench.agent.plans import Plan, PlanStore
 from workbench.agent.research_review import build_context, restore_phase
 from workbench.agent.workflow import WorkflowExecutor, compile_workflow
 from workbench.agent.workflow_runtime import build_workflow_step_executor
+from workbench.agent.delivery import delivery_check
+from workbench.agent.plan_control import PlanControl
+from workbench.agent.report_reviews import collect_review
+from workbench.agent.task_requirements import RequirementBinder
 
 
 @pytest.fixture
@@ -47,12 +51,9 @@ def reviewed(tmp_path, request):
     adapter = Adapter()
     core, _, repo = setup(project, adapter)
     from dataclasses import replace
-    from workbench.agent.task_requirements import RequirementBinder
     repo.append('session-a', 'message', {'role':'user', 'content':'Forecast the observed series.'})
     requirements = RequirementBinder(repo).bind('session-a', None)
     plan = replace(plan, task_requirements=requirements)
-    from workbench.agent.plans import PlanStore
-    from workbench.agent.delivery import delivery_check
     store = PlanStore(repo.root)
     store.save('session-a', plan)
     repo.append('session-a', 'message', {'role':'assistant', 'content':'Analysis complete.', 'stop_reason':'stop'})
@@ -152,8 +153,6 @@ def test_wrong_source_review_refuses_the_report_instead_of_attaching_unrelated_o
 
 
 def test_missing_current_plan_keeps_review_but_never_claims_unchanged(reviewed, monkeypatch):
-    from workbench.agent.plans import PlanStore
-    from workbench.agent.report_reviews import collect_review
     project, contract, _, repo, adapter, result = reviewed
     options = {'session_id': 'session-a', 'review_id': result['review_id']}
     original = collect_review(project, contract['source'], options)
@@ -172,9 +171,6 @@ def test_missing_current_plan_keeps_review_but_never_claims_unchanged(reviewed, 
 
 @pytest.mark.parametrize('reviewed', ['blocking_criteria'], indirect=True)
 def test_human_criteria_edit_marks_old_review_historical_without_narrowing_task(reviewed):
-    from workbench.agent.plan_control import PlanControl
-    from workbench.agent.plans import PlanStore
-    from workbench.agent.report_reviews import collect_review
     project, contract, _, repo, adapter, result = reviewed
     store = PlanStore(repo.root)
     before = store.current('session-a')
@@ -189,9 +185,6 @@ def test_human_criteria_edit_marks_old_review_historical_without_narrowing_task(
 
 @pytest.mark.parametrize('reviewed', ['blocking_criteria'], indirect=True)
 def test_human_criteria_edit_gets_fresh_review_instead_of_old_blocking_reuse(reviewed):
-    from workbench.agent.delivery import delivery_check
-    from workbench.agent.plan_control import PlanControl
-    from workbench.agent.plans import PlanStore
     project, _, _, repo, _, old_result = reviewed
     store = PlanStore(repo.root)
     before = store.current('session-a')
@@ -239,15 +232,12 @@ def test_review_report_preserves_verified_result_ancestry_across_runs(reviewed):
 
 @pytest.mark.parametrize('follow_up', ['Also estimate the ATC.', 'Report the mean of z instead.'])
 def test_focused_review_report_keeps_result_refs_and_rechecks_real_task_requirements(tmp_path, follow_up):
-    from tests.test_agent_completion import artifact
-    from workbench.agent.report_reviews import collect_review
+    from tests.test_agent_completion import artifact, exploration_result
     from workbench.agent.session import JsonlSessionRepository
-    from workbench.agent.task_requirements import RequirementBinder
     from workbench.canonical import sha256_canonical
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {})
-    ref, _ = artifact(tmp_path, 'q', 'summary', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1', 'result': {'operation': 'summarize',
-        'variables': {'y': {'obs': 10, 'mean': 2.0}}}}, ['data'])
+    ref, _ = exploration_result(tmp_path, source, ('y',), {'operation': 'summarize',
+        'variables': {'y': {'obs': 10, 'mean': 2.0}}})
     repo = JsonlSessionRepository(tmp_path / 'workbench')
     repo.create_session('session-a', role='chain', chain_id='chain-a')
     repo.append('session-a', 'message', {'role': 'user', 'content': 'What is the mean of y?'})
@@ -257,7 +247,6 @@ def test_focused_review_report_keeps_result_refs_and_rechecks_real_task_requirem
     plan = Plan(plan_id='p', version=1, status='draft', question='What is the mean of y?',
         criteria=(), steps=(), allowed_classes=(), completion=contract, completion_evidence=evidence,
         task_requirements=requirements)
-    from workbench.agent.plans import PlanStore
     PlanStore(repo.root).save('session-a', plan)
     context = build_context(tmp_path, plan, mode='ask', candidate='The mean is 2.', config=None)
     packet_sha = sha256_canonical(context['packet'])
@@ -276,3 +265,48 @@ def test_focused_review_report_keeps_result_refs_and_rechecks_real_task_requirem
     repo.append('session-a', 'message', {'role': 'user', 'content': follow_up})
     second = collect_review(tmp_path, source, options)
     assert second['evidence_status'] == 'changed_or_unavailable'
+
+
+@pytest.mark.parametrize("kind", ["intent", "result"])
+def test_review_report_refuses_ambiguous_receipts(reviewed, kind):
+    from workbench.contracts.common.errors import WorkflowExecutionError
+
+    project, contract, _, repo, _, result = reviewed
+    event = "research_review_" + kind
+    original = next(e.payload for e in repo.get_branch("session-a") if e.entry_type == event)
+    repo.append("session-a", event, original)
+    with pytest.raises(WorkflowExecutionError, match="ambiguous"):
+        collect_review(project, contract["source"], {"session_id":"session-a", "review_id":result["review_id"]})
+
+
+def test_standalone_report_can_read_existing_reviews_without_certifying_delivery(reviewed):
+    import subprocess
+    import sys
+
+    project, contract, _, _, adapter, result = reviewed
+    subprocess.run([sys.executable, "-B", "-c", """
+import json, sys
+from pathlib import Path
+def deny(event, args):
+    if event in {"socket.connect","socket.getaddrinfo"}:
+        raise AssertionError(event)
+sys.addaudithook(deny)
+sys.modules["workbench.agent"] = None
+from workbench.services.workflow import WorkflowExecutor, compile_workflow
+from workbench.services.workflow_runtime import build_workflow_step_executor
+project, source, review_id = json.load(sys.stdin)
+project = Path(project)
+draft = compile_workflow(workflow_id="local-review", target={**source, "node_ref":"stage:source"},
+    preconditions={"context_fingerprint":"report-source"}, steps=[
+        {"step_id":"report","operation_id":"report.compose","spec":{
+            "research_review":{"session_id":"session-a", "review_id":review_id}}}])
+state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
+assert state.status == "completed", state.to_dict()
+"""], input=json.dumps([str(project), contract["source"], result["review_id"]]), text=True, check=True)
+    run = project / "runs" / contract["source"]["run_id"]
+    data = json.loads((run / "artifacts/statistical_exploration/local-review.json").read_text())
+    review = data["research_review"]
+    assert review["result"] == result and review["evidence_status"] == "verification_unavailable"
+    assert "verification_unavailable" in (run / "reports/local-review.html").read_text()
+    assert adapter.calls == 1 and (run / "reports/local-review.pdf").is_file()
+    assert (run / "exports/local-review.xlsx").is_file()

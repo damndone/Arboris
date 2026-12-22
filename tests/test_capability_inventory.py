@@ -8,7 +8,20 @@ from __future__ import annotations
 
 import pytest
 
-from workbench.agent.capability_contract import CapabilityContract
+from workbench.agent.capability_contract import (
+    capability_inventory,
+    CAPABILITY_KINDS,
+    capability_reachability_guard,
+    CAPABILITY_SURFACES,
+    CapabilityContract,
+    CapabilitySurfaceDecision,
+    unreachable_capabilities,
+)
+
+from workbench.agent.operations import OperationRegistry
+from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
+from workbench.engine.capabilities import build_capabilities
 
 
 def test_a_capability_declares_how_it_can_be_reached() -> None:
@@ -103,9 +116,6 @@ def test_every_model_family_appears_in_the_inventory() -> None:
     """The twenty-first family joins the inventory by being registered, not by
     someone remembering to add it here."""
 
-    from workbench.agent.capability_contract import capability_inventory
-    from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
-
     families = {
         item.capability_id
         for item in capability_inventory()
@@ -123,9 +133,6 @@ def test_a_pack_capability_can_be_composable_without_model_genesis_admission() -
     still real composition routes and must not be mistaken for model.genesis
     branches.
     """
-
-    from workbench.agent.capability_contract import capability_inventory
-    from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
 
     by_id = {item.capability_id: item for item in capability_inventory()}
 
@@ -147,9 +154,6 @@ def test_every_selectable_model_type_is_accounted_for() -> None:
     hole the previous version shipped.
     """
 
-    from workbench.agent.capability_contract import capability_inventory
-    from workbench.engine.capabilities import build_capabilities
-
     listed = {item.capability_id for item in capability_inventory()}
     exposed = {
         f"model.{entry['key']}" for entry in build_capabilities()["model_types"]
@@ -167,8 +171,6 @@ def test_the_auto_selector_is_listed_as_a_selector_not_a_family() -> None:
     to make a user-selectable capability invisible.
     """
 
-    from workbench.agent.capability_contract import capability_inventory
-
     by_id = {item.capability_id: item for item in capability_inventory()}
     auto = by_id["model.auto"]
 
@@ -181,10 +183,6 @@ def test_the_auto_selector_is_listed_as_a_selector_not_a_family() -> None:
 
 def test_the_standalone_operation_surfaces_are_in_the_inventory() -> None:
     """Standalone operations expose only their live proposal paths."""
-
-    from workbench.agent.capability_contract import capability_inventory
-    from workbench.agent.operations import OperationRegistry
-    from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
     by_id = {item.capability_id: item for item in capability_inventory()}
     standalone = set(OperationRegistry().operation_ids()) - set(
@@ -211,8 +209,6 @@ def test_the_standalone_operation_surfaces_are_in_the_inventory() -> None:
 def test_inventory_records_only_live_natural_language_proposers() -> None:
     """The inventory must not promote registry membership into NL reach."""
 
-    from workbench.agent.capability_contract import capability_inventory
-
     by_id = {item.capability_id: item for item in capability_inventory()}
     direct_ids = {
         item.capability_id for item in by_id.values() if item.directly_reachable_by
@@ -222,6 +218,8 @@ def test_inventory_records_only_live_natural_language_proposers() -> None:
     # could not execute alone); they stay reachable through operation.multi_step.
     assert direct_ids == {
         "data.columns.cast",
+        "export.dataset",
+        "export.analysis_script",
         "graph.fork",
         "metadata.edit",
         "model.rerun",
@@ -233,8 +231,6 @@ def test_inventory_records_only_live_natural_language_proposers() -> None:
 
 def test_the_two_closed_operations_are_explicitly_exempt() -> None:
     """The two product decisions are visible as reasons, not omissions."""
-
-    from workbench.agent.capability_contract import unreachable_capabilities
 
     result = unreachable_capabilities()
 
@@ -254,8 +250,6 @@ def test_natural_language_reachability_guard_pins_current_truth() -> None:
     deliberate change that closes a route, rather than silently weakening it.
     """
 
-    from workbench.agent.capability_contract import capability_reachability_guard
-
     report = capability_reachability_guard()
 
     assert (
@@ -265,7 +259,10 @@ def test_natural_language_reachability_guard_pins_current_truth() -> None:
         len(report.reachable),
         len(report.exempt),
         len(report.gaps),
-    ) == (181, 5, 174, 179, 2, 0)  # v1.9.1: explicit AR joins the shared workflow; treatment_effects.estimate; test.proportions; data.row_index; network.centrality; 39 native research operations (30 packs, 8 prediction models, prediction.native_forest_apply).
+    ) == (187, 7, 178, 185, 2, 0)
+    [first_stage] = [item for item in report.composition_reachable if item.capability_id == "iv.first_stage"]
+    assert first_stage.composition_reachable_by == ("iv.first_stage",)
+    assert first_stage.directly_reachable_by == ()
     [ar] = [item for item in report.composition_reachable if item.capability_id == "iv.ar_confidence"]
     assert ar.composition_reachable_by == ("iv.ar_confidence",)
     assert ar.directly_reachable_by == ()
@@ -280,12 +277,6 @@ def test_natural_language_reachability_guard_pins_current_truth() -> None:
 
 
 def test_reachability_guard_derives_its_denominator_from_the_supplied_inventory() -> None:
-    from workbench.agent.capability_contract import (
-        CapabilityContract,
-        capability_inventory,
-        capability_reachability_guard,
-    )
-
     fake = CapabilityContract(
         capability_id="pack.injected_for_guard",
         kind="pack",
@@ -306,8 +297,6 @@ def test_reachability_guard_derives_its_denominator_from_the_supplied_inventory(
 def test_time_series_and_auto_capabilities_have_generic_workflow_routes() -> None:
     """Selectable capabilities are reachable through their typed workflow steps."""
 
-    from workbench.agent.capability_contract import unreachable_capabilities
-
     _exempt, gaps = unreachable_capabilities()
 
     assert not {"model.time_series.arma_garch", "model.time_series.ets", "model.auto"} & {
@@ -323,10 +312,6 @@ def test_a_step_identity_is_one_capability_carrying_two_paths() -> None:
     "how much is reachable" claim; that is what `proposed_by` and
     `composable_as` are two tuples for.
     """
-
-    from workbench.agent.capability_contract import capability_inventory
-    from workbench.agent.operations import OperationRegistry
-    from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
     operation_ids = set(OperationRegistry().operation_ids())
     operations = [
@@ -344,7 +329,6 @@ def test_a_step_identity_is_one_capability_carrying_two_paths() -> None:
 def test_every_statistical_test_family_is_in_the_inventory() -> None:
     """A ninth test family joins by being registered, like a model family."""
 
-    from workbench.agent.capability_contract import capability_inventory
     from workbench.statistical_tests import TEST_FAMILIES
 
     listed = {
@@ -358,8 +342,6 @@ def test_every_statistical_test_family_is_in_the_inventory() -> None:
 
 def test_the_inventory_has_no_duplicate_capability_ids() -> None:
     """Two entries for one id would let a guard pass on the wrong one."""
-
-    from workbench.agent.capability_contract import capability_inventory
 
     ids = [item.capability_id for item in capability_inventory()]
 
@@ -375,8 +357,6 @@ def test_no_summary_is_the_capability_name_echoed_back() -> None:
     validation and tells a planning agent nothing about when to reach for the
     capability, which is indistinguishable from not publishing it.
     """
-
-    from workbench.agent.capability_contract import capability_inventory
 
     for item in capability_inventory():
         summary = item.summary.strip()
@@ -405,9 +385,6 @@ def test_every_capability_surface_carries_a_recorded_judgment() -> None:
     writes down which of the two it is.
     """
 
-    from workbench.agent.capability_contract import CAPABILITY_SURFACES
-    from workbench.engine.capabilities import build_capabilities
-
     declared = {decision.surface for decision in CAPABILITY_SURFACES}
 
     assert declared == set(build_capabilities())
@@ -421,8 +398,6 @@ def test_the_surfaces_ruled_out_say_why_rather_than_being_absent() -> None:
     rejection. Asserting only "not in the inventory" would pass equally well if
     the family had never been considered at all.
     """
-
-    from workbench.agent.capability_contract import CAPABILITY_SURFACES
 
     by_surface = {decision.surface: decision for decision in CAPABILITY_SURFACES}
 
@@ -446,12 +421,6 @@ def test_every_surface_judged_a_capability_actually_reaches_the_inventory() -> N
     derivation is never wired into `capability_inventory()`; that would be the
     same silent hole with a nicer label on it.
     """
-
-    from workbench.agent.capability_contract import (
-        CAPABILITY_KINDS,
-        CAPABILITY_SURFACES,
-        capability_inventory,
-    )
 
     listed_kinds = {item.kind for item in capability_inventory()}
 
@@ -477,9 +446,6 @@ def test_every_prediction_model_is_in_the_inventory() -> None:
     """A fourth prediction model joins by being published, not by being typed
     into this file."""
 
-    from workbench.agent.capability_contract import capability_inventory
-    from workbench.engine.capabilities import build_capabilities
-
     listed = {
         item.capability_id
         for item in capability_inventory()
@@ -496,9 +462,6 @@ def test_every_prediction_model_is_in_the_inventory() -> None:
 
 def test_every_imputation_and_resampling_method_is_in_the_inventory() -> None:
     """The two frame-preparation registries land under one kind."""
-
-    from workbench.agent.capability_contract import capability_inventory
-    from workbench.engine.capabilities import build_capabilities
 
     manifest = build_capabilities()
     listed = {
@@ -520,9 +483,6 @@ def test_prediction_and_preparation_capabilities_have_typed_workflow_routes() ->
     The generic operation declarations now own these bindings and their
     execution contracts. The live manifest still owns the denominator.
     """
-
-    from workbench.agent.capability_contract import capability_inventory
-    from workbench.engine.capabilities import build_capabilities
 
     subject = [
         item
@@ -555,8 +515,6 @@ def test_the_inventory_separates_a_closed_door_from_a_missing_one() -> None:
     so P1 has to be able to tell them apart before P2 can assert anything.
     """
 
-    from workbench.agent.capability_contract import unreachable_capabilities
-
     exempt, gaps = unreachable_capabilities()
 
     for item in exempt:
@@ -568,8 +526,6 @@ def test_the_inventory_separates_a_closed_door_from_a_missing_one() -> None:
 
 def test_p5_leaves_no_unresolved_reachability_gaps() -> None:
     """The live P2 partition is green after the deliberate P5 snapshot change."""
-
-    from workbench.agent.capability_contract import unreachable_capabilities
 
     exempt, gaps = unreachable_capabilities()
 
@@ -590,11 +546,6 @@ def test_the_partition_covers_every_unreachable_capability_and_nothing_else() ->
     the inventory it partitions: every unreachable entry lands on exactly one
     side, and no reachable entry lands on either.
     """
-
-    from workbench.agent.capability_contract import (
-        capability_inventory,
-        unreachable_capabilities,
-    )
 
     inventory = capability_inventory()
     unreachable = {item for item in inventory if not item.is_reachable}
@@ -617,8 +568,6 @@ def test_the_two_sides_of_the_partition_are_reachable_by_name() -> None:
     result names its sides so the mix-up has to be spelled out to happen.
     """
 
-    from workbench.agent.capability_contract import unreachable_capabilities
-
     result = unreachable_capabilities()
 
     assert result.exempt == result[0]
@@ -633,8 +582,6 @@ def test_a_capability_cannot_be_reachable_and_exempt_at_once() -> None:
     up, which would let a real closure be recorded on the wrong entry and never
     show up on either side of the partition.
     """
-
-    from workbench.agent.capability_contract import CapabilityContract
 
     with pytest.raises(ValueError, match=r"reachable capability .* cannot"):
         CapabilityContract(
@@ -654,8 +601,6 @@ def test_an_exemption_reason_must_say_something() -> None:
     counting as an answer.
     """
 
-    from workbench.agent.capability_contract import CapabilityContract
-
     with pytest.raises(ValueError, match=r"exempt.*reason"):
         CapabilityContract(
             capability_id="prediction.lasso",
@@ -672,8 +617,6 @@ def test_a_surface_judged_a_capability_must_name_what_it_produces() -> None:
     that costs nothing and proves nothing, and the inventory-coverage test above
     would have nothing to check it against.
     """
-
-    from workbench.agent.capability_contract import CapabilitySurfaceDecision
 
     with pytest.raises(ValueError, match=r"must\s+name the kinds it produces"):
         CapabilitySurfaceDecision(
@@ -693,8 +636,6 @@ def test_a_surface_judged_a_capability_must_name_what_it_produces() -> None:
 
 def test_a_surface_cannot_produce_a_kind_the_inventory_does_not_know() -> None:
     """A typo in a kind fails here, not by quietly matching nothing later."""
-
-    from workbench.agent.capability_contract import CapabilitySurfaceDecision
 
     with pytest.raises(ValueError, match=r"produces unknown kind"):
         CapabilitySurfaceDecision(

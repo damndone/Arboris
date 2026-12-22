@@ -28,9 +28,9 @@ from typing import Any
 
 from ..artifacts import write_json
 from .hashing import node_hash, override_hash
-from .imputation_cache import imputation_cached, materialize_imputation, restore_imputation
+from .imputation_cache import materialize_imputation, restore_imputation
 from .node_store import node_result_exists, write_node_result
-from .op_spec import op_spec_for_stage
+from .op_spec import op_spec_for_stage, requested_imputation
 
 _STAGE_NAME: dict[str, str] = {
     "SourceStage": "source",
@@ -63,10 +63,8 @@ def _mice_requested(form: dict, config: dict) -> bool:
     Multiple imputation leaves m datasets rather than ``imputed_dataset``, so
     its node is identity-only and must never be "restored" from the cache.
     """
-    request = form.get("imputation")
-    method = request.get("method") if isinstance(request, dict) else config.get("imputation_method", "")
-    m = request.get("m", config.get("imputation_m", 5)) if isinstance(request, dict) else config.get("imputation_m", 5)
-    return method == "mice" and m == 1
+    method, m = requested_imputation(form, config)
+    return method == "mice" and type(m) is int and m == 1
 
 
 def run_pipeline_traced(pipeline, ctx, env, *, form: dict, config: dict, force_full: bool, upload_hash: str):
@@ -115,20 +113,20 @@ def run_pipeline_traced(pipeline, ctx, env, *, form: dict, config: dict, force_f
         parents = info["parents"]
         existed = node_result_exists(project_root, nh)
 
+        restored = None
         if name == "imputation" and existed and not force_full and _mice_requested(form, config):
-            ctx = restore_imputation(project_root, nh, env.run_root, ctx)
+            restored = restore_imputation(project_root, nh, env.run_root, ctx)
+        if restored is not None:
+            ctx = restored
             status = "hit_reused"
         else:
             ctx = stage.run(ctx, env)
-            if name == "imputation" and ctx.data.artifact_id == "imputed_dataset":
-                materialize_imputation(project_root, nh, env.run_root)
-                status = "recomputed_same_hash" if existed else "miss_executed"
-            else:
-                if not existed:
-                    write_node_result(project_root, nh, meta={"stage": name, "identity_only": True}, artifacts={})
-                    status = "miss_executed"
+            if not existed:
+                if name == "imputation" and not ctx.terminal_status and ctx.data.artifact_id == "imputed_dataset":
+                    materialize_imputation(project_root, nh, env.run_root)
                 else:
-                    status = "recomputed_same_hash"
+                    write_node_result(project_root, nh, meta={"stage": name, "identity_only": True}, artifacts={})
+            status = "recomputed_same_hash" if existed else "miss_executed"
 
         trace.append({
             "stage": name,

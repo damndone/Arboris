@@ -328,6 +328,8 @@
   color: var(--label-secondary);
 }
 
+.nb-success a { color: var(--label); overflow-wrap: anywhere; }
+
 .nb-success {
   border: 1px solid var(--separator);
   border-radius: 8px;

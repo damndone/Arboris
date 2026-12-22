@@ -52,23 +52,6 @@ def pending_produced_lineage(
     }
 
 
-def indexed_produced_lineage(
-    *,
-    produced_owner_run_id: str,
-    produced_op_node_id: str,
-    produced_node_hash: str,
-    rerun_from: dict[str, Any],
-) -> dict[str, Any]:
-    return {
-        "produced_owner_run_id": produced_owner_run_id,
-        "produced_op_node_id": produced_op_node_id,
-        "produced_node_hash": produced_node_hash,
-        "rerun_request_id": str(rerun_from["rerun_request_id"]),
-        "rerun_from": rerun_from,
-        "status": "indexed",
-    }
-
-
 # --------------------------------------------------------------------------
 # Node-level provenance (v1.6.3 spec §3.2).
 #

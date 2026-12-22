@@ -1,4 +1,4 @@
-import { apiUrl } from "../../api";
+import { apiUrl, jsonInit } from "../../api";
 import type { RequestOf, ResponseOf, Schema } from "../../apiTypes";
 
 /** Serve-time context that lets the AI interpret a chart from its numbers. */
@@ -38,18 +38,14 @@ export async function askAiAboutFigure(
   /** The project whose data-sharing policy governs the send. */
   projectRoot?: string | null,
 ): Promise<FigureAiAnswer> {
-  const response = await fetch(apiUrl("/llm/chat"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      mode: "workbench_figure_context_v1",
-      question,
-      packet: context,
-      response_guardrails: context.response_guardrails,
-      ...(imageDataUrl ? { image_data_url: imageDataUrl } : {}),
-      ...(projectRoot ? { project_root: projectRoot } : {}),
-    } satisfies RequestOf<"/llm/chat", "post">),
-  });
+  const response = await fetch(apiUrl("/llm/chat"), jsonInit("POST", {
+    mode: "workbench_figure_context_v1",
+    question,
+    packet: context,
+    response_guardrails: context.response_guardrails,
+    ...(imageDataUrl ? { image_data_url: imageDataUrl } : {}),
+    ...(projectRoot ? { project_root: projectRoot } : {}),
+  } satisfies RequestOf<"/llm/chat", "post">));
   if (!response.ok) {
     throw new Error(await extractError(response));
   }

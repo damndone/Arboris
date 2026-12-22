@@ -15,6 +15,7 @@ import pandas as pd
 from pandas.api import types as pandas_types
 
 from .checks.ar_cancellation import current_check
+from .data_v2 import binary_score_ranks, gather_numeric_column
 from .native_build import NativeBuildError, artifact_names, default_output, manifest_path, verify_build
 
 ABI_VERSION = 1
@@ -195,52 +196,67 @@ def _split(frame: pd.DataFrame, time_col: str | None, fraction: float, *, time_o
     }
 
 
-def _numeric(series: pd.Series) -> np.ndarray:
+def _numeric(series: pd.Series, *, target=None, positions=None) -> np.ndarray:
     error = f"RIDGE_INVALID_DATA: column {series.name!r} must contain only finite numeric values"
     if not pandas_types.is_numeric_dtype(series.dtype) or pandas_types.is_complex_dtype(series.dtype):
         raise ValueError(error)
+    range_error = f"RIDGE_INVALID_DATA: column {series.name!r} has integers outside the exact binary64 range"
+    if target is not None and isinstance(series.dtype, np.dtype):
+        try:
+            if gather_numeric_column(series.to_numpy(copy=False), target, positions,
+                                     finite=True, integer_limit=_MAX_EXACT_INTEGER):
+                return target
+        except OverflowError as exc:
+            raise ValueError(range_error) from exc
+        except ValueError as exc:
+            raise ValueError(error) from exc
     if pandas_types.is_integer_dtype(series.dtype) \
             and ((series > _MAX_EXACT_INTEGER).any() or (series < -_MAX_EXACT_INTEGER).any()):
-        raise ValueError(f"RIDGE_INVALID_DATA: column {series.name!r} has integers outside the exact binary64 range")
+        raise ValueError(range_error)
     try:
         values = series.to_numpy(dtype=np.float64, na_value=np.nan)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(error) from exc
     if not np.isfinite(values).all():
         raise ValueError(error)
-    return values
+    if target is None:
+        return values
+    target[:] = values if positions is None else values[positions]
+    return target
 
 
-def _sample_values(frame, names, outcome, positions, checkpoint) -> np.ndarray:
-    values = np.empty((len(frame), len(names) + 1), dtype=np.float64)
+def _sample_values(frame, names, outcome, positions, checkpoint) -> tuple[np.ndarray, np.ndarray]:
+    design = np.empty((len(frame), len(names)), dtype=np.float64)
+    target = np.empty(len(frame), dtype=np.float64)
     for i, name in enumerate([*names, outcome]):
         if checkpoint is not None:
             checkpoint()
-        column = _numeric(frame[name])
-        values[:, i] = column if positions is None else column[positions]
-    return values
+        column = target if i == len(names) else design[:, i]
+        _numeric(frame[name], target=column, positions=positions)
+    return design, target
 
 
-def _scale(train: np.ndarray, test: np.ndarray, *, include_varying: bool = False):
+def _scale(train: np.ndarray, test: np.ndarray, *, consume: bool):
+    """Final fits own both buffers. Candidate selection must keep them for the final refit."""
     # Work in units of each training column's magnitude before squaring.
     # This also handles features whose raw-unit variances would overflow.
     magnitude = np.max(np.abs(train), axis=0)
     magnitude[magnitude == 0] = 1
-    standardized = train / magnitude
+    standardized = np.divide(train, magnitude, out=train if consume else None)
     center = standardized.mean(axis=0)
     standardized -= center
     spread = np.sqrt(np.mean(standardized**2, axis=0))
     varying = spread != 0
     spread[~varying] = 1
     standardized /= spread
-    test_standardized = np.zeros_like(test)
+    test_standardized = test if consume else np.empty_like(test)
+    test_standardized[:, ~varying] = 0.
     # A constant training column has no identified predictive slope. Its
     # standardized input is zero on both sides, even if later values differ.
     np.divide(test, magnitude, out=test_standardized, where=varying)
     np.subtract(test_standardized, center, out=test_standardized, where=varying)
     np.divide(test_standardized, spread, out=test_standardized, where=varying)
-    scaled = standardized, test_standardized, center, spread, magnitude
-    return (*scaled, varying) if include_varying else scaled
+    return standardized, test_standardized, center, spread, magnitude, varying
 
 
 def _r2_scale(actual: np.ndarray) -> tuple[float | None, str | None]:
@@ -371,16 +387,15 @@ def run_ridge(frame: pd.DataFrame, *, outcome: str, predictors: list[str], alpha
     if train_rows * columns * columns > _MAX_WORK:
         raise ValueError("RIDGE_WORK_LIMIT: training shape exceeds the native Ridge work budget")
 
-    values = _sample_values(frame, names, outcome, positions, checkpoint)
+    design, target = _sample_values(frame, names, outcome, positions, checkpoint)
     native, receipt = _loaded()
-    return _ridge_from_sample(native, receipt, values, names, outcome, split, penalty, checkpoint)
+    return _ridge_from_sample(native, receipt, design, target, names, outcome, split, penalty, checkpoint)
 
 
-def _ridge_from_sample(native, receipt, values, names, outcome, split, penalty, checkpoint):
-    rows, columns, train_rows = len(values), len(names), split["train_rows"]
-    target = values[:, -1]
+def _ridge_from_sample(native, receipt, design, target, names, outcome, split, penalty, checkpoint):
+    rows, columns, train_rows = len(design), len(names), split["train_rows"]
     with _binary64_arithmetic():
-        scaled = _scale(values[:train_rows, :-1], values[train_rows:, :-1], include_varying=True)
+        scaled = _scale(design[:train_rows], design[train_rows:], consume=True)
         train_y, actual = target[:train_rows], target[train_rows:]
         y_magnitude = float(np.max(np.abs(train_y))) or 1.0
         y = train_y / y_magnitude
@@ -430,15 +445,15 @@ def run_elastic_net(frame: pd.DataFrame, *, outcome: str, predictors: list[str],
     positions, split = _split(frame, time_col, fraction)
     train_rows = split["train_rows"]
     sweeps = min(_ELASTIC_MAX_ITERATIONS, _ELASTIC_MAX_WORK // (train_rows * columns))
-    values = _sample_values(frame, names, outcome, positions, checkpoint)
+    design, target = _sample_values(frame, names, outcome, positions, checkpoint)
     native, receipt = _loaded()
     fit = getattr(native, "fit_elastic_net", None)
     if not callable(fit):
         raise RuntimeError("ELASTIC_NET_BUILD_INVALID: rebuild with native/ridge/build.py and restart Workbench")
 
     with _binary64_arithmetic():
-        scaled = _scale(values[:train_rows, :-1], values[train_rows:, :-1], include_varying=True)
-        train_y, actual = values[:train_rows, -1], values[train_rows:, -1]
+        scaled = _scale(design[:train_rows], design[train_rows:], consume=True)
+        train_y, actual = target[:train_rows], target[train_rows:]
         y_magnitude = float(np.max(np.abs(train_y))) or 1.0
         baseline = math.fsum(train_y / y_magnitude) / train_rows * y_magnitude
     packed = fit(scaled[0].tobytes(), train_y.tobytes(), train_rows, columns, penalty, mixing,
@@ -477,8 +492,9 @@ def _classification_metrics(actual: np.ndarray, score: np.ndarray | float, posit
     if positives and negatives:
         auc = 0.5
         if isinstance(score, np.ndarray):
-            ranks = pd.Series(score).rank(method="average").to_numpy()
-            auc = float((ranks[positive].sum() - positives * (positives + 1) / 2) / (positives * negatives))
+            ranked = binary_score_ranks(score, positive)
+            rank_sum = ranked[0] if ranked is not None else pd.Series(score).rank(method="average").to_numpy()[positive].sum()
+            auc = float((rank_sum - positives * (positives + 1) / 2) / (positives * negatives))
     return {
         "log_loss": float((losses / actual.size).sum()),
         "brier_score": float(np.mean(incorrect_probability**2)),
@@ -515,8 +531,8 @@ def run_logistic(frame: pd.DataFrame, *, outcome: str, predictors: list[str], al
     if (not pandas_types.is_numeric_dtype(labels.dtype) or pandas_types.is_bool_dtype(labels.dtype)
             or pandas_types.is_complex_dtype(labels.dtype) or not (labels.eq(0) | labels.eq(1)).fillna(False).all()):
         raise ValueError("LOGISTIC_INVALID_LABELS: outcome must contain only numeric 0 and 1")
-    values = _sample_values(frame, names, outcome, positions, checkpoint)
-    train_y, actual = values[:train_rows, -1], values[train_rows:, -1]
+    design, target = _sample_values(frame, names, outcome, positions, checkpoint)
+    train_y, actual = target[:train_rows], target[train_rows:]
     train_positives, test_positives = int(np.count_nonzero(train_y)), int(np.count_nonzero(actual))
     if not 0 < train_positives < train_rows:
         raise ValueError("LOGISTIC_TRAIN_SINGLE_CLASS: training must contain both 0 and 1")
@@ -526,7 +542,7 @@ def run_logistic(frame: pd.DataFrame, *, outcome: str, predictors: list[str], al
     if not callable(fit):
         raise RuntimeError("LOGISTIC_BUILD_INVALID: rebuild with native/ridge/build.py and restart Workbench")
     with _binary64_arithmetic(prefix="LOGISTIC"):
-        scaled = _scale(values[:train_rows, :-1], values[train_rows:, :-1], include_varying=True)
+        scaled = _scale(design[:train_rows], design[train_rows:], consume=True)
     packed = fit(scaled[0].tobytes(), train_y.tobytes(), train_rows, columns, penalty,
                  _LOGISTIC_MAX_ITERATIONS, checkpoint)
     result = _native_vector(packed, columns + 4, prefix="LOGISTIC")

@@ -42,8 +42,17 @@ def _write_source(project_root: Path, *, covariance: str = "unadjusted") -> str:
     )
     frame.to_parquet(run_root / "processed" / "cleaned_dataset.parquet", index=False)
     (run_root / "run_manifest.json").write_text(
-        json.dumps({"run_id": run_id, "status": "completed"}), encoding="utf-8"
+        json.dumps({"run_id": run_id, "status": "completed", "requested_model_type": "ols"}), encoding="utf-8"
     )
+    from workbench.graph_model import Graph, Node, NodeKind, Stage
+    from workbench.graph_store import GraphStore
+    from workbench.lineage.upload_store import store_upload_bytes
+
+    ref = "model:ols_1"
+    GraphStore(run_root.parent).write(Graph(schema_version=1, run_id=run_id, edges={}, branches={},
+        nodes={ref: Node(ref, NodeKind.MODEL, "OLS", "", None, "main", stage=Stage.MODEL,
+                         payload_ref="model_results/ols_1.json")}))
+    digest = store_upload_bytes(project_root, frame.to_csv(index=False).encode(), filename="source.csv")
     write_run_inputs(
         run_root,
         form={
@@ -52,7 +61,7 @@ def _write_source(project_root: Path, *, covariance: str = "unadjusted") -> str:
             "y": "y",
             "x": "x",
         },
-        upload={"sha256": "a" * 64, "filename": "source.csv"},
+        upload={"sha256": digest, "filename": "source.csv"},
         rerun_of=None,
         from_node=None,
         rerun_reason="initial",
@@ -103,6 +112,10 @@ def test_resolver_rejects_non_conventional_source(
         )
 
     assert exc_info.value.code == code
+    assert str(exc_info.value).endswith(
+        f"{code} (run run-source: covariance {covariance}). The analysis loop reads an ols fit with covariance "
+        "unadjusted; cluster_variable sets the clustering; fit that as its source, or read run run-source's own "
+        "results")
 
 
 def test_resolver_rejects_non_exact_cluster_column(tmp_path: Path) -> None:

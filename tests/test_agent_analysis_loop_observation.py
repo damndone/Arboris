@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from tests.operation_request_fixtures import node_target
 from workbench.analysis_loop.compare import ComparePacket
 from workbench.analysis_loop.observation import build_and_store_analysis_loop_packets
 from workbench.analysis_loop.plan import build_plan_diff
@@ -25,7 +26,7 @@ from workbench.agent.orchestrator import WorkbenchOrchestrator
 from workbench.agent.session import JsonlSessionRepository
 from workbench.econometrics.runner import run_ols
 from workbench.lineage.run_inputs import update_run_inputs_metadata, write_run_inputs
-from workbench.services import results_service
+from workbench.services.pinned_run_directory import PinnedRunDirectory
 
 
 def _write_run(
@@ -101,7 +102,7 @@ def _write_run(
     return result
 
 
-def test_terminal_observation_builds_validation_and_compare_packets_once(tmp_path: Path) -> None:
+def _panel_input(tmp_path):
     project_root = tmp_path / "project"
     project_root.mkdir()
     frame = pd.DataFrame(
@@ -111,6 +112,11 @@ def test_terminal_observation_builds_validation_and_compare_packets_once(tmp_pat
             "company_id": ["a", "a", "b", "b", "c", "c"],
         }
     )
+    return project_root, frame
+
+
+def test_terminal_observation_builds_validation_and_compare_packets_once(tmp_path: Path) -> None:
+    project_root, frame = _panel_input(tmp_path)
     source_result = _write_run(project_root, "run-source", frame, covariance="unadjusted")
     child_result = _write_run(
         project_root,
@@ -148,12 +154,7 @@ def test_terminal_observation_builds_validation_and_compare_packets_once(tmp_pat
         cluster_values=resolved.cluster_values,
         model_row_ids=resolved.model_row_ids,
         source_context_fingerprint="ctx:source-v1",
-        source_identity={
-            "run_id": "run-source",
-            "node_ref": "model:ols",
-            "node_hash": "node-hash-source",
-            "forest_node_key": "node-hash-source",
-        },
+        source_identity=node_target("run-source", "model:ols", "node-hash-source", "node-hash-source"),
     )
     execution = {
         "confirmed_payload_hash": "payload-hash-1",
@@ -213,15 +214,7 @@ def test_terminal_observation_builds_validation_and_compare_packets_once(tmp_pat
 def test_failed_child_without_result_still_materializes_failed_validation_and_not_comparable(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    frame = pd.DataFrame(
-        {
-            "y": [1.0, 2.0, 1.5, 3.0, 2.5, 4.0],
-            "x": [0.0, 1.0, 0.5, 2.0, 1.5, 3.0],
-            "company_id": ["a", "a", "b", "b", "c", "c"],
-        }
-    )
+    project_root, frame = _panel_input(tmp_path)
     _write_run(project_root, "run-source", frame, covariance="unadjusted")
     _write_run(
         project_root,
@@ -296,15 +289,7 @@ def test_failed_child_without_result_still_materializes_failed_validation_and_no
 def test_orchestrator_terminal_observer_reuses_packets_after_reconcile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    frame = pd.DataFrame(
-        {
-            "y": [1.0, 2.0, 1.5, 3.0, 2.5, 4.0],
-            "x": [0.0, 1.0, 0.5, 2.0, 1.5, 3.0],
-            "company_id": ["a", "a", "b", "b", "c", "c"],
-        }
-    )
+    project_root, frame = _panel_input(tmp_path)
     _write_run(project_root, "run-source", frame, covariance="unadjusted")
     _write_run(
         project_root,
@@ -333,12 +318,7 @@ def test_orchestrator_terminal_observer_reuses_packets_after_reconcile(
         cluster_values=resolved.cluster_values,
         model_row_ids=resolved.model_row_ids,
         source_context_fingerprint="ctx:source-v1",
-        source_identity={
-            "run_id": "run-source",
-            "node_ref": "model:ols",
-            "node_hash": "node-hash-source",
-            "forest_node_key": "node-hash-source",
-        },
+        source_identity=node_target("run-source", "model:ols", "node-hash-source", "node-hash-source"),
     )
     PlanDiffStore(project_root / "workbench").persist_terminal_plan(plan)
     update_run_inputs_metadata(
@@ -371,12 +351,7 @@ def test_orchestrator_terminal_observer_reuses_packets_after_reconcile(
         agent_session_id="main-session",
         chain_id="chain-a",
         command_id=None,
-        target={
-            "run_id": "run-source",
-            "node_ref": "model:ols",
-            "node_hash": "node-hash-source",
-            "forest_node_key": "node-hash-source",
-        },
+        target=node_target("run-source", "model:ols", "node-hash-source", "node-hash-source"),
         preconditions={
             "confirmed_payload_hash": "payload-hash-1",
             "analysis_loop": binding,
@@ -396,14 +371,14 @@ def test_orchestrator_terminal_observer_reuses_packets_after_reconcile(
     )
 
     model_reads: list[str] = []
-    read_json = results_service.read_json
+    read = PinnedRunDirectory._read_regular_snapshot
 
-    def count_model_read(path: Path):
-        if path.name == "ols_1.json":
-            model_reads.append(path.parent.parent.name)
-        return read_json(path)
+    def count_model_read(pinned, parts, limit):
+        if parts == ("model_results", "ols_1.json"):
+            model_reads.append(pinned.run_id)
+        return read(pinned, parts, limit)
 
-    monkeypatch.setattr(results_service, "read_json", count_model_read)
+    monkeypatch.setattr(PinnedRunDirectory, "_read_regular_snapshot", count_model_read)
     first = orchestrator.observe_analysis_loop_terminal(
         record,
         project_root=project_root,

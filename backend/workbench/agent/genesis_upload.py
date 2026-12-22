@@ -1,0 +1,185 @@
+"""A project Main session may review a first fit on its selected, registered upload."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from ..canonical import sha256_canonical
+from ..services.operation_requests import selected_genesis as selection
+from ..operation_approvals import is_uploaded_fit as is_bound
+from ..lineage.pipeline_drafts import PipelineDraftStore, compute_executable_draft_hash, validate_draft_for_execution
+from ..lineage.upload_store import resolve_upload
+from .tools import ToolDefinition, ToolVisibleError
+
+
+def verified_source(root, ref):
+    if (not isinstance(ref, dict) or set(ref) != {"draft_id", "draft_hash"}
+            or not isinstance(ref["draft_id"], str) or not isinstance(ref["draft_hash"], str)):
+        raise ValueError("Expected the selected Genesis draft_id and draft_hash.")
+    stored = PipelineDraftStore(root).get(ref["draft_id"])
+    if stored.draft_hash != ref["draft_hash"]:
+        raise ValueError("The selected draft changed. Refresh it before requesting a fit.")
+    draft = stored.draft
+    origin = draft.get("created_from", {})
+    nodes = {n["node_id"]: n for n in draft["graph"]["nodes"]}
+    upload = nodes.get("source_1", {}).get("upload") or {}
+    sha = upload.get("sha256")
+    if (origin.get("source_type") != "genesis" or not isinstance(sha, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha) or origin.get("source_input_fingerprint") != sha
+            or draft.get("notebook_provenance") or draft.get("exploration_context")):
+        raise ValueError("The current draft is not an uploaded-file Genesis draft.")
+    path = resolve_upload(root, sha)
+    return nodes, path
+
+
+def canonical_packet(root, packet):
+    ref = packet.get("genesis_draft")
+    if "genesis_draft" not in packet:
+        return packet
+    try:
+        verified_source(root, ref)
+    except (KeyError, ValueError, OSError) as exc:
+        from ..api_errors import WorkbenchAPIError
+        raise WorkbenchAPIError(status_code=409, code="AGENT_GENESIS_DRAFT_STALE",
+                                message="The selected uploaded draft is stale or unavailable.") from exc
+    return {"scope": "global_project", "genesis_draft": dict(ref)}
+
+
+def header(root, ref):
+    nodes, path = verified_source(root, ref)
+    table = nodes["table_1"]["params"]
+    if table.get("transpose"):
+        raise ValueError("The uploaded sheet is transposed. Configure its fields in the draft editor.")
+    filename = nodes["source_1"]["upload"]["filename"]
+    if Path(filename).suffix.lower() in {".parquet", ".pq"}:
+        import pyarrow.parquet as pq
+        return nodes, tuple(pq.read_schema(path).names)
+    from ..tabular_io import read_table
+    frame = read_table(path, suffix=Path(filename).suffix, nrows=0, sheet_name=table.get("sheet_name"))
+    return nodes, tuple(str(name) for name in frame.columns)
+
+
+def candidate(root, ref, params):
+    from ..services.draft_materialization import create_genesis_draft
+    nodes, columns = header(root, ref)
+    source, table, model = nodes["source_1"], nodes["table_1"], nodes["model_1"]
+    previous = model.get("params") or {}
+    params = {**(previous if params.get("model_type", previous.get("model_type")) == previous.get("model_type") else {}), **params}
+    if not isinstance(params.get("model_type"), str):
+        raise ValueError("Choose a model type and its variables before requesting a fit.")
+    identity = "draft_" + str(sha256_canonical([ref, params]))[:32]
+    prepared = create_genesis_draft(root, upload_sha256=source["upload"]["sha256"],
+        filename=source["upload"]["filename"], columns=columns, sheet_names=tuple(source.get("sheet_names") or []),
+        model_family=model.get("model_family", "regression"), model_params=params, draft_id=identity, persist=False)
+    draft = prepared.draft
+    next(node for node in draft["graph"]["nodes"] if node["node_id"] == "table_1")["params"] = table["params"]
+    verified = validate_draft_for_execution(draft, execution_mode="genesis")
+    if not verified["executable"]:
+        raise ValueError(f"The proposed model is invalid: {verified['checks']}")
+    for field in ("y", "x", "iv_endog", "iv_instruments"):
+        values = params.get(field, [])
+        names = [values] if isinstance(values, str) else values
+        if not isinstance(names, list) or any(not isinstance(n, str) or n not in columns for n in names):
+            raise ValueError(f"{field} must refer to the selected upload's actual columns.")
+    return draft, compute_executable_draft_hash(draft)
+
+
+def binding(repository, session_id, proposal):
+    ref = selection(repository, session_id)
+    if (not ref or ref != proposal.preconditions.get("genesis_draft")
+            or proposal.target != {"dataset_source_id": ref["draft_id"]}):
+        raise ValueError("The selected upload has changed since this fit was proposed.")
+    draft, digest = candidate(repository.root.parent, ref, proposal.changes["model_params"])
+    if digest != proposal.preconditions.get("context_fingerprint"):
+        raise ValueError("The reviewed first-fit specification no longer matches this draft.")
+    return draft
+
+
+def tools_for(orchestrator, session_id):
+    repository = orchestrator.repository
+    ref = selection(repository, session_id)
+    if not ref:
+        return ()
+    root = repository.root.parent
+    def inspect_upload(arguments, context):
+        if context.session_id != session_id or selection(repository, session_id) != ref:
+            raise ToolVisibleError("The selected upload changed.")
+        nodes, columns = header(root, ref)
+        return {"draft": ref, "filename": nodes["source_1"]["upload"]["filename"],
+                "upload_sha256": nodes["source_1"]["upload"]["sha256"], "column_count": len(columns),
+                "columns": list(columns[:100]), "columns_omitted": max(0, len(columns)-100),
+                "fit_status": "draft", "model_type": nodes["model_1"].get("params", {}).get("model_type")}
+
+    def propose_fit(arguments, context):
+        from .operation_requests import OperationRequest
+        from .proposals import ProposalInvocation
+        if context.session_id != session_id or selection(repository, session_id) != ref or orchestrator.operation_denied("model.genesis"):
+            raise ToolVisibleError("The selected draft is unavailable or this project's policy denies model.genesis.")
+        allowed = context.metadata.get("allowed_operations")
+        if allowed is not None and "model.genesis" not in allowed:
+            raise ToolVisibleError("model.genesis is outside this command's allowed operations.")
+        params = arguments["model_params"]
+        try:
+            draft, digest = candidate(root, ref, params)
+        except (OSError, KeyError, ValueError) as exc:
+            raise ToolVisibleError(str(exc)) from exc
+        effective = next(n["params"] for n in draft["graph"]["nodes"] if n["node_id"] == "model_1")
+        pre = {"context_version": "uploaded-model/v1", "context_fingerprint": digest,
+               "owner_resolution": "selected_project_draft", "genesis_draft": ref}
+        request = OperationRequest("model.genesis", {"dataset_source_id": ref["draft_id"]}, pre,
+                                   {"model_params": effective}, [], ["Fit the reviewed model on the selected upload."], [])
+        meta = context.metadata
+        invocation = (ProposalInvocation(meta["invocation_id"], meta["provider_step"], meta["tool_call_id"])
+                      if meta.get("invocation_id") else None)
+        receipt = orchestrator.admit_operation_request(request, session_id=session_id, chain_id=f"project:{root}",
+                                                     command_id=meta.get("command_id"), invocation=invocation, allowed_operations=allowed)
+        return orchestrator.confirmed_fit_receipt(receipt.proposal, upload=draft) or {"requires_confirmation": True, "proposal": receipt.proposal.to_dict()}
+
+    from ..contracts.model.genesis_schema import model_genesis_parameters
+    fields = model_genesis_parameters()["fields"]
+    column = {"type": "string", "minLength": 1}
+    columns = {"type": "array", "items": column, "uniqueItems": True}
+    model_schema = {"type": "object", "properties": {
+        "model_type": {**column, "description": "Workbench Genesis model family, for example ols or iv_2sls."},
+        "y": {**column, "description": "Outcome column name."},
+        "x": {**columns, "description": "Exogenous predictor column names."},
+        "iv_endog": {**columns, "description": fields["iv_endog"]},
+        "iv_instruments": {**columns, "description": fields["iv_instruments"]},
+        "covariance": {"type": "string", "description": "Covariance estimator, for example robust."},
+        "model_options": {"type": "object", "description": fields["model_options"]}}}
+    return (ToolDefinition(tool_id="inspect_uploaded_draft", version="v1", input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+                           side_effect="none", handler=inspect_upload, description="Read the selected uploaded draft's actual column names before its first fit."),
+            ToolDefinition(tool_id="propose_uploaded_fit", version="v1", input_schema={"type": "object", "properties": {"model_params": model_schema},
+                           "required": ["model_params"], "additionalProperties": False}, side_effect="proposal", handler=propose_fit,
+                           description="Request user approval to fit the selected upload. Supply draft model parameters, including model_type, y, x, covariance, and IV roles if applicable."))
+
+
+def execute_fit(root, record, draft, key):
+    from ..services.draft_service import execute_genesis_draft
+    from .workflow_runtime_parts.models import _wait_for_run
+    store = PipelineDraftStore(root)
+    ref = record.preconditions["genesis_draft"]
+    with store.execution_lock(ref["draft_id"]):
+        if store.get(ref["draft_id"]).draft_hash != ref["draft_hash"]:
+            raise ValueError("The selected upload changed before first-fit execution.")
+        prepared = store.create(draft)
+        result = execute_genesis_draft(draft["draft_id"], root, store, prepared,
+                                       validated_draft_hash=prepared.draft_hash,
+                                       execution_mode="genesis", idempotency_key=key)
+    run = result["run_id"]
+    _wait_for_run(root, run)
+    return fit_receipt(root, record, draft, key, run)
+
+
+def fit_receipt(root, record, draft, key, run):
+    from ..services.server_run_artifacts import verify_draft_execution
+    from .execution import OperationEffect
+
+    digest = compute_executable_draft_hash(draft)
+    if not isinstance(run, str) or record.preconditions["context_fingerprint"] != digest:
+        raise ValueError("The approved fit has no matching execution record.")
+    verify_draft_execution(PipelineDraftStore(root), draft["draft_id"], key, digest, "genesis", completed_run=run)
+    return OperationEffect(outputs={"run_id": run, "target_run_id": run, "draft_id": draft["draft_id"],
+                           "selected_draft_id": record.target["dataset_source_id"], "executed_draft_hash": digest},
+                           bindings={"run_id": run}, verification={"passed": True, "status": "completed"})

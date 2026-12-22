@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, ClassVar, Literal, get_args
 import re
 
@@ -58,6 +59,18 @@ _UNSAFE_TEXT = re.compile(
 
 class DomainMemoryContractError(ValueError):
     """A domain-memory record is malformed or violates a safety boundary."""
+
+
+def memory_time(value: str, *, field="timestamp", error=DomainMemoryContractError) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise error(f"{field} is missing")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError) as exc:
+        raise error(f"{field} is not ISO-8601") from exc
+    raise error(f"{field} must have a timezone")
 
 
 def _text(value: Any, field_name: str, *, maximum: int = _MAX_TEXT, unsafe: bool = False) -> str:

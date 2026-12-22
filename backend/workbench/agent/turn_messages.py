@@ -9,10 +9,11 @@ text cannot claim anything the server does not hold.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+from .bounds import head, listed
 
 _CJK = re.compile(r"[㐀-鿿]")
 
@@ -29,8 +30,38 @@ def matches_language(text: str | None, language: str) -> bool:
     return bool(text and text.strip()) and detect_language(text) == language
 
 
-def proposal_summary(proposal: Mapping[str, Any], language: str) -> str:
-    """What the proposal will do, taken only from its persisted content."""
+def recheck_facts(output: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """What a recheck of an earlier card found, when the confirmation-ready tool output reports one."""
+
+    if not isinstance(output, Mapping) or "changed_dependencies" not in output:
+        return None
+    return {"changed_dependencies": output.get("changed_dependencies"),
+            "replaces_proposal_id": output.get("replaces_proposal_id")}
+
+
+def _recheck_line(recheck: Mapping[str, Any], language: str) -> str:
+    from .context_compiler import FRESHNESS_DEPENDENCY_LABELS
+
+    labels = FRESHNESS_DEPENDENCY_LABELS[language]
+    changed = recheck.get("changed_dependencies")
+    if changed == []:
+        return ("原方案依赖的条件都没有变化，沿用原卡片。" if language == "zh"
+                else "Nothing the plan depends on has changed; the existing card still holds.")
+    named = (("、" if language == "zh" else ", ").join(labels.get(field, field) for field in changed)
+             if changed else None)
+    replaced = recheck.get("replaces_proposal_id")
+    if language == "zh":
+        return ("已按原方案在当前数据上重新检查，生成新卡片；"
+                + (f"变化的是：{named}。" if named else "无法确定具体哪些条件变了。")
+                + (f"旧卡片 {replaced} 已撤下。" if replaced else ""))
+    return ("Rechecked the plan as written on current data and made a new card; "
+            + (f"what changed: {named}." if named else "which conditions changed could not be determined.")
+            + (f" The old card {replaced} was withdrawn." if replaced else ""))
+
+
+def proposal_summary(proposal: Mapping[str, Any], language: str,
+                     recheck: Mapping[str, Any] | None = None) -> str:
+    """What the proposal will do, taken only from its persisted content and the server's recheck facts."""
 
     from .proposal_text import proposal_lines
 
@@ -47,14 +78,16 @@ def proposal_summary(proposal: Mapping[str, Any], language: str) -> str:
         if note and note not in notes:
             notes.append(note)
     if notes:
-        body += "\n" + "\n".join(notes)
+        body += "\n\n" + "\n".join(notes)
+    if recheck is not None:
+        body += "\n\n" + _recheck_line(recheck, language)
     if language == "zh":
         return (
-            f"已生成待确认的提案（{operation}），尚未执行：\n{body}\n"
+            f"已生成待确认的提案（{operation}），尚未执行：\n{body}\n\n"
             "请在提案卡片中核对后确认执行，或告诉我需要修改的地方。"
         )
     return (
-        f"A proposal ({operation}) is ready and has not run yet:\n{body}\n"
+        f"A proposal ({operation}) is ready and has not run yet:\n{body}\n\n"
         "Review it in the proposal card and confirm to run it, or tell me what to change."
     )
 
@@ -80,7 +113,8 @@ def budget_exhausted_message(
         reason = "步数预算已用完" if error == "max_steps_exceeded" else "检测到重复调用同一工具"
         parts = [f"这次请求没有完整交付：{reason}。已执行的操作与证据仍保留，执行状态以确认回执为准。"]
         if distinct:
-            parts.append("已调用工具（调用不代表执行成功）：" + "、".join(distinct[:8]) + "。")
+            named, more = head(distinct, 8)
+            parts.append("已调用工具（调用不代表执行成功）：" + "、".join(named) + (f"，另有 {more} 个" if more else "") + "。")
         if last_failure:
             parts.append(f"最后一次失败的原因：{last_failure}")
         parts.append("下一步先核对已有结果和最后失败，明确剩余工作；需要补充变量含义、数据或权限时再说明，避免重复计算。")
@@ -89,7 +123,7 @@ def budget_exhausted_message(
     parts = [f"This request did not finish: {reason}. Existing operations and evidence are retained; "
              "execution status comes from confirmed receipts."]
     if distinct:
-        parts.append("Tools called (a call does not imply success): " + ", ".join(distinct[:8]) + ".")
+        parts.append("Tools called (a call does not imply success): " + listed(distinct, 8) + ".")
     if last_failure:
         parts.append(f"Last failure: {last_failure}")
     parts.append("Next, inspect existing results and the last failure, then identify the remaining work. "

@@ -37,6 +37,11 @@ def validate_glm_model_options(options: Mapping[str, object]) -> None:
 
 
 def validate_glm_family_options(options: Mapping[str, object], family: str) -> None:
+    alpha = options.get("alpha")
+    if family == "negative_binomial" and alpha is not None and type(alpha) not in (int, float):
+        raise ModelOptionsValidationError("GLM_NB_ALPHA_FIXED",
+            "The negative binomial GLM holds alpha at a fixed positive number. To estimate alpha, use the "
+            "negative_binomial family and leave alpha out.")
     validate_glm_model_options(options)
     if family == "negative_binomial" and options.get("alpha") is None:
         raise ModelOptionsValidationError("GLM_NB_ALPHA_REQUIRED",

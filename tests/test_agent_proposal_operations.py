@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tests.operation_request_fixtures import admit_proposal
+from tests.operation_request_fixtures import admit_proposal, tool_event, node_target, node_conditions, call_tool
 
 import asyncio
 import json
@@ -41,32 +41,18 @@ class ProposalToolAdapter:
     async def stream(self, request):
         self.requests.append(request)
         if len(self.requests) == 1:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
+            yield tool_event(
+                request.request_id, "call-proposal-1", "run_operation",
                 {
-                    "tool_call_id": "call-proposal-1",
-                    "tool_id": "run_operation",
-                    "arguments": {
-                        "operation_id": "model.rerun",
-                        "target": {
-                            "run_id": "run-1",
-                            "node_ref": "model-ols",
-                            "node_hash": "node-hash-1",
-                            "forest_node_key": "node-hash-1",
-                        },
-                        "preconditions": {
-                            "context_version": "node-operation-context/v1",
-                            "context_fingerprint": "ctx-command",
-                            "active_head_run_id": "run-1",
-                            "owner_resolution": "active_head_contains_node",
-                        },
-                        "changes": {
-                            "covariance": {"old": "nonrobust", "new": "HC1"},
-                        },
-                        "evidence_refs": ["diagnostic:heteroskedasticity"],
-                        "expected_effect": ["standard errors may change"],
-                        "risks": ["small samples may overinflate standard errors"],
-                    },
+                    "operation_id": "model.rerun",
+                    "target": node_target("run-1", "model-ols", "node-hash-1", "node-hash-1"),
+                    "preconditions": node_conditions(
+                        'node-operation-context/v1', 'ctx-command', 'run-1', 'active_head_contains_node',
+                    ),
+                    "changes": {"covariance": {"old": "nonrobust", "new": "HC1"}},
+                    "evidence_refs": ["diagnostic:heteroskedasticity"],
+                    "expected_effect": ["standard errors may change"],
+                    "risks": ["small samples may overinflate standard errors"],
                 },
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
@@ -96,6 +82,42 @@ def make_orchestrator(
     )
     orchestrator.register_chain("chain-a", "chain-session", agent)
     return orchestrator
+
+
+def _confirmed_request(tmp_path):
+    orchestrator, proposal = _pending_request(tmp_path)
+    record = _confirm_current(orchestrator, proposal)
+    return orchestrator, proposal, record
+
+
+def _pending_request(tmp_path):
+    orchestrator = make_orchestrator(tmp_path)
+    proposal = admit_proposal(orchestrator, **proposal_kwargs())
+    return orchestrator, proposal
+
+
+def _confirm_current(orchestrator, proposal):
+    return orchestrator.confirm_proposal(
+        proposal.proposal_id,
+        revision=proposal.revision,
+        fingerprint=proposal.fingerprint,
+        actor_type="user",
+        current_context_fingerprint="ctx-1",
+        current_active_head_run_id="run-1",
+    )
+
+
+def _execute_current(orchestrator, record, executor):
+    return asyncio.run(
+        orchestrator.execute_confirmed_operation(
+            record.record_id,
+            project_root=orchestrator.repository.root.parent,
+            allow_recovery=True,
+            current_context_fingerprint="ctx-1",
+            current_active_head_run_id="run-1",
+            rerun_executor=executor,
+        )
+    )
 
 
 def test_dispatch_executes_proposal_tool_without_workbench_mutation(
@@ -167,18 +189,10 @@ def proposal_kwargs() -> dict:
     return {
         "chain_id": "chain-a",
         "operation_id": "model.rerun",
-        "target": {
-            "run_id": "run-1",
-            "node_ref": "model-ols",
-            "node_hash": "node-hash-1",
-            "forest_node_key": "node-hash-1",
-        },
-        "preconditions": {
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": "ctx-1",
-            "active_head_run_id": "run-1",
-            "owner_resolution": "active_head_contains_node",
-        },
+        "target": node_target("run-1", "model-ols", "node-hash-1", "node-hash-1"),
+        "preconditions": node_conditions(
+            "node-operation-context/v1", "ctx-1", "run-1", "active_head_contains_node",
+        ),
         "changes": {
             "covariance": {"old": "nonrobust", "new": "HC3"},
         },
@@ -207,31 +221,10 @@ def test_proposal_revision_and_confirmation_create_pending_audit_record_without_
     assert revised.fingerprint != first.fingerprint
 
     with pytest.raises(ProposalConfirmationError):
-        orchestrator.confirm_proposal(
-            first.proposal_id,
-            revision=first.revision,
-            fingerprint=first.fingerprint,
-            actor_type="user",
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-        )
+        _confirm_current(orchestrator, first)
 
-    record = orchestrator.confirm_proposal(
-        revised.proposal_id,
-        revision=revised.revision,
-        fingerprint=revised.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
-    duplicate = orchestrator.confirm_proposal(
-        revised.proposal_id,
-        revision=revised.revision,
-        fingerprint=revised.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, revised)
+    duplicate = _confirm_current(orchestrator, revised)
 
     assert record.record_id == duplicate.record_id
     assert record.status == "pending"
@@ -244,8 +237,7 @@ def test_proposal_revision_and_confirmation_create_pending_audit_record_without_
 def test_stale_context_blocks_confirmation_and_leaves_no_pending_operation(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
+    orchestrator, proposal = _pending_request(tmp_path)
 
     with pytest.raises(ProposalStaleError):
         orchestrator.confirm_proposal(
@@ -264,16 +256,8 @@ def test_stale_context_blocks_confirmation_and_leaves_no_pending_operation(
 def test_proposal_and_confirmation_are_persisted_as_typed_session_messages(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    orchestrator, proposal = _pending_request(tmp_path)
+    _confirm_current(orchestrator, proposal)
 
     entries = orchestrator.repository.get_branch("chain-session")
     assert [entry.entry_type for entry in entries] == ["custom_message", "custom_message"]
@@ -290,8 +274,7 @@ def test_proposal_and_confirmation_are_persisted_as_typed_session_messages(
 
 
 def test_proposal_api_is_async_safe_when_confirmation_calls_are_repeated(tmp_path: Path) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
+    orchestrator, proposal = _pending_request(tmp_path)
 
     async def confirm_twice():
         return await asyncio.gather(
@@ -323,16 +306,7 @@ def test_proposal_api_is_async_safe_when_confirmation_calls_are_repeated(tmp_pat
 def test_operation_record_state_is_append_only_and_cannot_move_backwards(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
 
     path = tmp_path / "workbench" / "operation-records" / f"{record.record_id}.jsonl"
     original_lines = path.read_text().splitlines()
@@ -355,8 +329,7 @@ def test_operation_record_state_is_append_only_and_cannot_move_backwards(
 def test_operation_record_idempotency_does_not_depend_on_dispatch_command_id(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
+    orchestrator, proposal = _pending_request(tmp_path)
     confirmation = orchestrator.proposal_store.confirm(
         proposal.proposal_id,
         revision=proposal.revision,
@@ -373,6 +346,12 @@ def test_operation_record_idempotency_does_not_depend_on_dispatch_command_id(
     assert len(orchestrator.operation_store.list_records()) == 1
 
 
+@pytest.mark.parametrize("operation_id", ("capability.adapter.propose", "capability.admission.propose"))
+def test_capability_authoring_operations_stay_unregistered(operation_id: str) -> None:
+    with pytest.raises(UnknownOperationError):
+        OperationRegistry().require(operation_id, "v1")
+
+
 def test_operation_registry_rejects_unregistered_mutations_before_session_write(
     tmp_path: Path,
 ) -> None:
@@ -383,6 +362,28 @@ def test_operation_registry_rejects_unregistered_mutations_before_session_write(
         admit_proposal(orchestrator, **invalid)
 
     assert orchestrator.repository.get_branch("chain-session") == []
+
+
+@pytest.mark.parametrize("field", ["model_options_binding", "server_only"])
+@pytest.mark.parametrize("loop", [True, False])
+def test_legacy_rerun_context_cannot_enable_arbitrary_overrides(field, loop):
+    from workbench.contracts.common.errors import OperationValidationError
+    request = proposal_kwargs()
+    preconditions = request["preconditions"]
+    if loop:
+        preconditions.update(analysis_loop={}, owner_resolution="selected_run_hint")
+    validate = OperationRegistry().require("model.rerun", "v1").validate
+    validate(target=request["target"], preconditions=preconditions, changes=request["changes"])
+    with pytest.raises(OperationValidationError, match=field):
+        validate(target=request["target"], preconditions=preconditions, changes={field: {}})
+
+
+@pytest.mark.parametrize("field", ["time_col", "iv_instruments"])
+def test_legacy_rerun_keeps_declared_fields_on_the_current_head(field):
+    request = proposal_kwargs()
+    OperationRegistry().require("model.rerun", "v1").validate(
+        target=request["target"], preconditions=request["preconditions"],
+        changes={field: {"old": ["before"], "new": ["after"]}})
 
 
 def test_operation_registry_can_extend_with_explicit_definition() -> None:
@@ -404,20 +405,9 @@ def test_workbench_run_operation_tool_creates_proposal_only(tmp_path: Path) -> N
     orchestrator = make_orchestrator(tmp_path)
     tool_registry = orchestrator.tool_registry("chain-a")
 
-    result = asyncio.run(
-        tool_registry.execute(
-            {
-                "tool_call_id": "call-proposal-1",
-                "tool_id": "run_operation",
-                "arguments": {
-                    key: value
-                    for key, value in proposal_kwargs().items()
-                    if key not in {"chain_id", "command_id"}
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = call_tool(tool_registry, "call-proposal-1", "run_operation",
+        {key: value for key, value in proposal_kwargs().items() if key not in {'chain_id', 'command_id'}},
+        session_id="chain-session")
 
     assert result.ok is True
     assert result.output["requires_confirmation"] is True
@@ -462,29 +452,11 @@ class FailingRerunExecutor:
 def test_confirmed_proposal_creates_child_branch_and_is_idempotent(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     source_leaf_id = orchestrator.repository.get_metadata("chain-session")["leaf_entry_id"]
     executor = SuccessfulRerunExecutor()
 
-    completed = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=executor,
-        )
-    )
+    completed = _execute_current(orchestrator, record, executor)
 
     assert completed.status == "completed"
     assert completed.outputs["target_run_id"] == "run-child"
@@ -501,33 +473,124 @@ def test_confirmed_proposal_creates_child_branch_and_is_idempotent(
     child_branch = orchestrator.repository.get_branch(child_session_id)
     assert child_branch[-1].parent_ref == EntryRef("chain-session", source_leaf_id)
 
-    duplicate = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=executor,
-        )
-    )
+    duplicate = _execute_current(orchestrator, record, executor)
     assert duplicate == completed
     assert len(executor.requests) == 1
+
+
+def test_dispatch_obeys_a_new_project_deny_after_confirmation(tmp_path):
+    import json
+
+    orchestrator, _, record = _confirmed_request(tmp_path)
+    executor = SuccessfulRerunExecutor()
+    (orchestrator.repository.root / "agent-permissions.json").write_text(json.dumps({"deny": [{"class": "derive"}]}))
+    refused = _execute_current(orchestrator, record, executor)
+    assert not executor.requests, "Recheck project denies before an unbound effect, including on recovery"
+    assert refused.status == "failed" and "denies" in refused.error["message"]
+    assert not refused.execution.get("bindings")
+
+
+def test_retry_repairs_one_terminal_audit_without_dispatch(tmp_path, monkeypatch):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from workbench import analysis_ledger
+
+    orchestrator, _, record = _confirmed_request(tmp_path)
+    executor = SuccessfulRerunExecutor()
+    with monkeypatch.context() as patch:
+        def interrupted(*args):
+            raise OSError("ledger unavailable")
+        patch.setattr(analysis_ledger, "record", interrupted)
+        with pytest.raises(OSError, match="ledger unavailable"):
+            _execute_current(orchestrator, record, executor)
+    completed = orchestrator.operation_store.get(record.record_id)
+    assert completed.status == "completed"
+    with ThreadPoolExecutor(2) as pool:
+        restored = list(pool.map(lambda _: _execute_current(orchestrator, record, executor), range(2)))
+    assert restored == [completed, completed] and len(executor.requests) == 1
+    path = analysis_ledger.ledger_path(tmp_path)
+    before = path.read_bytes()
+    assert [json.loads(line).get("record_id") for line in before.splitlines()] == [completed.record_id]
+    with pytest.raises(ValueError, match="conflicts"):
+        analysis_ledger.record_operation(tmp_path, replace(completed, status="failed"))
+    assert path.read_bytes() == before
+
+
+def test_http_reconcile_repairs_a_terminal_audit_in_its_own_session(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from workbench import analysis_ledger
+    from workbench.api_errors import register_error_handlers
+    from workbench.http.agent_operation_routes import router
+
+    orchestrator, _, record = _confirmed_request(tmp_path)
+    executor = SuccessfulRerunExecutor()
+    with monkeypatch.context() as context:
+        context.setattr(analysis_ledger, "record", lambda *args: None)
+        completed = _execute_current(orchestrator, record, executor)
+    assert completed.status == "completed"
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(router)
+    with TestClient(app) as client:
+        def reconcile(session):
+            return client.post(f"/agent/sessions/{session}/operations/{record.record_id}/reconcile",
+                               params={"project_root": str(tmp_path)})
+
+        assert reconcile("main-session").status_code == 404
+        assert not analysis_ledger.read(tmp_path)
+        first = reconcile(record.agent_session_id)
+        assert first.status_code == 200, first.text
+        assert [item["record_id"] for item in analysis_ledger.read(tmp_path)] == [record.record_id]
+        assert reconcile(record.agent_session_id).json() == first.json()
+        assert len(analysis_ledger.read(tmp_path)) == len(executor.requests) == 1
+
+
+@pytest.mark.parametrize("field", ["changes", "target", "actor_type", "record_id"])
+def test_dispatch_requires_its_own_confirmed_request(tmp_path, field):
+    import json
+
+    orchestrator, _, record = _confirmed_request(tmp_path)
+    path = orchestrator.operation_store.records_dir / (record.record_id + ".jsonl")
+    changed = record.to_dict()
+    changed[field] = {**changed[field], "extra": True} if isinstance(changed[field], dict) else "different"
+    with path.open("a") as stream:
+        stream.write(json.dumps(changed) + "\n")
+    executor = SuccessfulRerunExecutor()
+    with pytest.raises((ProposalStaleError, ValueError), match="confirmed|record identity"):
+        _execute_current(orchestrator, record, executor)
+    assert not executor.requests, "Reject a mismatched operation before consuming an approval or changing the chain"
+
+
+@pytest.mark.parametrize("change", ["journal_identity", "duplicate_field", "replacement", "late_decision", "torn"])
+def test_dispatch_rechecks_the_current_durable_review(tmp_path, change):
+    import json
+
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
+    path = orchestrator.proposal_store.proposals_dir / (proposal.proposal_id + ".jsonl")
+    raw = path.read_text()
+    if change == "journal_identity":
+        raw = raw.replace('"chain-a"', '"different"', 1)
+    elif change == "duplicate_field":
+        raw = raw.replace("{", '{"changes":{"hidden":true},', 1)
+    elif change == "replacement":
+        raw += json.dumps(proposal.to_dict() | {"revision": proposal.revision + 1}) + "\n"
+    elif change == "late_decision":
+        raw += '{"record_type":"decision","status":"declined"}\n'
+    else:
+        raw += '{"record_type":"decision"'
+    path.write_text(raw)
+    executor = SuccessfulRerunExecutor()
+    with pytest.raises((ProposalStaleError, ValueError)):
+        _execute_current(orchestrator, record, executor)
+    assert not executor.requests, "Use the same durable revision and confirmation at dispatch"
 
 
 def test_confirmed_proposal_rechecks_preconditions_before_creating_branch(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     executor = SuccessfulRerunExecutor()
 
     with pytest.raises(ProposalStaleError):
@@ -551,28 +614,10 @@ def test_confirmed_proposal_rechecks_preconditions_before_creating_branch(
 def test_confirmed_proposal_records_executor_failure_and_is_idempotent(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     executor = FailingRerunExecutor()
 
-    failed = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=executor,
-        )
-    )
+    failed = _execute_current(orchestrator, record, executor)
 
     assert failed.status == "failed"
     # The type is still recorded; the message rides along so a failure is
@@ -587,48 +632,39 @@ def test_confirmed_proposal_records_executor_failure_and_is_idempotent(
     assert child_entries[-1].payload["message_type"] == "operation_result"
     assert child_entries[-1].payload["operation_result"]["status"] == "failed"
 
-    duplicate = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=executor,
-        )
-    )
+    duplicate = _execute_current(orchestrator, record, executor)
     assert duplicate == failed
     assert len(executor.requests) == 1
+
+
+def _reconciliation(tmp_path, monkeypatch, *, failed=False, checked=False):
+    from workbench.services.rerun_service import RerunReconciliationResult
+
+    calls = []
+
+    class RerunService:
+        def __init__(self, project_root):
+            assert project_root == (tmp_path / "project").resolve()
+
+        def reconcile_submission(self, request):
+            calls.append(request)
+            status = "failed" if failed else "completed"
+            return RerunReconciliationResult(
+                status, "run-child", {"status": status, "target_run_id": "run-child"},
+                diff_ref=None if failed else {"kind": "input_diff", "source_run_id": "run-1"},
+                verification={"passed": True, "checks": {"rerun_of": True}} if checked else {"passed": not failed},
+                error={"type": "ChildRunFailed", "status": "failed"} if failed else None,
+            )
+
+    monkeypatch.setattr("workbench.agent.orchestration_reruns.RerunService", RerunService)
+    return calls
 
 
 def test_submitted_child_is_reconciled_before_operation_completion(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reconciliation_calls = []
-
-    class CompletedRerunService:
-        def __init__(self, project_root: Path) -> None:
-            assert project_root == (tmp_path / "project").resolve()
-
-        def reconcile_submission(self, request):
-            reconciliation_calls.append(request)
-            return type(
-                "Reconciliation",
-                (),
-                {
-                    "status": "completed",
-                    "target_run_id": "run-child",
-                    "outputs": {"status": "completed", "target_run_id": "run-child"},
-                    "diff_ref": {"kind": "input_diff", "source_run_id": "run-1"},
-                    "verification": {"passed": True, "checks": {"rerun_of": True}},
-                    "error": None,
-                },
-            )()
-
-    monkeypatch.setattr(
-        "workbench.agent.orchestration_reruns.RerunService", CompletedRerunService
-    )
+    reconciliation_calls = _reconciliation(tmp_path, monkeypatch, checked=True)
     orchestrator = make_orchestrator(tmp_path)
     kwargs = proposal_kwargs()
     kwargs["preconditions"] = {
@@ -638,25 +674,9 @@ def test_submitted_child_is_reconciled_before_operation_completion(
         "canonical_patch_hash": "patch-hash",
     }
     proposal = admit_proposal(orchestrator, **kwargs)
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, proposal)
 
-    submitted = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=SubmittedRerunExecutor(),
-        )
-    )
+    submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
     assert submitted.status == "running"
     assert submitted.outputs["target_run_id"] == "run-child"
 
@@ -689,47 +709,9 @@ def test_reconciled_child_failure_marks_operation_and_branch_failed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FailedRerunService:
-        def __init__(self, project_root: Path) -> None:
-            assert project_root == (tmp_path / "project").resolve()
-
-        def reconcile_submission(self, request):
-            return type(
-                "Reconciliation",
-                (),
-                {
-                    "status": "failed",
-                    "target_run_id": "run-child",
-                    "outputs": {"status": "failed", "target_run_id": "run-child"},
-                    "diff_ref": None,
-                    "verification": {"passed": False},
-                    "error": {"type": "ChildRunFailed", "status": "failed"},
-                },
-            )()
-
-    monkeypatch.setattr(
-        "workbench.agent.orchestration_reruns.RerunService", FailedRerunService
-    )
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
-    submitted = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=SubmittedRerunExecutor(),
-        )
-    )
+    reconciliation_calls = _reconciliation(tmp_path, monkeypatch, failed=True)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
+    submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
     failed = asyncio.run(
         orchestrator.execute_confirmed_operation(
             submitted.record_id,
@@ -741,64 +723,46 @@ def test_reconciled_child_failure_marks_operation_and_branch_failed(
     )
 
     assert failed.status == "failed"
+    assert len(reconciliation_calls) == 1
     assert failed.error == {"type": "ChildRunFailed", "status": "failed"}
     assert orchestrator.chain_store.get(failed.execution["child_chain_id"])["status"] == "failed"
     assert orchestrator.fork_store.get(failed.execution["fork_id"])["status"] == "failed"
 
 
+@pytest.mark.parametrize("interrupt", ["none", "event", "ledger"])
 def test_recover_operations_reconciles_interrupted_child_without_resubmitting(
-    tmp_path: Path,
+    tmp_path: Path, interrupt,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reconciliation_calls = []
+    reconciliation_calls = _reconciliation(tmp_path, monkeypatch)
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
+    submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
 
-    class CompletedRerunService:
-        def __init__(self, project_root: Path) -> None:
-            assert project_root == (tmp_path / "project").resolve()
-
-        def reconcile_submission(self, request):
-            reconciliation_calls.append(request)
-            return type(
-                "Reconciliation",
-                (),
-                {
-                    "status": "completed",
-                    "target_run_id": "run-child",
-                    "outputs": {"status": "completed", "target_run_id": "run-child"},
-                    "diff_ref": {"kind": "input_diff", "source_run_id": "run-1"},
-                    "verification": {"passed": True},
-                    "error": None,
-                },
-            )()
-
-    monkeypatch.setattr(
-        "workbench.agent.orchestration_reruns.RerunService", CompletedRerunService
-    )
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
-    submitted = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=SubmittedRerunExecutor(),
-        )
-    )
-
-    recovered = asyncio.run(
-        orchestrator.recover_operations(project_root=tmp_path / "project")
-    )
-
+    root = tmp_path / "project"
+    if interrupt != "none":
+        from workbench import analysis_ledger
+        def fail(*args, **kwargs):
+            raise OSError("after terminal write")
+        emit = orchestrator.events.emit
+        with monkeypatch.context() as patch:
+            if interrupt == "event":
+                def fail_event(session, event, *args, **kwargs):
+                    return (fail if event == "operation_completed" else emit)(session, event, *args, **kwargs)
+                patch.setattr(orchestrator.events, "emit", fail_event)
+            else:
+                patch.setattr(analysis_ledger, "record", fail)
+            with pytest.raises(OSError, match="after terminal write"):
+                asyncio.run(orchestrator.recover_operations(project_root=root))
+        terminal = orchestrator.operation_store.get(record.record_id)
+        assert terminal.status == "completed", "Never roll back a terminal effect when publication fails"
+        assert orchestrator.chain_store.get(terminal.execution["child_chain_id"])["status"] == "active"
+        assert orchestrator.fork_store.get(terminal.execution["fork_id"])["status"] == "active"
+        recovered = [asyncio.run(orchestrator.execute_confirmed_operation(
+            record.record_id, project_root=root, current_context_fingerprint="ctx-1",
+            current_active_head_run_id="run-1", allow_recovery=True))]
+        assert [item["record_id"] for item in analysis_ledger.read(root)] == [record.record_id]
+    else:
+        recovered = asyncio.run(orchestrator.recover_operations(project_root=root))
     assert recovered == [
         orchestrator.operation_store.get(submitted.record_id)
     ]
@@ -815,16 +779,7 @@ def test_recover_operations_reconciles_interrupted_child_without_resubmitting(
 def test_recover_operations_fails_interrupted_submission_without_retry(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
     orchestrator.operation_store.append_status(
         record.record_id,
         "submitted",
@@ -862,26 +817,8 @@ def test_recover_operations_fails_interrupted_submission_without_retry(
 def test_recover_operations_fails_when_recorded_child_is_missing(
     tmp_path: Path,
 ) -> None:
-    orchestrator = make_orchestrator(tmp_path)
-    proposal = admit_proposal(orchestrator, **proposal_kwargs())
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
-    submitted = asyncio.run(
-        orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=orchestrator.repository.root.parent,
-            allow_recovery=True,
-            current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
-            rerun_executor=SubmittedRerunExecutor(),
-        )
-    )
+    orchestrator, proposal, record = _confirmed_request(tmp_path)
+    submitted = _execute_current(orchestrator, record, SubmittedRerunExecutor())
 
     recovered = asyncio.run(
         orchestrator.recover_operations(project_root=tmp_path / "project")
@@ -898,7 +835,7 @@ def test_recover_operations_fails_when_recorded_child_is_missing(
     )["status"] == "failed"
 
 
-@pytest.mark.parametrize("crash_point", ["after_child_effect", "after_domain_commit"])
+@pytest.mark.parametrize("crash_point", ["before_child_effect", "after_child_effect", "after_effect_binding", "after_domain_commit"])
 def test_graph_fork_recovery_after_durable_lifecycle_crash_binds_one_effect(
     tmp_path: Path,
     crash_point: str,
@@ -930,25 +867,13 @@ def test_graph_fork_recovery_after_durable_lifecycle_crash_binds_one_effect(
             "forest_node_key": "node-hash-1",
             "source_session_entry_id": source_entry.entry_id,
         },
-        preconditions={
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": "ctx-1",
-            "active_head_run_id": "run-1",
-            "owner_resolution": "active_head_contains_node",
-        },
+        preconditions=node_conditions("node-operation-context/v1", "ctx-1", "run-1", "active_head_contains_node"),
         changes={"reason": "try another covariance"},
         evidence_refs=["graph:run-1:model-ols"],
         expected_effect=["create child Chain"],
         risks=["no child run yet"],
     )
-    record = orchestrator.confirm_proposal(
-        proposal.proposal_id,
-        revision=proposal.revision,
-        fingerprint=proposal.fingerprint,
-        actor_type="user",
-        current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
-    )
+    record = _confirm_current(orchestrator, proposal)
     orchestrator.failpoint = CrashOnce()
 
     from workbench.agent.execution import InjectedOperationCrash
@@ -964,6 +889,16 @@ def test_graph_fork_recovery_after_durable_lifecycle_crash_binds_one_effect(
             )
         )
 
+    if crash_point == "before_child_effect":
+        assert not orchestrator.fork_store.list_records(), "Only create a fork after the last approval check"
+        assert not orchestrator.chain_store.list_records()
+    if crash_point == "after_effect_binding":
+        from workbench.operation_approvals import OperationApprovalStore
+
+        bound = orchestrator.operation_store.get(record.record_id)
+        OperationApprovalStore(orchestrator.operation_store.root).revoke(bound.execution["approval_id"], actor_type="user")
+        path = orchestrator.fork_store._path(bound.execution["bindings"]["fork_id"])
+        path.rename(path.with_suffix(".interrupted"))
     restarted = WorkbenchOrchestrator(
         orchestrator.repository,
         orchestrator.events,
@@ -973,6 +908,10 @@ def test_graph_fork_recovery_after_durable_lifecycle_crash_binds_one_effect(
         restarted.recover_operations(project_root=orchestrator.repository.root.parent)
     )[0]
 
+    if crash_point == "after_effect_binding":
+        assert recovered.status == "failed"
+        assert not path.exists(), "Never recreate a missing bound fork during reconciliation"
+        return
     assert recovered.status == "completed"
     assert recovered.execution["bindings"]["fork_id"] == recovered.execution["fork_id"]
     assert len(restarted.fork_store.list_records()) == 1

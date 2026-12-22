@@ -44,7 +44,7 @@ def test_centralities_match_the_published_florentine_values():
     assert guadagni["closeness"] == pytest.approx(1 / 30)
     assert guadagni["closeness_normalized"] == pytest.approx(14 / 30)
     assert guadagni["closeness_unreachable_at_n"] == pytest.approx(1 / (30 + 16))
-    assert "not connected" in result["closeness_note"]
+    assert "Not connected" in result["closeness_note"]
     assert guadagni["betweenness"] == pytest.approx(23.1666667)
     assert medici["eigenvector"] == 1.0
     assert nodes["PUCCI"]["closeness"] is None and nodes["PUCCI"]["eigenvector"] == 0.0
@@ -89,10 +89,40 @@ def test_an_asymmetric_matrix_must_be_declared_directed():
     assert network_centrality(frame, _matrix_options(directed=True))["directed"] is True
 
 
-def test_matrix_columns_out_of_row_order_are_refused():
+def test_matrix_columns_out_of_row_order_are_refused_with_the_row_order_to_resend():
+    import json
+    import re
+
     columns = [name.lower() for name in FAMILIES]
-    with pytest.raises(NetworkInputError, match="not in the order of the rows"):
+    with pytest.raises(NetworkInputError, match="not in the order of the rows") as refused:
         network_centrality(_matrix_frame(), _matrix_options(matrix_columns=[columns[1], columns[0], *columns[2:]]))
+    ordered = json.loads(re.search(r"matrix_columns=(\[.*?\])", str(refused.value)).group(1))
+    assert ordered == columns
+    assert network_centrality(_matrix_frame(), _matrix_options(matrix_columns=ordered)) == \
+        network_centrality(_matrix_frame(), _matrix_options(matrix_columns=columns))
+
+
+@pytest.mark.parametrize("directed", [False, True])
+def test_labeled_matrix_uses_an_explicit_bijection_without_mutating_the_frame(directed):
+    frame = pd.DataFrame({"row_key": [" EAST ", "West", "south"], "west": [1, 0, int(not directed)],
+                          "south": [0, 1, 0], "east": [0, int(not directed), 0]})
+    original = frame.copy()
+    reference = network_centrality(frame, dict(input_form="adjacency_matrix", directed=directed,
+                                                matrix_columns=["east", "west", "south"]))
+    actual = network_centrality(frame, dict(input_form="labeled_matrix", directed=directed,
+                                           label_column="row_key", matrix_columns=["west", "south", "east"]))
+    assert actual == reference
+    pd.testing.assert_frame_equal(frame, original)
+
+
+@pytest.mark.parametrize("labels,columns", [
+    (["a", "A"], ["a", "b"]), (["x", "b"], ["a", "b"]), (["a", "b"], ["b", "B"]),
+    (["", "b"], [" ", "b"]), ([None, "b"], ["None", "b"]),
+])
+def test_labeled_matrix_rejects_ambiguous_or_missing_keys(labels, columns):
+    frame = pd.DataFrame({"key": labels, columns[0]: [0, 1], columns[1]: [1, 0]})
+    with pytest.raises(NetworkInputError, match="label|one-to-one"):
+        network_centrality(frame, dict(input_form="labeled_matrix", matrix_columns=columns, label_column="key"))
 
 
 def test_the_workflow_capability_reports_only_the_named_nodes_and_names_exact_spelling():
@@ -140,3 +170,46 @@ def test_rows_in_time_order_can_be_numbered_and_used_as_the_time_of_a_granger_te
     granger = results["granger"].payload["result"]
     assert (granger["status"], granger["n_observations"]) == ("completed", 40)
     assert [lag["lag"] for lag in granger["result"]["lags"]] == [1, 2]
+
+
+def test_a_disconnected_network_names_each_nodes_unreachable_nodes_and_the_all_node_convention():
+    """Fixed-panel rounds read closeness over reachable nodes for a question defining it over all other nodes."""
+    result = network_centrality(_matrix_frame(), _matrix_options())
+    nodes = _by_node(result)
+    assert (nodes["GUADAGNI"]["unreachable_nodes"], nodes["GUADAGNI"]["unreachable_count"]) == (["PUCCI"], 1)
+    assert nodes["PUCCI"]["unreachable_count"] == 15 and len(nodes["PUCCI"]["unreachable_nodes"]) == 10
+    assert result["closeness_note"].startswith("Not connected. Summed over every other node, unreachable ones at distance n: closeness_unreachable_at_n.")
+    connected = network_centrality(pd.DataFrame(MARRIAGES, columns=["from", "to"]),
+                                   {"input_form": "edge_list", "source_column": "from", "target_column": "to"})
+    assert "closeness_note" not in connected
+    assert all("unreachable_nodes" not in row for row in connected["nodes"])
+    assert result["conventions"]["closeness"][-1] == "closeness_unreachable_at_n"
+    assert "conventions" not in connected
+
+
+
+def test_the_capability_assumptions_name_the_convention_of_every_closeness_field():
+    """An assumption saying unreachable nodes are left out of closeness contradicted closeness_unreachable_at_n."""
+    from workbench.agent.workflow_capability_registry import workflow_capability_registry
+
+    operation = workflow_capability_registry().require("network.centrality")
+    request = {"operation_id": "network.centrality", "input_mode": "frame",
+               "column_bindings": {"matrix_columns": [name.lower() for name in FAMILIES], "label_column": "FAMILY"},
+               "options": {"input_form": "adjacency_matrix", "nodes": ["GUADAGNI"]}}
+    payload = operation.execute_with_context(_matrix_frame(), request)[1].payload
+    [reach] = [text for text in payload["assumptions"] if "reach" in text]
+    fields = [name for name in payload["result"]["definitions"] if name.startswith("closeness")]
+    assert fields and all(name in reach for name in fields)
+
+
+def test_the_closeness_note_survives_the_shortest_string_a_result_view_keeps():
+    """Panel qr55-ask-4684a355 (403): the results view cut the note before the field that sums over every node."""
+    note = network_centrality(_matrix_frame(), _matrix_options())["closeness_note"]
+    assert len(note) <= 240 and "closeness_unreachable_at_n" in note[:110]
+
+
+def test_only_the_all_nodes_convention_is_defined_as_a_sum_over_all_other_nodes():
+    """Exploratory round 638d5b25 (403): shown every convention, the Agent read "reachable other nodes" as "all"."""
+    definitions = network_centrality(_matrix_frame(), _matrix_options())["definitions"]
+    assert "to all other nodes" in definitions["closeness_unreachable_at_n"]
+    assert "not a sum over all other nodes" in definitions["closeness"]

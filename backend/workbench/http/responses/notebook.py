@@ -17,10 +17,10 @@ from typing import Annotated, Any, Literal, NotRequired
 from pydantic import Field
 from typing_extensions import TypedDict
 
-from ...agent.context_compiler import NotebookPlanningContextV1
-from ...agent.notebook.service import ExecutionOutcome
-from ...agent.notebook.store import Notebook, WorkflowSource
-from ...agent.notebook.notes import NotebookNote
+from ...notebook.context import NotebookPlanningContextV1
+from ...notebook.service import ExecutionOutcome
+from ...notebook.store import Notebook, WorkflowSource
+from ...repository.notebooks import NotebookNote
 from ...capability_factory.notebook_bridge import NotebookExecutionDispatch
 from ...contracts.agent.notebook_option import (
     ArtifactContract,
@@ -97,6 +97,8 @@ class NotebookOptions(TypedDict):
     options: list[OptionRevision]
     materializations: dict[str, MaterializationView]
     execution_results: dict[str, dict[str, Any]]
+    stale_dependencies: dict[str, list[str] | None]
+    current_batch_id: str | None
     trace_id: str
 
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -102,6 +101,17 @@ def test_source_access_validity_must_match_binding_and_revoke_is_fail_closed(tmp
     assert store.current_source_validity("binding-1") == revoked
     with pytest.raises(DomainMemoryStoreConflict):
         store.append_source_validity(SourceAccessValidityRecord("binding-1", 3, 3, "valid", "2026-07-27T00:02:00Z", "restored", "acl-v1", ("acl-3",)))
+
+
+@pytest.mark.parametrize("target", ["lock", "journal"])
+def test_memory_history_cannot_append_or_lock_an_alias(tmp_path, target):
+    store = DomainMemoryStore(tmp_path, SCOPE)
+    outside = tmp_path / "different"
+    outside.write_bytes(b"")
+    (store.journal_path if target == "journal" else tmp_path / ".domain-memory.lock").hardlink_to(outside)
+    with pytest.raises(DomainMemoryStoreError):
+        store.append_binding(_binding())
+    assert outside.read_bytes() == b"", "Write only to a private, singly linked memory history"
 
 
 def test_malformed_or_truncated_journal_fails_closed(tmp_path: Path) -> None:

@@ -1,11 +1,13 @@
-import type { ReactNode } from "react";
+import { lazy, type ReactNode } from "react";
 import {
   useOutletContext,
   useParams,
   useSearchParams,
 } from "react-router-dom";
 import { RunResultView } from "./runResult";
-import { WorkbenchRouteContainer } from "./workbench/WorkbenchRouteContainer";
+
+const WorkbenchRouteContainer = lazy(() => import("./workbench/WorkbenchRouteContainer")
+  .then(m => ({ default: m.WorkbenchRouteContainer })));
 
 type AppContextValue = {
   projectRoot: string;
@@ -96,7 +98,7 @@ export function RunDetailRoute() {
         <RunResultView
           projectRoot={projectRoot}
           runId={runId}
-          onError={(message) => setError(message)}
+          onError={setError}
         />
       )}
     </div>

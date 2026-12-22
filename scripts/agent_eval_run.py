@@ -39,19 +39,27 @@ from agent_eval.recorder import provider_tape  # noqa: E402
 from agent_eval.runner import Policy, run_conversation  # noqa: E402
 from agent_eval.external import ExternalTask, blade_tasks, qrdata_fresh, qrdata_subset, replication_tasks  # noqa: E402
 from agent_eval.tasks import dev_tasks  # noqa: E402
+from agent_eval.retest_panels import PANELS  # noqa: E402
 from agent_eval.budget import BudgetStop, FreeRouteGuard, HeldoutProviderBudget, NvidiaFreeEndpointGuard, RoundBudget, TaskStop  # noqa: E402
 from agent_eval.budget import PinnedNvidiaEvaluationGuard  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES  # noqa: E402
 from storage_guard import add_round_estimate, require_round  # noqa: E402
 from agent_eval.round_registry import (  # noqa: E402
-    RegistrationRefused, add_registry_arguments, register, route_of)
+    RegistrationRefused, add_registry_arguments, product_diff, register, route_of)
 from workbench.app import app  # noqa: E402
 from workbench.artifacts import write_text_durable  # noqa: E402
 from workbench.dev_fixtures.agent_navigation import _wait_for_terminal_run  # noqa: E402
 from workbench.events import get_event_manager  # noqa: E402
+from workbench.lineage.upload_store import copy_upload  # noqa: E402
 from workbench.llm.config import load_llm_config  # noqa: E402
 from workbench.projects import create_project  # noqa: E402
 from workbench.services.run_service import _submit_run  # noqa: E402
+
+
+DEV8_ADMITTED = (
+    frozenset({"iv_weak.goal", "panel_fe.specific", "leverage.goal", "survival.open"}),
+    *sorted({frozenset(panel.tasks) for panel in PANELS.values() if panel.suite == "dev"}, key=sorted),
+)
 
 
 def _git(*args: str) -> str:
@@ -66,7 +74,7 @@ def _seed(root: Path, dataset: Path, form: dict[str, str]) -> str:
             raise TimeoutError("timed out waiting for the run slot")
         time.sleep(0.05)
     try:
-        result = _submit_run(root, form=form, upload_bytes=dataset.read_bytes(),
+        result = _submit_run(root, form=form, upload_file=dataset,
                              upload_filename=dataset.name, started_at="agent-eval-seed")
     except Exception:
         events.release_slot(None)
@@ -84,6 +92,12 @@ def _hold_machine_awake() -> None:
     if sys.platform == "darwin" and shutil.which("caffeinate"):
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _place_dataset(source: Path, target: Path) -> None:
+    """Place the task data where the run reads it, as an APFS clone so identical inputs share blocks."""
+    target.unlink(missing_ok=True)
+    copy_upload(source, target)
 
 
 def _taped_replies(round_folder: Path, task_name: str) -> Path:
@@ -153,6 +167,11 @@ def _round_wrote_project_deny_policy(round_folder: Path) -> bool:
                             and isinstance(call.args[1], ast.Name) and call.args[1].id == handle.id):
                         return True
     return False
+
+
+PAID_BUDGET_SUITES = ("dev", "external")
+"""Suites the capped deepseek-flash budget may run: development tasks, and QRData since the user's approval of
+2026-12-17 ("批准，也跑v1.9.1对照，用DeepSeek V4.1 Flash，尽量帮我省钱"). Held-out tasks never."""
 
 
 def main(*, guard_storage: bool = False) -> int:
@@ -403,8 +422,10 @@ def main(*, guard_storage: bool = False) -> int:
             print(f"NVIDIA endpoint guard already stopped ({budget.state['reason']}); no provider call", flush=True)
             return 86
     if args.round_budget_cny is not None:
-        if config.model != "deepseek-flash" or args.suite != "dev":
-            parser.error("the authorized small budget is pinned to deepseek-flash development tasks")
+        if config.model != "deepseek-flash" or args.suite not in PAID_BUDGET_SUITES:
+            parser.error("the authorized small budget is pinned to deepseek-flash development and QRData tasks")
+        if args.suite == "external" and not args.paid_approval:
+            parser.error("a paid QRData round needs --paid-approval with the user's own words")
         # The approved handoff pins this provider's 1M context. The guard
         # observes documented server output defaults; no model config is changed.
         budget = RoundBudget(args.budget_ledger, cap_cny=args.round_budget_cny, context_tokens=1_048_576)
@@ -440,9 +461,9 @@ def main(*, guard_storage: bool = False) -> int:
     if selected - {task.id for task in tasks}:
         print(f"unknown task ids: {sorted(selected - {t.id for t in tasks})}", file=sys.stderr)
         return 2
-    if args.nvidia_free_round == "dev8" and (not selected or not selected <= {
-            "iv_weak.goal", "panel_fe.specific", "leverage.goal", "survival.open"}):
-        parser.error("NVIDIA dev8 accepts only explicit subsets of iv_weak.goal,panel_fe.specific,leverage.goal,survival.open")
+    if args.nvidia_free_round == "dev8" and (not selected or not any(selected <= admitted for admitted in DEV8_ADMITTED)):
+        parser.error("NVIDIA dev8 accepts only explicit subsets of " + " or of ".join(
+            ",".join(sorted(admitted)) for admitted in DEV8_ADMITTED))
     if args.nvidia_free_round == "qrdata40" and (not selected or not selected <= {task.id for task in [*qrdata_subset(), *qrdata_fresh()]}):
         parser.error("NVIDIA qrdata40 accepts only explicit subsets of the frozen QRData40 tasks or the fresh QRData tasks")
 
@@ -451,7 +472,7 @@ def main(*, guard_storage: bool = False) -> int:
             register(ROOT, {
                 "out": str(out), "label": args.label, "git_head": _git("rev-parse", "HEAD"),
                 "product_tree": {path: _git("rev-parse", f"HEAD:{path}") for path in ("backend", "frontend")},
-                "product_diff": hashlib.sha256(_git("diff", "HEAD", "--", "backend", "frontend").encode()).hexdigest(),
+                "product_diff": product_diff(ROOT),
                 "tasks": sorted(task.id for task in tasks), "mode": args.mode, "suite": args.suite,
                 "model": config.model, "route": route_of(args), "estimate_gb": args.estimate_gb,
                 "replay_round": str(args.replay_round.resolve()) if args.replay_round is not None else None,
@@ -599,7 +620,7 @@ def main(*, guard_storage: bool = False) -> int:
                         json.dump({"deny": [{"class": "external"}, {"class": "high"}]}, stream)
                 if external:
                     dataset = directory / task.data_path.name
-                    dataset.write_bytes(task.data_path.read_bytes())
+                    _place_dataset(task.data_path, dataset)
                     # External questions must be reachable before any model is
                     # chosen. Keep the frozen suite selection unchanged; record
                     # this setup change for comparison with the historical run.
@@ -630,7 +651,7 @@ def main(*, guard_storage: bool = False) -> int:
                     finally:
                         if args.replay_round is not None:
                             record["replay"] = {"request_mismatches": tape.mismatches,
-                                                "replies_left_unused": len(tape.queue)}
+                                                "replies_left_unused": tape.finish_replay()}
                 record["status"] = "ran"
             except TaskStop as exc:
                 # An explicitly permitted interruption/incomplete reply ends only this task.

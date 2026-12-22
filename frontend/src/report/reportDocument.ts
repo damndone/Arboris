@@ -426,10 +426,6 @@ export function validateReportDocument(value: unknown): ReportDocumentValidation
   return { valid: true, document: value as unknown as ReportDocument, errors: [] };
 }
 
-export function isReportDocument(value: unknown): value is ReportDocument {
-  return validateReportDocument(value).valid;
-}
-
 export function serializeReportDocument(document: ReportDocument): string {
   const validation = validateReportDocument(document);
   if (!validation.valid) {

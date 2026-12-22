@@ -1,3 +1,4 @@
+import { getButton, clickButton, clickByTestId, getByTestId, findByTestId, queryByTestId } from "../../fixtures/testControls";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -80,6 +81,30 @@ function renderTable(
 
 const emptyDetail = { model_results: [], artifact_counts: {} } as unknown as RunDetail;
 
+function artifactGroup(artifact_type: string, artifact_id: string, path: string, step: string, sha256: string) {
+  return { artifact_type, items: [{ artifact_type, artifact_id, path, step, sha256 }] };
+}
+
+function seriesGroup(digest: string) {
+  return artifactGroup("time_series_json", "ts.chart.series_transform",
+    "artifacts/time_series/ts.chart.series_transform.json", "time_series_diagnostics", digest);
+}
+
+function explorationGroup(artifactId: string, digest: string) {
+  return artifactGroup("statistical_exploration", artifactId,
+    `artifacts/statistical_exploration/${artifactId}.json`, "statistical_exploration", digest);
+}
+
+function figureAnswer(text: string) {
+  mockArtifacts.current = { groups: [artifactGroup("figure", "coef_plot", "figures/coef_plot.png", "viz", "a")] };
+  figureCtxMock.mockResolvedValue({
+    figure: { artifact_id: "coef_plot", chart_type: "coefficient plot" },
+    source: { artifact_id: "ols_1", kind: "model", preview_json: "{}" },
+    response_guardrails: {},
+  });
+  figureAskMock.mockResolvedValue({ text });
+}
+
 describe("TableView", () => {
   beforeEach(() => {
     mockDetail.current = emptyDetail;
@@ -141,14 +166,14 @@ describe("TableView", () => {
 
     renderTable();
 
-    await waitFor(() => expect(screen.getByTestId("table-view-coefficients")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("table-view-coefficients")).toBeTruthy());
     expect(screen.getByText("education")).toBeTruthy();
     expect(screen.getByText("age")).toBeTruthy();
     expect(screen.getByText("0.08")).toBeTruthy();
-    const coefficientDetails = within(screen.getByTestId("table-view-coefficients"));
+    const coefficientDetails = within(getByTestId("table-view-coefficients"));
     expect(coefficientDetails.getByRole("columnheader", { name: "95% CI" })).toBeTruthy();
     expect(coefficientDetails.getByText("[0.0604, 0.0996]")).toBeTruthy();
-    expect(screen.getByTestId("table-view-coefficient-scroll")).toHaveAttribute("tabindex", "0");
+    expect(getByTestId("table-view-coefficient-scroll")).toHaveAttribute("tabindex", "0");
     // Stata `reg` prints Adj R-squared; a reader must not have to compute it.
     expect(screen.getByText(/adj\. R²=0\.41/)).toBeTruthy();
     expect(screen.getAllByText("—").length).toBeGreaterThan(0);
@@ -173,7 +198,7 @@ describe("TableView", () => {
 
     renderTable();
 
-    await waitFor(() => expect(screen.getByTestId("table-view-coefficients")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("table-view-coefficients")).toBeTruthy());
     const region = screen.getByText("地区: 南方");
     expect(region).toHaveAttribute("title", "C(Q('region'))[T.2]");
     expect(screen.getByText("受教育年限")).toBeTruthy();
@@ -223,7 +248,7 @@ describe("TableView", () => {
 
     renderTable();
 
-    const table = await screen.findByTestId("table-view-regression-table");
+    const table = await findByTestId("table-view-regression-table");
     expect(table).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: /Baseline \(ols_1\)/ })).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: /With control \(ols_2\)/ })).toBeInTheDocument();
@@ -268,7 +293,7 @@ describe("TableView", () => {
 
     renderTable();
 
-    const evidence = await screen.findByTestId("model-family-evidence");
+    const evidence = await findByTestId("model-family-evidence");
     expect(evidence).toHaveTextContent("Ordered logit");
     expect(evidence).toHaveTextContent("Odds ratios");
     expect(evidence).toHaveTextContent("1.4");
@@ -288,7 +313,7 @@ describe("TableView", () => {
 
     renderTable();
 
-    const status = await screen.findByTestId("table-view-evidence-status");
+    const status = await findByTestId("table-view-evidence-status");
     expect(status).toHaveTextContent("Table 1: not provided by RunDetail");
     expect(status).toHaveTextContent("Statistical evidence: not provided by RunDetail");
     expect(status).toHaveTextContent("Variable labels: not provided; using variable names");
@@ -304,22 +329,8 @@ describe("TableView", () => {
       ],
       artifact_counts: {},
     } as unknown as RunDetail;
-    mockArtifacts.current = {
-      groups: [
-        {
-          artifact_type: "statistical_test",
-          items: [
-            {
-              artifact_id: "statistical_tests_evidence",
-              path: "statistical_tests/evidence.json",
-              artifact_type: "statistical_test",
-              step: "statistical_tests",
-              sha256: "evidence-sha",
-            },
-          ],
-        },
-      ],
-    } as unknown as ArtifactsResponse;
+    mockArtifacts.current = { groups: [artifactGroup("statistical_test", "statistical_tests_evidence",
+      "statistical_tests/evidence.json", "statistical_tests", "evidence-sha")] };
     artifactJsonMock.mockResolvedValue({
       payload_schema: "workbench.statistics.evidence-packet",
       schema_version: 1,
@@ -340,7 +351,7 @@ describe("TableView", () => {
 
     renderTable();
 
-    const evidence = await screen.findByTestId("table-view-statistical-evidence");
+    const evidence = await findByTestId("table-view-statistical-evidence");
     expect(evidence).toHaveTextContent("Cohen's d");
     expect(evidence).toHaveTextContent("1.2");
     expect(evidence).toHaveTextContent("statistical_tests.evidence.cohens_d.y.group");
@@ -380,7 +391,7 @@ describe("TableView", () => {
     renderTable(model("run-1"));
 
     await waitFor(() =>
-      expect(screen.getByTestId("table-view-post-estimation")).toBeTruthy(),
+      expect(getByTestId("table-view-post-estimation")).toBeTruthy(),
     );
     expect(screen.getByText("Quadratic stationary point")).toBeTruthy();
     expect(screen.getByText("stationary point")).toBeTruthy();
@@ -403,7 +414,7 @@ describe("TableView", () => {
 
     renderTable(model("run-1"));
     await waitFor(() => expect(detailCalls.current.length).toBeGreaterThan(0));
-    expect(screen.queryByTestId("table-view-post-estimation")).toBeNull();
+    expect(queryByTestId("table-view-post-estimation")).toBeNull();
   });
 
   it("renders the canonical LMM packet coefficient and diagnostic", async () => {
@@ -414,10 +425,10 @@ describe("TableView", () => {
 
     renderTable();
 
-    await waitFor(() => expect(screen.getByTestId("table-view-coefficients")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("table-view-coefficients")).toBeTruthy());
     expect(screen.getByText("group_time_interaction")).toBeTruthy();
     expect(screen.getByText("0.8")).toBeTruthy();
-    expect(screen.getByTestId("table-view-lmm-diagnostics"))
+    expect(getByTestId("table-view-lmm-diagnostics"))
       .toHaveTextContent("LMM_RANDOM_SLOPE_NEAR_ZERO");
   });
 
@@ -436,7 +447,7 @@ describe("TableView", () => {
 
     renderTable();
 
-    await waitFor(() => expect(screen.getByTestId("table-view-figures")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("table-view-figures")).toBeTruthy());
     const imgs = screen.getAllByRole("img");
     expect(imgs).toHaveLength(2);
     // src must hit the artifact endpoint with the right run + artifact id.
@@ -444,7 +455,7 @@ describe("TableView", () => {
     expect(imgs[0].getAttribute("src")).toContain("run-1");
     expect(imgs[0].getAttribute("src")).toContain("project_root");
     // G2: each figure exposes an "Ask AI about this figure" entry (numbers, not pixels).
-    expect(screen.getByTestId("figure-ask-ai-button-correlation_heatmap")).toBeTruthy();
+    expect(getByTestId("figure-ask-ai-button-correlation_heatmap")).toBeTruthy();
     // human-readable caption/alt
     expect(imgs[0].getAttribute("alt")).toContain("correlation_heatmap");
 
@@ -469,18 +480,7 @@ describe("TableView", () => {
             sha256: String(index),
           })),
         },
-        {
-          artifact_type: "time_series_json",
-          items: [
-            {
-              artifact_id: "ts.chart.series_transform",
-              path: "artifacts/time_series/ts.chart.series_transform.json",
-              artifact_type: "time_series_json",
-              step: "time_series_diagnostics",
-              sha256: "ts-series",
-            },
-          ],
-        },
+        seriesGroup("ts-series"),
       ],
     } as unknown as ArtifactsResponse;
     artifactJsonMock.mockResolvedValue({
@@ -502,22 +502,7 @@ describe("TableView", () => {
   });
 
   it("renders grouped statistical exploration results as a readable table", async () => {
-    mockArtifacts.current = {
-      groups: [
-        {
-          artifact_type: "statistical_exploration",
-          items: [
-            {
-              artifact_id: "statistical_exploration_years",
-              path: "artifacts/statistical_exploration/statistical_exploration_years.json",
-              artifact_type: "statistical_exploration",
-              step: "statistical_exploration",
-              sha256: "exploration-sha",
-            },
-          ],
-        },
-      ],
-    } as unknown as ArtifactsResponse;
+    mockArtifacts.current = { groups: [explorationGroup("statistical_exploration_years", "exploration-sha")] };
     artifactJsonMock.mockResolvedValue({
       spec: { operation: "summarize", options: { group_by: "year" } },
       result: {
@@ -546,7 +531,7 @@ describe("TableView", () => {
 
     renderTable();
 
-    const table = await screen.findByTestId("table-view-statistical-exploration");
+    const table = await findByTestId("table-view-statistical-exploration");
     expect(table).toHaveTextContent("Statistical exploration");
     expect(table).toHaveTextContent("1998");
     expect(table).toHaveTextContent("2002");
@@ -557,7 +542,7 @@ describe("TableView", () => {
       "run-1",
       "statistical_exploration_years",
     );
-    expect(screen.getByTestId("table-view-statistical-exploration-scroll"))
+    expect(getByTestId("table-view-statistical-exploration-scroll"))
       .toHaveAttribute("tabindex", "0");
   });
 
@@ -565,22 +550,7 @@ describe("TableView", () => {
     // `corr` returns `variables` as a list; the mapping/group branches skipped
     // it and the whole matrix reached the user as
     // "Result is available as the downloadable artifact."
-    mockArtifacts.current = {
-      groups: [
-        {
-          artifact_type: "statistical_exploration",
-          items: [
-            {
-              artifact_id: "statistical_exploration_corr",
-              path: "artifacts/statistical_exploration/statistical_exploration_corr.json",
-              artifact_type: "statistical_exploration",
-              step: "statistical_exploration",
-              sha256: "corr-sha",
-            },
-          ],
-        },
-      ],
-    } as unknown as ArtifactsResponse;
+    mockArtifacts.current = { groups: [explorationGroup("statistical_exploration_corr", "corr-sha")] };
     artifactJsonMock.mockResolvedValue({
       spec: { operation: "corr" },
       result: {
@@ -598,7 +568,7 @@ describe("TableView", () => {
 
     renderTable();
 
-    const table = await screen.findByTestId("table-view-statistical-exploration");
+    const table = await findByTestId("table-view-statistical-exploration");
     expect(table).not.toHaveTextContent("Result is available as the downloadable artifact.");
     expect(table).toHaveTextContent("pfl");
     expect(table).toHaveTextContent("pblack");
@@ -606,43 +576,34 @@ describe("TableView", () => {
   });
 
   it("lists non-figure artifacts with download links", async () => {
-    mockArtifacts.current = {
-      groups: [
-        {
-          artifact_type: "report",
-          items: [
-            { artifact_id: "html_report", path: "report.html", artifact_type: "report", step: "report", sha256: "c" },
-          ],
-        },
-      ],
-    } as unknown as ArtifactsResponse;
+    mockArtifacts.current = { groups: [artifactGroup("report", "html_report", "report.html", "report", "c")] };
 
     renderTable();
 
-    await waitFor(() => expect(screen.getByTestId("table-view-artifacts")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("table-view-artifacts")).toBeTruthy());
     const link = screen.getByRole("link", { name: /html_report/ });
     expect(link.getAttribute("href")).toContain("html_report");
   });
 
   it("shows an empty state when the run has no results, figures, or artifacts", async () => {
     renderTable();
-    await waitFor(() => expect(screen.getByTestId("table-view-empty")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("table-view-empty")).toBeTruthy());
   });
 
   it("keeps the view=table switcher contract (data-view)", async () => {
     renderTable();
-    expect(screen.getByTestId("view-table").getAttribute("data-view")).toBe("table");
-    expect(screen.getByTestId("view-table")).toHaveStyle({
+    expect(getByTestId("view-table").getAttribute("data-view")).toBe("table");
+    expect(getByTestId("view-table")).toHaveStyle({
       padding: "12px 24px 24px",
     });
-    await waitFor(() => expect(screen.getByTestId("table-view-empty")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("table-view-empty")).toBeTruthy());
   });
 
   it("shows a run header with the (short) run id so results are attributable", async () => {
     renderTable(model("20260703_010101_000000_deadbeef"));
-    const header = screen.getByTestId("table-view-run-header");
+    const header = getByTestId("table-view-run-header");
     expect(header.textContent).toContain("deadbeef");
-    await waitFor(() => expect(screen.getByTestId("table-view-empty")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("table-view-empty")).toBeTruthy());
   });
 
   it("follows the forest active head (not the URL run) for header + fetch", async () => {
@@ -663,7 +624,7 @@ describe("TableView", () => {
       </MemoryRouter>,
     );
     // header + the data fetch both use the active head, not "url-run"
-    expect(screen.getByTestId("table-view-run-header").textContent).toContain("ac71ve00");
+    expect(getByTestId("table-view-run-header").textContent).toContain("ac71ve00");
     await waitFor(() => expect(detailCalls.current.length).toBeGreaterThan(0));
     expect(detailCalls.current[detailCalls.current.length - 1]).toEqual([
       "/tmp/demo",
@@ -711,15 +672,15 @@ describe("TableView", () => {
 
     await waitFor(() => expect(detailCalls.current.length).toBeGreaterThan(0));
     expect(screen.getAllByTestId("table-view-run-header")).toHaveLength(1);
-    expect(screen.getByTestId("table-view-run-header")).toHaveTextContent("current");
+    expect(getByTestId("table-view-run-header")).toHaveTextContent("current");
     expect(detailCalls.current.map((args) => args[1])).toEqual(["run_current"]);
-    expect(screen.getByTestId("table-view-run-picker")).toHaveClass("wb-run-version-picker");
-    expect(screen.getByTestId("table-view-run-picker")).toHaveTextContent("Versions:");
-    expect(screen.getByRole("button", { name: "Show results for run run_current" })).toHaveClass(
+    expect(getByTestId("table-view-run-picker")).toHaveClass("wb-run-version-picker");
+    expect(getByTestId("table-view-run-picker")).toHaveTextContent("Versions:");
+    expect(getButton("Show results for run run_current")).toHaveClass(
       "wb-run-version-picker__button",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Show results for run run_older" }));
+    clickButton("Show results for run run_older");
     expect(setActiveRunId).toHaveBeenCalledWith("run_older");
   });
 
@@ -749,8 +710,8 @@ describe("TableView", () => {
     );
 
     await waitFor(() => expect(detailCalls.current.length).toBeGreaterThan(0));
-    expect(screen.getByTestId("table-view-run-picker")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Show results for run only-run" })).toHaveClass(
+    expect(getByTestId("table-view-run-picker")).toBeInTheDocument();
+    expect(getButton("Show results for run only-run")).toHaveClass(
       "wb-run-version-picker__button",
     );
   });
@@ -788,67 +749,37 @@ describe("TableView", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(screen.getByTestId("table-view-empty")).toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Show results for run run_current" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Show results for run run_older" }));
+    await waitFor(() => expect(getByTestId("table-view-empty")).toBeInTheDocument());
+    expect(getButton("Show results for run run_current")).toBeInTheDocument();
+    clickButton("Show results for run run_older");
     expect(setActiveRunId).toHaveBeenCalledWith("run_older");
   });
 
   it("wraps fixed-width result charts in a horizontal scroll region", async () => {
-    mockArtifacts.current = {
-      groups: [
-        {
-          artifact_type: "time_series_json",
-          items: [
-            {
-              artifact_id: "ts.chart.series_transform",
-              path: "artifacts/time_series/ts.chart.series_transform.json",
-              artifact_type: "time_series_json",
-              step: "time_series_diagnostics",
-              sha256: "wide-chart",
-            },
-          ],
-        },
-      ],
-    } as unknown as ArtifactsResponse;
+    mockArtifacts.current = { groups: [seriesGroup("wide-chart")] };
     artifactJsonMock.mockResolvedValue({ payload: { rows: [] } });
 
     renderTable();
 
-    const scrollRegion = await screen.findByTestId("table-view-time-series-scroll");
+    const scrollRegion = await findByTestId("table-view-time-series-scroll");
     expect(scrollRegion).toHaveClass("wb-result-artifact-scroll");
     expect(scrollRegion).toHaveAttribute("tabindex", "0");
   });
 
   it("asks AI about a figure using its numeric source context (G2)", async () => {
-    mockArtifacts.current = {
-      groups: [
-        {
-          artifact_type: "figure",
-          items: [
-            { artifact_id: "coef_plot", path: "figures/coef_plot.png", artifact_type: "figure", step: "viz", sha256: "a" },
-          ],
-        },
-      ],
-    } as unknown as ArtifactsResponse;
-    figureCtxMock.mockResolvedValue({
-      figure: { artifact_id: "coef_plot", chart_type: "coefficient plot" },
-      source: { artifact_id: "ols_1", kind: "model", preview_json: "{}" },
-      response_guardrails: {},
-    });
-    figureAskMock.mockResolvedValue({ text: "The education coefficient is positive and significant." });
+    figureAnswer("The education coefficient is positive and significant.");
 
     renderTable();
 
     await waitFor(() =>
-      expect(screen.getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy(),
+      expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy(),
     );
-    fireEvent.click(screen.getByTestId("figure-ask-ai-button-coef_plot"));
+    clickByTestId("figure-ask-ai-button-coef_plot");
 
     await waitFor(() =>
-      expect(screen.getByTestId("figure-ask-ai-answer-coef_plot")).toBeTruthy(),
+      expect(getByTestId("figure-ask-ai-answer-coef_plot")).toBeTruthy(),
     );
-    expect(screen.getByTestId("figure-ask-ai-answer-coef_plot").textContent).toContain(
+    expect(getByTestId("figure-ask-ai-answer-coef_plot").textContent).toContain(
       "education coefficient",
     );
     // context fetched with (projectRoot, runId, artifactId); chart interpreted from numbers
@@ -864,30 +795,15 @@ describe("TableView", () => {
     // explanations were the one AI exchange that left no trace at all.
     localStorage.clear();
     const { loadAiActivity } = await import("../../aiActivity/aiActivityLog");
-    mockArtifacts.current = {
-      groups: [
-        {
-          artifact_type: "figure",
-          items: [
-            { artifact_id: "coef_plot", path: "figures/coef_plot.png", artifact_type: "figure", step: "viz", sha256: "a" },
-          ],
-        },
-      ],
-    } as unknown as ArtifactsResponse;
-    figureCtxMock.mockResolvedValue({
-      figure: { artifact_id: "coef_plot", chart_type: "coefficient plot" },
-      source: { artifact_id: "ols_1", kind: "model", preview_json: "{}" },
-      response_guardrails: {},
-    });
-    figureAskMock.mockResolvedValue({ text: "Positive and significant." });
+    figureAnswer("Positive and significant.");
 
     renderTable();
     await waitFor(() =>
-      expect(screen.getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy(),
+      expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy(),
     );
-    fireEvent.click(screen.getByTestId("figure-ask-ai-button-coef_plot"));
+    clickByTestId("figure-ask-ai-button-coef_plot");
     await waitFor(() =>
-      expect(screen.getByTestId("figure-ask-ai-answer-coef_plot")).toBeTruthy(),
+      expect(getByTestId("figure-ask-ai-answer-coef_plot")).toBeTruthy(),
     );
 
     const records = loadAiActivity("/tmp/demo");
@@ -905,30 +821,15 @@ describe("TableView", () => {
     // component state, so coming back showed an empty panel and the user had
     // to pay for the call again to see what they had already been told.
     localStorage.clear();
-    mockArtifacts.current = {
-      groups: [
-        {
-          artifact_type: "figure",
-          items: [
-            { artifact_id: "coef_plot", path: "figures/coef_plot.png", artifact_type: "figure", step: "viz", sha256: "a" },
-          ],
-        },
-      ],
-    } as unknown as ArtifactsResponse;
-    figureCtxMock.mockResolvedValue({
-      figure: { artifact_id: "coef_plot", chart_type: "coefficient plot" },
-      source: { artifact_id: "ols_1", kind: "model", preview_json: "{}" },
-      response_guardrails: {},
-    });
-    figureAskMock.mockResolvedValue({ text: "Remembered interpretation." });
+    figureAnswer("Remembered interpretation.");
 
     const first = renderTable();
     await waitFor(() =>
-      expect(screen.getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy(),
+      expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy(),
     );
-    fireEvent.click(screen.getByTestId("figure-ask-ai-button-coef_plot"));
+    clickByTestId("figure-ask-ai-button-coef_plot");
     await waitFor(() =>
-      expect(screen.getByTestId("figure-ask-ai-answer-coef_plot")).toBeTruthy(),
+      expect(getByTestId("figure-ask-ai-answer-coef_plot")).toBeTruthy(),
     );
     first.unmount();
 
@@ -936,7 +837,7 @@ describe("TableView", () => {
     renderTable();
 
     await waitFor(() =>
-      expect(screen.getByTestId("figure-ask-ai-answer-coef_plot").textContent).toContain(
+      expect(getByTestId("figure-ask-ai-answer-coef_plot").textContent).toContain(
         "Remembered interpretation",
       ),
     );
@@ -945,27 +846,12 @@ describe("TableView", () => {
   });
 
   it("renders Figure Ask AI Markdown instead of exposing marker syntax", async () => {
-    mockArtifacts.current = {
-      groups: [
-        {
-          artifact_type: "figure",
-          items: [
-            { artifact_id: "coef_plot", path: "figures/coef_plot.png", artifact_type: "figure", step: "viz", sha256: "a" },
-          ],
-        },
-      ],
-    } as unknown as ArtifactsResponse;
-    figureCtxMock.mockResolvedValue({
-      figure: { artifact_id: "coef_plot", chart_type: "coefficient plot" },
-      source: { artifact_id: "ols_1", kind: "model", preview_json: "{}" },
-      response_guardrails: {},
-    });
-    figureAskMock.mockResolvedValue({ text: "**Supported**\n\n- Review the interval." });
+    figureAnswer("**Supported**\n\n- Review the interval.");
 
     renderTable();
-    await waitFor(() => expect(screen.getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("figure-ask-ai-button-coef_plot"));
-    const answer = await screen.findByTestId("figure-ask-ai-answer-coef_plot");
+    await waitFor(() => expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy());
+    clickByTestId("figure-ask-ai-button-coef_plot");
+    const answer = await findByTestId("figure-ask-ai-answer-coef_plot");
     expect(answer.textContent).toContain("Supported");
     expect(answer.textContent).toContain("Review the interval.");
     expect(answer.textContent).not.toContain("**");
@@ -973,16 +859,6 @@ describe("TableView", () => {
 });
 
 describe("TableView — figure vision opt-in (G2 step 2)", () => {
-  const figureArtifacts = {
-    groups: [
-      {
-        artifact_type: "figure",
-        items: [
-          { artifact_id: "coef_plot", path: "figures/coef_plot.png", artifact_type: "figure", step: "viz", sha256: "a" },
-        ],
-      },
-    ],
-  } as unknown as ArtifactsResponse;
 
   beforeEach(() => {
     // sibling describe → the outer beforeEach does not run here; reset explicitly
@@ -994,20 +870,14 @@ describe("TableView — figure vision opt-in (G2 step 2)", () => {
     figureAskMock.mockReset();
     figureImageMock.mockReset();
     llmConfigMock.mockReset();
-    mockArtifacts.current = figureArtifacts;
-    figureCtxMock.mockResolvedValue({
-      figure: { artifact_id: "coef_plot", chart_type: "coefficient plot" },
-      source: { artifact_id: "ols_1", kind: "model", preview_json: "{}" },
-      response_guardrails: {},
-    });
-    figureAskMock.mockResolvedValue({ text: "interpretation" });
+    figureAnswer("interpretation");
   });
 
   it("hides the image opt-in when the model is not vision-capable", async () => {
     llmConfigMock.mockResolvedValue({ configured: true, supports_vision: false });
     renderTable();
-    await waitFor(() => expect(screen.getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy());
-    expect(screen.queryByTestId("figure-send-image-coef_plot")).toBeNull();
+    await waitFor(() => expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy());
+    expect(queryByTestId("figure-send-image-coef_plot")).toBeNull();
   });
 
   it("offers a default-off opt-in naming the provider when vision is available", async () => {
@@ -1018,15 +888,15 @@ describe("TableView — figure vision opt-in (G2 step 2)", () => {
       model: "vmodel",
     });
     renderTable();
-    await waitFor(() => expect(screen.getByTestId("figure-send-image-coef_plot")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("figure-send-image-coef_plot")).toBeTruthy());
 
-    const optIn = screen.getByTestId("figure-send-image-coef_plot");
+    const optIn = getByTestId("figure-send-image-coef_plot");
     expect(optIn.textContent).toContain("DeepSeek");
     expect(optIn.textContent).toContain("leaves your machine");
     expect(screen.getByRole("checkbox")).not.toBeChecked();
 
     // not opted in → no image travels
-    fireEvent.click(screen.getByTestId("figure-ask-ai-button-coef_plot"));
+    clickByTestId("figure-ask-ai-button-coef_plot");
     await waitFor(() => expect(figureAskMock).toHaveBeenCalled());
     expect(figureAskMock.mock.calls[0][2]).toBeUndefined();
     expect(figureImageMock).not.toHaveBeenCalled();
@@ -1041,10 +911,10 @@ describe("TableView — figure vision opt-in (G2 step 2)", () => {
     });
     figureImageMock.mockResolvedValue("data:image/png;base64,AAAA");
     renderTable();
-    await waitFor(() => expect(screen.getByTestId("figure-send-image-coef_plot")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("figure-send-image-coef_plot")).toBeTruthy());
 
     fireEvent.click(screen.getByRole("checkbox"));
-    fireEvent.click(screen.getByTestId("figure-ask-ai-button-coef_plot"));
+    clickByTestId("figure-ask-ai-button-coef_plot");
 
     await waitFor(() => expect(figureAskMock).toHaveBeenCalled());
     expect(figureImageMock).toHaveBeenCalled();

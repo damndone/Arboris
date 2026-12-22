@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+import ast
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -206,19 +207,15 @@ def test_closed_schema_honors_explicit_nullable_marker() -> None:
     assert not _schema_value_matches(None, {"type": "string"})
 
 
-def test_p5_contract_builders_follow_live_registry_injection(monkeypatch) -> None:
-    """Every P5 source projection must discover an injected live entry."""
+def test_the_live_capability_registry_follows_injected_source_registries(monkeypatch) -> None:
+    """Every capability source registry (test families, engine manifests) publishes an injected entry,
+    and a time-series model type without a typed adapter is refused rather than published."""
 
     import workbench.engine.capabilities as engine_capabilities
     import workbench.statistical_tests as statistical_tests
-    from workbench.agent import capability_contract
-    from workbench.agent import recipe_contracts
-    from workbench.agent.workflow_contracts import (
-        data_preparation_workflow_step_contracts,
-        prediction_workflow_step_contracts,
-        recipe_workflow_step_contracts,
-        selector_workflow_step_contracts,
-        statistical_workflow_step_contracts,
+    from workbench.agent.workflow_capability_registry import (
+        WorkflowCapabilityRegistryError,
+        declared_workflow_capability_ids,
     )
     from workbench.statistical_tests import TestFamilyContract
 
@@ -227,53 +224,80 @@ def test_p5_contract_builders_follow_live_registry_injection(monkeypatch) -> Non
         "injected_family",
         TestFamilyContract("injected.json", "Injected statistical family."),
     )
-    assert "test.injected_family" in statistical_workflow_step_contracts()
-
-    manifest = engine_capabilities.build_capabilities()
+    manifest = engine_capabilities.build_capabilities(bootstrap_packs=False)
     injected_manifest = {
         **manifest,
-        "prediction_models": [
-            *manifest["prediction_models"],
-            {
-                "key": "prediction_injected",
-                "description": "Injected prediction model.",
-            },
-        ],
-        "imputation_methods": [
-            *manifest["imputation_methods"],
-            {
-                "key": "imputation_injected",
-                "description": "Injected imputation method.",
-            },
-        ],
-        "sampling_methods": [
-            *manifest["sampling_methods"],
-            {"key": "sampling_injected", "label": "Injected sampler"},
-        ],
+        "prediction_models": [*manifest["prediction_models"],
+                              {"key": "prediction_injected", "description": "Injected prediction model."}],
+        "imputation_methods": [*manifest["imputation_methods"],
+                               {"key": "imputation_injected", "description": "Injected imputation method."}],
+        "sampling_methods": [*manifest["sampling_methods"], {"key": "sampling_injected", "label": "Injected sampler"}],
     }
-    monkeypatch.setattr(
-        engine_capabilities,
-        "build_capabilities",
-        lambda **_kwargs: injected_manifest,
-    )
-    assert "prediction.prediction_injected" in prediction_workflow_step_contracts()
-    preparation = data_preparation_workflow_step_contracts()
-    assert "imputation.imputation_injected" in preparation
-    assert "resample.sampling_injected" in preparation
+    monkeypatch.setattr(engine_capabilities, "build_capabilities", lambda **_kwargs: injected_manifest)
+    declared = set(declared_workflow_capability_ids())
+    assert {"test.injected_family", "prediction.prediction_injected", "imputation.imputation_injected",
+            "resample.sampling_injected"} <= declared
 
-    existing_recipe = recipe_contracts.RECIPE_CONTRACTS["time_series.ets"]
-    monkeypatch.setattr(
-        recipe_contracts,
-        "RECIPE_CONTRACTS",
-        {
-            **dict(recipe_contracts.RECIPE_CONTRACTS),
-            "time_series.injected": replace(
-                existing_recipe,
-                recipe_id="time_series.injected",
-            ),
-        },
-    )
-    assert "model.time_series.injected" in recipe_workflow_step_contracts()
+    without_adapter = {**injected_manifest,
+                       "model_types": [*manifest["model_types"], {"key": "time_series.injected"}]}
+    monkeypatch.setattr(engine_capabilities, "build_capabilities", lambda **_kwargs: without_adapter)
+    with pytest.raises(WorkflowCapabilityRegistryError, match="time_series.injected has no declared generic workflow adapter"):
+        declared_workflow_capability_ids()
 
-    monkeypatch.setattr(capability_contract, "MODEL_TYPE_SELECTORS", frozenset({"auto", "injected"}))
-    assert "model.injected" in selector_workflow_step_contracts()
+_RUNTIME = Path(__file__).resolve().parents[1] / "backend/workbench/services/workflow_runtime.py"
+
+
+def _executed_dispatchers() -> set[str]:
+    from workbench.agent import workflow_runtime
+
+    return _dispatch_conditions(ast.parse(_RUNTIME.read_text(encoding="utf-8")), vars(workflow_runtime))
+
+
+def _dispatch_conditions(tree, namespace):
+    keys: set[str] = set()
+    for node in ast.walk(tree):
+        if (not isinstance(node, ast.Compare) or len(node.ops) != 1 or not isinstance(node.left, ast.Name)
+                or node.left.id != "dispatcher_key"):
+            continue
+        target = node.comparators[0]
+        if isinstance(node.ops[0], ast.Eq):
+            operands = [target]
+        elif isinstance(node.ops[0], ast.In) and isinstance(target, (ast.List, ast.Tuple, ast.Set)):
+            operands = target.elts
+        else:
+            continue
+        for value in operands:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                keys.add(value.value)
+            elif isinstance(value, ast.Name) and value.id.isupper() and isinstance(namespace.get(value.id), str):
+                keys.add(namespace[value.id])
+    return keys
+
+
+def test_dispatch_scan_only_accepts_actual_positive_branches():
+    tree = ast.parse("""
+if dispatcher_key == DECLARED or dispatcher_key in {'local', OTHER}: pass
+if dispatcher_key != 'opposite' or dispatcher_key == missing('unused'): pass
+if other == DECLARED_BUT_UNUSED: pass
+""")
+    keys = _dispatch_conditions(tree, dict(DECLARED="listed", OTHER="second", DECLARED_BUT_UNUSED="absent"))
+    assert keys == {"listed", "second", "local"}, "Check dispatcher operands and resolve live named declarations"
+
+
+def test_every_registered_step_dispatcher_has_an_executor_branch():
+    """Steps declared from engine manifests were once registered with their own dispatchers and then
+    overwritten by the typed workflow capability registry, which left five executors unreachable for four
+    months. A capability that loses its adapter now fails here, before an approved workflow is refused at
+    execution time."""
+    from workbench.agent.workflow_contract_parts.registry import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    executed = _executed_dispatchers()
+    missing = {operation_id: contract.dispatcher_key for operation_id, contract in WORKFLOW_STEP_SPEC_CONTRACTS.items()
+               if contract.dispatcher_key not in executed}
+    assert missing == {}, "give each step a dispatcher workflow_runtime executes, usually a workflow capability adapter"
+
+
+def test_the_branch_scan_sees_the_dispatchers_it_must():
+    executed = _executed_dispatchers()
+    assert {"workbench.agent.workflow_runtime.workflow_capability", "workbench.services.genesis",
+            "workbench.agent.workflow_runtime.iv_ar", "workbench.agent.workflow_runtime.iv_first_stage"} <= executed

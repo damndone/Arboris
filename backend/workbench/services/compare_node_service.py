@@ -16,7 +16,7 @@ from typing import Any
 from ..analysis_loop.time_series_compare import (
     build_arma_garch_compare_packet,
     build_arma_garch_compare_presentation,
-    read_time_series_artifacts,
+    read_time_series_comparison,
 )
 from ..artifacts import read_json
 from ..lineage.compare_nodes import (
@@ -30,7 +30,6 @@ from ..lineage.compare_nodes import (
 from ..lineage.family import scan_family
 from ..lineage.headset import forest_node_key
 from ..lineage.node_index import NODE_INDEX_FILENAME
-from ..lineage.run_inputs import read_run_inputs
 from ..predictive_research.consumer_projection import (
     read_prediction_evidence_from_run_root,
 )
@@ -50,7 +49,9 @@ _PREDICTION_ARTIFACT_TYPES = {
 
 def _resolve_endpoint(runs_dir: Path, run_id: str, node_id: str) -> CompareEndpoint:
     run_root = runs_dir / run_id
-    if not run_root.is_dir():
+    from .pinned_run_directory import valid_project_run_id
+
+    if not valid_project_run_id(run_id) or runs_dir.is_symlink() or run_root.is_symlink() or not run_root.is_dir():
         raise CompareNodeError(
             "COMPARE_RUN_NOT_FOUND",
             f"run {run_id} does not exist in this project",
@@ -104,13 +105,6 @@ def _pack_id(runs_dir: Path, run_id: str) -> str | None:
         if routing.get(key) == ARMA_GARCH_PACK_ID:
             return ARMA_GARCH_PACK_ID
     return None
-
-
-def _source_run_id(runs_dir: Path, run_id: str) -> str | None:
-    try:
-        return read_run_inputs(runs_dir / run_id).get("rerun_of")
-    except (FileNotFoundError, OSError, TypeError, ValueError):
-        return None
 
 
 def _prediction_projection_for_compare(
@@ -226,14 +220,20 @@ def _build_packet(
             "a durable comparison is only available between two ARMA-GARCH runs",
             evidence={"left_run_id": left.run_id, "right_run_id": right.run_id},
         )
-    left_artifacts, _ = read_time_series_artifacts(runs_dir / left.run_id)
-    right_artifacts, _ = read_time_series_artifacts(runs_dir / right.run_id)
+    try:
+        left_artifacts, _ = read_time_series_comparison(runs_dir / left.run_id)
+        right_artifacts, source_id = read_time_series_comparison(runs_dir / right.run_id)
+    except ValueError as exc:
+        raise CompareNodeError(
+            "COMPARE_EVIDENCE_INVALID", "Review the registered results and the source of each run before comparing.",
+            evidence={"left_run_id": left.run_id, "right_run_id": right.run_id},
+        ) from exc
     packet = build_arma_garch_compare_packet(
         source_run_id=left.run_id,
         child_run_id=right.run_id,
         source_artifacts=left_artifacts,
         child_artifacts=right_artifacts,
-        child_source_run_id=_source_run_id(runs_dir, right.run_id),
+        child_source_run_id=source_id,
         relation=relation,
     )
     payload = packet.to_dict()

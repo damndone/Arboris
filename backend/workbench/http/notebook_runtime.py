@@ -1,5 +1,5 @@
 """HTTP-owned Notebook runtime assembly shared by Agent and Notebook routes."""
-from ..agent.notebook import NotebookService
+from ..notebook import NotebookService
 from ..capability_factory.notebook_catalog import CapabilityBindingCatalog
 from ..capability_factory.notebook_bridge import AuthorizedCapabilityExecutionGateway
 from ..api_errors import WorkbenchAPIError

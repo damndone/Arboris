@@ -1,4 +1,4 @@
-import { apiUrl, readResponse } from "../api";
+import { apiUrl, readResponse, jsonInit } from "../api";
 import type {
   LlmConfigInfo,
   LlmProvider,
@@ -7,8 +7,6 @@ import type {
   ModelsDiscoveryResult,
   ProviderUpsertInput,
 } from "./llmTypes";
-
-const jsonHeaders = { "Content-Type": "application/json" };
 
 function providerPath(providerId: string, suffix = ""): string {
   return `/llm/providers/${encodeURIComponent(providerId)}${suffix}`;
@@ -33,29 +31,25 @@ async function readLlmResponse<T>(
   return readResponse<T>(response);
 }
 
-export function fetchLlmProviders(): Promise<LlmProvidersResponse> {
-  return readLlmResponse<LlmProvidersResponse>("/llm/providers");
+export async function fetchLlmProviders(): Promise<LlmProvidersResponse> {
+  const result = await readLlmResponse<LlmProvidersResponse>("/llm/providers");
+  if (!Array.isArray(result?.providers) || result.providers.some(p =>
+    typeof p?.id !== "string" || !Array.isArray(p.models) || p.models.some(m => typeof m?.request_model !== "string")
+  )) throw new Error("Invalid provider list");
+  return result;
 }
 
 export function createLlmProvider(
   input: ProviderUpsertInput,
 ): Promise<LlmProvider> {
-  return readLlmResponse<LlmProvider>("/llm/providers", {
-    method: "POST",
-    headers: jsonHeaders,
-    body: JSON.stringify(sanitizedUpsertInput(input)),
-  });
+  return readLlmResponse<LlmProvider>("/llm/providers", jsonInit("POST", sanitizedUpsertInput(input)));
 }
 
 export function updateLlmProvider(
   providerId: string,
   input: ProviderUpsertInput,
 ): Promise<LlmProvider> {
-  return readLlmResponse<LlmProvider>(providerPath(providerId), {
-    method: "PUT",
-    headers: jsonHeaders,
-    body: JSON.stringify(sanitizedUpsertInput(input)),
-  });
+  return readLlmResponse<LlmProvider>(providerPath(providerId), jsonInit("PUT", sanitizedUpsertInput(input)));
 }
 
 /** Read the provider's model list and update what it reports about the configured models. */
@@ -85,9 +79,7 @@ export function refreshLlmProviderModels(
 }
 
 export function discoverLlmProviderModels(input: ModelsDiscoveryInput): Promise<ModelsDiscoveryResult> {
-  return readLlmResponse<ModelsDiscoveryResult>("/llm/providers/models/discover", {
-    method: "POST", headers: jsonHeaders, body: JSON.stringify(input),
-  });
+  return readLlmResponse<ModelsDiscoveryResult>("/llm/providers/models/discover", jsonInit("POST", input));
 }
 
 export function probeLlmProvider(providerId: string): Promise<LlmProvider> {

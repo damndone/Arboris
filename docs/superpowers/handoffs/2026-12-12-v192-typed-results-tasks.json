@@ -1,0 +1,142 @@
+{
+ "handoff_id": "2026-12-12-v192-typed-results",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-typed-results.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "Z1",
+   "title": "Use shared typed record assembly for survival and volatility outputs and avoid repeated transform fits",
+   "priority": "P0",
+   "lane": "Z1",
+   "allowed_paths": [
+    "backend/workbench/engine/packs/arma_garch/input.py",
+    "backend/workbench/engine/packs/arma_garch/runner.py",
+    "backend/workbench/engine/packs/arma_garch/transforms.py",
+    "backend/workbench/engine/packs/v186_model_families/runtime.py",
+    "backend/workbench/native_io.py",
+    "native/io_writers/io_writers.cpp",
+    "tests/test_v192_data_native_column_records.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check f8ba6b61 HEAD -- native/io_writers backend/workbench/engine/packs/arma_garch && test -s tests/test_v192_data_native_column_records.py"
+    }
+   ]
+  },
+  {
+   "id": "Z2",
+   "title": "Validate study counts before materialization and preserve bound identifiers through the shared operation adapter",
+   "priority": "P0",
+   "lane": "Z2",
+   "allowed_paths": [
+    "backend/workbench/agent/p7_pack_adapters/models.py",
+    "backend/workbench/engine/packs/meta_analysis/rows.py",
+    "tests/test_p7_adoption_calls.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check f8ba6b61 HEAD -- backend/workbench/agent/p7_pack_adapters/models.py backend/workbench/engine/packs/meta_analysis/rows.py"
+    }
+   ]
+  },
+  {
+   "id": "Z3",
+   "title": "Collect ordered and nominal probabilities by declared outcome column while preserving the public base order",
+   "priority": "P0",
+   "lane": "Z3",
+   "allowed_paths": [
+    "backend/workbench/engine/packs/v186_model_families/runtime.py",
+    "tests/test_v192_data_native_column_records.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check f8ba6b61 HEAD -- backend/workbench/engine/packs/v186_model_families/runtime.py"
+    }
+   ]
+  },
+  {
+   "id": "Z4",
+   "title": "Record reference and full output compatibility, resource limits and remaining risks",
+   "priority": "P0",
+   "lane": "Z4",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-typed-results.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-typed-results.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Z1": {
+   "status": "done",
+   "commits": [
+    "af743b77"
+   ]
+  },
+  "Z2": {
+   "status": "done",
+   "commits": [
+    "2530a244"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_p7_adoption_calls.py",
+     "reason": "Verify exact adjacent integer identifiers, real duplicates, missing IDs and the existing study bound through the registered operation."
+    }
+   ]
+  },
+  "Z3": {
+   "status": "done",
+   "commits": [
+    "fc3ea59c"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_data_native_column_records.py",
+     "reason": "Check probability column sharing and order, nulls and signed zeros without changing any existing reference check."
+    }
+   ]
+  },
+  "Z4": {
+   "status": "done",
+   "commits": [
+    "7c7a852a"
+   ]
+  }
+ },
+ "baseline": "f8ba6b61a0b40856ef40535558ce2a2ec32ee4fa"
+}

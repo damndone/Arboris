@@ -47,7 +47,7 @@ def test_auto_mode_runs_a_planned_derive_step_and_records_the_plan_as_authority(
     fixture = _Fixture(tmp_path)
     seen = _with_authority_runner(fixture)
     fixture.orchestrator.execution_mode = "auto"
-    fixture.orchestrator.plan_scope = {"in_plan": True, "allowed_classes": ["analyze", "derive"]}
+    _approved_explore(fixture, allowed_classes=("analyze", "derive"), operation_id="data.recode")
     receipt = fixture.propose([_recode()])
     assert receipt["executed"] is True, receipt
     assert receipt["authorized_by"] == "approved_plan" and seen == ["approved_plan"]
@@ -61,8 +61,11 @@ def test_auto_mode_asks_outside_the_plan(tmp_path: Path) -> None:
     fixture.orchestrator.execution_mode = "auto"
     fixture.orchestrator.plan_scope = {"in_plan": True, "allowed_classes": ["analyze"]}
     assert fixture.propose([_recode()])["requires_confirmation"] is True
+    fixture.orchestrator.plan_scope = {"in_plan": True, "allowed_classes": ["analyze", "derive"]}
+    assert fixture.propose([_recode()])["requires_confirmation"] is True
     fixture.orchestrator.plan_scope = None
     assert fixture.propose([_recode()])["requires_confirmation"] is True
+    assert not fixture.orchestrator.operation_store.list_records()
 
 
 def test_auto_plan_stops_when_its_registered_source_changes(tmp_path):

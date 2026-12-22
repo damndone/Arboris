@@ -85,6 +85,64 @@ def test_waiter_observes_shared_stop_without_reservation_or_retry(tmp_path):
     assert not json.loads((tmp_path / 'serial.json').read_text())['starts']
 
 
+@pytest.mark.parametrize("cause", ["stop", "unknown"])
+def test_other_lane_stops_even_after_acquiring_a_lease_and_entering_pacing(tmp_path, monkeypatch, cause):
+    from agent_eval import nvidia_serial
+
+    monkeypatch.setenv("WORKBENCH_EVAL_SHARED_PACE", str(tmp_path / "pace"))
+    cls = serial_type()
+    active, queued = cls(tmp_path / "a.json"), cls(tmp_path / "b.json")
+    asyncio.run(active.acquire())
+    asyncio.run(queued.acquire())
+    active.record_start(reservation="first", round_ledger="a", request_sha256="first")
+    nvidia_serial.shared_pace().hold_after_429()
+    clock = [time.time()]
+    monkeypatch.setattr(nvidia_serial.time, "time", lambda: clock[0])
+
+    def during_wait(seconds):
+        if active.held:
+            if cause == "stop":
+                active.stop("Connection failed")
+            active.release(preserve_unknown=cause == "unknown")
+        clock[0] += seconds
+
+    monkeypatch.setattr(nvidia_serial.time, "sleep", during_wait)
+    try:
+        with pytest.raises(budget.BudgetStop, match="shared"):
+            queued.record_start(reservation="second", round_ledger="b", request_sha256="second")
+    finally:
+        queued.release()
+    assert not queued.state["starts"], "A shared halt must prevent registration by an already queued lane"
+    assert len(active.state["starts"]) == 1
+    if cause == "unknown":
+        assert active.state["active"]["outcome"] == "unknown; retained"
+    with pytest.raises(budget.BudgetStop):
+        asyncio.run(cls(tmp_path / "c.json").acquire())
+    monkeypatch.setenv("WORKBENCH_EVAL_SHARED_PACE", str(tmp_path / "independent"))
+    independent = cls(tmp_path / "other.json")
+    asyncio.run(independent.acquire())
+    independent.release()
+
+
+def test_shared_pace_uses_actual_registration_after_a_longer_lane_wait(tmp_path, monkeypatch):
+    from agent_eval import nvidia_serial
+
+    clock = [1000.0]
+    monkeypatch.setattr(nvidia_serial.time, "time", lambda: clock[0])
+    monkeypatch.setattr(nvidia_serial.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setenv("WORKBENCH_EVAL_SHARED_PACE", str(tmp_path / "pace"))
+    starts = []
+    for name in ("a", "a", "b"):
+        lane = serial_type()(tmp_path / f"{name}.json")
+        asyncio.run(lane.acquire())
+        try:
+            lane.record_start(reservation=str(len(starts)), round_ledger=name, request_sha256="same")
+            starts.append(lane.state["starts"][-1]["at"])
+        finally:
+            lane.release()
+    assert [round(s - starts[0], 6) for s in starts] == [0, 2, 3.6], "Pace actual starts, not queued reservations"
+
+
 def test_orphaned_serial_owner_cannot_be_claimed_as_success(tmp_path):
     cls = serial_type()
     old = cls(tmp_path / 'serial.json')
@@ -196,6 +254,9 @@ def test_serial_lease_is_retained_through_the_original_retry_ticket(tmp_path, mo
     assert g.overload_recovery.state['retries'] == 1
     assert len(g.state['accepted_unknown_requests']) == 1
     assert len(g.serial_coordinator.state['starts']) == 2
+    first, second = g.serial_coordinator.state["starts"]
+    assert first["queue_s"] == g.serial_queue_wait_s and second["queue_s"] == 0
+    assert first["pace_s"] >= 0 and second["pace_s"] >= 0
 
 
 def test_shared_pace_spaces_starts_across_lanes_and_a_429_holds_them_back(tmp_path, monkeypatch):
@@ -222,32 +283,111 @@ def test_shared_pace_spaces_starts_across_lanes_and_a_429_holds_them_back(tmp_pa
     assert clock[0] == before + 30.0
 
 
-def test_a_recovery_wait_does_not_trip_the_adapter_idle_clock(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+def test_a_recovery_wait_longer_than_the_adapter_idle_clock_completes(tmp_path, monkeypatch):
+    """qr55-ask-07d2913fa: the overload wait ran inside the adapter's per-request clock, which cancelled the sixth
+    wait of a chain and stopped four tasks. The wait now runs outside the adapter: a wait longer than the clock
+    completes, the clock keeps the product's bound, and the retry sends the original payload."""
+    from tests.test_agent_eval_nvidia_recovery import OVERLOAD, SUCCESS, setup_recovery
     from workbench.agent.model import ModelRequest, OpenAICompatibleModelAdapter
     from workbench.llm.config import LLMConfig
-    seen = []
+    real_sleep = asyncio.sleep
+    g, calls, waits, _ = setup_recovery(tmp_path, monkeypatch, [OVERLOAD, OVERLOAD, SUCCESS])
+    ledger_wait = asyncio.sleep
 
-    async def provider(adapter, request):
-        seen.append(adapter.idle_timeout_s)
-        yield {'type': 'done'}
+    async def wall_wait(seconds):
+        await ledger_wait(seconds)
+        await real_sleep(0.3)
+
+    monkeypatch.setattr(asyncio, 'sleep', wall_wait)
+
+    async def scenario():
+        with provider_tape(tmp_path / 'tape.jsonl', budget=g):
+            adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url=BASE, api_key='offline', model=MODEL,
+                provider_id='nvidia-nemotron-free'), idle_timeout_s=0.1)
+            events = [e async for e in adapter.stream(ModelRequest(messages=[{'role': 'user', 'content': 'offline'}]))]
+        return adapter, events
+
+    adapter, events = asyncio.run(scenario())
+    assert events[-1].type == 'done' and len(calls) == 3 and len(set(calls)) == 1
+    assert waits == list(budget.RETRY_DELAYS_S[:2]) and adapter.idle_timeout_s == 0.1
+    assert not g.stopped and not g.overload_recovery.stopped and g.overload_recovery.state['retries'] == 2
+
+
+def _harness_gate(**extra):
+    from types import SimpleNamespace
+    log = {'stops': [], 'waits': [], 'slots': 0, 'released': 0}
+
+    async def wait_for_retry(retry):
+        log['waits'].append(retry.delay_s)
 
     async def slot(abort_event=None):
-        return None
+        log['slots'] += 1
+
+    def release():
+        log['released'] += 1
+
+    fields = dict(overload_recovery=object(), serial_coordinator=None, stop=log['stops'].append,
+                  wait_for_retry=wait_for_retry, wait_for_request_slot=slot, close_request_slot=release)
+    gate = SimpleNamespace(**{**fields, **extra})
+    return gate, log
+
+
+def _scripted_adapter(monkeypatch, attempts):
+    from workbench.agent.model import OpenAICompatibleModelAdapter
+    entered = []
+
+    async def provider(adapter, request):
+        script = attempts[len(entered)]
+        entered.append(True)
+        for step in script:
+            if isinstance(step, BaseException):
+                raise step
+            yield step
 
     monkeypatch.setattr(OpenAICompatibleModelAdapter, 'stream', provider)
-    config = LLMConfig(base_url=BASE, api_key='offline', model=MODEL, timeout_s=300, provider_id='nvidia-nemotron-free')
-    for recovery, expected in ((object(), 300 + sum(budget.RETRY_DELAYS_S)), (None, 300)):
-        gate = SimpleNamespace(serial_coordinator=object(), overload_recovery=recovery, wait_for_request_slot=slot, close_request_slot=lambda: None)
-        async def scenario():
-            with provider_tape(tmp_path / 'tape.jsonl', budget=gate):
-                adapter = OpenAICompatibleModelAdapter(config)
-                for _ in range(2):  # never grows turn after turn
-                    async for _event in adapter.stream(ModelRequest(messages=[{'role': 'user', 'content': 'offline'}])):
-                        pass
-            return adapter
-        asyncio.run(scenario())
-        assert seen[-2:] == [expected, expected]
+    return entered
+
+
+def _consume(tmp_path, gate):
+    from workbench.agent.model import ModelRequest, OpenAICompatibleModelAdapter
+    from workbench.llm.config import LLMConfig
+
+    async def scenario():
+        with provider_tape(tmp_path / 'tape.jsonl', budget=gate):
+            adapter = OpenAICompatibleModelAdapter(LLMConfig(base_url=BASE, api_key='offline', model=MODEL,
+                provider_id='nvidia-nemotron-free'))
+            return [e async for e in adapter.stream(ModelRequest(messages=[{'role': 'user', 'content': 'offline'}]))]
+
+    return asyncio.run(scenario())
+
+
+def test_a_retry_re_enters_the_adapter_once_per_wait_and_reports_activity_once(tmp_path, monkeypatch):
+    from workbench.agent.model import ModelStreamEvent
+    activity = ModelStreamEvent(type='activity', request_id='r')
+    done = ModelStreamEvent(type='done', request_id='r', finish_reason='stop')
+    entered = _scripted_adapter(monkeypatch, [[activity, budget.NvidiaOverloadRetry('t1', 20)],
+                                              [activity, budget.NvidiaOverloadRetry('t2', 40)],
+                                              [activity, ModelStreamEvent.text_delta('r', 'answer'), done]])
+    gate, log = _harness_gate(serial_coordinator=object())
+
+    events = _consume(tmp_path, gate)
+
+    assert len(entered) == 3 and log['waits'] == [20, 40]
+    assert [e.type for e in events] == ['activity', 'text_delta', 'done']
+    assert log['slots'] == 1 and log['released'] == 1 and log['stops'] == []
+
+
+def test_a_retry_after_public_output_stops_and_replays_nothing(tmp_path, monkeypatch):
+    from workbench.agent.model import ModelStreamEvent
+    entered = _scripted_adapter(monkeypatch, [[ModelStreamEvent.text_delta('r', 'partial'),
+                                               budget.NvidiaOverloadRetry('t1', 20)]])
+    gate, log = _harness_gate()
+
+    with pytest.raises(budget.BudgetStop):
+        _consume(tmp_path, gate)
+
+    assert len(entered) == 1 and log['waits'] == [] and len(log['stops']) == 1
+    assert 'after public output' in log['stops'][0]
 
 
 def test_a_round_may_pace_its_starts_slower_but_never_faster(tmp_path, monkeypatch):

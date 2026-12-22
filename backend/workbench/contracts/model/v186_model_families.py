@@ -12,11 +12,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from ..common.envelope import ContractError, require_exact_keys
+from .result_versions import LEGACY_FAST, VERSIONS_KEY, ResultVersionError, ResultVersions
 from .survival import SurvivalEvidenceContract
 from .validation_levels import (
-    INTERNAL_ONLY,
-    NOT_VERIFIED,
-    VALIDATION_LEVELS,
     ExternalOracle,
     check_validation,
 )
@@ -139,6 +137,25 @@ def _require_identity(
         raise ContractError(str(exc)) from exc
 
 
+def _require_result_keys(value: Mapping[str, Any], required: set[str], name: str) -> None:
+    has_versions = isinstance(value, Mapping) and VERSIONS_KEY in value
+    require_exact_keys(value, required | {VERSIONS_KEY} if has_versions else required, name)
+    if has_versions and value[VERSIONS_KEY] is None:
+        raise ContractError(f"{name}.{VERSIONS_KEY} must be an object")
+
+
+def _version_fields(versions: Mapping[str, str] | None) -> dict[str, Any]:
+    if versions is None:
+        return {}
+    try:
+        selection = ResultVersions.from_dict(versions)
+    except ResultVersionError as error:
+        raise ContractError(str(error)) from error
+    if selection.used == LEGACY_FAST:
+        raise ContractError("The legacy fast numerical engine applies only to IV 2SLS.")
+    return {VERSIONS_KEY: selection.as_dict()}
+
+
 def _require_common(
     value: Mapping[str, Any],
     *,
@@ -182,6 +199,7 @@ class OrdinalResultContract:
     marginal_effects: list[Mapping[str, Any]]
     diagnostic_artifacts: list[str]
     validation: Mapping[str, str]
+    estimation_engine_versions: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         _require_common(
@@ -222,11 +240,12 @@ class OrdinalResultContract:
             "marginal_effects": list(self.marginal_effects),
             "diagnostic_artifacts": list(self.diagnostic_artifacts),
             "validation": dict(self.validation),
+            **_version_fields(self.estimation_engine_versions),
         }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "OrdinalResultContract":
-        require_exact_keys(
+        _require_result_keys(
             value,
             {
                 "contract", "schema_version", "model_id", "model_type", "engine", "nobs",
@@ -296,6 +315,7 @@ class MultinomialResultContract:
     marginal_effects: list[Mapping[str, Any]]
     diagnostic_artifacts: list[str]
     validation: Mapping[str, str]
+    estimation_engine_versions: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         _require_common(
@@ -339,11 +359,12 @@ class MultinomialResultContract:
             "marginal_effects": list(self.marginal_effects),
             "diagnostic_artifacts": list(self.diagnostic_artifacts),
             "validation": dict(self.validation),
+            **_version_fields(self.estimation_engine_versions),
         }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "MultinomialResultContract":
-        require_exact_keys(
+        _require_result_keys(
             value,
             {
                 "contract", "schema_version", "model_id", "model_type", "engine", "nobs",
@@ -373,6 +394,7 @@ class QuantileRegressionResultContract:
     bootstrap: Mapping[str, Any]
     cross_quantile_comparisons: list[Mapping[str, Any]]
     validation: Mapping[str, str]
+    estimation_engine_versions: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         _require_common(
@@ -416,11 +438,12 @@ class QuantileRegressionResultContract:
             "bootstrap": dict(self.bootstrap),
             "cross_quantile_comparisons": list(self.cross_quantile_comparisons),
             "validation": dict(self.validation),
+            **_version_fields(self.estimation_engine_versions),
         }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "QuantileRegressionResultContract":
-        require_exact_keys(
+        _require_result_keys(
             value,
             {
                 "contract", "schema_version", "model_id", "model_type", "engine", "nobs",

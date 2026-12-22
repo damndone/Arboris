@@ -5,6 +5,16 @@ import { buildTurns, chapterTitle, duration, messageTime } from "./turns";
 const at = (seconds: number) => new Date(Date.UTC(2026, 9, 14, 9, 0, seconds)).toISOString();
 
 describe("a conversation as turns", () => {
+  test("ending an unfinished turn later does not add the wait to its duration", () => {
+    const [turn] = buildTurns([
+      m({ entry_id: "u1", role: "user", content: "q1", at: at(0) }),
+      m({ entry_id: "t1", role: "tool", content: "{}", at: at(40) }),
+      m({ entry_id: "e1", role: "assistant", content: "", stop_reason: "error", error: "turn_ended_mid_step", at: new Date(Date.UTC(2026, 9, 14, 11, 0, 0)).toISOString() }),
+    ]);
+    expect(turn.seconds).toBe(40);
+    expect(turn.responses.map((reply) => reply.entry_id)).toEqual(["e1"]);
+  });
+
   test("a summary of the earlier conversation is a turn of its own", () => {
     const summary = m({
       entry_id: "c1", role: "summary", content: "## Analyses and results",
@@ -38,6 +48,14 @@ describe("a conversation as turns", () => {
     expect(turn.drafts.map((draft) => draft.entry_id)).toEqual(["d1"]);
     expect(turn.responses.map((response) => response.entry_id)).toEqual(["r1"]);
     expect(turn.seconds).toBe(12);
+  });
+
+  test("keeps the expandable activity without printing the reply twice", () => {
+    const step = m({ entry_id: "step", role: "assistant", content: "Answer.", reasoning: "Checking.", stop_reason: "tool_calls" });
+    const [turn] = buildTurns([step, m({ entry_id: "answer", role: "assistant", content: "Answer.", stop_reason: "stop" })]);
+    expect(turn.steps).toEqual([{ ...step, content: "" }]);
+    expect(turn.responses[0].content).toBe("Answer.");
+    expect(step.content).toBe("Answer.");
   });
 
   test("a draft the rewrite kept word for word is not shown twice", () => {

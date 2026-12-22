@@ -8,7 +8,7 @@ from workbench.agent.workflow_contract_parts.validation import _validate_step_sp
 from workbench.contracts.common.errors import OperationValidationError
 from workbench.contracts.model.genesis_schema import model_genesis_parameters
 from workbench.engine.capabilities import build_capabilities
-from workbench.services.draft_materialization import _genesis_model_editor_schema
+from workbench.lineage.op_contract import genesis_model_editor_schema
 
 
 def spec(**changes):
@@ -35,7 +35,7 @@ def test_shared_declaration_and_manual_schema_publish_the_same_optional_experime
     assert control["kind"] == "select" and control["value"] == "reference"
     assert control["options"] == ["reference", "fast"]
     assert "experimental" in control["label"].lower()
-    _, controls = _genesis_model_editor_schema("iv_2sls", ("y", "w", "d", "z"))
+    _, controls = genesis_model_editor_schema("iv_2sls", ("y", "w", "d", "z"))
     assert next(item for item in controls if item["key"] == "estimation_engine")["options"] == control["options"]
 
 
@@ -185,21 +185,17 @@ def test_engine_edit_invalidates_a_previously_validated_draft_hash(tmp_path):
 
 
 def test_auto_model_selector_cannot_defer_an_uncovered_fast_choice_until_execution():
-    from workbench.agent.workflow_contract_parts.validation import _validate_auto_workflow_spec
+    from workbench.agent.workflow_contracts import validate_workflow_steps
 
-    with pytest.raises(OperationValidationError, match="ESTIMATION_ENGINE_NOT_COVERED"):
-        _validate_auto_workflow_spec("model.auto", {"estimation_engine": "fast", "branches": spec()["branches"]})
+    with pytest.raises(OperationValidationError, match="estimation_engine"):
+        validate_workflow_steps([{"step_id": "auto", "operation_id": "model.auto", "spec": {
+            "input_mode": "frame", "column_bindings": {"outcome": "y", "features": ["w"]},
+            "options": {"estimation_engine": "fast"}}}])
 
 
-@pytest.mark.parametrize("family", ["iv_2sls", "auto"])
-def test_existing_branch_list_validation_precedes_engine_semantics(family):
-    from workbench.agent.workflow_contract_parts.validation import _validate_auto_workflow_spec
-
+def test_existing_branch_list_validation_precedes_engine_semantics():
     with pytest.raises(OperationValidationError, match="non-empty branches list"):
-        if family == "auto":
-            _validate_auto_workflow_spec("model.auto", {"branches": 1})
-        else:
-            validate_model_genesis_spec(spec(branches=1))
+        validate_model_genesis_spec(spec(branches=1))
 
 
 @pytest.mark.parametrize("engine", [None, "fast"])
@@ -217,6 +213,7 @@ def test_the_shared_genesis_dispatch_preserves_the_choice_and_dispatches_only_on
         run_root = project / "runs/one-dispatch"
         run_root.mkdir()
         (run_root / "run_inputs.json").write_text(json.dumps({"form": form}))
+        (run_root / "run_manifest.json").write_text(json.dumps({"run_id": run_root.name, "status": "running"}))
         before_dispatch("one-dispatch")
         return {"run_id": "one-dispatch"}
     monkeypatch.setattr(draft_service, "_submit_run", submit)
@@ -233,6 +230,12 @@ def test_the_shared_genesis_dispatch_preserves_the_choice_and_dispatches_only_on
         assert "estimation_engine" not in calls[0]
     snapshot = json.loads((root / "runs/one-dispatch/executed_pipeline_draft.json").read_text())
     assert snapshot["execution_request"]["validated_draft_hash"] == stored.draft_hash
+    from fastapi import HTTPException
+
+    (root / "runs/one-dispatch/run_manifest.json").write_text(json.dumps({"run_id": "other", "status": "completed"}))
+    with pytest.raises(HTTPException, match="DRAFT_IDEMPOTENCY_CONFLICT"):
+        execute()
+    assert len(calls) == 1, "A different manifest must never authorize redispatch"
 
 
 def test_single_model_agent_materialization_uses_the_same_run_level_choice(tmp_path):

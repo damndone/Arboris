@@ -2,16 +2,14 @@
 from __future__ import annotations
 import json
 import re
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Iterable
-from ..lineage.run_inputs import read_run_inputs
+from ..services.rerun_service import RerunService, RerunServiceError, RerunSource, RerunSubmissionRequest
 from ..api_errors import WorkbenchAPIError
-from .chains import ChainStore
+from ..services.operation_service import ProposalLifecycle
 from . import operation_requests
 from .operation_requests import OperationRequest, OperationReceipt
-from .operations import OperationRecord
-from .proposals import ProposalDecision, ProposalInvocation, ProposalRevision, ProposalStaleError
+from .proposals import ProposalInvocation, ProposalRevision
 from .proposal_text import bounded_audit_content
 from .tools import ToolVisibleError
 from .operation_handlers.proposal_arguments import _overrides_from_proposal_changes, _require_editable_rerun_target
@@ -23,7 +21,7 @@ def _letters(text: str) -> str:
     return re.sub(r"[^0-9a-z]+", "", text.lower())
 
 
-class OrchestrationProposals:
+class OrchestrationProposals(ProposalLifecycle):
     def _operation_chain(self, session_id: str, target: dict[str, Any]) -> str:
         """Bind Main operations to a project-owned source without changing its role."""
         import hashlib
@@ -39,23 +37,7 @@ class OrchestrationProposals:
             chain_id=chain_id, active_head_run_id=source_run_id, agent_session_id=session_id)
         return chain_id
 
-    def _resolve_chain_head(
-        self,
-        chain_id: str,
-        requested_active_head_run_id: str | None,
-    ) -> str | None:
-        """Read a managed Chain head without breaking legacy/unit-only callers."""
-
-        try:
-            return ChainStore(self.repository.root, create=False).resolve_active_head(
-                chain_id,
-                requested_active_head_run_id=requested_active_head_run_id,
-            )
-        except KeyError:
-            return requested_active_head_run_id
-
-
-    def _preflight_workflow_columns(self, arguments: dict[str, Any]) -> str | None:
+    def _preflight_workflow_columns(self, arguments: dict[str, Any], *, effects=None, resolved=None) -> tuple[str | None, Any, set[str]]:
         """Check workflow columns and automatic group counts before admission.
 
         Confirmation compiles against the same columns; in QRData 40 all 12 stuck operations
@@ -65,91 +47,66 @@ class OrchestrationProposals:
         steps = (arguments.get("changes") or {}).get("steps")
         target = arguments.get("target") or {}
         if not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
-            return
+            return None, None, set()
         from ..statistical_exploration import resolve_statistical_source
-        from .plan_preflight import check_workflow_group_limits
+        from ..services.operation_catalog import check_direct_inputs
         from .workflow_contracts import validate_workflow_steps
 
         project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
         try:
-            source, frame = resolve_statistical_source(
+            source, frame = resolved or resolve_statistical_source(
                 project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]),
                 source_artifact_id=str(target["artifact_id"]))
         except (OSError, ValueError, KeyError):
-            return None  # Confirmation resolves the source for itself and reports any failure there.
-        normalized = validate_workflow_steps(steps, available_columns=list(frame.columns))
-        check_workflow_group_limits(frame, normalized)
-        return source["source_sha256"]
+            return None, None, set()  # Confirmation resolves the source for itself and reports any failure there.
+        from ..contracts.common.errors import OperationValidationError
+
+        try:
+            normalized = validate_workflow_steps(steps, available_columns=list(frame.columns))
+        except OperationValidationError as missing:
+            decisive = (self._preflight_pack_steps(arguments, frame=frame, existing_only=True)
+                        if "missing column(s)" in str(missing) else None)
+            if decisive is None:
+                raise
+            raise OperationValidationError(f"{missing} Also, with the columns that exist, {decisive}") from missing
+        checked = check_direct_inputs(frame, normalized, project_root=project_root, target=target, effects=effects)
+        return source["source_sha256"], frame, checked
 
     def _proposal_source_frame(self, target: dict[str, Any]) -> Any:
-        """The frame a proposal's target node holds, or None; confirmation resolves it again and reports failures."""
+        """Resolve the source and its verified frame from the same descriptor."""
+        from ..data_operations import resolve_data_column_cast_source
 
-        from ..data_operations import resolve_data_column_cast_context
-        from ..data_operations.frames import _read_frame
-
-        project_root = Path(getattr(self.context_provider, "project_root", self.repository.root.parent)).expanduser().resolve()
+        root = getattr(self.context_provider, "project_root", self.repository.root.parent)
         try:
-            context = resolve_data_column_cast_context(
-                project_root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
-            return _read_frame(project_root / "runs" / str(target["run_id"]) / context["source_artifact_path"])
+            source, frame = resolve_data_column_cast_source(
+                root, source_run_id=str(target["run_id"]), source_node_id=str(target["node_ref"]))
         except (OSError, ValueError, KeyError):
             return None
+        if target.get("artifact_id") not in (None, source["source_artifact_id"]):
+            raise ToolVisibleError("The selected dataset changed. Inspect its current artifact.")
+        return frame
 
-    def _preflight_pack_steps(self, arguments: dict[str, Any]) -> None:
-        """Run each pack step's source-frame checks before the person is asked.
-
-        Execution runs the same preflight; QRData 374 (55ce11c1 round) proposed synthetic-control periods
-        written as ranges and the refusal could only come after approval, and QRData 070 (08cfac50 round)
-        did the same with a proportions group_order. Steps that read another step's output are checked at
-        execution, where that frame exists.
-        """
+    def _preflight_pack_steps(self, arguments: dict[str, Any], *, frame=None, existing_only=False, checked=()) -> str | None:
+        from ..services.workflow_requests import preflight_unchecked_inputs
 
         steps = (arguments.get("changes") or {}).get("steps")
         target = arguments.get("target") or {}
-        if not isinstance(steps, list) or not target.get("run_id") or not target.get("node_ref"):
-            return
-        from ..contracts.common.errors import OperationValidationError
-        from .p7_pack_registry import p7_pack_registry
-
-        from .workflow_capability_adapters import preflight_statistical
-
-        pack = set(p7_pack_registry.operation_ids())
-        checked = [step for step in steps if isinstance(step, dict)
-                   and (step.get("operation_id") in pack or str(step.get("operation_id", "")).startswith("test."))
-                   and isinstance(step.get("spec"), dict) and "source" not in step["spec"]]
-        if not checked:
-            return
-        frame = self._proposal_source_frame(target)
-        if frame is None:
-            return
-        from .workflow_contract_parts.graph import _with_single_values
-
-        for step in checked:
-            spec = _with_single_values(step["operation_id"], step["spec"])
-            request = {"operation_id": step["operation_id"], "input_mode": spec.get("input_mode"),
-                       "column_bindings": spec.get("column_bindings"), "options": spec.get("options")}
-            try:
-                if step["operation_id"] in pack:
-                    p7_pack_registry.get(step["operation_id"]).preflight(frame, request)
-                else:
-                    preflight_statistical(frame, request)
-            except ValueError as exc:
-                raise OperationValidationError(f"workflow step {step.get('step_id')}: {exc}") from exc
+        if isinstance(steps, list) and target.get("run_id") and target.get("node_ref"):
+            return preflight_unchecked_inputs(
+                steps, checked, lambda: frame if frame is not None else self._proposal_source_frame(target),
+                existing_only=existing_only,
+            )
 
     def _latest_user_text(self, session_id: str) -> str:
         """The person's most recent message; Workbench continuations are not user messages."""
 
         try:
-            branch = self.repository.get_branch(session_id, payload_entry_types=frozenset({"message"}))
+            content = self.repository.last_user_text(session_id)
+            return content if isinstance(content, str) else ""
         except (KeyError, ValueError, OSError):
             return ""
-        for entry in reversed(branch):
-            if entry.entry_type == "message" and entry.payload.get("role") == "user":
-                content = entry.payload.get("content")
-                return content if isinstance(content, str) else ""
-        return ""
 
-    def _preflight_claimed_exclusions(self, arguments: dict[str, Any], request_text: str = "") -> None:
+    def _preflight_claimed_exclusions(self, arguments: dict[str, Any], request_text: str = "", *, frame=None) -> None:
         """Refuse a plan whose stated effect, or the request it answers, excludes a data value no step filters.
 
         QRData 397 (2026-11-02): expected_effect said "excluding Palm Beach county", no step
@@ -175,9 +132,19 @@ class OrchestrationProposals:
             return
         from ..contracts.common.errors import OperationValidationError
 
-        frame = self._proposal_source_frame(target)
+        if frame is None:
+            frame = self._proposal_source_frame(target)
         if frame is None:
             return
+        mentions = []
+        wanted = set()
+        for phrase, said in phrases:
+            # Whole words only, joined as the data may spell them: "Palm Beach" names PalmBeach.
+            words = re.findall(r"[0-9a-z]+", phrase.lower())
+            spoken = {"".join(words[start:stop]) for start in range(len(words))
+                      for stop in range(start + 1, min(start + 5, len(words) + 1))}
+            mentions.append((spoken, said))
+            wanted.update(spoken)
         values: dict[str, tuple[str, str]] = {}
         for column in frame.columns:
             series = frame[column]
@@ -188,13 +155,9 @@ class OrchestrationProposals:
                 continue
             for value in distinct:
                 key = _letters(value)
-                if len(key) >= 3:
+                if len(key) >= 3 and key in wanted:
                     values.setdefault(key, (str(column), str(value)))
-        for phrase, said in phrases:
-            # Whole words only, joined as the data may spell them: "Palm Beach" names PalmBeach.
-            words = re.findall(r"[0-9a-z]+", phrase.lower())
-            spoken = {"".join(words[start:stop]) for start in range(len(words))
-                      for stop in range(start + 1, min(start + 5, len(words) + 1))}
+        for spoken, said in mentions:
             for key, (column, value) in values.items():
                 if key in spoken:
                     # State what the data holds: in the 55ce11c1 round the model believed the value was
@@ -209,54 +172,37 @@ class OrchestrationProposals:
                     )
 
     def _preflight_model_rerun_declarations(
-        self, arguments: dict[str, Any], *, metadata_edit: bool = False
+        self, arguments: dict[str, Any], *, metadata_edit: bool = False, source=None
     ) -> str | None:
-        """Refuse, before the user is asked, a rerun that cannot do what it says.
+        """Bind the submitted model inputs and reject ineffective declarations."""
+        from ..model_options import ModelOptionsError
+        from ..services.run_service import RerunDeclarationError
+        from .operation_handlers.proposal_arguments import _reject_model_options
 
-        Execution applies the same shared check; running it here too means the
-        Agent hears the reason while it can still propose the right operation,
-        instead of the user confirming a proposal that is then refused.
-        """
-
-        from ..repository.run_repository import _resolve_run_root
-        from ..services.rerun_service import read_verified_rerun_upload, rerun_input_fingerprint
-        from ..services.run_service import (
-            RerunDeclarationError,
-            reject_invalid_rerun_declarations,
-        )
-
-        project_root = getattr(self.context_provider, "project_root", None)
-        run_id = (arguments.get("target") or {}).get("run_id")
-        if project_root is None or not isinstance(run_id, str) or not run_id:
-            return
+        project = getattr(self.context_provider, "project_root", None)
+        target = arguments.get("target") or {}
+        run = target.get("run_id")
+        if project is None or not isinstance(run, str) or not run:
+            return None
+        source = source or RerunSource(project, run)
+        changes = _overrides_from_proposal_changes(dict(arguments.get("changes") or {}))
         try:
-            run_root = _resolve_run_root(str(project_root), run_id)
-            _require_editable_rerun_target(run_root, run_id, arguments)
-            inputs = read_run_inputs(run_root)
-            input_fingerprint = rerun_input_fingerprint(inputs)
-            upload_bytes = read_verified_rerun_upload(Path(project_root), inputs["upload"]["sha256"])
+            _require_editable_rerun_target(source.root, run, arguments, source)
+            request = RerunSubmissionRequest(run, target.get("node_ref"), changes, metadata_edit=metadata_edit)
+            return RerunService(project).review(request, source)
         except ToolVisibleError:
             raise
-        except (WorkbenchAPIError, OSError, ValueError) as exc:
+        except (RerunServiceError, WorkbenchAPIError, OSError, ValueError) as exc:
+            if isinstance(exc, RerunServiceError):
+                if isinstance(exc.__cause__, ModelOptionsError):
+                    _reject_model_options(exc.__cause__, changes.get("model_options") or {})
+                if isinstance(exc.__cause__, RerunDeclarationError) or exc.code == "invalid_overrides":
+                    raise ToolVisibleError(f"{exc.code}: {exc}") from exc
             raise ToolVisibleError(
-                f"MODEL_RERUN_SOURCE_UNAVAILABLE: Cannot verify the saved inputs for {run_id[:160]}. "
+                "MODEL_RERUN_SOURCE_UNAVAILABLE: Cannot verify the saved inputs for the selected run. "
                 "No proposal was created. Inspect the source run and restore its registered inputs/upload, "
                 "or select another rerunnable model. Do not retry the unchanged request."
             ) from exc
-        try:
-            reject_invalid_rerun_declarations(
-                inputs["form"],
-                _overrides_from_proposal_changes(dict(arguments.get("changes") or {})),
-                upload_bytes,
-                str((inputs.get("upload") or {}).get("filename") or ""),
-                metadata_edit=metadata_edit,
-            )
-        except RerunDeclarationError as exc:
-            # A plain ValueError reaches the model as its type name only; this
-            # message is what lets the Agent re-plan.
-            raise ToolVisibleError(f"{exc.code}: {exc}") from exc
-        return input_fingerprint
-
 
     def admit_operation_request(
         self,
@@ -268,11 +214,32 @@ class OrchestrationProposals:
         proposal_id: str | None = None,
         invocation: ProposalInvocation | None = None,
         plan_only: bool = False,
+        allowed_operations=None,
     ) -> OperationReceipt:
         """Admit a typed request under a server-selected Chain session."""
 
         if session_id is None:
             session_id, _agent = self._chain(chain_id)
+        fit_scope = None
+        from .proposals import is_single_fit, table_request
+        parts = request.operation_id, request.changes, request.preconditions
+        table = not plan_only and table_request(*parts)
+        if not plan_only and (table or is_single_fit(*parts)):
+            from ..canonical import sha256_canonical
+            from .permissions import Rules
+            rules = self.permission_rules or Rules()
+            def ordered(entries):
+                return sorted((r.permission_class.value, r.operation_id or "") for r in entries)
+            plan = self._current_plan(session_id)
+            question = self.repository.last_user_entry(session_id) if table else None
+            fit_scope = sha256_canonical({
+                **({"question_id": question.entry_id} if question else {}),
+                "mode": self.execution_mode, "policy": self.execution_policy,
+                "rules": {name: ordered(getattr(rules, name)) for name in ("allow", "ask", "deny")},
+                "grants": ordered(self.session_grants.entries if self.session_grants else []),
+                "allowed_operations": sorted(allowed_operations) if allowed_operations is not None else None,
+                "plan": [plan.plan_id, plan.approved_version, plan.allowed_classes, plan.delivery_request_sha256] if plan else None,
+            })
         return operation_requests.admit(
             request,
             chain_id=chain_id,
@@ -284,9 +251,102 @@ class OrchestrationProposals:
             proposal_store=self.proposal_store,
             events=self.events,
             invocation=invocation,
-            plan_only=plan_only,
+            plan_only=plan_only, fit_scope=fit_scope,
         )
 
+    def prior_fit_result(self, request, session_id, chain_id):
+        """Read a completed pre-index fit from this session's real approval and operation."""
+        from .chains import session_owns_chain
+        from .proposals import fit_identity, is_single_fit
+
+        if (not is_single_fit(request.operation_id, request.changes, request.preconditions)
+                or not session_owns_chain(self.repository, session_id=session_id, chain_id=chain_id)):
+            return None
+        candidates = self.repository.operation_confirmations(
+            session_id, operation_id=request.operation_id, exclude_prefix="proposal_fit_")
+        if not candidates:
+            return None
+        identity = fit_identity(dict(vars(request), session_id=session_id, chain_id=chain_id,
+                                     evidence_refs=list(request.evidence_refs), risks=list(request.risks)))
+        for payload in candidates:
+            confirmed = payload["confirmation"]
+            if confirmed.get("session_id") != session_id or confirmed.get("chain_id") != chain_id:
+                continue
+            proposal = self.proposal_store.latest_revision(confirmed["proposal_id"])
+            if proposal.matches_fit(identity):
+                operation_requests.validate(request, self.operation_registry.require(request.operation_id, request.operation_version))
+                return self.confirmed_fit_receipt(proposal, legacy=payload)
+        return None
+
+    @staticmethod
+    def _fit_result(record):
+        from ..repository.operation_records import completed_steps
+
+        steps = completed_steps(record)
+        completed = steps is not None
+        branches = [{k: branch[k] for k in ("branch_id", "model_id", "run_id") if k in branch}
+                    for step in (steps or {}).values() if step.get("status") == "completed"
+                    for branch in step.get("model_branches") or () if isinstance(branch, dict)]
+        run_ids = {branch["run_id"] for branch in branches if branch.get("run_id")}
+        run_id = record.outputs.get("run_id") or record.outputs.get("target_run_id")
+        if not run_id and len(run_ids) == 1:
+            run_id = run_ids.pop()
+        return {"proposal_id": record.proposal_id, "executed": completed,
+                "operation": {"record_id": record.record_id, "status": record.status,
+                              "run_id": run_id if completed else None,
+                              "model_branches": branches, "error": record.error}, "reused": True,
+                "guidance": ("Read the registered result of this approved fit using its operation record." if completed
+                             else "Inspect the existing operation and reconcile its state before retrying.")}
+
+    def confirmed_fit_receipt(self, proposal, *, legacy=None, upload=None):
+        from ..operation_approvals import is_uploaded_fit
+        from ..research_contracts import same_request
+
+        from ..repository.proposals import INDEXED_PREFIXES
+
+        if legacy is None and not proposal.proposal_id.startswith(INDEXED_PREFIXES):
+            return None
+        try:
+            confirmation = self.proposal_store.latest_confirmation(proposal.proposal_id)
+            if confirmation is None and legacy is None:
+                return None
+            if (not confirmation or confirmation.status != "confirmed" or confirmation.fingerprint != proposal.fingerprint
+                    or confirmation.command_id != proposal.command_id
+                    or legacy is not None and not same_request(confirmation.to_dict(), legacy["confirmation"])):
+                raise ValueError("The fit confirmation changed.")
+            record = self.operation_store.for_confirmation(confirmation)
+            if record is None and legacy is None:
+                return {"proposal_id": proposal.proposal_id, "executed": False, "status": "confirmed",
+                        "guidance": "This fit is approved and awaits its execution record."}
+            if (not record or not record.matches_confirmation(confirmation) or record.command_id != confirmation.command_id
+                    or legacy is not None and legacy.get("operation_record_id") != record.record_id):
+                raise ValueError("The fit record changed.")
+            if record.status == "completed":
+                if proposal.proposal_id.startswith("proposal_table_"):
+                    from ..services.research_history import verify_workflow_reuse
+                    from ..services.workflow_operations import require_workflow_effect
+
+                    root = self.operation_store.root.parent
+                    state, draft = require_workflow_effect(root, record, proposal, confirmation)
+                    verify_workflow_reuse(root, draft, state)
+                    addresses = [{"step_id": step.step_id, "run_id": step.produced_dataset["run_id"],
+                                  "node_id": step.produced_dataset["node_ref"]} for step in state.steps.values()]
+                    return {**self._fit_result(record), "datasets": addresses,
+                            "guidance": "Already completed. Use these registered addresses with show_dataset_rows."}
+                self.require_fit_effect(record, proposal, confirmation)
+                if is_uploaded_fit(record):
+                    from .genesis_upload import binding, fit_receipt
+                    draft = upload or binding(self.repository, record.agent_session_id, proposal)
+                    effect = fit_receipt(self.operation_store.root.parent, record, draft,
+                                         record.execution["execution_key"], record.execution["bindings"]["run_id"])
+                    if not same_request(effect.outputs, record.outputs):
+                        raise ValueError("The uploaded fit result changed.")
+            return self._fit_result(record)
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError, AttributeError) as exc:
+            from ..refusals import refuse
+
+            raise refuse(ToolVisibleError, "Reconcile the existing operation with its approval and execution receipts.",
+                         decide="Keep the existing operation and ask the user to review its history before retrying.") from exc
 
     def revise_proposal(
         self,
@@ -307,6 +367,15 @@ class OrchestrationProposals:
             preconditions=latest.preconditions,
             changes=changes,
         )
+        if latest.operation_id == "operation.multi_step":
+            from ..data_operation_registry import get_data_operation
+
+            if any((entry := get_data_operation(step["operation_id"])) and entry.impact
+                   for change in (latest.changes, changes) for step in change["steps"]
+                   if step["operation_id"].startswith("data.")):
+                effects = []
+                self._preflight_workflow_columns({"target": latest.target, "changes": changes}, effects=effects)
+                expected_effect = [*effects, *(expected_effect or ())]
         revised = self.proposal_store.revise(
             proposal_id,
             base_revision=base_revision,
@@ -314,7 +383,7 @@ class OrchestrationProposals:
             expected_effect=expected_effect,
             risks=risks,
         )
-        self.repository.append(
+        self.repository.append_once(
             revised.session_id,
             "custom_message",
             {
@@ -323,6 +392,7 @@ class OrchestrationProposals:
                 "content": bounded_audit_content(revised.to_dict()),
                 "proposal": revised.to_dict(),
             },
+            key=revised.proposal_id, stage=f"operation_proposal_revision:{revised.revision}",
         )
         self.events.emit(
             revised.session_id,
@@ -331,129 +401,3 @@ class OrchestrationProposals:
             command_id=revised.command_id,
         )
         return revised
-
-
-    def decline_proposal(
-        self,
-        proposal_id: str,
-        *,
-        actor_type: str,
-        reason: str | None = None,
-        expected: tuple[int, str] | None = None,
-    ) -> tuple[ProposalDecision, bool]:
-        decision, created, last_pending = self.proposal_store.decline_with_status(
-            proposal_id,
-            actor_type=actor_type,
-            reason=reason,
-            expected=expected,
-        )
-        if not created:
-            return decision, False
-        self.repository.append(
-            decision.session_id,
-            "custom_message",
-            {
-                "message_type": "operation_proposal_declined",
-                "audience": "model",
-                "content": bounded_audit_content(decision.to_dict()),
-                "proposal_id": decision.proposal_id,
-                "decision": decision.to_dict(),
-            },
-        )
-        self.events.emit(
-            decision.session_id,
-            "proposal_declined",
-            decision.to_dict(),
-            command_id=decision.command_id,
-        )
-        return decision, last_pending
-
-
-    def confirm_proposal(
-        self,
-        proposal_id: str,
-        *,
-        revision: int,
-        fingerprint: str,
-        actor_type: str,
-        current_context_fingerprint: str | None,
-        current_active_head_run_id: str | None,
-    ) -> OperationRecord:
-        latest = self.proposal_store.latest_revision(proposal_id)
-        from .analysis_history import require_active_session
-        require_active_session(self.repository, latest.session_id)
-        from . import permissions
-        from .permission_config import project_permission_rules
-        from ..operation_approvals import OperationApprovalStore
-
-        rules = project_permission_rules(self.repository.root.parent)
-        request = self._permission_request(latest, within_budget=True)
-        decision = permissions.decide(permissions.Mode(self.execution_mode), request, rules,
-                                      self.session_grants or permissions.Grants())
-        if decision.outcome == permissions.Outcome.DENY:
-            raise PermissionError(decision.reason)
-        human = actor_type in {"user", "human_ui", "human_cli"}
-        if not human and decision.outcome == permissions.Outcome.ASK:
-            raise PermissionError(decision.reason)
-        if actor_type == "approved_plan" and decision.authority != "approved_plan":
-            raise PermissionError("The selected plan no longer authorizes this exact proposal.")
-        scope = self.plan_scope or {}
-        plan = scope.get("plan_snapshot") if not human and decision.authority == "approved_plan" else None
-        store = self.plan_store
-        approvals = OperationApprovalStore(self.repository.root)
-        with store.locked(latest.session_id) if plan is not None else nullcontext():
-            issued = None
-            if plan is not None and store.current(latest.session_id) != plan:
-                prior = self.proposal_store.latest_confirmation(proposal_id)
-                if (prior is not None and prior.status == "confirmed" and prior.revision == revision
-                        and prior.fingerprint == fingerprint and prior.actor_type == actor_type):
-                    issued = approvals.existing(prior)
-                if issued is None:
-                    raise PermissionError("The approved plan changed before operation authorization.")
-            try:
-                confirmation = self.proposal_store.confirm(
-                    proposal_id,
-                    revision=revision,
-                    fingerprint=fingerprint,
-                    actor_type=actor_type,
-                    current_context_fingerprint=current_context_fingerprint,
-                    current_active_head_run_id=current_active_head_run_id,
-                )
-            except ProposalStaleError:
-                self.events.emit(
-                    latest.session_id,
-                    "proposal_stale",
-                    {"proposal_id": proposal_id, "revision": revision},
-                    command_id=latest.command_id,
-                )
-                raise
-
-            record = self.operation_store.create_pending(confirmation, command_id=confirmation.command_id)
-            approval = issued if issued is not None else approvals.issue(confirmation)
-            if record.execution.get("approval_id") != approval["approval_id"]:
-                record = self.operation_store.append_status(record.record_id, record.status,
-                    execution={**record.execution, "approval_id":approval["approval_id"]})
-        self.repository.append(
-            confirmation.session_id,
-            "custom_message",
-            {
-                "message_type": "operation_confirmation",
-                "audience": "model",
-                "content": bounded_audit_content(confirmation.to_dict()),
-                "confirmation": confirmation.to_dict(),
-                "operation_record_id": record.record_id,
-            },
-        )
-        self.events.emit(
-            confirmation.session_id,
-            "proposal_confirmed",
-            {
-                "proposal_id": confirmation.proposal_id,
-                "revision": confirmation.revision,
-                "fingerprint": confirmation.fingerprint,
-                "operation_record_id": record.record_id,
-            },
-            command_id=confirmation.command_id,
-        )
-        return record
-

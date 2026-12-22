@@ -16,282 +16,304 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .contracts.common import closed_object
 from .data_operation_registry import DataOperationDeclaration, Labels, register_data_operation
 
 # -- contract metadata (fields, schemas, enums) -------------------------------
 
-_AGGREGATE_CONTRACT = {'summary': 'Aggregate rows by declared groups and named functions.',
- 'fields': {'group_by': 'Group-key columns.', 'aggregations': 'Named aggregation declarations.'},
- 'required': ('group_by', 'aggregations'),
- 'field_types': {'group_by': 'list', 'aggregations': 'list'},
- 'field_schemas': {'group_by': {'type': 'array',
-                                'minItems': 1,
-                                'uniqueItems': True,
-                                'items': {'type': 'string', 'minLength': 1}},
-                   'aggregations': {'type': 'array',
-                                    'minItems': 1,
-                                    'items': {'type': 'object',
-                                              'required': ['column', 'func', 'output'],
-                                              'properties': {'column': {'type': 'string', 'minLength': 1},
-                                                             'func': {'type': 'string',
-                                                                      'enum': ['sum',
-                                                                               'mean',
-                                                                               'median',
-                                                                               'min',
-                                                                               'max',
-                                                                               'count',
-                                                                               'std']},
-                                                             'output': {'type': 'string', 'minLength': 1}},
-                                              'additionalProperties': False}}},
- 'field_enums': {},
- 'natural_language_enabled': False}
-
-_APPEND_CONTRACT = {'summary': 'Append a declared secondary dataset with an explicit schema policy.',
- 'fields': {'secondary_run_id': 'Real run id for the secondary dataset, discovered from project evidence.',
-            'secondary_node_id': 'Real graph node id for the secondary dataset.',
-            'secondary_artifact_id': 'Real artifact-index id for the secondary dataset.',
-            'schema_policy': 'Schema policy: exact or union.',
-            'row_growth_policy': 'Explicit row-growth bound.',
-            'max_growth_factor': 'Legacy growth-factor bound.'},
- 'required': ('secondary_run_id', 'secondary_node_id', 'secondary_artifact_id'),
- 'field_types': {'secondary_run_id': 'string',
-                 'secondary_node_id': 'string',
-                 'secondary_artifact_id': 'string',
-                 'schema_policy': 'string',
-                 'row_growth_policy': 'object',
-                 'max_growth_factor': 'number'},
- 'field_schemas': {'secondary_run_id': {'type': 'string', 'minLength': 1},
-                   'secondary_node_id': {'type': 'string', 'minLength': 1},
-                   'secondary_artifact_id': {'type': 'string', 'minLength': 1},
-                   'schema_policy': {'type': 'string', 'enum': ['exact', 'union']},
-                   'row_growth_policy': {'type': 'object',
-                                         'properties': {'max_rows': {'type': 'integer', 'minimum': 0},
-                                                        'max_growth_factor': {'type': 'number',
-                                                                              'exclusiveMinimum': 0}},
-                                         'additionalProperties': False,
-                                         'minProperties': 1},
-                   'max_growth_factor': {'type': 'number', 'exclusiveMinimum': 0}},
- 'field_enums': {'schema_policy': ('exact', 'union')},
- 'natural_language_enabled': True}
-
-_DEDUPE_CONTRACT = {'summary': 'Remove duplicate rows using an explicit key and keep policy.',
- 'fields': {'columns': 'Deduplication key columns.', 'keep': 'first or last occurrence.'},
- 'required': ('columns', 'keep'),
- 'field_types': {'columns': 'list', 'keep': 'string'},
- 'field_schemas': {'columns': {'type': 'array',
-                               'minItems': 1,
-                               'uniqueItems': True,
-                               'items': {'type': 'string', 'minLength': 1}},
-                   'keep': {'type': 'string', 'enum': ['first', 'last']}},
- 'field_enums': {},
- 'natural_language_enabled': False}
-
-_FILL_MISSING_CONTRACT = {'summary': 'Resolve missing values with an explicit per-column strategy.',
- 'fields': {'strategies': 'Per-column drop, constant, mean, median, or mode strategies.'},
- 'required': ('strategies',),
- 'field_types': {'strategies': 'list'},
- 'field_schemas': {'strategies': {'type': 'array',
-                                  'minItems': 1,
-                                  'items': {'type': 'object',
-                                            'required': ['column', 'strategy'],
-                                            'properties': {'column': {'type': 'string', 'minLength': 1},
-                                                           'strategy': {'type': 'string',
-                                                                        'enum': ['drop_rows',
-                                                                                 'constant',
-                                                                                 'mean',
-                                                                                 'median',
-                                                                                 'mode']},
-                                                           'value': {}},
-                                            'additionalProperties': False}}},
- 'field_enums': {},
- 'natural_language_enabled': False}
-
-_LAG_CONTRACT = {'summary': 'Create deterministic lag columns from an ordered dataset.',
- 'fields': {'columns': 'Columns to lag.',
-            'lags': 'Positive integer lag periods.',
-            'difference': 'Optional non-negative difference order before lagging.'},
- 'required': ('columns', 'lags'),
- 'field_types': {'columns': 'list', 'lags': 'list', 'difference': 'integer'},
- 'field_schemas': {'columns': {'type': 'array',
-                               'minItems': 1,
-                               'uniqueItems': True,
-                               'items': {'type': 'string', 'minLength': 1}},
-                   'lags': {'type': 'array',
-                            'minItems': 1,
-                            'uniqueItems': True,
-                            'items': {'type': 'integer', 'minimum': 1}},
-                   'difference': {'type': 'integer', 'minimum': 0}},
- 'field_enums': {},
- 'natural_language_enabled': False}
-
-_MERGE_CONTRACT = {'summary': 'Merge the current dataset with a declared secondary dataset.',
- 'fields': {'secondary_run_id': 'Real run id for the secondary dataset, discovered from project evidence.',
-            'secondary_node_id': 'Real graph node id for the secondary dataset.',
-            'secondary_artifact_id': 'Real artifact-index id for the secondary dataset.',
-            'keys': 'Non-empty join-key column list present in both datasets.',
-            'how': 'Join mode: left, right, inner, or outer.',
-            'indicator': 'Optional true or a non-empty output-column name.',
-            'growth_policy': 'Explicit row-growth bound.',
-            'max_growth_factor': 'Legacy growth-factor bound.'},
- 'required': ('secondary_run_id', 'secondary_node_id', 'secondary_artifact_id', 'keys'),
- 'field_types': {'secondary_run_id': 'string',
-                 'secondary_node_id': 'string',
-                 'secondary_artifact_id': 'string',
-                 'keys': 'list',
-                 'how': 'string',
-                 'growth_policy': 'object',
-                 'max_growth_factor': 'number'},
- 'field_schemas': {'secondary_run_id': {'type': 'string', 'minLength': 1},
-                   'secondary_node_id': {'type': 'string', 'minLength': 1},
-                   'secondary_artifact_id': {'type': 'string', 'minLength': 1},
-                   'keys': {'type': 'array',
-                            'minItems': 1,
-                            'uniqueItems': True,
-                            'items': {'type': 'string', 'minLength': 1}},
-                   'how': {'type': 'string', 'enum': ['left', 'right', 'inner', 'outer']},
-                   'indicator': {'type': ['boolean', 'string'], 'minLength': 1},
-                   'growth_policy': {'type': 'object',
-                                     'properties': {'max_rows': {'type': 'integer', 'minimum': 0},
-                                                    'max_growth_factor': {'type': 'number',
-                                                                          'exclusiveMinimum': 0}},
-                                     'additionalProperties': False,
-                                     'minProperties': 1},
-                   'max_growth_factor': {'type': 'number', 'exclusiveMinimum': 0}},
- 'field_enums': {'how': ('left', 'right', 'inner', 'outer')},
- 'natural_language_enabled': True}
-
-_RENAME_CONTRACT = {'summary': 'Rename existing columns with collision-checked mapping.',
- 'fields': {'mapping': 'Non-empty old-column to new-column mapping.'},
- 'required': ('mapping',),
- 'field_types': {'mapping': 'object'},
- 'field_schemas': {'mapping': {'type': 'object',
-                               'minProperties': 1,
-                               'additionalProperties': {'type': 'string', 'minLength': 1}}},
- 'field_enums': {},
- 'natural_language_enabled': False}
-
-_RESHAPE_CONTRACT = {'summary': 'Reshape the current dataset with an explicitly declared direction.',
- 'fields': {'direction': 'Direction: wide_to_long or long_to_wide.',
-            'id_columns': 'Identifier columns for wide_to_long.',
-            'value_columns': 'Measured wide columns for wide_to_long.',
-            'index': 'Index columns for long_to_wide.',
-            'columns': 'Long-form column containing wide labels.',
-            'values': 'Long-form value column.',
-            'var_name': 'Output variable-name column for wide_to_long.',
-            'value_name': 'Output value column for wide_to_long.'},
- 'required': ('direction',),
- 'field_types': {'direction': 'string',
-                 'id_columns': 'list',
-                 'value_columns': 'list',
-                 'index': 'list',
-                 'columns': 'string',
-                 'values': 'string',
-                 'var_name': 'string',
-                 'value_name': 'string'},
- 'field_schemas': {'direction': {'type': 'string', 'enum': ['wide_to_long', 'long_to_wide']},
-                   'id_columns': {'type': 'array',
-                                  'minItems': 1,
-                                  'uniqueItems': True,
-                                  'items': {'type': 'string', 'minLength': 1}},
-                   'value_columns': {'type': 'array',
-                                     'minItems': 1,
-                                     'uniqueItems': True,
-                                     'items': {'type': 'string', 'minLength': 1}},
-                   'index': {'type': 'array',
-                             'minItems': 1,
-                             'uniqueItems': True,
-                             'items': {'type': 'string', 'minLength': 1}},
-                   'columns': {'type': 'string', 'minLength': 1},
-                   'values': {'type': 'string', 'minLength': 1},
-                   'var_name': {'type': 'string', 'minLength': 1},
-                   'value_name': {'type': 'string', 'minLength': 1}},
- 'field_enums': {'direction': ('wide_to_long', 'long_to_wide')},
- 'natural_language_enabled': True}
-
-_SUBSET_CONTRACT = {'summary': 'Subset rows and columns with closed comparison operators.',
- 'fields': {'columns': 'Explicit output columns.',
-            'filters': 'ANDed closed filters with column, op, and operator value.',
-            'equals': 'Legacy equality map retained for compatibility.',
-            'row_indices': 'Explicit zero-based row indices.',
-            'exclude_row_indices': 'Zero-based row indices to leave out; every other row is kept.',
-            'row_index_range': 'Bounded half-open row range.',
-            'row_range': 'Legacy alias for row_index_range.'},
- 'required': ('columns',),
- 'field_types': {'columns': 'list',
-                 'filters': 'list',
-                 'equals': 'object',
-                 'row_indices': 'list',
-                 'exclude_row_indices': 'list',
-                 'row_index_range': 'object',
-                 'row_range': 'object'},
- 'field_schemas': {'columns': {'type': 'array',
-                               'minItems': 1,
-                               'uniqueItems': True,
-                               'items': {'type': 'string', 'minLength': 1}},
-                   'filters': {'type': 'array',
-                               'items': {'type': 'object',
-                                         'required': ['column', 'op'],
-                                         'properties': {'column': {'type': 'string', 'minLength': 1},
-                                                        'op': {'type': 'string',
-                                                               'enum': ['eq',
-                                                                        'ne',
-                                                                        'gt',
-                                                                        'ge',
-                                                                        'lt',
-                                                                        'le',
-                                                                        'in',
-                                                                        'not_in',
-                                                                        'between',
-                                                                        'is_missing',
-                                                                        'not_missing']},
-                                                        'value': {}},
-                                         'additionalProperties': False}},
-                   'equals': {'type': 'object', 'additionalProperties': {}},
-                   'row_indices': {'type': 'array',
-                                   'minItems': 1,
-                                   'uniqueItems': True,
-                                   'items': {'type': 'integer', 'minimum': 0}},
-                   'exclude_row_indices': {'type': 'array',
-                                           'minItems': 1,
-                                           'uniqueItems': True,
-                                           'items': {'type': 'integer', 'minimum': 0}},
-                   'row_index_range': {'type': 'object',
-                                       'required': ['start', 'stop'],
-                                       'properties': {'start': {'type': 'integer', 'minimum': 0},
-                                                      'stop': {'type': 'integer', 'minimum': 0}},
-                                       'additionalProperties': False},
-                   'row_range': {'type': 'object',
-                                 'required': ['start', 'stop'],
-                                 'properties': {'start': {'type': 'integer', 'minimum': 0},
-                                                'stop': {'type': 'integer', 'minimum': 0}},
-                                 'additionalProperties': False}},
- 'field_enums': {},
- 'natural_language_enabled': True}
-
-_TSSET_CONTRACT = {'summary': 'Declare and stably order a time or panel-time index.',
- 'fields': {'time_column': 'Time column.',
-            'frequency': 'Declared frequency: D, W, M, Q, or Y.',
-            'panel_id_column': 'Optional panel identifier column.'},
- 'required': ('time_column', 'frequency'),
- 'field_types': {'time_column': 'string', 'frequency': 'string', 'panel_id_column': 'string'},
- 'field_schemas': {'time_column': {'type': 'string', 'minLength': 1},
-                   'frequency': {'type': 'string', 'enum': ['D', 'W', 'M', 'Q', 'Y']},
-                   'panel_id_column': {'type': 'string', 'minLength': 1}},
- 'field_enums': {'frequency': ('D', 'W', 'M', 'Q', 'Y')},
- 'natural_language_enabled': False}
+def _contract(
+    summary: str,
+    *,
+    fields: Mapping[str, str],
+    required: tuple[str, ...],
+    schemas: Mapping[str, dict[str, Any]],
+    enum_fields: tuple[str, ...] = (),
+    natural_language_enabled: bool,
+) -> dict[str, Any]:
+    if fields.keys() != schemas.keys() or not set(required).issubset(fields):
+        raise ValueError("Declare exactly one schema per field and describe every required input.")
+    field_types = {}
+    for name in fields:
+        kind = schemas[name]["type"]
+        if isinstance(kind, str):
+            field_types[name] = "list" if kind == "array" else kind
+    return {
+        "summary": summary,
+        "fields": fields,
+        "required": required,
+        "field_types": field_types,
+        "field_schemas": schemas,
+        "field_enums": {name: tuple(schemas[name]["enum"]) for name in enum_fields},
+        "natural_language_enabled": natural_language_enabled,
+    }
 
 
-_ROW_INDEX_CONTRACT = {'summary': ("Add a column holding each row's position in the dataset's current order (1, 2, ..., n). "
-                                   "When the rows are already in time order and the data has no time column, use it as the "
-                                   "time column of a time-series operation, and say in the answer that row order was taken as time."),
- 'fields': {'output': 'Name of the new position column; must not exist yet.',
-            'start': 'Optional integer position of the first row (default 1).'},
- 'required': ('output',),
- 'field_types': {'output': 'string', 'start': 'integer'},
- 'field_schemas': {'output': {'type': 'string', 'minLength': 1},
-                   'start': {'type': 'integer'}},
- 'field_enums': {},
- 'natural_language_enabled': True}
+def _nonempty_string() -> dict[str, Any]:
+    return {"type": "string", "minLength": 1}
+
+
+def _distinct_items(items: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "array", "minItems": 1, "uniqueItems": True, "items": items}
+
+
+def _columns() -> dict[str, Any]:
+    return _distinct_items(_nonempty_string())
+
+
+def _row_range() -> dict[str, Any]:
+    return closed_object({key: {"type": "integer", "minimum": 0} for key in ("start", "stop")})
+
+
+def _growth_bounds(policy: str) -> dict[str, Any]:
+    factor = {"type": "number", "exclusiveMinimum": 0}
+    return {
+        policy: {
+            "type": "object",
+            "properties": {"max_rows": {"type": "integer", "minimum": 0}, "max_growth_factor": factor},
+            "additionalProperties": False,
+            "minProperties": 1,
+        },
+        "max_growth_factor": factor.copy(),
+    }
+
+
+_SECONDARY_FIELDS = {
+    "secondary_run_id": "Real run id for the secondary dataset, discovered from project evidence.",
+    "secondary_node_id": "Real graph node id for the secondary dataset.",
+    "secondary_artifact_id": "Real artifact-index id for the secondary dataset.",
+}
+
+
+def _secondary_schemas() -> dict[str, Any]:
+    return {key: _nonempty_string() for key in _SECONDARY_FIELDS}
+
+
+_AGGREGATE_CONTRACT = _contract(
+    'Aggregate rows by declared groups and named functions.',
+    fields={
+        'group_by': 'Group-key columns.',
+        'aggregations': 'Named aggregation declarations.',
+    },
+    required=('group_by', 'aggregations'),
+    schemas={
+        'group_by': _columns(),
+        'aggregations': {
+            'type': 'array',
+            'minItems': 1,
+            'items': closed_object({
+                'column': _nonempty_string(),
+                'func': {'type': 'string', 'enum': ['sum', 'mean', 'median', 'min', 'max', 'count', 'std']},
+                'output': _nonempty_string(),
+            }),
+        },
+    },
+    natural_language_enabled=False,
+)
+
+_APPEND_CONTRACT = _contract(
+    'Append a declared secondary dataset with an explicit schema policy.',
+    fields={
+        **_SECONDARY_FIELDS,
+        'schema_policy': 'Schema policy: exact or union.',
+        'row_growth_policy': 'Explicit row-growth bound.',
+        'max_growth_factor': 'Legacy growth-factor bound.',
+    },
+    required=tuple(_SECONDARY_FIELDS),
+    schemas={
+        **_secondary_schemas(),
+        'schema_policy': {'type': 'string', 'enum': ['exact', 'union']},
+        **_growth_bounds('row_growth_policy'),
+    },
+    enum_fields=('schema_policy',),
+    natural_language_enabled=True,
+)
+
+_DEDUPE_CONTRACT = _contract(
+    'Remove duplicate rows using an explicit key and keep policy.',
+    fields={
+        'columns': 'Deduplication key columns.',
+        'keep': 'first or last occurrence.',
+    },
+    required=('columns', 'keep'),
+    schemas={
+        'columns': _columns(),
+        'keep': {'type': 'string', 'enum': ['first', 'last']},
+    },
+    natural_language_enabled=False,
+)
+
+_FILL_MISSING_CONTRACT = _contract(
+    'Resolve missing values with an explicit per-column strategy.',
+    fields={
+        'strategies': 'Per-column drop, constant, mean, median, or mode strategies.',
+        'group_by': 'Optional grouping columns for within-group mean, median or mode. No pooled fallback.',
+    },
+    required=('strategies',),
+    schemas={
+        'group_by': _columns(),
+        'strategies': {
+            'type': 'array',
+            'minItems': 1,
+            'items': closed_object({
+                'column': _nonempty_string(),
+                'strategy': {'type': 'string', 'enum': ['drop_rows', 'constant', 'mean', 'median', 'mode']},
+                'value': {},
+            }, required=['column', 'strategy']),
+        },
+    },
+    natural_language_enabled=False,
+)
+
+_LAG_CONTRACT = _contract(
+    'Create deterministic lag columns from an ordered dataset.',
+    fields={
+        'columns': 'Columns to lag.',
+        'lags': 'Positive integer lag periods.',
+        'difference': 'Optional non-negative difference order before lagging.',
+    },
+    required=('columns', 'lags'),
+    schemas={
+        'columns': _columns(),
+        'lags': _distinct_items({'type': 'integer', 'minimum': 1}),
+        'difference': {'type': 'integer', 'minimum': 0},
+    },
+    natural_language_enabled=False,
+)
+
+_MERGE_CONTRACT = _contract(
+    'Merge the current dataset with a declared secondary dataset.',
+    fields={
+        **_SECONDARY_FIELDS,
+        'keys': 'Non-empty join-key column list present in both datasets.',
+        'how': 'Join mode: left, right, inner, or outer.',
+        'indicator': 'Optional true or a non-empty output-column name.',
+        'growth_policy': 'Explicit row-growth bound.',
+        'max_growth_factor': 'Legacy growth-factor bound.',
+    },
+    required=(*_SECONDARY_FIELDS, "keys"),
+    schemas={
+        **_secondary_schemas(),
+        'keys': _columns(),
+        'how': {'type': 'string', 'enum': ['left', 'right', 'inner', 'outer']},
+        'indicator': {'type': ['boolean', 'string'], 'minLength': 1},
+        **_growth_bounds('growth_policy'),
+    },
+    enum_fields=('how',),
+    natural_language_enabled=True,
+)
+
+_RENAME_CONTRACT = _contract(
+    'Rename existing columns with collision-checked mapping.',
+    fields={
+        'mapping': 'Non-empty old-column to new-column mapping.',
+    },
+    required=('mapping',),
+    schemas={
+        'mapping': {
+            'type': 'object',
+            'minProperties': 1,
+            'additionalProperties': _nonempty_string(),
+        },
+    },
+    natural_language_enabled=False,
+)
+
+_RESHAPE_CONTRACT = _contract(
+    'Reshape the current dataset with an explicitly declared direction.',
+    fields={
+        'direction': 'Direction: wide_to_long or long_to_wide.',
+        'id_columns': 'Identifier columns for wide_to_long.',
+        'value_columns': 'Measured wide columns for wide_to_long.',
+        'index': 'Index columns for long_to_wide.',
+        'columns': 'Long-form column containing wide labels.',
+        'values': 'Long-form value column.',
+        'var_name': 'Output variable-name column for wide_to_long.',
+        'value_name': 'Output value column for wide_to_long.',
+    },
+    required=('direction',),
+    schemas={
+        'direction': {'type': 'string', 'enum': ['wide_to_long', 'long_to_wide']},
+        'id_columns': _columns(),
+        'value_columns': _columns(),
+        'index': _columns(),
+        'columns': _nonempty_string(),
+        'values': _nonempty_string(),
+        'var_name': _nonempty_string(),
+        'value_name': _nonempty_string(),
+    },
+    enum_fields=('direction',),
+    natural_language_enabled=True,
+)
+
+_SUBSET_CONTRACT = _contract(
+    'Subset rows and columns with closed comparison operators.',
+    fields={
+        'columns': 'Output columns, in this order; omitted keeps every column of the input table.',
+        'filters': 'ANDed closed filters with column, op, and operator value.',
+        'equals': 'Legacy equality map retained for compatibility.',
+        'row_indices': 'Explicit zero-based row indices.',
+        'exclude_row_indices': 'Zero-based row indices to leave out; every other row is kept.',
+        'row_index_range': 'Bounded half-open row range.',
+        'row_range': 'Legacy alias for row_index_range.',
+    },
+    required=(),
+    schemas={
+        'columns': _columns(),
+        'filters': {
+            'type': 'array',
+            'items': closed_object({
+                'column': _nonempty_string(),
+                'op': {
+                    'type': 'string',
+                    'enum': [
+                        'eq', 'ne', 'gt', 'ge', 'lt', 'le', 'in', 'not_in', 'between', 'is_missing',
+                        'not_missing',
+                    ],
+                },
+                'value': {},
+            }, required=['column', 'op']),
+        },
+        'equals': {'type': 'object', 'additionalProperties': {}},
+        'row_indices': _distinct_items({'type': 'integer', 'minimum': 0}),
+        'exclude_row_indices': _distinct_items({'type': 'integer', 'minimum': 0}),
+        'row_index_range': _row_range(),
+        'row_range': _row_range(),
+    },
+    natural_language_enabled=True,
+)
+
+_TSSET_CONTRACT = _contract(
+    'Declare and stably order a time or panel-time index.',
+    fields={
+        'time_column': 'Time column.',
+        'frequency': 'Declared frequency: D, W, M, Q, or Y.',
+        'panel_id_column': 'Optional panel identifier column.',
+    },
+    required=('time_column', 'frequency'),
+    schemas={
+        'time_column': _nonempty_string(),
+        'frequency': {'type': 'string', 'enum': ['D', 'W', 'M', 'Q', 'Y']},
+        'panel_id_column': _nonempty_string(),
+    },
+    enum_fields=('frequency',),
+    natural_language_enabled=False,
+)
+
+_ROW_INDEX_CONTRACT = _contract(
+    "Add a column holding each row's position in the dataset's current order (1, 2, ..., n). When the "
+    'rows are already in time order and the data has no time column, use it as the time column of a '
+    'time-series operation, and say in the answer that row order was taken as time.',
+    fields={
+        'output': 'Name of the new position column; must not exist yet.',
+        'start': 'Optional integer position of the first row (default 1).',
+    },
+    required=('output',),
+    schemas={
+        'output': _nonempty_string(),
+        'start': {'type': 'integer'},
+    },
+    natural_language_enabled=True,
+)
 
 
 # -- readable descriptions ----------------------------------------------------
@@ -402,7 +424,8 @@ def _describe_fill_missing(spec: Mapping[str, Any], labels: Labels) -> str:
             parts.append(f"fill {column} with {_value(item.get('value'))}")
         else:
             parts.append(f"fill {column} with its {strategy}")
-    return "Missing values: " + "; ".join(parts)
+    grouping = f" within each {_names(spec['group_by'], labels)} group" if spec.get("group_by") else ""
+    return "Missing values: " + "; ".join(parts) + grouping
 
 
 _FREQUENCY_WORDS = {"D": "daily", "W": "weekly", "M": "monthly", "Q": "quarterly", "Y": "yearly"}
@@ -501,7 +524,8 @@ def _validate_reshape(spec: Mapping[str, Any]) -> None:
 
 def _validate_subset(spec: Mapping[str, Any]) -> None:
     from . import data_operations as ops
-    _strings(spec.get("columns"), "columns")
+    if spec.get("columns") is not None:
+        _strings(spec.get("columns"), "columns")
     filters = spec.get("filters", [])
     if not isinstance(filters, list):
         raise ValueError("filters must be a list")
@@ -579,6 +603,7 @@ def _validate_aggregate(spec: Mapping[str, Any]) -> None:
 
 def _validate_fill_missing(spec: Mapping[str, Any]) -> None:
     from . import data_operations as ops
+    groups = _strings(spec["group_by"], "group_by") if "group_by" in spec else []
     strategies = spec.get("strategies")
     if not isinstance(strategies, list) or not strategies:
         raise ValueError("strategies must be non-empty")
@@ -586,10 +611,16 @@ def _validate_fill_missing(spec: Mapping[str, Any]) -> None:
     for item in strategies:
         if not isinstance(item, Mapping):
             raise ValueError("strategy must be an object")
+        if set(item) - {"column", "strategy", "value"}:
+            raise ValueError("fill_missing strategy contains unsupported fields")
         column = _text(item.get("column"), "strategy.column")
         strategy = item.get("strategy")
-        if strategy not in ops.FILL_MISSING_STRATEGIES:
+        if not isinstance(strategy, str) or strategy not in ops.FILL_MISSING_STRATEGIES:
             raise ValueError("strategy is not registered")
+        if column in groups:
+            raise ValueError("Do not impute a grouping column. Choose an independent group key.")
+        if groups and strategy not in {"mean", "median", "mode"}:
+            raise ValueError("Use group_by only with mean, median or mode strategies.")
         if column in seen:
             raise ValueError(f"declares duplicate column: {column}")
         seen.add(column)
@@ -684,19 +715,7 @@ def _merge_outputs(spec: Mapping[str, Any], visible: set[str]) -> set[str]:
 
 
 def _declare(operation: str, contract: Mapping[str, Any], **parts: Any) -> None:
-    register_data_operation(
-        DataOperationDeclaration(
-            operation=operation,
-            summary=contract["summary"],
-            fields=contract["fields"],
-            required=tuple(contract["required"]),
-            field_types=contract["field_types"],
-            field_schemas=contract["field_schemas"],
-            field_enums={name: tuple(values) for name, values in contract["field_enums"].items()},
-            natural_language_enabled=contract["natural_language_enabled"],
-            **parts,
-        )
-    )
+    register_data_operation(DataOperationDeclaration(operation=operation, **contract, **parts))
 
 
 def _frame(**columns: Any):
@@ -715,6 +734,22 @@ def _executor(name: str):
 
 
 
+def _source_check(operation):
+    def check(left, parameters, right=None):
+        from .data_operations import transforms
+
+        return getattr(transforms, "_prepare_" + operation)(left, parameters, right)
+    return check
+
+
+def _impact(operation):
+    def inspect(frame, parameters, output):
+        from .data_operations import transforms
+
+        return getattr(transforms, "_impact_" + operation)(frame, parameters, output)
+    return inspect
+
+
 _SECONDARY = {"secondary_run_id": "run_b", "secondary_node_id": "stage:raw", "secondary_artifact_id": "raw_b.csv"}
 
 _declare(
@@ -722,6 +757,7 @@ _declare(
     referenced_columns=lambda spec: _strs(spec.get("keys")),
     output_columns=_merge_outputs,
     validate=_validate_merge,
+    check_input=_source_check("merge"),
     execute=_executor("_execute_merge"),
     describe=_describe_merge,
     secondary_input=True,
@@ -735,6 +771,7 @@ _declare(
     referenced_columns=lambda spec: _strs(spec.get("keys")),
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_append,
+    check_input=_source_check("append"),
     execute=_executor("_execute_append"),
     describe=_describe_append,
     secondary_input=True,
@@ -748,6 +785,7 @@ _declare(
     referenced_columns=_reshape_columns,
     output_columns=_reshape_outputs,
     validate=_validate_reshape,
+    check_input=_source_check("reshape"),
     execute=_executor("_execute_reshape"),
     describe=_describe_reshape,
     example={"direction": "wide_to_long", "id_columns": ["id"], "value_columns": ["y2020", "y2021"],
@@ -757,7 +795,7 @@ _declare(
 _declare(
     "subset", _SUBSET_CONTRACT,
     referenced_columns=_subset_columns,
-    output_columns=lambda spec, visible: _strs(spec.get("columns")),
+    output_columns=lambda spec, visible: set(visible) if spec.get("columns") is None else _strs(spec.get("columns")),
     validate=_validate_subset,
     execute=_executor("_execute_subset"),
     describe=_describe_subset,
@@ -769,6 +807,7 @@ _declare(
     referenced_columns=lambda spec: _strs(spec.get("columns")),
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_dedupe,
+    impact=_impact("dedupe"),
     execute=_executor("_execute_dedupe"),
     describe=_describe_dedupe,
     example={"columns": ["id"], "keep": "first"},
@@ -780,6 +819,7 @@ _declare(
     output_columns=lambda spec, visible: (visible - _mapping_keys(spec, "mapping"))
     | {str(value) for value in (spec.get("mapping") or {}).values()},
     validate=_validate_rename,
+    check_input=_source_check("rename"),
     execute=_executor("_execute_rename"),
     describe=_describe_rename,
     example={"mapping": {"inc": "income"}},
@@ -791,6 +831,7 @@ _declare(
     output_columns=lambda spec, visible: _strs(spec.get("group_by"))
     | {str(item["output"]) for item in spec.get("aggregations", []) if isinstance(item, Mapping) and item.get("output")},
     validate=_validate_aggregate,
+    check_input=_source_check("aggregate"),
     execute=_executor("_execute_aggregate"),
     describe=_describe_aggregate,
     example={"group_by": ["region"], "aggregations": [{"column": "wage", "func": "mean", "output": "mean_wage"}]},
@@ -798,9 +839,10 @@ _declare(
 )
 _declare(
     "fill_missing", _FILL_MISSING_CONTRACT,
-    referenced_columns=lambda spec: _item_columns(spec, "strategies"),
+    referenced_columns=lambda spec: _item_columns(spec, "strategies") | set(spec.get("group_by") or ()),
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_fill_missing,
+    impact=_impact("fill_missing"),
     execute=_executor("_execute_fill_missing"),
     describe=_describe_fill_missing,
     example={"strategies": [{"column": "hours", "strategy": "median"}]},
@@ -811,6 +853,7 @@ _declare(
     referenced_columns=lambda spec: {str(spec[key]) for key in ("time_column", "panel_id_column") if spec.get(key)},
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_tsset,
+    check_input=_source_check("tsset"),
     execute=_executor("_execute_tsset"),
     describe=_describe_tsset,
     example={"time_column": "year", "frequency": "Y"},
@@ -821,6 +864,7 @@ _declare(
     referenced_columns=lambda spec: _strs(spec.get("columns")),
     output_columns=lambda spec, visible: {*visible, *(f"{column}_lag{lag}" for column in spec.get("columns", []) for lag in spec.get("lags", []))},
     validate=_validate_lag,
+    check_input=_source_check("lag"),
     execute=_executor("_execute_lag"),
     describe=_describe_lag,
     example={"columns": ["gdp"], "lags": [1]},
@@ -831,6 +875,7 @@ _declare(
     referenced_columns=lambda spec: set(),
     output_columns=lambda spec, visible: {*visible, str(spec.get("output"))} if spec.get("output") else set(visible),
     validate=_validate_row_index,
+    check_input=_source_check("row_index"),
     execute=_executor("_execute_row_index"),
     describe=_describe_row_index,
     example={"output": "period"},
@@ -840,10 +885,10 @@ _declare(
 
 def _declare_recode() -> None:
     code = {"anyOf": [{"type": "number"}, {"type": "string", "minLength": 1}, {"type": "null"}]}
-    register_data_operation(
-        DataOperationDeclaration(
-            operation="recode",
-            summary=(
+    _declare(
+        "recode",
+        _contract(
+            (
                 "Recode one variable into a NEW variable by ordered rules (SPSS RECODE "
                 "INTO): single values, closed numeric ranges {low, high}, \"missing\", and "
                 "a final \"else\". First matching rule wins; to: a code, null (missing) or "
@@ -855,10 +900,9 @@ def _declare_recode() -> None:
                 "rules": "Ordered list of {from, to}.",
             },
             required=("column", "output", "rules"),
-            field_types={"column": "string", "output": "string", "rules": "list"},
-            field_schemas={
-                "column": {"type": "string", "minLength": 1},
-                "output": {"type": "string", "minLength": 1},
+            schemas={
+                "column": _nonempty_string(),
+                "output": _nonempty_string(),
                 "rules": {
                     "type": "array",
                     "minItems": 1,
@@ -870,7 +914,7 @@ def _declare_recode() -> None:
                             "from": {
                                 "anyOf": [
                                     {"type": "number"},
-                                    {"type": "string", "minLength": 1},
+                                    _nonempty_string(),
                                     {
                                         "type": "object",
                                         "required": ["low", "high"],
@@ -884,22 +928,24 @@ def _declare_recode() -> None:
                     },
                 },
             },
-            referenced_columns=lambda spec: {str(spec["column"])} if spec.get("column") else set(),
-            output_columns=lambda spec, visible: visible | ({str(spec["output"])} if spec.get("output") else set()),
-            validate=lambda spec: _executor("_recode_static_check")(spec) and None,
-            execute=_executor("_recode_into_new_column"),
-            describe=_describe_recode,
-            example={
-                "column": "age",
-                "output": "age_group",
-                "rules": [
-                    {"from": {"low": 18, "high": 39}, "to": 1},
-                    {"from": {"low": 40, "high": 120}, "to": 2},
-                    {"from": "missing", "to": 9},
-                ],
-            },
-            example_frame=_frame(age=[20.0, 45.0, None]),
-        )
+            natural_language_enabled=True,
+        ),
+        referenced_columns=lambda spec: {str(spec["column"])} if spec.get("column") else set(),
+        output_columns=lambda spec, visible: visible | ({str(spec["output"])} if spec.get("output") else set()),
+        validate=lambda spec: _executor("_recode_static_check")(spec) and None,
+        impact=_impact("recode"),
+        execute=_executor("_recode_into_new_column"),
+        describe=_describe_recode,
+        example={
+            "column": "age",
+            "output": "age_group",
+            "rules": [
+                {"from": {"low": 18, "high": 39}, "to": 1},
+                {"from": {"low": 40, "high": 120}, "to": 2},
+                {"from": "missing", "to": 9},
+            ],
+        },
+        example_frame=_frame(age=[20.0, 45.0, None]),
     )
 
 

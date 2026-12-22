@@ -32,7 +32,7 @@
 // render).
 
 import { useEffect, useRef } from "react";
-import { fetchRunDetail, type RunDetail } from "../api";
+import { isRunTerminal, fetchRunDetail, type RunDetail } from "../api";
 
 const PENDING_RUN_RETRY_LIMIT = 30;
 const PENDING_RUN_RETRY_DELAY_MS = 1000;
@@ -122,9 +122,9 @@ export function usePendingRun({
       try {
         const detail = await fetchRunDetail(projectRoot, runId);
         if (cancelled) return;
+        const live = ["running", "queued", "cancelling", "created"].includes(detail.status ?? "");
+        const unsuccessful = isRunTerminal(detail.status) && detail.status !== "completed";
         if (confirmTerminal) {
-          const live = detail.status === "running" || detail.status === "queued" || detail.status === "cancelling";
-          const unsuccessful = ["failed", "blocked", "cancelled", "interrupted", "partial"].includes(detail.status ?? "");
           if (!live && !unsuccessful && detail.status !== "completed") {
             onUnconfirmedRef.current?.(`Unable to confirm the child run: unknown status ${JSON.stringify(detail.status)}.`);
             clearPending();
@@ -142,13 +142,13 @@ export function usePendingRun({
             return;
           }
           burnAttempt = !live;
-        } else if (detail.status === "failed" || detail.status === "blocked") {
+        } else if (unsuccessful) {
           // Terminal failure: the run will never be indexed. Surface it on the
           // draft node instead of polling forever / vanishing silently.
           if (draftId !== undefined) onFailedRef.current(draftId);
           clearPending();
           return;
-        } else burnAttempt = detail.status !== "running";
+        } else burnAttempt = !live;
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);
         /* transient status-poll failure — spend an attempt and retry */

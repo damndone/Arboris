@@ -7,14 +7,12 @@ def test_run_detail_keeps_packet_and_exposes_matching_coefficient_view(tmp_path,
     packet = {"model_id": "lmm_1", "model_type": "linear_mixed_effects", "source_contract": "linear_mixed_effects.result"}
     view = {"model_id": "lmm_1", "coefficients": {"Q('time')": {"estimate": 0.4}}}
     monkeypatch.setattr(runs_routes, "_resolve_run_root", lambda *args: tmp_path)
-    monkeypatch.setattr(runs_routes, "_read_manifest", lambda *args: {})
-    monkeypatch.setattr(runs_routes, "_mark_interrupted_if_dead", lambda *args: None)
+    monkeypatch.setattr(runs_routes, "observed_manifest", lambda *args: {})
     monkeypatch.setattr(runs_routes, "_summarize_manifest", lambda *args, **kwargs: {})
     monkeypatch.setattr(runs_routes, "_model_results", lambda *args: [packet])
     monkeypatch.setattr(runs_routes, "build_diagnostic_summary_preview", lambda *args: {})
     monkeypatch.setattr(runs_routes, "bounded_model_family_evidence", lambda *args: {})
-    monkeypatch.setattr(runs_routes, "collect_post_estimation_results", lambda *args, **kwargs: [])
-    monkeypatch.setattr(runs_routes, "count_post_estimation_results", lambda *args: 0)
+    monkeypatch.setattr(runs_routes, "post_estimation_page", lambda *args, **kwargs: ([], 0))
     monkeypatch.setattr(lmm_coefficients, "_lmm_published_results", lambda *args: [view])
     detail = runs_routes.get_run_endpoint("run", str(tmp_path))
     assert detail["model_results"] == [packet]

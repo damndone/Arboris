@@ -364,8 +364,8 @@ def test_meta_analysis_required_semantics_are_published_to_the_agent() -> None:
 
     combine = p7_pack_registry.get("meta.combine").request_schema
     effect_size = p7_pack_registry.get("meta.effect_size").request_schema
-    assert {"effect_measure", "method"} <= set(combine.required_options)
-    assert "effect_measure" in effect_size.required_options
+    assert {"effect_measure", "method", "alpha"} <= set(combine.required_options)
+    assert {"effect_measure", "alpha"} <= set(effect_size.required_options)
     assert combine.option_enums["effect_measure"] == tuple(
         sorted(META_ANALYSIS_EFFECT_MEASURES)
     )
@@ -388,7 +388,7 @@ def test_meta_combine_rejects_missing_effect_measure_before_runtime() -> None:
                     "effect": "effect",
                     "variance": "variance",
                 },
-                "options": {"method": "fixed_effect"},
+                "options": {"method": "fixed_effect", "alpha": 0.05},
             }
         )
 
@@ -406,6 +406,39 @@ def test_diagnostics_schema_does_not_advertise_an_unused_time_binding() -> None:
         schema = p7_pack_registry.get(operation_id).request_schema
         assert "time" not in schema.binding_shapes
         assert "time" not in schema.field_schemas()["column_bindings"]["properties"]
+
+
+def test_pack_bindings_share_required_options_and_cannot_switch_siblings():
+    from tests.test_p7_adoption_calls import _cases
+    from workbench.services.pack_registry import p7_pack_registry
+    from workbench.services.pack_adapters import p7_family_adapter, P7PackAdapterError
+
+    from workbench.services.pack_registry import P7PackRegistryError
+
+    covered = set()
+    for _, request in _cases().values():
+        name = request["operation_id"]
+        op = p7_pack_registry.get(name)
+        family = p7_family_adapter(op.pack_family)
+        covered.add(name)
+        if op.request_schema.required_bindings:
+            with pytest.raises(P7PackRegistryError, match="missing"):
+                op.request_schema.validate(dict(request, column_bindings={}))
+        for check in (op.validate, family.validate_request, family.handlers[name].validate_request):
+            assert check(request) == request
+            for field in op.request_schema.required_options:
+                options = request["options"].copy()
+                del options[field]
+                with pytest.raises(P7PackAdapterError, match=field):
+                    check(dict(request, options=options))
+            with pytest.raises(ValueError, match="extra_policy"):
+                check(dict(request, options=dict(request["options"], extra_policy=True)))
+            with pytest.raises(ValueError, match="input_mode"):
+                check(dict(request, input_mode="typed" if op.input_mode == "frame" else "frame"))
+    assert covered == set(p7_pack_registry.operation_ids())
+    op = p7_pack_registry.get("categorical.cramers_v")
+    with pytest.raises(P7PackAdapterError, match="operation_id"):
+        op.execute(None, {"operation_id": "categorical.mcnemar"})
 
 
 def test_p7_request_rejects_agent_code_and_missing_bindings() -> None:
@@ -442,3 +475,32 @@ def test_p7_request_rejects_agent_code_and_missing_bindings() -> None:
                 "options": {"policy": {"callback": "execute"}},
             }
         )
+
+
+def test_workbench_can_bind_every_pack_without_loading_the_agent():
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-B", "-c", """
+import sys
+sys.modules['workbench.agent'] = None
+from workbench.services.pack_registry import p7_pack_registry, p7_workflow_step_contracts
+contracts = p7_workflow_step_contracts()
+assert contracts and contracts.keys() == set(p7_pack_registry.operation_ids())
+for key, declaration in contracts.items():
+    operation = p7_pack_registry.get(key)
+    assert declaration.field_schemas == operation.request_schema.field_schemas()
+    assert operation.execute.__module__.startswith('workbench.services.pack_adapters.')
+assert not any(k.startswith('workbench.agent.') for k in sys.modules)
+"""], check=True)
+
+
+def test_old_pack_bindings_share_the_workbench_registry_and_adapters():
+    from importlib import import_module
+    from workbench.agent import p7_pack_registry
+    from workbench.services import pack_registry
+
+    assert p7_pack_registry is pack_registry
+    for part in ("models", "handlers", "base", "diagnostics", "synthetic_power"):
+        assert import_module("workbench.agent.p7_pack_adapters." + part) is import_module(
+            "workbench.services.pack_adapters." + part)

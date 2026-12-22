@@ -1,14 +1,7 @@
+import { jsonResponse, runResponse } from "./apiFixtures";
 import "@testing-library/jest-dom/vitest";
 import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-
-function jsonResponse(body: unknown): Response {
-  return {
-    ok: true,
-    status: 200,
-    json: () => Promise.resolve(body),
-  } as unknown as Response;
-}
 
 beforeEach(() => {
   vi.resetModules();
@@ -16,18 +9,7 @@ beforeEach(() => {
     if (url.includes("/artifacts")) {
       return Promise.resolve(jsonResponse({ groups: [] }));
     }
-    return Promise.resolve(jsonResponse({
-      run_id: "run-direct",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
-      y: "y",
-      x: ["x"],
-      lineage: [],
-      artifact_counts: {},
-      errors: { issues: [] },
-      model_results: [],
-    }));
+    return Promise.resolve(jsonResponse(runResponse("run-direct", { model_results: [] })));
   }));
   localStorage.clear();
     // This suite retains the classic-shell compatibility contract.
@@ -59,4 +41,21 @@ test("browser entrypoint honors direct /runs/:runId URLs", async () => {
     expect(screen.getByTestId("project-graph-route")).toBeInTheDocument();
   });
   expect(document.querySelector(".workbench-shell--workspace")).not.toBeNull();
+});
+
+
+test("a standalone server opens project creation and settings without sending Agent requests", async () => {
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    calls.push(url);
+    return new Response("{}", { headers: { "X-Workbench-Agent": "disabled" } });
+  }));
+  await act(async () => { await import("./main"); });
+  expect(await screen.findByRole("button", { name: "New project" })).toBeEnabled();
+  expect(screen.queryByLabelText("Message the Agent")).toBeNull();
+  await act(async () => { screen.getByRole("button", { name: "Settings" }).click(); });
+  expect(await screen.findByRole("button", { name: "Appearance" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "LLM providers" })).toBeNull();
+  expect(calls).toContain("/api/health");
+  expect(calls.filter(url => /\/(agent|llm)\//.test(url))).toEqual([]);
 });

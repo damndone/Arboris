@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from workbench.agent.events import AgentEventStream
-from workbench.agent.session import JsonlSessionRepository
+from workbench.agent.session import EntryRef, JsonlSessionRepository
 from workbench.app import app
 from workbench.projects import create_project
 from workbench.services.run_deletion import (
@@ -118,6 +119,51 @@ def test_delete_leaf_removes_run_artifacts_and_exclusive_agent_history(tmp_path:
     assert not (project.root / "workbench" / "agent-sessions" / f"{session_id}.jsonl").exists()
     assert not (project.root / "workbench" / "agent-sessions" / f"{session_id}.meta.json").exists()
     assert not (project.root / "workbench" / "agent-events" / f"{session_id}.jsonl").exists()
+
+
+def test_pending_branch_blocks_both_deletion_paths(tmp_path, monkeypatch):
+    project = create_project(tmp_path, "demo")
+    run = _make_run(project.root, "run_leaf")
+    sid = _make_run_scoped_agent_history(project.root, "run_leaf")
+    service = RunDeletionService(project.root)
+    preview = service.preview("run_leaf")
+    repo = JsonlSessionRepository(project.root / "workbench")
+    entry = repo.get_branch(sid)[0]
+    parent = EntryRef(sid, entry.entry_id)
+    replace = os.replace
+
+    def fail(src, dst, **kwargs):
+        target = repo._metadata_path("child")
+        if dst == target.name and os.path.samestat(os.fstat(kwargs["dst_dir_fd"]), target.parent.stat()):
+            raise OSError("interrupted create")
+        return replace(src, dst, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail)
+        with pytest.raises(OSError, match="interrupted create"):
+            repo.create_session("child", chain_id="other", role="chain", inherited_parent_ref=parent)
+    with pytest.raises(ValueError):
+        repo.delete_session(sid)
+    with pytest.raises(RunDeletionConfirmationError):
+        service.delete("run_leaf", expected_fingerprint=preview.fingerprint, confirmation_run_id="run_leaf")
+    assert run.exists() and repo.get_branch(sid) == [entry]
+    repo.create_session("child", chain_id="other", role="chain", inherited_parent_ref=parent)
+    assert repo.get_branch("child") == [entry]
+
+
+def test_reviewed_run_cannot_remove_events_through_a_directory_link(tmp_path):
+    project = create_project(tmp_path, "demo")
+    run = _make_run(project.root, "run_leaf")
+    session_id = _make_run_scoped_agent_history(project.root, "run_leaf")
+    events = project.root / "workbench" / "agent-events"
+    service = RunDeletionService(project.root)
+    receipt = service.preview("run_leaf")
+    other = events.with_name("other")
+    events.rename(other)
+    events.symlink_to(other, target_is_directory=True)
+    with pytest.raises(RunDeletionConfirmationError):
+        service.delete("run_leaf", expected_fingerprint=receipt.fingerprint, confirmation_run_id="run_leaf")
+    assert run.is_dir() and (other / f"{session_id}.jsonl").is_file()
 
 
 def test_delete_rejects_a_stale_preview_before_mutating(tmp_path: Path) -> None:

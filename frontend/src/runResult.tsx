@@ -3,7 +3,9 @@ import {EngineProvenanceNotice} from "./runResult/EngineProvenanceNotice";
 import {
   ApiError,
   artifactDownloadUrl,
-  connectRunEvents,
+  isRunPublished,
+  isRunTerminal,
+  waitForRunTerminal,
   fetchArtifactJson,
   fetchRunArtifacts,
   fetchRunDetail,
@@ -181,7 +183,26 @@ const PROGRESS_STEPS: StepProgress[] = [
   { step: "export", label: "Export", status: "pending" },
 ];
 
-export function RunResultView({ projectRoot, runId, onError, onFailureAction }: Props) {
+function useRunArtifact<T>(root: string, runId: string, id?: string) {
+  const [data, setData] = useState<T>();
+  useEffect(() => {
+    setData(undefined);
+    if (!id) return;
+    let active = true;
+    fetchArtifactJson<T>(root, runId, id).then(
+      value => { if (active) setData(value); },
+      () => { if (active) setData(undefined); },
+    );
+    return () => { active = false; };
+  }, [root, runId, id]);
+  return data;
+}
+
+export function RunResultView(props: Props) {
+  return <RunResult key={JSON.stringify([props.projectRoot, props.runId])} {...props}/>;
+}
+
+function RunResult({ projectRoot, runId, onError, onFailureAction }: Props) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [artifactsState, setArtifactsState] = useState<ArtifactsState>({
     status: "loading",
@@ -190,22 +211,7 @@ export function RunResultView({ projectRoot, runId, onError, onFailureAction }: 
   const [progressSteps, setProgressSteps] =
     useState<StepProgress[]>(PROGRESS_STEPS);
   const [isLive, setIsLive] = useState(false);
-  const [imputationData, setImputationData] = useState<
-    ImputationSummaryData | undefined
-  >();
-  const [predictionResult, setPredictionResult] = useState<
-    PredictionResultData | undefined
-  >(undefined);
-  const [ivDiagnostics, setIvDiagnostics] = useState<IVDiagnostics | undefined>(
-    undefined,
-  );
-  const [didDiagnostics, setDidDiagnostics] = useState<
-    DIDDiagnostics | undefined
-  >(undefined);
-  const [csDiagnostics, setCsDiagnostics] = useState<
-    CSDiagnosticsData | undefined
-  >(undefined);
-  const [dcdhResult, setDcdhResult] = useState<DCDHResult | undefined>(undefined);
+  const published = isRunPublished(detail?.status);
   // The graph node drawer and this page read the pack's artifacts through the
   // same hooks, so there is one loader and one rendering of a time-series result.
   // Empty (not undefined) while the listing loads: undefined would tell the
@@ -235,220 +241,53 @@ export function RunResultView({ projectRoot, runId, onError, onFailureAction }: 
       });
   }, [projectRoot, runId]);
 
-  // V1.5.4.1: when the run produced an imputation_summary artifact, fetch
-  // its JSON to render the ImputationSummary panel. Presence is detected
-  // from the already-loaded artifacts list (RunDetail has no artifacts field).
-  useEffect(() => {
-    if (artifactsState.status !== "loaded") return;
-    const present = artifactsState.groups.some((g) =>
-      g.items.some((it) => it.artifact_id === "imputation_summary"),
-    );
-    if (!present) {
-      setImputationData(undefined);
-      return;
-    }
-    let cancelled = false;
-    fetchArtifactJson<ImputationSummaryData>(projectRoot, runId, "imputation_summary")
-      .then((data) => {
-        if (!cancelled) setImputationData(data);
-      })
-      .catch(() => {
-        if (!cancelled) setImputationData(undefined);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectRoot, runId, artifactsState]);
-
-  // V1.5.4.2: when the run produced a prediction_result artifact (model_id like
-  // `prediction_ridge_1`), fetch its JSON to render the PredictionResultCard.
-  // Mirrors the imputation_summary wiring above.
-  useEffect(() => {
-    if (artifactsState.status !== "loaded") return;
-    const predId = artifactsState.groups
-      .flatMap((g) => g.items)
-      .find((it) => it.artifact_type === "prediction_result" && /^prediction_.*_1$/.test(it.artifact_id))
-      ?.artifact_id;
-    if (!predId) {
-      setPredictionResult(undefined);
-      return;
-    }
-    let cancelled = false;
-    fetchArtifactJson<PredictionResultData>(projectRoot, runId, predId)
-      .then((data) => {
-        if (!cancelled) setPredictionResult(data);
-      })
-      .catch(() => {
-        if (!cancelled) setPredictionResult(undefined);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectRoot, runId, artifactsState]);
-
-  // V1.5.4.4: when the run produced an iv_diagnostics artifact (IV/2SLS runs),
-  // fetch its JSON to render the IVDiagnosticsCard. Mirrors the wiring above.
-  useEffect(() => {
-    if (artifactsState.status !== "loaded") return;
-    const present = artifactsState.groups.some((g) =>
-      g.items.some((it) => it.artifact_id === "iv_diagnostics"),
-    );
-    if (!present) {
-      setIvDiagnostics(undefined);
-      return;
-    }
-    let cancelled = false;
-    fetchArtifactJson<IVDiagnostics>(projectRoot, runId, "iv_diagnostics")
-      .then((data) => {
-        if (!cancelled) setIvDiagnostics(data);
-      })
-      .catch(() => {
-        if (!cancelled) setIvDiagnostics(undefined);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectRoot, runId, artifactsState]);
-
-  // V1.5.5: when the run produced a did_diagnostics artifact (DID runs),
-  // fetch its JSON to render the DIDDiagnosticsCard. Mirrors the IV wiring.
-  useEffect(() => {
-    if (artifactsState.status !== "loaded") return;
-    const present = artifactsState.groups.some((g) =>
-      g.items.some((it) => it.artifact_id === "did_diagnostics"),
-    );
-    if (!present) {
-      setDidDiagnostics(undefined);
-      return;
-    }
-    let cancelled = false;
-    fetchArtifactJson<DIDDiagnostics>(projectRoot, runId, "did_diagnostics")
-      .then((data) => {
-        if (!cancelled) setDidDiagnostics(data);
-      })
-      .catch(() => {
-        if (!cancelled) setDidDiagnostics(undefined);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectRoot, runId, artifactsState]);
-
-  // V1.5.6: when the run produced a cs_did artifact (Callaway-Sant'Anna runs),
-  // fetch its JSON to render the CSDiagnosticsCard. Mirrors the DID wiring.
-  // V1.5.8: Sun-Abraham (sa_did) writes the SAME artifact shape (dynamic event
-  // study + nested honest_did {rm,sd}); the only difference is metadata.estimator.
-  // Reuse the same card + state — detect whichever id is present and fetch it.
-  useEffect(() => {
-    if (artifactsState.status !== "loaded") return;
-    const artifactId = artifactsState.groups
-      .flatMap((g) => g.items)
-      .map((it) => it.artifact_id)
-      .find((id) => id === "cs_did" || id === "sa_did");
-    if (!artifactId) {
-      setCsDiagnostics(undefined);
-      return;
-    }
-    let cancelled = false;
-    fetchArtifactJson<CSDiagnosticsData>(projectRoot, runId, artifactId)
-      .then((data) => {
-        if (!cancelled) setCsDiagnostics(data);
-      })
-      .catch(() => {
-        if (!cancelled) setCsDiagnostics(undefined);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectRoot, runId, artifactsState]);
-
-  // V1.5.9: de Chaisemartin-D'Haultfoeuille (dcdh) writes a dcdh.json artifact
-  // with the EventStudyBundle-shaped result (different contract from cs/sa).
-  useEffect(() => {
-    if (artifactsState.status !== "loaded") return;
-    const present = artifactsState.groups
-      .flatMap((g) => g.items)
-      .some((it) => it.artifact_id === "dcdh");
-    if (!present) {
-      setDcdhResult(undefined);
-      return;
-    }
-    let cancelled = false;
-    fetchArtifactJson<DCDHResult>(projectRoot, runId, "dcdh")
-      .then((data) => {
-        if (!cancelled) setDcdhResult(data);
-      })
-      .catch(() => {
-        if (!cancelled) setDcdhResult(undefined);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectRoot, runId, artifactsState]);
+  const items = loadedGroups.flatMap(group => group.items);
+  const ids = new Set(items.map(item => item.artifact_id));
+  const available = (id: string) => ids.has(id) ? id : undefined;
+  const predictionId = items.find(item =>
+    item.artifact_type === "prediction_result" && /^prediction_.*_1$/.test(item.artifact_id))?.artifact_id;
+  const eventStudyId = items.find(item => ["cs_did", "sa_did"].includes(item.artifact_id))?.artifact_id;
+  const imputationData = useRunArtifact<ImputationSummaryData>(projectRoot, runId, available("imputation_summary"));
+  const predictionResult = useRunArtifact<PredictionResultData>(projectRoot, runId, predictionId);
+  const ivDiagnostics = useRunArtifact<IVDiagnostics>(projectRoot, runId, available("iv_diagnostics"));
+  const didDiagnostics = useRunArtifact<DIDDiagnostics>(projectRoot, runId, available("did_diagnostics"));
+  const csDiagnostics = useRunArtifact<CSDiagnosticsData>(projectRoot, runId, eventStudyId);
+  const dcdhResult = useRunArtifact<DCDHResult>(projectRoot, runId, available("dcdh"));
 
   useEffect(() => {
-    let cancelled = false;
-    setDetail(null);
-    fetchRunDetail(projectRoot, runId)
-      .then((value) => {
-        if (cancelled) return;
-        setDetail(value);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        const message =
-          error instanceof ApiError
-            ? `[${error.code ?? `HTTP ${error.status}`}] ${error.message}`
-            : error instanceof Error
-              ? error.message
-              : "Failed to load run detail";
-        onError(message);
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      const value = await fetchRunDetail(projectRoot, runId);
+      if (signal.aborted) return;
+      setDetail(value);
+      if (isRunTerminal(value.status)) return;
+      setIsLive(true);
+      const result = await waitForRunTerminal(projectRoot, runId, {
+        signal,
+        onTick: (_, event) => {
+          if (!event?.step || signal.aborted) return;
+          const status: StepStatus | undefined = event.event === "step_start" ? "running"
+            : event.event === "step_complete" ? "completed" : event.event === "step_blocked" ? "blocked" : undefined;
+          if (status) setProgressSteps(steps => steps.map(s => s.step === event.step ? { ...s, status } : s));
+        },
       });
-    return () => {
-      cancelled = true;
-    };
+      if (!signal.aborted) setDetail(result);
+    }
+    load().catch(error => {
+      if (!signal.aborted) onError(error instanceof ApiError ? `[${error.code ?? `HTTP ${error.status}`}] ${error.message}`
+        : error instanceof Error ? error.message : "Failed to load run detail");
+    }).finally(() => {
+      if (!signal.aborted) setIsLive(false);
+    });
+    return () => controller.abort();
   }, [projectRoot, runId, onError]);
 
   useEffect(() => {
+    if (!published) return;
     fetchArtifacts();
-    return () => {
-      fetchIdRef.current += 1;
-    };
-  }, [fetchArtifacts]);
-
-  useEffect(() => {
-    if (!detail || detail.status !== "running") return;
-    setIsLive(true);
-
-    const cleanup = connectRunEvents(projectRoot, runId, {
-      onStepStart: (step) => {
-        setProgressSteps((prev) =>
-          prev.map((s) => (s.step === step ? { ...s, status: "running" } : s)),
-        );
-      },
-      onStepComplete: (step) => {
-        setProgressSteps((prev) =>
-          prev.map((s) =>
-            s.step === step ? { ...s, status: "completed" } : s,
-          ),
-        );
-      },
-      onStepBlocked: (step) => {
-        setProgressSteps((prev) =>
-          prev.map((s) => (s.step === step ? { ...s, status: "blocked" } : s)),
-        );
-      },
-      onTerminal: () => {
-        setIsLive(false);
-        fetchRunDetail(projectRoot, runId).then(setDetail).catch(() => {});
-        fetchArtifacts();
-      },
-      onError: () => {
-        setIsLive(false);
-      },
-    });
-    return cleanup;
-  }, [detail?.status, projectRoot, runId, fetchArtifacts]);
+    return () => { fetchIdRef.current += 1; };
+  }, [fetchArtifacts, published]);
 
   if (detail === null) {
     return <p className="muted">Loading run…</p>;
@@ -494,10 +333,10 @@ export function RunResultView({ projectRoot, runId, onError, onFailureAction }: 
   // P0-3: Report gating — browser never infers availability.
   // V1.3.1 preview: require explicit artifact_manifest.report_html.available === true.
   // Legacy (no preview): fall back to artifact_counts.report > 0.
-  const reportAvailable = hasPreview
+  const reportAvailable = published && (hasPreview
     ? (preview!.artifact_manifest as Record<string, {available?: boolean}> | undefined)
         ?.report_html?.available === true
-    : (detail.artifact_counts?.report ?? 0) > 0;
+    : (detail.artifact_counts?.report ?? 0) > 0);
   const reportManifestMissing = hasPreview && (
     !preview?.artifact_manifest ||
     !(preview.artifact_manifest as Record<string, unknown>).report_html
@@ -812,7 +651,8 @@ export function RunResultView({ projectRoot, runId, onError, onFailureAction }: 
         <h3 id="artifacts-heading" className="subhead">
           Artifacts
         </h3>
-        {artifactsState.status === "loading" && (
+        {!published && !isLive && <p role="alert">This run has an incomplete execution record.</p>}
+        {published && artifactsState.status === "loading" && (
           <p className="muted">Loading artifacts…</p>
         )}
         {artifactsState.status === "loaded" &&

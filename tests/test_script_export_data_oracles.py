@@ -138,6 +138,10 @@ EDGE_CASES = (
  ('merge',pd.DataFrame({'id':[2,1,3],'x':[2.,1.,3.]}),{'keys':['id'],'how':'outer'},pd.DataFrame({'id':[1,2,4],'x':[10.,20.,40.]})),
  ('append',pd.DataFrame({'id':[1,2],'x':[1.,2.]}),{'schema_policy':'union'},pd.DataFrame({'id':[3,4],'z':[3.,4.]})),
  ('merge',pd.DataFrame({'id':[2,1,3],'x':[2.,1.,3.]}),{'keys':['id'],'how':'outer','indicator':True},pd.DataFrame({'id':[1,2,4],'x':[10.,20.,40.]})),
+ ('fill_missing', pd.DataFrame({'g':[1,2,1,1,2], 'year':[3,3,3,3,3],
+                                'x':[3.,9.,1.,None,None], 'y':[3.,9.,1.,None,None], 'z':[3.,9.,1.,None,None]}),
+  {'group_by':['g','year'], 'strategies':[{'column':'x','strategy':'mean'}, {'column':'y','strategy':'median'},
+                                         {'column':'z','strategy':'mode'}]},None),
 )
 
 

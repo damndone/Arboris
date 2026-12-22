@@ -1,0 +1,100 @@
+{
+ "handoff_id": "2026-12-12-v192-permitted-evidence",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-permitted-evidence.md",
+ "integration_branch": "codex/v192-agent-alignment",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "V1",
+   "lane": "V1",
+   "priority": "P0",
+   "title": "Check the direction of unique published effects using only recipient-visible evidence",
+   "allowed_paths": [
+    "backend/workbench/agent/numeric_grounding.py",
+    "backend/workbench/agent/result_payloads.py",
+    "backend/workbench/agent/prefetch_design.py",
+    "backend/workbench/agent/context.py",
+    "backend/workbench/agent/core_parts/turn_loop.py",
+    "backend/workbench/agent/compaction.py",
+    "backend/workbench/agent/model_replay.py",
+    "backend/workbench/agent/recall.py",
+    "backend/workbench/egress.py",
+    "tests/test_v192_agent_completion_effect_direction.py",
+    "tests/test_workflow_result_sharing.py",
+    "tests/test_v192_agent_prefetch.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check b056ace6 HEAD -- backend/workbench tests"
+    }
+   ]
+  },
+  {
+   "id": "V2",
+   "lane": "V2",
+   "priority": "P0",
+   "title": "Verify signed findings, recipient changes, and the matched offline trace",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-permitted-evidence.md"
+   ],
+   "depends_on": [
+    "V1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-permitted-evidence.md && git diff --check b056ace6 HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "V1": {
+   "status": "done",
+   "commits": [
+    "8365fd28"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_workflow_result_sharing.py",
+     "reason": "Exercise local correction evidence after revoking a saved summary."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_effect_direction.py",
+     "reason": "Check signed effects through the public confirmation, automated tool, revocation and ambiguous identity paths."
+    }
+   ]
+  },
+  "V2": {
+   "status": "done",
+   "commits": [
+    "6d18660e"
+   ]
+  }
+ },
+ "baseline": "b056ace60b3659efbcf908d7ef1dd846bcce8d65"
+}

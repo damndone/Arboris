@@ -1,0 +1,13 @@
+{
+  "note": "Rust crates the user approved for v1.9.2 (objective decision 9). Only the user or Claude edits this file; scripts/check_native_dependencies.py fails on any direct dependency not listed. Each entry: crate name -> {approved_on, scope}.",
+  "approved": {
+    "serde": {
+      "approved_on": "2026-12-13",
+      "scope": "Workbench and MCP JSON protocol migration, per user approval in this session"
+    },
+    "serde_json": {
+      "approved_on": "2026-12-13",
+      "scope": "Workbench and MCP JSON protocol migration, per user approval in this session"
+    }
+  }
+}

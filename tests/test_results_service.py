@@ -9,6 +9,7 @@ import sys
 
 import pytest
 
+from tests.operation_request_fixtures import write_fixture
 from tests.test_lmm_result_adapter import (
     _complete_payload,
     _envelope,
@@ -28,7 +29,7 @@ _LMM_RESULT_PATH = "artifacts/model_results/linear_mixed_effects_1.result.json"
 def _write_legacy_result(run_root: Path, name: str, result: dict[str, object]) -> None:
     model_dir = run_root / "model_results"
     model_dir.mkdir(exist_ok=True)
-    (model_dir / name).write_text(json.dumps(result), encoding="utf-8")
+    write_fixture(model_dir / name, result, encoding="utf-8")
 
 
 def _legacy_result(model_id: str) -> dict[str, object]:
@@ -39,10 +40,60 @@ def _legacy_result(model_id: str) -> dict[str, object]:
 
 
 def _write_index(run_root: Path, artifacts: list[dict[str, object]]) -> None:
-    (run_root / "artifacts_index.json").write_text(
-        json.dumps({"schema_version": 1, "artifacts": artifacts}),
-        encoding="utf-8",
-    )
+    write_fixture(run_root / "artifacts_index.json", {"schema_version": 1, "artifacts": artifacts}, encoding="utf-8")
+
+
+def test_verified_reader_authenticates_the_original_bytes_before_omitting_sample_rows(tmp_path):
+    from workbench.services.results_service import read_verified_model_results
+
+    result = {**_legacy_result("fit"), "analysis_sample": {
+        "row_set": ["private-1", "private-2"], "row_order": ["private-2", "private-1"], "fingerprint": "abc"}}
+    _write_legacy_result(tmp_path, "fit.json", result)
+    path = tmp_path / "model_results/fit.json"
+    path.write_text(json.dumps(result, indent=2))
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    index = {"artifacts": [{"artifact_id": "fit", "artifact_type": "model_result",
+                            "path": "model_results/fit.json", "sha256": digest}]}
+    write_fixture(tmp_path / "artifacts_index.json", index)
+    assert read_verified_model_results(tmp_path) == [result]
+    view, = read_verified_model_results(tmp_path, include_sample_rows=False)
+    assert view.registered_sha256 == digest and view["analysis_sample"] == {"fingerprint": "abc"}
+    assert view["coefficients"] == result["coefficients"]
+    path.write_text(path.read_text().replace("private-2", "replaced"))
+    for full in (False, True):
+        with pytest.raises(ValueError, match="MODEL_RESULT_SOURCE_CHANGED"):
+            read_verified_model_results(tmp_path, include_sample_rows=full)
+
+
+@pytest.mark.parametrize("kind", ["model_diagnostic", "model_checks"])
+def test_legacy_nonfinite_diagnostics_are_not_models_and_cannot_relax_model_reading(tmp_path, monkeypatch, kind):
+    from workbench.services.pinned_run_directory import PinnedRunDirectory
+    from workbench.services.results_service import read_verified_model_results
+
+    fit = _legacy_result("fit")
+    records = []
+    for name, artifact, body in (("fit", "model_result", fit), ("summary", kind, {"unused": float("nan")})):
+        path = f"model_results/{name}.json"
+        _write_legacy_result(tmp_path, name + ".json", body)
+        records.append({"artifact_id": name, "artifact_type": artifact, "path": path,
+                        "sha256": hashlib.sha256((tmp_path / path).read_bytes()).hexdigest()})
+    _write_index(tmp_path, records)
+    snapshots = []
+    read = PinnedRunDirectory._read_regular_snapshot
+
+    def tracked(root, parts, limit):
+        snapshots.append(parts)
+        return read(root, parts, limit)
+
+    monkeypatch.setattr(PinnedRunDirectory, "_read_regular_snapshot", tracked)
+    assert read_verified_model_results(tmp_path) == read_model_results(tmp_path) == [fit]
+    assert ("model_results", "summary.json") not in snapshots
+    _write_index(tmp_path, [*records, dict(records[-1], artifact_type="model_result")])
+    with pytest.raises(ValueError, match="MODEL_RESULT_SOURCE_CHANGED"):
+        read_verified_model_results(tmp_path)
+    _write_index(tmp_path, [records[0], dict(records[-1], artifact_type="model_result")])
+    with pytest.raises(ValueError, match="PINNED_RUN_JSON_INVALID"):
+        read_verified_model_results(tmp_path)
 
 
 def test_read_model_results_keeps_ols_only_runs_unchanged_without_index(
@@ -154,9 +205,8 @@ def test_read_model_results_keeps_v1_unversioned_non_model_index_compatible(
         ],
     )
     index_path = tmp_path / "artifacts_index.json"
-    index_path.write_text(
-        json.dumps({"artifacts": json.loads(index_path.read_text(encoding="utf-8"))["artifacts"]}),
-        encoding="utf-8",
+    write_fixture(
+        index_path, {"artifacts": json.loads(index_path.read_text(encoding="utf-8"))["artifacts"]}, encoding="utf-8"
     )
 
     assert read_model_results(tmp_path) == [legacy]
@@ -176,9 +226,8 @@ def test_read_model_results_rejects_unversioned_declared_model_packet_atomically
         ],
     )
     index_path = tmp_path / "artifacts_index.json"
-    index_path.write_text(
-        json.dumps({"artifacts": json.loads(index_path.read_text(encoding="utf-8"))["artifacts"]}),
-        encoding="utf-8",
+    write_fixture(
+        index_path, {"artifacts": json.loads(index_path.read_text(encoding="utf-8"))["artifacts"]}, encoding="utf-8"
     )
 
     with pytest.raises(VersionedResultReadError) as raised:
@@ -210,17 +259,12 @@ def test_cold_import_of_api_has_no_results_reader_cycle() -> None:
 
 def _write_run_manifest(run_root: Path) -> None:
     run_root.mkdir(parents=True)
-    (run_root / "run_manifest.json").write_text(
-        json.dumps(
-            {
-                "run_id": run_root.name,
-                "mode": "auto",
-                "status": "completed",
-                "lineage": [],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(run_root / "run_manifest.json", {
+        "run_id": run_root.name,
+        "mode": "auto",
+        "status": "completed",
+        "lineage": [],
+    }, encoding="utf-8")
 
 
 def test_run_detail_returns_valid_generic_response_without_versioned_packet(

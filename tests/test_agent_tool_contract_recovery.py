@@ -7,22 +7,27 @@ import json
 import pytest
 from jsonschema import Draft202012Validator
 
+from tests.workflow_fixtures import dependent_step, workflow_step, model_branch
+from tests.operation_request_fixtures import tool_request, node_conditions
 from workbench.agent.operations import OperationRegistry
 from workbench.agent.tools import (
     MAX_VALIDATION_DETAIL_CHARS, MAX_VALIDATION_MESSAGE_CHARS, ToolDefinition, ToolRegistry,
 )
 from workbench.agent.toolsets import build_chain_tool_registry
+from workbench.agent.orchestration_proposals import OrchestrationProposals
+from workbench.agent.workflow_contracts import validate_workflow_steps
+from workbench.contracts.common.errors import OperationValidationError
 
 
 def _request():
     return {
         "operation_id": "operation.multi_step", "operation_version": "v1",
         "target": {"run_id": "source-run", "node_ref": "stage:cleaned"},
-        "preconditions": {"context_version": "node-operation-context/v1",
-            "context_fingerprint": "source-fingerprint", "active_head_run_id": "source-run",
-            "owner_resolution": "single_candidate"},
-        "changes": {"steps": [{"step_id": "summary", "operation_id": "statistical.explore",
-            "spec": {"operation": "describe", "selected_columns": ["x"]}}]},
+        "preconditions": node_conditions(
+            "node-operation-context/v1", "source-fingerprint", "source-run", "single_candidate",
+        ),
+        "changes": {"steps": [workflow_step("summary", "statistical.explore",
+            {"operation": "describe", "selected_columns": ["x"]})]},
         "evidence_refs": ["source-run/stage:cleaned"],
         "expected_effect": ["Summarize the inspected source."], "risks": ["Descriptive only."],
     }
@@ -38,8 +43,7 @@ def _registry():
 
 
 def _execute(registry, arguments):
-    return asyncio.run(registry.execute({"tool_call_id": "replay", "tool_id": "run_operation",
-        "arguments": arguments}, session_id="session"))
+    return asyncio.run(registry.execute(tool_request("replay", "run_operation", arguments), session_id="session"))
 
 
 def _apply_example_patch(arguments, patch):
@@ -66,7 +70,7 @@ def _patch(result):
         if "example_arguments_patch" in detail)
 
 
-def test_replay_duplicate_missing_and_misplaced_evidence_keep_the_required_envelope():
+def test_duplicate_evidence_is_refused_with_a_patch_missing_evidence_is_optional_and_misplaced_evidence_moves_up():
     registry, schema, calls = _registry()
     valid = _request()
     duplicate = copy.deepcopy(valid)
@@ -78,27 +82,24 @@ def test_replay_duplicate_missing_and_misplaced_evidence_keep_the_required_envel
 
     for arguments, expected_patch in (
         (duplicate, [{"op": "remove", "path": "/changes/evidence_refs"}]),
-        (missing, None),
-        (misplaced, [{"op": "move", "from": "/changes/evidence_refs", "path": "/evidence_refs"}]),
     ):
         original = copy.deepcopy(arguments)
         refused = _execute(registry, arguments)
         assert not refused.ok and refused.error == "invalid_tool_arguments" and not calls
-        if expected_patch is None:
-            detail = next(d for d in refused.error_details if d["constraint"] == "required")
-            assert detail["missing_fields"] == ["evidence_refs"]
-            assert "evidence_refs" in detail["required_fields"]
-            assert detail["required_paths"] == ["arguments.evidence_refs"]
-            assert not any("example_arguments_patch" in d or "example_arguments" in d
-                for d in refused.error_details)
-            assert arguments == original
-            continue
         assert _patch(refused) == expected_patch
         corrected = _apply_example_patch(arguments, _patch(refused))
         assert corrected == valid and Draft202012Validator(schema).is_valid(corrected)
         assert arguments == original
         assert "not executed" in refused.error_details[0]["example_scope"]
         assert "resubmit" in refused.error_details[0]["example_scope"]
+
+    optional = _execute(registry, copy.deepcopy(missing))
+    assert optional.ok and calls == [missing]
+    calls.clear()
+
+    moved = _execute(registry, copy.deepcopy(misplaced))
+    assert moved.ok and calls == [valid]
+    calls.clear()
 
     accepted = _execute(registry, valid)
     assert accepted.ok and calls == [valid]
@@ -120,7 +121,7 @@ def test_large_envelope_gets_a_bounded_patch_that_preserves_all_source_and_inten
     assert arguments == original and not calls
 
 
-@pytest.mark.parametrize("fault", ["conflicting_refs", "unknown_intent", "missing_target", "empty_misplaced_refs"])
+@pytest.mark.parametrize("fault", ["conflicting_refs", "unknown_intent", "missing_steps", "empty_misplaced_refs"])
 def test_ambiguous_or_incomplete_requests_never_get_an_envelope_correction(fault):
     registry, _, calls = _registry()
     arguments = _request()
@@ -129,8 +130,8 @@ def test_ambiguous_or_incomplete_requests_never_get_an_envelope_correction(fault
         arguments["changes"]["evidence_refs"] = ["another-source/stage:cleaned"]
     elif fault == "unknown_intent":
         arguments["changes"]["extra_model"] = {"predictors": ["unrequested_control"]}
-    elif fault == "missing_target":
-        del arguments["target"]
+    elif fault == "missing_steps":
+        del arguments["changes"]["steps"]
     else:
         del arguments["evidence_refs"]
         arguments["changes"]["evidence_refs"] = []
@@ -142,11 +143,50 @@ def test_ambiguous_or_incomplete_requests_never_get_an_envelope_correction(fault
 
 
 
-def test_a_step_closed_with_the_wrong_bracket_is_named_with_the_bracket_to_write():
-    """QRData 352 (08cfac50 round): `"depends_on": ["x"]]}` three times; the step object was never closed."""
+_STEP = '{"steps": [{"step_id": "fit", "operation_id": "model.genesis", "spec": {}, "depends_on": ["prep"]'
+
+
+@pytest.mark.parametrize("closers", ["]}}", "]}]", "] } ]"])
+def test_final_closers_in_the_wrong_order_are_refused_with_the_order_the_open_brackets_fix(closers):
+    """QRData 352 (08cfac50 round) wrote `["x"]]}}` and live binary_logit on 27b6209a9 wrote `["x"]]}]` for
+    `["x"]}]}`. Reordering is never executed (2026-12-15 decision): the refusal names the break and offers the
+    object whose final closers follow the open brackets, when that object parses and is accepted."""
     registry, _, calls = _registry()
     arguments = _request()
-    arguments["changes"] = '{"steps": [{"step_id": "fit", "operation_id": "model.genesis", "spec": {}, "depends_on": ["prep"]]}}'
+    arguments["changes"] = _STEP + closers
+
+    result = _execute(registry, arguments)
+
+    assert not result.ok and calls == []
+    breaks = {(d["text_breaks_at"], d["text_expected_close"], d["text_found"])
+              for d in result.error_details if "text_breaks_at" in d}
+    assert breaks == {(97, "}", "]")}
+    offered = [d for d in result.error_details if "corrected_changes" in d or "closed_changes_refused" in d]
+    assert offered
+    if "corrected_changes" in offered[0]:
+        assert offered[0]["closers"] == "}]}" and offered[0]["replace_closers_from_char"] == 97
+        assert offered[0]["corrected_changes"]["steps"][0]["depends_on"] == ["prep"]
+        assert "Nothing ran" in offered[0]["retry_hint"]
+
+
+def test_an_extra_closer_before_more_fields_offers_no_guessed_object():
+    """Live cs_hetero on 27b6209a9: an extra `]` before `, "step_id"` has more than one repair; none is offered."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = ('{"steps": [{"operation_id": "model.genesis", "spec": {"sections": [{"text": "a"}]}], '
+                            '"step_id": "fit", "depends_on": []}]}')
+
+    result = _execute(registry, arguments)
+
+    assert not result.ok and calls == []
+    assert not [d for d in result.error_details if "corrected_changes" in d]
+
+
+def test_a_step_closed_with_the_wrong_bracket_is_named_with_the_bracket_to_write():
+    """QRData 352 (08cfac50 round): a wrong closer that no swap makes parse stays refused, naming the closer."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = '{"steps": [{"step_id": "fit", "operation_id": "model.genesis", "spec": {}, "depends_on": ["prep"]]]}'
 
     refused = _execute(registry, arguments)
 
@@ -206,8 +246,9 @@ def test_changes_string_attribution_requires_the_callers_string_and_matching_con
     registry.register(ToolDefinition(tool_id=tool_id, version="v1", side_effect="none",
         input_schema={"type": "object", "properties": {"changes": {"type": "object"}}},
         handler=lambda arguments, context: calls.append(arguments), normalize=normalize))
-    refused = asyncio.run(registry.execute({"tool_call_id": "replay", "tool_id": tool_id,
-        "arguments": {"changes": changes}}, session_id="session"))
+    refused = asyncio.run(registry.execute(tool_request(
+        "replay", tool_id, {"changes": changes},
+    ), session_id="session"))
     assert not refused.ok and refused.error == "invalid_tool_arguments" and not calls
     assert not any("caller supplied the string" in d["message"] for d in refused.error_details)
 
@@ -218,8 +259,7 @@ def test_boolean_changes_schema_keeps_ordinary_required_field_feedback():
         input_schema={"type": "object", "required": ["question"],
             "properties": {"question": {"type": "string"}, "changes": True}},
         handler=lambda arguments, context: pytest.fail("invalid arguments executed")))
-    refused = asyncio.run(registry.execute({"tool_call_id": "replay", "tool_id": "inspect_x",
-        "arguments": {"changes": {}}}, session_id="session"))
+    refused = asyncio.run(registry.execute(tool_request("replay", "inspect_x", {"changes": {}}), session_id="session"))
     assert not refused.ok and refused.error == "invalid_tool_arguments"
     assert refused.error_details[0]["required_paths"] == ["arguments.question"]
     assert not any("example_arguments_patch" in d for d in refused.error_details)
@@ -229,19 +269,17 @@ def test_a_plan_that_claims_an_exclusion_no_step_applies_is_refused(tmp_path):
     """QRData 397: 'excluding Palm Beach county' with no filter fitted all 67 counties."""
     import pandas as pd
     import pytest
-    from workbench.agent.orchestration_proposals import OrchestrationProposals
-    from workbench.contracts.common.errors import OperationValidationError
-
     data = tmp_path / "florida.parquet"
     pd.DataFrame({"county": ["Alachua", "PalmBeach", "Lee"], "buchanan00": [1, 2, 3], "perot96": [4, 5, 6]}).to_parquet(data)
     proposals = OrchestrationProposals.__new__(OrchestrationProposals)
     proposals.context_provider = type("Provider", (), {"project_root": tmp_path})()
     proposals.repository = type("Repository", (), {"root": tmp_path / "workbench"})()
     import workbench.data_operations as operations
-    original = operations.resolve_data_column_cast_context
-    operations.resolve_data_column_cast_context = lambda *a, **k: {"source_artifact_path": "../../florida.parquet"}
+    original = operations.resolve_data_column_cast_source
+    operations.resolve_data_column_cast_source = lambda *a, **k: ({"source_artifact_id": "fixture"}, pd.read_parquet(tmp_path / "florida.parquet"))
     (tmp_path / "runs" / "run").mkdir(parents=True)
-    fit = [{"step_id": "fit", "operation_id": "model.genesis", "spec": {"branches": [{"branch_id": "b", "outcome": "buchanan00", "predictors": ["perot96"]}]}}]
+    fit = [workflow_step("fit", "model.genesis",
+        {"branches": [model_branch("b", "buchanan00", ["perot96"])]})]
     target = {"run_id": "run", "node_ref": "stage:cleaned"}
     try:
         with pytest.raises(OperationValidationError, match="excludes 'PalmBeach' \\(column county\\), but the source still has 1 of 3 rows"):
@@ -252,25 +290,22 @@ def test_a_plan_that_claims_an_exclusion_no_step_applies_is_refused(tmp_path):
         with pytest.raises(OperationValidationError, match="the request asks to exclude 'PalmBeach' \\(column county\\), but the source still has 1 of 3 rows"):
             proposals._preflight_claimed_exclusions({"changes": {"steps": fit}, "target": target,
                                                      "expected_effect": ["Fit OLS of Buchanan00 on Perot96"]}, request)
-        proposals._preflight_claimed_exclusions({"changes": {"steps": [{"step_id": "s", "operation_id": "data.subset", "spec": {}}, *fit]},
+        proposals._preflight_claimed_exclusions({"changes": {"steps": [workflow_step("s", "data.subset", {}), *fit]},
                                                  "target": target, "expected_effect": ["Fit OLS"]}, request)
         proposals._preflight_claimed_exclusions({"changes": {"steps": fit}, "target": target,
                                                  "expected_effect": ["Fit OLS"]}, "Fit the model on all counties.")
-        for effect, steps in ((["Fit OLS excluding Palm Beach county"], [{"step_id": "s", "operation_id": "data.subset", "spec": {}}, *fit]),
+        for effect, steps in ((["Fit OLS excluding Palm Beach county"], [workflow_step("s", "data.subset", {}), *fit]),
                               (["Fit OLS without the leverage points"], fit),
                               (["Fit OLS on all counties"], fit)):
             proposals._preflight_claimed_exclusions({"changes": {"steps": steps}, "target": target, "expected_effect": effect})
     finally:
-        operations.resolve_data_column_cast_context = original
+        operations.resolve_data_column_cast_source = original
 
 
 def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
     """QRData 374 (55ce11c1 round): periods written as ranges became a pending proposal."""
     import pandas as pd
     import pytest
-    from workbench.agent.orchestration_proposals import OrchestrationProposals
-    from workbench.contracts.common.errors import OperationValidationError
-
     panel = pd.DataFrame([{"state": state, "year": year, "sales": float(state * 10 + year - 2000)}
                           for state in (1, 2, 3, 4) for year in range(2000, 2008)])
     panel.to_parquet(tmp_path / "panel.parquet")
@@ -278,16 +313,16 @@ def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
     proposals.context_provider = type("Provider", (), {"project_root": tmp_path})()
     proposals.repository = type("Repository", (), {"root": tmp_path / "workbench"})()
     import workbench.data_operations as operations
-    original = operations.resolve_data_column_cast_context
-    operations.resolve_data_column_cast_context = lambda *a, **k: {"source_artifact_path": "../../panel.parquet"}
+    original = operations.resolve_data_column_cast_source
+    operations.resolve_data_column_cast_source = lambda *a, **k: ({"source_artifact_id": "fixture"}, pd.read_parquet(tmp_path / "panel.parquet"))
     (tmp_path / "runs" / "run").mkdir(parents=True)
     target = {"run_id": "run", "node_ref": "stage:cleaned"}
     options = {"unit_column": "state", "time_column": "year", "treated_unit": "1"}
 
     def plan(pre, post, **spec):
-        return {"target": target, "changes": {"steps": [{"step_id": "fit", "operation_id": "synthetic_control.fit", "spec": {
+        return {"target": target, "changes": {"steps": [workflow_step("fit", "synthetic_control.fit", {
             "input_mode": "typed", "column_bindings": {"outcomes": ["sales"]},
-            "options": {**options, "pre_periods": pre, "post_periods": post}, **spec}}]}}
+            "options": {**options, "pre_periods": pre, "post_periods": post}, **spec})]}}
     try:
         with pytest.raises(OperationValidationError, match="workflow step fit: SYNTHETIC_CONTROL_PERIOD_GAPS.*2001, 2002, 2003, 2006"):
             proposals._preflight_pack_steps(plan([2000, 2004], [2005, 2007]))
@@ -295,7 +330,7 @@ def test_pack_step_frame_checks_run_before_the_person_is_asked(tmp_path):
         # A step that reads another step's output is checked at execution, where that frame exists.
         proposals._preflight_pack_steps(plan([2000, 2004], [2005, 2007], source={"from_step": "prep", "output": "produced_dataset"}))
     finally:
-        operations.resolve_data_column_cast_context = original
+        operations.resolve_data_column_cast_source = original
 
 
 
@@ -303,23 +338,20 @@ def test_a_test_familys_own_data_checks_run_before_the_person_is_asked(tmp_path)
     """QRData 070 (08cfac50 round): group_order ["1", "2"] for two counted rows was approved, then refused."""
     import pandas as pd
     import pytest
-    from workbench.agent.orchestration_proposals import OrchestrationProposals
-    from workbench.contracts.common.errors import OperationValidationError
-
     pd.DataFrame({"events": [139, 154], "trials": [12933, 12938], "arm": ["fish oil", "placebo"]}).to_parquet(tmp_path / "trial.parquet")
     proposals = OrchestrationProposals.__new__(OrchestrationProposals)
     proposals.context_provider = type("Provider", (), {"project_root": tmp_path})()
     proposals.repository = type("Repository", (), {"root": tmp_path / "workbench"})()
     import workbench.data_operations as operations
-    original = operations.resolve_data_column_cast_context
-    operations.resolve_data_column_cast_context = lambda *a, **k: {"source_artifact_path": "../../trial.parquet"}
+    original = operations.resolve_data_column_cast_source
+    operations.resolve_data_column_cast_source = lambda *a, **k: ({"source_artifact_id": "fixture"}, pd.read_parquet(tmp_path / "trial.parquet"))
     (tmp_path / "runs" / "run").mkdir(parents=True)
     target = {"run_id": "run", "node_ref": "stage:cleaned"}
 
     def plan(**options):
-        return {"target": target, "changes": {"steps": [{"step_id": "prop_test", "operation_id": "test.proportions", "spec": {
+        return {"target": target, "changes": {"steps": [workflow_step("prop_test", "test.proportions", {
             "input_mode": "frame", "column_bindings": {"columns": ["events", "trials"]},
-            "options": {"events_column": "events", "trials_column": "trials", **options}}}]}}
+            "options": {"events_column": "events", "trials_column": "trials", **options}})]}}
     try:
         with pytest.raises(OperationValidationError, match=r"workflow step prop_test: test.proportions: proportions group_order "
                                                            r"must list the two groups \['row 1', 'row 2'\] \(without group_column"):
@@ -334,25 +366,22 @@ def test_a_test_familys_own_data_checks_run_before_the_person_is_asked(tmp_path)
         proposals._preflight_pack_steps(plan(group_column="arm", group_order=["placebo", "fish oil"]))
         proposals._preflight_pack_steps(plan())
         # A family with no preflight, and a step reading another step's output, are checked when they run.
-        proposals._preflight_pack_steps({"target": target, "changes": {"steps": [{"step_id": "t", "operation_id": "test.chi_square",
-            "spec": {"input_mode": "frame", "column_bindings": {"columns": ["events", "arm"]}, "options": {}}}]}})
+        proposals._preflight_pack_steps({"target": target, "changes": {"steps": [workflow_step(
+            "t", "test.chi_square", {"input_mode": "frame", "column_bindings": {"columns": ["events", "arm"]}, "options": {}})]}})
         stepped = plan(group_order=["1", "2"])
         stepped["changes"]["steps"][0]["spec"]["source"] = {"from_step": "prep", "output": "produced_dataset"}
         proposals._preflight_pack_steps(stepped)
     finally:
-        operations.resolve_data_column_cast_context = original
+        operations.resolve_data_column_cast_source = original
 
 def test_period_lists_the_engine_would_refuse_are_refused_before_approval():
     """QRData 374 (6af0a0da round): range objects and a one-period pre list were approved, then failed in the engine."""
     import pytest
-    from workbench.agent.workflow_contracts import validate_workflow_steps
-    from workbench.contracts.common.errors import OperationValidationError
-
     def fit(pre, post):
-        return [{"step_id": "fit", "operation_id": "synthetic_control.fit", "spec": {
+        return [workflow_step("fit", "synthetic_control.fit", {
             "input_mode": "typed", "column_bindings": {"outcomes": ["sales"]},
             "options": {"unit_column": "state", "time_column": "year", "treated_unit": "1",
-                        "pre_periods": pre, "post_periods": post}}}]
+                        "pre_periods": pre, "post_periods": post}})]
 
     with pytest.raises(OperationValidationError, match="pre_periods lists each period, not a range object"):
         validate_workflow_steps(fit([{"low": 2000, "high": 2004}], [2005, 2006]))
@@ -389,17 +418,14 @@ def test_closed_fields_remain_available_from_the_authoritative_contract_tool():
 
 def test_a_step_field_refusal_carries_the_steps_fields_and_a_semantic_one_does_not():
     import pytest
-    from workbench.agent.workflow_contracts import validate_workflow_steps
-    from workbench.contracts.common.errors import OperationValidationError
-
     with pytest.raises(OperationValidationError) as shape:
-        validate_workflow_steps([{"step_id": "t", "operation_id": "test.chi_square", "spec": {
-            "input_mode": "frame", "column_bindings": {"row": "a", "column": "b"}, "options": {}}}])
+        validate_workflow_steps([workflow_step("t", "test.chi_square", {
+            "input_mode": "frame", "column_bindings": {"row": "a", "column": "b"}, "options": {}})])
     assert "column_bindings.row is not a field here" in str(shape.value)
-    assert 'Fields of test.chi_square: input_mode: "frame"; column_bindings: {columns: [string] (2-n)}' in str(shape.value)
+    assert 'Fields of test.chi_square: input_mode: "frame"; column_bindings: {columns: [string] (2+)}' in str(shape.value)
     with pytest.raises(OperationValidationError) as semantic:
-        validate_workflow_steps([{"step_id": "d", "operation_id": "statistical.derive_numeric", "spec": {
-            "recipes": [{"operator": "multiply", "input_columns": ["a"], "output_name": "b"}]}}])
+        validate_workflow_steps([workflow_step("d", "statistical.derive_numeric", {
+            "recipes": [{"operator": "multiply", "input_columns": ["a"], "output_name": "b"}]})])
     assert "requires 2 distinct input column(s)" in str(semantic.value) and "Fields of" not in str(semantic.value)
 
 
@@ -423,35 +449,32 @@ def test_a_read_tool_takes_owner_run_id_as_its_missing_run_id_and_says_so():
         input_schema={"type": "object", "required": ["run_id", "node_id"], "additionalProperties": False,
                       "properties": {"run_id": {"type": "string"}, "node_id": {"type": "string"}}},
         handler=lambda arguments, context: seen.append(arguments) or {"shown": True}))
-    result = asyncio.run(registry.execute({"tool_call_id": "c1", "tool_id": "show_rows", "arguments": {
-        "owner_run_id": "run_a", "active_head_run_id": "run_b", "node_id": "stage:cleaned"}}, session_id="s"))
+    result = asyncio.run(registry.execute(tool_request(
+        "c1", "show_rows", {"owner_run_id": "run_a", "active_head_run_id": "run_b", "node_id": "stage:cleaned"},
+    ), session_id="s"))
     assert result.ok and seen == [{"run_id": "run_a", "node_id": "stage:cleaned"}]
-    assert any("used owner_run_id run_a" in note for note in result.output["workbench_notes"])
-    only_head = asyncio.run(registry.execute({"tool_call_id": "c2", "tool_id": "show_rows", "arguments": {
-        "active_head_run_id": "run_b", "node_id": "stage:cleaned"}}, session_id="s"))
+    assert any("used owner_run_id as run_id" in note for note in result.output["workbench_notes"])
+    only_head = asyncio.run(registry.execute(tool_request(
+        "c2", "show_rows", {"active_head_run_id": "run_b", "node_id": "stage:cleaned"},
+    ), session_id="s"))
     assert not only_head.ok and only_head.error == "invalid_tool_arguments"
 
 
 def test_an_undeclared_source_refusal_names_the_source_to_write_or_how_to_chain():
     import pytest
-    from workbench.agent.workflow_contracts import validate_workflow_steps
-    from workbench.contracts.common.errors import OperationValidationError
-
-    subset = {"step_id": "subset_data", "operation_id": "data.subset",
-              "spec": {"columns": ["y", "x"], "filters": [{"column": "x", "op": "gt", "value": 0}]}}
-    fit = {"step_id": "fit", "operation_id": "model.genesis", "depends_on": ["subset_data"],
-           "spec": {"model_family": "ols", "branches": [{"branch_id": "b", "outcome": "y", "predictors": ["x"]}]}}
-    # Named directly in depends_on, the one producer is the source (3f281a47 round, 8 of 24 refusals).
-    assert validate_workflow_steps([subset, fit])[1]["spec"]["source"]["from_step"] == "subset_data"
-    # Reached only through a step that produces no dataset, the producer is not named: the refusal says what to write.
-    look = {"step_id": "look", "operation_id": "statistical.explore", "depends_on": ["subset_data"],
-            "spec": {"operation": "summarize", "selected_columns": ["x"]}}
-    with pytest.raises(OperationValidationError) as one:
-        validate_workflow_steps([subset, look, {**fit, "depends_on": ["look"]}])
-    assert 'Add "source": {"from_step": "subset_data", "output": "produced_dataset"} to the spec of fit.' in str(one.value)
+    subset = workflow_step("subset_data", "data.subset",
+        {"columns": ["y", "x"], "filters": [{"column": "x", "op": "gt", "value": 0}]})
+    fit = dependent_step("fit", "model.genesis", ["subset_data"],
+        {"model_family": "ols", "branches": [model_branch("b", "y", ["x"])]})
+    look = dependent_step("look", "statistical.explore", ["subset_data"],
+        {"operation": "summarize", "selected_columns": ["x"]})
+    for path in ([subset, fit], [subset, look, {**fit, "depends_on": ["look"]}]):
+        bound = validate_workflow_steps(path)[-1]
+        assert bound["spec"]["source"] == {"from_step": "subset_data", "output": "produced_dataset"}
+        assert "subset_data" in bound["depends_on"] and "source" not in fit["spec"]
     with pytest.raises(OperationValidationError) as two:
         validate_workflow_steps([subset, {**subset, "step_id": "other"}, {**fit, "depends_on": ["subset_data", "other"]}])
-    assert "are independent: make one of them read the other" in str(two.value)
+    assert all(term in str(two.value) for term in ("independent", "subset_data", "other", "Chain the transformations"))
     fit["spec"]["source"] = {"from_step": "subset_data", "output": "produced_dataset"}
     validate_workflow_steps([subset, fit])
 
@@ -459,24 +482,22 @@ def test_an_undeclared_source_refusal_names_the_source_to_write_or_how_to_chain(
 def test_a_required_field_with_one_allowed_value_is_filled_when_omitted_and_checked_when_given():
     """input_mode was omitted 8 times in the 172d65cd and 3724e8b2 rounds; "frame" is its only value."""
     import pytest
-    from workbench.agent.workflow_contracts import validate_workflow_steps
-    from workbench.contracts.common.errors import OperationValidationError
-
     spec = {"column_bindings": {"time": "t", "cause": "x", "effect": "y"}, "options": {"time_order": "sort_by_time", "max_lag": 2}}
-    [step] = validate_workflow_steps([{"step_id": "g", "operation_id": "time_series.granger", "spec": spec}])
+    [step] = validate_workflow_steps([workflow_step("g", "time_series.granger", spec)])
     assert step["spec"]["input_mode"] == "frame"
     with pytest.raises(OperationValidationError, match="input_mode must be one of: frame"):
-        validate_workflow_steps([{"step_id": "g", "operation_id": "time_series.granger", "spec": {**spec, "input_mode": "summary"}}])
+        validate_workflow_steps([workflow_step("g", "time_series.granger", {**spec, "input_mode": "summary"})])
 
 
-def test_a_proposal_nested_in_changes_and_a_source_on_changes_say_where_they_belong():
-    """3f281a47 round: QRData 033 wrote the proposal inside changes; 368 and 381 put source on changes."""
+def test_a_proposal_nested_in_changes_moves_beside_it_and_a_source_on_changes_says_where_it_belongs():
+    """3f281a47 round: QRData 033 wrote the proposal inside changes, which now moves beside changes; 368 and 381 put
+    source on changes."""
     registry, _, calls = _registry()
     nested = {"changes": {key: value for key, value in _request().items() if key != "changes"}}
     nested["changes"]["steps"] = _request()["changes"]["steps"]
-    refused = _execute(registry, nested)
-    assert not refused.ok and not calls
-    assert any("beside changes" in detail.get("hint", "") for detail in refused.error_details)
+    moved = _execute(registry, nested)
+    assert moved.ok and calls == [_request()]
+    calls.clear()
     sourced = _request()
     sourced["changes"]["source"] = {"from_step": "summary", "output": "produced_dataset"}
     refused = _execute(registry, sourced)
@@ -504,19 +525,204 @@ def test_a_step_field_or_an_earlier_proposal_on_changes_says_where_it_belongs():
 
 def test_recipe_and_range_refusals_say_what_to_write():
     """3f281a47 round: QRData 106/380 named derived_variable operands; 380 wrote an expression; 355 an open range."""
-    from workbench.agent.workflow_contracts import validate_workflow_steps
-    from workbench.contracts.common.errors import OperationValidationError
-
     def recipe(recipe_operation, parameters, inputs=("a", "b")):
-        return [{"step_id": "make", "operation_id": "data.feature_recipe", "spec": {
+        return [workflow_step("make", "data.feature_recipe", {
             "recipe_id": "r", "recipe_operation_id": recipe_operation, "inputs": list(inputs), "output": "c",
-            "parameters": parameters}}]
+            "parameters": parameters})]
 
     with pytest.raises(OperationValidationError, match=r"inputs\[0\] <operator> inputs\[1\]"):
         validate_workflow_steps(recipe("derived_variable", {"left": "a", "right": "b"}))
     with pytest.raises(OperationValidationError, match=r"denominator is 'a \+ b'; it must be one of inputs \['a', 'b'\]"):
         validate_workflow_steps(recipe("ratio", {"numerator": "a", "denominator": "a + b", "zero_policy": "fail_closed"}))
-    recode = [{"step_id": "code", "operation_id": "data.recode", "spec": {
-        "column": "educ", "output": "hs", "rules": [{"from": {"low": 0, "high": 11}, "to": 0}, {"from": {"low": 12}, "to": 1}]}}]
+    recode = [workflow_step("code", "data.recode", {
+        "column": "educ", "output": "hs", "rules": [{"from": {"low": 0, "high": 11}, "to": 0}, {"from": {"low": 12}, "to": 1}]})]
     with pytest.raises(OperationValidationError, match=r"rules\[1\]\.from\.high is required"):
         validate_workflow_steps(recode)
+
+
+def test_broken_json_text_names_where_it_breaks_for_any_object_field():
+    """cs_hetero.open.1 (2026-12-07) spent ten of its sixty requests resending the same broken `completion`
+    string: the refusal said only "expected an object, got string", so nothing told it where the text broke."""
+
+    schema = {"type": "object", "required": ["completion"], "properties": {"completion": {"type": "object"}}}
+    calls = []
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(tool_id="plan_tool", version="v1", input_schema=schema,
+                                     side_effect="proposal", handler=lambda arguments, context: calls.append(arguments)))
+    broken = '{"playbooks": ["ols"], "source": {"id": "x"]'
+    refused = asyncio.run(registry.execute(tool_request(
+        "replay", "plan_tool", {"completion": broken},
+    ), session_id="session"))
+
+    detail = next(item for item in refused.error_details if item["path"] == "completion")
+    assert "completion: broken JSON at char" in detail["message"]
+    assert "send completion as a JSON object" in detail["message"]
+    assert not calls
+
+
+_OPEN_STEP = ('{"steps": [{"step_id": "a", "operation_id": "statistical.explore", '
+              '"spec": {"operation": "describe", "selected_columns": ["x"]}, '
+              '{"step_id": "b", "operation_id": "statistical.explore", '
+              '"spec": {"operation": "describe", "selected_columns": ["x"]}, "depends_on": ["a"]}]}')
+
+
+def test_a_step_left_open_before_the_next_step_is_closed_at_the_comma():
+    """Live qrdata.380 on 07d2913fa left a step open before `, {"step_id"`: an object member starts with a key,
+    so the step closed before that comma. The refusal names that place and offers the closed object; nothing runs."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = _OPEN_STEP
+
+    result = _execute(registry, arguments)
+
+    assert not result.ok and calls == []
+    detail = next(d for d in result.error_details if d["path"] == "changes")
+    comma = _OPEN_STEP.index(', {"step_id": "b"')
+    assert detail["insert_before_char_in_order"] == [{"char": comma, "insert": "}"}]
+    assert detail["text_breaks_at"] == comma and "text_found" not in detail
+    assert f"char {comma}: an object is still open" in detail["message"]
+    assert len(detail["message"]) <= MAX_VALIDATION_MESSAGE_CHARS
+    assert [step["step_id"] for step in detail["corrected_changes"]["steps"]] == ["a", "b"]
+    assert "Nothing ran" in detail["retry_hint"]
+
+
+def test_a_closed_step_that_is_still_invalid_names_the_place_and_the_field():
+    """The same open step without its step_id: the closing place is still offered, with what the closed object
+    still lacks and where, and no corrected object."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = _OPEN_STEP.replace('{"step_id": "a", ', '{', 1)
+
+    detail = next(d for d in _execute(registry, arguments).error_details if d["path"] == "changes")
+
+    assert calls == [] and "corrected_changes" not in detail
+    assert detail["insert_before_char_in_order"][0]["insert"] == "}"
+    assert "steps[0]" in detail["closed_changes_refused"] and "'step_id' is a required property" in detail[
+        "closed_changes_refused"]
+
+
+def test_a_closed_object_too_long_for_the_refusal_still_names_where_to_close():
+    """Live qrdata.116 and qrdata.364 on 07d2913fa: the closed object was valid but longer than a refusal detail
+    holds, and the refusal named no place to close. The edits are kept without the object."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    columns = json.dumps([f"column_{index}" for index in range(12)])
+    steps = ", ".join(f'{{"step_id": "s{index}", "operation_id": "statistical.explore", "spec": '
+                      f'{{"operation": "describe", "selected_columns": {columns}}}}}' for index in range(6))
+    text = '{"steps": [' + steps + ']'
+    arguments["changes"] = text
+
+    detail = next(d for d in _execute(registry, arguments).error_details if d["path"] == "changes")
+
+    assert calls == [] and "corrected_changes" not in detail
+    assert detail["insert_before_char_in_order"] == [{"char": len(text), "insert": "}"}]
+    assert "Apply these edits" in detail["retry_hint"]
+    assert len(json.dumps(detail)) < MAX_VALIDATION_DETAIL_CHARS
+
+
+_COMPLETE_STEPS = ('{"steps": [{"step_id": "summary", "operation_id": "statistical.explore", '
+                   '"spec": {"operation": "describe", "selected_columns": ["x"]}}]}')
+
+
+@pytest.mark.parametrize("surplus", ["}", "}}", "]}", "}\n"])
+def test_surplus_closers_after_a_complete_object_are_named_for_deletion(surplus):
+    """Seventeen recorded changes texts finished their object and then wrote one or two more closers; the refusal
+    named only the break. The text before the surplus is the whole object, so the refusal says to delete the
+    surplus and offers the object; nothing runs."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = _COMPLETE_STEPS + surplus
+
+    result = _execute(registry, arguments)
+
+    assert not result.ok and calls == []
+    detail = next(d for d in result.error_details if d["path"] == "changes")
+    end = len(_COMPLETE_STEPS)
+    assert detail["delete_from_char"] == end and detail["text_breaks_at"] == end
+    assert detail["corrected_changes"] == json.loads(_COMPLETE_STEPS)
+    assert f"complete before char {end}" in detail["message"] and "delete" in detail["message"]
+    assert len(detail["message"]) <= MAX_VALIDATION_MESSAGE_CHARS
+    assert "Nothing ran" in detail["retry_hint"]
+
+
+def test_surplus_closer_followed_by_more_members_is_not_cut():
+    """A closer followed by more members could belong to any earlier level; deleting from it would drop content,
+    so no deletion is offered."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = _COMPLETE_STEPS + '}, "risks": []}'
+
+    detail = next(d for d in _execute(registry, arguments).error_details if d["path"] == "changes")
+
+    assert calls == [] and "delete_from_char" not in detail and "corrected_changes" not in detail
+
+
+def test_surplus_closer_after_broken_text_is_not_called_complete():
+    """A closer left over after text that is itself broken does not mark a complete object; no deletion is
+    offered and the message does not call the text complete."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = _COMPLETE_STEPS.replace('"steps": [', '"steps" [') + "}"
+
+    detail = next(d for d in _execute(registry, arguments).error_details if d["path"] == "changes")
+
+    assert calls == [] and "delete_from_char" not in detail and "complete before" not in detail["message"]
+
+
+def test_surplus_closers_after_an_object_that_is_still_invalid_name_the_field():
+    """Deleting the surplus leaves a step without its operation: the deletion is still named, with what the object
+    still lacks and where, and no corrected object."""
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = _COMPLETE_STEPS.replace('"operation_id": "statistical.explore", ', "") + "}"
+
+    detail = next(d for d in _execute(registry, arguments).error_details if d["path"] == "changes")
+
+    assert calls == [] and "corrected_changes" not in detail
+    assert detail["delete_from_char"] == len(_COMPLETE_STEPS.replace('"operation_id": "statistical.explore", ', ""))
+    assert "steps[0]" in detail["closed_changes_refused"]
+
+
+def test_request_projection_keeps_failed_call_identity_but_does_not_teach_broken_objects():
+    from workbench.agent.model import _to_openai_wire_messages
+
+    registry, _, calls = _registry()
+    arguments = _request()
+    arguments["changes"] = json.dumps(arguments["changes"])[:-1]
+    refused = _execute(registry, arguments)
+    assert not refused.ok and not calls
+    call = {"tool_call_id": "replay", "tool_id": "run_operation", "arguments": arguments}
+    batch = [{"role": "assistant", "tool_calls": [call]},
+             {"role": "tool", "name": "run_operation", "tool_call_id": "replay",
+              "content": json.dumps(refused.to_payload())}]
+    original = copy.deepcopy(batch)
+    assistant, tool = _to_openai_wire_messages(batch)
+    offered = assistant["tool_calls"][0]
+    assert offered["id"] == tool["tool_call_id"] == "replay"
+    assert json.loads(offered["function"]["arguments"]) == {k: v for k, v in arguments.items() if k != "changes"}
+    detail = json.loads(tool["content"])["error_details"][0]
+    assert detail["corrected_changes"] == _request()["changes"]
+    assert batch == original and not calls
+    reused = _to_openai_wire_messages([*batch, batch[0], dict(batch[1], content='{"ok":true}')])
+    assert json.loads(reused[2]["tool_calls"][0]["function"]["arguments"]) == arguments
+    for patch in ({"tool_call_id": "other"}, {"name": "other"}, {"content": '{"ok":true}'}):
+        wire = _to_openai_wire_messages([batch[0], dict(batch[1], **patch)])
+        assert json.loads(wire[0]["tool_calls"][0]["function"]["arguments"]) == arguments
+
+
+def test_inspection_builds_one_native_workflow_shape_without_picking_methods_or_values():
+    from workbench.agent.request_projection import _workflow_builder
+
+    vocabulary = {"step_operations": {"projection.read": {
+        "required": ["inputs", "policy"], "field_types": {"inputs": "list", "policy": "object"},
+        "fields": {"optional": "omit"}}}}
+    fields = {"operation_id": "operation.multi_step", "required": ["operation_id", "changes"]}
+    output = {"contract": {"step_vocabulary": vocabulary}}
+    template = _workflow_builder(fields, output)
+    assert template["operation_id"] == fields["operation_id"]
+    step, = template["changes"]["steps"]
+    assert step["operation_id"] == "projection.read" and step["spec"] == {"inputs": "array", "policy": "object"}
+    assert _workflow_builder(dict(fields, operation_id="other"), output) is None
+    assert _workflow_builder(fields, dict(output, truncated_sections=["contract"])) is None
+    vocabulary["step_operations"]["another"] = {}
+    assert _workflow_builder(fields, output) is None

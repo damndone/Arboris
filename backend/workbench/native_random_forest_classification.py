@@ -64,8 +64,8 @@ def run_random_forest_classification(
     if (not dtypes.is_numeric_dtype(labels.dtype) or dtypes.is_bool_dtype(labels.dtype)
             or dtypes.is_complex_dtype(labels.dtype) or not (labels.eq(0) | labels.eq(1)).fillna(False).all()):
         raise ValueError('FOREST_CLASSIFICATION_INVALID_LABELS: outcome must contain only numeric 0 and 1')
-    values = _sample_values(frame, names, outcome, positions, checkpoint)
-    training, actual = values[:train_rows, -1], values[train_rows:, -1]
+    design, target = _sample_values(frame, names, outcome, positions, checkpoint)
+    training, actual = target[:train_rows], target[train_rows:]
     train_positive, test_positive = int(np.count_nonzero(training)), int(np.count_nonzero(actual))
     if not 0 < train_positive < train_rows:
         raise ValueError('FOREST_CLASSIFICATION_TRAIN_SINGLE_CLASS: training must contain both 0 and 1')
@@ -74,12 +74,12 @@ def run_random_forest_classification(
     predict = getattr(native, 'predict_random_forest_classification', None)
     if not callable(fit) or not callable(predict):
         raise RuntimeError('FOREST_CLASSIFICATION_BUILD_INVALID: rebuild with native/ridge/build.py and restart Workbench')
-    forest = fit(values[:train_rows, :-1].tobytes(), training.tobytes(), train_rows, columns, n_trees, max_depth,
+    forest = fit(design[:train_rows].tobytes(), training.tobytes(), train_rows, columns, n_trees, max_depth,
                  min_samples_leaf, features, seed, checkpoint)
     expected = (_TAG, n_trees, train_rows, max_depth, min_samples_leaf, features, seed, columns, train_positive)
     sizes, distinct, nodes = _decode(forest, expected)
     probabilities = _native_vector(
-        predict(values[train_rows:, :-1].tobytes(), actual.size, columns, forest, checkpoint),
+        predict(design[train_rows:].tobytes(), actual.size, columns, forest, checkpoint),
         actual.size, prefix='FOREST_CLASSIFICATION',
     )
     if not ((0 < probabilities) & (probabilities < 1)).all():

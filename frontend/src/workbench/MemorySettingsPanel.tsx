@@ -247,7 +247,8 @@ export function MemorySettingsPanel({ projectRoot }: { projectRoot: string }) {
     setError(null);
     try {
       const now = new Date();
-      await reviewDomainMemoryCandidate(requestedProjectRoot, candidateId, decision === "approved"
+      const recorded = candidates.some((item) => item.candidate_id === candidateId && item.revision === expectedRevision && item.status === "approved");
+      await reviewDomainMemoryCandidate(requestedProjectRoot, candidateId, decision === "approved" && !recorded
         ? {
             decision,
             expected_revision: expectedRevision,

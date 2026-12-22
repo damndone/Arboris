@@ -33,18 +33,16 @@ export const TOOLTIP_HOVER_DELAY_MS = 240;
 /** Dense cross-run lineage needs a wider overview than React Flow's 0.5 default. */
 export const GRAPH_MIN_ZOOM = 0.1;
 
-// T8.6a: stage labels from uiux/panels.jsx::stageLabel (L301-304). All
-// 8 V1.5.0 stages have an entry. Synthetic "unknown" doesn't appear in
-// the legend by design.
+/** Legend words match what the nodes say: data sources read "Data", terminal report nodes read "Result". */
 const STAGE_LABEL: Record<Exclude<Stage, "unknown">, string> = {
-  source: "Source",
+  source: "Data",
   eda: "Explore",
   clean: "Clean",
   transform: "Transform",
   model: "Model",
   diag: "Diagnostics",
-  viz: "Visualise",
-  report: "Report",
+  viz: "Chart",
+  report: "Result",
   compare: "Compare",
 };
 const LEGEND_STAGES: Array<Exclude<Stage, "unknown">> = [
@@ -58,6 +56,12 @@ const LEGEND_STAGES: Array<Exclude<Stage, "unknown">> = [
   "report",
   "compare",
 ];
+
+/** The legend lists only the stages drawn on this graph, in pipeline order. */
+export function legendStages(model: GraphViewModel): Array<Exclude<Stage, "unknown">> {
+  const present = new Set(model.nodes.map((node) => node.stage));
+  return LEGEND_STAGES.filter((stage) => present.has(stage));
+}
 
 // Count of decisions across the whole view model whose reviewStatus
 // is "needed" or "failed". Used by the canvas status badge (T8.6a).
@@ -154,8 +158,9 @@ function CanvasToolbar({
   );
 }
 
-function CanvasLegend() {
+function CanvasLegend({ stages }: { stages: Array<Exclude<Stage, "unknown">> }) {
   const [expanded, setExpanded] = useState(false);
+  if (stages.length === 0) return null;
   return (
     <Panel position="bottom-right">
       <div
@@ -166,11 +171,11 @@ function CanvasLegend() {
       >
         <div className="ln-canvas-legend__chip">Stages</div>
         <div className="ln-canvas-legend__list">
-          {LEGEND_STAGES.map((s) => (
+          {stages.map((s) => (
             <div key={s} className="ln-canvas-legend__row">
               <span
                 className="ln-canvas-legend__swatch"
-                style={{ background: `var(--stage-${s})` }}
+                data-stage={s}
                 data-testid={`legend-swatch-${s}`}
               />
               <span>{STAGE_LABEL[s]}</span>
@@ -719,6 +724,7 @@ export function GraphCanvas({
       style={{ width: "100%", height: "100%", minHeight: 0 }}
     >
       <ReactFlow
+        className="ln-canvas-flow"
         nodes={decoratedNodes}
         edges={decoratedEdges}
         nodeTypes={nodeTypes}
@@ -764,7 +770,7 @@ export function GraphCanvas({
           layout={layout}
           onLayout={handleLayout}
         />
-        <CanvasLegend />
+        <CanvasLegend stages={legendStages(model)} />
         <AutoFitOnResize containerRef={rootRef} />
       </ReactFlow>
       <GraphTooltip

@@ -1,3 +1,4 @@
+import { navigationFixture } from "../../apiFixtures";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -10,14 +11,7 @@ function ref(
   label: string,
   relation: AgentHierarchyNode["ref"]["relation"],
 ): AgentHierarchyNode["ref"] {
-  return {
-    kind,
-    id,
-    label,
-    relation,
-    available: true,
-    href: { view: "agent", session_id: id },
-  };
+  return navigationFixture(kind, id, label, relation, { view: "agent", session_id: id });
 }
 
 describe("AgentHierarchyTree", () => {

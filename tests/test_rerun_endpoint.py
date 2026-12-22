@@ -1,10 +1,11 @@
-import io
 import json
-import time
+
+import pytest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import RunRequests, project_request
 from workbench.api import app
 from workbench.lineage.node_write_validation import (
     NodeWriteOperationRequestV1,
@@ -15,54 +16,10 @@ from workbench.projects import create_project
 client = TestClient(app)
 
 
-def _csv() -> bytes:
-    rows = "\n".join(f"{1 + 2 * i},{i}" for i in range(35))
-    return ("y,x\n" + rows + "\n").encode()
-
-
-def _csv_with_two_x() -> bytes:
-    rows = "\n".join(f"{1 + 2 * i},{i},{i * 3}" for i in range(35))
-    return ("y,x1,x2\n" + rows + "\n").encode()
-
-
-def _wait_terminal(project_root: Path, run_id: str, tries: int = 100) -> str:
-    terminal = {"completed", "failed", "cancelled", "interrupted", "partial"}
-    for _ in range(tries):
-        body = client.get(f"/runs/{run_id}", params={"project_root": str(project_root)}).json()
-        if body.get("status") in terminal:
-            return body["status"]
-        time.sleep(0.1)
-    return body.get("status")
-
-
-def _create_terminal_run(project_root: Path) -> str:
-    resp = client.post(
-        "/runs",
-        data={"project_root": str(project_root), "mode": "auto",
-              "model_type": "ols", "y": "y", "x": "x"},
-        files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-    )
-    run_id = resp.json()["run_id"]
-    _wait_terminal(project_root, run_id)
-    return run_id
-
-
-def _create_two_x_terminal_run(project_root: Path) -> str:
-    resp = client.post(
-        "/runs",
-        data={"project_root": str(project_root), "mode": "auto",
-              "model_type": "ols", "y": "y", "x": "x1,x2"},
-        files={"file": ("d.csv", io.BytesIO(_csv_with_two_x()), "text/csv")},
-    )
-    run_id = resp.json()["run_id"]
-    _wait_terminal(project_root, run_id)
-    return run_id
-
-
-def _model_node_id(project_root: Path, run_id: str) -> str:
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": str(project_root)}).json()
-    model = next(n for n in graph["nodes"].values() if n.get("stage") == "model")
-    return model["id"]
+_runs = RunRequests(client)
+_wait_terminal = _runs.wait
+_create_terminal_run = _runs.create
+_model_node_id = _runs.model_node
 
 
 def _write_node_index(project_root: Path, run_id: str, node_id: str, node_hash: str) -> None:
@@ -106,16 +63,12 @@ def test_direct_rerun_rejects_pipeline_draft_payload_fields(tmp_path: Path):
     project = create_project(tmp_path, "demo")
     parent = _create_terminal_run(project.root)
     node_id = _model_node_id(project.root, parent)
-    response = client.post(
-        f"/runs/{parent}/rerun",
-        params={"project_root": str(project.root)},
-        json={
-            "from_node": node_id,
-            "op_overrides": {},
-            "draft_id": "draft_abc123",
-            "validated_draft_hash": "hash",
-        },
-    )
+    response = project_request(client.post, f"/runs/{parent}/rerun", project.root, {
+        "from_node": node_id,
+        "op_overrides": {},
+        "draft_id": "draft_abc123",
+        "validated_draft_hash": "hash",
+    })
     assert response.status_code in {400, 422}
 
 
@@ -123,11 +76,8 @@ def test_rerun_unknown_override_key_422(tmp_path: Path):
     project = create_project(tmp_path, "demo")
     parent = _create_terminal_run(project.root)
     node_id = _model_node_id(project.root, parent)
-    resp = client.post(
-        f"/runs/{parent}/rerun",
-        params={"project_root": str(project.root)},
-        json={"from_node": node_id, "op_overrides": {"bogus": "x"}},
-    )
+    resp = project_request(
+        client.post, f"/runs/{parent}/rerun", project.root, {"from_node": node_id, "op_overrides": {"bogus": "x"}})
     assert resp.status_code == 422
 
 
@@ -160,14 +110,11 @@ def test_rerun_creates_child_with_rerun_of(tmp_path: Path):
 
 def test_rerun_with_reduced_x_list_preserves_form_wire_format(tmp_path: Path):
     project = create_project(tmp_path, "demo")
-    parent = _create_two_x_terminal_run(project.root)
+    parent = _runs.create(project.root, two_x=True)
     node_id = _model_node_id(project.root, parent)
 
-    resp = client.post(
-        f"/runs/{parent}/rerun",
-        params={"project_root": str(project.root)},
-        json={"from_node": node_id, "op_overrides": {"x": ["x1"]}},
-    )
+    resp = project_request(
+        client.post, f"/runs/{parent}/rerun", project.root, {"from_node": node_id, "op_overrides": {"x": ["x1"]}})
 
     assert resp.status_code == 200
     child = resp.json()["run_id"]
@@ -192,23 +139,19 @@ def test_context_driven_rerun_uses_owner_run_not_url_run(tmp_path: Path):
         active_head_run_id=active_head,
     )
 
-    resp = client.post(
-        f"/runs/{active_head}/rerun",
-        params={"project_root": str(project.root)},
-        json={
-            "request_id": "req_context_rerun",
-            "operation": "rerun",
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": context_fingerprint,
-            "owner_run_id": owner,
-            "op_node_id": node_id,
-            "node_hash": "hash_owner_model",
-            "forest_node_key": "hash_owner_model",
-            "owner_resolution": "manual_candidate_selection",
-            "active_head_run_id": active_head,
-            "op_overrides": {"covariance": "unadjusted"},
-        },
-    )
+    resp = project_request(client.post, f"/runs/{active_head}/rerun", project.root, {
+        "request_id": "req_context_rerun",
+        "operation": "rerun",
+        "context_version": "node-operation-context/v1",
+        "context_fingerprint": context_fingerprint,
+        "owner_run_id": owner,
+        "op_node_id": node_id,
+        "node_hash": "hash_owner_model",
+        "forest_node_key": "hash_owner_model",
+        "owner_resolution": "manual_candidate_selection",
+        "active_head_run_id": active_head,
+        "op_overrides": {"covariance": "unadjusted"},
+    })
 
     assert resp.status_code == 200
     body = resp.json()
@@ -245,23 +188,19 @@ def test_context_rerun_persists_run_level_rerun_from_and_returns_pending_lineage
         active_head_run_id=owner,
     )
 
-    resp = client.post(
-        f"/runs/{owner}/rerun",
-        params={"project_root": str(project.root)},
-        json={
-            "request_id": "req_provenance",
-            "operation": "rerun",
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": fingerprint,
-            "owner_run_id": owner,
-            "op_node_id": node_id,
-            "node_hash": "hash_owner_model",
-            "forest_node_key": "hash_owner_model",
-            "owner_resolution": "active_head_contains_node",
-            "active_head_run_id": owner,
-            "op_overrides": {"covariance": "unadjusted"},
-        },
-    )
+    resp = project_request(client.post, f"/runs/{owner}/rerun", project.root, {
+        "request_id": "req_provenance",
+        "operation": "rerun",
+        "context_version": "node-operation-context/v1",
+        "context_fingerprint": fingerprint,
+        "owner_run_id": owner,
+        "op_node_id": node_id,
+        "node_hash": "hash_owner_model",
+        "forest_node_key": "hash_owner_model",
+        "owner_resolution": "active_head_contains_node",
+        "active_head_run_id": owner,
+        "op_overrides": {"covariance": "unadjusted"},
+    })
 
     assert resp.status_code == 200
     body = resp.json()
@@ -285,10 +224,10 @@ def test_context_rerun_persists_run_level_rerun_from_and_returns_pending_lineage
     _wait_terminal(project.root, body["run_id"])
 
 
-def test_manual_patch_idempotency_reuses_existing_child(tmp_path: Path):
+def _manual_patch_request(tmp_path, *, alternate=True):
     project = create_project(tmp_path, "demo")
     parent = _create_terminal_run(project.root)
-    url_run = _create_terminal_run(project.root)
+    url_run = _create_terminal_run(project.root) if alternate else parent
     node_id = _model_node_id(project.root, parent)
     _write_node_index(project.root, parent, node_id, "hash_parent_model")
     fingerprint = _context_fingerprint(
@@ -330,16 +269,13 @@ def test_manual_patch_idempotency_reuses_existing_child(tmp_path: Path):
             ],
         },
     }
-    first = client.post(
-        f"/runs/{parent}/rerun",
-        params={"project_root": str(project.root)},
-        json=payload,
-    )
-    second = client.post(
-        f"/runs/{url_run}/rerun",
-        params={"project_root": str(project.root)},
-        json=payload,
-    )
+    return project, parent, url_run, payload
+
+
+def test_manual_patch_idempotency_reuses_existing_child(tmp_path: Path):
+    project, parent, url_run, payload = _manual_patch_request(tmp_path)
+    first = project_request(client.post, f"/runs/{parent}/rerun", project.root, payload)
+    second = project_request(client.post, f"/runs/{url_run}/rerun", project.root, payload)
     assert first.status_code == 200
     assert second.status_code == 200
     assert second.json()["run_id"] == first.json()["run_id"]
@@ -351,91 +287,115 @@ def test_manual_patch_idempotency_reuses_existing_child(tmp_path: Path):
     _wait_terminal(project.root, first.json()["run_id"])
 
 
+def test_concurrent_patch_and_new_transport_id_return_the_original_receipt(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    project, parent, _, payload = _manual_patch_request(tmp_path, alternate=False)
+    before = _run_ids(project.root)
+    url = f"/runs/{parent}/rerun"
+    barrier = Barrier(2)
+    with TestClient(app) as browser, ThreadPoolExecutor(2) as pool:
+        def submit(attempt):
+            barrier.wait(timeout=10)
+            return project_request(browser.post, url, project.root, {**payload, "request_id": str(attempt)})
+
+        replies = list(pool.map(submit, (1, 2)))
+    ids = _run_ids(project.root) - before
+    for child in ids:
+        _wait_terminal(project.root, child)
+    assert [r.status_code for r in replies] == [200, 200], "Retry a verified patch under the same parent lock"
+    assert replies[0].json() == replies[1].json()
+    assert ids == {replies[0].json()["run_id"]}
+
+
+def test_manual_patch_validates_the_actual_columns_before_creating_children(tmp_path):
+    project, parent, _, payload = _manual_patch_request(tmp_path)
+    overrides = {"measurement_level": {"imaginary": "scale"}}
+    from workbench.http.graph_routes import _annotate_editable_node
+
+    saved = json.loads((project.root / "runs" / parent / "run_inputs.json").read_text())
+    node = {"stage": "model"}
+    _annotate_editable_node(node, {"requested_model_type": "ols"}, saved["form"])
+    previous = next(field.get("value") for field in node["editable_schema"] if field["key"] == "labels")
+    payload["manual_patch"]["changes"] = [{"field_id": "labels", "old_value": previous, "new_value": overrides}]
+    before = _run_ids(project.root)
+    url = f"/runs/{parent}/rerun"
+    plain = project_request(client.post, url, project.root, {
+        "from_node": payload["op_node_id"], "op_overrides": {"labels": overrides},
+    })
+    patch = project_request(client.post, url, project.root, payload)
+    if patch.status_code == 200:
+        _wait_terminal(project.root, patch.json()["run_id"])
+    assert plain.status_code == patch.status_code == 422 and "imaginary" in plain.json()["detail"]
+    assert patch.json()["detail"] == plain.json()["detail"], "Validate effective patches like direct rerun overrides"
+    assert _run_ids(project.root) == before
+
+
+@pytest.mark.parametrize("damage", ["torn", "wrong_child", "missing_entry", "wrong_lineage"])
+def test_damaged_patch_receipt_cannot_replay_or_dispatch_again(tmp_path, damage):
+    project, parent, other, payload = _manual_patch_request(tmp_path)
+    url = f"/runs/{parent}/rerun"
+    first = project_request(client.post, url, project.root, payload)
+    child = first.json()["run_id"]
+    _wait_terminal(project.root, child)
+    before = _run_ids(project.root)
+    path = project.root / "runs" / parent / "manual_patch_idempotency.json"
+    index = json.loads(path.read_text())
+    if damage == "wrong_child":
+        index["patches"]["patch_same"]["response"]["run_id"] = other
+    elif damage == "missing_entry":
+        index["patches"]["patch_same"] = None
+    elif damage == "wrong_lineage":
+        saved = path.parent.parent / child / "run_inputs.json"
+        data = json.loads(saved.read_text())
+        data["rerun_of"] = other
+        saved.write_text(json.dumps(data))
+    path.write_text("{" if damage == "torn" else json.dumps(index))
+    damaged = path.read_bytes()
+    response = project_request(client.post, url, project.root, payload)
+    if response.status_code == 200:
+        _wait_terminal(project.root, response.json()["run_id"])
+    assert response.status_code == 409, "Refuse an unreadable or unbound patch receipt before dispatch"
+    assert path.read_bytes() == damaged and _run_ids(project.root) == before
+
+
 def test_manual_patch_requires_context_version(tmp_path: Path):
     project = create_project(tmp_path, "demo")
     parent = _create_terminal_run(project.root)
     node_id = _model_node_id(project.root, parent)
 
-    resp = client.post(
-        f"/runs/{parent}/rerun",
-        params={"project_root": str(project.root)},
-        json={
-            "from_node": node_id,
-            "manual_patch": {
-                "patch_id": "patch_without_context",
-                "patch_source": "MANUAL_EDIT",
-                "source_context_fingerprint": "nocv1:missing",
-                "editable_schema_version": "run_inputs",
-                "target": {
-                    "owner_run_id": parent,
-                    "op_node_id": node_id,
-                    "node_hash": "hash_parent_model",
-                },
-                "changes": [
-                    {
-                        "field_id": "covariance",
-                        "old_value": "robust",
-                        "new_value": "unadjusted",
-                    }
-                ],
+    resp = project_request(client.post, f"/runs/{parent}/rerun", project.root, {
+        "from_node": node_id,
+        "manual_patch": {
+            "patch_id": "patch_without_context",
+            "patch_source": "MANUAL_EDIT",
+            "source_context_fingerprint": "nocv1:missing",
+            "editable_schema_version": "run_inputs",
+            "target": {
+                "owner_run_id": parent,
+                "op_node_id": node_id,
+                "node_hash": "hash_parent_model",
             },
+            "changes": [
+                {
+                    "field_id": "covariance",
+                    "old_value": "robust",
+                    "new_value": "unadjusted",
+                }
+            ],
         },
-    )
+    })
 
     assert resp.status_code == 400
     assert resp.json()["detail"] == "context_version is required for context target fields."
 
 
 def test_manual_patch_rejects_mixed_op_overrides(tmp_path: Path):
-    project = create_project(tmp_path, "demo")
-    parent = _create_terminal_run(project.root)
-    node_id = _model_node_id(project.root, parent)
-    _write_node_index(project.root, parent, node_id, "hash_parent_model")
-    fingerprint = _context_fingerprint(
-        project.root,
-        owner_run_id=parent,
-        op_node_id=node_id,
-        node_hash="hash_parent_model",
-        forest_node_key="hash_parent_model",
-        owner_resolution="active_head_contains_node",
-        active_head_run_id=parent,
-    )
-
-    resp = client.post(
-        f"/runs/{parent}/rerun",
-        params={"project_root": str(project.root)},
-        json={
-            "request_id": "req_patch_mixed",
-            "operation": "rerun",
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": fingerprint,
-            "owner_run_id": parent,
-            "op_node_id": node_id,
-            "node_hash": "hash_parent_model",
-            "forest_node_key": "hash_parent_model",
-            "owner_resolution": "active_head_contains_node",
-            "active_head_run_id": parent,
-            "op_overrides": {"covariance": "clustered"},
-            "manual_patch": {
-                "patch_id": "patch_mixed",
-                "patch_source": "MANUAL_EDIT",
-                "source_context_fingerprint": fingerprint,
-                "editable_schema_version": "run_inputs",
-                "target": {
-                    "owner_run_id": parent,
-                    "op_node_id": node_id,
-                    "node_hash": "hash_parent_model",
-                },
-                "changes": [
-                    {
-                        "field_id": "covariance",
-                        "old_value": "robust",
-                        "new_value": "unadjusted",
-                    }
-                ],
-            },
-        },
-    )
+    project, parent, _, payload = _manual_patch_request(tmp_path, alternate=False)
+    payload.update(request_id="req_patch_mixed", op_overrides={"covariance": "clustered"})
+    payload["manual_patch"]["patch_id"] = "patch_mixed"
+    resp = project_request(client.post, f"/runs/{parent}/rerun", project.root, payload)
 
     assert resp.status_code == 400
     assert resp.json()["detail"] == "MANUAL_PATCH_WITH_OP_OVERRIDES"
@@ -448,15 +408,11 @@ def test_partial_context_without_context_version_does_not_rerun_from_owner(tmp_p
     node_id = _model_node_id(project.root, owner)
     before = _run_ids(project.root)
 
-    resp = client.post(
-        f"/runs/{url_run}/rerun",
-        params={"project_root": str(project.root)},
-        json={
-            "owner_run_id": owner,
-            "op_node_id": node_id,
-            "op_overrides": {"covariance": "unadjusted"},
-        },
-    )
+    resp = project_request(client.post, f"/runs/{url_run}/rerun", project.root, {
+        "owner_run_id": owner,
+        "op_node_id": node_id,
+        "op_overrides": {"covariance": "unadjusted"},
+    })
 
     assert resp.status_code in {400, 422}
     assert _run_ids(project.root) == before
@@ -467,23 +423,19 @@ def test_context_driven_rerun_rejects_unsupported_context_version_400(tmp_path: 
     parent = _create_terminal_run(project.root)
     node_id = _model_node_id(project.root, parent)
 
-    resp = client.post(
-        f"/runs/{parent}/rerun",
-        params={"project_root": str(project.root)},
-        json={
-            "request_id": "req_context_rerun",
-            "operation": "rerun",
-            "context_version": "node-operation-context/v9",
-            "context_fingerprint": "fingerprint_owner",
-            "owner_run_id": parent,
-            "op_node_id": node_id,
-            "node_hash": "hash_owner_model",
-            "forest_node_key": "hash_owner_model",
-            "owner_resolution": "active_head_contains_node",
-            "active_head_run_id": parent,
-            "op_overrides": {"covariance": "unadjusted"},
-        },
-    )
+    resp = project_request(client.post, f"/runs/{parent}/rerun", project.root, {
+        "request_id": "req_context_rerun",
+        "operation": "rerun",
+        "context_version": "node-operation-context/v9",
+        "context_fingerprint": "fingerprint_owner",
+        "owner_run_id": parent,
+        "op_node_id": node_id,
+        "node_hash": "hash_owner_model",
+        "forest_node_key": "hash_owner_model",
+        "owner_resolution": "active_head_contains_node",
+        "active_head_run_id": parent,
+        "op_overrides": {"covariance": "unadjusted"},
+    })
 
     assert resp.status_code == 400
     assert resp.json()["detail"] == "unsupported_context_version"
@@ -495,23 +447,19 @@ def test_context_driven_rerun_rejects_node_hash_mismatch_409(tmp_path: Path):
     node_id = _model_node_id(project.root, parent)
     _write_node_index(project.root, parent, node_id, "hash_persisted")
 
-    resp = client.post(
-        f"/runs/{parent}/rerun",
-        params={"project_root": str(project.root)},
-        json={
-            "request_id": "req_context_rerun",
-            "operation": "rerun",
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": "fingerprint_owner",
-            "owner_run_id": parent,
-            "op_node_id": node_id,
-            "node_hash": "hash_submitted",
-            "forest_node_key": "hash_submitted",
-            "owner_resolution": "active_head_contains_node",
-            "active_head_run_id": parent,
-            "op_overrides": {"covariance": "unadjusted"},
-        },
-    )
+    resp = project_request(client.post, f"/runs/{parent}/rerun", project.root, {
+        "request_id": "req_context_rerun",
+        "operation": "rerun",
+        "context_version": "node-operation-context/v1",
+        "context_fingerprint": "fingerprint_owner",
+        "owner_run_id": parent,
+        "op_node_id": node_id,
+        "node_hash": "hash_submitted",
+        "forest_node_key": "hash_submitted",
+        "owner_resolution": "active_head_contains_node",
+        "active_head_run_id": parent,
+        "op_overrides": {"covariance": "unadjusted"},
+    })
 
     assert resp.status_code == 409
     assert resp.json()["detail"] == "context_mismatch: node_hash"
@@ -537,11 +485,9 @@ def test_rerun_list_override_is_json_encoded(tmp_path: Path):
     project = create_project(tmp_path, "demo")
     parent = _create_terminal_run(project.root)
     node_id = _model_node_id(project.root, parent)
-    resp = client.post(
-        f"/runs/{parent}/rerun",
-        params={"project_root": str(project.root)},
-        json={"from_node": node_id, "op_overrides": {
-            "model_type": "iv_2sls", "iv_endog": ["x"], "iv_instruments": ["x"]}},
+    resp = project_request(
+        client.post, f"/runs/{parent}/rerun", project.root, {"from_node": node_id, "op_overrides": {
+        "model_type": "iv_2sls", "iv_endog": ["x"], "iv_instruments": ["x"]}},
     )
     assert resp.status_code == 200  # dispatches; estimability is the pipeline's call
     child = resp.json()["run_id"]

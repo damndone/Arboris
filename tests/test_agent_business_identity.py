@@ -213,7 +213,9 @@ def test_plan_ids_and_all_business_timestamps_replay(tmp_path,monkeypatch):
     with api.business_identity_scope(mode='record',root=tmp_path,name='business.jsonl'):
         original=_plan_lifecycle()
     from workbench.agent import plans
-    monkeypatch.setattr(plans,'uuid4',_forbidden);monkeypatch.setattr(plans,'_now',_forbidden)
+    from workbench.repository import plans as plan_storage
+    monkeypatch.setattr(plans,'uuid4',_forbidden)
+    monkeypatch.setattr(plan_storage,'plan_timestamp',_forbidden)
     with api.business_identity_scope(mode='replay',root=tmp_path,name='business.jsonl'):
         assert _plan_lifecycle()==original
 

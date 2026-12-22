@@ -5,7 +5,9 @@ import base64
 import io
 import textwrap
 import json
+from datetime import datetime
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from typing import Any
 
 from openpyxl import Workbook
@@ -16,6 +18,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from .artifacts import register_artifact
+from .identity.business_identity import identity_journal_active
 
 
 def export_pdf(
@@ -30,7 +33,8 @@ def export_pdf(
     reports_dir.mkdir(parents=True, exist_ok=True)
     pdf_path = reports_dir / filename
 
-    pdf = canvas.Canvas(str(pdf_path), pagesize=letter, pageCompression=0)
+    pdf = canvas.Canvas(str(pdf_path), pagesize=letter, pageCompression=0,
+                        invariant=1 if identity_journal_active() else None)
     _, height = letter
     y = height - 72
     if report.get("report_kind") == "arma_garch":
@@ -41,15 +45,10 @@ def export_pdf(
         y -= 32
 
         y = _draw_section(pdf, "Facts", report.get("facts", []), y)
-        y = _draw_section(pdf, "Descriptive statistics", report.get("descriptive_stats", []), y)
+        y = _draw_section(pdf, report.get("results_heading", "Descriptive statistics"), report.get("descriptive_stats", []), y)
         regression_table = report.get("regression_table")
         if isinstance(regression_table, Mapping):
-            y = _draw_section(
-                pdf,
-                "Regression table",
-                _regression_pdf_items(regression_table),
-                y,
-            )
+            y = _draw_regression_table(pdf, regression_table, y)
         y = _draw_section(pdf, "Interpretation", report.get("claims", []), y)
         st = report.get("statistical_tests")
         if isinstance(st, Mapping):
@@ -98,7 +97,7 @@ def export_pdf(
     return pdf_path
 
 
-def _draw_research_review_pdf(pdf, review, rows):
+def _review_font():
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
@@ -107,6 +106,11 @@ def _draw_research_review_pdf(pdf, review, rows):
     font = "ArborisReviewUnicode"
     if font not in pdfmetrics.getRegisteredFontNames():
         pdfmetrics.registerFont(TTFont(font, "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"))
+    return font
+
+
+def _draw_research_review_pdf(pdf, review, rows):
+    font = _review_font()
     pdf.showPage()
     y = letter[1] - 60
     pdf.setFont("Helvetica-Bold", 14)
@@ -129,6 +133,15 @@ def _draw_research_review_pdf(pdf, review, rows):
             y -= 15
 
 
+class _JournalWorkbookArchive(ZipFile):
+    """Pin both worksheet files and in-memory XML parts before their ZIP headers are written."""
+
+    def open(self, name, mode="r", *args, **kwargs):
+        if mode == "w" and isinstance(name, ZipInfo):
+            name.date_time = (2000, 1, 1, 0, 0, 0)
+        return super().open(name, mode, *args, **kwargs)
+
+
 def export_xlsx(
     tables: Mapping[str, Sequence[Mapping[str, Any]]],
     run_root: Path,
@@ -146,7 +159,7 @@ def export_xlsx(
     workbook.remove(default_sheet)
     for name, rows in tables.items():
         worksheet = workbook.create_sheet(title=_sheet_title(name))
-        normalized_rows = list(rows)
+        normalized_rows = rows if isinstance(rows, (list, tuple)) else list(rows)
         headers = _headers(normalized_rows)
         worksheet.append(headers)
         worksheet.freeze_panes = "A2"
@@ -161,13 +174,25 @@ def export_xlsx(
             worksheet.column_dimensions[get_column_letter(index)].width = min(48, max(12, max(map(len, values)) + 2))
     if not workbook.worksheets:
         workbook.create_sheet(title="tables")
-    workbook.save(xlsx_path)
+    if identity_journal_active():
+        from openpyxl.writer.excel import ExcelWriter
+
+        workbook.properties.created = workbook.properties.modified = datetime(2000, 1, 1)
+        with _JournalWorkbookArchive(xlsx_path, "w", ZIP_DEFLATED) as archive:
+            ExcelWriter(workbook, archive).save()
+    else:
+        workbook.save(xlsx_path)
 
     register_artifact(run_root, artifact_id, xlsx_path, "table_export", "export", list(inputs))
     return xlsx_path
 
 
 def _draw_section(pdf: canvas.Canvas, title: str, items: Any, y: float) -> float:
+    if not items:
+        return y
+    if y < 110:
+        pdf.showPage()
+        y = letter[1] - 72
     pdf.setFont("Helvetica-Bold", 12)
     pdf.drawString(72, y, title)
     y -= 18
@@ -310,40 +335,98 @@ def _excel_value(value: Any) -> Any:
     return value
 
 
-def _regression_pdf_items(table: Mapping[str, Any]) -> list[str]:
+def _draw_regression_table(pdf, table, y):
+    from reportlab.lib.utils import simpleSplit
+
     models = [model for model in table.get("models", []) if isinstance(model, Mapping)]
-    items: list[str] = []
-    for row in table.get("rows", []):
+    width = letter[0] - 144
+
+    def room(points):
+        nonlocal y
+        if y < 72 + points:
+            pdf.showPage()
+            y = letter[1] - 72
+            pdf.setFont("Helvetica-Bold", 10)
+            pdf.drawString(72, y, "Regression table (continued)")
+            y -= 22
+
+    def line(value, *, size=10, bold=False, muted=False):
+        nonlocal y
+        text = str(value)
+        font = "Helvetica-Bold" if bold else "Helvetica"
+        if any(ord(char) > 255 for char in text):
+            font = _review_font()
+        for part in simpleSplit(text, font, size, width):
+            while part:
+                n = len(part)
+                while n > 1 and pdf.stringWidth(part[:n], font, size) > width:
+                    n = max(1, int(n * width / pdf.stringWidth(part[:n], font, size)))
+                room(size + 4)
+                pdf.setFont(font, size)
+                pdf.setFillColorRGB(*((.28, .35, .39) if muted else (.10, .16, .19)))
+                pdf.drawString(72, y, part[:n])
+                y -= size + 4
+                part = part[n:]
+
+    def number(value):
+        return f"{value:.5g}" if type(value) in (int, float) else "n/a"
+
+    room(50)
+    line("Regression table", size=12, bold=True)
+    y -= 3
+    for i, model in enumerate(models, 1):
+        room(44)
+        details = [f"Model {i}  /  {model.get('label') or model.get('id') or 'Unavailable'}"]
+        if model.get("nobs") is not None:
+            units = "units" if model.get("nobs_basis") == "units" else "observations"
+            details.append(f"{model['nobs']} {units}")
+        details.extend(str(model[k]) for k in ("covariance_estimator", "confidence_label") if model.get(k))
+        line("  |  ".join(details), bold=True)
+        versions = [f"{title} {model[k]}" for k, title in (
+            ("requested_engine_version", "Requested"), ("numerical_engine_version", "Engine"),
+            ("inference_policy_version", "Policy")) if model.get(k)]
+        if versions:
+            line("  |  ".join(versions), size=9, muted=True)
+        if model.get("engine_fallback_reason"):
+            line(model["engine_fallback_reason"], size=9, muted=True)
+        if ":" in str(model.get("id")):
+            line(model["id"], size=8, muted=True)
+        if model.get("survey_design"):
+            line(model["survey_design"], size=9, muted=True)
+        y -= 5
+    for row in table.get("rows", ()):
         if not isinstance(row, Mapping):
             continue
-        parts = [f"{row.get('label', row.get('term', ''))} ({row.get('term', '')})"]
-        cells = row.get("models", {})
-        for model in models:
-            model_id = str(model.get("id", ""))
-            cell = cells.get(model_id) if isinstance(cells, Mapping) else None
+        room(min(200, 50 + 28 * len(models)))
+        pdf.setStrokeColorRGB(.77, .81, .83)
+        pdf.line(72, y, 72 + width, y)
+        y -= 15
+        line(row.get("label", row.get("term", "")), bold=True)
+        cells = row.get("models")
+        for i, model in enumerate(models, 1):
+            cell = cells.get(model.get("id")) if isinstance(cells, Mapping) else None
             if not isinstance(cell, Mapping):
-                parts.append(f"{model.get('label', model_id)}: unavailable")
+                line(f"Model {i}  /  unavailable")
                 continue
-            value = (
-                f"{model.get('label', model_id)}: estimate={cell.get('estimate', '—')}"
-                f" se={cell.get('std_error', '—')} p={cell.get('p_value', '—')}"
-                f" {cell.get('significance', '')}".rstrip()
-            )
-            source_id = cell.get("source_id")
-            if source_id:
-                value += f" [source: {source_id}]"
-            parts.append(value)
-        items.append(" | ".join(parts))
-    return items
+            p = cell.get("p_value")
+            displayed = cell.get("p_value_display") or ("< 0.001" if p == 0 else number(p))
+            interval = cell.get("confidence_interval")
+            if not isinstance(interval, (tuple, list)) or len(interval) != 2:
+                interval = cell.get("ci_lower"), cell.get("ci_upper")
+            bounds = " to ".join(number(value) for value in interval)
+            line(f"Model {i}   |   Estimate {number(cell.get('estimate'))} {cell.get('significance', '')}   |   "
+                 f"SE {number(cell.get('std_error'))}   |   p {displayed}   |   {model.get('confidence_label', 'CI')} {bounds}")
+            if cell.get("source_id"):
+                line(cell["source_id"], size=8, muted=True)
+        if row.get("comparison"):
+            line(row["comparison"], size=9, bold=True)
+        y -= 5
+    pdf.setFillColorRGB(0, 0, 0)
+    return y - 10
 
 
 def _headers(rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    headers: list[str] = []
-    for row in rows:
-        for key in row:
-            if key not in headers:
-                headers.append(str(key))
-    return headers
+    return list(dict.fromkeys(str(key) for row in rows for key in row))
 
 
 def _sheet_title(name: str) -> str:

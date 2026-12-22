@@ -61,6 +61,7 @@ def test_explicit_frequency_counts_match_expanded_data_without_expansion():
     assert weighted['rows'] == unweighted['rows']
     assert weighted['variables'] == unweighted['variables']
     assert weighted['frequency_weight'] == 'count'
+    assert weighted['weighted_count_scope'] == 'source'
     assert weighted['source_row_count'] == 4 and weighted['weighted_count'] == 13
     assert execute_exploration(compressed, ExplorationSpec(operation='tabulate', selected_columns=('category',)))['rows'][0]['count'] == 1
 
@@ -84,5 +85,46 @@ def test_frequency_filters_and_duplicate_index_do_not_change_the_counting_unit()
     spec = ExplorationSpec(operation='tabulate', selected_columns=('bin',),
                            filters=(FilterSpec('bin', 'eq', 'b'),), options={'frequency_weight': 'count'})
     result = execute_exploration(frame, spec)
+    assert result['weighted_count_scope'] == 'filtered_rows'
+    assert 'without filters' in result['observation_unit']
     assert result['weighted_count'] == 5 and result['filtered_row_count'] == 2
     assert result['rows'][0]['count'] == 5 and result['rows'][0]['percent'] == 100
+
+
+def test_grouped_frequency_denominators_are_local_to_the_group():
+    frame = pd.DataFrame({"group": [1, 1, 2], "bin": ["a", "b", "b"], "n": [3, 2, 7]})
+    spec = ExplorationSpec(operation="tabulate", selected_columns=("bin",),
+                           options={"group_by": "group", "frequency_weight": "n"})
+    first, second = execute_exploration(frame, spec)["groups"]
+    assert first["weighted_count_scope"] == second["weighted_count_scope"] == "group"
+    assert (first["weighted_count"], second["weighted_count"]) == (5, 7)
+
+
+def test_group_frequency_denominators_are_explicit_and_never_infer_unseen_groups():
+    def counts(**options):
+        return execute_exploration(_frame(), ExplorationSpec(operation="tabulate", selected_columns=("region",),
+                                                            options={"group_by": "union", **options}))
+
+    groups = counts()["groups"]
+    assert {g["value"]: g["share_of_filtered_rows"] for g in groups} == {0: 0.4, 1: 0.6}
+    assert all("share_of_filtered_rows" not in g for g in counts(group_values=[1])["groups"])
+    assert all("share_of_filtered_rows" not in g for g in counts(frequency_weight="union", group_values=[1])["groups"])
+
+
+def test_published_weighted_shares_use_one_complete_source_and_never_a_filtered_total():
+    from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
+
+    frame = pd.DataFrame({"label": ["x", "y"], "units": [37, 43]})
+    saved = execute_exploration(frame, ExplorationSpec(operation="tabulate", selected_columns=("label",),
+                                                      options={"frequency_weight": "units"}))
+
+    def publish(**patch):
+        result, _ = _public_operation_artifact_result("statistical_exploration", {"result": {**saved, **patch}})
+        return result["frequencies"]
+
+    assert {row["value"]: row["share_of_weighted_source"] for row in publish()} == {"x": 0.4625, "y": 0.5375}
+    assert "share_of_weighted_source" not in saved["rows"][0]
+    for patch in ({"weighted_count_scope": "filtered_rows"}, {"weighted_count": 81},
+                  {"rows": saved["rows"][:1]}, {"filters": [{"column": "label"}]},
+                  {"rows": [{**row, "value": "repeated"} for row in saved["rows"]]}):
+        assert all("share_of_weighted_source" not in row for row in publish(**patch))

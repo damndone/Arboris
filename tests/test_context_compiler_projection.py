@@ -9,41 +9,17 @@ this data.
 import shutil
 from pathlib import Path
 
-import pytest
+from tests.test_context_compiler_determinism import FIXTURE, ROOT_RUN, _compile as compile_context, project as project
+from workbench.agent.context_compiler import BudgetConfig
 
-from workbench.agent.context_compiler import (
-    BudgetConfig,
-    compile_notebook_planning_context,
-)
-
-FIXTURE = Path(__file__).parent / "fixtures" / "run_family"
-ROOT_RUN = "20260722_043309_451505_f0d8672b"
 CHILD_RUN = "20260722_043812_924307_874cc62b"
 
 CONTRACT = {"objective": "VIX volatility", "revision": 3}
 FOCUS = {"selected_text": "the conditional variance looks persistent"}
 
 
-@pytest.fixture()
-def project(tmp_path: Path) -> Path:
-    project_root = tmp_path / "vix-dofile-repro"
-    runs = project_root / "runs"
-    runs.mkdir(parents=True)
-    for run_dir in sorted(FIXTURE.iterdir()):
-        shutil.copytree(run_dir, runs / run_dir.name)
-    return project_root
-
-
 def _compile(project: Path, **overrides):
-    kwargs = dict(
-        notebook_id="nb_0001",
-        run_family_id="run-family:11111111-1111-4111-8111-111111111111",
-        active_head_run_id=ROOT_RUN,
-        analysis_contract=CONTRACT,
-        user_focus=FOCUS,
-    )
-    kwargs.update(overrides)
-    return compile_notebook_planning_context(project, **kwargs)
+    return compile_context(project, **({"analysis_contract": CONTRACT, "user_focus": FOCUS} | overrides))
 
 
 def test_artifacts_are_counted_in_full_and_summarized_in_part(project: Path) -> None:
@@ -81,6 +57,62 @@ def test_model_lineage_exposes_pins_needed_for_rerun_proposals(project: Path) ->
     assert model["node_hash"]
     assert model["forest_node_key"] == f"{model['node_hash']}::{model['node_id']}"
     assert model["context_fingerprint"].startswith("nocv1:")
+
+
+def test_lineage_resolves_only_visible_addresses_in_one_family_snapshot(monkeypatch):
+    import json
+    from workbench.agent.context_compiler import _project_lineage
+    from workbench.graph_store import GraphStore
+    from workbench.lineage import node_write_validation as validation
+
+    run = FIXTURE / ROOT_RUN
+    graph = json.loads((run / "graph.json").read_bytes())
+    index = json.loads((run / "node_index.json").read_bytes())
+    original = GraphStore.read
+    fingerprint = validation._fingerprint_parts
+    opens, addresses = [], []
+
+    def observe(store, run_id):
+        opens.append(run_id)
+        return original(store, run_id)
+
+    def record(parts):
+        addresses.append(parts[3])
+        return fingerprint(parts)
+
+    monkeypatch.setattr(GraphStore, "read", observe)
+    monkeypatch.setattr(validation, "_fingerprint_parts", record)
+    for limit in (0, 4, 11):
+        opens.clear()
+        addresses.clear()
+        rows, dropped = _project_lineage(graph, index, limit, runs_root=FIXTURE, active_head_run_id=ROOT_RUN)
+        assert sorted(addresses) == sorted(r["node_id"] for r in rows), "Resolve only the nodes included by the budget"
+        assert len(opens) == len(set(opens)) == (2 if limit else 0), "Read each family member once per projection"
+        assert len(rows) == limit and all(r["context_fingerprint"] for r in rows)
+        assert (dropped[0]["available_count"] == 11) if limit < 11 else not dropped
+
+
+def test_changed_owner_does_not_borrow_a_sibling_fingerprint_or_invalidate_other_nodes(project):
+    import json
+    from workbench.agent.context_compiler import _project_lineage
+
+    runs = project / "runs"
+    run = runs / ROOT_RUN
+    graph = json.loads((run / "graph.json").read_bytes())
+    path = run / "node_index.json"
+    index = json.loads(path.read_bytes())
+    sibling = json.loads((runs / CHILD_RUN / "node_index.json").read_bytes())
+
+    def read(limit):
+        return _project_lineage(graph, index, limit, runs_root=runs, active_head_run_id=ROOT_RUN)[0]
+
+    before = read(11)
+    assert read(1) == before[:1]
+    shared = next(n["node_id"] for n in before if sibling.get(n["node_id"], {}).get("node_hash") == n["node_hash"])
+    changed = {**index, shared: {**index[shared], "node_hash": "updated"}}
+    path.write_text(json.dumps(changed))
+    expected = [dict(n, context_fingerprint=None) if n["node_id"] == shared else n for n in before]
+    assert read(11) == expected, "Never retain a family snapshot beyond a single context projection"
 
 
 def test_nothing_is_dropped_silently(project: Path) -> None:

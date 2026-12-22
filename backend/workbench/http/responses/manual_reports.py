@@ -60,3 +60,37 @@ class ManualReportSaved(TypedDict):
 
 class ManualReportHistory(TypedDict):
     reports: list[ManualReportRecord]
+
+
+class ReportEditorFact(TypedDict):
+    id: str
+    label: str
+    field: str
+    value: object
+    metadata: dict[str, object]
+
+
+class SourceEditionInfo(TypedDict):
+    revision_id: str
+    revision_number: int
+    created_at: str
+
+
+class SourceDocument(TypedDict):
+    source: str
+    fingerprint: str
+    revision: SourceEditionInfo | None
+    facts: list[ReportEditorFact]
+
+
+class SourceValueChange(TypedDict):
+    marker: str
+    fact_id: str
+    original_display: str
+    current_display: str
+    source_value: float | int
+    line: int
+
+
+class SourceCitationReview(TypedDict):
+    changes: list[SourceValueChange]

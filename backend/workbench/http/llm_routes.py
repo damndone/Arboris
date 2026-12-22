@@ -1,19 +1,10 @@
-"""Node-level Ask AI route (v1.6.11 slice A).
-
-``POST /llm/chat`` — advisory-only Q&A over the frontend's sanitized
-``ask-ai-context/v1`` packet. The model sees exactly what the packet carries
-(previews already truncated client-side); guardrails are restated server-side
-in the system prompt. The response is text plus provenance
-(``model`` + echoed ``context_fingerprint``) — the seed of the typed,
-inspectable AI-operation record targeted for the report slice and v1.7.
-"""
+"""HTTP provider settings and chat transport, including per-request egress and retry limits."""
 from __future__ import annotations
 
 import dataclasses
 
 from dataclasses import dataclass, field, replace
 
-import json
 import math
 import os
 import re
@@ -21,16 +12,15 @@ import time
 from contextlib import contextmanager
 from threading import RLock
 from urllib.parse import urlparse
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Path, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
 
 from ..api_errors import WorkbenchAPIError
-from ..egress import CONTEXT_PACKET_KEY
 from ..llm import (
     LLMNotConfiguredError,
     LLMUpstreamError,
@@ -56,15 +46,10 @@ from ..llm.provider_store import (
     ProviderStoreInvalidError,
     ProviderStoreUnavailableError,
 )
-from ..report_contract import (
-    JOURNAL_FULL_REPORT_STANDARD,
-    ReportContractError,
-    ReportPacketContract,
-    bind_report_figures,
-    validate_report_packet,
-    validate_report_response,
+from .llm_chat import (
+    FIGURE_MODE, MAX_IMAGE_DATA_URL_CHARS, MAX_QUESTION_CHARS, REPORT_MODE, SUPPORTED_MODE,
+    AskAIChatRequest, chat_messages, chat_reply, validate_request,
 )
-from ..report_quality import ReportQualityResult, validate_report_response_quality
 from .responses.llm import ChatReply, DiscoveredModels, LlmConfig, ProviderList, PublicProvider
 from .typed_routes import TypedAPIRoute
 
@@ -93,10 +78,6 @@ class _SanitizedValidationRoute(TypedAPIRoute):
 
 router = APIRouter(route_class=_SanitizedValidationRoute)
 
-SUPPORTED_MODE = "workbench_node_context_v1"
-REPORT_MODE = "workbench_report_v1"
-FIGURE_MODE = "workbench_figure_context_v1"
-MAX_QUESTION_CHARS = 4_000
 PROVIDER_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 _PROVIDER_MUTATION_LOCK = RLock()
 
@@ -157,161 +138,6 @@ def _public_config_base_url(config) -> str | None:
         base_url = os.environ.get("WORKBENCH_LLM_BASE_URL", "")
     return _safe_public_base_url(base_url)
 
-# v1.6.11 slice C — cite-chip report generation. The packet carries a
-# deterministic fact_table built client-side from the lineage contexts; the
-# model may only reference numbers through [[c:ID]] markers, and the client
-# renders every marker from ITS OWN table (never from model output), so a
-# hallucinated number cannot become a chip. Figures use the same boundary:
-# the model receives numeric source context; Workbench binds packet-owned
-# figure markers after the narrative passes the report contract.
-_REPORT_PROMPT_HEADER = (
-    "You are the report writer of a local Workbench. The JSON "
-    "packet below contains a fact_table: the ONLY numbers you may use. Each "
-    "fact has an id. It may also contain a figures list. Each figure has an "
-    "artifact_id and a numeric source summary.\n"
-    "Hard rules (non-negotiable):\n"
-    "- Write a structured empirical report in Markdown with these sections: "
-    "Title (# heading), Data, Methods, Results, Limitations.\n"
-    "- Every number, parameter value or decision you mention MUST come from "
-    "the fact_table and MUST be immediately followed by its citation marker "
-    "in the exact form [[c:ID]] (e.g. 'R² of 0.86 [[c:c12]]').\n"
-    "- Never invent, round differently, or combine numbers not present in "
-    "the fact_table. If something is missing, name the gap in Limitations "
-    "instead of guessing.\n"
-    "- Use only the supplied figures as server-owned evidence. Do not emit "
-    "any figure marker, artifact_id, data URI, or image in the Markdown; "
-    "Workbench appends each supplied figure marker exactly once after the "
-    "narrative passes validation. Never invent a figure or make a pixel-level "
-    "claim. If a figure's source is missing, say so instead of guessing.\n"
-    "- Advisory text only: no executable actions, no code, no backend payloads.\n"
-    "- Write in the language of the user's instruction."
-)
-
-_REPORT_CORRECTION_PROMPT = (
-    "Your previous report response violated the Workbench report contract. "
-    "Rewrite the complete report in Markdown. Fix every listed violation, "
-    "preserve the supplied evidence boundary, and do not emit any figure "
-    "marker. Workbench binds each supplied figure marker after validation; do "
-    "not emit or repeat any figure marker. For journal_full_v1, "
-    "keep every required heading, state the research question and limitation "
-    "explicitly in the Abstract, and state the evidence or interpretation boundary "
-    "explicitly in Limitations. Every numeric token must either be removed or be "
-    "copied exactly from a supplied fact and immediately followed by [[c:ID]]; "
-    "never round a supplied value. If you cannot locate the exact fact, delete the "
-    "entire sentence rather than keeping an unsupported number. Do not explain the "
-    "correction; return only the report. "
-    "Violations: "
-)
-
-_REPORT_NUMERIC_FREE_CORRECTION_PROMPT = (
-    "This is the final conservative correction for a journal_full_v1 report. "
-    "Return the complete report, not an explanation of the correction. Keep all "
-    "required headings, substantive qualitative interpretation, exact supplied "
-    "fact citations, and no figure marker. Workbench binds supplied figure "
-    "markers after validation. The response "
-    "must contain no numeric tokens anywhere in prose: no digits, decimals, "
-    "percentages, sample counts, p-values, confidence levels, or rounded estimates. "
-    "Delete every unsupported numeric statement rather than paraphrasing or "
-    "rounding it. Do not put numbers in headings. This preserves the evidence "
-    "boundary when the model cannot reproduce an exact supplied value. "
-    "In Limitations, state the evidence boundary and that the report does not "
-    "establish causal effects unless the packet explicitly provides a causal design. "
-    "Do not explain the correction; return only the report. Violations: "
-)
-
-_REPORT_JOURNAL_PROMPT_ADDENDUM = (
-    "This packet opts into the journal_full_v1 quality profile. In addition to "
-    "the evidence rules above, use exactly these Markdown headings in this order "
-    "(copy the heading text verbatim): # Title; ## Abstract; ## Research question "
-    "and scope; ## Data; ## Variables and transformations; ## Methods; ## Results; "
-    "## Diagnostics and robustness; ## Limitations; ## Conclusion. Do not return "
-    "a shortened outline, a list of missing sections, or only a title. Abstract "
-    "must state the research question, data/sample, "
-    "method, principal result, and limitation. Use the literal phrases "
-    "'research question' and 'limitation' in the Abstract. Keep every section substantive; "
-    "the body floor is approximately 1,200 non-whitespace Chinese characters or "
-    "700 English words. When Results cites multiple findings, split it into at "
-    "least two titled subsections. Each principal finding must include a claim, "
-    "evidence citation, conditional interpretation, and a limitation or "
-    "implication. Diagnostics must say what was performed, not performed, or "
-    "unavailable. Use conditional association language unless a causal design "
-    "is explicitly present in the packet. Explain missing evidence in "
-    "Limitations; do not invent a number or repeat empty prose to make a section "
-    "look complete. For model.estimation, explicitly discuss the model "
-    "specification and coefficient/estimate interpretation in Methods or Results. "
-    "For diagnostics.robustness, explicitly discuss diagnostics, residuals, "
-    "robust or standard errors, p-values, confidence intervals, or checks that "
-    "were performed or unavailable in Diagnostics and robustness. Every required "
-    "capability named in the packet must be discussed in its corresponding "
-    "section. Never round a supplied value. Before returning, verify that every "
-    "required heading is present, every numeric token is immediately followed by "
-    "[[c:ID]], and no figure marker is emitted. In "
-    "Limitations, use the literal phrase 'evidence boundary' and state that the "
-    "report does not establish causal effects unless the packet explicitly provides "
-    "a causal design."
-)
-
-_SYSTEM_PROMPT_HEADER = (
-    "You are the node assistant of a local Workbench. The user "
-    "selected one node of a lineage graph (data -> cleaning -> model -> "
-    "diagnostics); the JSON context packet below describes that node, its "
-    "upstream path, parameters, metrics and artifact previews.\n"
-    "Hard rules (non-negotiable):\n"
-    "- Advisory text only. Never output executable actions, code to mutate "
-    "the graph, or backend payloads.\n"
-    "- Ground every number you cite in the packet. If the packet does not "
-    "contain the answer, say so instead of guessing.\n"
-    "- The packet holds truncated previews, not full datasets or reports. "
-    "Disclose this limit whenever it affects your answer.\n"
-    "- Answer in the language the user asked in."
-)
-
-_FIGURE_PROMPT_HEADER = (
-    "You are the figure assistant of a local Workbench. The user "
-    "selected one generated chart. You CANNOT see the image. The JSON packet "
-    "below gives the chart type and a safe preview of the numeric artifact the "
-    "chart was drawn from.\n"
-    "Hard rules (non-negotiable):\n"
-    "- Interpret the chart ONLY from the numeric source in the packet; never "
-    "claim to see colours, shapes, or pixels.\n"
-    "- Ground every statement in the numbers. If the source does not support a "
-    "reading, say so instead of guessing.\n"
-    "- The preview may be truncated; disclose this limit whenever it affects "
-    "your answer.\n"
-    "- Advisory text only. Never output executable actions or backend payloads.\n"
-    "- Answer in the language the user asked in."
-)
-
-# v1.7 G2 step 2 — the user explicitly opted into sending the rendered chart to
-# a vision-capable provider. The text-only header above would now be a lie, so
-# vision requests get their own header: the image is admissible for visual
-# structure, but numbers must still come from the numeric source (a model
-# reading values off pixels is exactly the failure mode we avoid).
-_FIGURE_VISION_PROMPT_HEADER = (
-    "You are the figure assistant of a local Workbench. The user "
-    "selected one generated chart and explicitly chose to send you the rendered "
-    "image. You are given BOTH the chart image and the JSON packet with its "
-    "chart type and a safe preview of the numeric artifact it was drawn from.\n"
-    "Hard rules (non-negotiable):\n"
-    "- Every NUMBER you state must come from the numeric source in the packet, "
-    "never read off the image. Use the image only for visual structure the "
-    "numbers cannot show (shape, outliers, overplotting, layout problems).\n"
-    "- If image and numbers disagree, trust the numbers and say so.\n"
-    "- The preview may be truncated; disclose this limit whenever it affects "
-    "your answer.\n"
-    "- Advisory text only. Never output executable actions or backend payloads.\n"
-    "- Answer in the language the user asked in."
-)
-
-# Bound the opt-in payload: these are matplotlib PNGs (tens to hundreds of KB).
-MAX_IMAGE_DATA_URL_CHARS = 6_000_000
-_IMAGE_DATA_URL_PREFIX = "data:image/png;base64,"
-
-
-# v1.6.12 T5 (A4) — read-only provider visibility. Returns WHICH provider and
-# model /llm/chat will use and whether a key is present — never the key itself
-# (not even masked; no prefix, no length). Key management stays in the env
-# file by design.
 @router.get("/llm/config")
 def llm_config() -> LlmConfig:
     config = load_llm_config()
@@ -459,10 +285,10 @@ def discover_llm_provider_models(request: ModelsDiscoveryRequest) -> DiscoveredM
     }
 
 
-def _provider_or_error(provider_id: str) -> ProviderRecord:
+def _load_provider(provider_id: str, *, environment=True) -> tuple[ProviderStore, ProviderRecord]:
     store = _load_provider_store_for_mutation()
     provider = next((item for item in store.providers if item.id == provider_id), None)
-    if provider is None and not store.providers and provider_id == "environment":
+    if provider is None and environment and not store.providers and provider_id == "environment":
         provider = environment_provider_from_env()
     if provider is None:
         raise WorkbenchAPIError(
@@ -470,7 +296,7 @@ def _provider_or_error(provider_id: str) -> ProviderRecord:
             code="LLM_PROVIDER_NOT_FOUND",
             message=f"LLM provider {provider_id!r} was not found.",
         )
-    return provider
+    return store, provider
 
 
 def _provider_configuration_gaps(provider: ProviderRecord) -> list[str]:
@@ -601,10 +427,6 @@ def _upstream_error(exc: LLMUpstreamError) -> WorkbenchAPIError:
     )
 
 
-def _save_provider_store_or_error(store: ProviderStore) -> None:
-    save_provider_store(store)
-
-
 def _load_provider_store_for_mutation() -> ProviderStore:
     try:
         return load_provider_store_strict()
@@ -651,7 +473,7 @@ def create_llm_provider(request: ProviderUpsertRequest) -> PublicProvider:
                 message=f"LLM provider {request.id!r} already exists.",
             )
         provider = _to_provider_record(request)
-        _save_provider_store_or_error(
+        save_provider_store(
             ProviderStore(
                 active_provider_id=store.active_provider_id,
                 providers=[*store.providers, provider],
@@ -665,16 +487,7 @@ def update_llm_provider(
     provider_id: ProviderID, request: ProviderUpsertRequest
 ) -> PublicProvider:
     with _provider_store_mutation_lock():
-        store = _load_provider_store_for_mutation()
-        existing = next((item for item in store.providers if item.id == provider_id), None)
-        if existing is None and not store.providers and provider_id == "environment":
-            existing = environment_provider_from_env()
-        if existing is None:
-            raise WorkbenchAPIError(
-                status_code=404,
-                code="LLM_PROVIDER_NOT_FOUND",
-                message=f"LLM provider {provider_id!r} was not found.",
-            )
+        store, existing = _load_provider(provider_id)
         is_environment_bootstrap = existing.id == "environment" and not store.providers
         provider = _to_provider_record(request, provider_id=provider_id, existing=existing)
         updated_store = (
@@ -690,14 +503,14 @@ def update_llm_provider(
                 active_provider_id=None,
                 providers=updated_store.providers,
             )
-        _save_provider_store_or_error(updated_store)
+        save_provider_store(updated_store)
         return _public_provider_dict(provider)
 
 
 @router.post("/llm/providers/{provider_id}/activate")
 def activate_llm_provider(provider_id: ProviderID) -> PublicProvider:
     with _provider_store_mutation_lock():
-        provider = _provider_or_error(provider_id)
+        store, provider = _load_provider(provider_id)
         missing = _provider_configuration_gaps(provider)
         if missing:
             raise WorkbenchAPIError(
@@ -705,9 +518,8 @@ def activate_llm_provider(provider_id: ProviderID) -> PublicProvider:
                 code="LLM_PROVIDER_NOT_CONFIGURED",
                 message="LLM provider is not fully configured.",
                 details={"fields": missing},
-        )
-        store = _load_provider_store_for_mutation()
-        _save_provider_store_or_error(
+            )
+        save_provider_store(
             ProviderStore(active_provider_id=provider.id, providers=store.providers)
         )
         return _public_provider_dict(provider)
@@ -716,8 +528,7 @@ def activate_llm_provider(provider_id: ProviderID) -> PublicProvider:
 @router.delete("/llm/providers/{provider_id}")
 def delete_llm_provider(provider_id: ProviderID) -> PublicProvider:
     with _provider_store_mutation_lock():
-        provider = _provider_or_error(provider_id)
-        store = _load_provider_store_for_mutation()
+        store, provider = _load_provider(provider_id)
         remaining_providers = [
             item for item in store.providers if item.id != provider_id
         ]
@@ -731,7 +542,7 @@ def delete_llm_provider(provider_id: ProviderID) -> PublicProvider:
                 ),
                 None,
             )
-        _save_provider_store_or_error(
+        save_provider_store(
             ProviderStore(
                 active_provider_id=active_provider_id,
                 providers=remaining_providers,
@@ -764,71 +575,51 @@ def _provider_config(provider: ProviderRecord):
     )
 
 
-@router.post("/llm/providers/{provider_id}/models/refresh")
-def refresh_llm_provider_models(provider_id: ProviderID) -> PublicProvider:
+def _fetch_provider_models(provider_id):
     with _provider_store_mutation_lock():
-        provider = _provider_or_error(provider_id)
+        _, provider = _load_provider(provider_id)
     try:
-        models = fetch_models(_provider_config(provider))
+        return provider, fetch_models(_provider_config(provider))
     except LLMNotConfiguredError as exc:
-        raise WorkbenchAPIError(
-            status_code=503, code="LLM_NOT_CONFIGURED", message=str(exc)
-        ) from exc
+        raise WorkbenchAPIError(status_code=503, code="LLM_NOT_CONFIGURED", message=str(exc)) from exc
     except LLMUpstreamError as exc:
         raise _upstream_error(exc) from exc
 
+
+def _provider_configuration_identity(provider):
+    return provider.base_url, provider.api_key, provider.model, provider.timeout_s, provider.data_location
+
+
+def _merge_provider_models(provider_id, merge, *, bootstrap=False):
+    provider, reported = _fetch_provider_models(provider_id)
     with _provider_store_mutation_lock():
-        current_store = _load_provider_store_for_mutation()
-        current_provider = next(
-            (item for item in current_store.providers if item.id == provider_id), None
-        )
-        if current_provider is None and not current_store.providers and provider_id == "environment":
-            current_provider = environment_provider_from_env()
-        if current_provider is None:
-            raise WorkbenchAPIError(
-                status_code=404,
-                code="LLM_PROVIDER_NOT_FOUND",
-                message=f"LLM provider {provider_id!r} was not found.",
-            )
-        if _provider_configuration_identity(current_provider) != (
-            _provider_configuration_identity(provider)
-        ):
+        store, current = _load_provider(provider_id, environment=bootstrap)
+        if _provider_configuration_identity(current) != _provider_configuration_identity(provider):
             raise WorkbenchAPIError(
                 status_code=409,
                 code="LLM_PROVIDER_CHANGED_DURING_REFRESH",
-                message=(
-                    f"LLM provider {provider_id!r} changed while its models were "
-                    "being refreshed."
-                ),
+                message=f"LLM provider {provider_id!r} changed while its models were being refreshed.",
                 details={"provider_id": provider_id},
             )
+        models = merge(current.models, reported)
+        if not bootstrap and current.models == models:
+            return _public_provider_dict(current)
+        updated = dataclasses.replace(current, models=models)
+        replacement = (_replace_provider(store, updated) if store.providers
+                       else ProviderStore(active_provider_id=updated.id, providers=[updated]))
+        save_provider_store(replacement)
+        return _public_provider_dict(updated)
 
-        existing_models = {model.request_model: model for model in current_provider.models}
-        # Operator metadata and the person's choices survive a refresh unchanged.
-        refreshed_models = [
-            existing_models.get(model["id"]) or model_from_dict({"display_name": model["id"], "request_model": model["id"]})
-            for model in models
-        ]
-        refreshed = ProviderRecord(
-            id=current_provider.id,
-            name=current_provider.name,
-            icon=current_provider.icon,
-            notes=current_provider.notes,
-            website_url=current_provider.website_url,
-            base_url=current_provider.base_url,
-            model=current_provider.model,
-            api_key=current_provider.api_key,
-            timeout_s=current_provider.timeout_s,
-            data_location=current_provider.data_location,
-            models=refreshed_models,
-        )
-        updated_store = (
-            ProviderStore(active_provider_id=refreshed.id, providers=[refreshed])
-            if not current_store.providers and refreshed.id == "environment"
-            else _replace_provider(current_store, refreshed)
-        )
-        _save_provider_store_or_error(updated_store)
-        return _public_provider_dict(refreshed)
+
+def _refreshed_models(current, reported):
+    existing = {model.request_model: model for model in current}
+    return [existing.get(model["id"]) or model_from_dict({"display_name": model["id"], "request_model": model["id"]})
+            for model in reported]
+
+
+@router.post("/llm/providers/{provider_id}/models/refresh")
+def refresh_llm_provider_models(provider_id: ProviderID) -> PublicProvider:
+    return _merge_provider_models(provider_id, _refreshed_models, bootstrap=True)
 
 
 def detected_model(model: ModelRecord, reported: dict[str, Any]) -> ModelRecord:
@@ -852,284 +643,59 @@ def detected_model(model: ModelRecord, reported: dict[str, Any]) -> ModelRecord:
     return model_from_dict({**model.to_dict(), **changes})
 
 
+def _detected_models(current, reported):
+    by_id = {model["id"]: model for model in reported}
+    return [detected_model(model, by_id[model.request_model]) if model.request_model in by_id else model
+            for model in current]
+
+
 @router.post("/llm/providers/{provider_id}/models/detect")
 def detect_llm_provider_models(provider_id: ProviderID) -> PublicProvider:
     """Read the provider's model list and update what it reports about the models already
     configured (context window, thinking efforts, image input). No model is added or removed;
     a provider whose list reports nothing leaves its models as they are."""
-
-    with _provider_store_mutation_lock():
-        provider = _provider_or_error(provider_id)
-    try:
-        reported = {model["id"]: model for model in fetch_models(_provider_config(provider))}
-    except LLMNotConfiguredError as exc:
-        raise WorkbenchAPIError(status_code=503, code="LLM_NOT_CONFIGURED", message=str(exc)) from exc
-    except LLMUpstreamError as exc:
-        raise _upstream_error(exc) from exc
-    with _provider_store_mutation_lock():
-        current_store = _load_provider_store_for_mutation()
-        current = next((item for item in current_store.providers if item.id == provider_id), None)
-        if current is None:
-            raise WorkbenchAPIError(status_code=404, code="LLM_PROVIDER_NOT_FOUND",
-                                    message=f"LLM provider {provider_id!r} was not found.")
-        models = [detected_model(model, reported[model.request_model]) if model.request_model in reported else model
-                  for model in current.models]
-        if models == current.models:
-            return _public_provider_dict(current)
-        updated = dataclasses.replace(current, models=models)
-        _save_provider_store_or_error(_replace_provider(current_store, updated))
-        return _public_provider_dict(updated)
+    return _merge_provider_models(provider_id, _detected_models)
 
 
 @router.post("/llm/providers/{provider_id}/probe")
 def probe_llm_provider(provider_id: ProviderID) -> PublicProvider:
+    provider, _ = _fetch_provider_models(provider_id)
     with _provider_store_mutation_lock():
-        provider = _provider_or_error(provider_id)
-    try:
-        fetch_models(_provider_config(provider))
-    except LLMNotConfiguredError as exc:
-        raise WorkbenchAPIError(
-            status_code=503, code="LLM_NOT_CONFIGURED", message=str(exc)
-        ) from exc
-    except LLMUpstreamError as exc:
-        raise _upstream_error(exc) from exc
-
-    with _provider_store_mutation_lock():
-        current_provider = next(
-            (
-                item
-                for item in _load_provider_store_for_mutation().providers
-                if item.id == provider_id
-            ),
-            None,
-        )
-        if current_provider is None and provider_id == "environment":
-            current_provider = environment_provider_from_env()
-        if current_provider is None:
-            raise WorkbenchAPIError(
-                status_code=404,
-                code="LLM_PROVIDER_NOT_FOUND",
-                message=f"LLM provider {provider_id!r} was not found.",
-            )
-        if current_provider != provider:
+        _, current = _load_provider(provider_id)
+        if current != provider:
             raise WorkbenchAPIError(
                 status_code=409,
                 code="LLM_PROVIDER_CONFLICT",
                 message=f"LLM provider {provider_id!r} changed while it was being probed.",
                 details={"provider_id": provider_id},
             )
-        return _public_provider_dict(current_provider)
-
-
-def _provider_configuration_identity(
-    provider: ProviderRecord,
-) -> tuple[str, str, str, float]:
-    return (provider.base_url, provider.api_key, provider.model, provider.timeout_s)
-
-
-class AskAIChatRequest(BaseModel):
-    mode: str
-    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
-    packet: dict[str, Any]
-    response_guardrails: dict[str, Any] | None = None
-    # v1.7 G2 step 2 — opt-in only. The client attaches the rendered chart as a
-    # PNG data URL after the user explicitly agreed to send it to the provider.
-    # Absent by default: the standing policy is binaries-excluded.
-    image_data_url: str | None = Field(default=None, max_length=MAX_IMAGE_DATA_URL_CHARS)
-    # The project whose data-sharing policy governs this send and records its audit.
-    project_root: str | None = Field(default=None, max_length=4096)
+        return _public_provider_dict(current)
 
 
 @router.post("/llm/chat")
 def llm_chat(request: AskAIChatRequest) -> ChatReply:
     if request.project_root is None:
         return _llm_chat(request)
-    from pathlib import Path as FilePath
-
     from ..egress import egress_project
+    from ..repository.run_repository import require_project_root
 
-    root = FilePath(request.project_root).expanduser().resolve()
-    if not root.is_dir():
-        raise WorkbenchAPIError(
-            status_code=404,
-            code="PROJECT_NOT_FOUND",
-            message="Workbench project was not found.",
-            details={"project_root": str(root)},
-        )
-    with egress_project(root):
+    with egress_project(require_project_root(request.project_root)):
         return _llm_chat(request)
 
 
 def _llm_chat(request: AskAIChatRequest) -> ChatReply:
-    if request.mode not in (SUPPORTED_MODE, REPORT_MODE, FIGURE_MODE):
-        raise WorkbenchAPIError(
-            status_code=422,
-            code="LLM_CHAT_UNSUPPORTED_MODE",
-            message=f"Unsupported mode: {request.mode!r}",
-            details={"supported_modes": [SUPPORTED_MODE, REPORT_MODE, FIGURE_MODE]},
-        )
-    if request.question.strip() == "":
-        raise WorkbenchAPIError(
-            status_code=422,
-            code="LLM_CHAT_EMPTY_QUESTION",
-            message="Question must not be blank",
-        )
+    contract = validate_request(request)
+    config = _timeout_for_mode(request.mode, load_llm_config())
+    messages = chat_messages(request, config)
+    budget = _ReportRetryBudget() if contract is not None else None
+    model_config = deepseek_v4_request_config(config) if contract is not None else None
 
-    report_contract: ReportPacketContract | None = None
-    if request.mode == REPORT_MODE:
-        try:
-            report_contract = validate_report_packet(request.packet)
-        except ReportContractError as exc:
-            raise WorkbenchAPIError(
-                status_code=422,
-                code="LLM_REPORT_PACKET_INVALID",
-                message=str(exc),
-                details={"violations": list(exc.violations)},
-            ) from exc
+    def send(batch, phase):
+        return _chat_or_api_error(batch, config, report_retry_budget=budget, report_phase=phase, model_config=model_config)
 
-    config = load_llm_config()
-    config = _timeout_for_mode(request.mode, config)
-    _validate_image_optin(request, config)
-    messages = [
-        {"role": "system", "content": _build_system_prompt(request), CONTEXT_PACKET_KEY: request.packet},
-        {"role": "user", "content": _build_user_content(request)},
-    ]
-    report_retry_budget = _ReportRetryBudget() if report_contract is not None else None
-    report_model_config = (
-        deepseek_v4_request_config(config) if report_contract is not None else None
-    )
-    result = _chat_or_api_error(
-        messages,
-        config,
-        report_retry_budget=report_retry_budget,
-        report_phase="initial_generation",
-        model_config=report_model_config,
-    )
-    text = result["text"]
-    report_quality: ReportQualityResult | None = None
-    if report_contract is not None:
-        try:
-            text, report_quality = _validate_report_text(text, report_contract)
-        except ReportContractError as first_error:
-            report_quality = getattr(first_error, "quality", None)
-            citation_hint = _report_citation_hint(report_contract)
-            correction_prompt = _REPORT_CORRECTION_PROMPT + citation_hint
-            forbidden_numeric_tokens = _forbidden_numeric_tokens(
-                first_error.violations
-            )
-            if forbidden_numeric_tokens:
-                correction_prompt += (
-                    "Forbidden numeric tokens in the corrected response: "
-                    + ", ".join(forbidden_numeric_tokens)
-                    + ". Delete every occurrence unless it is copied exactly "
-                    "from a fact and immediately cited. "
-                )
-            retry_messages = [
-                *messages,
-                {
-                    "role": "user",
-                    "content": correction_prompt
-                    + "; ".join(first_error.violations)[:1_000],
-                },
-            ]
-            retry_result = _chat_or_api_error(
-                retry_messages,
-                config,
-                report_retry_budget=report_retry_budget,
-                report_phase="contract_correction",
-                model_config=report_model_config,
-            )
-            final_retry_succeeded = False
-            try:
-                text, report_quality = _validate_report_text(
-                    retry_result["text"], report_contract
-                )
-            except ReportContractError as second_error:
-                final_error = second_error
-                failed_quality = getattr(second_error, "quality", None) or report_quality
-                second_forbidden_numeric_tokens = _forbidden_numeric_tokens(
-                    second_error.violations
-                )
-                retry_count = 1
-                if (
-                    report_contract.report_standard == JOURNAL_FULL_REPORT_STANDARD
-                    and second_forbidden_numeric_tokens
-                ):
-                    retry_count = 2
-                    final_retry_messages = [
-                        *messages,
-                        {
-                            "role": "user",
-                            "content": (
-                                _REPORT_NUMERIC_FREE_CORRECTION_PROMPT
-                                + citation_hint
-                                + "; ".join(second_error.violations)[:1_000]
-                            ),
-                        },
-                    ]
-                    final_retry_result = _chat_or_api_error(
-                        final_retry_messages,
-                        config,
-                        report_retry_budget=report_retry_budget,
-                        report_phase="final_correction",
-                        model_config=report_model_config,
-                    )
-                    try:
-                        text, report_quality = _validate_report_text(
-                            final_retry_result["text"], report_contract
-                        )
-                    except ReportContractError as final_contract_error:
-                        final_error = final_contract_error
-                        failed_quality = (
-                            getattr(final_contract_error, "quality", None)
-                            or failed_quality
-                        )
-                    else:
-                        result = final_retry_result
-                        final_retry_succeeded = True
-                if not final_retry_succeeded:
-                    raise WorkbenchAPIError(
-                        status_code=502,
-                        code="LLM_RESPONSE_CONTRACT_INVALID",
-                        message=(
-                            "The LLM returned a report that did not satisfy the "
-                            "Workbench evidence and figure contract after retries."
-                        ),
-                        details={
-                            "retry_attempted": True,
-                            "retry_count": retry_count,
-                            "transport_retry_attempted": bool(
-                                report_retry_budget and report_retry_budget.attempts
-                            ),
-                            "transport_retry_count": (
-                                report_retry_budget.attempts
-                                if report_retry_budget is not None
-                                else 0
-                            ),
-                            "violations": list(final_error.violations),
-                            "report_quality": (
-                                _quality_response_payload(failed_quality)
-                                if failed_quality is not None
-                                else None
-                            ),
-                        },
-                    ) from final_error
-            if not final_retry_succeeded:
-                result = retry_result
-
-    response = {
-        "text": text,
-        "model": result["model"],
-        "context_fingerprint": request.packet.get("context_fingerprint"),
-    }
-    if report_quality is not None:
-        response["report_quality"] = _quality_response_payload(report_quality)
-    return response
+    return chat_reply(request, contract, messages, send, budget)
 
 
-# A whole-report request is structurally the largest call this endpoint makes.
-# The ceiling is shared by initial generation, corrective rounds, and the one
-# transport retry; no individual round may reset the user's wall-clock budget.
 REPORT_MODE_TIMEOUT_S = 300.0
 REPORT_TRANSPORT_RETRY_BACKOFF_S = 0.05
 
@@ -1167,82 +733,31 @@ def _chat_or_api_error(
     report_phase: str = "provider_call",
     model_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    call_config = _report_call_config(
-        config,
-        report_retry_budget,
-        phase=report_phase,
-    )
-    if report_retry_budget is not None:
-        report_retry_budget.provider_call_count += 1
-    try:
-        result = chat_completion(messages, call_config, model_config=model_config)
-        _ensure_report_deadline(report_retry_budget, phase=report_phase)
-        return result
-    except LLMNotConfiguredError as exc:
-        raise WorkbenchAPIError(
-            status_code=503, code="LLM_NOT_CONFIGURED", message=str(exc)
-        ) from exc
-    except LLMUpstreamError as exc:
-        if (
-            report_retry_budget is not None
-            and exc.retryable
-            and report_retry_budget.remaining > 0
-        ):
-            report_retry_budget.remaining -= 1
-            report_retry_budget.attempts += 1
-            time.sleep(REPORT_TRANSPORT_RETRY_BACKOFF_S)
-            retry_config = _report_call_config(
-                config,
-                report_retry_budget,
-                phase=report_phase,
-            )
-            report_retry_budget.provider_call_count += 1
-            try:
-                result = chat_completion(
-                    messages,
-                    retry_config,
-                    model_config=model_config,
-                )
-                _ensure_report_deadline(
-                    report_retry_budget,
-                    phase=report_phase,
-                )
-                return result
-            except LLMNotConfiguredError as retry_error:
-                raise WorkbenchAPIError(
-                    status_code=503,
-                    code="LLM_NOT_CONFIGURED",
-                    message=str(retry_error),
-                ) from retry_error
-            except LLMUpstreamError as retry_error:
-                raise WorkbenchAPIError(
-                    status_code=502,
-                    code="LLM_UPSTREAM_ERROR",
-                    message=str(retry_error),
-                    details={
-                        "upstream_status": retry_error.upstream_status,
-                        "retryable": retry_error.retryable,
-                        "transport_retry_attempted": True,
-                        "transport_retry_count": report_retry_budget.attempts,
-                    },
-                ) from retry_error
-        raise WorkbenchAPIError(
-            status_code=502,
-            code="LLM_UPSTREAM_ERROR",
-            message=str(exc),
-            details={
-                "upstream_status": exc.upstream_status,
-                "retryable": exc.retryable,
-                "transport_retry_attempted": bool(
-                    report_retry_budget and report_retry_budget.attempts
-                ),
-                "transport_retry_count": (
-                    report_retry_budget.attempts
-                    if report_retry_budget is not None
-                    else 0
-                ),
-            },
-        ) from exc
+    budget = report_retry_budget
+    while True:
+        call_config = _report_call_config(config, budget, phase=report_phase)
+        if budget is not None:
+            budget.provider_call_count += 1
+        try:
+            result = chat_completion(messages, call_config, model_config=model_config)
+            _ensure_report_deadline(budget, phase=report_phase)
+            return result
+        except LLMNotConfiguredError as exc:
+            raise WorkbenchAPIError(status_code=503, code="LLM_NOT_CONFIGURED", message=str(exc)) from exc
+        except LLMUpstreamError as exc:
+            if budget is not None and exc.retryable and budget.remaining > 0:
+                budget.remaining -= 1
+                budget.attempts += 1
+                time.sleep(REPORT_TRANSPORT_RETRY_BACKOFF_S)
+                continue
+            attempts = budget.attempts if budget is not None else 0
+            raise WorkbenchAPIError(
+                status_code=502,
+                code="LLM_UPSTREAM_ERROR",
+                message=str(exc),
+                details={"upstream_status": exc.upstream_status, "retryable": exc.retryable,
+                         "transport_retry_attempted": bool(attempts), "transport_retry_count": attempts},
+            ) from exc
 
 
 def _report_deadline_error(
@@ -1280,146 +795,3 @@ def _report_call_config(config, budget: _ReportRetryBudget | None, *, phase: str
     if remaining <= 0:
         raise _report_deadline_error(budget, phase=phase)
     return replace(config, timeout_s=min(float(config.timeout_s), remaining))
-
-
-def _validate_image_optin(request: AskAIChatRequest, config) -> None:
-    """Fail closed on the image opt-in: figure mode + vision model + PNG only."""
-
-    if request.image_data_url is None:
-        return
-    if request.mode != FIGURE_MODE:
-        raise WorkbenchAPIError(
-            status_code=422,
-            code="LLM_CHAT_IMAGE_NOT_ALLOWED",
-            message="An image may only be sent in figure mode.",
-            details={"mode": request.mode},
-        )
-    if not request.image_data_url.startswith(_IMAGE_DATA_URL_PREFIX):
-        raise WorkbenchAPIError(
-            status_code=422,
-            code="LLM_CHAT_IMAGE_INVALID",
-            message="The chart image must be a base64 PNG data URL.",
-        )
-    if not config.supports_vision:
-        raise WorkbenchAPIError(
-            status_code=422,
-            code="LLM_CHAT_VISION_UNSUPPORTED",
-            message=(
-                "The active model is not marked as vision-capable; "
-                "the chart image was not sent."
-            ),
-            details={"model": config.model or None},
-        )
-
-
-def _build_user_content(request: AskAIChatRequest) -> Any:
-    """Text-only by default; OpenAI-compatible multimodal parts when opted in."""
-
-    if request.image_data_url is None:
-        return request.question
-    return [
-        {"type": "text", "text": request.question},
-        {"type": "image_url", "image_url": {"url": request.image_data_url}},
-    ]
-
-
-def _build_system_prompt(request: AskAIChatRequest) -> str:
-    if request.mode == REPORT_MODE:
-        header = _REPORT_PROMPT_HEADER
-        if request.packet.get("report_standard") == "journal_full_v1":
-            header = f"{header}\n{_REPORT_JOURNAL_PROMPT_ADDENDUM}"
-            capabilities = request.packet.get("required_capabilities", [])
-            if isinstance(capabilities, list) and capabilities:
-                header = (
-                    f"{header}\nRequired capabilities for this packet: "
-                    + ", ".join(str(item) for item in capabilities)
-                    + "."
-                )
-    elif request.mode == FIGURE_MODE:
-        header = (
-            _FIGURE_VISION_PROMPT_HEADER
-            if request.image_data_url is not None
-            else _FIGURE_PROMPT_HEADER
-        )
-    else:
-        header = _SYSTEM_PROMPT_HEADER
-    sections = [header]
-    guardrails = request.response_guardrails or request.packet.get("response_guardrails")
-    if guardrails:
-        sections.append(
-            "Client-declared guardrails (all must hold):\n"
-            + json.dumps(guardrails, ensure_ascii=False, sort_keys=True)
-        )
-    # The packet itself travels beside this prose, so the egress checkpoint
-    # filters it as structure (CONTEXT_PACKET_KEY).
-    sections.append("Context packet:\n")
-    return "\n\n".join(sections)
-
-
-def _validate_report_text(
-    text: str,
-    contract: ReportPacketContract,
-) -> tuple[str, ReportQualityResult | None]:
-    if contract.report_standard is None:
-        narrative = validate_report_response(
-            text,
-            contract,
-            require_figure_markers=False,
-        )
-        return bind_report_figures(narrative, contract), None
-    quality = validate_report_response_quality(
-        text,
-        contract,
-        require_figure_markers=False,
-    )
-    if not quality.is_exportable:
-        messages = [violation.message for violation in quality.violations]
-        error = ReportContractError(
-            "report quality contract failed: " + "; ".join(messages)[:2_000],
-            violations=messages or [f"report quality status: {quality.status}"],
-        )
-        # Keep the structured result attached to the retry error so a failed
-        # second attempt can tell the user which sections/evidence are missing.
-        setattr(error, "quality", quality)
-        raise error
-    bound = bind_report_figures(quality.normalized_text, contract)
-    # Re-run the quality adapter against the final server-owned response so
-    # figure_counts and normalized_text describe exactly what the consumer
-    # receives, while the provider phase above remains marker-free.
-    final_quality = validate_report_response_quality(bound, contract)
-    return bound, final_quality
-
-
-def _quality_response_payload(result: ReportQualityResult) -> dict[str, Any]:
-    payload = result.to_dict()
-    payload.pop("normalized_text", None)
-    return payload
-
-
-def _forbidden_numeric_tokens(violations: tuple[str, ...]) -> tuple[str, ...]:
-    prefix = "numeric citation missing for "
-    return tuple(
-        dict.fromkeys(
-            violation.removeprefix(prefix).strip()
-            for violation in violations
-            if violation.startswith(prefix)
-            and violation.removeprefix(prefix).strip()
-        )
-    )
-
-
-def _report_citation_hint(contract: ReportPacketContract) -> str:
-    """Give corrective calls copy-safe markers without weakening validation."""
-
-    usable_ids = sorted(contract.fact_ids - contract.excluded_fact_ids)
-    if not usable_ids:
-        return ""
-    markers = ", ".join(f"[[c:{fact_id}]]" for fact_id in usable_ids)
-    return (
-        "Results must include at least one valid supplied fact citation. "
-        "Valid citation markers for this packet are: "
-        + markers
-        + ". Digits inside these citation marker IDs are exempt from the "
-        "no-numeric-prose rule; keep the marker exact and attach it to the "
-        "claim supported by that fact. "
-    )

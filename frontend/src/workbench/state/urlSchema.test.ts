@@ -1,3 +1,4 @@
+import { navigationFixture } from "../../apiFixtures";
 // frontend/src/workbench/state/urlSchema.test.ts
 //
 // V1.5.2 P2 — Tier 1 URL contract tests. Plan §6.
@@ -187,19 +188,12 @@ describe("writeWorkbenchUrl", () => {
   });
 
   it("uses structured navigation hrefs instead of arbitrary URLs", () => {
-    const ref: AgentNavigationRef = {
-      kind: "graph_node",
-      id: "run-child::model:ols_1",
-      label: "OLS",
-      relation: "source",
-      available: true,
-      href: {
-        view: "graph",
-        run_id: "run-child",
-        node_ref: "model:ols_1",
-        forest_node_key: "run-child::model:ols_1",
-      },
-    };
+    const ref: AgentNavigationRef = navigationFixture("graph_node", "run-child::model:ols_1", "OLS", "source", {
+      view: "graph",
+      run_id: "run-child",
+      node_ref: "model:ols_1",
+      forest_node_key: "run-child::model:ols_1",
+    });
     expect(ref.href).not.toHaveProperty("url");
   });
 });

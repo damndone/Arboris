@@ -1,10 +1,6 @@
 """Native companion bindings and family-specific delivery requirements."""
 from __future__ import annotations
 
-from ..canonical import sha256_canonical
-
-NATIVE_COMPANIONS = {'survival_cox', 'iv_2sls', 'panel_ols', 'did'}
-
 
 def iv_ar_wrapper(artifact):
     """Recognize this producer's wrapper; recognition alone certifies no result."""
@@ -48,51 +44,6 @@ def with_iv_ar(products, main_ref, main, values, supplements):
     for value in augmented:
         value['diagnostics']['iv']['weak_instruments']['anderson_rubin_95'] = matches[0]
     return augmented
-
-
-def companion_model(products, ref, artifact, model):
-    if model.get('model_type') not in NATIVE_COMPANIONS:
-        return model
-    companion = products.load({'run_id': ref['run_id'], 'artifact_id': model['model_id'] + '.completion'})
-    if companion is None or companion.artifact_type != 'analysis_completion_evidence':
-        return None
-    value = companion.payload or {}
-    if (value.get('contract') not in {'analysis-completion.evidence.v1', 'analysis-completion.evidence.v2'} or value.get('status') != 'complete'
-            or value.get('model_payload_sha256') != sha256_canonical(artifact.payload)
-            or value.get('model_id') != model['model_id'] or value.get('model_type') != model['model_type']
-            or value.get('nobs') != model['nobs']):
-        return None
-    source = value.get('source')
-    if not isinstance(source, dict):
-        return None
-    registered = products.load({'run_id': ref['run_id'], 'artifact_id': source.get('artifact_id')})
-    if registered is None or registered.sha256 != source.get('sha256'):
-        return None
-    if value['contract'] == 'analysis-completion.evidence.v1':
-        positions = value.get('retained_positions')
-        if (not isinstance(positions, list) or len(positions) != model['nobs']
-                or any(type(p) is not int or p < 0 or p >= source['row_count'] for p in positions)
-                or positions != sorted(set(positions))
-                or sha256_canonical(positions) != value.get('analysis_sample_fingerprint')):
-            return None
-    else:
-        sample = value.get('sample') or {}
-        if (sample.get('retained_count') != model['nobs']
-                or sample.get('missing_count') != source['row_count']-model['nobs']
-                or sample.get('fingerprint_version') != 'numpy-bytes.v1'
-                or sample.get('positions_sha256') != value.get('analysis_sample_fingerprint')
-                or len(str(sample.get('positions_sha256', ''))) != 64):
-            return None
-    if any(item not in companion.inputs for item in [model['model_id'], source['artifact_id']]):
-        return None
-    for artifact_id in value.get('diagnostic_artifact_ids', []):
-        diagnostic = products.load({'run_id': ref['run_id'], 'artifact_id': artifact_id})
-        if diagnostic is None or diagnostic.sha256 != value.get('diagnostic_artifact_sha256', {}).get(artifact_id):
-            return None
-    return {**model, **({'point_definition': value.get('point_definition')}
-                       if model['model_type'] == 'iv_2sls' else {}),
-            'point_estimation_fingerprint': value['point_estimation_fingerprint'],
-            'analysis_sample_fingerprint': value['analysis_sample_fingerprint']}
 
 
 def native_diagnostics(family, values):

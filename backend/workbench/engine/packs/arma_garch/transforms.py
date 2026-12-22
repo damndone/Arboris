@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 import math
 from types import MappingProxyType
 import warnings
@@ -13,6 +14,7 @@ import pandas as pd
 from statsmodels.tsa.stattools import adfuller
 
 from workbench.contracts.model.arma_garch import TRANSFORM_IDS
+from workbench.data_v2 import all_finite
 from workbench.engine.packs.arma_garch.errors import ArmaGarchInputError, diagnostic
 from workbench.engine.packs.arma_garch.input import (
     PARSED_VALUE_COLUMN,
@@ -61,13 +63,23 @@ class TransformProfile:
         }
 
 
+def _transformed_values(values: np.ndarray, transform_id: str) -> np.ndarray:
+    if transform_id == "level":
+        return np.ascontiguousarray(values)
+    if transform_id == "log_level":
+        return np.log(values)
+    if transform_id == "diff_1":
+        return np.diff(values)
+    return 100.0 * np.diff(np.log(values))
+
+
 def apply_transform(analysis_view: pd.DataFrame, transform_id: str) -> pd.DataFrame:
     """Return a new analysis view; source and parsed columns remain untouched."""
 
     if transform_id not in TRANSFORM_IDS:
         raise ValueError(f"unknown transform_id: {transform_id}")
     values = analysis_view[PARSED_VALUE_COLUMN].to_numpy(dtype=float)
-    row_ids = analysis_view[ROW_ID_COLUMN].astype(str).tolist()
+    row_ids = analysis_view[ROW_ID_COLUMN].astype(str)
     if transform_id in {"log_level", "log_return_pct"} and np.any(values <= 0.0):
         raise ArmaGarchInputError(
             diagnostic(
@@ -90,24 +102,12 @@ def apply_transform(analysis_view: pd.DataFrame, transform_id: str) -> pd.DataFr
             )
         )
 
-    result = analysis_view.copy(deep=True)
-    if transform_id == "level":
-        transformed = values
-        lineage = [(row_id,) for row_id in row_ids]
-    elif transform_id == "log_level":
-        transformed = np.log(values)
-        lineage = [(row_id,) for row_id in row_ids]
-    elif transform_id == "diff_1":
-        result = result.iloc[1:].copy()
-        transformed = np.diff(values)
-        lineage = list(zip(row_ids[:-1], row_ids[1:], strict=True))
-    else:
-        result = result.iloc[1:].copy()
-        transformed = 100.0 * np.diff(np.log(values))
-        lineage = list(zip(row_ids[:-1], row_ids[1:], strict=True))
-    result[TRANSFORMED_VALUE_COLUMN] = transformed
-    result[LINEAGE_COLUMN] = lineage
-    return result.reset_index(drop=True)
+    differenced = transform_id in {"diff_1", "log_return_pct"}
+    result = analysis_view.iloc[int(differenced):].copy(deep=True)
+    result[TRANSFORMED_VALUE_COLUMN] = _transformed_values(values, transform_id)
+    result[LINEAGE_COLUMN] = list(pairwise(row_ids)) if differenced else [(row_id,) for row_id in row_ids]
+    result.reset_index(drop=True, inplace=True)
+    return result
 
 
 def build_transform_profiles(
@@ -116,32 +116,36 @@ def build_transform_profiles(
     """Build advisory evidence for all four transforms without choosing one."""
 
     profiles: dict[str, TransformProfile] = {}
-    row_ids = tuple(analysis_view[ROW_ID_COLUMN].astype(str))
     values = analysis_view[PARSED_VALUE_COLUMN].to_numpy(dtype=float)
+    finite = all_finite(values)
+    nonpositive = bool(np.any(values <= 0.0))
+    labels = analysis_view[ROW_ID_COLUMN]
+    if finite and not nonpositive and len(values) >= 2:
+        labels = labels.iloc[:1]
+    row_ids = tuple(labels.astype(str))
     for transform_id in TRANSFORM_IDS:
         log_transform = transform_id in {"log_level", "log_return_pct"}
         differenced = transform_id in {"diff_1", "log_return_pct"}
         eligible = bool(
-            np.isfinite(values).all()
-            and (not log_transform or np.all(values > 0.0))
+            finite
+            and (not log_transform or not nonpositive)
             and (not differenced or len(values) >= 2)
         )
         ineligibility_code = None
         if not eligible:
             ineligibility_code = (
                 "LOG_REQUIRES_POSITIVE_VALUES"
-                if log_transform and np.any(values <= 0.0)
+                if log_transform and nonpositive
                 else "INSUFFICIENT_OBSERVATIONS"
             )
             transformed = np.array([], dtype=float)
             lost_rows = row_ids
         else:
-            transformed_frame = apply_transform(analysis_view, transform_id)
-            transformed = transformed_frame[TRANSFORMED_VALUE_COLUMN].to_numpy(
-                dtype=float
-            )
+            transformed = _transformed_values(values, transform_id)
             lost_rows = row_ids[:1] if differenced else ()
-        adf_statistic, adf_p_value = _adf_evidence(transformed)
+        variants = _adf_variants(transformed)
+        default = variants[_ADF_SPECS.index(("c", None))]
+        adf_statistic, adf_p_value = default["statistic"], default["p_value"]
         score, reason = _recommendation(
             transform_id, eligible, adf_p_value, transformed
         )
@@ -152,7 +156,7 @@ def build_transform_profiles(
             lost_rows=tuple(lost_rows),
             adf_statistic=adf_statistic,
             adf_p_value=adf_p_value,
-            adf_variants=_adf_variants(transformed),
+            adf_variants=variants,
             acf_decay_summary=MappingProxyType(_acf_decay(transformed)),
             variance_stability_summary=MappingProxyType(_variance_stability(transformed)),
             outlier_sensitivity_summary=MappingProxyType(_outlier_sensitivity(transformed)),
@@ -162,22 +166,6 @@ def build_transform_profiles(
             ineligibility_code=ineligibility_code,
         )
     return profiles
-
-
-def _adf_evidence(values: np.ndarray) -> tuple[float | None, float | None]:
-    if len(values) < 8 or not np.isfinite(values).all() or float(np.ptp(values)) == 0.0:
-        return None, None
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            result = adfuller(values, autolag="AIC")
-    except (ValueError, np.linalg.LinAlgError):
-        return None, None
-    statistic = float(result[0])
-    p_value = float(result[1])
-    if not math.isfinite(statistic) or not math.isfinite(p_value):
-        return None, None
-    return statistic, p_value
 
 
 def _acf_decay(values: np.ndarray) -> dict[str, object]:
@@ -285,14 +273,15 @@ _ADF_SPECS: tuple[tuple[str, int | None], ...] = (
 
 
 def _adf_variants(values: np.ndarray) -> tuple[Mapping[str, object], ...]:
+    sample = values if len(values) >= 8 and all_finite(values) and float(np.ptp(values)) != 0.0 else None
     return tuple(
-        _adf_variant(values, regression=regression, lags=lags)
+        _adf_variant(sample, regression=regression, lags=lags)
         for regression, lags in _ADF_SPECS
     )
 
 
 def _adf_variant(
-    values: np.ndarray, *, regression: str, lags: int | None
+    values: np.ndarray | None, *, regression: str, lags: int | None
 ) -> dict[str, object]:
     unavailable = {
         "regression": regression,
@@ -303,7 +292,7 @@ def _adf_variant(
         "used_lag": None,
         "nobs": None,
     }
-    if len(values) < 8 or not np.isfinite(values).all() or float(np.ptp(values)) == 0.0:
+    if values is None:
         return unavailable
     try:
         with warnings.catch_warnings():

@@ -204,6 +204,17 @@ def test_a_rerun_patch_to_hac_and_back_validates_against_the_merged_options() ->
     assert merged == {"covariance": "hac", "time_order": "year"}
     back = _validate_ols_model_options_patch(current_contract=merged, patch={"covariance": "robust"})
     assert back == {"covariance": "robust"}
+    from workbench.model_options import bind_new_model_options, ModelOptionsError
+    from workbench.services.run_service import merge_form_overrides
+
+    bound = bind_new_model_options("ols", merged)
+    form = {"model_type": "ols", "model_options": merged, "model_options_binding": bound.binding.to_dict()}
+    assert merge_form_overrides(form, {"model_options": back})["model_options"] == back
+    conflict = {"covariance": "robust", "time_order": "year"}
+    with pytest.raises(OLSModelOptionsError):
+        _validate_ols_model_options_patch(current_contract=merged, patch=conflict)
+    with pytest.raises(ModelOptionsError):
+        merge_form_overrides(form, {"model_options": conflict})
     with pytest.raises(OLSModelOptionsError, match="set time_order"):
         _validate_ols_model_options_patch(current_contract={"covariance": "robust"}, patch={"covariance": "hac"})
 

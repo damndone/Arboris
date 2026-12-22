@@ -30,6 +30,7 @@ class AgentRunBudget:
     # The first repeat is answered with "already answered, stop inspecting"; at 2
     # the loop guard fired on that same call, so the model never saw it.
     max_consecutive_identical_tool_calls: int = 3
+    max_idle_steps: int = 8
 
     @classmethod
     def from_value(
@@ -70,8 +71,13 @@ class AgentRunBudget:
                 "max_consecutive_identical_tool_calls must be a positive integer"
             )
 
+        max_idle_steps = value.get("max_idle_steps", 8)
+        if (isinstance(max_idle_steps, bool) or not isinstance(max_idle_steps, int) or max_idle_steps <= 0):
+            raise AgentCoreBudgetError("max_idle_steps must be a positive integer")
+
         return cls(
             max_steps=max_steps,
             timeout_s=float(timeout_s) if timeout_s is not None else None,
             max_consecutive_identical_tool_calls=max_consecutive_identical_tool_calls,
+            max_idle_steps=max_idle_steps,
         )

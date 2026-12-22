@@ -96,6 +96,38 @@ def test_single_server_validated_candidate_gets_v11_recommendation(tmp_path: Pat
     assert normalized[0].recommendation_status == "recommended"
 
 
+@pytest.mark.parametrize("change", ["proposal", "evidence", "record", "source", "revalidate"])
+def test_server_decision_must_match_the_validated_input_at_publication(tmp_path, change):
+    service, book, _, _ = _service_with_catalog(make_project(tmp_path, name="project.alpha"))
+    nb = book.notebook_id
+    context = service.compile_context(nb)
+    original = _draft(capability_id="capability.registered", option_id="opt.alpha")
+    (item,), decision = service.derive_server_recommendation(
+        nb, context=context, drafts=[original], batch_id="verified", evidence_pack=_evidence())
+    if change in {"proposal", "revalidate"}:
+        if change == "revalidate":
+            service.propose_batch(nb, context=context, drafts=[item], recommendation_decision=decision)
+        item = replace(item, proposal=replace(item.proposal, changes={"model_options": {"covariance": "classic"}}))
+    elif change == "source":
+        item = replace(item, evidence_refs=(EvidenceRef("evidence.alpha", "sha256:evidence-alpha", ("foreign",)),))
+    elif change == "evidence":
+        item = replace(item, evidence_refs=(EvidenceRef("absent", "other", ("foreign",)),))
+    else:
+        path = service.store._notebook_path(nb)
+        original = path.read_text()
+        path.write_text(original.replace("sha256:evidence-alpha", "sha256:other"))
+        assert original != path.read_text()
+    with pytest.raises(OptionBatchInvalid):
+        if change == "revalidate":
+            service.revalidate_option(nb, item.option_id, context=context, draft=item)
+        else:
+            service.propose_batch(nb, context=context, drafts=[item], recommendation_decision=decision)
+    if change == "revalidate":
+        assert service.option_view(nb, item.option_id).current_revision.option_revision == 1
+    else:
+        assert not service.store._option_path(nb, item.option_id).exists()
+
+
 def test_server_recommendation_uses_only_referenced_completed_evidence(
     tmp_path: Path,
 ) -> None:

@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..refusals import with_fix
 from .canonical import sha256_canonical
 from .contracts import (
     ClusterPreflightResult,
@@ -187,6 +188,8 @@ def _resolve_target(
                                for result_id in list(source.result_ids)[:20])
             message = (f"{resolved.code}: the source names no primary estimate; pass the coefficient to "
                        f"compare as target.result_id, one of: {listed}")
+            raise with_fix(_error(resolved.code, message, **dict(resolved.evidence)),
+                           field="target.result_id", choices=list(source.result_ids))
         raise _error(resolved.code, message, **dict(resolved.evidence))
     return resolved
 

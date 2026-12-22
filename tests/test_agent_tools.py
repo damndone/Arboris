@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests.operation_request_fixtures import tool_event, tool_request, call_tool, tool_definition
 from workbench.analysis_loop.resolver import AnalysisLoopSourceResolutionError
 from workbench.agent import model as agent_model
 from workbench.agent.core import AgentCore, AgentRunBudget
@@ -32,25 +33,10 @@ def test_tool_registry_surfaces_analysis_loop_source_errors_to_agent() -> None:
 
     registry = ToolRegistry()
     registry.register(
-        ToolDefinition(
-            tool_id="run_operation",
-            version="v1",
-            input_schema={"type": "object"},
-            side_effect="proposal",
-            handler=handler,
-        )
+        tool_definition("run_operation", "proposal", {"type": "object"}, handler)
     )
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-analysis-loop",
-                "tool_id": "run_operation",
-                "arguments": {},
-            },
-            session_id="session-a",
-        )
-    )
+    result = call_tool(registry, "call-analysis-loop", "run_operation", {}, session_id="session-a")
 
     assert result.ok is False
     assert result.error == "AnalysisLoopSourceResolutionError"
@@ -68,14 +54,7 @@ class ToolRoundTripAdapter:
     async def stream(self, request: ModelRequest):
         self.requests.append(request)
         if len(self.requests) == 1:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": "call-1",
-                    "tool_id": "inspect_node_context",
-                    "arguments": {"node_ref": "model-ols"},
-                },
-            )
+            yield tool_event(request.request_id, "call-1", "inspect_node_context", {"node_ref": "model-ols"})
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
         yield ModelStreamEvent.text_delta(request.request_id, "evidence found")
@@ -91,14 +70,7 @@ class UnknownToolRecoveryAdapter:
     async def stream(self, request: ModelRequest):
         self.requests.append(request)
         if len(self.requests) == 1:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": "call-typo",
-                    "tool_id": "inspcet_operation_contract",
-                    "arguments": {},
-                },
-            )
+            yield tool_event(request.request_id, "call-typo", "inspcet_operation_contract", {})
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
 
@@ -120,14 +92,7 @@ class ProposalReadyAdapter:
     async def stream(self, request: ModelRequest):
         self.requests.append(request)
         yield ModelStreamEvent.text_delta(request.request_id, "proposal prepared")
-        yield ModelStreamEvent.tool_call_delta(
-            request.request_id,
-            {
-                "tool_call_id": "call-propose",
-                "tool_id": "run_operation",
-                "arguments": {},
-            },
-        )
+        yield tool_event(request.request_id, "call-propose", "run_operation", {})
         yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
 
 
@@ -141,13 +106,9 @@ class BoundedWorkflowAnswerAdapter:
     async def stream(self, request: ModelRequest):
         self.requests.append(request)
         if len(self.requests) == 1:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": "receipt-1",
-                    "tool_id": "inspect_project_notebook_workflow_results",
-                    "arguments": {"run_ids": self.candidate_run_ids[:16]},
-                },
+            yield tool_event(
+                request.request_id, "receipt-1", "inspect_project_notebook_workflow_results",
+                {"run_ids": self.candidate_run_ids[:16]},
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
@@ -157,16 +118,9 @@ class BoundedWorkflowAnswerAdapter:
             ]
             assert len(tool_messages) == 1
             assert "branch-east" in tool_messages[0]["content"]
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": "coefficients-1",
-                    "tool_id": "inspect_project_model_coefficients",
-                    "arguments": {
-                        "run_ids": ["branch-east", "branch-west"],
-                        "terms": ["exposure"],
-                    },
-                },
+            yield tool_event(
+                request.request_id, "coefficients-1", "inspect_project_model_coefficients",
+                {"run_ids": ["branch-east", "branch-west"], "terms": ["exposure"]},
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
@@ -183,30 +137,16 @@ def test_tool_registry_validates_and_executes_allowlisted_tool() -> None:
 
     registry = ToolRegistry()
     registry.register(
-        ToolDefinition(
-            tool_id="inspect_node_context",
-            version="v1",
-            input_schema={
-                "type": "object",
-                "required": ["node_ref"],
-                "properties": {"node_ref": {"type": "string"}},
-                "additionalProperties": False,
-            },
-            side_effect="none",
-            handler=handler,
-        )
+        tool_definition("inspect_node_context", "none", {
+            "type": "object",
+            "required": ["node_ref"],
+            "properties": {"node_ref": {"type": "string"}},
+            "additionalProperties": False,
+        }, handler)
     )
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-1",
-                "tool_id": "inspect_node_context",
-                "arguments": {"node_ref": "model-ols"},
-            },
-            session_id="session-a",
-        )
-    )
+    result = call_tool(registry, "call-1", "inspect_node_context", {"node_ref": "model-ols"},
+        session_id="session-a")
 
     assert result.ok is True
     assert result.output == {"node_ref": "model-ols", "status": "review"}
@@ -224,26 +164,10 @@ def test_tool_registry_returns_bounded_partial_output_instead_of_budget_error() 
 
     registry = ToolRegistry()
     registry.register(
-        ToolDefinition(
-            tool_id="bounded_inspection",
-            version="v1",
-            input_schema={"type": "object"},
-            side_effect="none",
-            handler=handler,
-            max_output_budget=240,
-        )
+        tool_definition("bounded_inspection", "none", {"type": "object"}, handler, max_output_budget=240)
     )
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-bounded",
-                "tool_id": "bounded_inspection",
-                "arguments": {},
-            },
-            session_id="session-a",
-        )
-    )
+    result = call_tool(registry, "call-bounded", "bounded_inspection", {}, session_id="session-a")
 
     assert result.ok is True
     assert result.error is None
@@ -266,13 +190,8 @@ def test_agent_core_round_trips_tool_call_and_persists_tool_result(tmp_path: Pat
         events = AgentEventStream(tmp_path / "workbench")
         tools = ToolRegistry()
         tools.register(
-            ToolDefinition(
-                tool_id="inspect_node_context",
-                version="v1",
-                input_schema={"type": "object", "required": ["node_ref"]},
-                side_effect="none",
-                handler=handler,
-            )
+            tool_definition("inspect_node_context", "none", {"type": "object", "required": ["node_ref"]},
+                handler)
         )
         adapter = ToolRoundTripAdapter()
         agent = AgentCore(
@@ -313,13 +232,8 @@ def test_unknown_tool_is_visible_to_the_agent_and_does_not_abort_the_turn(
         events = AgentEventStream(tmp_path / "workbench")
         tools = ToolRegistry()
         tools.register(
-            ToolDefinition(
-                tool_id="inspect_operation_contract",
-                version="v1",
-                input_schema={"type": "object"},
-                side_effect="none",
-                handler=lambda _arguments, _context: {"status": "available"},
-            )
+            tool_definition("inspect_operation_contract", "none", {"type": "object"},
+                lambda _arguments, _context: {"status": "available"})
         )
         adapter = UnknownToolRecoveryAdapter()
         agent = AgentCore(
@@ -353,16 +267,10 @@ def test_proposal_ready_is_a_successful_terminal_state_even_at_step_budget(
         events = AgentEventStream(tmp_path / "workbench")
         tools = ToolRegistry()
         tools.register(
-            ToolDefinition(
-                tool_id="run_operation",
-                version="v1",
-                input_schema={"type": "object"},
-                side_effect="proposal",
-                handler=lambda _arguments, _context: {
-                    "requires_confirmation": True,
-                    "proposal": {"proposal_id": "proposal-a"},
-                },
-            )
+            tool_definition("run_operation", "proposal", {"type": "object"}, lambda _arguments, _context: {
+                "requires_confirmation": True,
+                "proposal": {"proposal_id": "proposal-a"},
+            })
         )
         adapter = ProposalReadyAdapter()
         agent = AgentCore(
@@ -462,30 +370,24 @@ def test_completed_workflow_answer_uses_the_same_two_evidence_calls_for_eight_or
             )
         )
         registry.register(
-            ToolDefinition(
-                tool_id="inspect_project_model_coefficients",
-                version="v1",
-                input_schema={
-                    "type": "object",
-                    "required": ["run_ids", "terms"],
-                    "properties": {
-                        "run_ids": {"type": "array", "minItems": 1, "maxItems": 4},
-                        "terms": {"type": "array", "minItems": 1, "maxItems": 4},
-                    },
-                    "additionalProperties": False,
+            tool_definition("inspect_project_model_coefficients", "none", {
+                "type": "object",
+                "required": ["run_ids", "terms"],
+                "properties": {
+                    "run_ids": {"type": "array", "minItems": 1, "maxItems": 4},
+                    "terms": {"type": "array", "minItems": 1, "maxItems": 4},
                 },
-                side_effect="none",
-                handler=lambda _arguments, _context: {
-                    "models": [
-                        {
-                            "run_id": "branch-east",
-                            "term": "exposure",
-                            "estimate": 1.25,
-                            "evidence_ref": "model_results:ols_1",
-                        }
-                    ]
-                },
-            )
+                "additionalProperties": False,
+            }, lambda _arguments, _context: {
+                "models": [
+                    {
+                        "run_id": "branch-east",
+                        "term": "exposure",
+                        "estimate": 1.25,
+                        "evidence_ref": "model_results:ols_1",
+                    }
+                ]
+            })
         )
         adapter = BoundedWorkflowAnswerAdapter(candidate_run_ids)
         agent = AgentCore(
@@ -531,11 +433,7 @@ def test_openai_compatible_adapter_normalizes_provider_tool_calls(monkeypatch) -
         }
         yield {
             "type": "tool_call",
-            "tool_call": {
-                "tool_call_id": "call-1",
-                "tool_id": "inspect_node_context",
-                "arguments": {"node_ref": "model-ols"},
-            },
+            "tool_call": tool_request("call-1", "inspect_node_context", {"node_ref": "model-ols"}),
         }
         yield {
             "type": "done",
@@ -655,13 +553,7 @@ def test_openai_wire_format_converts_workbench_tool_descriptor(monkeypatch) -> N
     async def scenario() -> None:
         registry = ToolRegistry()
         registry.register(
-            ToolDefinition(
-                tool_id="inspect_node_context",
-                version="v1",
-                input_schema=input_schema,
-                side_effect="none",
-                handler=lambda arguments, context: arguments,
-            )
+            tool_definition("inspect_node_context", "none", input_schema, lambda arguments, context: arguments)
         )
         adapter = OpenAICompatibleModelAdapter(config)
         request = ModelRequest(
@@ -877,11 +769,7 @@ def test_openai_wire_format_converts_internal_tool_messages(monkeypatch) -> None
                     "content": "checking",
                     "request_id": "req-1",
                     "tool_calls": [
-                        {
-                            "tool_call_id": "call-1",
-                            "tool_id": "inspect_node_context",
-                            "arguments": {"owner_run_id": "run-a"},
-                        }
+                        tool_request("call-1", "inspect_node_context", {"owner_run_id": "run-a"})
                     ],
                 },
                 {

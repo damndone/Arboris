@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from . import numeric_grounding
+from .bounds import listed
 from .session import JsonlSessionRepository
 from .tools import ToolDefinition, ToolVisibleError
 
@@ -46,7 +47,7 @@ def chart_tool(project_root, *, session_id):
         missing = _unsupported(arguments, numeric_grounding.evidence_from_messages(messages))
         if missing:
             raise ToolVisibleError("CHART_NUMBER_UNVERIFIED: these values are in no tool result of this conversation: "
-                                   + ", ".join(map(str, missing[:12])) + ". Read the result first and plot its values.")
+                                   + listed(missing, 12) + ". Read the result first and plot its values.")
         if len({point.get("series") for point in arguments["points"]}) > 4:
             raise ToolVisibleError("CHART_TOO_MANY_SERIES: at most four series; split into separate charts.")
         low_high = [point for point in arguments["points"]

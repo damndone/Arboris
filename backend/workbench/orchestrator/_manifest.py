@@ -193,7 +193,10 @@ def _write_manifest(
     contract = _result_contract_summary(run_root)
     if contract is not None:
         payload["result_contract"] = contract
-    write_json(
-        run_root / "run_manifest.json",
-        payload,
-    )
+    if status == "running":
+        write_json(existing_path, payload)
+        return
+    from ..events import get_event_manager, run_key
+
+    with get_event_manager().publishing_terminal(run_key(run_id, run_root)):
+        write_json(existing_path, payload)

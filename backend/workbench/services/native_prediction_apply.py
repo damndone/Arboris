@@ -2,68 +2,66 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
 
 from ..api_errors import WorkbenchAPIError
 from ..graph_model import NodeKind
-from ..graph_store import GraphStore
+from ..data_operations import schema_sidecar_path
+from ..data_operations.graph import registered_dataset
+from ..data_operations.source_cache import dataset_graph, verify_table_digest
 from ..lineage.node_write_validation import _is_simple_run_id
 from ..native_prediction_apply import (
     OPERATION_ID, CLASSIFICATION_OPERATION, TRAINING_OPERATIONS, apply_output_columns,
     forest_buffer, score_saved_forest, validate_apply_frame,
 )
-from ..native_research import NATIVE_RESEARCH_OPERATIONS, native_result_operation, read_native_result_bytes
-from ..repository.run_repository import _read_artifacts_index, _resolve_artifact_path, _resolve_run_root
+from ..native_research import NATIVE_RESEARCH_OPERATIONS, native_result_operation
+from ..repository.run_repository import _resolve_run_root
+from .pinned_run_directory import PinnedRunError
+from .server_run_artifacts import RegisteredRunArtifacts
+
+
+_INVALID = "FOREST_APPLY_MODEL_INVALID: select an unchanged, registered regression or binary forest result"
+_READ_ERRORS = WorkbenchAPIError, PinnedRunError, OSError, KeyError, TypeError, AttributeError, ValueError, RecursionError
+
+
+def _read_forest(index, graph, artifact_id, digest):
+    training = native_result_operation(artifact_id) if isinstance(artifact_id, str) else None
+    run_id, node_id = index.root.name, f"native-result:{artifact_id}"
+    if training not in TRAINING_OPERATIONS or graph.run_id != run_id:
+        raise ValueError(_INVALID)
+    node = graph.nodes.get(node_id)
+    if (node is None or node.kind != NodeKind.OPERATION or node.node_hash != digest
+            or node.id != node_id or not node.payload_ref):
+        raise ValueError(_INVALID)
+    product = index.verified(artifact_id, expected_path=node.payload_ref)
+    if product is None or product.sha256 != digest:
+        raise ValueError(_INVALID)
+    saved = product.payload
+    source, result = saved["source"], saved["result"]
+    if (source["node_ref"] != node.parent_stage_id
+            or result.get("model_type") != training.removeprefix("prediction.")):
+        raise ValueError(_INVALID)
+    _, _, path, _ = registered_dataset(index.root, graph, source["node_ref"], source["artifact_id"], index=index)
+    verify_table_digest(path, schema_sidecar_path(path), source["sha256"])
+    forest = forest_buffer(result, saved["local_detail"]["prediction_basis"])
+    pin = {"run_id": run_id, "node_id": node_id, "artifact_id": artifact_id, "sha256": digest,
+           "training_source": {key: source[key] for key in ("run_id", "node_ref", "artifact_id", "sha256")}}
+    return result, forest, pin
 
 
 def load_saved_forest(project_root, options):
     """Read only the result jointly attested by registry, graph and node index."""
-    run_id, artifact_id, digest = (options.get(name) for name in (
-        "model_run_id", "model_artifact_id", "model_sha256"))
-    error = "FOREST_APPLY_MODEL_INVALID: select an unchanged, registered regression or binary forest result"
-    training_operation = native_result_operation(artifact_id) if isinstance(artifact_id, str) else None
-    if (not isinstance(run_id, str) or not _is_simple_run_id(run_id)
-            or training_operation not in TRAINING_OPERATIONS
-            or not isinstance(digest, str) or len(digest) != 64
-            or any(character not in "0123456789abcdef" for character in digest)):
-        raise ValueError(error)
+    run_id = options.get("model_run_id")
+    if not isinstance(run_id, str) or not _is_simple_run_id(run_id):
+        raise ValueError(_INVALID)
     try:
-        run_root = _resolve_run_root(str(project_root), run_id)
-        entries = _read_artifacts_index(run_root)["artifacts"]
-        if not isinstance(entries, list):
-            raise ValueError(error)
-        records = [entry for entry in entries if isinstance(entry, dict) and entry.get("artifact_id") == artifact_id]
-        if len(records) != 1 or records[0].get("sha256") != digest:
-            raise ValueError(error)
-        entry = records[0]
-        path = _resolve_artifact_path(run_root, entry)
-        node_id = f"native-result:{artifact_id}"
-        node = GraphStore(run_root.parent).read(run_id).nodes.get(node_id)
-        if (node is None or node.kind != NodeKind.OPERATION or node.payload_ref != entry["path"]
-                or node.node_hash != digest):
-            raise ValueError(error)
-        raw = read_native_result_bytes(run_root, entry, path, training_operation)
-        if raw is None:
-            raise ValueError(error)
-        saved = json.loads(raw)
-        source, request, result = saved["source"], saved["request"], saved["result"]
-        if (saved.get("schema_version") != "workbench.workflow.capability/v1"
-                or source.get("operation_id") != training_operation or source.get("run_id") != run_id
-                or source.get("node_ref") != node.parent_stage_id
-                or request.get("operation_id") != training_operation
-                or result.get("operation_id") != training_operation
-                or result.get("model_type") != training_operation.removeprefix("prediction.")):
-            raise ValueError(error)
-        basis = saved["local_detail"]["prediction_basis"]
-        forest = forest_buffer(result, basis)
-        pin = {"run_id": run_id, "node_id": node_id, "artifact_id": artifact_id, "sha256": digest,
-               "training_source": {key: source[key] for key in ("run_id", "node_ref", "artifact_id", "sha256")}}
-        return result, forest, pin
-    except (WorkbenchAPIError, OSError, KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
-        raise ValueError(error) from exc
+        root = _resolve_run_root(str(project_root), run_id)
+        return _read_forest(RegisteredRunArtifacts(root), dataset_graph(root),
+                            options.get("model_artifact_id"), options.get("model_sha256"))
+    except _READ_ERRORS as exc:
+        raise ValueError(_INVALID) from exc
 
 
 def preview_saved_forest(project_root, frame, options):
@@ -82,7 +80,7 @@ def _output_columns(frame, options, result):
 
 def execute_saved_forest(project_root, frame, request):
     """The caller has entered the normal approved workflow execution boundary."""
-    from ..agent.workflow_capability_adapters import WorkflowCapabilityExecution
+    from ..research_contracts import WorkflowCapabilityExecution
 
     options = request["options"]
     result, forest, pin = load_saved_forest(project_root, options)
@@ -126,29 +124,23 @@ def saved_forest_choices(project_root) -> list[dict]:
             continue
         try:
             run_root = _resolve_run_root(str(project_root), run_root.name)
-            entries = _read_artifacts_index(run_root)["artifacts"]
-        except (WorkbenchAPIError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            index, graph = RegisteredRunArtifacts(run_root), None
+        except _READ_ERRORS:
             continue
-        if not isinstance(entries, list):
-            continue
-        for entry in reversed(entries):
-            if (not isinstance(entry, dict) or entry.get("step") not in TRAINING_OPERATIONS
-                    or entry.get("artifact_type") != "workflow_capability_result"):
-                continue
+        for entry in index.recent_capabilities(TRAINING_OPERATIONS):
             try:
-                result, _, pin = load_saved_forest(project_root, {
-                    "model_run_id": run_root.name, "model_artifact_id": entry.get("artifact_id"),
-                    "model_sha256": entry.get("sha256"),
+                if graph is None:
+                    graph = dataset_graph(run_root)
+                result, _, pin = _read_forest(index, graph, entry["artifact_id"], entry["sha256"])
+                choices.append({
+                    **{key: pin[key] for key in ("run_id", "node_id", "artifact_id", "sha256")},
+                    "label": (f"{result['outcome']} · {result['split']['train_rows']:,} training rows · "
+                              f"{result['options']['n_trees']} trees · {pin['run_id']} / {pin['artifact_id'][-8:]}"),
+                    "predictors": list(result["predictors"]),
+                    "model_type": result["model_type"],
                 })
-            except (ValueError, OSError):
+            except _READ_ERRORS:
                 continue
-            choices.append({
-                **{key: pin[key] for key in ("run_id", "node_id", "artifact_id", "sha256")},
-                "label": (f"{result['outcome']} · {result['split']['train_rows']:,} training rows · "
-                          f"{result['options']['n_trees']} trees · {pin['run_id']} / {pin['artifact_id'][-8:]}"),
-                "predictors": list(result["predictors"]),
-                "model_type": result["model_type"],
-            })
             if len(choices) == 100:
                 return choices
     return choices

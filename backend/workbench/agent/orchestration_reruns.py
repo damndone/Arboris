@@ -6,9 +6,19 @@ from ..lineage.rerun_provenance import run_rerun_from_from_context
 from ..services.rerun_service import RerunReconciliationRequest, RerunService, RerunSubmissionRequest
 from ..lineage.run_inputs import read_run_inputs
 from .chains import RerunExecutionRequest, RerunExecutionResult, RerunExecutor
-from .execution import OperationEffect, execution_key
+from .execution import OperationEffect
 from .operations import OperationRecord
 from .operation_handlers.proposal_arguments import _overrides_from_proposal_changes
+
+def _origin(request):
+    if request.context_version == "node-operation-context/v1":
+        return run_rerun_from_from_context(
+            request_id=request.operation_record_id, owner_run_id=request.source_run_id,
+            op_node_id=request.source_node_ref, node_hash=request.node_hash,
+            context_fingerprint=request.context_fingerprint,
+        )
+    return None
+
 
 class OrchestrationReruns:
     def _find_rerun_child_run_id(
@@ -66,39 +76,6 @@ class OrchestrationReruns:
         service = RerunService(project_root)
 
         async def execute(request: RerunExecutionRequest) -> RerunExecutionResult:
-            workbench_context = {
-                "operation_id": request.operation_id,
-                "operation_version": request.operation_version,
-                "operation_record_id": request.operation_record_id,
-                "proposal_id": request.proposal_id,
-                "source_chain_id": request.source_chain_id,
-                "source_session_id": request.source_session_id,
-                "source_run_id": request.source_run_id,
-                "source_node_ref": request.source_node_ref,
-                "context_version": request.context_version,
-                "context_fingerprint": request.context_fingerprint,
-                "owner_run_id": request.owner_run_id,
-                "op_node_id": request.op_node_id,
-                "node_hash": request.node_hash,
-                "forest_node_key": request.forest_node_key,
-                "owner_resolution": request.owner_resolution,
-                "active_head_run_id": request.active_head_run_id,
-                "fork_id": request.fork_id,
-                "child_chain_id": request.child_chain_id,
-                "child_session_id": request.child_session_id,
-            }
-            if request.execution_key:
-                workbench_context["execution_key"] = request.execution_key
-            for field_name in (
-                "confirmed_payload_hash",
-                "executed_proposal_payload_hash",
-                "plan_hash",
-                "canonical_patch_hash",
-                "rerun_input_fingerprint",
-            ):
-                value = getattr(request, field_name, "")
-                if value:
-                    workbench_context[field_name] = value
             submission = service.submit(
                 RerunSubmissionRequest(
                     source_run_id=request.source_run_id,
@@ -108,22 +85,8 @@ class OrchestrationReruns:
                     # metadata.edit may declare columns outside the model.
                     metadata_edit=request.operation_id == "metadata.edit",
                     rerun_input_fingerprint=request.rerun_input_fingerprint or None,
-                    # Node provenance (RunRerunFrom): this operation record is
-                    # the rerun request, validated against the node-operation
-                    # context it carries. Without such a context there is no
-                    # fingerprint to revalidate the source by, so none is claimed.
-                    rerun_from=(
-                        run_rerun_from_from_context(
-                            request_id=request.operation_record_id,
-                            owner_run_id=request.source_run_id,
-                            op_node_id=request.source_node_ref,
-                            node_hash=request.node_hash,
-                            context_fingerprint=request.context_fingerprint,
-                        )
-                        if request.context_version == "node-operation-context/v1"
-                        else None
-                    ),
-                    workbench_context=workbench_context,
+                    rerun_from=_origin(request),
+                    workbench_context=request.workbench_context(),
                 )
             )
             return RerunExecutionResult(
@@ -145,7 +108,7 @@ class OrchestrationReruns:
 
         source_session_id = record.agent_session_id
         source_metadata = self.repository.get_metadata(source_session_id)
-        source_leaf_id = source_metadata.get("leaf_entry_id")
+        source_leaf_id = record.execution.get("source_session_entry_id") or source_metadata.get("leaf_entry_id")
         if not isinstance(source_leaf_id, str) or not source_leaf_id:
             raise ValueError("source session has no stable leaf")
 
@@ -159,7 +122,6 @@ class OrchestrationReruns:
             record.preconditions.get("run_family_id")
             or f"legacy-family:{source_run_id}"
         )
-        proposal = self.proposal_store.latest_revision(record.proposal_id)
         executed_proposal_payload_hash = ""
         analysis_loop_binding = self._analysis_loop_binding(record)
         if analysis_loop_binding is not None:
@@ -177,12 +139,12 @@ class OrchestrationReruns:
                 raise ValueError("analysis-loop PlanDiff terminal packet is unavailable")
             executed_proposal_payload_hash = confirmed_payload_hash_for_plan(
                 plan_packet.plan_diff,
-                proposal_id=proposal.proposal_id,
-                revision=proposal.revision,
+                proposal_id=record.proposal_id,
+                revision=record.proposal_revision,
                 operation_version=record.operation_version,
-                target=proposal.target,
-                preconditions=proposal.preconditions,
-                changes=proposal.changes,
+                target=record.target,
+                preconditions=record.preconditions,
+                changes=record.changes,
             )
             confirmed_payload_hash = str(
                 record.preconditions.get("confirmed_payload_hash") or ""
@@ -213,6 +175,8 @@ class OrchestrationReruns:
             execution[
                 "executed_proposal_payload_hash"
             ] = executed_proposal_payload_hash
+        if executor is None and not record.execution.get("bindings"):
+            return OperationEffect(execution=execution, status="submitted")
         self._ensure_child_context(
             record=record,
             source_session_entry_id=source_leaf_id,
@@ -226,40 +190,9 @@ class OrchestrationReruns:
             context_fingerprint=str(record.preconditions["context_fingerprint"]),
             append_fork_context=False,
         )
-        request = RerunExecutionRequest(
-            operation_id=record.operation_id,
-            operation_version=record.operation_version,
-            operation_record_id=record.record_id,
-            proposal_id=record.proposal_id,
-            source_chain_id=record.chain_id,
-            source_session_id=source_session_id,
-            source_run_id=source_run_id,
-            source_node_ref=source_node_ref,
-            context_version=str(record.preconditions["context_version"]),
-            context_fingerprint=str(record.preconditions["context_fingerprint"]),
-            owner_run_id=str(record.target["run_id"]),
-            op_node_id=str(record.target["node_ref"]),
-            node_hash=str(record.target["node_hash"]),
-            forest_node_key=str(record.target["forest_node_key"]),
-            owner_resolution=str(record.preconditions["owner_resolution"]),
-            active_head_run_id=str(record.preconditions["active_head_run_id"]),
-            changes=dict(proposal.changes),
-            fork_id=fork_id,
-            child_chain_id=child_chain_id,
-            child_session_id=child_session_id,
-            execution_key=execution_key,
-            confirmed_payload_hash=str(
-                record.preconditions.get("confirmed_payload_hash") or ""
-            ),
-            executed_proposal_payload_hash=executed_proposal_payload_hash,
-            plan_hash=str(record.preconditions.get("plan_hash") or ""),
-            canonical_patch_hash=str(
-                record.preconditions.get("canonical_patch_hash") or ""
-            ),
-            rerun_input_fingerprint=str(record.preconditions.get("rerun_input_fingerprint") or ""),
-        )
         if executor is None:
             return OperationEffect(execution=execution, status="submitted")
+        request = RerunExecutionRequest.from_record(record, execution, execution_key)
         bound_child_run_id = (record.execution.get("bindings") or {}).get(
             "child_run_id"
         )
@@ -320,55 +253,12 @@ class OrchestrationReruns:
         ) or record.outputs.get("target_run_id")
         if not isinstance(target_run_id, str) or not target_run_id:
             raise ValueError("operation record has no target run")
-        source_run_id = str(record.target["run_id"])
-        source_node_ref = str(record.target["node_ref"])
         execution = record.execution
-        workbench_context = {
-            "operation_id": record.operation_id,
-            "operation_version": record.operation_version,
-            "operation_record_id": record.record_id,
-            "proposal_id": record.proposal_id,
-            "source_chain_id": record.chain_id,
-            "source_session_id": record.agent_session_id,
-            "source_run_id": source_run_id,
-            "source_node_ref": source_node_ref,
-            "context_version": str(record.preconditions["context_version"]),
-            "context_fingerprint": str(record.preconditions["context_fingerprint"]),
-            "owner_run_id": str(record.target["run_id"]),
-            "op_node_id": str(record.target["node_ref"]),
-            "node_hash": str(record.target["node_hash"]),
-            "forest_node_key": str(record.target["forest_node_key"]),
-            "owner_resolution": str(record.preconditions["owner_resolution"]),
-            "active_head_run_id": execution["active_head_run_id"],
-            "fork_id": execution["fork_id"],
-            "child_chain_id": execution["child_chain_id"],
-            "child_session_id": execution["child_session_id"],
-            "execution_key": execution.get("execution_key"),
-        }
-        for field_name in (
-            "confirmed_payload_hash",
-            "plan_hash",
-            "canonical_patch_hash",
-            "rerun_input_fingerprint",
-        ):
-            value = record.preconditions.get(field_name)
-            if value:
-                workbench_context[field_name] = value
-        executed_proposal_payload_hash = execution.get(
-            "executed_proposal_payload_hash"
-        )
-        if executed_proposal_payload_hash:
-            workbench_context[
-                "executed_proposal_payload_hash"
-            ] = executed_proposal_payload_hash
+        original = RerunExecutionRequest.from_record(record, execution, execution.get("execution_key", ""))
         request = RerunReconciliationRequest(
-            source_run_id=source_run_id,
-            target_run_id=target_run_id,
-            from_node=source_node_ref,
-            op_overrides=_overrides_from_proposal_changes(
-                self.proposal_store.latest_revision(record.proposal_id).changes
-            ),
-            workbench_context=workbench_context,
+            source_run_id=original.source_run_id, target_run_id=target_run_id, from_node=original.source_node_ref,
+            op_overrides=_overrides_from_proposal_changes(original.changes),
+            workbench_context=original.workbench_context(), rerun_reason="agent_confirmed", rerun_from=_origin(original),
         )
         try:
             reconciliation = RerunService(project_root).reconcile_submission(request)

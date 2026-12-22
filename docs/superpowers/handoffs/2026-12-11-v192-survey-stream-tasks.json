@@ -1,0 +1,119 @@
+{
+ "handoff_id": "2026-12-11-v192-survey-stream",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-11-v192-survey-stream.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "H1",
+   "title": "Integrate verified numeric crosstabs, stable survey groups and reuse of derived thresholds",
+   "priority": "P0",
+   "lane": "H1",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/statistical_exploration_persist.py",
+    "backend/workbench/statistical_test_pairs.py",
+    "backend/workbench/statistical_test_proportions.py",
+    "backend/workbench/survey/design.py",
+    "backend/workbench/survey/engine.py",
+    "backend/workbench/survey/replicates.py",
+    "native/data_core/src/frequencies.rs",
+    "native/data_core/src/lib.rs",
+    "tests/test_v192_data_native_cluster_selection.py",
+    "tests/test_v192_data_native_crosstab.py",
+    "tests/test_v192_data_native_derived_output.py",
+    "tests/test_v192_data_native_proportions.py",
+    "tests/test_v192_data_native_replicate_columns.py",
+    "tests/test_v192_data_native_survey_counts.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 064253eb HEAD -- backend native"
+    }
+   ]
+  },
+  {
+   "id": "H2",
+   "title": "Stream balanced replicate selections and preserve supplied balance matrices",
+   "priority": "P0",
+   "lane": "H2",
+   "allowed_paths": [
+    "backend/workbench/survey/replicates.py",
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "native/data_core/src/lib.rs",
+    "native/data_core/src/replicates.rs",
+    "tests/test_v192_data_native_replicate_columns.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} native/data_core/build.py --check"
+    }
+   ]
+  },
+  {
+   "id": "H3",
+   "title": "Verify survey and exploration boundaries and record outstanding gates",
+   "priority": "P0",
+   "lane": "H3",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-11-v192-survey-stream.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-11-v192-survey-stream.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "H1": {
+   "status": "done",
+   "commits": [
+    "313e24db"
+   ]
+  },
+  "H2": {
+   "status": "done",
+   "commits": [
+    "23811a05"
+   ]
+  },
+  "H3": {
+   "status": "done",
+   "commits": [
+    "5fe54ed4"
+   ]
+  }
+ },
+ "baseline": "064253ebbd9d8a00d1db528b559b05281f082386"
+}

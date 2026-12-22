@@ -2,24 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from pathlib import Path
-import fcntl
-import json
 import os
-from threading import RLock
-from typing import Iterator
 
 from .project_index_contract import ProjectContextIndex, ProjectIndexError
-from ..jsonl_store import jsonl_lines
-
-
-_JOURNAL_NAME = "project-context-index.jsonl"
-_LOCK_NAME = ".project-context-index.lock"
-_RECORD_TYPE = "project_context_index"
-_MAX_JOURNAL_BYTES = 8 * 1024 * 1024
-_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+from .store import RecordJournal
 
 
 class ProjectIndexStoreError(ProjectIndexError):
@@ -36,37 +22,14 @@ def _query_id(value: str, field: str) -> str:
     return value
 
 
-def _strict_object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key")
-        result[key] = value
-    return result
+class ProjectContextIndexStore(RecordJournal):
+    """Persist rebuildable project indexes under an already scoped directory."""
 
-
-class ProjectContextIndexStore:
-    """Persist indexes under an already scoped directory using descriptor I/O.
-
-    The writer never follows a journal or lock symlink. A future CORE-backed
-    service can pass the same trusted directory boundary; this cache itself
-    does not resolve project paths or create an identity authority.
-    """
-
-    def __init__(self, root: Path | str, *, create: bool = True) -> None:
-        if not _O_DIRECTORY or not _O_NOFOLLOW:
-            raise ProjectIndexStoreError("safe directory descriptors are unavailable")
-        self.root = Path(root).expanduser()
-        if not self.root.is_absolute():
-            raise ProjectIndexStoreError("index store root must be absolute")
-        if not self.root.exists():
-            if not create:
-                raise ProjectIndexStoreError("index store root is unavailable")
-            self.root.mkdir(parents=True, exist_ok=True)
-        if self.root.is_symlink() or not self.root.is_dir():
-            raise ProjectIndexStoreError("index store root must be a real directory")
-        self.journal_path = self.root / _JOURNAL_NAME
-        self._lock = RLock()
+    name = "project-context-index"
+    error = ProjectIndexStoreError
+    key = "index"
+    limit = 8 * 1024 * 1024
+    records = {"project_context_index": ProjectContextIndex}
 
     def append(self, index: ProjectContextIndex) -> ProjectContextIndex:
         if not isinstance(index, ProjectContextIndex):
@@ -118,90 +81,10 @@ class ProjectContextIndexStore:
         """Delete this derived cache journal; canonical facts remain untouched."""
         with self._locked_directory() as directory_fd:
             try:
-                os.unlink(_JOURNAL_NAME, dir_fd=directory_fd)
+                os.unlink(self.journal_path.name, dir_fd=directory_fd)
             except FileNotFoundError:
                 return
             os.fsync(directory_fd)
-
-    @contextmanager
-    def _locked_directory(self) -> Iterator[int]:
-        with self._lock:
-            try:
-                directory_fd = os.open(
-                    os.fspath(self.root),
-                    os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW,
-                )
-            except OSError as error:
-                raise ProjectIndexStoreError("index store root could not be safely opened") from error
-            lock_fd: int | None = None
-            try:
-                lock_fd = os.open(
-                    _LOCK_NAME,
-                    os.O_RDWR | os.O_CREAT | _O_NOFOLLOW,
-                    0o600,
-                    dir_fd=directory_fd,
-                )
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
-                yield directory_fd
-            except OSError as error:
-                raise ProjectIndexStoreError("index store lock or I/O failed") from error
-            finally:
-                if lock_fd is not None:
-                    try:
-                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                    finally:
-                        os.close(lock_fd)
-                os.close(directory_fd)
-
-    @staticmethod
-    def _read_locked(directory_fd: int) -> list[ProjectContextIndex]:
-        try:
-            journal_fd = os.open(_JOURNAL_NAME, os.O_RDONLY | _O_NOFOLLOW, dir_fd=directory_fd)
-        except FileNotFoundError:
-            return []
-        except OSError as error:
-            raise ProjectIndexStoreError("index journal could not be opened") from error
-        try:
-            with os.fdopen(journal_fd, "rb") as handle:
-                raw = handle.read(_MAX_JOURNAL_BYTES + 1)
-        except OSError as error:
-            raise ProjectIndexStoreError("index journal could not be read") from error
-        if len(raw) > _MAX_JOURNAL_BYTES or (raw and not raw.endswith(b"\n")):
-            raise ProjectIndexStoreError("index journal is truncated or too large")
-        records: list[ProjectContextIndex] = []
-        for line_number, line in enumerate(jsonl_lines(raw), start=1):
-            try:
-                event = json.loads(line.decode("utf-8"), object_pairs_hook=_strict_object_pairs)
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
-                raise ProjectIndexStoreError(f"index journal line {line_number} is invalid") from error
-            if not isinstance(event, dict) or set(event) != {"record_type", "index"}:
-                raise ProjectIndexStoreError(f"index journal line {line_number} has invalid fields")
-            if event["record_type"] != _RECORD_TYPE:
-                raise ProjectIndexStoreError("index journal has an unsupported record type")
-            try:
-                records.append(ProjectContextIndex.from_dict(event["index"]))
-            except (ProjectIndexError, TypeError) as error:
-                raise ProjectIndexStoreError(f"index journal line {line_number} is invalid") from error
-        return records
-
-    @staticmethod
-    def _append_locked(directory_fd: int, index: ProjectContextIndex) -> None:
-        value = {"record_type": _RECORD_TYPE, "index": index.to_dict()}
-        line = (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-        try:
-            journal_fd = os.open(
-                _JOURNAL_NAME,
-                os.O_WRONLY | os.O_APPEND | os.O_CREAT | _O_NOFOLLOW,
-                0o600,
-                dir_fd=directory_fd,
-            )
-            with os.fdopen(journal_fd, "ab") as handle:
-                handle.write(line)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.fsync(directory_fd)
-        except OSError as error:
-            raise ProjectIndexStoreError("index journal append failed") from error
 
 
 __all__ = [

@@ -9,29 +9,73 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import assert_status
+from tests.workflow_fixtures import workflow_step
 from tests.test_data_column_cast import _register_source_node_identity
 from tests.test_read_only_analysis import _Fixture
 from workbench import analysis_ledger
 from workbench.agent.context_tools import InspectNodeContextRequest
 from workbench.app import app
+from workbench.agent.permissions import PermissionClass, Rule, Rules
+from workbench.agent.workflow import execute_workflow, WorkflowExecutor
+from workbench.http.agent_operation_routes import _run_read_only_proposal
 
 
 SESSION = "chain-session"
 PLAN = f"/agent/sessions/{SESSION}/plan"
 
 
+def _preflight(client, params):
+    return client.get(PLAN + "/preflight", params=params)
+
+
+def _approve(client, params, *, version=1):
+    return client.post(PLAN + "/approve", params=params, json={"version": version})
+
+
+def test_plan_offers_only_ready_permitted_goal_bindings(fixture):
+    registry = fixture.orchestrator.tool_registry("chain-a")
+    read = "inspect_operation_contract"
+    first = {"step_id": "a", "title": "Compare", "operation_ids": ["test.proportions"]}
+    later = dict(first, step_id="b", depends_on=["a"], operation_ids=["model.genesis"])
+
+    def save(**scope):
+        call = {"tool_id": "update_plan", "tool_call_id": "p",
+                "arguments": {"question": "Compare groups", "steps": [later, first]}}
+        metadata = {"discovery": True, "offered_tools": [read, "run_operation"], **scope}
+        result = asyncio.run(registry.execute(call, session_id=SESSION, metadata=metadata))
+        assert result.ok and result.output["saved"]
+        return result.output.get("compose")
+
+    hint = save()
+    assert hint, "Return the binding fields of the next unprepared step with the saved plan"
+    assert hint["intent_template"]["goals"] == [{"capability": "test.proportions", "bindings": {}}]
+    assert hint["goal_bindings"]["test.proportions"]["minimum_items"] == {"columns": 2}
+    assert not save(allowed_operations=[]) and not save(offered_tools=["run_operation"])
+    fixture.orchestrator.permission_rules = Rules(deny=(Rule(PermissionClass.READ, read),))
+    assert not save() and not fixture.orchestrator.operation_store.list_records()
+    fixture.orchestrator.permission_rules = Rules()
+    fixture.orchestrator.execution_policy = "proposal_only"
+    intent = hint["intent_template"]
+    intent["goals"][0]["bindings"] = {"columns": ["group", "event"], "options": _test_step(["a", "b"])["spec"]["options"]}
+    pending = _execute_tool(fixture, "run_operation", {
+        "source": {"run_id": fixture.run_id, "node_ref": "stage:source"}, "intent": intent})
+    assert pending.ok and pending.output["requires_confirmation"], pending
+    assert not fixture.orchestrator.operation_store.list_records()
+
+
 def _test_step(group_order):
-    return {"step_id": "proportions", "operation_id": "test.proportions", "spec": {
+    return workflow_step("proportions", "test.proportions", {
         "input_mode": "frame", "column_bindings": {"columns": ["group", "event"]},
         "options": {"group_column": "group", "outcome_column": "event", "event_value": 1,
                     "group_order": group_order},
-    }}
+    })
 
 
 def _exploration_step(step_id, **options):
-    return {"step_id": step_id, "operation_id": "statistical.explore", "spec": {
+    return workflow_step(step_id, "statistical.explore", {
         "operation": "summarize", "selected_columns": ["wage"], "options": options,
-    }}
+    })
 
 
 def _source(fixture):
@@ -56,6 +100,18 @@ def _execute_tool(fixture, tool, arguments):
 
 def _prepare(fixture, *steps):
     return _execute_tool(fixture, "run_operation", {**_arguments(fixture, list(steps)), "prepare_only": True})
+
+
+def _prepare_comparison(fixture):
+    return _prepare(fixture, _test_step(["a", "b"]))
+
+
+def _project_query(fixture):
+    return {"project_root": str(fixture.project_root)}
+
+
+def _assert_no_execution(fixture):
+    assert fixture.orchestrator.operation_store.list_records() == []
 
 
 def _plan(fixture, proposal_ref=None, operations=("test.proportions",)):
@@ -95,25 +151,25 @@ def test_workflow_prepare_only_interprets_true_without_running_operations(fixtur
         assert not result.output.get("requires_confirmation")
     else:
         assert not result.ok and result.error == "invalid_tool_arguments"
-    assert fixture.orchestrator.operation_store.list_records() == []
+    _assert_no_execution(fixture)
     assert analysis_ledger.read(fixture.project_root) == []
 
 
 @pytest.mark.parametrize("mode", ["ask", "auto"])
 def test_plan_preflight_reads_exact_proposal_and_checks_group_values(fixture, mode):
     fixture.orchestrator.execution_mode = mode
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    prepared = _prepare_comparison(fixture)
     assert prepared.ok and prepared.output["proposal_ref"], prepared
     assert not prepared.output.get("requires_confirmation")
-    assert fixture.orchestrator.operation_store.list_records() == []
+    _assert_no_execution(fixture)
     result = _plan(fixture, prepared.output["proposal_ref"])
     assert result.ok and result.output["saved"], result
     assert bool(result.output.get("requires_confirmation")) == (mode == "auto")
 
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
-        assert response.status_code == 200, response.text
+        response = _preflight(client, params)
+        assert_status(response, 200)
         preflight = response.json()
         assert preflight["plan_version"] == 1 and preflight["status"] == "ready"
         assert preflight["can_approve"]
@@ -125,7 +181,7 @@ def test_plan_preflight_reads_exact_proposal_and_checks_group_values(fixture, mo
                    for check in step["checks"])
         assert analysis_ledger.read(fixture.project_root) == []
         if mode == "auto":
-            assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
+            assert _approve(client, params).status_code == 200
             [event] = analysis_ledger.read(fixture.project_root)
             assert event["plan_snapshot"]["steps"][0]["proposal_ref"] == prepared.output["proposal_ref"]
 
@@ -134,7 +190,7 @@ def test_prepared_empty_report_cannot_reserve_an_analysis_plan_slot(fixture):
     from workbench.agent.plan_control import PlanControl, PlanControlError
 
     fixture.orchestrator.execution_mode = "auto"
-    prepared = _prepare(fixture, {"step_id": "report", "operation_id": "report.compose", "spec": {}})
+    prepared = _prepare(fixture, workflow_step("report", "report.compose", {}))
     assert prepared.ok and prepared.output["prepared"]
     revision = _execute_tool(fixture, "update_plan", {
         "question": "Complete the source-bound analysis",
@@ -151,7 +207,7 @@ def test_prepared_empty_report_cannot_reserve_an_analysis_plan_slot(fixture):
     with pytest.raises(PlanControlError) as raised:
         control.approve(revision.output["plan"]["version"])
     assert raised.value.code == "AGENT_PLAN_PREFLIGHT_BLOCKED"
-    assert fixture.orchestrator.operation_store.list_records() == []
+    _assert_no_execution(fixture)
 
 
 def _timed_workflow(fixture, ref):
@@ -165,21 +221,19 @@ def _timed_workflow(fixture, ref):
 @pytest.mark.parametrize("mode", ["ask", "auto"])
 def test_plan_preflight_estimates_a_previously_completed_exact_workload(fixture, mode, monkeypatch):
     from workbench.agent import workflow_timing
-    from workbench.agent.workflow import execute_workflow
-
     fixture.orchestrator.execution_mode = mode
-    previous = _prepare(fixture, _test_step(["a", "b"]))
+    previous = _prepare_comparison(fixture)
     assert previous.ok, previous
     draft = _timed_workflow(fixture, previous.output["proposal_ref"])
     clock = iter((1_000_000_000, 2_257_000_000))
     monkeypatch.setattr(workflow_timing, "perf_counter_ns", lambda: next(clock))
     assert execute_workflow(fixture.project_root, draft).status == "completed"
 
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    prepared = _prepare_comparison(fixture)
     assert prepared.ok and _plan(fixture, prepared.output["proposal_ref"]).ok
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
-    assert response.status_code == 200, response.text
+        response = _preflight(client, {"project_root": str(fixture.project_root)})
+    assert_status(response, 200)
     report = response.json()
     assert report["status"] == "ready" and report["can_approve"]
     [step] = report["steps"]
@@ -189,12 +243,10 @@ def test_plan_preflight_estimates_a_previously_completed_exact_workload(fixture,
 
 @pytest.mark.parametrize("changed,status", [
     ("parameters", "ready"), ("workload", "ready"), ("registered_digest", "ready"),
-    ("ambiguous_source", "blocked"), ("sidecar", "deferred"), ("oversized_record", "ready"),
+    ("ambiguous_source", "blocked"), ("sidecar", "blocked"), ("oversized_record", "ready"),
     ("invalid_duration", "ready"), ("policy_denial", "blocked"),
 ])
 def test_plan_preflight_excludes_nonmatching_or_unverified_timings(fixture, changed, status):
-    from workbench.agent.workflow import execute_workflow
-
     steps = [_test_step(["a", "b"])]
     previous = _prepare(fixture, *steps)
     assert previous.ok, previous
@@ -236,8 +288,8 @@ def test_plan_preflight_excludes_nonmatching_or_unverified_timings(fixture, chan
         record_path.write_text(json.dumps(record) + (" " * 512 if changed == "oversized_record" else ""))
 
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
-    assert response.status_code == 200, response.text
+        response = _preflight(client, {"project_root": str(fixture.project_root)})
+    assert_status(response, 200)
     report = response.json()
     assert report["status"] == status, report
     assert report["steps"][0]["estimated_seconds"] is None
@@ -246,35 +298,32 @@ def test_plan_preflight_excludes_nonmatching_or_unverified_timings(fixture, chan
 
 def test_plan_preflight_estimate_requires_the_observed_source_generation(fixture, monkeypatch):
     from workbench.agent import plan_preflight
-    from workbench.agent.workflow import execute_workflow
-
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    prepared = _prepare_comparison(fixture)
     assert prepared.ok, prepared
     ref = prepared.output["proposal_ref"]
     assert execute_workflow(fixture.project_root, _timed_workflow(fixture, ref)).status == "completed"
     assert _plan(fixture, ref).ok
     monkeypatch.setattr(plan_preflight, "_SOURCE_BYTES", 1)
 
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
-        assert response.status_code == 200, response.text
+        response = _preflight(client, params)
+        assert_status(response, 200)
         assert response.json()["status"] == "deferred" and response.json()["can_approve"]
         assert response.json()["steps"][0]["estimated_seconds"] > 0
 
         with (fixture.project_root / "runs" / fixture.run_id / "data.csv").open("a") as file:
             file.write("\n")
-        response = client.get(PLAN + "/preflight", params=params)
-        assert response.status_code == 200, response.text
+        response = _preflight(client, params)
+        assert_status(response, 200)
         assert response.json()["status"] == "deferred" and response.json()["can_approve"]
         assert response.json()["steps"][0]["estimated_seconds"] is None
 
 
 def test_resumed_historical_workflow_does_not_invent_a_timing_observation(fixture):
-    from workbench.agent.workflow import WorkflowExecutor, execute_workflow
     from workbench.agent.workflow_runtime import build_workflow_step_executor
 
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    prepared = _prepare_comparison(fixture)
     assert prepared.ok, prepared
     ref = prepared.output["proposal_ref"]
     draft = _timed_workflow(fixture, ref)
@@ -284,31 +333,49 @@ def test_resumed_historical_workflow_does_not_invent_a_timing_observation(fixtur
     assert _plan(fixture, ref).ok
 
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(root)})
-    assert response.status_code == 200, response.text
+        response = _preflight(client, {"project_root": str(root)})
+    assert_status(response, 200)
     assert response.json()["steps"][0]["estimated_seconds"] is None
     assert not (fixture.repository.root / "workflow-timings").exists()
 
 
-def test_plan_preflight_needs_the_source_used_by_the_execution_runtime(fixture, monkeypatch):
-    from workbench.agent import workflow_runtime
-    from workbench.agent.workflow import execute_workflow
+@pytest.mark.parametrize("change", ["source_digest", "file_generation", "content"])
+def test_plan_preflight_needs_the_source_used_by_the_execution_runtime(fixture, monkeypatch, change):
+    import os
 
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    from workbench.contracts.common.errors import WorkflowExecutionError
+    from workbench.agent import workflow_runtime
+    prepared = _prepare_comparison(fixture)
     assert prepared.ok, prepared
     ref = prepared.output["proposal_ref"]
     resolve = workflow_runtime.resolve_statistical_source
 
     def changed_runtime_source(*args, **kwargs):
         context, frame = resolve(*args, **kwargs)
-        return {**context, "source_sha256": "0" * 64}, frame
+        if change == "source_digest":
+            return {**context, "source_sha256": "0" * 64}, frame
+        path = fixture.project_root / "runs" / fixture.run_id / context["source_artifact_path"]
+        before = path.stat()
+        if change == "content":
+            raw = path.read_bytes()
+            path.write_bytes(raw.replace(b"a", b"b", 1))
+            assert path.read_bytes() != raw
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        return context, frame
 
     monkeypatch.setattr(workflow_runtime, "resolve_statistical_source", changed_runtime_source)
-    assert execute_workflow(fixture.project_root, _timed_workflow(fixture, ref)).status == "completed"
+    draft = _timed_workflow(fixture, ref)
+    if change != "file_generation":
+        message = "dataset changed" if change == "source_digest" else "column types changed"
+        with pytest.raises(WorkflowExecutionError, match=message):
+            execute_workflow(fixture.project_root, draft)
+        assert analysis_ledger.read(fixture.project_root) == []
+    else:
+        assert execute_workflow(fixture.project_root, draft).status == "completed"
     assert _plan(fixture, ref).ok
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
-    assert response.status_code == 200, response.text
+        response = _preflight(client, {"project_root": str(fixture.project_root)})
+    assert_status(response, 200)
     assert response.json()["steps"][0]["estimated_seconds"] is None
     assert not (fixture.repository.root / "workflow-timings").exists()
 
@@ -320,10 +387,10 @@ def test_bad_group_binding_blocks_before_criteria_and_can_be_replaced(fixture):
     draft = _plan(fixture, bad.output["proposal_ref"])
     assert draft.ok and draft.output["saved"] and not draft.output.get("requires_confirmation"), draft
 
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        blocked = client.post(PLAN + "/approve", params=params, json={"version": 1})
-        assert blocked.status_code == 409, blocked.text
+        blocked = _approve(client, params)
+        assert_status(blocked, 409)
         assert "group_order" in blocked.text and "AGENT_PLAN_PREFLIGHT_BLOCKED" in blocked.text
         assert analysis_ledger.read(fixture.project_root) == []
 
@@ -333,17 +400,15 @@ def test_bad_group_binding_blocks_before_criteria_and_can_be_replaced(fixture):
             "step_id": "compare", "title": "Compare groups", "operation_ids": ["test.proportions"],
             "proposal_ref": good.output["proposal_ref"],
         }]})
-        assert edit.status_code == 200, edit.text
+        assert_status(edit, 200)
         assert edit.json()["plan"]["version"] == 2
-        approved = client.post(PLAN + "/approve", params=params, json={"version": 2})
-        assert approved.status_code == 200, approved.text
+        approved = _approve(client, params, version=2)
+        assert_status(approved, 200)
 
 
 @pytest.mark.parametrize("group_column,count", [("instrument", 60), ("boundary_group", 51)])
 def test_group_limit_rejects_raw_workflow_before_any_step_runs(fixture, monkeypatch, group_column, count):
     from workbench.agent import plan_preflight
-    from workbench.http.agent_operation_routes import _run_read_only_proposal
-
     monkeypatch.setattr(plan_preflight, "_SOURCE_BYTES", 1)  # Raw proposals already resolve the full source.
     orchestrator = fixture.orchestrator
     orchestrator.execution_mode = "auto"
@@ -351,9 +416,8 @@ def test_group_limit_rejects_raw_workflow_before_any_step_runs(fixture, monkeypa
         fixture.project_root, orchestrator, proposal, actor)
     assert _plan(fixture, operations=("statistical.explore",)).output["requires_confirmation"]
     with TestClient(app) as client:
-        approved = client.post(PLAN + "/approve", params={"project_root": str(fixture.project_root)},
-                               json={"version": 1})
-    assert approved.status_code == 200, approved.text
+        approved = _approve(client, {"project_root": str(fixture.project_root)})
+    assert_status(approved, 200)
     before = analysis_ledger.read(fixture.project_root)
     steps = [_exploration_step("pooled"), _exploration_step("grouped", group_by=group_column)]
     receipt = _execute_tool(fixture, "run_operation", _arguments(fixture, steps))
@@ -361,7 +425,7 @@ def test_group_limit_rejects_raw_workflow_before_any_step_runs(fixture, monkeypa
     [detail] = receipt.error_details
     assert "grouped" in detail["message"] and f"{count} groups" in detail["message"]
     assert "50" in detail["message"] and "options.group_values" in detail["message"]
-    assert fixture.orchestrator.operation_store.list_records() == []
+    _assert_no_execution(fixture)
     assert not list((fixture.repository.root / "workflows").glob("*.jsonl"))
     assert not list((fixture.repository.root / "exploration").glob("*.jsonl"))
     assert analysis_ledger.read(fixture.project_root) == before
@@ -379,19 +443,19 @@ def test_group_limit_blocks_an_exact_plan_before_approval(fixture):
     ref = prepared.output["proposal_ref"]
     draft = _plan(fixture, ref, ("statistical.explore",))
     assert draft.ok and draft.output["saved"] and not draft.output.get("requires_confirmation"), draft
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
-        assert response.status_code == 200, response.text
+        response = _preflight(client, params)
+        assert_status(response, 200)
         report = response.json()
         assert report["status"] == "blocked" and not report["can_approve"], report
         [reason] = [check for check in report["steps"][0]["checks"] if check["status"] == "blocked"]
         assert reason["workflow_step_id"] == "by_instrument" and "60 groups" in reason["message"]
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 409
+        assert _approve(client, params).status_code == 409
     receipt = _execute_tool(fixture, "run_operation", {"proposal_ref": ref})
     assert not receipt.ok and "60 groups" in receipt.error_details[0]["message"], receipt
     assert analysis_ledger.read(fixture.project_root) == []
-    assert fixture.orchestrator.operation_store.list_records() == []
+    _assert_no_execution(fixture)
     assert fixture.orchestrator.proposal_store.latest_status(ref["proposal_id"]) == "plan_prepared"
 
 
@@ -413,49 +477,109 @@ def test_group_limit_defers_unread_exact_source(fixture, monkeypatch):
     assert _plan(fixture, prepared.output["proposal_ref"], ("statistical.explore",)).output["preflight"]["status"] == "deferred"
 
 
-def test_source_bytes_changed_between_review_and_approval(fixture):
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+def test_plan_preflight_checks_registered_second_input_before_approval(fixture, tmp_path):
+    from tests.test_manual_operations import _append_input, _replace_registered_input
+
+    step = _append_input(tmp_path)
+    prepared = _prepare(fixture, step)
     assert prepared.ok, prepared
-    assert _plan(fixture, prepared.output["proposal_ref"]).ok
-    params = {"project_root": str(fixture.project_root)}
+    plan = _plan(fixture, prepared.output["proposal_ref"], ("data.append",))
+    assert plan.ok, plan
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        assert client.get(PLAN + "/preflight", params=params).json()["status"] == "ready"
-        path = fixture.project_root / "runs" / fixture.run_id / "data.csv"
-        with path.open("a") as file:
-            file.write("1,b,south\n")
-        response = client.post(PLAN + "/approve", params=params, json={"version": 1})
-        assert response.status_code == 409, response.text
+        review = _preflight(client, params)
+        assert review.json()["status"] == "ready", review.text
+        _replace_registered_input(fixture.project_root / "runs" / step["spec"]["secondary_run_id"])
+        assert _preflight(client, params).json()["status"] == "blocked"
+        assert _approve(client, params).status_code == 409
         assert analysis_ledger.read(fixture.project_root) == []
 
 
-def test_unpinned_dtype_sidecar_cannot_pass_exact_source_checks(fixture):
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+def test_preflight_frame_cache_refuses_a_different_generation(fixture):
+    from workbench.agent import plan_preflight
+
+    root = fixture.project_root
+    source = plan_preflight.registered_workflow_source(root, _source(fixture))
+    cache = {}
+    first = plan_preflight._bounded_frame(root, source, cache)
+    assert plan_preflight._bounded_frame(root, source, cache) is first
+    with source.path.open("a") as stream:
+        stream.write("99,1\n")
+    with pytest.raises(ValueError, match="changed"):
+        plan_preflight._bounded_frame(root, source, cache)
+
+
+def test_reviewed_cleaning_counts_reach_preflight_and_the_approval_card(fixture):
+    step = workflow_step("fill", "data.fill_missing", {
+        "group_by": ["group"], "strategies": [{"column": "boundary_group", "strategy": "mean"}],
+    })
+    prepared = _prepare(fixture, step)
+    assert prepared.ok, prepared
+    assert "10 missing cells" in str(prepared.output["preflight"])
+    assert "2 groups" in str(prepared.output["preflight"])
+    result = _execute_tool(fixture, "run_operation", _arguments(fixture, [step]))
+    assert result.ok and result.output["requires_confirmation"], result
+    assert "10 missing cells" in str(result.output["proposal"]["expected_effect"])
+    proposal = result.output["proposal"]
+    changed = {**step, "spec": {"group_by": ["group"], "strategies": [{"column": "wage", "strategy": "median"}]}}
+    revised = fixture.orchestrator.revise_proposal(proposal["proposal_id"], base_revision=proposal["revision"],
+                                                  changes={"steps": [changed]})
+    assert "0 missing cells" in str(revised.expected_effect) and "10 missing cells" not in str(revised.expected_effect)
+    _assert_no_execution(fixture)
+
+
+def test_source_bytes_changed_between_review_and_approval(fixture):
+    prepared = _prepare_comparison(fixture)
     assert prepared.ok, prepared
     assert _plan(fixture, prepared.output["proposal_ref"]).ok
-    sidecar = fixture.project_root / "runs" / fixture.run_id / "data.schema.json"
-    sidecar.write_text('{"dtypes": {"event": "int64"}}', encoding="utf-8")
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
-    assert response.status_code == 200, response.text
-    assert response.json()["status"] == "deferred", response.text
+        assert _preflight(client, params).json()["status"] == "ready"
+        path = fixture.project_root / "runs" / fixture.run_id / "data.csv"
+        with path.open("a") as file:
+            file.write("1,b,south\n")
+        response = _approve(client, params)
+        assert_status(response, 409)
+        assert analysis_ledger.read(fixture.project_root) == []
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_unpinned_dtype_sidecar_cannot_pass_exact_source_checks(fixture, bound):
+    sidecar = fixture.project_root / "runs" / fixture.run_id / "data.schema.json"
+    observed = '{"dtypes": {"event": "int64"}}'
+    if bound:
+        sidecar.write_text(observed)
+    prepared = _prepare_comparison(fixture)
+    assert prepared.ok, prepared
+    assert _plan(fixture, prepared.output["proposal_ref"]).ok
+    params = _project_query(fixture)
+    with TestClient(app) as client:
+        if bound:
+            exact = _preflight(client, params).json()
+            assert exact["status"] == "ready" and exact["steps"][0]["estimated_seconds"] is None
+        sidecar.write_text('{"dtypes": {"event": "bool"}}' if bound else observed)
+        response = _preflight(client, params)
+        assert_status(response, 200)
+        assert response.json()["status"] == "blocked" and not response.json()["can_approve"]
+        assert _approve(client, params).status_code == 409
 
 
 def test_future_workflow_input_is_deferred_not_checked_against_the_root(fixture):
     fixture.orchestrator.execution_mode = "auto"
-    subset = {"step_id": "subset", "operation_id": "data.subset", "spec": {
+    subset = workflow_step("subset", "data.subset", {
         "columns": ["group", "event"],
         "filters": [{"column": "group", "op": "eq", "value": "a"}],
-    }}
+    })
     downstream = {**_test_step(["a", "unknown"]), "depends_on": ["subset"]}
     prepared = _prepare(fixture, subset, downstream)
     assert prepared.ok, prepared
     draft = _plan(fixture, prepared.output["proposal_ref"], ("data.subset", "test.proportions"))
     assert draft.ok and draft.output["saved"], draft
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
-    assert response.status_code == 200, response.text
+        response = _preflight(client, params)
+        assert _approve(client, params).status_code == 200
+    assert_status(response, 200)
     report = response.json()
     assert report["status"] == "deferred" and report["can_approve"]
     [step] = report["steps"]
@@ -463,19 +587,41 @@ def test_future_workflow_input_is_deferred_not_checked_against_the_root(fixture)
                and check["code"] == "UPSTREAM_SOURCE_PENDING" for check in step["checks"])
     receipt = _execute_tool(fixture, "run_operation", {"proposal_ref": prepared.output["proposal_ref"]})
     assert receipt.ok and receipt.output["requires_confirmation"], receipt
-    assert fixture.orchestrator.operation_store.list_records() == []
+    _assert_no_execution(fixture)
 
 
 def test_unbound_plan_remains_approvable_and_has_unknown_timing(fixture):
     assert _plan(fixture).ok
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params=params)
-        assert response.status_code == 200, response.text
+        response = _preflight(client, params)
+        assert_status(response, 200)
         report = response.json()
         assert report["status"] == "deferred" and report["can_approve"]
         assert report["steps"][0]["estimated_seconds"] is None
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
+        assert _approve(client, params).status_code == 200
+
+
+@pytest.mark.parametrize("field", ["entity_col", "time_col"])
+def test_derived_or_cluster_only_groups_never_trigger_fixed_effect_absorption(field):
+    import pandas as pd
+    from workbench.agent.plan_model_inputs import check_model_inputs
+    from workbench.agent.plan_preflight import check_direct_inputs
+    from workbench.contracts.common.errors import OperationValidationError
+
+    frame = pd.DataFrame(dict(site=[1, 1, 2, 2], period=[1, 2, 1, 2],
+                              price=[7, 7, 9, 9], y=[4, 8, 3, 6]), index=[3, 6, 1, 2])
+    spec = {"model_family": "panel_ols", field: "site", "model_options": {"cluster": "site"},
+            "branches": [dict(branch_id="b1", outcome="y", predictors=["price"])]}
+    step = workflow_step("fit", "model.genesis", spec)
+    with pytest.raises(OperationValidationError, match="price.*site"):
+        check_direct_inputs(frame, [step])
+    with pytest.raises(ValueError, match="price.*site"):
+        check_model_inputs(frame, spec)
+    assert check_direct_inputs(frame, [{**step, "spec": {**spec, "source": {"from_step": "derived"}}}]) == {"fit"}
+    spec[field] = "period"
+    assert not check_direct_inputs(frame, [step])
+    assert check_model_inputs(frame, spec)
 
 
 @pytest.mark.parametrize("family, declaration, expected", [
@@ -485,32 +631,31 @@ def test_unbound_plan_remains_approvable_and_has_unknown_timing(fixture):
     ("did", {"entity_col": "entity", "time_col": "period", "did_mode": "cohort", "did_cohort_col": "constant"}, "blocked"),
 ])
 def test_model_preflight_checks_real_iv_design_or_did_cohorts_without_fitting(fixture, family, declaration, expected):
-    step = {"step_id": "model", "operation_id": "model.genesis", "spec": {
+    step = workflow_step("model", "model.genesis", {
         "model_family": family, **declaration,
         "branches": [{"branch_id": "fit", "outcome": "wage", "predictors": []}],
-    }}
+    })
     prepared = _prepare(fixture, step)
     assert prepared.ok, prepared
     draft = _plan(fixture, prepared.output["proposal_ref"], ("model.genesis",))
     assert draft.ok, draft
     with TestClient(app) as client:
-        response = client.get(PLAN + "/preflight", params={"project_root": str(fixture.project_root)})
-    assert response.status_code == 200, response.text
+        response = _preflight(client, {"project_root": str(fixture.project_root)})
+    assert_status(response, 200)
     assert response.json()["status"] == expected, response.text
-    assert fixture.orchestrator.operation_store.list_records() == []
+    _assert_no_execution(fixture)
     assert not (fixture.project_root / "runs" / fixture.run_id / "model_results").exists()
 
 
 def test_approved_step_runs_only_the_checked_revision_through_ordinary_operation_lifecycle(fixture):
     from workbench.agent.proposals import ProposalConfirmationError
-    from workbench.http.agent_operation_routes import _run_read_only_proposal
     from workbench.http.agent_route_projection import _public_proposals
 
     orchestrator = fixture.orchestrator
     orchestrator.execution_mode = "auto"
     orchestrator.read_only_runner = lambda proposal, actor=None: _run_read_only_proposal(
         fixture.project_root, orchestrator, proposal, actor)
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    prepared = _prepare_comparison(fixture)
     assert prepared.ok, prepared
     ref = prepared.output["proposal_ref"]
     assert _public_proposals(orchestrator.proposal_store, SESSION) == []
@@ -519,9 +664,9 @@ def test_approved_step_runs_only_the_checked_revision_through_ordinary_operation
                                            current_active_head_run_id=None)
     assert _plan(fixture, ref).ok
 
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
+        assert _approve(client, params).status_code == 200
     different = _execute_tool(fixture, "run_operation", _arguments(fixture, [_test_step(["b", "a"])]))
     assert different.ok and different.output["requires_confirmation"], different
     assert orchestrator.operation_store.list_records() == []
@@ -536,10 +681,10 @@ def test_approved_step_runs_only_the_checked_revision_through_ordinary_operation
 
 def test_exact_iv_plan_keeps_the_high_risk_confirmation_floor(fixture):
     fixture.orchestrator.execution_mode = "auto"
-    operation = {"step_id": "iv", "operation_id": "model.genesis", "spec": {
+    operation = workflow_step("iv", "model.genesis", {
         "model_family": "iv_2sls", "iv_endog": ["event"], "iv_instruments": ["instrument"],
         "branches": [{"branch_id": "fit", "outcome": "wage", "predictors": []}],
-    }}
+    })
     prepared = _prepare(fixture, operation)
     assert prepared.ok, prepared
     ref = prepared.output["proposal_ref"]
@@ -547,18 +692,16 @@ def test_exact_iv_plan_keeps_the_high_risk_confirmation_floor(fixture):
     with TestClient(app) as client:
         approved = client.post(PLAN + "/approve", json={"version": 1},
                                params={"project_root": str(fixture.project_root)})
-    assert approved.status_code == 200, approved.text
+    assert_status(approved, 200)
 
     receipt = _execute_tool(fixture, "run_operation", {"proposal_ref": ref})
     assert receipt.ok and receipt.output["requires_confirmation"], receipt
     assert "high risk" in receipt.output["confirmation_reason"]
-    assert fixture.orchestrator.operation_store.list_records() == []
+    _assert_no_execution(fixture)
 
 
 def test_policy_denial_leaves_bound_workflow_unpublished_after_policy_change(fixture):
-    from workbench.agent.permissions import PermissionClass, Rule, Rules
-
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    prepared = _prepare_comparison(fixture)
     assert prepared.ok, prepared
     ref = prepared.output["proposal_ref"]
     fixture.orchestrator.execution_mode = "auto"
@@ -566,32 +709,32 @@ def test_policy_denial_leaves_bound_workflow_unpublished_after_policy_change(fix
     with TestClient(app) as client:
         approved = client.post(PLAN + "/approve", json={"version": 1},
                                params={"project_root": str(fixture.project_root)})
-    assert approved.status_code == 200, approved.text
+    assert_status(approved, 200)
     fixture.orchestrator.permission_rules = Rules(deny=(Rule(PermissionClass.ANALYZE, "test.proportions"),))
 
     receipt = _execute_tool(fixture, "run_operation", {"proposal_ref": ref})
     assert receipt.ok and receipt.output["denied"] is True
     assert receipt.output["blocked_operations"] == ["test.proportions"]
     assert fixture.orchestrator.proposal_store.latest_status(ref["proposal_id"]) == "plan_prepared"
-    assert fixture.orchestrator.operation_store.list_records() == []
+    _assert_no_execution(fixture)
 
 
 def test_exact_reference_edits_reopen_approval_but_titles_preserve_binding(fixture):
-    first = _prepare(fixture, _test_step(["a", "b"]))
+    first = _prepare_comparison(fixture)
     second = _prepare(fixture, _test_step(["b", "a"]))
     assert first.ok and second.ok
     first_ref, second_ref = first.output["proposal_ref"], second.output["proposal_ref"]
     assert _plan(fixture, first_ref).ok
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     step = {"step_id": "compare", "title": "Compare arms", "operation_ids": ["test.proportions"]}
     with TestClient(app) as client:
-        assert client.post(PLAN + "/approve", params=params, json={"version": 1}).status_code == 200
+        assert _approve(client, params).status_code == 200
         renamed = client.patch(PLAN, params=params, json={"version": 1, "steps": [step]})
-        assert renamed.status_code == 200, renamed.text
+        assert_status(renamed, 200)
         assert renamed.json()["plan"]["status"] == "approved"
         assert renamed.json()["plan"]["steps"][0]["proposal_ref"] == first_ref
         changed = client.patch(PLAN, params=params, json={"version": 2, "steps": [{**step, "proposal_ref": second_ref}]})
-        assert changed.status_code == 200, changed.text
+        assert_status(changed, 200)
         assert changed.json()["plan"]["status"] == "needs_approval"
         assert changed.json()["plan"]["steps"][0]["proposal_ref"] == second_ref
         assert len(analysis_ledger.read(fixture.project_root)) == 1
@@ -599,7 +742,7 @@ def test_exact_reference_edits_reopen_approval_but_titles_preserve_binding(fixtu
 
 def test_normal_proposal_revision_stales_the_bound_plan_before_approval(fixture):
     fixture.orchestrator.execution_policy = "proposal_only"
-    prepared = _prepare(fixture, _test_step(["a", "b"]))
+    prepared = _prepare_comparison(fixture)
     assert prepared.ok, prepared
     ref = prepared.output["proposal_ref"]
     assert _plan(fixture, ref).ok
@@ -609,11 +752,28 @@ def test_normal_proposal_revision_stales_the_bound_plan_before_approval(fixture)
     revised = fixture.orchestrator.revise_proposal(ref["proposal_id"], base_revision=ref["revision"],
                                                   changes={"steps": [_test_step(["b", "a"])]})
     assert revised.fingerprint != ref["fingerprint"]
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        approval = client.post(PLAN + "/approve", params=params, json={"version": 1})
+        approval = _approve(client, params)
     assert approval.status_code == 409 and "proposal revision or fingerprint has changed" in approval.text
     assert analysis_ledger.read(fixture.project_root) == []
+    from workbench.agent.plans import PlanProposalRef
+    from workbench.agent.plan_preflight import PlanBindingError, resolve_proposal
+    from workbench.agent.session import EntryRef
+
+    current = PlanProposalRef.of(revised)
+    assert resolve_proposal(fixture.repository, SESSION, current) == revised
+    rebound = _plan(fixture, current.to_dict())
+    assert rebound.ok, rebound
+    with TestClient(app) as client:
+        checked = _preflight(client, params)
+    assert checked.status_code == 200 and checked.json()["status"] == "ready", checked.text
+    assert not _execute_tool(fixture, "run_operation", {"proposal_ref": ref}).ok
+    branch = fixture.repository.get_branch(SESSION)
+    index = next(i for i, entry in enumerate(branch) if entry.payload.get("message_type") == "operation_proposal_revision")
+    fixture.repository.rewind(SESSION, EntryRef(SESSION, branch[index-1].entry_id))
+    with pytest.raises(PlanBindingError):
+        resolve_proposal(fixture.repository, SESSION, current)
 
 
 @pytest.mark.parametrize("binding,operation_id,denied_rule", [
@@ -626,24 +786,24 @@ def test_plan_approval_rechecks_current_project_denial(fixture, binding, operati
     if binding == "unbound":
         proposed = _plan(fixture, operations=("model.genesis",))
     else:
-        prepared = _prepare(fixture, _test_step(["a", "b"]))
+        prepared = _prepare_comparison(fixture)
         assert prepared.ok, prepared
         proposed = _plan(fixture, prepared.output["proposal_ref"])
     assert proposed.ok and proposed.output["requires_confirmation"], proposed
 
     rules = fixture.repository.root / "agent-permissions.json"
     rules.write_text(json.dumps({"deny": [denied_rule]}))
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        inspected = client.get(PLAN + "/preflight", params=params)
-        assert inspected.status_code == 200, inspected.text
+        inspected = _preflight(client, params)
+        assert_status(inspected, 200)
         report = inspected.json()
         assert not report["can_approve"] and report["status"] == "blocked", report
         [reason] = [check for step in report["steps"] for check in step["checks"]
                     if check["status"] == "blocked"]
         assert reason["operation_id"] == operation_id
-        refused = client.post(PLAN + "/approve", params=params, json={"version": 1})
-        assert refused.status_code == 409, refused.text
+        refused = _approve(client, params)
+        assert_status(refused, 409)
         assert refused.json()["error"]["code"] == "AGENT_PLAN_PREFLIGHT_BLOCKED"
         assert analysis_ledger.read(fixture.project_root) == []
         assert fixture.orchestrator.plan_store.current(SESSION).status == "draft"
@@ -652,10 +812,10 @@ def test_plan_approval_rechecks_current_project_denial(fixture, binding, operati
         draft = client.patch(PLAN, params=params, json={"version": 1, "steps": [{
             "step_id": "allowed", "title": "Revise to allowed work", "operation_ids": [allowed_operation],
         }]})
-        assert draft.status_code == 200, draft.text
+        assert_status(draft, 200)
         revised_version = draft.json()["plan"]["version"]
-        approved = client.post(PLAN + "/approve", params=params, json={"version": revised_version})
-        assert approved.status_code == 200, approved.text
+        approved = _approve(client, params, version=revised_version)
+        assert_status(approved, 200)
     [criteria] = analysis_ledger.read(fixture.project_root)
     assert criteria["event_type"] == "criteria_fixed" and criteria["plan_version"] == revised_version
 
@@ -665,18 +825,18 @@ def test_bare_workflow_draft_stays_editable_but_cannot_be_approved(fixture, oper
     fixture.orchestrator.execution_mode = "ask"
     result = _plan(fixture, operations=operations)
     assert result.ok and result.output["saved"], result
-    params = {"project_root": str(fixture.project_root)}
+    params = _project_query(fixture)
     with TestClient(app) as client:
-        inspected = client.get(PLAN + "/preflight", params=params)
-        assert inspected.status_code == 200, inspected.text
+        inspected = _preflight(client, params)
+        assert_status(inspected, 200)
         assert not inspected.json()["can_approve"], inspected.text
         [reason] = [check for step in inspected.json()["steps"] for check in step["checks"]
                     if check["status"] == "blocked"]
         assert reason["code"] == "WORKFLOW_STEP_OPERATIONS_REQUIRED"
         assert "Ask the Agent to revise this plan" in reason["message"]
 
-        refused = client.post(PLAN + "/approve", params=params, json={"version": 1})
-        assert refused.status_code == 409, refused.text
+        refused = _approve(client, params)
+        assert_status(refused, 409)
         assert refused.json()["error"]["code"] == "AGENT_PLAN_PREFLIGHT_BLOCKED"
         assert analysis_ledger.read(fixture.project_root) == []
         assert fixture.orchestrator.plan_store.current(SESSION).status == "draft"
@@ -684,10 +844,10 @@ def test_bare_workflow_draft_stays_editable_but_cannot_be_approved(fixture, oper
         draft = client.patch(PLAN, params=params, json={"version": 1, "steps": [{
             "step_id": "compare", "title": "Describe the groups", "operation_ids": ["statistical.explore"],
         }]})
-        assert draft.status_code == 200, draft.text
+        assert_status(draft, 200)
         revised_version = draft.json()["plan"]["version"]
-        approved = client.post(PLAN + "/approve", params=params, json={"version": revised_version})
-        assert approved.status_code == 200, approved.text
+        approved = _approve(client, params, version=revised_version)
+        assert_status(approved, 200)
     [criteria] = analysis_ledger.read(fixture.project_root)
     assert criteria["event_type"] == "criteria_fixed" and criteria["plan_version"] == revised_version
 
@@ -703,6 +863,109 @@ def test_closed_legacy_workflow_step_does_not_block_new_operations(fixture):
     })
     assert draft.ok and draft.output["saved"], draft
     with TestClient(app) as client:
-        approved = client.post(PLAN + "/approve", params={"project_root": str(fixture.project_root)}, json={"version": 1})
-    assert approved.status_code == 200, approved.text
+        approved = _approve(client, {"project_root": str(fixture.project_root)})
+    assert_status(approved, 200)
     assert approved.json()["plan"]["steps"][0]["status"] == "failed"
+
+
+def test_ordinary_review_checks_one_verified_frame_for_columns_method_and_exclusion(fixture, monkeypatch):
+    from workbench.data_operations import casts, frames
+
+    decoded = []
+    read = casts._read_frame
+
+    def decode(path, *args, **kwargs):
+        decoded.append((path, kwargs.get("stream") is not None))
+        return read(path, *args, **kwargs)
+
+    arguments = _arguments(fixture, [_test_step(["a", "b"])])
+    arguments["expected_effect"] = ["Compare the groups excluding north"]
+    monkeypatch.setattr(casts, "_read_frame", decode)
+    monkeypatch.setattr(frames, "_read_frame", decode)
+    result = _execute_tool(fixture, "run_operation", arguments)
+    assert not result.ok and "north" in str(result.error_details), result
+    import pandas as pd
+
+    copy_on_write = int(pd.__version__.split(".")[0]) >= 3 or pd.options.mode.copy_on_write is True
+    assert [stream for _, stream in decoded] == ([True] if copy_on_write else [True, True])
+    _assert_no_execution(fixture)
+
+
+def test_blocked_bound_preparation_never_instructs_the_agent_to_run_it(fixture):
+    assert _plan(fixture).output["saved"]
+    prepared = _prepare(fixture, _test_step(["a", "unobserved"]))
+    assert prepared.ok and prepared.output["prepared"] and prepared.output["plan_step_id"] == "compare"
+    assert prepared.output["preflight"]["status"] == "blocked"
+    assert "group_order" in prepared.output["guidance"] and "revise" in prepared.output["guidance"].lower()
+    assert "Run the prepared step" not in prepared.output["guidance"]
+    attempt = _execute_tool(fixture, "run_operation", {"plan_step_id": "compare"})
+    assert not attempt.ok and "PLAN_PREFLIGHT_BLOCKED" in str(attempt.error_details)
+    _assert_no_execution(fixture)
+    corrected = _prepare_comparison(fixture)
+    assert corrected.ok and corrected.output["proposal_ref"] != prepared.output["proposal_ref"]
+    assert "revise" in corrected.output["guidance"] and "proposal_ref" in corrected.output["guidance"]
+    revised = _plan(fixture, corrected.output["proposal_ref"])
+    assert revised.output["preflight"]["status"] == "ready"
+    _assert_no_execution(fixture)
+
+
+def test_unbound_preparation_reports_blockers_before_resubmission_and_never_executes(fixture):
+    prepared = _prepare(fixture, _test_step(["a", "unobserved"]))
+    assert prepared.ok and prepared.output["prepared"], prepared
+    assert prepared.output["preflight"]["status"] == "blocked"
+    assert "group_order" in prepared.output["guidance"]
+    assert "revise" in prepared.output["guidance"].lower()
+    assert "same arguments" not in prepared.output["guidance"]
+    assert not prepared.output.get("requires_confirmation")
+    _assert_no_execution(fixture)
+
+
+def test_prepare_only_checks_claimed_exclusions_but_keeps_large_source_deferred(fixture, monkeypatch):
+    from workbench.agent import plan_preflight
+
+    arguments = _arguments(fixture, [_test_step(["a", "b"])])
+    arguments.update(prepare_only=True, expected_effect=["Compare the groups excluding north"])
+    first = _execute_tool(fixture, "run_operation", arguments)
+    assert first.ok and first.output["preflight"]["status"] == "blocked"
+    assert "north" in first.output["guidance"] and "filters" in first.output["guidance"]
+    monkeypatch.setattr(plan_preflight, "_SOURCE_BYTES", 1)
+    second = _execute_tool(fixture, "run_operation", arguments)
+    assert second.ok and second.output["preflight"]["status"] == "deferred"
+    assert "SOURCE_CHECK_DEFERRED" in second.output["preflight"]["deferred"]
+    _assert_no_execution(fixture)
+
+
+@pytest.mark.parametrize("denied", [False, True])
+def test_a_model_family_named_as_a_step_is_prepared_and_permitted_as_model_genesis(fixture, denied):
+    """A flat model.ols step is the model.genesis step it compiles to, for preparation and for permissions."""
+    if denied:
+        fixture.orchestrator.permission_rules = Rules(deny=(Rule(PermissionClass.HIGH, "model.genesis"),))
+    step = workflow_step("fit", "model.ols", {"outcome": "wage", "predictors": ["instrument"], "covariance": "robust"})
+    result = _prepare(fixture, step)
+    if denied:
+        assert result.ok and result.output["denied"] and not result.output.get("prepared"), result
+        assert "model.genesis" in json.dumps(result.output)
+    else:
+        assert result.ok and result.output["prepared"], result
+        assert result.output["operation_ids"] == ["model.genesis"], result.output
+    _assert_no_execution(fixture)
+    plan = _plan(fixture, operations=("model.ols",))
+    assert plan.ok and "model.genesis" in json.dumps(plan.output), plan
+
+
+@pytest.mark.parametrize("item,cause", [
+    ({"column": "chain", "op": "eq", "value": "Burger King"}, "column chain has no value 'Burger King'"),
+    ({"column": "chain", "op": "in", "value": ["bk", "Wendys"]}, "column chain has no value 'Wendys'"),
+    ({"column": "chain", "op": "near", "value": "bk"}, "subset.filters[0].op must be one of"),
+    ({"column": "store", "op": "gt", "value": "ten"}, "does not compare with the type of column 'store'"),
+])
+def test_a_refused_subset_filter_names_its_cause_without_other_source_values(item, cause):
+    import pandas as pd
+    from workbench.data_operations.common import DataColumnCastValidationError, check_subset_filters
+
+    frame = pd.DataFrame({"chain": ["bk", "kfc", "roys"], "store": [1, 2, 3]})
+    with pytest.raises(DataColumnCastValidationError) as refused:
+        check_subset_filters(frame, {"filters": [item]})
+    message = str(refused.value)
+    assert cause in message and "permitted summaries" in message
+    assert "kfc" not in message and "roys" not in message

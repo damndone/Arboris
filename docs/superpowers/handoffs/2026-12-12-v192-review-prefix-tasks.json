@@ -1,0 +1,91 @@
+{
+ "handoff_id": "2026-12-12-v192-review-prefix",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-review-prefix.md",
+ "integration_branch": "codex/v192-agent-reliability",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "N1",
+   "lane": "N1",
+   "priority": "P0",
+   "title": "Keep the scoped workflow and evidence through a verified local correction",
+   "allowed_paths": [
+    "backend/workbench/agent/context.py",
+    "backend/workbench/agent/progressive.py",
+    "backend/workbench/agent/core_parts/turn_loop.py",
+    "backend/workbench/agent/request_details.py",
+    "backend/workbench/agent/request_projection.py",
+    "tests/test_progressive_disclosure.py",
+    "tests/test_research_review_prefix.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s tests/test_progressive_disclosure.py && git diff --check 2886deed HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "N2",
+   "lane": "N2",
+   "priority": "P0",
+   "title": "Compare scoped egress and receipts against the previous replay without changing approval or grades",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-review-prefix.md"
+   ],
+   "depends_on": [
+    "N1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-review-prefix.md && git diff --check 2886deed HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "N1": {
+   "status": "done",
+   "commits": [
+    "6786c9a8"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Exercise the same reviewed workflow before and after sharing is revoked, a different command, a mismatched finding and a user echo. Preserve the other cases."
+    }
+   ]
+  },
+  "N2": {
+   "status": "done",
+   "commits": [
+    "2ff5d9de"
+   ]
+  }
+ },
+ "baseline": "2886deed82388f5109e0e8a60b3f32759388e38b"
+}

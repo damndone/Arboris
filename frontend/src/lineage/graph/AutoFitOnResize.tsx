@@ -1,9 +1,3 @@
-// v1.9.0 — refit the graph after its container settles at a new size.
-// The workspace turns this on for the map: when a layout switch or the stage
-// opening or closing changes the map's width, the graph re-centres once the
-// spring has finished, instead of staying framed for the old size. The classic
-// shell leaves it off, so a user's zoom survives resizing the side panel.
-
 import { createContext, useContext, useEffect, type RefObject } from "react";
 import { useReactFlow } from "reactflow";
 
@@ -25,7 +19,11 @@ export function AutoFitOnResize({ containerRef }: { containerRef: RefObject<HTML
       if (Math.abs(next.width - last.width) < MIN_CHANGE_PX && Math.abs(next.height - last.height) < MIN_CHANGE_PX) return;
       last = next;
       clearTimeout(timer);
-      timer = setTimeout(() => fitView({ padding: 0.2, duration: 200 }), SETTLE_MS);
+      if (!next.width || !next.height || element.closest("[hidden]")) return;
+      timer = setTimeout(() => {
+        const { width, height } = element.getBoundingClientRect();
+        if (width && height && !element.closest("[hidden]")) fitView({ padding: 0.2, duration: 200 });
+      }, SETTLE_MS);
     });
     observer.observe(element);
     return () => {

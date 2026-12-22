@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..api_errors import WorkbenchAPIError
+from ..repository.run_repository import require_project_root as _root
 from ..egress import (
     CONTENT_CLASSES,
     LOCAL_DEFAULT_ALLOW,
@@ -21,23 +22,15 @@ from ..egress import (
     read_audit,
     save_policy,
 )
-from ..llm.config import load_llm_config
+from .. import AGENT_ENABLED
 from .responses.egress import EgressAudit, EgressPolicyView
 from .typed_routes import TypedAPIRoute
 
+if AGENT_ENABLED:
+    from ..llm.config import load_llm_config
+
+
 router = APIRouter(route_class=TypedAPIRoute)
-
-
-def _root(raw: str) -> Path:
-    root = Path(raw).expanduser().resolve()
-    if not root.is_dir():
-        raise WorkbenchAPIError(
-            status_code=404,
-            code="PROJECT_NOT_FOUND",
-            message="Workbench project was not found.",
-            details={"project_root": str(root)},
-        )
-    return root
 
 
 def _policy(root: Path) -> EgressPolicy:
@@ -48,10 +41,10 @@ def _policy(root: Path) -> EgressPolicy:
 
 
 def _view(root: Path, policy: EgressPolicy) -> dict[str, Any]:
-    config = load_llm_config()
-    locality = config.data_location if config.base_url else None
+    config = load_llm_config() if AGENT_ENABLED else None
     active = None
-    if locality is not None:
+    if config and config.base_url and config.data_location is not None:
+        locality = config.data_location
         active = {
             "provider_id": config.provider_id,
             "provider_name": config.provider_name,

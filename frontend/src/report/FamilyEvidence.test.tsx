@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { expectContent } from "../fixtures/testControls";
+import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
   FamilyEvidence,
@@ -125,15 +126,15 @@ describe("FamilyEvidence", () => {
       />,
     );
 
-    expect(screen.getByTestId("family-evidence-ordinal_logit_1")).toHaveTextContent("Odds ratios");
-    expect(screen.getByTestId("family-evidence-ordinal_logit_1")).toHaveTextContent("2.15");
-    expect(screen.getByTestId("family-evidence-ordinal_logit_1")).toHaveTextContent("Marginal effects");
-    expect(screen.getByTestId("family-evidence-ordinal_logit_1")).toHaveTextContent("Predicted probabilities");
-    expect(screen.getByTestId("family-evidence-ordinal_logit_1")).toHaveTextContent(/parallel-lines/i);
-    expect(screen.getByTestId("family-evidence-multinomial_logit_1")).toHaveTextContent("Base category: green");
-    expect(screen.getByTestId("family-evidence-multinomial_logit_1")).toHaveTextContent("Relative risk ratios");
-    expect(screen.getByTestId("family-evidence-multinomial_logit_1")).toHaveTextContent("Predicted probabilities");
-    expect(screen.getByTestId("family-evidence-multinomial_logit_1")).toHaveTextContent("Marginal effects");
+    expectContent("family-evidence-ordinal_logit_1", "Odds ratios");
+    expectContent("family-evidence-ordinal_logit_1", "2.15");
+    expectContent("family-evidence-ordinal_logit_1", "Marginal effects");
+    expectContent("family-evidence-ordinal_logit_1", "Predicted probabilities");
+    expectContent("family-evidence-ordinal_logit_1", /parallel-lines/i);
+    expectContent("family-evidence-multinomial_logit_1", "Base category: green");
+    expectContent("family-evidence-multinomial_logit_1", "Relative risk ratios");
+    expectContent("family-evidence-multinomial_logit_1", "Predicted probabilities");
+    expectContent("family-evidence-multinomial_logit_1", "Marginal effects");
   });
 
   it("consumes serialized survival and quantile packets without calculating missing evidence", () => {
@@ -144,26 +145,22 @@ describe("FamilyEvidence", () => {
       />,
     );
 
-    expect(screen.getByTestId("family-evidence-survival_cox_1")).toHaveTextContent("Events: 5");
-    expect(screen.getByTestId("family-evidence-survival_cox_1")).toHaveTextContent("Censored: 3");
-    expect(screen.getByTestId("family-evidence-survival_cox_1")).toHaveTextContent("Kaplan-Meier");
-    expect(screen.getByTestId("family-evidence-survival_cox_1")).toHaveTextContent("Log-rank");
-    expect(screen.getByTestId("family-evidence-survival_cox_1")).toHaveTextContent("Risk set");
-    expect(screen.getByTestId("family-evidence-survival_cox_1")).toHaveTextContent("Schoenfeld");
-    expect(screen.getByTestId("family-evidence-quantile_regression_1")).toHaveTextContent("Quantile 0.5");
-    expect(screen.getByTestId("family-evidence-quantile_regression_1")).toHaveTextContent("Bootstrap");
-    expect(screen.getByTestId("family-evidence-quantile_regression_1")).toHaveTextContent("100");
-    expect(screen.getByTestId("family-evidence-quantile_regression_1")).toHaveTextContent("Cross-quantile");
+    expectContent("family-evidence-survival_cox_1", "Events: 5");
+    expectContent("family-evidence-survival_cox_1", "Censored: 3");
+    expectContent("family-evidence-survival_cox_1", "Kaplan-Meier");
+    expectContent("family-evidence-survival_cox_1", "Log-rank");
+    expectContent("family-evidence-survival_cox_1", "Risk set");
+    expectContent("family-evidence-survival_cox_1", "Schoenfeld");
+    expectContent("family-evidence-quantile_regression_1", "Quantile 0.5");
+    expectContent("family-evidence-quantile_regression_1", "Bootstrap");
+    expectContent("family-evidence-quantile_regression_1", "100");
+    expectContent("family-evidence-quantile_regression_1", "Cross-quantile");
   });
 
   it("shows an explicit degradation when a required survival artifact is absent", () => {
     render(<FamilyEvidence modelResults={[survivalResult]} artifacts={{}} />);
 
-    expect(screen.getByTestId("family-evidence-survival_cox_1")).toHaveTextContent(
-      "Survival evidence unavailable",
-    );
-    expect(screen.getByTestId("family-evidence-survival_cox_1")).toHaveTextContent(
-      "generic coefficient table remains available",
-    );
+    expectContent("family-evidence-survival_cox_1", "Survival evidence unavailable");
+    expectContent("family-evidence-survival_cox_1", "generic coefficient table remains available");
   });
 });

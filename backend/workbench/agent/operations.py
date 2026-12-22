@@ -1,54 +1,23 @@
-"""Append-only typed operation records for confirmed proposals."""
+"""Translate conversation inputs and publish the registered proposal tools."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
-import re
+import json
 from typing import Any
 
-# Definitions, proposal schemas/validators and records live in operation_*;
-# the names callers import from this module are re-exported here.
-from .operation_definitions import (
-    OperationRecordTransitionError,
-    UnknownOperationError,
-    OperationDefinition,
-    RERUN_OPERATIONS,
-    is_rerun_operation,
-    is_workflow_step_only,
+from ..contracts.workflow.contracts import proposal_schema
+from ..research_specifications import EXPORTS
+from ..services.operation_definitions import (
+    OperationRecordTransitionError, UnknownOperationError, OperationDefinition, RERUN_OPERATIONS,
+    SERVER_BOUND_CONTEXT, is_rerun_operation, is_workflow_step_only,
 )
-from .operation_schemas import (
-    _workflow_step_operation_definitions,
-    _model_rerun_change_branch,
-    _model_rerun_proposal_schema,
-    _metadata_edit_proposal_schema,
-    _validate_metadata_edit,
-    _model_genesis_proposal_schema,
-    _graph_fork_proposal_schema,
-    _data_column_cast_proposal_schema,
-    _code_execute_proposal_schema,
-    _validate_code_execute,
-    _data_columns_cast_proposal_schema,
-    _validate_data_columns_cast,
-    model_rerun_change_fields,
-    _model_rerun_editable_schema,
-    _validate_model_rerun,
-    _validate_model_genesis,
-    _model_custom_proposal_schema,
-    _validate_model_custom,
-    _validate_graph_fork,
-    _validate_data_column_cast,
-)
-from .operation_records import (  # noqa: F401  (moved; re-exported)
-    OperationRecord,
-    OperationRecordStore,
-)
+from ..services.operation_schemas import model_rerun_change_fields
+from ..services.operation_registry import OperationRegistry as WorkbenchOperationRegistry
+from ..repository.operation_records import OperationRecord, OperationRecordStore
 
 
-#: Node identity the backend binds from run_id + node_ref (design §5.3). Proposals
-#: may carry them (copied from a node read) but never need to: model.rerun used to
-#: require node_hash/forest_node_key while operation.multi_step refused them and
-#: required artifact_id, so a model that had done one rejected the other
-#: (free-route round, 2026-10-22: 11 of 35 refused calls).
 _BOUND_IDENTITY = ("node_hash", "forest_node_key")
 #: Operations whose canonicalization also binds the node's artifact_id.
 _ARTIFACT_BOUND = frozenset({"operation.multi_step", "data.columns.cast"})
@@ -64,11 +33,15 @@ def normalize_operation_target(registry: "OperationRegistry", arguments: dict[st
     """
     from .tools import tool_note
 
-    arguments = _step_as_workflow(registry, arguments)
     target = arguments.get("target")
     if not isinstance(target, dict):
-        return arguments
+        return _normalize_steps(_with_known_version(registry, arguments))
     target = dict(target)
+    source = arguments.get("source")
+    if isinstance(source, dict) and source and "intent" not in arguments \
+            and all(target.get(key) == value for key, value in source.items()):
+        arguments = {key: value for key, value in arguments.items() if key != "source"}
+        tool_note("source repeats target and belongs to another form of this call; ignored.")
     if "node_id" in target:
         node_id = target.pop("node_id")
         if "node_ref" not in target:
@@ -110,59 +83,56 @@ def _with_known_version(registry: "OperationRegistry", arguments: dict[str, Any]
     return {**arguments, "operation_version": version}
 
 
-#: Covariance names with exactly one meaning in the Workbench's vocabulary (Hy3 wrote statsmodels' nonrobust).
-COVARIANCE_ALIASES = {"nonrobust": "unadjusted"}
+_STEP_FIELDS = ("step_id", "operation_id", "depends_on")
 
 
-def _step_as_workflow(registry: "OperationRegistry", arguments: dict[str, Any]) -> dict[str, Any]:
-    """A workflow step named as the operation, with its spec as changes, is a workflow of that one step."""
+def _step_fields_out_of_spec(step: dict[str, Any]) -> dict[str, Any]:
+    """A step's own field written inside its spec, which the step lacks and the spec does not declare, moves out.
+
+    Replay of 22ee4cf2: step_id written inside spec was refused twice as a step without step_id.
+    """
     from .tools import tool_note
-    from .workflow_contracts import workflow_step_vocabulary
+    from .workflow_contract_parts.registry import WORKFLOW_STEP_SPEC_CONTRACTS
 
-    named, changes = arguments.get("operation_id"), arguments.get("changes")
-    if (not isinstance(named, str) or not isinstance(changes, dict) or "steps" in changes
-            or named in registry.natural_language_operation_ids()
-            or named not in workflow_step_vocabulary()["step_operations"]):
-        return arguments
-    tool_note(f"{named} is a workflow step; read as operation.multi_step with this one step.")
-    step = {"step_id": re.sub(r"[^a-z0-9_]", "_", named.lower()), "operation_id": named, "spec": changes, "depends_on": []}
-    return {**{key: value for key, value in arguments.items() if key != "operation_version"},
-            "operation_id": "operation.multi_step", "changes": {"steps": [step]}}
+    spec = step["spec"]
+    operation_id = step.get("operation_id") or spec.get("operation_id")
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(str(operation_id))
+    moved = [name for name in _STEP_FIELDS
+             if name in spec and name not in step and (contract is None or name not in contract.allowed)]
+    if not moved:
+        return step
+    tool_note(f"step {step.get('step_id') or spec.get('step_id') or operation_id}: {', '.join(moved)} "
+              f"{'belongs' if len(moved) == 1 else 'belong'} to the step, not its spec; moved there.")
+    return {**step, **{name: spec[name] for name in moved},
+            "spec": {key: value for key, value in spec.items() if key not in moved}}
 
 
 def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
     """Workflow steps written in an unambiguous variant of their contract, corrected with a note.
 
     Free-route round with Hy3 and Step-5 (2026-10-23): step-level model fields
-    written inside every branch, `columns` for statistical.explore's
-    `selected_columns`, a filter's `op` (data.subset's spelling) for explore's
-    `operator`, and a model option misspelled closely enough to match exactly
-    one accepted name (event_col: event_column). A variant that could mean two
-    things is left for validation to refuse.
+    written inside every branch, and a concept the step's contract declares
+    under another name. A near spelling or another library's name for a value
+    is never guessed (2026-12-15 decision); validation refuses it naming what
+    the step takes.
     """
-    import difflib
-
-    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS, MODEL_FAMILY_SPEC_FIELDS
+    from ..contracts.common.errors import OperationValidationError
+    from ..contracts.model.family import MODEL_FAMILY_SPEC_FIELDS
     from .tools import tool_note
+    from .workflow_contract_parts.vocabulary import canonical_step_spec
 
     changes = arguments.get("changes")
     steps = changes.get("steps") if isinstance(changes, dict) else None
     if not isinstance(steps, list):
         return arguments
-    if "step_operation_ids" in changes:
-        # inspect_operation_contract's argument, copied into the proposal (12 refusals, NVIDIA rounds).
-        changes = {key: value for key, value in changes.items() if key != "step_operation_ids"}
-        tool_note("changes.step_operation_ids belongs to inspect_operation_contract; ignored here.")
-    # A workflow's identity is the server's, and dependencies belong to each step.
-    for field in ("workflow_id", "depends_on"):
-        if field in changes:
-            changes = {key: value for key, value in changes.items() if key != field}
-            tool_note(f"changes.{field} is not part of a workflow; ignored here.")
     normalized = []
-    for step in steps:
+    for index, step in enumerate(steps):
         if not isinstance(step, dict) or not isinstance(step.get("spec"), dict):
             normalized.append(step)
             continue
+        step = _step_fields_out_of_spec(step)
+        step = _family_step_as_genesis(step, index)
+        _refuse_flat_genesis(step)
         if "source" in step and "source" not in step["spec"]:
             # The contract says source goes inside spec; written beside it, it can mean only that.
             step = {**{key: value for key, value in step.items() if key != "source"}, "spec": {**step["spec"], "source": step["source"]}}
@@ -176,15 +146,13 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
                     spec[field] = values[0]
                     branches = [{key: value for key, value in branch.items() if key != field} for branch in branches]
                     tool_note(f"step {label}: {field} applies to the whole model.genesis step; moved out of its branches.")
+            spec, branches = _lift_branch_model_options(spec, branches, label)
+            spec = _covariance_named_by_options(spec, branches, label)
+            spec, branches = _branch_fields_into_branches(spec, branches, label)
             spec["branches"] = branches
         if isinstance(spec.get("branches"), list):
             spec["branches"] = [dict(branch) if isinstance(branch, dict) else branch for branch in spec["branches"]]
-        for holder, where in [(spec, ""), *((branch, f" branch {index}") for index, branch in enumerate(spec.get("branches") or [])
-                                                if isinstance(branch, dict))]:
-            alias = COVARIANCE_ALIASES.get(str(holder.get("covariance", "")).strip().lower().replace("-", "").replace("_", ""))
-            if alias:
-                tool_note(f"step {label}{where}: covariance {holder['covariance']} is called {alias} here; used as that.")
-                holder["covariance"] = alias
+        spec = _with_branch_ids(spec, label)
         for index, branch in enumerate(spec.get("branches") or ()):
             # An endogenous regressor is in the structural equation by definition, so listing it
             # as a predictor as well says the same thing twice (IV_INVALID_PARTITION, 5 refusals).
@@ -195,31 +163,366 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
                 spec["branches"][index] = {**branch, "predictors": kept}
                 tool_note(f"step {label} branch {index}: an endogenous regressor enters through iv_endog; "
                           "removed it from predictors.")
-        options = spec.get("model_options")
-        family = MODEL_FAMILY_CONTRACTS.get(spec.get("model_family"))
-        if isinstance(options, dict) and family is not None:
-            accepted = list(family.model_options_fields)
-            renamed = {}
-            for key in [key for key in options if key not in accepted]:
-                close = difflib.get_close_matches(key, accepted, n=2, cutoff=0.8)
-                if len(close) == 1 and close[0] not in options and close[0] not in renamed.values():
-                    renamed[key] = close[0]
-            if renamed:
-                spec["model_options"] = {renamed.get(key, key): value for key, value in options.items()}
-                tool_note(f"step {label}: model_options " + ", ".join(f"{old} is spelled {new}" for old, new in renamed.items())
-                          + "; used as that.")
-        if step.get("operation_id") == "statistical.explore":
-            if "columns" in spec and "selected_columns" not in spec:
-                spec["selected_columns"] = spec.pop("columns")
-                tool_note(f"step {label}: statistical.explore names its columns selected_columns; used columns as that.")
-            filters = spec.get("filters")
-            if isinstance(filters, list) and any(isinstance(item, dict) and "op" in item and "operator" not in item for item in filters):
-                spec["filters"] = [{**{key: value for key, value in item.items() if key != "op"}, "operator": item["op"]}
-                                   if isinstance(item, dict) and "op" in item and "operator" not in item else item
-                                   for item in filters]
-                tool_note(f"step {label}: statistical.explore filters name the comparison operator; used op as that.")
+        spec = _placed_by_contract(str(step.get("operation_id") or ""), spec, label)
+        try:
+            spec = canonical_step_spec(str(step.get("operation_id") or ""), spec, label)
+        except OperationValidationError:
+            pass
         normalized.append({**step, "spec": spec})
-    return {**arguments, "changes": {**changes, "steps": normalized}}
+    return {**arguments, "changes": {**changes, "steps": _with_branch_column_bindings(_with_model_branch_dependencies(_with_implied_sources(normalized)))}}
+
+
+def _family_step_as_genesis(step: dict[str, Any], index: int) -> dict[str, Any]:
+    """A step naming a model family (model.ols) with a flat spec is the model.genesis step it declares.
+
+    Compiled before permissions, references and validation read the step, so each of them sees
+    model.genesis. Two v1.9.2 dev18-ask rounds: about 40 of 106 refused calls with a model.genesis step
+    were refused for its nesting (a family field on the wrong level, another family's field, a branch
+    without outcome or predictors).
+    """
+    from ..contracts.common.errors import OperationValidationError
+    from ..research_orchestration import family_step, family_step_contract, family_steps
+    from .tools import ToolVisibleError
+
+    label = step.get("step_id") or step.get("operation_id")
+    if step.get("operation_id") in family_steps():
+        from .tools import _without_nulls, tool_note
+
+        dropped: list[str] = []
+        spec = _without_nulls([family_step_contract(step["operation_id"])["spec_schema"]], step["spec"], "", dropped)
+        if dropped:
+            tool_note(f"step {label}: {', '.join(dropped)} {'was' if len(dropped) == 1 else 'were'} null, which "
+                      "this field never takes; read as not given. Leave out a field you do not set.")
+            step = {**step, "spec": spec}
+    try:
+        compiled = family_step(step.get("operation_id"), step["spec"], label, path=f"changes.steps[{index}].spec")
+    except OperationValidationError as exc:
+        raise ToolVisibleError(str(exc)) from exc
+    if compiled is None:
+        return step
+    operation_id, spec = compiled
+    return {**step, "operation_id": operation_id, "spec": spec}
+
+
+def _refuse_flat_genesis(step: dict[str, Any]) -> None:
+    """A model.genesis step written flat, with no branches, is refused with the family step it can be resent as.
+
+    Live explore7 on 99e0f8691: cluster_rct sent model.genesis with model_family, outcome and predictors beside
+    each other and was refused for unsupported fields; the family step form was never named.
+    """
+    import json
+
+    from ..contracts.common.errors import OperationValidationError
+    from ..research_orchestration import family_step, family_steps
+    from ..research_specifications import FAMILY_STEP_TARGET
+    from .tools import ToolVisibleError
+
+    spec = step["spec"]
+    family = spec.get("model_family")
+    if step.get("operation_id") != FAMILY_STEP_TARGET or "branches" in spec or "outcome" not in spec:
+        return
+    if not isinstance(family, str) or f"model.{family}" not in family_steps():
+        return
+    label = step.get("step_id") or FAMILY_STEP_TARGET
+    resent = {**step, "operation_id": f"model.{family}",
+              "spec": {key: value for key, value in spec.items() if key != "model_family"}}
+    try:
+        family_step(resent["operation_id"], resent["spec"], label)
+    except OperationValidationError as exc:
+        problem = f" As a family step it is still refused: {exc}"
+    else:
+        problem = ""
+    shown = json.dumps(resent, ensure_ascii=False, sort_keys=True, default=str)
+    raise ToolVisibleError(
+        f"workflow step {label}: {FAMILY_STEP_TARGET} takes branches. One model is a model.<family> step written "
+        f"flat; nothing ran. Resend this step as {shown}" + (problem or "."))
+
+
+def _branch_fields_into_branches(spec: dict[str, Any], branches: list[dict], label: Any) -> tuple[dict, list[dict]]:
+    """A branch-only field written once on the step, which no branch gives, is every branch's.
+
+    Live dev18 on c47f51679 and 375ebe71f: collinear and count_overdispersed named the outcome once on the step
+    and were refused for an unsupported field.
+    """
+    from ..research_specifications import FROZEN_BRANCH_FIELDS, FROZEN_STEP_FIELDS
+    from .tools import tool_note
+
+    moved = []
+    for field in sorted(FROZEN_BRANCH_FIELDS - FROZEN_STEP_FIELDS):
+        if spec.get(field) is not None and all(field not in branch for branch in branches):
+            value = spec[field]
+            spec = {key: item for key, item in spec.items() if key != field}
+            branches = [{**branch, field: deepcopy(value)} for branch in branches]
+            moved.append(field)
+    if moved:
+        tool_note(f"step {label}: {', '.join(moved)} belong to each model branch; given once on the step, "
+                  "copied into every branch.")
+    return spec, branches
+
+
+def _lift_branch_model_options(spec: dict[str, Any], branches: list[dict], label: Any) -> tuple[dict, list[dict]]:
+    """Model options written alike inside every branch are the step's; a field among them that the
+    family declares elsewhere goes where it declares it.
+
+    Live dev18-ask on c47f51679: lmm_repeated and cluster_rct sent LMM options inside the branch and
+    were told ten times that model_options lacked them.
+    """
+    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS, MODEL_FAMILY_SPEC_FIELDS
+    from ..research_specifications import FROZEN_BRANCH_FIELDS
+    from .tools import tool_note
+
+    options = [branch.get("model_options") for branch in branches]
+    if spec.get("model_options") or not isinstance(options[0], dict) or not options[0] \
+            or any(item != options[0] for item in options):
+        return spec, branches
+    family = MODEL_FAMILY_CONTRACTS.get(spec.get("model_family"))
+    declared = set(family.model_options_fields) if family is not None else set()
+    lifted, moved = {}, []
+    branches = [{key: value for key, value in branch.items() if key != "model_options"} for branch in branches]
+    for key, value in options[0].items():
+        if key not in declared and key in FROZEN_BRANCH_FIELDS and all(key not in branch for branch in branches):
+            branches = [{**branch, key: value} for branch in branches]
+            moved.append(f"{key} to each branch")
+        elif key not in declared and key in MODEL_FAMILY_SPEC_FIELDS and spec.get(key) is None:
+            spec = {**spec, key: value}
+            moved.append(f"{key} to the step")
+        else:
+            lifted[key] = value
+    spec = {**spec, **({"model_options": lifted} if lifted else {})}
+    tool_note(f"step {label}: model_options apply to the whole model.genesis step; moved out of its branches"
+              + (" (" + ", ".join(moved) + ", where the family declares them)" if moved else "") + ".")
+    return spec, branches
+
+
+def _covariance_named_by_options(spec: dict[str, Any], branches: list[dict], label: Any) -> dict[str, Any]:
+    """A cluster column in model_options, with no covariance anywhere, names clustered covariance.
+
+    Replay of dev18 cluster_rct on 375ebe71f: model_options {"cluster": "classroom"} with no covariance had
+    one valid reading. The family's declarations decide: it takes model_options.cluster exactly when it
+    clusters, and it offers clustered covariance.
+    """
+    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
+    from .tools import tool_note
+
+    family = MODEL_FAMILY_CONTRACTS.get(spec.get("model_family"))
+    options = spec.get("model_options") if isinstance(spec.get("model_options"), dict) else {}
+    if (family is None or "cluster" not in family.model_options_fields
+            or "clustered" not in family.genesis_covariances or not options.get("cluster")
+            or spec.get("covariance") is not None or any(branch.get("covariance") is not None for branch in branches)):
+        return spec
+    tool_note(f"step {label}: model_options.cluster {options['cluster']} clusters the standard errors; "
+              "covariance set to clustered.")
+    return {**spec, "covariance": "clustered"}
+
+
+def _with_branch_column_bindings(steps: list[Any]) -> list[Any]:
+    """A column-bound step that names a model branch reads that branch's outcome and predictors.
+
+    Live dev18 rounds on c47f51679 and 375ebe71f: influence and Breusch-Pagan steps sent branch_id, which they
+    do not take, beside the model step that fits it. The declared column_bindings decide: one string role takes
+    the outcome, one array role the predictors. A branch with categorical or polynomial terms, bindings that
+    disagree with the branch, or a branch no single model step fits are left for validation.
+    """
+    from .tools import tool_note
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    def contract(step):
+        return WORKFLOW_STEP_SPEC_CONTRACTS.get(step.get("operation_id")) if isinstance(step, dict) else None
+
+    fits = {}
+    for step in steps:
+        if contract(step) is not None and contract(step).produces_model_branches:
+            for branch in (step.get("spec") or {}).get("branches") or ():
+                if isinstance(branch, dict) and branch.get("branch_id"):
+                    fits.setdefault(branch["branch_id"], []).append((step, branch))
+    bound = []
+    for step in steps:
+        spec = step.get("spec") if isinstance(step, dict) else None
+        declared = contract(step)
+        schema = ((declared.field_schemas or {}).get("column_bindings") or {}) if declared is not None else {}
+        roles = schema.get("properties") or {}
+        if not isinstance(spec, dict) or "branch_id" not in spec or "branch_id" in declared.allowed or not roles:
+            bound.append(step)
+            continue
+        named = fits.get(spec["branch_id"], [])
+        single = [role for role, kind in roles.items() if kind.get("type") == "string"]
+        many = [role for role, kind in roles.items() if kind.get("type") == "array"]
+        if len(named) != 1 or len(single) > 1 or len(many) > 1:
+            bound.append(step)
+            continue
+        producer, branch = named[0]
+        if branch.get("categorical") or branch.get("polynomials") or not isinstance(branch.get("predictors"), list):
+            bound.append(step)
+            continue
+        columns = {**({single[0]: branch.get("outcome")} if single else {}),
+                   **({many[0]: list(branch["predictors"])} if many else {})}
+        given = spec.get("column_bindings") if isinstance(spec.get("column_bindings"), dict) else {}
+        if any(role in given and given[role] != value for role, value in columns.items()):
+            bound.append(step)
+            continue
+        spec = {key: value for key, value in spec.items() if key != "branch_id"}
+        spec["column_bindings"] = {**columns, **given}
+        if "source" not in spec and isinstance((producer.get("spec") or {}).get("source"), dict):
+            spec["source"] = producer["spec"]["source"]
+        depends_on = list(step.get("depends_on") or [])
+        if producer["step_id"] not in depends_on:
+            depends_on.append(producer["step_id"])
+        tool_note(f"step {step['step_id']}: {step['operation_id']} takes columns, not branch_id; it reads branch "
+                  f"{branch['branch_id']} of {producer['step_id']} as column_bindings "
+                  + json.dumps(spec["column_bindings"], ensure_ascii=False) + ".")
+        bound.append({**step, "spec": spec, "depends_on": depends_on})
+    return bound
+
+
+def _with_model_branch_dependencies(steps: list[Any]) -> list[Any]:
+    """A step that reads a model branch of this workflow depends on the one model step that can supply it.
+
+    Live dev18-ask on 375ebe71f: four white tests named a branch without the model step that fits it.
+    """
+    from .tools import tool_note
+    from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    def contract(step):
+        return WORKFLOW_STEP_SPEC_CONTRACTS.get(step.get("operation_id")) if isinstance(step, dict) else None
+
+    producers = {step["step_id"]: [branch.get("branch_id") for branch in (step.get("spec") or {}).get("branches") or ()
+                                   if isinstance(branch, dict)]
+                 for step in steps if contract(step) is not None and contract(step).produces_model_branches
+                 and isinstance(step.get("step_id"), str)}
+    bound = []
+    for step in steps:
+        spec = step.get("spec") if isinstance(step, dict) else None
+        if contract(step) is None or contract(step).reference_resolver_key != "workflow.model_branch" \
+                or not isinstance(spec, dict):
+            bound.append(step)
+            continue
+        depends_on = list(step.get("depends_on") or [])
+        branch_id = spec.get("branch_id")
+        direct = [item for item in depends_on if item in producers]
+        if branch_id in (None, ""):
+            pool = direct or list(producers)
+            fits = [(item, branch) for item in pool for branch in producers[item]]
+            if len(fits) == 1:
+                spec = {**spec, "branch_id": fits[0][1]}
+                depends_on = depends_on if fits[0][0] in depends_on else [*depends_on, fits[0][0]]
+                tool_note(f"step {step['step_id']}: reads branch {fits[0][1]} of {fits[0][0]}, the one model branch "
+                          "it can mean.")
+        elif not any(branch_id in producers[item] for item in direct):
+            declaring = [item for item, branches in producers.items() if branch_id in branches]
+            if len(declaring) == 1:
+                depends_on = [*depends_on, declaring[0]]
+                tool_note(f"step {step['step_id']}: branch {branch_id} is fitted by {declaring[0]}; added it to "
+                          "depends_on.")
+        bound.append({**step, "spec": spec, "depends_on": depends_on})
+    return bound
+
+
+def _with_implied_sources(steps: list[Any]) -> list[Any]:
+    """A step that reads a frame takes the one upstream dataset it can only mean as its source.
+
+    W0 and v1.9.1 dev18-ask: ten refusals told the Agent to add the very source the refusal named.
+    """
+    from .tools import tool_note
+    from .workflow_contract_parts.graph import implied_sources
+
+    implied = implied_sources(steps)
+    for step_id, producer in sorted(implied.items()):
+        tool_note(f"step {step_id}: reads the dataset produced by {producer}, its only upstream dataset; "
+                  "bound as spec.source.")
+    return [{**step, "spec": {**step["spec"], "source": {"from_step": implied[step["step_id"]],
+                                                         "output": "produced_dataset"}}}
+            if isinstance(step, dict) and step.get("step_id") in implied else step for step in steps]
+
+
+def _with_branch_ids(spec: dict[str, Any], label: Any) -> dict[str, Any]:
+    """A model branch written without branch_id is named after its step: ``<step>`` alone, ``<step>_<n>`` among several.
+
+    W0 dev18-ask on 90fcbe68: four tasks lost a request to "each model branch requires a branch_id".
+    """
+    from .tools import tool_note
+
+    branches = spec.get("branches")
+    if not isinstance(label, str) or not isinstance(branches, list) or not all(isinstance(b, dict) for b in branches):
+        return spec
+    missing = [index for index, branch in enumerate(branches) if branch.get("branch_id") in (None, "")]
+    if not missing:
+        return spec
+    taken = {str(branch["branch_id"]) for branch in branches if branch.get("branch_id") not in (None, "")}
+    named = [dict(branch) for branch in branches]
+    for index in missing:
+        candidate = label if len(branches) == 1 else f"{label}_{index + 1}"
+        if candidate in taken:
+            return spec
+        named[index]["branch_id"] = candidate
+        taken.add(candidate)
+    tool_note(f"step {label}: a model branch without branch_id is named "
+              + ", ".join(named[index]["branch_id"] for index in missing) + ".")
+    return {**spec, "branches": named}
+
+
+_COLUMN_ROLE_SUFFIXES = ("_column", "_col", "_variable", "_var")
+
+
+def _declared_name(given: str, declared: Mapping[str, Any]) -> str | None:
+    """The one declared name ``given`` can mean, or None when it means none or several.
+
+    Only spellings of one name: alpha is never read as 1 - confidence_level, because alpha also
+    names a penalty (prediction.native_ridge) and a smoothing weight (time_series.ets_trend).
+    """
+
+    if given in declared:
+        return given
+    stem = next((given[:-len(suffix)] for suffix in _COLUMN_ROLE_SUFFIXES if given.endswith(suffix)), given)
+    spellings = {stem, *(stem + suffix for suffix in _COLUMN_ROLE_SUFFIXES)} - {given}
+    names = [name for name in declared if name in spellings]
+    return names[0] if len(names) == 1 else None
+
+
+def _placed_by_contract(operation_id: str, spec: dict[str, Any], label: Any) -> dict[str, Any]:
+    """A step written with its contract's fields at the wrong level, under another spelling of one
+    declared name, or without fields that have one possible value, read as the contract declares it.
+
+    2,119 live runs: a column role or option at the top of spec (survival.kaplan_meier duration, event,
+    group, confidence_level), duration_column for duration, and options or input_mode omitted although
+    nothing in them was required (test.chi_square, the diagnostics) were refused. The declared
+    field_schemas decide: a name that fits no declared field, or more than one, is left for validation.
+    """
+    from .tools import tool_note
+    from ..contracts.workflow.contracts import with_field_defaults
+    from .workflow_contract_parts.registry import WORKFLOW_STEP_SPEC_CONTRACTS
+
+    contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(operation_id)
+    if contract is None:
+        return spec
+    nested = {name: schema["properties"] for name, schema in (contract.field_schemas or {}).items()
+              if isinstance(schema, Mapping) and schema.get("type") == "object"
+              and isinstance(schema.get("properties"), Mapping) and schema.get("additionalProperties") is False}
+    spec = {key: dict(value) if key in nested and isinstance(value, dict) else value for key, value in spec.items()}
+    for key in [key for key in spec if key not in contract.allowed and key not in {"source", "source_artifact_fingerprint"}]:
+        fits = [(holder, name) for holder, declared in nested.items()
+                if (name := _declared_name(key, declared)) is not None]
+        if len(fits) != 1:
+            continue
+        holder, name = fits[0]
+        target = spec.setdefault(holder, {})
+        if not isinstance(target, dict) or name in target:
+            continue
+        target[name] = spec.pop(key)
+        tool_note(f"step {label}: {key} is {holder}.{name} in {operation_id}; moved there.")
+    for holder, declared in nested.items():
+        target = spec.get(holder)
+        if not isinstance(target, dict):
+            continue
+        for key in [key for key in target if key not in declared]:
+            name = _declared_name(key, declared)
+            if name is None or name in target:
+                continue
+            target[name] = target.pop(key)
+            tool_note(f"step {label}: {holder}.{key} is {holder}.{name} in {operation_id}; used as that.")
+    def report(name, value):
+        tool_note(f"step {label}: {name} has one value in {operation_id}, {value}; filled in.")
+
+    return with_field_defaults(contract, spec, fill_null_choices=True, report_choice=report)
 
 
 def _accept_backend_bound_identity(schema: dict[str, Any], operation_id: str) -> None:
@@ -235,392 +538,57 @@ def _accept_backend_bound_identity(schema: dict[str, Any], operation_id: str) ->
     target["description"] = (target.get("description", "") + " " + note).strip()
 
 
-class OperationRegistry:
-    """Explicit registry for agent-facing operation identities."""
+def _accept_server_known_fields(schema: dict[str, Any], operation_id: str) -> None:
+    """Review notes are optional for the Agent, and so is the node context wherever the backend binds it."""
+    optional = {"evidence_refs", "expected_effect", "risks"}
+    if operation_id in SERVER_BOUND_CONTEXT:
+        optional.add("preconditions")
+        preconditions = schema["properties"]["preconditions"]
+        preconditions["required"] = []
+        preconditions["description"] = (
+            "Omit. The backend binds the node context from target, and the head from the view this request "
+            "was sent with; a head that moved since your last node read is refused as a stale view.")
+    if operation_id == "operation.multi_step":
+        optional.add("target")
+        schema["properties"]["target"]["description"] = (
+            schema["properties"]["target"].get("description", "")
+            + " Omit to use the plan's analysis source.").strip()
+    schema["required"] = [field for field in schema.get("required", []) if field not in optional]
 
-    def __init__(self) -> None:
-        self._definitions: dict[tuple[str, str], OperationDefinition] = {}
-        # The workflow contracts import the registry's validation error type.
-        # Keep this import local so importing this module does not create a
-        # module-initialization cycle.
-        from .workflow_contracts import (
-            WORKFLOW_STEP_SPEC_CONTRACTS,
-            workflow_proposal_schema,
-            validate_workflow_operation,
-            workflow_step_vocabulary,
-        )
 
-        self.register(
-            OperationDefinition(
-                operation_id="model.rerun",
-                operation_version="v1",
-                effect_level="mutation",
-                scope_requirements=("chain", "active_head"),
-                scope="model node",
-                risk_level="mutating",
-                confirmation_policy="required",
-                proposal_schema=_model_rerun_proposal_schema(),
-                editable_schema=_model_rerun_editable_schema(),
-                executor_key="model.rerun",
-                reconciler_key="model.rerun",
-                diff_builder_key="rerun.diff.v1",
-                verification_builder_key="rerun.verification.v1",
-                ui_description="Change the current model parameters and rerun.",
-                example_prompts=(
-                    "Change the current model covariance from clustered to unadjusted, then rerun.",
-                ),
-                natural_language_enabled=True,
-                validator=_validate_model_rerun,
-            )
+def _request_branch(definition):
+    """Keep selectors and server bindings on the input boundary, outside durable proposals."""
+    name = definition.operation_id
+    schema = deepcopy(definition.proposal_schema)
+    properties = schema["properties"]
+    properties["operation_id"] = {"type": "string", "const": name}
+    if name == "model.rerun":
+        properties["target"]["properties"]["result_id"] = {
+            "type": "string", "minLength": 1, "maxLength": 500,
+            "description": "Clustered OLS only. Preserve the requested result ID. Required without a source primary.",
+        }
+        for patch in properties["changes"]["oneOf"]:
+            if set(patch.get("properties", {})) == {"covariance", "entity_col"}:
+                patch["description"] = (
+                    "Eligible unadjusted OLS only. Supply covariance=clustered and entity_col naming "
+                    "the cluster column. The server binds preconditions.analysis_loop before approval."
+                )
+    elif name == "graph.fork":
+        target = properties["target"]
+        target["required"] = [field for field in target.get("required", []) if field != "source_session_entry_id"]
+        target["description"] = "The backend binds source_session_entry_id to the current Chain leaf."
+    elif name == "data.columns.cast":
+        properties["target"]["description"] = (
+            "Supply run_id, node_ref and casts. The backend binds artifact_id "
+            "from the data node and computes the preview fingerprint."
         )
-        self.register(
-            OperationDefinition(
-                operation_id="metadata.edit",
-                operation_version="v1",
-                effect_level="mutation",
-                scope_requirements=("chain", "active_head"),
-                scope="run variable metadata",
-                risk_level="mutating",
-                confirmation_policy="required",
-                proposal_schema=_metadata_edit_proposal_schema(),
-                editable_schema={
-                    "type": "object",
-                    "properties": {"labels": _model_rerun_change_branch()["properties"]["labels"]},
-                    "required": ["labels"],
-                    "additionalProperties": False,
-                },
-                executor_key="model.rerun",
-                reconciler_key="model.rerun",
-                diff_builder_key="rerun.diff.v1",
-                verification_builder_key="rerun.verification.v1",
-                ui_description=(
-                    "Declare or change variable labels, value labels, measurement "
-                    "levels or missing-value codes for any column. Never changes "
-                    "which variables are in the model; the run is re-estimated "
-                    "with the new metadata (missing codes change the sample)."
-                ),
-                example_prompts=(
-                    "把 region 的取值标上标签：1 是北方，2 是南方",
-                    "hours 里的 999 表示未回答，当作缺失值",
-                ),
-                natural_language_enabled=True,
-                validator=_validate_metadata_edit,
-            )
-        )
-        self.register(
-            OperationDefinition(
-                operation_id="model.genesis",
-                operation_version="v1",
-                effect_level="mutation",
-                scope_requirements=("dataset",),
-                scope="dataset source",
-                risk_level="mutating",
-                confirmation_policy="required",
-                proposal_schema=_model_genesis_proposal_schema(),
-                editable_schema={
-                    "type": "object",
-                    "properties": {
-                        "table_params": {"type": "object"},
-                        "model_params": {"type": "object"},
-                        "model_options": {"type": "object"},
-                    },
-                    "additionalProperties": False,
-                },
-                executor_key="model.genesis",
-                reconciler_key="model.genesis",
-                diff_builder_key="genesis.diff.v1",
-                verification_builder_key="genesis.verification.v1",
-                ui_description="Create a first-run model Draft from a verified dataset source.",
-                natural_language_enabled=False,
-                validator=_validate_model_genesis,
-            )
-        )
-        self.register(
-            OperationDefinition(
-                operation_id="model.custom",
-                operation_version="v1",
-                effect_level="mutation",
-                scope_requirements=("dataset",),
-                scope="dataset source",
-                risk_level="high",
-                confirmation_policy="required",
-                proposal_schema=_model_custom_proposal_schema(
-                    WORKFLOW_STEP_SPEC_CONTRACTS["model.custom"]
-                ),
-                editable_schema=WORKFLOW_STEP_SPEC_CONTRACTS["model.custom"].to_schema(),
-                executor_key=WORKFLOW_STEP_SPEC_CONTRACTS["model.custom"].dispatcher_key or "",
-                reconciler_key=WORKFLOW_STEP_SPEC_CONTRACTS["model.custom"].reconciler_key or "",
-                diff_builder_key=WORKFLOW_STEP_SPEC_CONTRACTS["model.custom"].diff_builder_key or "",
-                verification_builder_key=WORKFLOW_STEP_SPEC_CONTRACTS["model.custom"].verification_builder_key or "",
-                ui_description=(
-                    "Run one explicitly admitted custom capability through the "
-                    "Proposal/Risk and containment gates."
-                ),
-                natural_language_enabled=False,
-                validator=_validate_model_custom,
-            )
-        )
-        self.register(
-            OperationDefinition(
-                operation_id="graph.fork",
-                operation_version="v1",
-                effect_level="mutation",
-                scope_requirements=("chain", "active_head"),
-                scope="current chain/node",
-                risk_level="mutating",
-                confirmation_policy="required",
-                proposal_schema=_graph_fork_proposal_schema(),
-                editable_schema={
-                    "type": "object",
-                    "properties": {
-                        "reason": {
-                            "type": "string",
-                            "maxLength": 1000,
-                        }
-                    },
-                    "additionalProperties": False,
-                },
-                executor_key="graph.fork",
-                reconciler_key="graph.fork",
-                diff_builder_key="none",
-                verification_builder_key="fork.verification.v1",
-                ui_description="Create a new Chain branch from the current verified node.",
-                example_prompts=(
-                    "Create a new branch from the current node so I can test another robust standard-error specification.",
-                ),
-                natural_language_enabled=True,
-                validator=_validate_graph_fork,
-            )
-        )
-        self.register(
-            OperationDefinition(
-                operation_id="data.column.cast",
-                operation_version="v1",
-                effect_level="mutation",
-                scope_requirements=("data_node", "active_head"),
-                scope="dataset node",
-                risk_level="mutating",
-                confirmation_policy="required",
-                proposal_schema=_data_column_cast_proposal_schema(),
-                editable_schema={
-                    "type": "object",
-                    "properties": {
-                        "column": {"type": "string"},
-                        "target_dtype": {
-                            "type": "string",
-                            "enum": ["numeric", "string", "datetime"],
-                        },
-                    },
-                    "additionalProperties": False,
-                },
-                executor_key="data.column.cast",
-                reconciler_key="data.column.cast",
-                diff_builder_key="data.schema_diff.v1",
-                verification_builder_key="data.column_cast.verification.v1",
-                ui_description="Cast one existing column in the current dataset node to a supported target type.",
-                example_prompts=("Cast the age column in the current dataset node to numeric.",),
-                natural_language_enabled=False,
-                validator=_validate_data_column_cast,
-            )
-        )
-        self.register(
-            OperationDefinition(
-                operation_id="data.columns.cast",
-                operation_version="v1",
-                effect_level="mutation",
-                # "chain" is here because the Chain Agent must be able to reach
-                # this operation: the natural-language allowlist selects on
-                # operations requiring at least the caller's scope, and a data
-                # cast really does execute inside a chain (`data_chain:<run>`).
-                # The manual UI path is unaffected — it resolves by id.
-                scope_requirements=("chain", "data_node", "active_head"),
-                scope="dataset node",
-                risk_level="mutating",
-                confirmation_policy="required",
-                proposal_schema=_data_columns_cast_proposal_schema(),
-                editable_schema={
-                    "type": "object",
-                    "properties": {
-                        "casts": {
-                            "type": "array",
-                            "minItems": 1,
-                            "items": {
-                                "type": "object",
-                                "required": ["column", "target_dtype"],
-                                "properties": {
-                                    "column": {"type": "string"},
-                                    "target_dtype": {
-                                        "type": "string",
-                                        "enum": ["numeric", "string", "datetime"],
-                                    },
-                                },
-                                "additionalProperties": False,
-                            },
-                        },
-                    },
-                    "additionalProperties": False,
-                },
-                executor_key="data.columns.cast",
-                reconciler_key="data.columns.cast",
-                diff_builder_key="data.schema_diff.v1",
-                verification_builder_key="data.column_cast.verification.v1",
-                ui_description="Cast multiple existing columns in the current dataset node in one operation, producing one child dataset node.",
-                example_prompts=(
-                    "Cast both the age and income columns in the current dataset node to numeric.",
-                    "Cast region to string and wage to numeric.",
-                ),
-                # v1.7 优先级 6：NL Agent 生成同一份 typed proposal。批量 cast 是
-                # 最佳目标形态——一句话本来就是一个意图。artifact_id 与
-                # context_fingerprint 由后端在 canonicalization 时绑定，模型只出意图。
-                natural_language_enabled=True,
-                validator=_validate_data_columns_cast,
-            )
-        )
-        self.register(
-            OperationDefinition(
-                operation_id="code.execute",
-                operation_version="v1",
-                effect_level="mutation",
-                scope_requirements=("data_node", "active_head"),
-                scope="dataset node",
-                # Arbitrary user code, so it is not merely "mutating": preview
-                # and execution each really run it (sandboxed), and the result
-                # is only as reviewable as the diff the user reads.
-                risk_level="high",
-                confirmation_policy="required",
-                proposal_schema=_code_execute_proposal_schema(),
-                editable_schema={
-                    "type": "object",
-                    "properties": {
-                        "code": {"type": "string", "minLength": 1, "maxLength": 20000},
-                        "language": {"type": "string", "enum": ["python"]},
-                        "output_format": {"type": "string", "enum": ["csv", "xlsx"]},
-                    },
-                    "additionalProperties": False,
-                },
-                executor_key="code.execute",
-                reconciler_key="code.execute",
-                diff_builder_key="data.schema_diff.v1",
-                verification_builder_key="data.column_cast.verification.v1",
-                ui_description=(
-                    "Run a Python transformation in the sandbox against the current dataset node "
-                    "(read df and produce result), creating a child dataset node; the source is read-only, "
-                    "network access is disabled, and resources are limited."
-                ),
-                example_prompts=(),
-                natural_language_enabled=False,
-                validator=_validate_code_execute,
-            )
-        )
-        # ``operation.multi_step`` is the natural-language entry point for a
-        # multi-step statistical workflow. The Agent composes which steps run
-        # over which columns; every step's statistical semantics are still
-        # validated and executed by the same server-owned validators the manual
-        # UI uses. A named preset is one accepted shape, not the only one.
-        self.register(
-            OperationDefinition(
-                operation_id="operation.multi_step",
-                operation_version="v1",
-                effect_level="mutation",
-                scope_requirements=("chain", "active_head"),
-                scope="dataset workflow",
-                risk_level="mutating",
-                confirmation_policy="required",
-                proposal_schema=workflow_proposal_schema(),
-                # The editable surface is the proposal's `changes` object, which
-                # is a composed step list OR a preset binding. Requiring the
-                # preset here contradicted the proposal schema and told an Agent
-                # that composing steps was illegal.
-                editable_schema=workflow_proposal_schema()["properties"]["changes"],
-                contract_owner="operation_registry",
-                vocabulary_builder=workflow_step_vocabulary,
-                executor_key="operation.multi_step",
-                reconciler_key="operation.multi_step",
-                diff_builder_key="workflow.diff.v1",
-                verification_builder_key="workflow.verification.v1",
-                ui_description=(
-                    "Compile and execute a multi-step statistical workflow with one "
-                    "confirmation and auditable per-step artifacts."
-                ),
-                example_prompts=(
-                    "Summarize every variable by year, then correlate them, then "
-                    "regress spending on the demographic shares.",
-                ),
-                natural_language_enabled=True,
-                validator=validate_workflow_operation,
-            )
-        )
-        # These identities describe the only operations a compiled workflow
-        # may use.  They are intentionally typed but not Agent-facing: the
-        # user confirms the parent workflow once, while the executor records
-        # each child step with the parent's authorization metadata.
-        for definition in _workflow_step_operation_definitions():
-            self.register(definition)
+    _accept_backend_bound_identity(schema, name)
+    _accept_server_known_fields(schema, name)
+    return schema
 
-    def register(self, definition: OperationDefinition) -> None:
-        key = (definition.operation_id, definition.operation_version)
-        if key in self._definitions:
-            raise ValueError(f"operation already registered: {definition.operation_id}")
-        self._definitions[key] = definition
 
-    def versions(self, operation_id: str) -> set[str]:
-        """The registered versions of one operation."""
-        return {version for registered, version in self._definitions if registered == operation_id}
-
-    def operation_ids(self) -> list[str]:
-        """Registered operation identities, for tool schemas and UI enums."""
-        return sorted({operation_id for operation_id, _version in self._definitions})
-
-    def capabilities(self) -> list[dict[str, Any]]:
-        """Return the public, JSON-safe capability registry projection."""
-
-        definitions = sorted(
-            self._definitions.values(),
-            key=lambda definition: (definition.operation_id, definition.operation_version),
-        )
-        return [
-            {
-                "operation_id": definition.operation_id,
-                "operation_version": definition.operation_version,
-                "effect_level": definition.effect_level,
-                "scope": definition.scope,
-                "scope_requirements": list(definition.scope_requirements),
-                "risk_level": definition.risk_level,
-                "risk_authorization_policy": definition.risk_authorization_policy,
-                "confirmation_policy": definition.confirmation_policy,
-                "proposal_schema": definition.proposal_schema,
-                "editable_schema": definition.editable_schema,
-                "executor": definition.executor_key,
-                "reconciler": definition.reconciler_key,
-                "diff_builder": definition.diff_builder_key,
-                "verification_builder": definition.verification_builder_key,
-                "ui_description": definition.ui_description,
-                "example_prompts": list(definition.example_prompts),
-                "natural_language_enabled": definition.natural_language_enabled,
-            }
-            for definition in definitions
-        ]
-
-    def natural_language_operation_ids(
-        self,
-        *,
-        scope_requirements: tuple[str, ...] = (),
-    ) -> list[str]:
-        required = set(scope_requirements)
-        return sorted(
-            definition.operation_id
-            for definition in self._definitions.values()
-            if definition.natural_language_enabled
-            and required.issubset(set(definition.scope_requirements))
-            and not is_workflow_step_only(definition)
-        )
-
-    def requires_risk_authorization(
-        self,
-        operation_id: str,
-        operation_version: str = "v1",
-    ) -> bool:
-        return self.require(operation_id, operation_version).requires_risk_authorization
+class OperationRegistry(WorkbenchOperationRegistry):
+    """Project one registered operation set for the conversation interface."""
 
     def boundary(self) -> dict[str, list[dict[str, str]]]:
         """Return registry-owned non-mutating and unavailable boundaries."""
@@ -641,7 +609,7 @@ class OperationRegistry:
                     "id": "operation.multi_step",
                     "label": "Run a multi-step statistical workflow",
                     "description": (
-                        "Compile the selected Raw data into nine typed steps under one "
+                        "Compile the selected data into typed steps under one "
                         "confirmation; the Agent cannot change statistical semantics."
                     ),
                 },
@@ -660,102 +628,26 @@ class OperationRegistry:
             ],
         }
 
-    def proposal_tool_schema(self) -> dict[str, Any]:
-        """Build one tool schema with an operation-specific ``oneOf`` union."""
+    def chain_tool_operation_ids(self) -> list[str]:
+        return sorted({name for name, info in self.language_operations(("chain",))
+                       if "active_head" in info.scope_requirements or name in EXPORTS})
 
-        base = deepcopy(self.require("model.rerun").proposal_schema)
-        base["properties"]["operation_id"] = {
-            "type": "string",
-            "enum": self.natural_language_operation_ids(
-                scope_requirements=("chain", "active_head")
-            ),
-        }
-        # The envelope must not impose one operation's shape on all of them.
-        # This base is copied from model.rerun for its common fields, but a
-        # JSON Schema `oneOf` is an AND with its parent: leaving model.rerun's
-        # `target` here demanded node_hash/forest_node_key from every operation
-        # and rejected `casts` as an unexpected property, making data.columns.cast
-        # unproposable. graph.fork only survived because its target happens to be
-        # a superset of model.rerun's — an accident, not a design.
-        # The oneOf branches below carry each operation's real shape.
-        for field in ("target", "preconditions", "changes"):
-            base["properties"][field] = {"type": "object"}
-        schemas: list[dict[str, Any]] = []
-        for definition in sorted(
-            self._definitions.values(),
-            key=lambda item: (item.operation_id, item.operation_version),
-        ):
-            if not definition.proposal_schema or not definition.natural_language_enabled:
+    def proposal_tool_schema(self, *, only: str | None = None) -> dict[str, Any]:
+        """Project the Tool union, or just the operation pinned by a server-owned request."""
+        allowed = self.natural_language_operation_ids(scope_requirements=("chain", "active_head"))
+        base = proposal_schema(
+            operation={"type": "string", "enum": allowed}, version={"type": "string"},
+            target={"type": "object"}, preconditions={"type": "object"}, changes={"type": "object"},
+        )
+        schemas = []
+        for key, info in sorted(self.declarations()):
+            if not info.natural_language_enabled or (only is not None and key[0] != only):
                 continue
-            schema = deepcopy(definition.proposal_schema)
-            schema["properties"]["operation_id"] = {
-                "type": "string",
-                "const": definition.operation_id,
-            }
-            if definition.operation_id == "model.rerun":
-                # A request selector, consumed when binding the canonical PlanDiff;
-                # the durable proposal still uses the source-resolved target.
-                schema["properties"]["target"]["properties"]["result_id"] = {
-                    "type": "string", "minLength": 1, "maxLength": 500,
-                    "description": "Optional exact source result for a clustered OLS Analysis Loop; invalid for other reruns.",
-                }
-                preconditions = schema["properties"]["preconditions"]
-                preconditions["required"] = ["active_head_run_id"]
-                preconditions["description"] = (
-                    "Supply active_head_run_id. The backend binds context_version, "
-                    "context_fingerprint and owner_resolution from the selected model node."
-                )
-            if definition.operation_id == "graph.fork":
-                # The source Agent entry is a backend-bound fact: requiring the
-                # model to invent it would turn a durable Chain leaf into an
-                # untrusted input. The persisted proposal remains validated by
-                # the full operation schema after canonicalization.
-                schema["properties"]["target"]["required"] = [
-                    field
-                    for field in schema["properties"]["target"].get("required", [])
-                    if field != "source_session_entry_id"
-                ]
-                schema["properties"]["target"]["description"] = (
-                    "The backend binds source_session_entry_id to the current Chain leaf."
-                )
-            if definition.operation_id == "data.columns.cast":
-                # Same precedent: the artifact behind a data node is a backend
-                # fact. A model naming it could aim a confirmed operation at
-                # data the user never selected, so don't ask it to.
-                schema["properties"]["target"]["required"] = [
-                    field
-                    for field in schema["properties"]["target"].get("required", [])
-                    if field != "artifact_id"
-                ]
-                schema["properties"]["target"]["description"] = (
-                    "Supply run_id, node_ref and casts. The backend binds artifact_id "
-                    "from the data node and computes the preview fingerprint."
-                )
-                # The preview fingerprint (and the context identity around it)
-                # is computed here from the real data during canonicalization.
-                # Demanding it from the model is asking it to invent a value we
-                # are about to overwrite — the live smoke showed exactly that
-                # failure mode on model.rerun.
-                schema["properties"]["preconditions"]["required"] = ["active_head_run_id"]
-                schema["properties"]["preconditions"]["description"] = (
-                    "Supply active_head_run_id. The backend binds context_version, "
-                    "context_fingerprint and owner_resolution from the data node."
-                )
-            _accept_backend_bound_identity(schema, definition.operation_id)
-            schemas.append(schema)
-        base["oneOf"] = schemas
+            definition = self._definitions[key]
+            if definition.proposal_schema:
+                schemas.append(_request_branch(definition))
+        base["oneOf"] = schemas or [False]
+        base["required"] = [field for field in base.get("required", [])
+                            if all(field in schema.get("required", []) for schema in schemas)]
         base["description"] = "A typed, confirmation-gated Workbench operation proposal."
         return base
-
-    def require(self, operation_id: str, operation_version: str = "v1") -> OperationDefinition:
-        try:
-            return self._definitions[(operation_id, operation_version)]
-        except KeyError as exc:
-            versions = sorted(version for name, version in self._definitions if name == operation_id)
-            raise UnknownOperationError(
-                f"operation is not registered: {operation_id}@{operation_version}; "
-                f"registered versions: {', '.join(versions[:8]) or 'none'}. "
-                "Use a registered version; do not change the operation to repair a version typo."
-            ) from exc
-
-

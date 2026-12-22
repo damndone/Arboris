@@ -1,3 +1,7 @@
+import {
+  clickButton, clickByTestId, expectButton, expectContent,
+  expectNoTestId, expectText, expectVisibleText, getByTestId,
+} from "../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +14,7 @@ import {
   canonicalEtsResult,
   canonicalOptionExecution,
   canonicalOptionRevision,
+  draftReceiptFixture,
 } from "./fixtures/canonicalMocks";
 import { provisionalContextSlice } from "./fixtures/provisionalContextSlice";
 
@@ -56,8 +61,8 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
         completion_ref: "a".repeat(64), artifact_validation_ref: "b".repeat(64), object_graph_ref: "c".repeat(64),
         assessment_ref: "d".repeat(64), output_bundle_ref: "e".repeat(64), attestation_ref: "f".repeat(64) } });
     render(<PlanComparisonWorkspace view={ready({ executionResults: { opt_custom: result } })} />);
-    expect(screen.getByTestId("notebook-surface")).toHaveAttribute("data-state", "success");
-    const summary = screen.getByTestId("notebook-execution-summary");
+    expect(getByTestId("notebook-surface")).toHaveAttribute("data-state", "success");
+    const summary = getByTestId("notebook-execution-summary");
     expect(summary).toHaveTextContent("capability dispatch completed");
     expect(summary).toHaveTextContent("receipt.custom");
     expect(summary).not.toHaveTextContent("output contract passed");
@@ -66,7 +71,7 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
   it("puts the current comparison first and retains earlier choices as collapsed history", () => {
     const old = canonicalOptionRevision();
     const current = { ...old, option_id: "current", batch_id: "batch_new", created_at: "2026-10-21T01:00:00Z" };
-    render(<PlanComparisonWorkspace view={ready({ options: [old, current] })} />);
+    render(<PlanComparisonWorkspace view={ready({ options: [old, current], currentBatchId: "batch_new" })} />);
     expect(screen.getByRole("heading", { name: "Compare analysis plans" })).toBeInTheDocument();
     const batches = screen.getAllByTestId(/^notebook-option-batch-/);
     expect(batches[0]).toHaveAttribute("open");
@@ -77,10 +82,8 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
 
   it("loading: says the context is being compiled and shows no options", () => {
     render(<PlanComparisonWorkspace view={{ status: "loading" }} />);
-    expect(screen.getByTestId("notebook-loading")).toHaveTextContent(
-      "Compiling the bounded notebook context…",
-    );
-    expect(screen.queryByTestId("notebook-option-list")).toBeNull();
+    expectContent("notebook-loading", "Compiling the bounded notebook context…");
+    expectNoTestId("notebook-option-list");
   });
 
   it("makes the user-selected Plan or Action mode explicit", () => {
@@ -92,21 +95,21 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    expect(screen.getByTestId("notebook-mode-plan")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("notebook-mode-action")).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(screen.getByTestId("notebook-mode-action"));
+    expect(getByTestId("notebook-mode-plan")).toHaveAttribute("aria-pressed", "true");
+    expect(getByTestId("notebook-mode-action")).toHaveAttribute("aria-pressed", "false");
+    clickByTestId("notebook-mode-action");
     expect(onInteractionModeChange).toHaveBeenCalledWith("action");
     expect(screen.getByRole("table", { name: "Analysis plan comparison" })).toBeInTheDocument();
-    expect(screen.getByText("Compiled source context")).toBeInTheDocument();
+    expectText("Compiled source context");
   });
 
   it("uses one-Draft, non-executing language in Action mode", () => {
     render(<PlanComparisonWorkspace view={ready()} interactionMode="action" />);
 
-    expect(screen.getByTestId("notebook-mode-action")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("What should Workbench do?")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Check and prepare Draft" })).toBeInTheDocument();
-    expect(screen.getByText(/Nothing runs until you confirm/)).toBeInTheDocument();
+    expect(getByTestId("notebook-mode-action")).toHaveAttribute("aria-pressed", "true");
+    expectText("What should Workbench do?");
+    expectButton("Check and prepare Draft");
+    expectText(/Nothing runs until you confirm/);
     expect(screen.queryByRole("table", { name: "Analysis plan comparison" })).toBeNull();
   });
 
@@ -119,20 +122,12 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
         onCancelPlanning={onCancelPlanning}
       />,
     );
-    expect(screen.getByTestId("notebook-loading")).toHaveTextContent(
-      "Planning analysis options with the agent…",
-    );
-    expect(screen.getByTestId("notebook-planning-progress")).toHaveTextContent(
-      "Validating evidence-bound options",
-    );
-    expect(screen.getByTestId("notebook-planning-progress")).toHaveTextContent(
-      "How the plan is being formed",
-    );
+    expectContent("notebook-loading", "Planning analysis options with the agent…");
+    expectContent("notebook-planning-progress", "Validating evidence-bound options");
+    expectContent("notebook-planning-progress", "How the plan is being formed");
     act(() => vi.advanceTimersByTime(5_000));
-    expect(screen.getByTestId("notebook-planning-elapsed")).toHaveTextContent(
-      "Elapsed 5s",
-    );
-    fireEvent.click(screen.getByTestId("notebook-cancel-planning"));
+    expectContent("notebook-planning-elapsed", "Elapsed 5s");
+    clickByTestId("notebook-cancel-planning");
     expect(onCancelPlanning).toHaveBeenCalledOnce();
     vi.useRealTimers();
   });
@@ -149,10 +144,8 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
     act(() => vi.advanceTimersByTime(68_000));
     // The number that was missing at 68s: the reader could not tell a request
     // still inside its budget from one that had hung.
-    expect(screen.getByTestId("notebook-planning-elapsed")).toHaveTextContent(
-      "Elapsed 68s / 180s",
-    );
-    expect(screen.getByTestId("notebook-planning-progress")).not.toHaveAttribute(
+    expectContent("notebook-planning-elapsed", "Elapsed 68s / 180s");
+    expect(getByTestId("notebook-planning-progress")).not.toHaveAttribute(
       "data-overdue",
       "true",
     );
@@ -169,13 +162,11 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
     );
 
     act(() => vi.advanceTimersByTime(181_000));
-    expect(screen.getByTestId("notebook-planning-progress")).toHaveAttribute(
+    expect(getByTestId("notebook-planning-progress")).toHaveAttribute(
       "data-overdue",
       "true",
     );
-    expect(screen.getByTestId("notebook-planning-elapsed")).toHaveTextContent(
-      "the server is ending it",
-    );
+    expectContent("notebook-planning-elapsed", "the server is ending it");
     vi.useRealTimers();
   });
 
@@ -191,9 +182,7 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
     );
 
     act(() => vi.advanceTimersByTime(150_000));
-    expect(screen.getByTestId("notebook-planning-elapsed")).toHaveTextContent(
-      "Elapsed 150s / 180s",
-    );
+    expectContent("notebook-planning-elapsed", "Elapsed 150s / 180s");
 
     // The request outlives this component; the counter must too. Anchored to
     // mount time it restarted at 0s here, reporting a nearly spent budget as
@@ -207,11 +196,9 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    expect(screen.getByTestId("notebook-planning-elapsed")).toHaveTextContent(
-      "Elapsed 150s / 180s",
-    );
+    expectContent("notebook-planning-elapsed", "Elapsed 150s / 180s");
     act(() => vi.advanceTimersByTime(31_000));
-    expect(screen.getByTestId("notebook-planning-progress")).toHaveAttribute(
+    expect(getByTestId("notebook-planning-progress")).toHaveAttribute(
       "data-overdue",
       "true",
     );
@@ -223,10 +210,8 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
     render(<PlanComparisonWorkspace view={{ status: "loading", phase: "planning" }} />);
 
     act(() => vi.advanceTimersByTime(5_000));
-    expect(screen.getByTestId("notebook-planning-elapsed")).toHaveTextContent(
-      "Elapsed 5s",
-    );
-    expect(screen.getByTestId("notebook-planning-elapsed")).not.toHaveTextContent("/");
+    expectContent("notebook-planning-elapsed", "Elapsed 5s");
+    expect(getByTestId("notebook-planning-elapsed")).not.toHaveTextContent("/");
     vi.useRealTimers();
   });
 
@@ -242,12 +227,12 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
         }}
       />,
     );
-    const error = screen.getByTestId("notebook-error");
+    const error = getByTestId("notebook-error");
     expect(error).toHaveTextContent("TOOL_OUTPUT_BUDGET_EXCEEDED");
     expect(error).toHaveTextContent(
       "artifacts_index projection exceeded the 8192-character tool budget",
     );
-    expect(screen.queryByTestId("notebook-success")).toBeNull();
+    expectNoTestId("notebook-success");
   });
 
   it("materialization failure exposes an explicit recovery action without success state", () => {
@@ -265,12 +250,10 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    expect(screen.getByTestId("notebook-replan-options")).toHaveTextContent(
-      "Replan with current evidence",
-    );
-    fireEvent.click(screen.getByTestId("notebook-replan-options"));
+    expectContent("notebook-replan-options", "Replan with current evidence");
+    clickByTestId("notebook-replan-options");
     expect(onReplan).toHaveBeenCalledOnce();
-    expect(screen.queryByTestId("notebook-success")).toBeNull();
+    expectNoTestId("notebook-success");
   });
 
   it("planning timeout remains explicitly retryable", () => {
@@ -288,7 +271,7 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId("notebook-replan-options"));
+    clickByTestId("notebook-replan-options");
     expect(onReplan).toHaveBeenCalledOnce();
   });
 
@@ -309,8 +292,8 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry planning" }));
-    fireEvent.click(screen.getByRole("button", { name: "Exit planning" }));
+    clickButton("Retry planning");
+    clickButton("Exit planning");
 
     expect(onReplan).toHaveBeenCalledOnce();
     expect(onExitPlanning).toHaveBeenCalledOnce();
@@ -331,8 +314,8 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry planning" }));
-    fireEvent.click(screen.getByRole("button", { name: "Exit planning" }));
+    clickButton("Retry planning");
+    clickButton("Exit planning");
 
     expect(onReplan).toHaveBeenCalledOnce();
     expect(onExitPlanning).toHaveBeenCalledOnce();
@@ -340,9 +323,7 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
 
   it("empty: says no options were proposed rather than rendering an empty list", () => {
     render(<PlanComparisonWorkspace view={ready({ options: [] })} />);
-    expect(screen.getByTestId("notebook-empty")).toHaveTextContent(
-      "No analysis options for this context yet",
-    );
+    expectContent("notebook-empty", "No analysis options for this context yet");
   });
 
   it("pending: an executing option shows as running, never as a result", () => {
@@ -354,10 +335,8 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
         })}
       />,
     );
-    expect(screen.getByTestId("notebook-pending")).toHaveTextContent(
-      "Executing opt_7f3a1c rev 2 as run-9ab — no result yet",
-    );
-    expect(screen.queryByTestId("notebook-success")).toBeNull();
+    expectContent("notebook-pending", "Executing opt_7f3a1c rev 2 as run-9ab — no result yet");
+    expectNoTestId("notebook-success");
   });
 
   it("confirmation: shows the plan diff and required artifacts before anything runs", () => {
@@ -382,20 +361,18 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    const confirmation = screen.getByTestId("notebook-confirmation");
+    const confirmation = getByTestId("notebook-confirmation");
     expect(confirmation).toHaveTextContent(
       "model_type: time_series.arma_garch → time_series.ets",
     );
     expect(confirmation).toHaveTextContent("damped_trend: (unset) → true");
     expect(confirmation).toHaveTextContent("ets_1 · model_result · required");
-    expect(screen.getByTestId("confirmation-pins")).toHaveTextContent(
-      "opt_7f3a1c rev 2 · prop_51de90 rev 1",
-    );
-    expect(screen.getByTestId("confirmation-confirm")).toHaveTextContent("Confirm");
-    expect(screen.queryByTestId("notebook-success")).toBeNull();
-    const card = screen.getByTestId(`option-card-${selected.option_id}`);
-    expect(card.nextElementSibling).toBe(screen.getByTestId("notebook-confirmation-slot"));
-    expect(screen.getByTestId("notebook-confirmation-slot")).toHaveFocus();
+    expectContent("confirmation-pins", "opt_7f3a1c rev 2 · prop_51de90 rev 1");
+    expectContent("confirmation-confirm", "Confirm");
+    expectNoTestId("notebook-success");
+    const card = getByTestId(`option-card-${selected.option_id}`);
+    expect(card.nextElementSibling).toBe(getByTestId("notebook-confirmation-slot"));
+    expect(getByTestId("notebook-confirmation-slot")).toHaveFocus();
   });
 
   it("success: renders the executed result exactly as the ETS packet states it", () => {
@@ -409,7 +386,7 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    const success = screen.getByTestId("notebook-success");
+    const success = getByTestId("notebook-success");
     expect(success).toHaveTextContent("ETS(A,Ad,N)");
     expect(success).toHaveTextContent("VIXCLS");
     expect(success).toHaveTextContent("n_obs 2610");
@@ -420,9 +397,10 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
     expect(success).toHaveTextContent("run-9ab");
   });
 
-  it("labels a composed workflow as sibling branches instead of an unassigned run", () => {
+  it.each([1, 2])("opens each saved result in a %i-branch workflow without assuming an active head", (count) => {
     render(
       <PlanComparisonWorkspace
+        projectRoot="/project"
         view={ready({
           executionResults: {
             opt_workflow: {
@@ -445,8 +423,8 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
                 branch_runs: [
                   { branch_id: "baseline", run_id: "run_1", artifact_ids: ["model_result"] },
                   { branch_id: "extended", run_id: "run_2", artifact_ids: ["model_result"] },
-                ],
-                post_estimation_artifact_ids: ["joint_f"],
+                ].slice(0, count),
+                post_estimation_artifact_ids: count === 2 ? ["joint_f"] : [],
               },
             },
           },
@@ -454,23 +432,26 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    expect(screen.getByTestId("notebook-execution-summary")).toHaveTextContent(
-      "2 model branches",
-    );
-    expect(screen.getByTestId("notebook-execution-summary")).toHaveTextContent(
-      "no single active head",
-    );
-    expect(screen.getByTestId("notebook-execution-summary")).toHaveTextContent(
-      "1 analysis artifact",
-    );
-    expect(screen.getByTestId("notebook-execution-summary")).not.toHaveTextContent(
-      "run unassigned",
-    );
+    const summary = getByTestId("notebook-execution-summary");
+    expect(summary).not.toHaveTextContent("run unassigned");
+    expect(summary).not.toHaveTextContent("0 analysis artifacts");
+    if (count === 2) {
+      expect(summary).toHaveTextContent("2 model branches");
+      expect(summary).toHaveTextContent("no single active head");
+      expect(summary).toHaveTextContent("1 analysis artifact");
+    } else {
+      expectVisibleText(/1 model branch$/);
+    }
+    const links = screen.getAllByRole("link", {name: /Open saved result/});
+    expect(links).toHaveLength(count);
+    links.forEach((link, i) => expect(link).toHaveAttribute("href",
+      `/runs/run_${i + 1}?project_root=%2Fproject&tab=overview`));
   });
 
   it("shows a failed workflow root cause exactly once without raw exception prose", () => {
     render(
       <PlanComparisonWorkspace
+        projectRoot="/project"
         view={ready({
           executionResults: {
             opt_hurdle_failure: {
@@ -498,7 +479,7 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
                 workflow_id: "workflow_hurdle_failure",
                 plan_fingerprint: "plan_failure",
                 status: "failed",
-                branch_runs: [],
+                branch_runs: [{ branch_id: "partial", run_id: "run_1", artifact_ids: ["model_result"] }],
                 post_estimation_artifact_ids: [],
                 failed_steps: [
                   {
@@ -515,12 +496,13 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    const summary = screen.getByTestId("notebook-execution-summary");
+    const summary = getByTestId("notebook-execution-summary");
     expect(summary).toHaveTextContent(
       "glm.hurdle_negative_binomial · GLM_NONCONVERGENCE",
     );
     expect(summary.textContent?.match(/GLM_NONCONVERGENCE/g)).toHaveLength(1);
     expect(summary).not.toHaveTextContent("zero gate optimizer");
+    expect(screen.queryByRole("link", {name: /Open saved result/})).toBeNull();
   });
 
   it("renders a bounded model-neutral execution summary for non-ETS results", () => {
@@ -555,7 +537,7 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    const summary = screen.getByTestId("notebook-execution-summary");
+    const summary = getByTestId("notebook-execution-summary");
     expect(summary).toHaveTextContent("run-arma-1");
     expect(summary).toHaveTextContent("output contract passed");
     expect(summary).toHaveTextContent("2 additional artifact notes omitted");
@@ -587,13 +569,9 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
 
-    expect(screen.queryByTestId("notebook-success")).toBeNull();
-    expect(screen.getByTestId("notebook-contract-failure")).toHaveTextContent(
-      "execution succeeded · output contract failed — this is not a result",
-    );
-    expect(screen.getByTestId("notebook-contract-failure")).toHaveTextContent(
-      "ets_1 · observed 0 · ARTIFACT_MISSING",
-    );
+    expectNoTestId("notebook-success");
+    expectContent("notebook-contract-failure", "execution succeeded · output contract failed — this is not a result");
+    expectContent("notebook-contract-failure", "ets_1 · observed 0 · ARTIFACT_MISSING");
   });
 });
 
@@ -614,7 +592,7 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
     );
     expect(screen.getAllByTestId(/^option-card-/)).toHaveLength(4);
     expect(screen.getAllByTestId(/^notebook-option-batch-/)).toHaveLength(2);
-    expect(screen.queryByTestId("notebook-option-overflow")).toBeNull();
+    expectNoTestId("notebook-option-overflow");
   });
 
   it("collapses an older stale-only batch while keeping the latest actionable batch open", () => {
@@ -636,18 +614,15 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
               freshness_status: "fresh",
             },
           ],
+          currentBatchId: "batch_current",
         })}
       />,
     );
 
-    expect(screen.getByTestId("notebook-option-batch-batch_old")).not.toHaveAttribute("open");
-    expect(screen.getByTestId("notebook-option-batch-batch_old")).toHaveTextContent(
-      "Previous option batch",
-    );
-    expect(screen.getByTestId("notebook-option-batch-batch_current")).toHaveAttribute("open");
-    expect(screen.getByTestId("notebook-option-batch-batch_current")).toHaveTextContent(
-      "Current option batch",
-    );
+    expect(getByTestId("notebook-option-batch-batch_old")).not.toHaveAttribute("open");
+    expectContent("notebook-option-batch-batch_old", "Previous option batch");
+    expect(getByTestId("notebook-option-batch-batch_current")).toHaveAttribute("open");
+    expectContent("notebook-option-batch-batch_current", "Current option batch");
   });
 
   it("orders batches by generation time and labels only the newest batch as current", () => {
@@ -678,6 +653,7 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
               freshness_status: "stale",
             },
           ],
+          currentBatchId: "batch_new",
         })}
       />,
     );
@@ -689,30 +665,62 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
       "notebook-option-batch-batch_old",
     ]);
     expect(screen.getAllByText("Current option batch")).toHaveLength(1);
-    expect(screen.getByTestId("notebook-option-batch-batch_old")).toHaveTextContent(
-      "Previous option batch",
+    expectContent("notebook-option-batch-batch_old", "Previous option batch");
+    expectContent("notebook-option-batch-batch_middle", "Previous option batch");
+    expectContent("notebook-option-batch-batch_new", "Current option batch");
+  });
+
+  it("labels the batch the server reports as current, even when another was created later", () => {
+    const base = canonicalOptionRevision();
+    render(
+      <PlanComparisonWorkspace
+        view={ready({
+          options: [
+            { ...base, option_id: "opt_server", batch_id: "batch_server", created_at: "2026-07-22T10:00:00+00:00" },
+            { ...base, option_id: "opt_later", batch_id: "batch_later", created_at: "2026-07-22T12:00:00+00:00" },
+          ],
+          currentBatchId: "batch_server",
+        })}
+      />,
     );
-    expect(screen.getByTestId("notebook-option-batch-batch_middle")).toHaveTextContent(
-      "Previous option batch",
+
+    const batches = screen.getAllByTestId(/^notebook-option-batch-/);
+    expect(batches.map((batch) => batch.dataset.testid)).toEqual([
+      "notebook-option-batch-batch_server",
+      "notebook-option-batch-batch_later",
+    ]);
+    expect(batches[0]).toHaveAttribute("open");
+    expect(batches[0]).toHaveTextContent("Current option batch");
+    expect(batches[1]).not.toHaveAttribute("open");
+    expect(batches[1]).toHaveTextContent("Previous option batch");
+  });
+
+  it("calls no batch current when the server reports none", () => {
+    const base = canonicalOptionRevision();
+    render(
+      <PlanComparisonWorkspace
+        view={ready({
+          options: [{ ...base, option_id: "opt_a", batch_id: "batch_a" }],
+          currentBatchId: null,
+        })}
+      />,
     );
-    expect(screen.getByTestId("notebook-option-batch-batch_new")).toHaveTextContent(
-      "Current option batch",
-    );
+
+    expect(screen.queryByText("Current option batch")).toBeNull();
+    expect(getByTestId("notebook-option-batch-batch_a")).not.toHaveAttribute("open");
   });
 
   it("keeps replan out of the header because the goal composer owns it", () => {
     const onReplan = vi.fn();
     render(<PlanComparisonWorkspace view={ready()} onReplan={onReplan} />);
 
-    expect(screen.queryByTestId("notebook-replan-options")).toBeNull();
+    expectNoTestId("notebook-replan-options");
     expect(onReplan).not.toHaveBeenCalled();
   });
 
   it("always keeps the context slice visible next to the options", () => {
     render(<PlanComparisonWorkspace view={ready()} />);
-    expect(screen.getByTestId("context-omission-artifact_summaries")).toHaveTextContent(
-      "5 of 59 included",
-    );
+    expectContent("context-omission-artifact_summaries", "5 of 59 included");
   });
 
   it("opens a materialized Draft inside the project Graph with Notebook context", () => {
@@ -720,27 +728,13 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
       <PlanComparisonWorkspace
         projectRoot="/tmp/project"
         view={ready({
-          materialization: {
-            contract_version: "1.0",
+          materialization: draftReceiptFixture({
             materialization_id: "mat_1",
-            option_id: "opt_7f3a1c",
-            option_revision: 2,
-            proposal_id: "prop_51de90",
-            proposal_revision: 1,
             freshness_dependency_fingerprint: "fresh1:x",
-            generation_context_id: "ctx_1",
             draft_id: "draft_genesis",
             draft_hash: "sha256:draft",
-            draft_execution_mode: "genesis",
-            source_run_id: null,
-            source_model_node_id: null,
-            source_op_node_id: null,
-            source_node_hash: null,
-            source_forest_node_key: null,
-            source_context_fingerprint: null,
             dataset_upload_sha256: "a".repeat(64),
-            run_family_id: "family_1",
-          },
+          }),
         })}
       />,
     );
@@ -759,15 +753,9 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
       <PlanComparisonWorkspace
         projectRoot="/tmp/project"
         view={ready({
-          materialization: {
-            contract_version: "1.0",
+          materialization: draftReceiptFixture({
             materialization_id: "mat_2",
-            option_id: "opt_7f3a1c",
-            option_revision: 2,
-            proposal_id: "prop_51de90",
-            proposal_revision: 1,
             freshness_dependency_fingerprint: "fresh1:x",
-            generation_context_id: "ctx_1",
             draft_id: "draft_rerun",
             draft_hash: "sha256:draft",
             draft_execution_mode: "rerun_child",
@@ -778,8 +766,7 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
             source_forest_node_key: "hash_1::model:1",
             source_context_fingerprint: "nocv1:source",
             dataset_upload_sha256: null,
-            run_family_id: "family_1",
-          },
+          }),
         })}
       />,
     );
@@ -804,9 +791,7 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
         onSelectionSaveNote={onSaveNote}
       />,
     );
-    expect(screen.getByTestId("notebook-selection-actions")).toHaveTextContent(
-      "structure at lag 12",
-    );
+    expectContent("notebook-selection-actions", "structure at lag 12");
   });
 
   it("captures a browser selection from a narrative entry with a typed source ref", () => {
@@ -817,7 +802,7 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
     } as unknown as Selection);
 
     render(<PlanComparisonWorkspace view={ready()} onTextSelection={onTextSelection} />);
-    const narrative = screen.getByTestId("narrative-nar_2");
+    const narrative = getByTestId("narrative-nar_2");
     narrative.appendChild(document.createTextNode("structure at lag 12"));
     fireEvent.mouseUp(narrative);
 

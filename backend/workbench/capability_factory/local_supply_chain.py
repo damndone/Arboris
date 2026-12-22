@@ -194,6 +194,7 @@ class LocalSupplyChainScanner:
             )
         if not isinstance(preparation, DependencyPreparation) or preparation.quarantine_build is None:
             raise LocalSupplyChainScannerError("scanner requires a sealed quarantine build")
+        service.require_quarantine(preparation)
         build = preparation.quarantine_build
         response = self._run(build, preparation.lock)
         reports = self._reports_from_response(response=response, build=build)

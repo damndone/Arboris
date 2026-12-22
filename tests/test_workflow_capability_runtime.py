@@ -8,7 +8,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from tests.operation_request_fixtures import write_fixture
 from tests.test_data_column_cast import _source_project
+from tests.workflow_fixtures import workflow_step
 from workbench.agent.workflow import WorkflowExecutionError, compile_workflow
 from workbench.agent.workflow_runtime import (
     build_workflow_step_executor,
@@ -65,30 +67,38 @@ def _compile(project, run_id: str, artifact_id: str, frame: pd.DataFrame, steps:
     )
 
 
+def _execute_correlation(tmp_path):
+    frame = _frame()
+    project, run_id, artifact_id = _source_project(tmp_path, frame)
+    step = workflow_step("correlation", "test.correlations", {
+        "input_mode": "frame", "column_bindings": {"columns": ["x", "y"]}, "options": {},
+    })
+    draft = _compile(project, run_id, artifact_id, frame, [step])
+    return project, run_id, build_workflow_step_executor(project, draft)(draft.steps[0], {})
+
+
+def _mice_draft(tmp_path, *, estimate):
+    frame = _frame()
+    frame.loc[3, "x"] = None
+    frame.loc[11, "z"] = None
+    project, run_id, artifact_id = _source_project(tmp_path, frame)
+    steps = [workflow_step("prepare", "imputation.mice", {
+        "input_mode": "frame", "column_bindings": {"columns": ["x", "z"]},
+        "options": {"random_seed": 19, "max_iter": 3},
+    })]
+    if estimate:
+        steps.append(workflow_step("estimate", "model.auto", {
+            "input_mode": "frame", "column_bindings": {"outcome": "y", "features": ["x"]},
+            "options": {}, "source": {"from_step": "prepare", "output": "produced_dataset"},
+        }))
+    draft = _compile(project, run_id, artifact_id, frame, steps)
+    return project, run_id, draft, build_workflow_step_executor(project, draft)
+
+
 def test_generic_analysis_is_persisted_and_projected_with_replay_evidence(tmp_path) -> None:
     """One generic analysis step remains visible after the workflow returns."""
 
-    frame = _frame()
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    draft = _compile(
-        project,
-        run_id,
-        artifact_id,
-        frame,
-        [
-            {
-                "step_id": "correlation",
-                "operation_id": "test.correlations",
-                "spec": {
-                    "input_mode": "frame",
-                    "column_bindings": {"columns": ["x", "y"]},
-                    "options": {},
-                },
-            }
-        ],
-    )
-
-    result = build_workflow_step_executor(project, draft)(draft.steps[0], {})
+    project, run_id, result = _execute_correlation(tmp_path)
 
     assert len(result.artifact_ids) == 1
     artifact_id = result.artifact_ids[0]
@@ -109,39 +119,7 @@ def test_generic_analysis_is_persisted_and_projected_with_replay_evidence(tmp_pa
 def test_generic_dataset_output_is_resolvable_and_role_checked(tmp_path) -> None:
     """A prepared dataset can feed a model, and its role survives persistence."""
 
-    frame = _frame()
-    frame.loc[3, "x"] = None
-    frame.loc[11, "z"] = None
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    draft = _compile(
-        project,
-        run_id,
-        artifact_id,
-        frame,
-        [
-            {
-                "step_id": "prepare",
-                "operation_id": "imputation.mice",
-                "spec": {
-                    "input_mode": "frame",
-                    "column_bindings": {"columns": ["x", "z"]},
-                    "options": {"random_seed": 19, "max_iter": 3},
-                },
-            },
-            {
-                "step_id": "estimate",
-                "operation_id": "model.auto",
-                "spec": {
-                    "input_mode": "frame",
-                    "column_bindings": {"outcome": "y", "features": ["x"]},
-                    "options": {},
-                    "source": {"from_step": "prepare", "output": "produced_dataset"},
-                },
-            },
-        ],
-    )
-    execute = build_workflow_step_executor(project, draft)
-
+    project, run_id, draft, execute = _mice_draft(tmp_path, estimate=True)
     prepared = execute(draft.steps[0], {})
     estimated = execute(draft.steps[1], {"prepare": prepared})
 
@@ -154,37 +132,70 @@ def test_generic_dataset_output_is_resolvable_and_role_checked(tmp_path) -> None
     assert projected[0]["source_sha256"] == binding["content_sha256"]
 
 
+def test_dataset_streams_on_retry_and_registers_its_metadata_atomically(tmp_path, monkeypatch):
+    project, run_id, draft, execute = _mice_draft(tmp_path, estimate=False)
+    write = pd.DataFrame.to_csv
+    destinations = []
+
+    def record(frame, *args, **options):
+        destinations.append(bool(args and hasattr(args[0], "write")))
+        return write(frame, *args, **options)
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", record)
+    result = execute(draft.steps[0], {})
+    assert execute(draft.steps[0], {}).payload == result.payload
+    index = project / "runs" / run_id / "artifacts_index.json"
+    saved = json.loads(index.read_bytes())
+    saved["artifacts"] = [r for r in saved["artifacts"] if r["artifact_id"] != result.artifact_ids[0]]
+    next(r for r in saved["artifacts"] if r["artifact_id"] == result.artifact_ids[1])["artifact_id"] = "another"
+    write_fixture(index, saved)
+    with pytest.raises(WorkflowExecutionError):
+        execute(draft.steps[0], {})
+    assert json.loads(index.read_bytes()) == saved, "Never register a dataset before its companion passes validation"
+    assert len(destinations) == 3 and all(destinations), "Stream CSV to a file or digest on every publication"
+
+
+@pytest.mark.parametrize("damage", ["file", "digest", "inputs", "recipe"])
+def test_completed_table_must_retain_its_registered_companion(tmp_path, damage):
+    from workbench.artifacts import artifact_index_transaction, sha256_file
+    from workbench.services.workflow import WorkflowExecutor
+
+    if damage == "recipe":
+        frame = _frame()
+        project, run, table = _source_project(tmp_path, frame)
+        draft = _compile(project, run, table, frame, [workflow_step("compute", "statistical.derive_numeric", {
+            "recipes": [{"operator": "multiply", "input_columns": ["x", "z"], "output_name": "xz"}]})])
+        execute = build_workflow_step_executor(project, draft)
+    else:
+        project, run, draft, execute = _mice_draft(tmp_path, estimate=False)
+    executor = WorkflowExecutor(project)
+    state = executor.execute(draft, execute)
+    assert state.status == "completed" and executor.execute(draft, execute) == state
+    _, key = next(iter(state.steps.values())).artifact_ids
+    owner = project / "runs" / run
+    with artifact_index_transaction(owner) as index:
+        entry = next(row for row in index["artifacts"] if row["artifact_id"] == key)
+        if damage == "inputs":
+            entry["inputs"] = []
+        else:
+            path = owner / entry["path"]
+            path.write_bytes(path.read_bytes() + b" ")
+            if damage == "digest":
+                entry["sha256"] = sha256_file(path)
+    with pytest.raises(WorkflowExecutionError, match="dataset"):
+        executor.execute(draft, execute)
+
+
 def test_generic_dataset_schema_cannot_be_overwritten_after_replay(tmp_path) -> None:
     """A replay must refuse a changed server-owned dataset schema."""
 
-    frame = _frame()
-    frame.loc[3, "x"] = None
-    frame.loc[11, "z"] = None
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    draft = _compile(
-        project,
-        run_id,
-        artifact_id,
-        frame,
-        [
-            {
-                "step_id": "prepare",
-                "operation_id": "imputation.mice",
-                "spec": {
-                    "input_mode": "frame",
-                    "column_bindings": {"columns": ["x", "z"]},
-                    "options": {"random_seed": 19, "max_iter": 3},
-                },
-            }
-        ],
-    )
-    execute = build_workflow_step_executor(project, draft)
+    project, run_id, draft, execute = _mice_draft(tmp_path, estimate=False)
     execute(draft.steps[0], {})
 
     schema_path = next((project / "runs" / run_id).rglob("*.schema.json"))
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     schema["dtypes"]["x"] = "tampered"
-    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    write_fixture(schema_path, schema, encoding="utf-8")
 
     with pytest.raises(WorkflowExecutionError, match="schema path is occupied"):
         execute(draft.steps[0], {})
@@ -201,15 +212,11 @@ def test_generic_capability_failure_is_not_committed(tmp_path) -> None:
         artifact_id,
         frame,
         [
-            {
-                "step_id": "bad_resample",
-                "operation_id": "resample.smote",
-                "spec": {
-                    "input_mode": "frame",
-                    "column_bindings": {"outcome": "y", "features": ["x"]},
-                    "options": {"random_seed": 19},
-                },
-            }
+            workflow_step("bad_resample", "resample.smote", {
+                "input_mode": "frame",
+                "column_bindings": {"outcome": "y", "features": ["x"]},
+                "options": {"random_seed": 19},
+            })
         ],
     )
 
@@ -234,7 +241,7 @@ def test_registered_post_estimation_artifact_is_not_silently_dropped(tmp_path) -
             "step": "broken",
         }
     )
-    index_path.write_text(json.dumps(index), encoding="utf-8")
+    write_fixture(index_path, index, encoding="utf-8")
 
     with pytest.raises(WorkflowExecutionError, match="registered post-estimation artifact"):
         collect_post_estimation_results(project, run_id)
@@ -248,7 +255,7 @@ def test_registered_post_estimation_record_must_be_an_object(tmp_path) -> None:
     index_path = project / "runs" / run_id / "artifacts_index.json"
     index = json.loads(index_path.read_text(encoding="utf-8"))
     index["artifacts"].append("not-an-artifact-record")
-    index_path.write_text(json.dumps(index), encoding="utf-8")
+    write_fixture(index_path, index, encoding="utf-8")
 
     with pytest.raises(WorkflowExecutionError, match="record must be an object"):
         collect_post_estimation_results(project, run_id)
@@ -270,26 +277,7 @@ def test_post_estimation_projection_rejects_a_malformed_artifact_index(
 def test_post_estimation_projection_rejects_a_changed_registered_file(tmp_path) -> None:
     """A registered result cannot be projected after its file fingerprint changes."""
 
-    frame = _frame()
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    draft = _compile(
-        project,
-        run_id,
-        artifact_id,
-        frame,
-        [
-            {
-                "step_id": "correlation",
-                "operation_id": "test.correlations",
-                "spec": {
-                    "input_mode": "frame",
-                    "column_bindings": {"columns": ["x", "y"]},
-                    "options": {},
-                },
-            }
-        ],
-    )
-    result = build_workflow_step_executor(project, draft)(draft.steps[0], {})
+    project, run_id, result = _execute_correlation(tmp_path)
     index_path = project / "runs" / run_id / "artifacts_index.json"
     index = json.loads(index_path.read_text(encoding="utf-8"))
     record = next(item for item in index["artifacts"] if item["artifact_id"] == result.artifact_ids[0])
@@ -305,7 +293,7 @@ def test_post_estimation_projection_refuses_to_silently_truncate(
     tmp_path: Path,
 ) -> None:
     """A bounded projection reports overflow instead of hiding later evidence."""
-    from workbench.agent.workflow_runtime_parts import projection
+    from workbench.services import research_history as projection
 
     records = [
         {"artifact_id": "first", "artifact_type": "post_estimation"},
@@ -313,11 +301,11 @@ def test_post_estimation_projection_refuses_to_silently_truncate(
     ]
     run_dir = tmp_path / "runs" / "source"
     run_dir.mkdir(parents=True)
-    (run_dir / "artifacts_index.json").write_text(json.dumps({"artifacts": records}), encoding="utf-8")
+    write_fixture(run_dir / "artifacts_index.json", {"artifacts": records}, encoding="utf-8")
     monkeypatch.setattr(
         projection,
         "_read_post_estimation_entry",
-        lambda _run_dir, record, *, native_operation: {
+        lambda _run_dir, record, *, native_operation, lookup: {
             "artifact_id": record["artifact_id"],
             "run_id": "run",
             "model_run_id": "",

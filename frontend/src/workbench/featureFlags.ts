@@ -1,3 +1,11 @@
+import { createContext, useContext } from "react";
+
+export const AgentAvailability = createContext(true);
+
+export function useAgentEnabled() {
+  return useContext(AgentAvailability);
+}
+
 type WorkbenchImportMeta = ImportMeta & {
   env?: Record<string, string | boolean | undefined>;
 };

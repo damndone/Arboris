@@ -31,6 +31,7 @@ class SourceStage:
             config,
             sheet_name,
             transpose,
+            expected_upload_sha=ctx.artifacts.get("_upload_hash") or None,
         )
         env.step("ingestion", "complete", f"Ingested {len(frames)} file(s)")
 

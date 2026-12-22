@@ -21,9 +21,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..artifacts import read_json
+from ..services.server_run_artifacts import read_saved_run_inputs
 from .node_index import NODE_INDEX_FILENAME
-from .run_inputs import RUN_INPUTS_FILENAME
 
 
 @dataclass(frozen=True)
@@ -46,18 +45,15 @@ def _scan_runs(runs_dir: Path) -> dict[str, FamilyMember]:
     """Read every run dir's lineage metadata. Unreadable/legacy runs degrade to an
     opaque root (rerun_of=None, legacy=True) rather than raising."""
     members: dict[str, FamilyMember] = {}
-    if not runs_dir.is_dir():
+    if runs_dir.is_symlink() or not runs_dir.is_dir():
         return members
     for entry in sorted(runs_dir.iterdir()):
-        if not entry.is_dir():
+        if entry.is_symlink() or not entry.is_dir():
             continue
         run_id = entry.name
-        rerun_of: str | None = None
-        try:
-            inputs = read_json(entry / RUN_INPUTS_FILENAME)
-            rerun_of = inputs.get("rerun_of")
-        except (FileNotFoundError, OSError, ValueError):
-            rerun_of = None  # legacy / opaque root
+        inputs = read_saved_run_inputs(entry)
+        parent = inputs.get("rerun_of") if inputs else None
+        rerun_of = parent if isinstance(parent, str) else None
         legacy = not (entry / NODE_INDEX_FILENAME).is_file()
         members[run_id] = FamilyMember(run_id=run_id, rerun_of=rerun_of, legacy=legacy)
     return members

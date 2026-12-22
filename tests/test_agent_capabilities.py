@@ -129,9 +129,7 @@ def test_batch_cast_asks_the_model_for_intent_and_never_for_the_artifact_id() ->
         "datetime",
     ]
 
-    # The model supplies only the head it is standing on; every other
-    # precondition is re-derived from the real data during canonicalization.
-    assert cast_schema["properties"]["preconditions"]["required"] == ["active_head_run_id"]
+    assert cast_schema["properties"]["preconditions"]["required"] == []
 
     # The durable operation contract still demands them — only the model is spared.
     assert "artifact_id" in definition.proposal_schema["properties"]["target"]["required"]
@@ -143,7 +141,7 @@ def test_batch_cast_asks_the_model_for_intent_and_never_for_the_artifact_id() ->
 def test_the_proposal_envelope_does_not_impose_model_rerun_shape_on_every_operation() -> None:
     """Regression: the exact payload a live DeepSeek run produced, five times.
 
-    `proposal_tool_schema` copies its envelope from model.rerun. A JSON Schema
+    The envelope once inherited the model.rerun target. A JSON Schema
     `oneOf` is an AND with its parent, so the copied `target` demanded
     node_hash/forest_node_key from every operation and rejected `casts` as an
     unexpected property — data.columns.cast was literally unproposable, and the
@@ -207,7 +205,17 @@ def test_code_execute_stays_off_the_natural_language_surface() -> None:
     ]["enum"]
 
 
-def test_capabilities_route_is_read_only_and_scope_filterable(tmp_path) -> None:
+def test_capabilities_route_is_read_only_and_scope_filterable(tmp_path, monkeypatch) -> None:
+    from workbench.services import operation_registry as registry
+
+    loaded = []
+    original = registry._OperationIndex.__getitem__
+
+    def resolve(self, key):
+        loaded.append(key)
+        return original(self, key)
+
+    monkeypatch.setattr(registry._OperationIndex, "__getitem__", resolve)
     project_root = tmp_path / "project"
     project_root.mkdir()
 
@@ -221,6 +229,7 @@ def test_capabilities_route_is_read_only_and_scope_filterable(tmp_path) -> None:
     assert [item["operation_id"] for item in response.json()["capabilities"]] == [
         "model.rerun"
     ]
+    assert loaded == [("model.rerun", "v1")], "Resolve only definitions inside the requested capability scope"
     assert response.json()["boundary"]["unsupported"]
     assert not (project_root / "workbench").exists()
 

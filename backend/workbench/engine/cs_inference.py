@@ -3,6 +3,8 @@ from __future__ import annotations
 import numpy as np
 from scipy import stats
 
+from ..native_kernels import grouped_sums
+
 
 def multiplier_bootstrap(if_matrix, *, B=1000, alpha=0.05, seed=20260615,
                          estimates=None, clusters=None):
@@ -26,8 +28,7 @@ def multiplier_bootstrap(if_matrix, *, B=1000, alpha=0.05, seed=20260615,
         if clusters.shape[0] != N:
             raise ValueError("CS_CLUSTER_LEN_MISMATCH: clusters length != IF rows")
         uniq, inv = np.unique(clusters, return_inverse=True)
-        Psi = np.zeros((len(uniq), K))
-        np.add.at(Psi, inv, Psi_entity)            # rowsum within cluster
+        Psi = grouped_sums(Psi_entity, inv, len(uniq))  # rowsum within cluster
     G = Psi.shape[0]                               # rows to draw multipliers over
     if estimates is None:
         estimates = np.zeros(K)

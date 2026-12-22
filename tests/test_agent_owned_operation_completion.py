@@ -5,7 +5,6 @@ import asyncio
 from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 import threading
 from types import SimpleNamespace
 
@@ -164,7 +163,8 @@ def test_rerun_tool_binds_minimal_request_and_refuses_stale_head(tmp_path, monke
         assert proposal["target"][field] == snapshot[field]
     [published] = orchestrator.proposal_store.proposals_dir.glob("*.jsonl")
 
-    assert request("missing-head", {}).error == "invalid_tool_arguments"
+    missing = request("missing-head", {})
+    assert missing.error == "ToolVisibleError" and "has not seen it" in missing.error_details[0]["message"]
     assert not request("stale-head", {"active_head_run_id": "old-head"}).ok
     assert list(orchestrator.proposal_store.proposals_dir.glob("*.jsonl")) == [published]
     assert not runtime.submitted
@@ -244,6 +244,26 @@ def test_auto_rerun_dispatch_refuses_changed_saved_inputs(tmp_path, monkeypatch,
     assert runtime.orchestrator.plan_store.current('agent').status == 'approved'
 
 
+def test_a_different_registered_input_cannot_receive_the_original_confirmation(tmp_path, monkeypatch):
+    from workbench.agent.proposals import ProposalStaleError
+    from workbench.lineage.upload_store import store_upload_bytes
+
+    runtime = _runtime(tmp_path, monkeypatch)
+    host = runtime.orchestrator
+    host.execution_mode = "ask"
+    review = _run_reduced_model(runtime).output["proposal"]
+    path = runtime.root / "runs" / runtime.parent / "run_inputs.json"
+    inputs = json.loads(path.read_text())
+    inputs["upload"]["sha256"] = store_upload_bytes(runtime.root, b"y,x1,x2\n3,2,1\n", filename="source.csv")
+    path.write_text(json.dumps(inputs))
+    with pytest.raises(ProposalStaleError):
+        host.confirm_proposal(review["proposal_id"], actor_type="user", revision=review["revision"],
+            fingerprint=review["fingerprint"], current_context_fingerprint=review["preconditions"]["context_fingerprint"],
+            current_active_head_run_id=runtime.parent)
+    assert not host.operation_store.list_records() and not runtime.confirmations
+    assert host.proposal_store.latest_confirmation(review["proposal_id"]) is None
+
+
 def test_an_auto_plan_cannot_authorize_an_upload_already_replaced_before_admission(tmp_path, monkeypatch):
     from dataclasses import replace
     from workbench.agent.completion import source_receipt
@@ -267,36 +287,50 @@ def test_an_auto_plan_cannot_authorize_an_upload_already_replaced_before_admissi
     assert not runtime.confirmations and not runtime.submitted
 
 
-def test_rerun_dispatch_consumes_the_same_bytes_it_verified(tmp_path, monkeypatch):
+@pytest.mark.parametrize('swapped', [None, 1, 2, 3])
+def test_rerun_dispatch_consumes_the_same_bytes_it_verified(tmp_path, monkeypatch, swapped):
+    from workbench.services import rerun_service
+
     runtime = _runtime(tmp_path, monkeypatch)
     parent_inputs = runtime.root / 'runs' / runtime.parent / 'run_inputs.json'
     original_sha = json.loads(parent_inputs.read_text())['upload']['sha256']
-    upload = runtime.root / 'data' / 'uploads' / original_sha
-    dispatch_reads = []
-    submit = RerunService.submit
-    read = Path.read_bytes
+    verify = rerun_service.verify_upload
 
-    def read_blob(path):
-        data = read(path)
-        if path == upload:
-            dispatch_reads.append(path)
-            if len(dispatch_reads) > 1:
-                return b'y,x1,x2\n100,0,0\n' + b'\n'.join(data.splitlines()[2:]) + b'\n'
-        return data
+    verifications = []
+    def verify_then_swap(root, sha):
+        verifications.append(sha)
+        path = verify(root, sha)
+        if len(verifications) == swapped:
+            data = path.read_bytes()
+            replacement = path.with_name(path.name + '.swap')
+            replacement.write_bytes(b'y,x1,x2\n100,0,0\n' + b'\n'.join(data.splitlines()[2:]) + b'\n')
+            replacement.replace(path)
+        return path
 
-    def submit_once(service, request):
-        with monkeypatch.context() as patch:
-            patch.setattr(Path, 'read_bytes', read_blob)
-            return submit(service, request)
-
-    monkeypatch.setattr(RerunService, 'submit', submit_once)
+    monkeypatch.setattr(rerun_service, 'verify_upload', verify_then_swap)
     result = _run_reduced_model(runtime)
-    assert result.ok and result.output['operation']['status'] == 'completed', result
+    assert verifications == [original_sha] * (2 if swapped == 1 else 3)
+    if swapped == 1:
+        assert result.ok and not result.output["executed"] and "ProposalStaleError" in result.output["error"], result
+        assert not runtime.confirmations and not runtime.submitted
+        assert not runtime.orchestrator.operation_store.list_records()
+        return
+    if swapped == 2:
+        assert result.ok and result.output["operation"]["status"] == "failed", result
+        assert len(runtime.confirmations) == 1 and not runtime.submitted
+        return
     [run_id] = runtime.submitted
     child = runtime.root / 'runs' / run_id
-    assert dispatch_reads == [upload]
     assert json.loads((child / 'run_inputs.json').read_text())['upload']['sha256'] == original_sha
-    assert hashlib.sha256((child / 'raw_snapshot' / 'source.csv').read_bytes()).hexdigest() == original_sha
+    if not swapped:
+        assert result.ok and result.output['operation']['status'] == 'completed', result
+        assert hashlib.sha256((child / 'raw_snapshot' / 'source.csv').read_bytes()).hexdigest() == original_sha
+        return
+    assert json.loads((child / 'run_manifest.json').read_text())['status'] == 'failed'
+    [issue] = json.loads((child / 'errors.json').read_text())['issues']
+    assert issue['severity'] == 'BLOCKER'
+    assert issue['message'] == 'Raw snapshot differs from the registered upload: source.csv'
+    assert not [path for path in child.joinpath('model_results').rglob('*') if path.is_file()]
 
 
 def test_completed_child_is_reconciled_after_durable_history_rehydration(tmp_path, monkeypatch):
@@ -364,7 +398,7 @@ def test_owner_stop_keeps_pending_parent_for_original_record_takeover(tmp_path, 
             confirmation = record.to_dict()['confirmation']
             approval_id = record.execution['approval_id']
             child = record.execution['bindings']['child_run_id']
-            assert not manager._subscribers[child]
+            assert not manager.subscriber_count(child)
             messages = [json.loads(entry.payload['content'])
                 for entry in runtime.repository.get_branch('agent')
                 if entry.entry_type == 'message' and entry.payload.get('role') == 'tool']

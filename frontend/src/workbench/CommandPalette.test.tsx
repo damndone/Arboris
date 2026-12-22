@@ -2,6 +2,7 @@
 //
 // V1.5.3 F7 — ⌘⇧P command palette behaviour. Plan §10.
 
+import { expectNoTestId, expectTestId, expectText } from "../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -90,29 +91,25 @@ afterEach(() => vi.restoreAllMocks());
 describe("CommandPalette (F7)", () => {
   it("is hidden by default", () => {
     mount("alpha");
-    expect(screen.queryByTestId("command-palette")).toBeNull();
+    expectNoTestId("command-palette");
   });
 
   it("⌘⇧P opens it; Escape closes", () => {
     mount("alpha");
     act(() => cmdShiftP());
-    expect(screen.getByTestId("command-palette")).toBeInTheDocument();
+    expectTestId("command-palette");
     act(() => {
       fireEvent.keyDown(window, { key: "Escape" });
     });
-    expect(screen.queryByTestId("command-palette")).toBeNull();
+    expectNoTestId("command-palette");
   });
 
   it("lists command-palette actions for the selected node", () => {
     mount("alpha");
     act(() => cmdShiftP());
     // A few read-only commands should be present.
-    expect(
-      screen.getByTestId("command-palette-item-copyNodeId"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByTestId("command-palette-item-copyAsJson"),
-    ).toBeInTheDocument();
+    expectTestId("command-palette-item-copyNodeId");
+    expectTestId("command-palette-item-copyAsJson");
   });
 
   it("ArrowDown to copyNodeId + Enter invokes it (copies node id)", () => {
@@ -128,7 +125,7 @@ describe("CommandPalette (F7)", () => {
     act(() => fireEvent.keyDown(panel, { key: "Enter" }));
     expect(writeText).toHaveBeenCalledWith("alpha");
     // invoking closes the palette
-    expect(screen.queryByTestId("command-palette")).toBeNull();
+    expectNoTestId("command-palette");
   });
 
   it("click on a command invokes it", () => {
@@ -149,7 +146,7 @@ describe("CommandPalette (F7)", () => {
     fireEvent.click(ai);
     // disabled → no clipboard, palette stays open
     expect(writeText).not.toHaveBeenCalled();
-    expect(screen.getByTestId("command-palette")).toBeInTheDocument();
+    expectTestId("command-palette");
   });
 
   it("Enter on a disabled command is a no-op (JS guard, not just DOM)", () => {
@@ -172,20 +169,16 @@ describe("CommandPalette (F7)", () => {
     expect(active).toBe("command-palette-item-markNeedsReview");
     act(() => fireEvent.keyDown(panel, { key: "Enter" }));
     // No side effect, palette stays open (disabled action didn't run).
-    expect(screen.getByTestId("command-palette")).toBeInTheDocument();
+    expectTestId("command-palette");
   });
 
   it("shows empty-state hint when no node is selected", () => {
     mount(null);
     act(() => cmdShiftP());
-    expect(screen.getByTestId("command-palette")).toBeInTheDocument();
-    expect(
-      screen.getByText(/commands act on the selected node/i),
-    ).toBeInTheDocument();
+    expectTestId("command-palette");
+    expectText(/commands act on the selected node/i);
     // no command rows
-    expect(
-      screen.queryByTestId("command-palette-item-copyNodeId"),
-    ).toBeNull();
+    expectNoTestId("command-palette-item-copyNodeId");
   });
 
   it("data upload command navigates to the Graph Genesis flow", () => {

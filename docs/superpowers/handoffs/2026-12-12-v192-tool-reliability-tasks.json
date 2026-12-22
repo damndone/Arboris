@@ -1,0 +1,122 @@
+{
+ "handoff_id": "2026-12-12-v192-tool-reliability",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-tool-reliability.md",
+ "integration_branch": "codex/v192-agent-reliability",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "K6",
+   "lane": "K6",
+   "priority": "P0",
+   "title": "Move exact filter and matrix input errors before approval on bounded direct frames",
+   "allowed_paths": [
+    "backend/workbench/agent/plan_preflight.py",
+    "backend/workbench/agent/orchestration_proposals.py",
+    "backend/workbench/agent/network_capability.py",
+    "backend/workbench/agent/workflow_capability_adapters.py",
+    "backend/workbench/network_analysis.py",
+    "backend/workbench/data_operations/common.py",
+    "tests/test_research_input_readiness.py",
+    "tests/test_network_centrality.py",
+    "tests/test_agent_plan_preflight.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 81369539 HEAD -- 'backend/workbench/agent/plan_preflight.py' 'backend/workbench/agent/orchestration_proposals.py' 'backend/workbench/agent/network_capability.py' 'backend/workbench/agent/workflow_capability_adapters.py' 'backend/workbench/network_analysis.py' 'backend/workbench/data_operations/common.py' 'tests/test_research_input_readiness.py' 'tests/test_network_centrality.py' 'tests/test_agent_plan_preflight.py' && test -s tests/test_research_input_readiness.py"
+    }
+   ]
+  },
+  {
+   "id": "K7",
+   "lane": "K7",
+   "priority": "P0",
+   "title": "Verify full and focused reliability evidence and compare flat recordings without weakening the grader",
+   "allowed_paths": [
+    "scripts/agent_eval/replay_round.py",
+    "scripts/agent_eval/focused_diagnostics.py",
+    "scripts/agent_eval/tool_reliability.py",
+    "tests/test_agent_eval_replay_registration.py",
+    "tests/test_agent_eval_focused_diagnostics.py",
+    "tests/test_agent_eval_tool_reliability.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 81369539 HEAD -- 'scripts/agent_eval/replay_round.py' 'scripts/agent_eval/focused_diagnostics.py' 'scripts/agent_eval/tool_reliability.py' 'tests/test_agent_eval_replay_registration.py' 'tests/test_agent_eval_focused_diagnostics.py' 'tests/test_agent_eval_tool_reliability.py' && test -s tests/test_agent_eval_tool_reliability.py"
+    }
+   ]
+  },
+  {
+   "id": "K8",
+   "lane": "K8",
+   "priority": "P0",
+   "title": "Record the matched evidence, unmeasured targets, host and safety limits",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-tool-reliability.md"
+   ],
+   "depends_on": [
+    "K6",
+    "K7"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-tool-reliability.md && git diff --exit-code 7060d551 HEAD -- backend scripts tests && git diff --check 81369539 HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "K6": {
+   "status": "done",
+   "commits": [
+    "fefdb6fe"
+   ],
+   "test_changes": []
+  },
+  "K7": {
+   "status": "done",
+   "commits": [
+    "a47f3086"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_replay_registration.py",
+     "reason": "Use the actual task record shape in the existing worker-failure fixture so the coverage check can also catch missing or flat sources. Keep the existing failing-worker assertions."
+    }
+   ]
+  },
+  "K8": {
+   "status": "done",
+   "commits": [
+    "3c0133fa"
+   ]
+  }
+ },
+ "baseline": "813695398f1b1bbdf285b23aa00fb459658ab636"
+}

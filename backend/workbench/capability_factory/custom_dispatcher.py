@@ -216,6 +216,17 @@ class CustomDispatchPlan:
         return result
 
 
+def require_containment_request(request, policy, *, attempt_id, intent_digest, bundle_ref):
+    if request.attempt_id != attempt_id:
+        raise CustomDispatchPreflightError("containment request is bound to another attempt")
+    if request.intent_digest != intent_digest:
+        raise CustomDispatchPreflightError("containment request is bound to another intent")
+    if request.input_bundle_ref != bundle_ref:
+        raise CustomDispatchPreflightError("containment request input is not the admitted bundle")
+    if request.policy_digest != policy.content_digest:
+        raise CustomDispatchPreflightError("containment request policy is not the supplied policy")
+
+
 class CustomCapabilityDispatcher:
     """Join exact records, then hand off only through the trusted B1 broker.
 
@@ -323,14 +334,8 @@ class CustomCapabilityDispatcher:
             raise CustomDispatchPreflightError("dispatch intent binding does not match")
         if receipt.plan_digest != plan.content_digest:
             raise CustomDispatchPreflightError("dispatch receipt is bound to another plan")
-        if request.attempt_id != receipt.attempt_id:
-            raise CustomDispatchPreflightError("containment request is bound to another attempt")
-        if request.intent_digest != intent.content_digest:
-            raise CustomDispatchPreflightError("containment request is bound to another intent")
-        if request.input_bundle_ref != intent.bundle_ref:
-            raise CustomDispatchPreflightError("containment request input is not the admitted bundle")
-        if request.policy_digest != policy.content_digest:
-            raise CustomDispatchPreflightError("containment request policy is not the supplied policy")
+        require_containment_request(request, policy, attempt_id=receipt.attempt_id,
+                                    intent_digest=intent.content_digest, bundle_ref=intent.bundle_ref)
 
         try:
             report = broker.run(request, policy)

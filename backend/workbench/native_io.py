@@ -14,7 +14,9 @@ import io
 import json
 import logging
 import math
+import os
 import struct
+import sys
 import sysconfig
 from functools import lru_cache
 from pathlib import Path
@@ -30,6 +32,14 @@ DTA_MISSING_LONG = struct.pack("<I", 0x7FFFFFE5)
 
 def _directory() -> Path:
     return Path(__file__).resolve().parents[2] / "local/native-io"
+
+
+def clone_private_file(source: Path, target: Path) -> bool:
+    """Try copy-on-write into a fresh private directory without changing the source."""
+    if sys.platform != "darwin" or (native := module()) is None:
+        return False
+    with source.open("rb") as handle:
+        return native.clone_file(handle.fileno(), os.fsencode(target))
 
 
 def _open(path: Path):
@@ -161,6 +171,20 @@ def _first_disagreement(loaded) -> str | None:
     values = np.array([0.1, -0.0, float("nan"), 1e16, float("inf"), 2.5e-7, 3.0])
     texts = ["x", "a,b", 'q"q', "line\nbreak", "cr\r", None, "é"]
     integers = np.array([0, -5, 2**62, 7, -(2**63), 1, 2], dtype=np.int64)
+    if (loaded.canonical_array_block(np.array(floats), False, False) != loaded.canonical_list(floats)[1:-1].encode()
+            or loaded.canonical_array_block(values, False, True) != b"0.1,0,null,10000000000000000,null,2.5e-7,3"
+            or loaded.canonical_array_block(integers, True, False) != loaded.integer_labels(integers)):
+        return "canonical_array_block"
+    if (loaded.canonical_frame_block([("f", values[:2]), ("s", texts[:2]), ("i", integers[:2])], 2)
+            != b'[0.1,"x",0],[0,"a,b",-5]' or loaded.canonical_frame_block([("f", values)], 7) is not None):
+        return "canonical_frame_block"
+    if loaded.column_records(("x", "k", "t"), [("f", values), ("i", integers), ("o", texts)], 7, True) != [
+        {"x": float(x) if math.isfinite(x) else None, "k": int(k), "t": t}
+        for x, k, t in zip(values, integers, texts, strict=True)
+    ]:
+        return "column_records"
+    if loaded.integer_labels(integers) != json.dumps(list(map(str, integers)), separators=(",", ":"))[1:-1].encode():
+        return "integer_labels"
     flags = np.array([True, False, True, True, False, False, True])
     expected = _csv_reference([
         ["" if math.isnan(number) else repr(number), text, int(whole), bool(flag), 1.5, None]
@@ -184,6 +208,178 @@ def _first_disagreement(loaded) -> str | None:
 
 
 # --------------------------------------------------------------- encoders
+
+def canonical_array_sha256(value, *, text_fields=(), nonfinite_as_null=False) -> str:
+    """Stream legacy canonical-v1 array bytes, optionally inside a flat metadata mapping."""
+    import hashlib
+    import unicodedata
+    import numpy as np
+    import pandas as pd
+
+    from .canonical import CanonicalJSONError, canonical_json_v1
+
+    digest = hashlib.sha256()
+    if nonfinite_as_null and not (isinstance(value, np.ndarray) and value.ndim == 1 and value.dtype.kind == "f"):
+        raise TypeError("null substitution requires a floating-point vector")
+
+    def update(item, as_text=False):
+        if not isinstance(item, (np.ndarray, pd.Series)):
+            digest.update(canonical_json_v1(item).encode())
+            return
+        if item.ndim not in (1, 2) or (as_text and item.ndim != 1):
+            raise ValueError("expected a vector or numeric matrix")
+        width = item.shape[1] if item.ndim == 2 else 1
+        stride = max(1, 4096 // max(1, width))
+        numeric = item.dtype in (np.dtype(float), np.dtype(np.int64), np.dtype(bool))
+        loaded = module() if numeric else None
+        digest.update(b"[")
+        for offset in range(0, len(item), stride):
+            if offset:
+                digest.update(b",")
+            rows = slice(offset, offset + stride)
+            block = item.iloc[rows] if isinstance(item, pd.Series) else item[rows]
+            if loaded is not None:
+                data = np.require(block, requirements=["C", "A"])
+                encoded = loaded.canonical_array_block(data, as_text, nonfinite_as_null)
+                if encoded is None:
+                    raise CanonicalJSONError("canonical JSON does not allow NaN or Infinity")
+            else:
+                elements = list(map(str, block)) if as_text else block.tolist()
+                if nonfinite_as_null:
+                    elements = [x if math.isfinite(x) else None for x in elements]
+                encoded = canonical_json_v1(elements)[1:-1].encode()
+            digest.update(encoded)
+        digest.update(b"]")
+
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise CanonicalJSONError("canonical JSON object keys must be strings")
+        fields = {unicodedata.normalize("NFC", key): item for key, item in value.items()}
+        if len(fields) != len(value):
+            raise CanonicalJSONError("Unicode normalization produced duplicate object keys")
+        digest.update(b"{")
+        for index, key in enumerate(sorted(fields)):
+            if index:
+                digest.update(b",")
+            digest.update(canonical_json_v1(key).encode() + b":")
+            update(fields[key], key in text_fields)
+        digest.update(b"}")
+    else:
+        update(value)
+    return digest.hexdigest()
+
+
+def canonical_frame_sha256(frame, scalar):
+    """Hash columns, index and rows with canonical-v1 scalar tags for non-primitive values."""
+    import hashlib
+    import numpy as np
+    import pandas as pd
+
+    from .canonical import canonical_json_v1
+
+    primitive = {"b": bool, "i": np.int64, "f": float}
+
+    def native_rows(block):
+        specs = []
+        for _, column in block.items():
+            dtype = column.dtype
+            if isinstance(dtype, np.dtype) and dtype.kind in primitive and dtype.itemsize <= 8:
+                data = np.require(column, dtype=primitive[dtype.kind], requirements=["C", "A"])
+                specs.append((dtype.kind, data))
+            elif isinstance(dtype, (np.dtype, pd.DatetimeTZDtype)) and dtype.kind == "M":
+                specs.append(("o", ['{"type":"datetime","value":"' + value.isoformat() + '"}' for value in column]))
+            else:
+                values = list(column)
+                if loaded.canonical_list_kind(values) == 1:
+                    specs.append(("s", values))
+                else:
+                    tagged = [scalar(value) for value in values]
+                    if any(type(value) in (int, float) for value in tagged):
+                        return None
+                    specs.append(("o", [canonical_json_v1(value) for value in tagged]))
+        return loaded.canonical_frame_block(specs, len(block))
+
+    loaded = module()
+    digest = hashlib.sha256(b'{"columns":')
+    digest.update(canonical_json_v1([scalar(value) for value in frame.columns]).encode())
+    digest.update(b',"index":[')
+    index = frame.index
+    numeric = type(index) is pd.Index and index.dtype == np.dtype(np.int64)
+    if type(index) is pd.RangeIndex:
+        numeric = all(-(2**63) <= value < 2**63 for value in (index.start, index.stop, index.step))
+    stride = 4096 if numeric or index.dtype.kind != "O" else max(1, len(index))
+    for start in range(0, len(index), stride):
+        if start:
+            digest.update(b",")
+        labels = index[start:start + stride]
+        if numeric and loaded is not None:
+            digest.update(loaded.canonical_array_block(np.require(labels, requirements=["C", "A"]), False, False))
+        else:
+            digest.update(canonical_json_v1([scalar(value) for value in labels])[1:-1].encode())
+    digest.update(b'],"rows":[')
+    stride = max(1, 4096 // max(1, len(frame.columns)))
+    for start in range(0, 0 if frame.empty else len(frame), stride):
+        if start:
+            digest.update(b",")
+        block = frame.iloc[start:start + stride]
+        encoded = native_rows(block) if loaded is not None else None
+        if encoded is None:
+            rows = [[scalar(value) for value in row] for row in block.itertuples(index=False, name=None)]
+            encoded = canonical_json_v1(rows)[1:-1].encode()
+        digest.update(encoded)
+    digest.update(b"]}")
+    return digest.hexdigest()
+
+
+def column_records(fields, *, null_nonfinite=False):
+    """Materialize declared output rows from aligned vectors and repeated string labels."""
+    import numpy as np
+
+    lengths = {len(column) for column in fields.values() if type(column) is not str}
+    if (len(lengths) != 1 or any(type(key) is not str for key in fields)
+            or any(isinstance(column, np.ndarray) and column.ndim != 1 for column in fields.values())):
+        raise ValueError("expected equally sized vectors with string names")
+    rows = lengths.pop()
+    names = tuple(fields)
+    loaded = module()
+    result = []
+    for start in range(0, rows, 4096):
+        stop = min(start + 4096, rows)
+        specs = []
+        for column in fields.values():
+            if type(column) is str:
+                specs.append(("o", [column] * (stop - start)))
+            elif isinstance(column, np.ndarray) and column.dtype.kind in "fi" and column.dtype.itemsize <= 8:
+                dtype = float if column.dtype.kind == "f" else np.int64
+                specs.append((column.dtype.kind, np.require(column[start:stop], dtype=dtype, requirements=["C", "A"])))
+            elif isinstance(column, np.ndarray):
+                specs.append(("o", column[start:stop].tolist()))
+            else:
+                specs.append(("o", list(column[start:stop])))
+        if loaded is not None:
+            result.extend(loaded.column_records(names, specs, stop - start, null_nonfinite))
+        else:
+            vectors = [data if kind == "o" else memoryview(data) for kind, data in specs]
+            for row in zip(*vectors, strict=True):
+                result.append({key: None if null_nonfinite and kind == "f" and not math.isfinite(value) else value
+                               for key, (kind, _), value in zip(names, specs, row, strict=True)})
+    return result
+
+
+def row_label_bytes(labels) -> bytes:
+    """Encode one index batch as compact UTF-8 JSON string elements without brackets."""
+    import numpy as np
+    import pandas as pd
+
+    numeric = type(labels) is pd.Index and labels.dtype == np.dtype("int64")
+    unit_range = type(labels) is pd.RangeIndex and labels.step == 1 and -(2**63) <= labels.start <= labels.stop <= 2**63
+    if (numeric or unit_range) and (loaded := module()) is not None:
+        values = labels.to_numpy(copy=False)
+        if values.flags.c_contiguous and values.flags.aligned:
+            return loaded.integer_labels(values)
+    encoded = json.dumps([str(label) for label in labels], ensure_ascii=False, separators=(",", ":"))
+    return encoded[1:-1].encode("utf-8")
+
 
 def json_bytes(value: Any, *, indent: int | None = None, sort_keys: bool = False, ensure_ascii: bool = True,
                allow_nan: bool = True, separators: tuple[str, str] | None = None) -> bytes | None:

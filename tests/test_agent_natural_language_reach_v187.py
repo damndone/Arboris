@@ -16,6 +16,7 @@ import json
 
 import pytest
 
+from tests.workflow_fixtures import model_branch, workflow_step
 from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
 
@@ -80,10 +81,6 @@ def test_the_step_validator_accepts_what_the_schema_advertises():
     )
 
 
-# ---------------------------------------------------------------------------
-# a declared field that the executor drops is worse than one it rejects
-# ---------------------------------------------------------------------------
-
 def test_a_declared_design_survives_compilation_into_the_genesis_step():
     """The plan an Agent writes has to keep the design, not just accept it.
 
@@ -105,19 +102,15 @@ def test_a_declared_design_survives_compilation_into_the_genesis_step():
         }
     )
     plan = [
-        {
-            "step_id": "models",
-            "operation_id": "model.genesis",
-            "spec": {
-                "model_family": "ols",
-                "sampling_weight": "weight",
-                "survey_strata_col": "stratum",
-                "survey_psu_col": "psu",
-                "branches": [
-                    {"branch_id": "b1", "outcome": "y", "predictors": ["x1"]}
-                ],
-            },
-        }
+        workflow_step("models", "model.genesis", {
+            "model_family": "ols",
+            "sampling_weight": "weight",
+            "survey_strata_col": "stratum",
+            "survey_psu_col": "psu",
+            "branches": [
+                model_branch("b1", "y", ["x1"])
+            ],
+        })
     ]
     draft = compile_workflow(
         workflow_id="wf-survey",
@@ -149,12 +142,11 @@ def test_the_genesis_model_params_carry_the_design_to_the_run():
     assert params["survey_strata_col"] == "stratum"
     assert params["survey_psu_col"] == "psu"
     assert params["labels"] == {"measurement_level": {"y": "scale"}}
-    # Absent declarations must not appear at all -- an empty string would look
-    # like a column named "" to everything downstream.
     assert "survey_subpop" not in params
 
 
-def test_a_plan_declaring_a_design_runs_and_produces_design_standard_errors(tmp_path):
+@pytest.mark.parametrize("entry", ["direct", "workflow"])
+def test_a_plan_declaring_a_design_runs_and_produces_design_standard_errors(tmp_path, entry):
     """The whole path: a plan an Agent could write, executed, checked against R.
 
     Structural agreement proves the field survives compilation. Only a run
@@ -165,38 +157,27 @@ def test_a_plan_declaring_a_design_runs_and_produces_design_standard_errors(tmp_
 
     import pandas as pd
 
-    from workbench.agent.workflow import WorkflowExecutor, compile_workflow
+    from tests.test_workflow_runtime import _compile, _uploaded_source
+    from workbench.services.workflow import execute_workflow
 
     fixtures = Path(__file__).parent / "fixtures" / "survey"
     frame = pd.read_csv(fixtures / "design.csv")
-    # The run declares survey_fpc_col, so R must apply the FPC too (oracle.json's
-    # linearization omits it; see generate_fpc_oracle.R).
     oracle = json.loads((fixtures / "oracle_fpc.json").read_text())["linearization_fpc"]
 
     plan = [
-        {
-            "step_id": "models",
-            "operation_id": "model.genesis",
-            "spec": {
-                "model_family": "ols",
-                "sampling_weight": "weight",
-                "survey_strata_col": "stratum",
-                "survey_psu_col": "psu",
-                "survey_fpc_col": "fpc",
-                "branches": [
-                    {"branch_id": "b1", "outcome": "y", "predictors": ["x1", "x2"]}
-                ],
-            },
-        }
+        workflow_step("models", "model.genesis", {
+            "model_family": "ols",
+            "sampling_weight": "weight",
+            "survey_strata_col": "stratum",
+            "survey_psu_col": "psu",
+            "survey_fpc_col": "fpc",
+            "branches": [
+                model_branch("b1", "y", ["x1", "x2"])
+            ],
+        })
     ]
-    draft = compile_workflow(
-        workflow_id="wf-svy-e2e",
-        target={"run_id": "r", "node_ref": "n", "artifact_id": "a"},
-        preconditions={"context_fingerprint": "fp"},
-        steps=plan,
-        available_columns=list(frame.columns),
-    )
-
+    project, run_id, data, _ = _uploaded_source(tmp_path, frame, filename="design.csv")
+    draft = _compile((run_id, data), frame, workflow_id="wf-svy-e2e", steps=plan)
     from workbench.agent.workflow_contracts import genesis_run_params
 
     carried = genesis_run_params(draft.steps[0].spec)
@@ -205,24 +186,21 @@ def test_a_plan_declaring_a_design_runs_and_produces_design_standard_errors(tmp_
     assert carried["survey_fpc_col"] == "fpc"
     assert carried["sampling_weight"] == "weight"
 
-    # The same declarations, run through the ordinary workflow the executor
-    # ultimately calls, must reproduce R's design-based standard errors.
     from workbench.orchestrator import run_workflow
-    from workbench.projects import create_project
     from workbench.artifacts import read_json
 
-    source = tmp_path / "design.csv"
-    source.write_text((fixtures / "design.csv").read_text())
-    project = create_project(tmp_path, "plan_e2e")
-    outcome = run_workflow(
-        project.root, [source], mode="auto", model_type="ols",
-        y="y", x=["x1", "x2"], **carried,
-    )
-    assert outcome["status"] == "completed", outcome
+    if entry == "direct":
+        outcome = run_workflow(project, [fixtures / "design.csv"], mode="auto", model_type="ols",
+                               y="y", x=["x1", "x2"], **carried)
+        assert outcome["status"] == "completed", outcome
+        run_id = outcome["run_id"]
+    else:
+        state = execute_workflow(project, draft)
+        assert state.status == "completed", state.to_dict()
+        [branch] = state.steps["models"].model_branches
+        run_id = branch["run_id"]
 
-    result = read_json(
-        project.root / "runs" / outcome["run_id"] / "model_results" / "ols_1.json"
-    )
+    result = read_json(project / "runs" / run_id / "model_results" / "ols_1.json")
     assert result["survey_design"]["degf"] == 8
     for payload_term, oracle_term in [
         ("Intercept", "(Intercept)"), ("x1", "x1"), ("x2", "x2"),
@@ -230,29 +208,3 @@ def test_a_plan_declaring_a_design_runs_and_produces_design_standard_errors(tmp_
         assert result["coefficients"][payload_term]["std_error"] == pytest.approx(
             oracle["se"][oracle_term], rel=1e-8
         )
-
-
-def test_the_genesis_executor_merges_the_run_level_declarations():
-    """`genesis_run_params` existing is not the same as it being called.
-
-    v1.8.6 shipped five features whose code was correct and which nothing
-    invoked. The executor path needs real uploads and drafts to drive, so this
-    is a structural assertion rather than an executed one -- stated plainly:
-    extraction is covered by its own test, and the resulting parameters are
-    checked end to end against R by the test above. This closes the third link.
-    """
-    from pathlib import Path
-
-    source = (
-        Path(__file__).parent.parent
-        / "backend/workbench/agent/workflow_runtime_parts/models.py"
-    ).read_text()
-
-    assert "genesis_run_params" in source, (
-        "the genesis executor never merges the run-level declarations, so a "
-        "design named in a plan is dropped on the way to the run"
-    )
-    # Merged after the family builder, or the family would overwrite it.
-    builder = source.index("family_contract.build_model_params(")
-    merge = source.index("genesis_run_params(branch_spec)")
-    assert merge > builder, "the merge happens before the family builder overwrites it"

@@ -1,11 +1,19 @@
-import { AgentRunControls, agentTurnActive } from "./AgentRunControls";
-import { useEffect, useRef, useState } from "react";
-import { useAgentSurfaceOptional } from "./AgentSurfaceContext";
+import { AgentRunControls, agentTurnActive, stopAgentTurn } from "./AgentRunControls";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useAgentProgress, useAgentSurfaceOptional } from "./AgentSurfaceContext";
+import { isAgentModeShortcut } from "./agentModeControls";
+import { applyMode } from "../../workspace/agent/AgentModeMenu";
 import { AgentCapabilityPopover } from "./AgentCapabilityPopover";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { useAgentSlashCommands } from "./useAgentSlashCommands";
 import { activeToolActivityLabel, observableActivity } from "./toolActivity";
 import "./agent.css";
+
+function handleModeShortcut(event: KeyboardEvent<HTMLTextAreaElement>, agent: NonNullable<ReturnType<typeof useAgentSurfaceOptional>>) {
+  if (!isAgentModeShortcut(event) || !agent.setExecutionMode) return;
+  event.preventDefault();
+  applyMode(agent, agent.executionMode === "auto" ? "review" : "auto");
+}
 
 export function AgentComposer({
   showScope = true,
@@ -36,6 +44,10 @@ function CompactAgentComposer({
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const { handleCommand, feedback } = useAgentSlashCommands(agent, onExpand);
   const observedActiveTurn = useRef(false);
+  const stop = () => {
+    setCompactTurn(current => current && { ...current, stopped: true });
+    stopAgentTurn(agent.abortTurn, promptInputRef.current);
+  };
   const [compactTurn, setCompactTurn] = useState<{
     startedAt: number;
     completedAt?: number;
@@ -46,6 +58,8 @@ function CompactAgentComposer({
     ? 0
     : Math.max(0, agent.contextWindowTokens - agent.contextUsedTokens);
   const isActive = agentTurnActive(agent);
+  const tools = useAgentProgress(agent, "activeToolCalls");
+  const lastEventType = useAgentProgress(agent, "lastEventType");
   const activityStartAt = agent.activeTurnStartedAt
     ?? (!isActive || compactTurn?.completedAt === undefined ? compactTurn?.startedAt : null)
     ?? null;
@@ -85,8 +99,8 @@ function CompactAgentComposer({
   };
 
   const activityText = isActive
-    ? `Working · ${elapsedSeconds === null ? "time unavailable" : `${elapsedSeconds}s`} · ${activeToolActivityLabel(agent.activeToolCalls) ?? observableActivity(agent.lastEventType)}`
-    : `${compactTurn?.stopped || agent.error ? "Stopped" : "Processed"} · ${elapsedSeconds === null ? "time unavailable" : `${elapsedSeconds}s`}`;
+    ? `Working · ${elapsedSeconds === null ? "time unavailable" : `${elapsedSeconds}s`} · ${activeToolActivityLabel(tools) ?? observableActivity(lastEventType)}`
+    : `${compactTurn?.stopped || (agent.error && agent.errorFromTurn) ? "Stopped" : "Processed"} · ${elapsedSeconds === null ? "time unavailable" : `${elapsedSeconds}s`}`;
 
   return (
     <div className="wb-agent-compact-composer-shell">
@@ -125,9 +139,10 @@ function CompactAgentComposer({
             placeholder="Ask about the current analysis"
             onChange={(event) => agent.setPrompt(event.target.value)}
             onKeyDown={(event) => {
+              handleModeShortcut(event, agent);
               if (event.key === "Escape" && agentTurnActive(agent) && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                void agent.abortTurn();
+                stop();
               } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 submitCompactPrompt();
@@ -148,7 +163,8 @@ function CompactAgentComposer({
             role="listbox"
             aria-label="Agent model"
             value={agent.model}
-            disabled={isActive || agent.modelOptions.length === 0}
+            title={isActive ? "Model for next turn" : undefined}
+            disabled={agent.modelOptions.length === 0}
             onChange={(event) => void agent.setModel(event.target.value)}
           >
             {agent.modelOptions.length === 0 && <option value={agent.model}>{agent.model}</option>}
@@ -171,10 +187,7 @@ function CompactAgentComposer({
                 aria-label="Stop Agent"
                 title="Stop the current Agent request"
                 className="wb-agent-stop"
-                onClick={() => {
-                  setCompactTurn((current) => current && { ...current, stopped: true });
-                  void agent.abortTurn();
-                }}
+                onClick={stop}
               >
                 <span aria-hidden="true">■</span>
               </button>
@@ -202,6 +215,7 @@ function CompactAgentComposer({
         </button>
       </div>
       {feedback && <p role={feedback.error ? "alert" : "status"} className="wb-agent-command-feedback">{feedback.text}</p>}
+      {agent.error && !agent.errorFromTurn && <div role="alert" className="wb-agent-error">{agent.error}</div>}
     </div>
   );
 }
@@ -265,6 +279,7 @@ function AgentComposerContent({
           placeholder="Ask about the current analysis or request a typed change and rerun"
           onChange={(event) => setPrompt(event.target.value)}
           onKeyDown={(event) => {
+            handleModeShortcut(event, agent);
             if (event.key === "Escape" && agentTurnActive(agent) && !event.nativeEvent.isComposing) {
               event.preventDefault();
               void abortTurn();
@@ -310,7 +325,8 @@ function AgentComposerContent({
               role="listbox"
               aria-label="Agent model"
               value={model}
-              disabled={agentTurnActive(agent) || modelOptions.length === 0}
+              title={agentTurnActive(agent) ? "Model for next turn" : undefined}
+              disabled={modelOptions.length === 0}
               onChange={(event) => void setModel(event.target.value)}
             >
               {modelOptions.length === 0 && <option value={model}>{model}</option>}
@@ -351,7 +367,7 @@ function AgentComposerContent({
               aria-label="Stop Agent"
               title="Stop (Esc)"
               className="wb-agent-stop"
-              onClick={() => void abortTurn()}
+              onClick={() => stopAgentTurn(abortTurn, promptInputRef.current)}
             >
               <span aria-hidden="true">■</span>
             </button>
@@ -369,7 +385,7 @@ function AgentComposerContent({
         </div>
       </div>
       {feedback && <p role={feedback.error ? "alert" : "status"} className="wb-agent-command-feedback">{feedback.text}</p>}
-      {error && (
+      {error && !agent.errorFromTurn && (
         <div role="alert" className="wb-agent-error">
           {error}
         </div>

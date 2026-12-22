@@ -1,5 +1,9 @@
 from __future__ import annotations
-from workbench.http import agent_route_context, agent_route_runtime, agent_turn_routes
+from tests.operation_request_fixtures import (
+    assert_status, project_get,
+    fetch_run, node_conditions, node_target, post_csv_run, project_request, tool_event,
+)
+from workbench.http import agent_route_context, agent_route_runtime, agent_routes, agent_turn_routes
 
 import json
 from collections.abc import AsyncIterator
@@ -14,7 +18,13 @@ from workbench.agent.proposals import ProposalStore
 from workbench.agent.session import JsonlSessionRepository
 from workbench.app import app
 from workbench.llm.config import LLMConfig
-from workbench.lineage.node_write_validation import build_rerun_operation_context
+from workbench.lineage.node_write_validation import (
+    build_rerun_operation_context,
+    compute_context_fingerprint,
+    NodeWriteOperationRequestV1,
+)
+from workbench.agent.chains import ChainStore
+from workbench.projects import create_project
 
 
 class FakeAgentAdapter:
@@ -55,6 +65,40 @@ def _context_packet() -> dict[str, object]:
     }
 
 
+def _confirm(client, root, session, proposal, head, **grants):
+    fields = proposal if isinstance(proposal, dict) else vars(proposal)
+    return project_request(client.post, f"/agent/sessions/{session}/proposals/{fields['proposal_id']}/confirm", root, {
+        "revision": fields["revision"], "fingerprint": fields["fingerprint"], "active_head_run_id": head, **grants,
+    })
+
+
+def _create_chain(client, project_root, run_id="run-a"):
+    return project_request(client.post, "/agent/sessions", project_root, {
+        "role": "chain",
+        "chain_id": "chain-a",
+        "run_id": run_id,
+        "context_packet": _context_packet(),
+    })
+
+
+def _project_with_run(tmp_path):
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    _write_inspectable_run(project_root)
+    return project_root
+
+
+def _empty_project(tmp_path):
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    return project_root
+
+
+def _configure_adapter(monkeypatch):
+    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
+    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
+
+
 def test_chain_protocol_uses_notebook_receipt_evidence_directly() -> None:
     """Receipt projections are final bounded evidence, not operation records."""
     from workbench.http.agent_routes import CHAIN_AGENT_PROTOCOL
@@ -68,44 +112,26 @@ def test_agent_session_turn_is_durable_and_replayable(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from workbench.http import agent_routes
-
     FakeAgentAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    _configure_adapter(monkeypatch)
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session = created.json()
         assert session["role"] == "chain"
         assert session["context_fingerprint"] == "fp-agent-1"
         session_id = session["session_id"]
 
-        turn = client.post(
-            f"/agent/sessions/{session_id}/turns",
-            params={"project_root": str(project_root)},
-            json={"question": "检查当前模型有什么风险？"},
-        )
+        turn = project_request(
+            client.post, f"/agent/sessions/{session_id}/turns", project_root, {"question": "检查当前模型有什么风险？"})
         assert turn.status_code == 200
         assert turn.json()["assistant"]["content"] == "已读取当前分析上下文。"
         assert turn.json()["status"] == "idle"
+        assert turn.json()["session"]["status"] == turn.json()["status"]
 
-        loaded = client.get(
-            f"/agent/sessions/{session_id}",
-            params={"project_root": str(project_root)},
-        )
+        loaded = project_get(client, f"/agent/sessions/{session_id}", project_root)
         assert loaded.status_code == 200
         assert [item["role"] for item in loaded.json()["messages"]] == [
             "user",
@@ -116,15 +142,22 @@ def test_agent_session_turn_is_durable_and_replayable(
         assert len(contexts) == 1
         assert "fp-agent-1" in contexts[0]["content"]
 
-        events = client.get(
-            f"/agent/sessions/{session_id}/events",
-            params={"project_root": str(project_root)},
-        )
+        events = project_get(client, f"/agent/sessions/{session_id}/events", project_root)
         assert events.status_code == 200
         assert {event["event_type"] for event in events.json()["events"]} >= {
             "session_created",
             "message_end",
         }
+
+        from workbench.repository import session_events
+        decoded = []
+        original = session_events._decode
+        monkeypatch.setattr(session_events, "_decode", lambda row, name: decoded.append(len(row)) or original(row, name))
+        cursor = events.json()["events"][-1]["seq"]
+        for _ in range(3):
+            tail = project_get(client, f"/agent/sessions/{session_id}/events", project_root, after_seq=cursor)
+            assert tail.json() == {"events": []}
+        assert not decoded, f"Reuse the validated index across HTTP requests, read {len(decoded)} rows"
 
         # Design §10.1: Agent metadata lives under the project's workbench/
         # namespace, never at the project root next to runs/ and data/.
@@ -134,17 +167,40 @@ def test_agent_session_turn_is_durable_and_replayable(
         assert not (project_root / "agent-events").exists()
 
 
+def _canonical_session_packet(project_root, packet):
+    with TestClient(app) as client:
+        created = project_request(client.post, "/agent/sessions", project_root, {
+            "role": "chain",
+            "chain_id": "chain-a",
+            "run_id": "run-b",
+            "context_packet": packet,
+        })
+
+    assert_status(created, 200)
+    assert created.json()["context_fingerprint"] != "client-preview-fingerprint"
+    session_id = created.json()["session_id"]
+    entries = [
+        json.loads(line)
+        for line in (project_root / "workbench" / "agent-sessions" / f"{session_id}.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    context_entry = next(
+        entry for entry in entries if entry["payload"].get("message_type") == "agent_context"
+    )
+    canonical_packet = json.loads(context_entry["payload"]["content"].split("\n", 1)[1])
+
+    assert canonical_packet["ownership"]["active_head_run_id"] == "run-b"
+    return canonical_packet
+
+
 def test_chain_session_canonicalizes_client_head_against_durable_chain(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     """A selected historical node keeps its owner while Chain head is server-owned."""
 
-    from workbench.agent.chains import ChainStore
-
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     copytree(project_root / "runs" / "run-a", project_root / "runs" / "run-b")
     ChainStore(project_root / "workbench").create_root(
         chain_id="chain-a",
@@ -181,33 +237,7 @@ def test_chain_session_canonicalizes_client_head_against_durable_chain(
         }
     )
 
-    with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-b",
-                "context_packet": packet,
-            },
-        )
-
-    assert created.status_code == 200, created.text
-    assert created.json()["context_fingerprint"] != "client-preview-fingerprint"
-    session_id = created.json()["session_id"]
-    entries = [
-        json.loads(line)
-        for line in (project_root / "workbench" / "agent-sessions" / f"{session_id}.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    ]
-    context_entry = next(
-        entry for entry in entries if entry["payload"].get("message_type") == "agent_context"
-    )
-    canonical_packet = json.loads(context_entry["payload"]["content"].split("\n", 1)[1])
-
-    assert canonical_packet["ownership"]["active_head_run_id"] == "run-b"
+    canonical_packet = _canonical_session_packet(project_root, packet)
     assert canonical_packet["ownership"]["owner_run_id"] == "run-a"
     assert canonical_packet["ownership"]["owner_resolution"] == "selected_run_hint"
     assert canonical_packet["operation_target"]["owner_run_id"] == "run-a"
@@ -225,11 +255,7 @@ def test_chain_session_rebuilds_minimal_forest_selection_context(
 ) -> None:
     """The legacy surface must not make a Chain Agent guess node identity."""
 
-    from workbench.agent.chains import ChainStore
-
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     copytree(project_root / "runs" / "run-a", project_root / "runs" / "run-b")
     ChainStore(project_root / "workbench").create_root(
         chain_id="chain-a",
@@ -246,33 +272,7 @@ def test_chain_session_rebuilds_minimal_forest_selection_context(
         }
     )
 
-    with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-b",
-                "context_packet": packet,
-            },
-        )
-
-    assert created.status_code == 200, created.text
-    assert created.json()["context_fingerprint"] != "client-preview-fingerprint"
-    session_id = created.json()["session_id"]
-    entries = [
-        json.loads(line)
-        for line in (project_root / "workbench" / "agent-sessions" / f"{session_id}.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    ]
-    context_entry = next(
-        entry for entry in entries if entry["payload"].get("message_type") == "agent_context"
-    )
-    canonical_packet = json.loads(context_entry["payload"]["content"].split("\n", 1)[1])
-
-    assert canonical_packet["ownership"]["active_head_run_id"] == "run-b"
+    canonical_packet = _canonical_session_packet(project_root, packet)
     assert canonical_packet["ownership"]["owner_run_id"] == "run-b"
     assert canonical_packet["operation_target"] == {
         "owner_run_id": "run-b",
@@ -287,23 +287,11 @@ def test_agent_turn_abort_rejects_when_the_session_has_no_active_turn(
 ) -> None:
     """Stop is explicit: it must never pretend to cancel an idle session."""
 
-    from workbench.http import agent_routes
-
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
 
         stopped = client.post(
@@ -321,8 +309,6 @@ def test_agent_turn_abort_targets_only_the_live_session_turn(
 ) -> None:
     """The stop route forwards cancellation to the exact live AgentCore."""
 
-    from workbench.http import agent_routes
-
     class ActiveAgent:
         aborted = False
 
@@ -330,21 +316,11 @@ def test_agent_turn_abort_targets_only_the_live_session_turn(
             self.aborted = True
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
     live = ActiveAgent()
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session_id = created.json()["session_id"]
         monkeypatch.setitem(
@@ -367,25 +343,12 @@ def test_chain_turn_receives_structured_proposal_protocol(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from workbench.http import agent_routes
-
     FakeAgentAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    _configure_adapter(monkeypatch)
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session_id = created.json()["session_id"]
 
@@ -413,67 +376,90 @@ def test_chain_turn_receives_structured_proposal_protocol(
 
 
 def test_agent_session_rejects_oversized_context_and_unknown_session(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
     with TestClient(app) as client:
-        oversized = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={"context_packet": {"payload": "x" * 25_000}},
-        )
+        oversized = project_request(
+            client.post, "/agent/sessions", project_root, {"context_packet": {"payload": "x" * 25_000}})
         assert oversized.status_code == 422
         assert oversized.json()["error"]["code"] == "AGENT_CONTEXT_TOO_LARGE"
 
-        missing = client.get(
-            "/agent/sessions/not-a-real-session",
-            params={"project_root": str(project_root)},
-        )
+        missing = project_get(client, "/agent/sessions/not-a-real-session", project_root)
         assert missing.status_code == 404
         assert missing.json()["error"]["code"] == "AGENT_SESSION_NOT_FOUND"
 
 
 def test_agent_session_never_returns_provider_secret(tmp_path: Path, monkeypatch) -> None:
-    from workbench.http import agent_routes
-
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
     with TestClient(app) as client:
-        response = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={"context_packet": _context_packet()},
-        )
+        response = project_request(
+            client.post, "/agent/sessions", project_root, {"context_packet": _context_packet()})
     assert response.status_code == 200
     assert "test-key" not in json.dumps(response.json())
 
 
-def test_get_session_projection_returns_typed_links(tmp_path: Path) -> None:
+@pytest.fixture
+def rerun(tmp_path):
     from test_agent_navigation import build_confirmed_rerun_fixture
 
-    fixture = build_confirmed_rerun_fixture(tmp_path)
+    return build_confirmed_rerun_fixture(tmp_path)
+
+
+def _session_read(rerun, suffix="", **query):
     with TestClient(app) as client:
-        response = client.get(
-            f"/agent/sessions/{fixture.chain_session_id}/projection",
-            params={"project_root": str(fixture.project_root)},
-        )
+        return client.get(f"/agent/sessions/{rerun.chain_session_id}{suffix}",
+                          params={"project_root": str(rerun.project_root), **query})
+
+
+@pytest.mark.parametrize("latest", ["old", "new", None])
+def test_session_page_uses_one_branch_and_its_current_context(rerun, monkeypatch, latest):
+    from workbench.agent.compaction import estimate_messages_tokens
+    from workbench.agent.context import ContextBuilder
+
+    repo, session = rerun.repository, rerun.chain_session_id
+    for name, value in (("workbench_context", "old"), ("workbench_context", latest), ("other", "unrelated")):
+        repo.append(session, "custom_message", {"name": name, "message_type": "agent_context",
+                    "content": f"data {value}", "metadata": {"context_fingerprint": value}})
+    repo.append(session, "tool_intent", {"name": "workbench_global_agent_protocol",
+                "tool_call": {"tool_call_id": "background"}})
+    repo.append(session, "tool_receipt", {"content": "never in transcript"})
+    expected = ContextBuilder(repo).build(session)
+    reads = []
+    get_branch = JsonlSessionRepository.get_branch
+
+    def observe(self, key, **kwargs):
+        reads.append((key, kwargs.get("payload_entry_types")))
+        return get_branch(self, key, **kwargs)
+
+    monkeypatch.setattr(JsonlSessionRepository, "get_branch", observe)
+    response = _session_read(rerun)
+    assert_status(response, 200)
+    page = response.json()
+    assert page["context_fingerprint"] == latest, "Use the latest Workbench context even if its fingerprint is absent"
+    assert page["context"]["estimated_tokens"] == estimate_messages_tokens(expected.messages)
+    assert reads == [(session, {"message", "custom_message", "compaction", "tool_intent", "chart_appearance"})]
+    assert "never in transcript" not in response.text
+
+
+def test_get_session_projection_returns_typed_links(rerun) -> None:
+    response = _session_read(rerun, "/projection")
 
     assert response.status_code == 200
     body = response.json()
     assert body["projection"]["subject"]["kind"] == "agent_session"
     assert any(
-        link["href"].get("operation_record_id") == fixture.record_id
+        link["href"].get("operation_record_id") == rerun.record_id
         for link in body["projection"]["links"]
     )
     child_run_link = next(
         link
         for link in body["projection"]["links"]
-        if link["kind"] == "run" and link["id"] == fixture.child_run_id
+        if link["kind"] == "run" and link["id"] == rerun.child_run_id
     )
     # A child run is reachable through the child Chain Agent that produced it.
     # Preserve that verified session binding so selecting the output cannot
     # silently discard the execution transcript.
-    assert child_run_link["href"]["session_id"] == fixture.child_session_id
+    assert child_run_link["href"]["session_id"] == rerun.child_session_id
     hierarchy = body["projection"]["hierarchy"]
     assert hierarchy["ref"]["id"] == "main-session"
     source_chain = next(
@@ -481,54 +467,38 @@ def test_get_session_projection_returns_typed_links(tmp_path: Path) -> None:
         if child["ref"]["id"] == "chain-a"
     )
     assert any(
-        child["ref"]["id"] == fixture.child_chain_id
+        child["ref"]["id"] == rerun.child_chain_id
         for child in source_chain["children"]
     )
 
 
-def test_agent_audit_export_follows_confirmed_operation_into_child_terminal_result(
-    tmp_path: Path,
-) -> None:
-    from test_agent_navigation import build_confirmed_rerun_fixture
-
-    fixture = build_confirmed_rerun_fixture(tmp_path)
-    with TestClient(app) as client:
-        response = client.get(
-            f"/agent/sessions/{fixture.chain_session_id}/audit",
-            params={"project_root": str(fixture.project_root)},
-        )
+def test_agent_audit_export_follows_confirmed_operation_into_child_terminal_result(rerun) -> None:
+    response = _session_read(rerun, "/audit")
 
     assert response.status_code == 200
     audit = response.json()["audit"]
-    operation = next(item for item in audit["operations"] if item["record_id"] == fixture.record_id)
-    assert operation["child_session"]["session_id"] == fixture.child_session_id
+    operation = next(item for item in audit["operations"] if item["record_id"] == rerun.record_id)
+    assert operation["child_session"]["session_id"] == rerun.child_session_id
     assert operation["terminal_result"]["status"] == "completed"
     assert operation["terminal_result"]["source"] == "child_session"
-    assert fixture.child_run_id in response.json()["markdown"]
+    assert rerun.child_run_id in response.json()["markdown"]
 
 
-def test_agent_audit_export_states_when_no_child_terminal_result_exists(tmp_path: Path) -> None:
-    from test_agent_navigation import build_confirmed_rerun_fixture
-
-    fixture = build_confirmed_rerun_fixture(tmp_path)
+def test_agent_audit_export_states_when_no_child_terminal_result_exists(rerun) -> None:
     child_log = (
-        fixture.project_root
+        rerun.project_root
         / "workbench"
         / "agent-sessions"
-        / f"{fixture.child_session_id}.jsonl"
+        / f"{rerun.child_session_id}.jsonl"
     )
     child_log.write_text("", encoding="utf-8")
-    with TestClient(app) as client:
-        response = client.get(
-            f"/agent/sessions/{fixture.chain_session_id}/audit",
-            params={"project_root": str(fixture.project_root), "format": "markdown"},
-        )
+    response = _session_read(rerun, "/audit", format="markdown")
 
     assert response.status_code == 200
     assert "terminal result is absent" in response.text
 
 
-def test_agent_audit_html_is_a_document_not_markdown_in_a_pre(tmp_path: Path) -> None:
+def test_agent_audit_html_is_a_document_not_markdown_in_a_pre(rerun) -> None:
     """Found by a live browser session, not by the deterministic suite.
 
     The HTML format was the Markdown rendering escaped inside one ``<pre>``, so
@@ -537,14 +507,7 @@ def test_agent_audit_html_is_a_document_not_markdown_in_a_pre(tmp_path: Path) ->
     Markdown payloads, so "exports as JSON, Markdown or HTML" stayed true by
     name while the third format carried none of the value.
     """
-    from test_agent_navigation import build_confirmed_rerun_fixture
-
-    fixture = build_confirmed_rerun_fixture(tmp_path)
-    with TestClient(app) as client:
-        response = client.get(
-            f"/agent/sessions/{fixture.chain_session_id}/audit",
-            params={"project_root": str(fixture.project_root), "format": "html"},
-        )
+    response = _session_read(rerun, "/audit", format="html")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
@@ -563,56 +526,45 @@ def test_agent_audit_html_is_a_document_not_markdown_in_a_pre(tmp_path: Path) ->
     assert "## Transcript" not in body
 
     # The evidence itself still has to be there.
-    assert fixture.child_run_id in body
-    assert fixture.child_session_id in body
+    assert rerun.child_run_id in body
+    assert rerun.child_session_id in body
 
     # Long machine payloads are folded, not dropped and not inlined whole.
     assert "<details>" in body
 
 
-def test_agent_messages_include_durable_navigation_refs(tmp_path: Path) -> None:
-    from test_agent_navigation import build_confirmed_rerun_fixture
-
-    fixture = build_confirmed_rerun_fixture(tmp_path)
-    with TestClient(app) as client:
-        response = client.get(
-            f"/agent/sessions/{fixture.chain_session_id}",
-            params={"project_root": str(fixture.project_root)},
-        )
+def test_agent_messages_include_durable_navigation_refs(rerun) -> None:
+    response = _session_read(rerun)
 
     assert response.status_code == 200
     messages = response.json()["messages"]
     user_message = next(message for message in messages if message["role"] == "user")
     assert any(
-        link["href"].get("operation_record_id") == fixture.record_id
+        link["href"].get("operation_record_id") == rerun.record_id
         for link in user_message["navigation"]
     )
 
 
-def test_graph_projection_returns_the_node_and_its_agent_links(tmp_path: Path) -> None:
-    from test_agent_navigation import build_confirmed_rerun_fixture
-
-    fixture = build_confirmed_rerun_fixture(tmp_path)
+def test_graph_projection_returns_the_node_and_its_agent_links(rerun) -> None:
     with TestClient(app) as client:
         response = client.get(
             "/agent/navigation/graph",
             params={
-                "project_root": str(fixture.project_root),
-                "run_id": fixture.source_run_id,
-                "node_ref": fixture.source_node_ref,
-                "forest_node_key": fixture.source_forest_node_key,
+                "project_root": str(rerun.project_root),
+                "run_id": rerun.source_run_id,
+                "node_ref": rerun.source_node_ref,
+                "forest_node_key": rerun.source_forest_node_key,
             },
         )
 
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     projection = response.json()["projection"]
     assert projection["subject"]["kind"] == "graph_node"
     assert projection["subject"]["available"] is True
 
 
 def test_graph_projection_rejects_unknown_scope(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
     with TestClient(app) as client:
         response = client.get(
             "/agent/navigation/graph",
@@ -627,39 +579,44 @@ def test_graph_projection_rejects_unknown_scope(tmp_path: Path) -> None:
     assert response.json()["error"]["code"] == "AGENT_NAVIGATION_NOT_FOUND"
 
 
-def test_get_operation_projection_is_read_only(tmp_path: Path) -> None:
-    from test_agent_navigation import build_confirmed_rerun_fixture
-
-    fixture = build_confirmed_rerun_fixture(tmp_path)
-    with TestClient(app) as client:
-        response = client.get(
-            f"/agent/sessions/{fixture.chain_session_id}/operations/{fixture.record_id}",
-            params={"project_root": str(fixture.project_root)},
-        )
+def test_get_operation_projection_is_read_only(rerun) -> None:
+    response = _session_read(rerun, f"/operations/{rerun.record_id}")
 
     assert response.status_code == 200
-    assert response.json()["operation"]["record_id"] == fixture.record_id
+    assert response.json()["operation"]["record_id"] == rerun.record_id
 
 
-def test_get_activity_projection_returns_durable_operation_and_diff(tmp_path: Path) -> None:
-    from test_agent_navigation import build_confirmed_rerun_fixture
+def test_get_activity_projection_returns_durable_operation_and_diff(rerun, monkeypatch) -> None:
+    from collections import Counter
+    from workbench.agent.operations import OperationRecordStore
 
-    fixture = build_confirmed_rerun_fixture(tmp_path)
+    reads = Counter()
+
+    def observe(store, method):
+        original = getattr(store, method)
+        def counted(*args, **kwargs):
+            reads[store.__name__] += 1
+            return original(*args, **kwargs)
+        monkeypatch.setattr(store, method, counted)
+
+    observe(JsonlSessionRepository, "list_metadata")
+    observe(ChainStore, "list_records")
+    observe(OperationRecordStore, "list_records")
+    observe(ProposalStore, "latest_revision_status")
     with TestClient(app) as client:
-        response = client.get(
-            "/agent/activity",
-            params={"project_root": str(fixture.project_root)},
-        )
+        response = project_get(client, "/agent/activity", rerun.project_root)
 
     assert response.status_code == 200
+    assert reads == {"JsonlSessionRepository": 1, "ChainStore": 1, "OperationRecordStore": 1,
+                     "ProposalStore": 1}, reads
     activities = response.json()["activities"]
     assert len(activities) == 1
     activity = activities[0]
     assert activity["kind"] == "operation"
-    assert activity["activity_id"] == fixture.record_id
+    assert activity["activity_id"] == rerun.record_id
     assert activity["main"]["id"] == "main-session"
     assert activity["chain"]["id"] == "chain-a"
-    assert activity["operation"]["id"] == fixture.record_id
+    assert activity["operation"]["id"] == rerun.record_id
     assert activity["status"] == "completed"
     assert activity["effect_status"] == "committed"
     assert activity["projection_status"] == "complete"
@@ -689,6 +646,17 @@ def test_get_activity_projection_returns_durable_operation_and_diff(tmp_path: Pa
     }
 
 
+def test_activity_reports_a_conflict_before_showing_a_misfiled_session(rerun):
+    path = rerun.repository.sessions_dir / f"{rerun.chain_session_id}.meta.json"
+    data = {**json.loads(path.read_bytes()), "session_id": "main-session"}
+    path.write_text(json.dumps(data))
+    with TestClient(app) as client:
+        response = project_get(client, "/agent/activity", rerun.project_root)
+    assert_status(response, 409)
+    assert response.json()["error"]["code"] == "AGENT_ACTIVITY_CONFLICT"
+    assert rerun.record_id not in response.text
+
+
 def test_graph_fork_proposal_route_confirms_into_child_agent_without_child_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -697,23 +665,17 @@ def test_graph_fork_proposal_route_confirms_into_child_agent_without_child_run(
 
     monkeypatch.setattr("workbench.http.agent_route_runtime.OpenAICompatibleModelAdapter", no_provider)
     monkeypatch.setattr("workbench.http.agent_route_runtime.load_llm_config", no_provider)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/fork-proposals",
-            params={"project_root": str(project_root)},
-            json={
-                "source_run_id": "run-a",
-                "source_node_ref": "model:ols_1",
-                "active_head_run_id": "run-a",
-                "reason": "从当前图节点开启新的 Agent 分支",
-            },
-        )
+        created = project_request(client.post, "/agent/fork-proposals", project_root, {
+            "source_run_id": "run-a",
+            "source_node_ref": "model:ols_1",
+            "active_head_run_id": "run-a",
+            "reason": "从当前图节点开启新的 Agent 分支",
+        })
 
-        assert created.status_code == 200, created.text
+        assert_status(created, 200)
         body = created.json()
         assert body["proposal"]["operation_id"] == "graph.fork"
         assert body["navigation"]["kind"] == "proposal"
@@ -722,17 +684,9 @@ def test_graph_fork_proposal_route_confirms_into_child_agent_without_child_run(
         session_id = body["session_id"]
         proposal = body["proposal"]
 
-        confirmed = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal['proposal_id']}/confirm",
-            params={"project_root": str(project_root)},
-            json={
-                "revision": proposal["revision"],
-                "fingerprint": proposal["fingerprint"],
-                "active_head_run_id": "run-a",
-            },
-        )
+        confirmed = _confirm(client, project_root, session_id, proposal, 'run-a')
 
-        assert confirmed.status_code == 200, confirmed.text
+        assert_status(confirmed, 200)
         operation = confirmed.json()["operation"]
         assert operation["operation_id"] == "graph.fork"
         assert operation["status"] == "completed"
@@ -751,9 +705,7 @@ def test_graph_fork_proposal_route_confirms_into_child_agent_without_child_run(
 def test_graph_fork_proposal_rejects_a_request_head_outside_chain_scope(
     tmp_path: Path,
 ) -> None:
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     run_b = project_root / "runs" / "run-b"
     run_b.mkdir()
     (run_b / "run_manifest.json").write_text(
@@ -762,57 +714,36 @@ def test_graph_fork_proposal_rejects_a_request_head_outside_chain_scope(
     )
 
     with TestClient(app) as client:
-        session = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-b",
-                "context_packet": {},
-            },
-        )
-        assert session.status_code == 200, session.text
+        session = project_request(client.post, "/agent/sessions", project_root, {
+            "role": "chain",
+            "chain_id": "chain-a",
+            "run_id": "run-b",
+            "context_packet": {},
+        })
+        assert_status(session, 200)
 
-        proposal = client.post(
-            "/agent/fork-proposals",
-            params={"project_root": str(project_root)},
-            json={
-                "session_id": session.json()["session_id"],
-                "source_run_id": "run-a",
-                "source_node_ref": "model:ols_1",
-                "active_head_run_id": "run-a",
-            },
-        )
+        proposal = project_request(client.post, "/agent/fork-proposals", project_root, {
+            "session_id": session.json()["session_id"],
+            "source_run_id": "run-a",
+            "source_node_ref": "model:ols_1",
+            "active_head_run_id": "run-a",
+        })
 
     assert proposal.status_code == 409
     assert proposal.json()["error"]["code"] == "AGENT_PROPOSAL_STALE"
 
 
-class ToolCallingAdapter:
+class ToolCallingAdapter(FakeAgentAdapter):
     """First turn asks for inspect_node_context, second turn summarizes."""
 
     instances: list["ToolCallingAdapter"] = []
 
-    def __init__(self, config: LLMConfig) -> None:
-        self.config = config
-        self.requests: list[ModelRequest] = []
-        self.instances.append(self)
-
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
         self.requests.append(request)
-        if len([r for r in ToolCallingAdapter.instances[-1].requests]) == 1:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": "call-inspect-1",
-                    "tool_id": "inspect_node_context",
-                    "arguments": {
-                        "owner_run_id": "run-a",
-                        "op_node_id": "model:ols_1",
-                        "active_head_run_id": "run-a",
-                    },
-                },
+        if len(ToolCallingAdapter.instances[-1].requests) == 1:
+            yield tool_event(
+                request.request_id, "call-inspect-1", "inspect_node_context",
+                {"owner_run_id": "run-a", "op_node_id": "model:ols_1", "active_head_run_id": "run-a"},
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
@@ -820,30 +751,17 @@ class ToolCallingAdapter:
         yield ModelStreamEvent.done(request.request_id)
 
 
-class ProposalCallingAdapter:
+class ProposalCallingAdapter(FakeAgentAdapter):
     """Use the structured proposal tool after one scoped inspection."""
 
     instances: list["ProposalCallingAdapter"] = []
 
-    def __init__(self, config: LLMConfig) -> None:
-        self.config = config
-        self.requests: list[ModelRequest] = []
-        self.instances.append(self)
-
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
         self.requests.append(request)
         if len(self.requests) == 1:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": "call-inspect-for-proposal",
-                    "tool_id": "inspect_node_context",
-                    "arguments": {
-                        "owner_run_id": "run-a",
-                        "op_node_id": "model:ols_1",
-                        "active_head_run_id": "run-a",
-                    },
-                },
+            yield tool_event(
+                request.request_id, "call-inspect-for-proposal", "inspect_node_context",
+                {"owner_run_id": "run-a", "op_node_id": "model:ols_1", "active_head_run_id": "run-a"},
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
@@ -853,33 +771,20 @@ class ProposalCallingAdapter:
                 message for message in request.messages if message.get("role") == "tool"
             ]
             context = json.loads(tool_messages[-1]["content"])["output"]
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
+            yield tool_event(
+                request.request_id, "call-propose", "run_operation",
                 {
-                    "tool_call_id": "call-propose",
-                    "tool_id": "run_operation",
-                    "arguments": {
-                        "operation_id": "model.rerun",
-                        "operation_version": "v1",
-                        "target": {
-                            "run_id": "run-a",
-                            "node_ref": "model:ols_1",
-                            "node_hash": context["node_hash"],
-                            "forest_node_key": context["forest_node_key"],
-                        },
-                        "preconditions": {
-                            "context_version": context["context_version"],
-                            "context_fingerprint": context["context_fingerprint"],
-                            "active_head_run_id": "run-a",
-                            "owner_resolution": context["owner_resolution"],
-                        },
-                        "changes": {
-                            "covariance": {"old": "robust", "new": "unadjusted"}
-                        },
-                        "evidence_refs": ["result:r_squared=1.0"],
-                        "expected_effect": ["standard errors may change"],
-                        "risks": ["unadjusted errors assume homoskedasticity"],
-                    },
+                    "operation_id": "model.rerun",
+                    "operation_version": "v1",
+                    "target": node_target("run-a", "model:ols_1", context["node_hash"], context["forest_node_key"]),
+                    "preconditions": node_conditions(
+                        context['context_version'], context['context_fingerprint'], 'run-a',
+                        context['owner_resolution'],
+                    ),
+                    "changes": {"covariance": {"old": "robust", "new": "unadjusted"}},
+                    "evidence_refs": ["result:r_squared=1.0"],
+                    "expected_effect": ["standard errors may change"],
+                    "risks": ["unadjusted errors assume homoskedasticity"],
                 },
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
@@ -946,26 +851,13 @@ def test_chain_turn_persists_structured_proposal_from_tool_call(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from workbench.http import agent_routes
-
     ProposalCallingAdapter.instances.clear()
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
     monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposalCallingAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session_id = created.json()["session_id"]
 
@@ -974,7 +866,7 @@ def test_chain_turn_persists_structured_proposal_from_tool_call(
             params={"project_root": str(project_root)},
             json={"question": "提出只修改 covariance 的结构化 proposal。"},
         )
-        assert turn.status_code == 200, turn.text
+        assert_status(turn, 200)
         payload = turn.json()
         assert payload["session"]["proposals"]
         proposal = payload["session"]["proposals"][0]
@@ -1014,18 +906,10 @@ def _create_route_proposal(
         session_id=session_id,
         chain_id=chain_id,
         operation_id="model.rerun",
-        target={
-            "run_id": "run-a",
-            "node_ref": "model:ols_1",
-            "node_hash": context.node_hash,
-            "forest_node_key": context.forest_node_key,
-        },
-        preconditions={
-            "context_version": context.context_version,
-            "context_fingerprint": context.context_fingerprint,
-            "active_head_run_id": "run-a",
-            "owner_resolution": context.owner_resolution,
-        },
+        target=node_target("run-a", "model:ols_1", context.node_hash, context.forest_node_key),
+        preconditions=node_conditions(
+            context.context_version, context.context_fingerprint, "run-a", context.owner_resolution,
+        ),
         changes={"covariance": {"old": "nonrobust", "new": "HC1"}},
         evidence_refs=["diagnostic:MODEL_DIAGNOSTIC_WARNING"],
         expected_effect=["standard errors may change"],
@@ -1039,49 +923,24 @@ def test_proposal_is_listed_and_confirmation_is_pending_without_rerun_mutation(
     monkeypatch,
     grant_session: bool,
 ) -> None:
-    from workbench.http import agent_routes
-
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         assert created.status_code == 200
         session_id = created.json()["session_id"]
         proposal = _create_route_proposal(project_root, session_id=session_id)
 
-        listed = client.get(
-            f"/agent/sessions/{session_id}/proposals",
-            params={"project_root": str(project_root)},
-        )
+        listed = project_get(client, f"/agent/sessions/{session_id}/proposals", project_root)
         assert listed.status_code == 200
         [listed_proposal] = listed.json()["proposals"]
         assert listed_proposal.pop("readable")  # the card's sentences
         assert listed_proposal.pop("session_grant_class") == "derive"
         assert listed_proposal == proposal.to_dict() | {"status": "pending"}
 
-        confirmed = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/confirm",
-            params={"project_root": str(project_root)},
-            json={
-                "revision": proposal.revision,
-                "fingerprint": proposal.fingerprint,
-                "active_head_run_id": "run-a",
-                "grant_session": grant_session,
-            },
-        )
-        assert confirmed.status_code == 200, confirmed.text
+        confirmed = _confirm(client, project_root, session_id, proposal, 'run-a', grant_session=grant_session)
+        assert_status(confirmed, 200)
         payload = confirmed.json()
         assert payload["proposal"]["status"] == "confirmed"
         # Design §8.2: user confirmation IS the execution gate — the endpoint
@@ -1096,12 +955,7 @@ def test_proposal_is_listed_and_confirmation_is_pending_without_rerun_mutation(
         assert list((project_root / "runs").iterdir()) == [project_root / "runs" / "run-a"]
         metadata = JsonlSessionRepository(project_root / "workbench").get_metadata(session_id)
         assert metadata.get("permission_grants", []) == ([{"class": "derive"}] if grant_session else [])
-        repeated = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/confirm",
-            params={"project_root": str(project_root)},
-            json={"revision": proposal.revision, "fingerprint": proposal.fingerprint,
-                  "active_head_run_id": "run-a", "grant_session": True},
-        )
+        repeated = _confirm(client, project_root, session_id, proposal, 'run-a', grant_session=True)
         assert repeated.status_code == (200 if grant_session else 409), repeated.text
         assert JsonlSessionRepository(project_root / "workbench").get_metadata(session_id).get("permission_grants", []) == metadata.get("permission_grants", [])
 
@@ -1110,64 +964,33 @@ def test_proposal_confirmation_is_scoped_and_stale_context_fails_closed(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from workbench.http import agent_routes
-
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
-        first = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": {},
-            },
-        ).json()["session_id"]
-        second = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-b",
-                "run_id": "run-a",
-                "context_packet": {},
-            },
-        ).json()["session_id"]
+        first = project_request(client.post, "/agent/sessions", project_root, {
+            "role": "chain",
+            "chain_id": "chain-a",
+            "run_id": "run-a",
+            "context_packet": {},
+        }).json()["session_id"]
+        second = project_request(client.post, "/agent/sessions", project_root, {
+            "role": "chain",
+            "chain_id": "chain-b",
+            "run_id": "run-a",
+            "context_packet": {},
+        }).json()["session_id"]
         proposal = _create_route_proposal(project_root, session_id=first)
 
-        other_scope = client.get(
-            f"/agent/sessions/{second}/proposals",
-            params={"project_root": str(project_root)},
-        )
+        other_scope = project_get(client, f"/agent/sessions/{second}/proposals", project_root)
         assert other_scope.status_code == 200
         assert other_scope.json()["proposals"] == []
 
-        crossed = client.post(
-            f"/agent/sessions/{second}/proposals/{proposal.proposal_id}/confirm",
-            params={"project_root": str(project_root)},
-            json={
-                "revision": proposal.revision,
-                "fingerprint": proposal.fingerprint,
-                "active_head_run_id": "run-a",
-            },
-        )
+        crossed = _confirm(client, project_root, second, proposal, 'run-a')
         assert crossed.status_code == 404
         assert crossed.json()["error"]["code"] == "AGENT_PROPOSAL_NOT_FOUND"
 
-        stale = client.post(
-            f"/agent/sessions/{first}/proposals/{proposal.proposal_id}/confirm",
-            params={"project_root": str(project_root)},
-            json={
-                "revision": proposal.revision,
-                "fingerprint": proposal.fingerprint,
-                "active_head_run_id": "run-no-longer-current",
-            },
-        )
+        stale = _confirm(client, project_root, first, proposal, 'run-no-longer-current')
         assert stale.status_code == 409
         assert stale.json()["error"]["code"] == "AGENT_PROPOSAL_STALE"
         assert not list((project_root / "workbench" / "operation-records").glob("*.jsonl"))
@@ -1178,12 +1001,8 @@ def test_proposal_confirmation_uses_chain_store_active_head(
     monkeypatch,
 ) -> None:
     """A request must not replace the ChainStore's authoritative active head."""
-    from workbench.http import agent_routes
-
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     run_b = project_root / "runs" / "run-b"
     run_b.mkdir()
     (run_b / "run_manifest.json").write_text(
@@ -1192,29 +1011,17 @@ def test_proposal_confirmation_uses_chain_store_active_head(
     )
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-b",
-                "context_packet": _context_packet(),
-            },
-        )
-        assert created.status_code == 200, created.text
+        created = project_request(client.post, "/agent/sessions", project_root, {
+            "role": "chain",
+            "chain_id": "chain-a",
+            "run_id": "run-b",
+            "context_packet": _context_packet(),
+        })
+        assert_status(created, 200)
         session_id = created.json()["session_id"]
 
         proposal = _create_route_proposal(project_root, session_id=session_id)
-        confirmed = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/confirm",
-            params={"project_root": str(project_root)},
-            json={
-                "revision": proposal.revision,
-                "fingerprint": proposal.fingerprint,
-                "active_head_run_id": "run-a",
-            },
-        )
+        confirmed = _confirm(client, project_root, session_id, proposal, 'run-a')
 
     assert confirmed.status_code == 409
     assert confirmed.json()["error"]["code"] == "AGENT_PROPOSAL_STALE"
@@ -1225,36 +1032,28 @@ def test_proposal_decline_is_a_scoped_append_only_decision(
     monkeypatch,
 ) -> None:
     """Declining a proposal records the user's decision without executing it."""
-    from workbench.http import agent_routes
-
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
-        session_id = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": {},
-            },
-        ).json()["session_id"]
+        session_id = project_request(client.post, "/agent/sessions", project_root, {
+            "role": "chain",
+            "chain_id": "chain-a",
+            "run_id": "run-a",
+            "context_packet": {},
+        }).json()["session_id"]
         proposal = _create_route_proposal(project_root, session_id=session_id)
         path = f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/decline"
         params = {"project_root": str(project_root)}
         stale = client.post(path, params=params, json={"revision": proposal.revision + 1, "fingerprint": proposal.fingerprint})
-        assert stale.status_code == 409, stale.text
+        assert_status(stale, 409)
         assert ProposalStore(project_root / "workbench").latest_status(proposal.proposal_id) == "pending"
         body = {"revision": proposal.revision, "fingerprint": proposal.fingerprint, "reason": "保留当前模型设定"}
         declined = client.post(
             path, params=params, json=body,
         )
 
-        assert declined.status_code == 200, declined.text
+        assert_status(declined, 200)
         payload = declined.json()
         assert payload["status"] == "declined"
         assert payload["continue_after_decline"] is True
@@ -1268,15 +1067,7 @@ def test_proposal_decline_is_a_scoped_append_only_decision(
         assert not list((project_root / "workbench" / "operation-records").glob("*.jsonl"))
         assert not list((project_root / "runs").glob("run-child*"))
 
-        confirmed = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/confirm",
-            params={"project_root": str(project_root)},
-            json={
-                "revision": proposal.revision,
-                "fingerprint": proposal.fingerprint,
-                "active_head_run_id": "run-a",
-            },
-        )
+        confirmed = _confirm(client, project_root, session_id, proposal, 'run-a')
         assert confirmed.status_code == 409
         assert confirmed.json()["error"]["code"] == "AGENT_PROPOSAL_CONFLICT"
 
@@ -1286,12 +1077,8 @@ def test_proposal_revision_route_preserves_scope_and_rejects_stale_revision(
     monkeypatch,
 ) -> None:
     """Revision edits only the allowlisted proposal payload, never its target."""
-    from workbench.http import agent_routes
-
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
 
     with TestClient(app) as client:
         session_id = client.post(
@@ -1301,17 +1088,15 @@ def test_proposal_revision_route_preserves_scope_and_rejects_stale_revision(
         ).json()["session_id"]
         proposal = _create_route_proposal(project_root, session_id=session_id)
 
-        revised = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/revise",
-            params={"project_root": str(project_root)},
-            json={
+        revised = project_request(
+            client.post, f"/agent/sessions/{session_id}/proposals/{proposal.proposal_id}/revise", project_root, {
                 "base_revision": proposal.revision,
                 "changes": {"covariance": {"old": "robust", "new": "unadjusted"}},
                 "expected_effect": ["standard errors change"],
             },
         )
 
-        assert revised.status_code == 200, revised.text
+        assert_status(revised, 200)
         payload = revised.json()
         assert payload["status"] == "pending"
         assert payload["proposal"]["revision"] == 2
@@ -1342,8 +1127,6 @@ def test_chain_turn_wires_scoped_read_only_tools_without_mutation(
     monkeypatch,
     execution_policy,
 ) -> None:
-    from workbench.http import agent_routes
-
     constructed = []
     original_orchestrator = agent_turn_routes.WorkbenchOrchestrator
     def capture_orchestrator(*args, **kwargs):
@@ -1354,9 +1137,7 @@ def test_chain_turn_wires_scoped_read_only_tools_without_mutation(
     ToolCallingAdapter.instances.clear()
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
     monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ToolCallingAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    project_root = _project_with_run(tmp_path)
     before = _snapshot(project_root)
 
     with TestClient(app) as client:
@@ -1405,8 +1186,7 @@ def test_chain_turn_wires_scoped_read_only_tools_without_mutation(
         assert rerun_branch["properties"]["target"]["required"] == ["run_id", "node_ref"]
         assert {"node_hash", "forest_node_key"} <= set(rerun_branch["properties"]["target"]["properties"])
         preconditions = rerun_branch["properties"]["preconditions"]
-        assert preconditions["required"] == ["active_head_run_id"]
-        # Previously issued clients can still supply all of the owner-bound pins.
+        assert preconditions["required"] == []
         assert {"context_version", "context_fingerprint", "owner_resolution"} <= preconditions["properties"].keys()
 
         # The tool result is durable typed evidence in the session transcript.
@@ -1419,10 +1199,7 @@ def test_chain_turn_wires_scoped_read_only_tools_without_mutation(
         assert payload["output"]["owner_run_id"] == "run-a"
 
         # Tool lifecycle is observable and replayable through the event cursor.
-        events = client.get(
-            f"/agent/sessions/{session_id}/events",
-            params={"project_root": str(project_root)},
-        ).json()["events"]
+        events = project_get(client, f"/agent/sessions/{session_id}/events", project_root).json()["events"]
         types = [event["event_type"] for event in events]
         assert "tool_execution_start" in types
         assert "tool_execution_end" in types
@@ -1437,26 +1214,16 @@ def test_main_role_turn_exposes_project_evidence_and_permissioned_operation_tool
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from workbench.http import agent_routes
-
     FakeAgentAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    _configure_adapter(monkeypatch)
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={"role": "main", "context_packet": _context_packet()},
-        )
+        created = project_request(
+            client.post, "/agent/sessions", project_root, {"role": "main", "context_packet": _context_packet()})
         session_id = created.json()["session_id"]
-        turn = client.post(
-            f"/agent/sessions/{session_id}/turns",
-            params={"project_root": str(project_root)},
-            json={"question": "总结项目状态。"},
-        )
+        turn = project_request(
+            client.post, f"/agent/sessions/{session_id}/turns", project_root, {"question": "总结项目状态。"})
     assert turn.status_code == 200
     tool_ids = {
         tool["tool_id"] for tool in FakeAgentAdapter.instances[-1].requests[0].tools
@@ -1478,6 +1245,7 @@ def test_main_role_turn_exposes_project_evidence_and_permissioned_operation_tool
         # Earlier conversations of this project (agent/recall.py), read-only.
         "search_project_conversations",
         "read_project_conversation",
+        "inspect_request_details",
         # Reference discovery and checks read evidence without changing it.
         "inspect_builtin_skills",
         "inspect_custom_skills",
@@ -1487,7 +1255,7 @@ def test_main_role_turn_exposes_project_evidence_and_permissioned_operation_tool
         "read_reports",
         "inspect_analysis_completion",
     }
-    operation_tools = {"run_operation", "update_plan", "plan_analysis"}
+    operation_tools = {"run_operation", "update_plan", "plan_analysis", "revalidate_notebook_option"}
     source_tools = {"list_project_datasets", "inspect_data_schema", "inspect_node_context", "inspect_operation_contract"}
     assert tool_ids == evidence_tools | source_tools | operation_tools
     for tool in FakeAgentAdapter.instances[-1].requests[0].tools:
@@ -1542,20 +1310,13 @@ def test_main_turn_refreshes_protocol_for_existing_session(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from workbench.http import agent_routes
-
     FakeAgentAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    _configure_adapter(monkeypatch)
+    project_root = _empty_project(tmp_path)
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={"role": "main", "context_packet": _context_packet()},
-        )
+        created = project_request(
+            client.post, "/agent/sessions", project_root, {"role": "main", "context_packet": _context_packet()})
         session_id = created.json()["session_id"]
         marker = "PROTOCOL_UPGRADE_MARKER"
         monkeypatch.setattr(
@@ -1563,11 +1324,8 @@ def test_main_turn_refreshes_protocol_for_existing_session(
             "MAIN_AGENT_PROTOCOL",
             f"{agent_route_context.MAIN_AGENT_PROTOCOL}\n- {marker}",
         )
-        turn = client.post(
-            f"/agent/sessions/{session_id}/turns",
-            params={"project_root": str(project_root)},
-            json={"question": "读取现有证据。"},
-        )
+        turn = project_request(
+            client.post, f"/agent/sessions/{session_id}/turns", project_root, {"question": "读取现有证据。"})
 
     assert turn.status_code == 200
     protocol_messages = [
@@ -1578,27 +1336,17 @@ def test_main_turn_refreshes_protocol_for_existing_session(
     assert any(marker in message["content"] for message in protocol_messages)
 
 
-class ProposingAdapter:
+class ProposingAdapter(FakeAgentAdapter):
     """Emits one run_operation call built from real project state."""
 
     instances: list["ProposingAdapter"] = []
     proposal_arguments: dict = {}
 
-    def __init__(self, config: LLMConfig) -> None:
-        self.config = config
-        self.requests: list[ModelRequest] = []
-        ProposingAdapter.instances.append(self)
-
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
         self.requests.append(request)
         if len(self.requests) == 1:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": "call-propose-1",
-                    "tool_id": "run_operation",
-                    "arguments": ProposingAdapter.proposal_arguments,
-                },
+            yield tool_event(
+                request.request_id, "call-propose-1", "run_operation", ProposingAdapter.proposal_arguments,
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
@@ -1606,33 +1354,76 @@ class ProposingAdapter:
         yield ModelStreamEvent.done(request.request_id)
 
 
+def _configure_proposals(monkeypatch):
+    ProposingAdapter.instances.clear()
+    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
+    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposingAdapter)
+
+
+def _await_completed(client, project, run_id):
+    import time
+
+    for _ in range(150):
+        status = fetch_run(client, run_id, str(project.root)).json().get("status")
+        if status in {"completed", "failed"}:
+            break
+        time.sleep(0.1)
+    assert status == "completed"
+
+
+def _proposal_parent(client, tmp_path, *, metadata=False):
+    import io
+
+    if metadata:
+        project = create_project(tmp_path, "metadata")
+        rows = "\n".join(f"{1 + 2 * i + (i % 3)},{i},{['n', 's', 'w'][i % 3]}" for i in range(40))
+        created_run = client.post(
+            "/runs",
+            data={"project_root": str(project.root), "mode": "auto", "model_type": "ols", "y": "y", "x": "x1"},
+            files={"file": ("d.csv", io.BytesIO(("y,x1,region\n" + rows + "\n").encode()), "text/csv")},
+        )
+    else:
+        project = create_project(tmp_path, "demo")
+        rows = "\n".join(f"{1 + 2 * i},{i},{i * 3}" for i in range(35))
+        created_run = post_csv_run(client, {
+            "project_root": str(project.root),
+            "mode": "auto",
+            "model_type": "ols",
+            "y": "y",
+            "x": "x1,x2",
+        }, "d.csv", io.BytesIO(("y,x1,x2\n" + rows + "\n").encode()))
+    run_id = created_run.json()["run_id"]
+    _await_completed(client, project, run_id)
+    node_index = json.loads((project.root / "runs" / run_id / "node_index.json").read_text())
+    node = next(k for k in node_index if k.startswith("model:"))
+    return project, run_id, node, node_index[node]["node_hash"]
+
+
+def _proposal_fingerprint(project, parent_run_id, model_node_id, node_hash, request_id):
+    return compute_context_fingerprint(
+        project.root / "runs",
+        NodeWriteOperationRequestV1(
+            request_id=request_id, operation="rerun", context_version="node-operation-context/v1",
+            context_fingerprint="pending", owner_run_id=parent_run_id, op_node_id=model_node_id,
+            node_hash=node_hash, forest_node_key=node_hash,
+            owner_resolution="active_head_contains_node", active_head_run_id=parent_run_id,
+        ),
+    )
+
+
 def test_natural_language_turn_can_propose_registry_enabled_graph_fork(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from workbench.http import agent_routes
-
-    ProposingAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposingAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    _configure_proposals(monkeypatch)
+    project_root = _project_with_run(tmp_path)
     ProposingAdapter.proposal_arguments = {
         "operation_id": "graph.fork",
         "operation_version": "v1",
-        "target": {
-            "run_id": "run-a",
-            "node_ref": "model:ols_1",
-            "node_hash": "model-hash-from-model",
-            "forest_node_key": "forest-key-from-model",
-        },
-        "preconditions": {
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": "fingerprint-from-model",
-            "active_head_run_id": "run-a",
-            "owner_resolution": "model-guess",
-        },
+        "target": node_target("run-a", "model:ols_1", "model-hash-from-model", "forest-key-from-model"),
+        "preconditions": node_conditions(
+            "node-operation-context/v1", "fingerprint-from-model", "run-a", "model-guess",
+        ),
         "changes": {"reason": "尝试另一套稳健标准误"},
         "evidence_refs": ["node:model:ols_1"],
         "expected_effect": ["创建一个新的 Agent 分支"],
@@ -1640,24 +1431,12 @@ def test_natural_language_turn_can_propose_registry_enabled_graph_fork(
     }
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         session_id = created.json()["session_id"]
-        turn = client.post(
-            f"/agent/sessions/{session_id}/turns",
-            params={"project_root": str(project_root)},
-            json={"question": "从当前节点创建一个新分支。"},
-        )
+        turn = project_request(
+            client.post, f"/agent/sessions/{session_id}/turns", project_root, {"question": "从当前节点创建一个新分支。"})
 
-    assert turn.status_code == 200, turn.text
+    assert_status(turn, 200)
     proposals = turn.json()["session"]["proposals"]
     assert len(proposals) == 1
     proposal = proposals[0]
@@ -1667,17 +1446,9 @@ def test_natural_language_turn_can_propose_registry_enabled_graph_fork(
     assert proposal["target"]["source_session_entry_id"]
 
     with TestClient(app) as client:
-        confirmed = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal['proposal_id']}/confirm",
-            params={"project_root": str(project_root)},
-            json={
-                "revision": proposal["revision"],
-                "fingerprint": proposal["fingerprint"],
-                "active_head_run_id": "run-a",
-            },
-        )
+        confirmed = _confirm(client, project_root, session_id, proposal, 'run-a')
 
-    assert confirmed.status_code == 200, confirmed.text
+    assert_status(confirmed, 200)
     operation = confirmed.json()["operation"]
     assert operation["operation_id"] == "graph.fork"
     assert operation["status"] == "completed"
@@ -1695,29 +1466,15 @@ def test_unsupported_natural_language_operation_creates_no_proposal_or_effect(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from workbench.http import agent_routes
-
-    ProposingAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposingAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    _write_inspectable_run(project_root)
+    _configure_proposals(monkeypatch)
+    project_root = _project_with_run(tmp_path)
     ProposingAdapter.proposal_arguments = {
         "operation_id": "data.cleaning",
         "operation_version": "v1",
-        "target": {
-            "run_id": "run-a",
-            "node_ref": "model:ols_1",
-            "node_hash": "model-hash-from-model",
-            "forest_node_key": "forest-key-from-model",
-        },
-        "preconditions": {
-            "context_version": "node-operation-context/v1",
-            "context_fingerprint": "fingerprint-from-model",
-            "active_head_run_id": "run-a",
-            "owner_resolution": "model-guess",
-        },
+        "target": node_target("run-a", "model:ols_1", "model-hash-from-model", "forest-key-from-model"),
+        "preconditions": node_conditions(
+            "node-operation-context/v1", "fingerprint-from-model", "run-a", "model-guess",
+        ),
         "changes": {"rule": "drop missing values"},
         "evidence_refs": [],
         "expected_effect": ["change data"],
@@ -1725,24 +1482,12 @@ def test_unsupported_natural_language_operation_creates_no_proposal_or_effect(
     }
 
     with TestClient(app) as client:
-        created = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project_root)},
-            json={
-                "role": "chain",
-                "chain_id": "chain-a",
-                "run_id": "run-a",
-                "context_packet": _context_packet(),
-            },
-        )
+        created = _create_chain(client, project_root)
         session_id = created.json()["session_id"]
-        turn = client.post(
-            f"/agent/sessions/{session_id}/turns",
-            params={"project_root": str(project_root)},
-            json={"question": "直接修改缺失值清洗规则。"},
-        )
+        turn = project_request(
+            client.post, f"/agent/sessions/{session_id}/turns", project_root, {"question": "直接修改缺失值清洗规则。"})
 
-    assert turn.status_code == 200, turn.text
+    assert_status(turn, 200)
     assert turn.json()["session"]["proposals"] == []
     assert not list((project_root / "workbench" / "operation-records").glob("*.jsonl"))
     assert not list((project_root / "runs").glob("run-*child*"))
@@ -1757,92 +1502,26 @@ def test_confirmed_proposal_executes_rerun_and_reconciles_to_completion(
     executor (child chain/fork/run), and the reconcile endpoint must complete
     the operation record with deterministic verification once the child run is
     terminal. Idempotent on repeat."""
-    import io
-    import time
-
     from workbench.agent.orchestrator import WorkbenchOrchestrator
-    from workbench.http import agent_routes
-    from workbench.lineage.node_write_validation import (
-        NodeWriteOperationRequestV1,
-        compute_context_fingerprint,
-    )
-    from workbench.projects import create_project
 
-    ProposingAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposingAdapter)
+    _configure_proposals(monkeypatch)
 
     with TestClient(app) as client:
-        project = create_project(tmp_path, "demo")
-        rows = "\n".join(f"{1 + 2 * i},{i},{i * 3}" for i in range(35))
-        created_run = client.post(
-            "/runs",
-            data={
-                "project_root": str(project.root),
-                "mode": "auto",
-                "model_type": "ols",
-                "y": "y",
-                "x": "x1,x2",
-            },
-            files={"file": ("d.csv", io.BytesIO(("y,x1,x2\n" + rows + "\n").encode()), "text/csv")},
-        )
-        parent_run_id = created_run.json()["run_id"]
-        for _ in range(150):
-            status = client.get(
-                f"/runs/{parent_run_id}", params={"project_root": str(project.root)}
-            ).json().get("status")
-            if status in {"completed", "failed"}:
-                break
-            time.sleep(0.1)
-        assert status == "completed"
-
-        node_index = json.loads(
-            (project.root / "runs" / parent_run_id / "node_index.json").read_text()
-        )
-        model_node_id = next(k for k in node_index if k.startswith("model:"))
-        node_hash = node_index[model_node_id]["node_hash"]
-        fingerprint = compute_context_fingerprint(
-            project.root / "runs",
-            NodeWriteOperationRequestV1(
-                request_id="test-confirm",
-                operation="rerun",
-                context_version="node-operation-context/v1",
-                context_fingerprint="pending",
-                owner_run_id=parent_run_id,
-                op_node_id=model_node_id,
-                node_hash=node_hash,
-                forest_node_key=node_hash,
-                owner_resolution="active_head_contains_node",
-                active_head_run_id=parent_run_id,
-            ),
-        )
+        project, parent_run_id, model_node_id, node_hash = _proposal_parent(client, tmp_path)
+        fingerprint = _proposal_fingerprint(project, parent_run_id, model_node_id, node_hash, "test-confirm")
         ProposingAdapter.proposal_arguments = {
             "operation_id": "model.rerun",
-            "target": {
-                "run_id": parent_run_id,
-                "node_ref": model_node_id,
-                "node_hash": node_hash,
-                "forest_node_key": node_hash,
-            },
-            "preconditions": {
-                "context_version": "node-operation-context/v1",
-                "context_fingerprint": fingerprint,
-                "active_head_run_id": parent_run_id,
-                "owner_resolution": "active_head_contains_node",
-            },
+            "target": node_target(parent_run_id, model_node_id, node_hash, node_hash),
+            "preconditions": node_conditions(
+                "node-operation-context/v1", fingerprint, parent_run_id, "active_head_contains_node",
+            ),
             "changes": {"covariance": {"old": "robust", "new": "unadjusted"}},
             "evidence_refs": ["diagnostic:none"],
             "expected_effect": ["standard errors change"],
             "risks": ["nonrobust SEs under heteroskedasticity"],
         }
 
-        session = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project.root)},
-            json={"role": "chain", "chain_id": "chain-a", "run_id": parent_run_id,
-                  "context_packet": _context_packet()},
-        ).json()
-        session_id = session["session_id"]
+        session_id = _create_chain(client, project.root, parent_run_id).json()["session_id"]
         turn = client.post(
             f"/agent/sessions/{session_id}/turns",
             params={"project_root": str(project.root)},
@@ -1854,15 +1533,7 @@ def test_confirmed_proposal_executes_rerun_and_reconciles_to_completion(
         proposal = proposals[0]
         assert proposal["status"] == "pending"
 
-        confirmed = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal['proposal_id']}/confirm",
-            params={"project_root": str(project.root)},
-            json={
-                "revision": proposal["revision"],
-                "fingerprint": proposal["fingerprint"],
-                "active_head_run_id": parent_run_id,
-            },
-        )
+        confirmed = _confirm(client, project.root, session_id, proposal, parent_run_id)
         assert confirmed.status_code == 200
         operation = confirmed.json()["operation"]
         # Confirmation EXECUTES: the child run is submitted through the
@@ -1879,14 +1550,7 @@ def test_confirmed_proposal_executes_rerun_and_reconciles_to_completion(
         assert child_inputs["workbench_context"]["proposal_id"] == proposal["proposal_id"]
         assert child_inputs["form"]["covariance"] == "unadjusted"
 
-        for _ in range(150):
-            status = client.get(
-                f"/runs/{child_run_id}", params={"project_root": str(project.root)}
-            ).json().get("status")
-            if status in {"completed", "failed"}:
-                break
-            time.sleep(0.1)
-        assert status == "completed"
+        _await_completed(client, project, child_run_id)
 
         record_id = operation["record_id"]
         reconciled = client.post(
@@ -1924,75 +1588,26 @@ def test_proposal_canonicalizes_model_supplied_target_references(
     Live DeepSeek copied the forest projection key (`<hash>::<node_id>`) from
     the UI packet, which the rerun validator correctly rejects at execution —
     the proposal must be canonicalized at creation instead of failing later."""
-    import io
-    import time
-
-    from workbench.http import agent_routes
-    from workbench.projects import create_project
-
-    ProposingAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposingAdapter)
+    _configure_proposals(monkeypatch)
 
     with TestClient(app) as client:
-        project = create_project(tmp_path, "demo")
-        rows = "\n".join(f"{1 + 2 * i},{i},{i * 3}" for i in range(35))
-        parent_run_id = client.post(
-            "/runs",
-            data={
-                "project_root": str(project.root),
-                "mode": "auto",
-                "model_type": "ols",
-                "y": "y",
-                "x": "x1,x2",
-            },
-            files={"file": ("d.csv", io.BytesIO(("y,x1,x2\n" + rows + "\n").encode()), "text/csv")},
-        ).json()["run_id"]
-        for _ in range(150):
-            status = client.get(
-                f"/runs/{parent_run_id}", params={"project_root": str(project.root)}
-            ).json().get("status")
-            if status in {"completed", "failed"}:
-                break
-            time.sleep(0.1)
-        assert status == "completed"
-        node_index = json.loads(
-            (project.root / "runs" / parent_run_id / "node_index.json").read_text()
-        )
-        model_node_id = next(k for k in node_index if k.startswith("model:"))
-        node_hash = node_index[model_node_id]["node_hash"]
+        project, parent_run_id, model_node_id, node_hash = _proposal_parent(client, tmp_path)
 
         # The model hands back UI-projection references, not canonical ones.
         ProposingAdapter.proposal_arguments = {
             "operation_id": "model.rerun",
-            "target": {
-                "run_id": parent_run_id,
-                "node_ref": model_node_id,
-                "node_hash": node_hash,
-                "forest_node_key": f"{node_hash}::{model_node_id}",
-            },
-            "preconditions": {
-                "context_version": "node-operation-context/v1",
-                "context_fingerprint": "made-up-by-model",
-                "active_head_run_id": parent_run_id,
-                "owner_resolution": "selected_run_hint",
-            },
+            "target": node_target(parent_run_id, model_node_id, node_hash, f"{node_hash}::{model_node_id}"),
+            "preconditions": node_conditions(
+                "node-operation-context/v1", "made-up-by-model", parent_run_id, "selected_run_hint",
+            ),
             "changes": {"covariance": {"old": "robust", "new": "unadjusted"}},
             "evidence_refs": [],
             "expected_effect": [],
             "risks": [],
         }
-        session_id = client.post(
-            "/agent/sessions",
-            params={"project_root": str(project.root)},
-            json={"role": "chain", "chain_id": "chain-a", "run_id": parent_run_id,
-                  "context_packet": _context_packet()},
-        ).json()["session_id"]
-        turn = client.post(
-            f"/agent/sessions/{session_id}/turns",
-            params={"project_root": str(project.root)},
-            json={"question": "提议改 covariance。"},
-        )
+        session_id = _create_chain(client, project.root, parent_run_id).json()["session_id"]
+        turn = project_request(
+            client.post, f"/agent/sessions/{session_id}/turns", project.root, {"question": "提议改 covariance。"})
         assert turn.status_code == 200
         proposal = turn.json()["session"]["proposals"][0]
         assert proposal["target"]["forest_node_key"] == node_hash
@@ -2011,67 +1626,25 @@ def test_metadata_for_a_column_outside_the_model_goes_through_metadata_edit(
     not in the model. model.rerun still refuses it (the D1 guard against
     implying region joins the model) and names metadata.edit; metadata.edit
     records it through the same confirmation, rerun and reconciliation."""
-    import io
-    import time
-
-    from workbench.http import agent_routes
-    from workbench.lineage.node_write_validation import (
-        NodeWriteOperationRequestV1,
-        compute_context_fingerprint,
-    )
-    from workbench.projects import create_project
-
-    ProposingAdapter.instances.clear()
-    monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
-    monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", ProposingAdapter)
+    _configure_proposals(monkeypatch)
 
     with TestClient(app) as client:
-        project = create_project(tmp_path, "metadata")
-        rows = "\n".join(f"{1 + 2 * i + (i % 3)},{i},{['n', 's', 'w'][i % 3]}" for i in range(40))
-        created_run = client.post(
-            "/runs",
-            data={"project_root": str(project.root), "mode": "auto", "model_type": "ols", "y": "y", "x": "x1"},
-            files={"file": ("d.csv", io.BytesIO(("y,x1,region\n" + rows + "\n").encode()), "text/csv")},
-        )
-        parent_run_id = created_run.json()["run_id"]
-        for _ in range(150):
-            status = client.get(f"/runs/{parent_run_id}", params={"project_root": str(project.root)}).json().get("status")
-            if status in {"completed", "failed"}:
-                break
-            time.sleep(0.1)
-        assert status == "completed"
-        node_index = json.loads((project.root / "runs" / parent_run_id / "node_index.json").read_text())
-        model_node_id = next(k for k in node_index if k.startswith("model:"))
-        node_hash = node_index[model_node_id]["node_hash"]
-        fingerprint = compute_context_fingerprint(
-            project.root / "runs",
-            NodeWriteOperationRequestV1(
-                request_id="test-metadata", operation="rerun", context_version="node-operation-context/v1",
-                context_fingerprint="pending", owner_run_id=parent_run_id, op_node_id=model_node_id,
-                node_hash=node_hash, forest_node_key=node_hash,
-                owner_resolution="active_head_contains_node", active_head_run_id=parent_run_id,
-            ),
-        )
+        project, parent_run_id, model_node_id, node_hash = _proposal_parent(client, tmp_path, metadata=True)
+        fingerprint = _proposal_fingerprint(project, parent_run_id, model_node_id, node_hash, "test-metadata")
         ProposingAdapter.proposal_arguments = {
             "operation_id": operation_id,
-            "target": {"run_id": parent_run_id, "node_ref": model_node_id, "node_hash": node_hash, "forest_node_key": node_hash},
-            "preconditions": {
-                "context_version": "node-operation-context/v1", "context_fingerprint": fingerprint,
-                "active_head_run_id": parent_run_id, "owner_resolution": "active_head_contains_node",
-            },
+            "target": node_target(parent_run_id, model_node_id, node_hash, node_hash),
+            "preconditions": node_conditions(
+                "node-operation-context/v1", fingerprint, parent_run_id, "active_head_contains_node",
+            ),
             "changes": {"labels": {"measurement_level": {"region": "nominal"}}},
             "evidence_refs": ["schema:region"],
             "expected_effect": ["region is declared nominal"],
             "risks": ["re-estimates the run"],
         }
-        session_id = client.post(
-            "/agent/sessions", params={"project_root": str(project.root)},
-            json={"role": "chain", "chain_id": "chain-a", "run_id": parent_run_id, "context_packet": _context_packet()},
-        ).json()["session_id"]
-        turn = client.post(
-            f"/agent/sessions/{session_id}/turns", params={"project_root": str(project.root)},
-            json={"question": "把 region 标记为名义变量"},
-        )
+        session_id = _create_chain(client, project.root, parent_run_id).json()["session_id"]
+        turn = project_request(
+            client.post, f"/agent/sessions/{session_id}/turns", project.root, {"question": "把 region 标记为名义变量"})
         assert turn.status_code == 200
         proposals = turn.json()["session"]["proposals"]
 
@@ -2085,22 +1658,13 @@ def test_metadata_for_a_column_outside_the_model_goes_through_metadata_edit(
             return
 
         proposal = proposals[0]
-        confirmed = client.post(
-            f"/agent/sessions/{session_id}/proposals/{proposal['proposal_id']}/confirm",
-            params={"project_root": str(project.root)},
-            json={"revision": proposal["revision"], "fingerprint": proposal["fingerprint"], "active_head_run_id": parent_run_id},
-        )
-        assert confirmed.status_code == 200, confirmed.text
+        confirmed = _confirm(client, project.root, session_id, proposal, parent_run_id)
+        assert_status(confirmed, 200)
         operation = confirmed.json()["operation"]
         child_run_id = operation["outputs"]["target_run_id"]
         child_form = json.loads((project.root / "runs" / child_run_id / "run_inputs.json").read_text())["form"]
         assert child_form["labels"]["measurement_level"] == {"region": "nominal"}
-        for _ in range(150):
-            status = client.get(f"/runs/{child_run_id}", params={"project_root": str(project.root)}).json().get("status")
-            if status in {"completed", "failed"}:
-                break
-            time.sleep(0.1)
-        assert status == "completed"
+        _await_completed(client, project, child_run_id)
         reconciled = client.post(
             f"/agent/sessions/{session_id}/operations/{operation['record_id']}/reconcile",
             params={"project_root": str(project.root)},
@@ -2158,16 +1722,13 @@ def test_two_turns_sent_at_once_to_one_session_run_one_and_refuse_the_other(
     import time
     from threading import Barrier, Thread
 
-    from workbench.http import agent_routes
-
     def slow_config() -> LLMConfig:
         time.sleep(0.3)  # widen the window between the check and the start
         return _config()
 
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", slow_config)
     monkeypatch.setattr(agent_route_runtime, "OpenAICompatibleModelAdapter", FakeAgentAdapter)
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = _empty_project(tmp_path)
 
     # Without the context manager every request gets its own event loop and
     # thread, so the two turns really overlap.
@@ -2183,11 +1744,8 @@ def test_two_turns_sent_at_once_to_one_session_run_one_and_refuse_the_other(
 
     def send() -> None:
         barrier.wait()
-        response = client.post(
-            f"/agent/sessions/{session_id}/turns",
-            params={"project_root": str(project_root)},
-            json={"question": "看一下模型"},
-        )
+        response = project_request(
+            client.post, f"/agent/sessions/{session_id}/turns", project_root, {"question": "看一下模型"})
         statuses.append(response.status_code)
 
     threads = [Thread(target=send) for _ in range(2)]
@@ -2195,11 +1753,7 @@ def test_two_turns_sent_at_once_to_one_session_run_one_and_refuse_the_other(
         thread.start()
     for thread in threads:
         thread.join()
-    after = client.post(
-        f"/agent/sessions/{session_id}/turns",
-        params={"project_root": str(project_root)},
-        json={"question": "再看一下"},
-    )
+    after = project_request(client.post, f"/agent/sessions/{session_id}/turns", project_root, {"question": "再看一下"})
 
     assert sorted(statuses) == [200, 409]
     assert after.status_code == 200

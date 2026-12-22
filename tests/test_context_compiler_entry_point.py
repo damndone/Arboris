@@ -4,20 +4,17 @@ A bounded context that can be bypassed provides no bound. These tests pin two
 things: the compiled bundle is what actually reaches the model, and no other
 module in the agent layer reads the raw sources behind the compiler's back.
 """
-import shutil
 from pathlib import Path
 
 import pytest
 
+from tests.test_context_compiler_determinism import _compile, project as project
 from workbench.agent.context_compiler import (
     CONTEXT_PROFILE,
-    compile_notebook_planning_context,
     generation_context_hash,
     notebook_planning_workbench_context,
 )
 
-FIXTURE = Path(__file__).parent / "fixtures" / "run_family"
-ROOT_RUN = "20260722_043309_451505_f0d8672b"
 AGENT_DIR = Path(__file__).resolve().parents[1] / "backend" / "workbench" / "agent"
 
 # Sources the compiler owns. Any other agent module reading these is a bypass:
@@ -31,27 +28,6 @@ COMPILER_OWNED_SOURCES = ("artifacts_index.json", "graph.json", "data_profile.js
 # a 22 KB index away from an 8192-byte tool result -- so the exemption is
 # paired with `test_every_inspect_tool_declares_an_output_budget`.
 COMPILER_SOURCE_READERS = {"context_compiler.py", "evidence.py", "context_tools.py"}
-
-
-@pytest.fixture()
-def project(tmp_path: Path) -> Path:
-    project_root = tmp_path / "vix-dofile-repro"
-    runs = project_root / "runs"
-    runs.mkdir(parents=True)
-    for run_dir in sorted(FIXTURE.iterdir()):
-        shutil.copytree(run_dir, runs / run_dir.name)
-    return project_root
-
-
-def _compile(project: Path):
-    return compile_notebook_planning_context(
-        project,
-        notebook_id="nb_0001",
-        run_family_id="run-family:11111111-1111-4111-8111-111111111111",
-        active_head_run_id=ROOT_RUN,
-        analysis_contract={"objective": "VIX volatility", "revision": 3},
-        user_focus={"selected_text": "persistent conditional variance"},
-    )
 
 
 def test_model_facing_payload_declares_its_profile_and_hash(project: Path) -> None:
@@ -84,7 +60,7 @@ def test_payload_carries_no_compilation_metadata_into_the_hash(project: Path) ->
 
 @pytest.mark.parametrize("name", ["graph.json", "artifacts_index.json"])
 def test_bounded_context_index_ready_requires_small_regular_files(tmp_path: Path, name: str) -> None:
-    from workbench.agent.context_compiler import bounded_context_index_ready
+    from workbench.services.server_run_artifacts import bounded_context_index_ready
 
     for filename in ("graph.json", "artifacts_index.json"):
         (tmp_path / filename).write_bytes(b"{}")
@@ -134,12 +110,19 @@ def test_every_inspect_tool_declares_an_output_budget() -> None:
     hide. The registry truncates and then errors with
     ``tool_output_budget_exceeded``, so a declared budget is the protection.
     """
-    source = "\n".join(p.read_text(encoding="utf-8") for p in (AGENT_DIR / "context_tools_support").glob("*.py"))
-    registered = source.count("ToolDefinition(")
-    declared = source.count("max_output_budget=")
+    import ast
 
-    assert registered > 0, "no tools registered; the guard would be vacuous"
-    # Every ToolDefinition this module builds carries an explicit budget.
-    assert declared >= registered, (
-        f"{registered} tool definitions but only {declared} declared budgets"
-    )
+    from workbench.agent.context_tools_support.tool_specs import chain_tool_specs, global_tool_specs
+
+    specs = {**chain_tool_specs(top_level_operation_ids=[]), **global_tool_specs()}
+    assert specs, "no tool specifications; the guard would be vacuous"
+    assert [tool for tool, spec in specs.items() if not spec.get("max_output_budget")] == []
+    unbounded = []
+    for path in sorted((AGENT_DIR / "context_tools_support").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ToolDefinition"):
+                continue
+            from_spec = any(keyword.arg is None for keyword in node.keywords)
+            if not from_spec and not any(keyword.arg == "max_output_budget" for keyword in node.keywords):
+                unbounded.append(f"{path.name}:{node.lineno}")
+    assert unbounded == [], f"tool definitions without max_output_budget: {unbounded}"

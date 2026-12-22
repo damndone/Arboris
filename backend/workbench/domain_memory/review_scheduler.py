@@ -3,18 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from pathlib import Path
-import fcntl
-import json
-import os
-from threading import RLock
-from typing import Any, Iterator
+from typing import Any
 
 from ..custom_capability.canonical import domain_digest
 from .scope import MemoryScope
-from ..jsonl_store import jsonl_lines
+from .store import ScopedJournal
 
 
 class ReviewJobError(ValueError):
@@ -23,11 +17,6 @@ class ReviewJobError(ValueError):
 
 _STATES = frozenset({"queued", "running", "completed", "failed"})
 _KINDS = frozenset({"candidate", "memory", "conflict"})
-_JOURNAL = "domain-memory-review-jobs.jsonl"
-_LOCK = ".domain-memory-review-jobs.lock"
-_MAX_BYTES = 4 * 1024 * 1024
-_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 
 
 def _id(value: Any, field: str) -> str:
@@ -92,35 +81,23 @@ class ReviewJobRecord:
         return cls(**data)
 
 
-class ReviewJobStore:
-    def __init__(self, root: Path | str, scope: MemoryScope, *, create: bool = True) -> None:
-        if not _O_NOFOLLOW or not _O_DIRECTORY:
-            raise ReviewJobError("safe directory descriptors are unavailable")
-        if not isinstance(scope, MemoryScope):
-            raise ReviewJobError("job scope is required")
-        self.root = Path(root).expanduser()
-        if not self.root.is_absolute():
-            raise ReviewJobError("job root must be absolute")
-        if not self.root.exists():
-            if not create:
-                raise ReviewJobError("job root is unavailable")
-            self.root.mkdir(parents=True, exist_ok=True)
-        if self.root.is_symlink() or not self.root.is_dir():
-            raise ReviewJobError("job root must be a real directory")
-        self.scope = scope
-        self.journal_path = self.root / _JOURNAL
-        self._lock = RLock()
+class ReviewJobStore(ScopedJournal):
+    name = "domain-memory-review-jobs"
+    error = ReviewJobError
+    records = {"review_job": ReviewJobRecord}
 
-    def append(self, record: ReviewJobRecord) -> ReviewJobRecord:
-        if not record.scope.exact_match(self.scope):
+    def append(self, record: ReviewJobRecord, *, enqueue=False) -> ReviewJobRecord:
+        if not isinstance(record, ReviewJobRecord) or not record.scope.exact_match(self.scope):
             raise ReviewJobError("job scope does not match store")
-        with self._locked() as fd:
-            history = [item for item in self._read_locked(fd) if item.job_id == record.job_id]
-            if history:
-                current = max(history, key=lambda item: item.revision)
-                if current.revision == record.revision:
-                    if current != record:
-                        raise ReviewJobError("job revision was reused")
+        with self._locked_directory() as fd:
+            history = self._read_locked(fd)
+            matches = [item for item in history if item.job_id == record.job_id or item.idempotency_key == record.idempotency_key]
+            if matches:
+                current = max(matches, key=lambda item: item.revision)
+                if any((item.job_id, item.idempotency_key, item.target_kind, item.target_ref)
+                       != (record.job_id, record.idempotency_key, record.target_kind, record.target_ref) for item in matches):
+                    raise ReviewJobError("Use a new idempotency key for a different target")
+                if enqueue or current == record:
                     return current
                 if record.revision != current.revision + 1:
                     raise ReviewJobError("job revisions must be contiguous")
@@ -128,6 +105,18 @@ class ReviewJobStore:
                 raise ReviewJobError("job stream must start at revision one")
             self._append_locked(fd, record)
             return record
+
+    def _transition(self, job_id, revision, expected, **changes):
+        with self._locked_directory() as fd:
+            current = max((item for item in self._read_locked(fd) if item.job_id == job_id),
+                          key=lambda item: item.revision, default=None)
+            if current is None:
+                raise KeyError(job_id)
+            if current.revision != revision or current.state != expected:
+                raise ReviewJobError(f"job is stale or not {expected}")
+            updated = replace(current, revision=revision + 1, attempt=current.attempt + int(expected == "queued"), **changes)
+            self._append_locked(fd, updated)
+            return updated
 
     def latest(self, job_id: str) -> ReviewJobRecord:
         history = [item for item in self._read() if item.job_id == job_id]
@@ -140,77 +129,6 @@ class ReviewJobStore:
         history = [item for item in self._read() if item.idempotency_key == key]
         return max(history, key=lambda item: item.revision) if history else None
 
-    def _read(self) -> list[ReviewJobRecord]:
-        with self._locked() as fd:
-            return self._read_locked(fd)
-
-    @staticmethod
-    def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate JSON key")
-            result[key] = value
-        return result
-
-    def _read_locked(self, directory_fd: int) -> list[ReviewJobRecord]:
-        try:
-            fd = os.open(_JOURNAL, os.O_RDONLY | _O_NOFOLLOW, dir_fd=directory_fd)
-        except FileNotFoundError:
-            return []
-        except OSError as error:
-            raise ReviewJobError("job journal could not be opened") from error
-        with os.fdopen(fd, "rb") as handle:
-            raw = handle.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES or (raw and not raw.endswith(b"\n")):
-            raise ReviewJobError("job journal is truncated or too large")
-        result: list[ReviewJobRecord] = []
-        for number, line in enumerate(jsonl_lines(raw), start=1):
-            try:
-                event = json.loads(line.decode("utf-8"), object_pairs_hook=self._pairs)
-                if not isinstance(event, dict) or set(event) != {"record_type", "record"} or event["record_type"] != "review_job":
-                    raise ValueError("invalid review job event")
-                record = ReviewJobRecord.from_dict(event["record"])
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, ReviewJobError, TypeError) as error:
-                raise ReviewJobError(f"job journal line {number} is invalid") from error
-            if not record.scope.exact_match(self.scope):
-                raise ReviewJobError("job journal scope mismatch")
-            result.append(record)
-        return result
-
-    @staticmethod
-    def _append_locked(directory_fd: int, record: ReviewJobRecord) -> None:
-        line = (json.dumps({"record_type": "review_job", "record": record.to_dict()}, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-        try:
-            fd = os.open(_JOURNAL, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _O_NOFOLLOW, 0o600, dir_fd=directory_fd)
-            with os.fdopen(fd, "ab") as handle:
-                handle.write(line); handle.flush(); os.fsync(handle.fileno())
-            os.fsync(directory_fd)
-        except OSError as error:
-            raise ReviewJobError("job journal append failed") from error
-
-    @contextmanager
-    def _locked(self) -> Iterator[int]:
-        with self._lock:
-            try:
-                directory_fd = os.open(os.fspath(self.root), os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW)
-            except OSError as error:
-                raise ReviewJobError("job root could not be safely opened") from error
-            lock_fd: int | None = None
-            try:
-                lock_fd = os.open(_LOCK, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600, dir_fd=directory_fd)
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
-                yield directory_fd
-            except OSError as error:
-                raise ReviewJobError("job lock or I/O failed") from error
-            finally:
-                if lock_fd is not None:
-                    try:
-                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                    finally:
-                        os.close(lock_fd)
-                os.close(directory_fd)
-
 
 class ReviewScheduler:
     """Only performs explicit caller-invoked state transitions; no worker thread."""
@@ -219,29 +137,17 @@ class ReviewScheduler:
         self.store = store
 
     def enqueue(self, *, target_kind: str, target_ref: str, idempotency_key: str, scheduled_at: str) -> ReviewJobRecord:
-        existing = self.store.by_idempotency(idempotency_key)
-        if existing is not None:
-            return existing
         job_id = "job-" + domain_digest("workbench.domain-memory.review-job/v1", {"target_kind": target_kind, "target_ref": target_ref, "idempotency_key": idempotency_key})[:40]
-        return self.store.append(ReviewJobRecord(job_id, 1, self.store.scope, target_kind, target_ref, idempotency_key, "queued", 0, scheduled_at, None, None))
+        return self.store.append(ReviewJobRecord(job_id, 1, self.store.scope, target_kind, target_ref, idempotency_key, "queued", 0, scheduled_at, None, None), enqueue=True)
 
     def claim(self, job_id: str, *, expected_revision: int, lease_until: str) -> ReviewJobRecord:
-        current = self.store.latest(job_id)
-        if current.revision != expected_revision or current.state != "queued":
-            raise ReviewJobError("job is stale or not queued")
-        return self.store.append(replace(current, revision=current.revision + 1, state="running", attempt=current.attempt + 1, lease_until=lease_until, last_error=None))
+        return self.store._transition(job_id, expected_revision, "queued", state="running", lease_until=lease_until, last_error=None)
 
     def recover(self, job_id: str, *, expected_revision: int) -> ReviewJobRecord:
-        current = self.store.latest(job_id)
-        if current.revision != expected_revision or current.state != "running":
-            raise ReviewJobError("only a running job can be explicitly recovered")
-        return self.store.append(replace(current, revision=current.revision + 1, state="queued", lease_until=None, last_error="recovered_after_restart"))
+        return self.store._transition(job_id, expected_revision, "running", state="queued", lease_until=None, last_error="recovered_after_restart")
 
     def complete(self, job_id: str, *, expected_revision: int) -> ReviewJobRecord:
-        current = self.store.latest(job_id)
-        if current.revision != expected_revision or current.state != "running":
-            raise ReviewJobError("only a running job can complete")
-        return self.store.append(replace(current, revision=current.revision + 1, state="completed", lease_until=None))
+        return self.store._transition(job_id, expected_revision, "running", state="completed", lease_until=None)
 
 
 __all__ = ["ReviewJobError", "ReviewJobRecord", "ReviewJobStore", "ReviewScheduler"]

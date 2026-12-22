@@ -5,7 +5,7 @@ import hashlib
 
 import pytest
 
-from tests.test_agent_iv_plan_criteria import _confirm, _iv_frame
+from tests.test_agent_iv_plan_criteria import _iv_frame
 from workbench.agent import plans
 from workbench.agent.completion import _Products, derive_evidence, evaluate
 from workbench.agent.delivery import delivery_lines
@@ -19,7 +19,7 @@ def recovery_products(tmp_path_factory):
         patch.setattr(sample, '_frame', _iv_frame)
         runtime = sample._Fixture(tmp_path_factory.mktemp('iv-ar-recovery'))
     _register_source_node_identity(runtime.project_root, runtime.run_id)
-    record = _confirm(runtime, runtime.propose([{'step_id': 'fit', 'operation_id': 'model.genesis', 'spec': {
+    record = runtime.confirm(runtime.propose([{'step_id': 'fit', 'operation_id': 'model.genesis', 'spec': {
         'model_family': 'iv_2sls', 'covariance': 'robust', 'iv_endog': ['d'], 'iv_instruments': ['z'],
         'branches': [{'branch_id': 'main', 'outcome': 'y', 'predictors': ['w']}]}}]))
     [branch] = record.outputs['workflow_state']['steps']['fit']['model_branches']
@@ -70,7 +70,14 @@ def test_real_inspection_and_operation_digest_keep_AR_action_alongside_unbound_c
         'arguments':{}}, session_id='chain-session'))
     assert result.ok, result.error
     inspection = result.output
-    digest = outcome_extras(runtime.project_root, 'chain-session', record)['delivery']
+    saved = runtime.orchestrator.plan_store.current('chain-session')
+    assert saved.steps == plan.steps and saved.version == plan.version
+    extras = outcome_extras(runtime.project_root, 'chain-session', record)
+    assert extras['plan_update_conflict'] and 'plan_steps_marked' not in extras
+    assert runtime.orchestrator.plan_store.current('chain-session') == saved
+    digest = extras['delivery']
+    assert digest['current_plan_version'] == plan.version
+    assert 'unchanged by this receipt' in delivery_lines(digest)[0]
     for check in (inspection, digest):
         repairs = [r for r in check.get('repair_steps', []) if r.get('reason') == 'ar_not_requested']
         assert len(repairs) == 1

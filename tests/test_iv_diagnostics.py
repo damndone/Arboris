@@ -75,3 +75,45 @@ def test_categorical_instrument_rank_failure_does_not_publish_an_ar_set(tmp_path
     issues = json.loads((run / 'errors.json').read_text())['issues']
     assert any('instruments [exog instruments]  do not have full column rank' in issue['message'] for issue in issues)
     assert not (run / 'iv_diagnostics.json').exists()
+
+
+
+def _example_iv(cov_type, **options):
+    from pathlib import Path
+
+    data = pd.read_csv(Path(__file__).resolve().parents[1] / "examples" / "datasets" / "iv_returns_to_schooling.csv")
+    _, fitted = orch.run_iv_2sls(data, y="wage", exog=["age", "momeduc"], endog=["educ"],
+                                 instruments=["dist"], model_id="iv_2sls_1")
+    if cov_type != fitted.cov_type:
+        fitted = fitted.model.fit(cov_type=cov_type, **options)
+    return build_iv_diagnostics(fitted, 1, 1)
+
+
+def test_one_instrument_effective_f_is_read_from_the_stored_first_stage_statistic():
+    """Montiel Olea-Pflueger effective F with one excluded instrument is the squared first-stage t on the
+    model's covariance scale. References on examples/datasets/iv_returns_to_schooling.csv: R sandwich
+    vcovHC HC0 and fixest vcov="hetero" ssc(adj=FALSE) give 123.307505108093; sandwich vcovCL HC0
+    cadjust=FALSE and fixest cluster ssc(adj=FALSE, cluster.adj=FALSE) with clusters of ten rows give
+    104.099892128328. The persisted diagnostic is unchanged; the value is read from it."""
+    from workbench.agent.context_tools_support.iv_diagnostics import one_instrument_effective_f
+
+    robust = _example_iv("robust")
+    clustered = _example_iv("clustered", clusters=np.arange(300) // 10)
+
+    assert "effective_f" not in robust["weak_instruments"]
+    robust_f = one_instrument_effective_f(robust["weak_instruments"], robust["identification"])
+    clustered_f = one_instrument_effective_f(clustered["weak_instruments"], clustered["identification"])
+    assert robust_f == robust["weak_instruments"]["first_stage_statistic"]
+    assert abs(robust_f / 123.307505108093 - 1) < 1e-12
+    assert abs(clustered_f / 104.099892128328 - 1) < 1e-12
+    assert robust["weak_instruments"]["verdict"] == "unassessed"
+
+
+def test_effective_f_is_not_read_outside_one_instrument():
+    from workbench.agent.context_tools_support.iv_diagnostics import one_instrument_effective_f
+
+    fitted, n_endog, n_instr = _fitted(2)
+    diagnostics = build_iv_diagnostics(fitted, n_endog, n_instr)
+
+    assert one_instrument_effective_f(diagnostics["weak_instruments"], diagnostics["identification"]) is None
+    assert one_instrument_effective_f({"first_stage_statistic": 5.0, "per_endogenous": {"a": {}, "b": {}}}, "just") is None

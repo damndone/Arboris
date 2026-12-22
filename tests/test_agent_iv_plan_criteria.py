@@ -9,25 +9,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tests.workflow_fixtures import dependent_step, workflow_step
 from workbench.agent import plans
 from workbench.agent.completion import _Products, CompletionEvidenceError, validate_completion_evidence
 from workbench.agent.plan_control import PlanControl
 from workbench.agent.plan_criteria import verify
 from workbench.agent.task_requirements import RequirementBinder
 from workbench.canonical import sha256_canonical
-
-
-def _confirm(runtime, pending):
-    from tests.test_read_only_analysis import FINGERPRINT
-    proposal = runtime.orchestrator.proposal_store.latest_revision(pending['proposal']['proposal_id'])
-    record = runtime.orchestrator.confirm_proposal(proposal.proposal_id, revision=proposal.revision,
-        fingerprint=proposal.fingerprint, actor_type='user', current_context_fingerprint=FINGERPRINT,
-        current_active_head_run_id=runtime.run_id)
-    completed = asyncio.run(runtime.orchestrator.execute_confirmed_operation(record.record_id,
-        project_root=runtime.project_root, current_context_fingerprint=FINGERPRINT,
-        current_active_head_run_id=runtime.run_id))
-    assert completed.status == 'completed', completed.error
-    return completed
 
 
 def _plan(runtime, operations, proofs):
@@ -65,26 +53,25 @@ def iv_products(tmp_path_factory, request):
         patch.setattr(sample, '_frame', _iv_frame)
         runtime = sample._Fixture(tmp_path_factory.mktemp('typed-iv-' + request.param))
     runtime.repository.append('chain-session', 'message', {'role': 'user', 'content': 'Please complete the full analysis.'})
-    fit = {'step_id': 'fit', 'operation_id': 'model.genesis', 'spec': {
+    fit = workflow_step('fit', 'model.genesis', {
         'model_family': 'iv_2sls', 'covariance': 'robust', 'iv_endog': ['d'], 'iv_instruments': ['z'],
-        'branches': [{'branch_id': 'main', 'outcome': 'y', 'predictors': ['w']}]}}
-    symbolic_ar = {'step_id': 'ar', 'operation_id': 'iv.ar_confidence', 'depends_on': ['fit'],
-                   'spec': {'model_ref': 'step:fit:main'}}
+        'branches': [{'branch_id': 'main', 'outcome': 'y', 'predictors': ['w']}]})
+    symbolic_ar = dependent_step('ar', 'iv.ar_confidence', ['fit'], {'model_ref': 'step:fit:main'})
     if request.param == 'ask':
         pending = runtime.propose([fit, symbolic_ar])
         assert pending['requires_confirmation']
-        fit_record = ar_record = _confirm(runtime, pending)
+        fit_record = ar_record = runtime.confirm(pending)
         ar = symbolic_ar
     else:
         pending = runtime.propose([fit])
         assert pending['requires_confirmation']  # model.genesis keeps its high floor.
-        fit_record = _confirm(runtime, pending)
+        fit_record = runtime.confirm(pending)
     branch = fit_record.outputs['workflow_state']['steps']['fit']['model_branches'][0]
     model_ref = {'run_id': branch['run_id'], 'artifact_id': branch['model_id']}
     fit_proof = _proof(fit_record, 'fit', [model_ref])
     if request.param == 'auto':
-        ar = {'step_id': 'ar', 'operation_id': 'iv.ar_confidence', 'spec': {
-            'model_run_id': model_ref['run_id'], 'model_ref': model_ref['artifact_id']}}
+        ar = workflow_step('ar', 'iv.ar_confidence', {
+            'model_run_id': model_ref['run_id'], 'model_ref': model_ref['artifact_id']})
         fixed = _plan(runtime, [fit, ar], [fit_proof])
         runtime.orchestrator.plan_store.save('chain-session', fixed)
         PlanControl(runtime.project_root, runtime.repository, 'chain-session').approve(fixed.version)
@@ -109,6 +96,37 @@ def iv_products(tmp_path_factory, request):
 def _check(products, plan=None):
     runtime, original, *_ = products
     return verify(runtime.project_root, plan or original, _Products(runtime.project_root))
+
+
+@pytest.mark.parametrize("resume", ["workflow", "bound"])
+def test_reused_model_checks_its_completed_owner_before_returning_evidence(iv_products, resume):
+    from workbench.services.workflow import WorkflowExecutionError, execute_workflow
+    from workbench.services.workflow_operations import WorkflowOperationHandler
+
+    runtime, _, model, _, _, record = iv_products
+    root = runtime.project_root
+    draft = runtime.orchestrator._compile_workflow_record(record, project_root=root)
+    handler = WorkflowOperationHandler(runtime.orchestrator, executor_key="workflow", project_root=root,
+        current_context_fingerprint=record.preconditions["context_fingerprint"], current_active_head_run_id=runtime.run_id)
+
+    def replay():
+        if resume == "workflow":
+            return execute_workflow(root, draft).to_dict()
+        effect = asyncio.run(handler.reconcile(record, execution_key=record.execution["execution_key"], failpoint=None))
+        return effect.outputs["workflow_state"]
+
+    assert replay() == record.outputs["workflow_state"]
+    path = root / "runs" / model["run_id"] / "model_results" / (model["artifact_id"] + ".completion.json")
+    with path.open("ab") as stream:
+        original_size = stream.tell()
+        try:
+            stream.write(b" ")
+            stream.flush()
+            with pytest.raises(WorkflowExecutionError, match="model|kernel"):
+                replay()
+        finally:
+            stream.truncate(original_size)
+    assert replay() == record.outputs["workflow_state"]
 
 
 def test_new_IV_completion_publishes_small_actual_point_definition(iv_products):
@@ -286,10 +304,10 @@ def test_each_verification_reopens_registered_evidence_and_preserves_receipts(iv
 def test_a_real_successful_report_is_not_AR_execution_or_AR_proof(iv_products, monkeypatch):
     runtime, plan, model, ar, *_ = iv_products
     monkeypatch.setattr(runtime.orchestrator, 'execution_mode', 'ask')
-    pending = runtime.propose([{'step_id': 'report', 'operation_id': 'report.compose', 'spec': {
-        'result_refs': [{**model, 'role': 'primary'}, {**ar, 'role': 'diagnostic'}]}}])
+    pending = runtime.propose([workflow_step('report', 'report.compose', {
+        'result_refs': [{**model, 'role': 'primary'}, {**ar, 'role': 'diagnostic'}]})])
     assert pending['requires_confirmation']
-    record = _confirm(runtime, pending)
+    record = runtime.confirm(pending)
     state = record.outputs['workflow_state']['steps']['report']
     products = _Products(runtime.project_root)
     report = next({'run_id': runtime.run_id, 'artifact_id': artifact_id}
@@ -310,17 +328,16 @@ def test_typed_AR_keeps_the_existing_exact_fallback_and_homoskedastic_producers(
     from workbench.checks import ar_verified
     monkeypatch.setattr(sample, '_frame', _iv_frame)
     runtime = sample._Fixture(tmp_path)
-    fit = {'step_id': 'fit', 'operation_id': 'model.genesis', 'spec': {
+    fit = workflow_step('fit', 'model.genesis', {
         'model_family': 'iv_2sls', 'covariance': covariance, 'iv_endog': ['d'], 'iv_instruments': ['z'],
-        'branches': [{'branch_id': 'main', 'outcome': 'y', 'predictors': ['w']}]}}
-    ar = {'step_id': 'ar', 'operation_id': 'iv.ar_confidence', 'depends_on': ['fit'],
-          'spec': {'model_ref': 'step:fit:main'}}
+        'branches': [{'branch_id': 'main', 'outcome': 'y', 'predictors': ['w']}]})
+    ar = dependent_step('ar', 'iv.ar_confidence', ['fit'], {'model_ref': 'step:fit:main'})
     if covariance == 'robust':
         def uncertain(*_args):
             raise ar_verified.VerificationUncertain('test_original_exact_certificate_reader')
         # Select the existing fallback boundary; the producer and estimator remain real.
         monkeypatch.setattr(ar_verified, 'verify_polynomials', uncertain)
-    record = _confirm(runtime, runtime.propose([fit, ar]))
+    record = runtime.confirm(runtime.propose([fit, ar]))
     states = record.outputs['workflow_state']['steps']
     [branch] = states['fit']['model_branches']
     model = {'run_id': branch['run_id'], 'artifact_id': branch['model_id']}

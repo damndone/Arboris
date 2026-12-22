@@ -20,6 +20,25 @@ class CanonicalJSONError(ValueError):
     """Raised when a value cannot be represented by canonical JSON v1."""
 
 
+def finite_number(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("Expected finite JSON numbers")
+    return value
+
+
+def _unique_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate field in JSON object")
+    return fields
+
+
+def load_request_json(text: str | bytes) -> Any:
+    """Decode one research request without ambiguous keys or non-finite numbers."""
+    return json.loads(text, object_pairs_hook=_unique_object, parse_float=finite_number, parse_constant=finite_number)
+
+
 def _normalize(value: Any) -> Any:
     if isinstance(value, str):
         normalized = unicodedata.normalize("NFC", value)

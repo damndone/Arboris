@@ -1,48 +1,28 @@
+import { navigationFixture } from "../../apiFixtures";
 import { describe, expect, it } from "vitest";
 import { applyAgentNavigationRef } from "./agentNavigation";
 import type { AgentNavigationRef } from "./agentTypes";
 
-const graphRef: AgentNavigationRef = {
-  kind: "graph_node",
-  id: "run-child::model:ols_1",
-  label: "OLS",
-  relation: "source",
-  available: true,
-  href: {
-    view: "graph",
-    run_id: "run-child",
-    node_ref: "model:ols_1",
-    forest_node_key: "run-child::model:ols_1",
-  },
-};
+const graphRef: AgentNavigationRef = navigationFixture("graph_node", "run-child::model:ols_1", "OLS", "source", {
+  view: "graph",
+  run_id: "run-child",
+  node_ref: "model:ols_1",
+  forest_node_key: "run-child::model:ols_1",
+});
 
-const operationRef: AgentNavigationRef = {
-  kind: "operation",
-  id: "oprec-9",
-  label: "model.rerun · completed",
-  relation: "audit",
-  available: true,
-  href: {
-    view: "agent",
-    run_id: "run-child",
-    session_id: "agent_chain_child",
-    operation_record_id: "oprec-9",
-  },
-};
+const operationRef: AgentNavigationRef = navigationFixture("operation", "oprec-9", "model.rerun · completed", "audit", {
+  view: "agent",
+  run_id: "run-child",
+  session_id: "agent_chain_child",
+  operation_record_id: "oprec-9",
+});
 
-const diffRef: AgentNavigationRef = {
-  kind: "diff",
-  id: "oprec-9",
-  label: "Diff · canonical",
-  relation: "result",
-  available: true,
-  href: {
-    view: "agent",
-    session_id: "agent_chain_child",
-    operation_record_id: "oprec-9",
-    diff: "1",
-  },
-};
+const diffRef: AgentNavigationRef = navigationFixture("diff", "oprec-9", "Diff · canonical", "result", {
+  view: "agent",
+  session_id: "agent_chain_child",
+  operation_record_id: "oprec-9",
+  diff: "1",
+});
 
 describe("applyAgentNavigationRef", () => {
   it("opens the verified proposal source when invoked from another page", () => {

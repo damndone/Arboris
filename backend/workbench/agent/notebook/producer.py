@@ -8,13 +8,13 @@ the persistence and registry-validation authority for user-owned notebooks.
 from __future__ import annotations
 
 from ..context_compiler import NotebookPlanningContextV1
-from .evidence import DataEvidencePackV1
+from ...notebook.evidence import DataEvidencePackV1
 from ..planning.types import (
     AgentOptionSubmission,
     NotebookPlanningContractError,
     NotebookPlanningUnavailable,
 )
-from .proposal import OptionDraft
+from ...notebook.proposal import OptionDraft
 
 MAX_PLANNED_OPTIONS = 3
 # This public seam is intentionally retained as a fail-closed placeholder

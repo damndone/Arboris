@@ -3,38 +3,12 @@
 from __future__ import annotations
 
 import difflib
-
-import hashlib
-import json
 import math
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Mapping
+import numpy as np
 import pandas as pd
-from ..artifacts import (
-    register_artifact,
-    read_json,
-    sha256_file,
-    write_bytes_durable,
-    write_json,
-    write_text_durable,
-)
-from ..tabular_io import STATISTICAL_FORMATS, read_table
-from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
-from ..predictive_research.contracts import FeatureRecipeV1
-from ..predictive_research.feature_recipe import apply_feature_recipe
-from .specs import DataColumnCastSpecV1, DataColumnCastValidationError, SUBSET_FILTER_OPERATORS
-
-
-def _transform_source_spec(run_id: str, node_id: str, artifact_id: str) -> DataColumnCastSpecV1:
-    return DataColumnCastSpecV1(
-        source_run_id=run_id,
-        source_node_id=node_id,
-        source_artifact_id=artifact_id,
-        column="__data_operation_source__",
-        target_dtype="string",
-    )
+from ..data_v2 import numeric_interval_labels, numeric_membership
+from .specs import DataColumnCastValidationError, SUBSET_FILTER_OPERATORS
 
 
 def _growth_policy(
@@ -170,12 +144,15 @@ def _require_nested_keys(
     return value
 
 
-def _require_present_values(series: pd.Series, values: list[Any], name: str) -> None:
-    """A filter on a value the column does not hold keeps or drops nothing it meant to, without any sign of it."""
-    absent = [value for value in values if not series.eq(value).any()]
+def _refuse_absent_values(series: pd.Series, absent: list[Any], name: str, *, suggest: bool) -> None:
     if not absent:
         return
-    levels = series.dropna().astype(str).unique().tolist()
+    if not suggest:
+        raise DataColumnCastValidationError(
+            f"{name}: column {series.name} has no value {', '.join(map(repr, absent))}, so this filter would select "
+            "nothing or leave every row in place."
+        )
+    levels = series.dropna().astype(str).unique()
     close = [match for value in absent for match in difflib.get_close_matches(str(value), levels, n=3, cutoff=0.6)]
     hint = f" Closest values: {', '.join(dict.fromkeys(close))}." if close else (
         f" Values: {', '.join(levels[:20])}." if len(levels) <= 20 else "")
@@ -185,7 +162,27 @@ def _require_present_values(series: pd.Series, values: list[Any], name: str) -> 
     )
 
 
-def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name: str) -> pd.Series:
+def check_subset_filters(frame, spec):
+    """Use execution's filter semantics on the bound columns only. Keep source values local."""
+    filters = spec.get("filters")
+    if not isinstance(filters, list) or not filters:
+        return None
+    for index, item in enumerate(filters):
+        if not isinstance(item, dict) or not isinstance(column := item.get("column"), str) or column not in frame:
+            return None
+        name = f"subset.filters[{index}]"
+        try:
+            _subset_filter_mask(frame[column], item, name, suggest=False)
+        except DataColumnCastValidationError as exc:
+            cause = (f"{name}: its value does not compare with the type of column {column!r}"
+                     if str(exc).startswith(f"{name} could not be applied") else str(exc))
+            raise DataColumnCastValidationError(
+                f"{cause.rstrip('.')}. Verify the operator, type and exact values using permitted summaries."
+            ) from None
+    return "Individual filters are valid. The combined sample is checked at execution."
+
+
+def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name: str, *, suggest=True) -> pd.Series:
     filter_keys = _require_nested_keys(
         filter_spec,
         name=name,
@@ -209,12 +206,26 @@ def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name:
 
     value = filter_keys.get("value")
     try:
-        if operator == "eq":
-            _require_present_values(series, [value], name)
-            mask = series.eq(value)
-        elif operator == "ne":
-            _require_present_values(series, [value], name)
-            mask = series.notna() & series.ne(value)
+        if operator in {"eq", "ne", "in", "not_in"}:
+            scalar = operator in {"eq", "ne"}
+            if not scalar and (not isinstance(value, list) or not value):
+                raise DataColumnCastValidationError(
+                    f"{name}.value must be a non-empty list for {operator}"
+                )
+            targets = [value] if scalar else value
+            matched = numeric_membership(series, targets, exclude=operator in {"ne", "not_in"})
+            if matched is not None:
+                mask, absent = matched
+                _refuse_absent_values(series, absent, name, suggest=suggest)
+                return mask
+            absent = [item for item in targets if not series.eq(item).any()]
+            _refuse_absent_values(series, absent, name, suggest=suggest)
+            if scalar:
+                mask = series.eq(value) if operator == "eq" else series.notna() & series.ne(value)
+            else:
+                mask = series.isin(value)
+                if operator == "not_in":
+                    mask = series.notna() & ~mask
         elif operator == "gt":
             mask = series.notna() & series.gt(value)
         elif operator == "ge":
@@ -223,15 +234,6 @@ def _subset_filter_mask(series: pd.Series, filter_spec: Mapping[str, Any], name:
             mask = series.notna() & series.lt(value)
         elif operator == "le":
             mask = series.notna() & series.le(value)
-        elif operator in {"in", "not_in"}:
-            if not isinstance(value, list) or not value:
-                raise DataColumnCastValidationError(
-                    f"{name}.value must be a non-empty list for {operator}"
-                )
-            _require_present_values(series, value, name)
-            mask = series.isin(value)
-            if operator == "not_in":
-                mask = series.notna() & ~mask
         elif operator == "between":
             if not isinstance(value, list) or len(value) != 2:
                 raise DataColumnCastValidationError(
@@ -294,6 +296,36 @@ def _recode_static_check(parameters: Mapping[str, Any]) -> tuple[str, str]:
     return column, output
 
 
+def _numeric_recode(source: pd.Series, rules: list) -> np.ndarray | None:
+    if source.empty or len(rules) > 255:
+        return None
+    targets = [rule["to"] for rule in rules]
+    intervals = []
+    missing = 0
+    for ordinal, rule in enumerate(rules, 1):
+        origin = rule["from"]
+        if origin == "missing":
+            missing = missing or ordinal
+            intervals.append((1, 0))
+        elif origin == "else":
+            intervals.append(None)
+        elif isinstance(origin, Mapping):
+            intervals.append((origin["low"], origin["high"]))
+        else:
+            intervals.append((origin, origin))
+    return numeric_interval_labels(source, intervals, targets, missing_code=missing, require_coverage=True)
+
+
+def _prepare_recode(frame, parameters, right=None):
+    column, output = _recode_static_check(parameters)
+    _require_columns_exist(frame, [column], "recode")
+    if output in frame.columns:
+        raise DataColumnCastValidationError(
+            f"recode.output {output!r} already exists; choose a new variable name"
+        )
+    return column, output
+
+
 def _recode_into_new_column(frame: pd.DataFrame, parameters: Mapping[str, Any]) -> pd.DataFrame:
     """SPSS RECODE ... INTO: map values and closed ranges of one column to codes.
 
@@ -304,55 +336,40 @@ def _recode_into_new_column(frame: pd.DataFrame, parameters: Mapping[str, Any]) 
     cannot silently turn valid values into missing ones.
     """
 
-    column, output = _recode_static_check(parameters)
-    _require_columns_exist(frame, [column], "recode")
-    if output in frame.columns:
-        raise DataColumnCastValidationError(
-            f"recode.output {output!r} already exists; choose a new variable name"
-        )
-    rules = parameters.get("rules")
-    if not isinstance(rules, list) or not rules:
-        raise DataColumnCastValidationError("recode.rules must be a non-empty list")
+    column, output = _prepare_recode(frame, parameters)
+    rules = parameters["rules"]
     source = frame[column]
     numeric = pd.api.types.is_numeric_dtype(source) and not pd.api.types.is_bool_dtype(source)
-    result = pd.Series([None] * len(frame), index=frame.index, dtype=object)
+    if numeric and (converted := _numeric_recode(source, rules)) is not None:
+        out = frame.copy()
+        out[output] = converted
+        return out
+    result = pd.Series(np.full(len(frame), None, dtype=object), index=frame.index, copy=False)
     assigned = pd.Series(False, index=frame.index)
     missing = source.isna()
-    has_else = False
-    for index, rule in enumerate(rules):
-        parsed = _require_nested_keys(rule, name=f"recode.rules[{index}]", required={"from", "to"}, optional=set())
-        target = parsed["to"]
-        origin = parsed["from"]
+    strings = None
+    for rule in rules:
+        target, origin = rule["to"], rule["from"]
         if origin == "else":
-            if index != len(rules) - 1:
-                raise DataColumnCastValidationError("recode: the else rule must come last")
-            has_else = True
             mask = ~assigned & ~missing
         elif origin == "missing":
             mask = ~assigned & missing
         elif isinstance(origin, Mapping):
-            if set(origin) != {"low", "high"}:
-                raise DataColumnCastValidationError(f"recode.rules[{index}].from range needs exactly low and high")
-            low, high = origin["low"], origin["high"]
-            if not all(isinstance(bound, (int, float)) and not isinstance(bound, bool) for bound in (low, high)) or low > high:
-                raise DataColumnCastValidationError(f"recode.rules[{index}].from range must be numbers with low <= high")
             if not numeric:
                 raise DataColumnCastValidationError(f"recode: ranges need a numeric column; {column} is not")
-            mask = ~assigned & source.between(low, high)
+            mask = ~assigned & source.between(origin["low"], origin["high"])
+        elif numeric:
+            if isinstance(origin, str):
+                raise DataColumnCastValidationError(f"recode: {origin!r} cannot match numeric column {column}")
+            mask = ~assigned & (source == origin)
         else:
-            value = _recode_value(origin, f"recode.rules[{index}].from")
-            if value is None:
-                raise DataColumnCastValidationError(f"recode.rules[{index}].from: use \"missing\" to match missing values")
-            if numeric and isinstance(value, str):
-                raise DataColumnCastValidationError(f"recode: {value!r} cannot match numeric column {column}")
-            mask = ~assigned & (source == value if numeric else source.astype("string") == str(value))
-        if target == "copy":
-            result[mask] = source[mask]
-        else:
-            result[mask] = _recode_value(target, f"recode.rules[{index}].to")
+            if strings is None:
+                strings = source.astype("string")
+            mask = ~assigned & (strings == str(origin))
+        result[mask] = source[mask] if target == "copy" else target
         assigned |= mask.fillna(False)
     unmatched = int((~assigned & ~missing).sum())
-    if unmatched and not has_else:
+    if unmatched:
         examples = ", ".join(
             f"{value:.7g}" if isinstance(value, float) else str(value)
             for value in source[~assigned & ~missing].drop_duplicates().head(5)

@@ -1,5 +1,6 @@
+import { clickButton, getButton } from "../fixtures/testControls";
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ForestContextValue } from "../workbench/ForestContext";
@@ -21,7 +22,6 @@ vi.mock("../workbench/ForestContext", () => ({ useForest: () => context.forest }
 vi.mock("../lineage/LineageContext", () => ({
   useLineage: () => ({ model: { nodes: [], edges: [], legacy: false, runId: "merged-forest-hash" } }),
 }));
-vi.mock("../workbench/useTopbarActions", () => ({ useTopbarActions: () => ({ actions: [], actionCtx: null }) }));
 vi.mock("./WorkspaceTopbar", () => ({ WorkspaceTopbar: ({ actions }: { actions: ReactNode }) => <header>{actions}</header> }));
 vi.mock("./WorkspaceShell", () => ({ WorkspaceShell: ({ topbar, stage }: WorkspaceShellProps) => <>{topbar(undefined as never)}{stage}</> }));
 vi.mock("./TimelinePanel", () => ({
@@ -51,21 +51,21 @@ beforeEach(() => {
     { node_id: "stage:cleaned", label: "Cleaned data" },
   ] as never);
   vi.mocked(dataApi.fetchDatasetPage).mockImplementation(async (_root, run, node) => ({
-    artifact_id: `${run}/${node === "stage:raw" ? "raw.csv" : "cleaned.parquet"}`, columns: ["x"],
+    run_id: run, node_id: node, artifact_id: `${run}/${node === "stage:raw" ? "raw.csv" : "cleaned.parquet"}`, columns: ["x"],
   }) as never);
   vi.mocked(manualApi.catalog).mockResolvedValue({ catalog_version: "workbench.operations/v1", operations: [], total: 0 });
 });
 afterEach(cleanup);
 
-function workspace() {
-  return <MemoryRouter><WorkbenchWorkspace runId="six-row-head" projectRoot="/test"
+function workspace(runId = "six-row-head") {
+  return <MemoryRouter><WorkbenchWorkspace runId={runId} projectRoot="/test"
     stageTabs={null} stagePanel={null} stagePanelKind={null} reportFocusRequest={0}
     onOpenSettings={vi.fn()} overlays={null} /></MemoryRouter>;
 }
 
 it("opens global Analyze on the selected dataset's owner and logical node, not the active head or forest hash", async () => {
   render(workspace());
-  fireEvent.click(screen.getByRole("button", { name: "Analyze" }));
+  clickButton("Add step");
   await waitFor(() => expect(dataApi.listDatasets).toHaveBeenCalledWith("/test", "eight-row-source"));
   await waitFor(() => expect(screen.getByLabelText("Analysis target")).toHaveValue("1"));
   expect(manualApi.catalog).toHaveBeenLastCalledWith("/test", {
@@ -78,7 +78,7 @@ it("opens global Analyze on the selected dataset's owner and logical node, not t
 it("preserves the head's normal default when no node is selected", async () => {
   context.selectedKey = null;
   render(workspace());
-  fireEvent.click(screen.getByRole("button", { name: "Analyze" }));
+  clickButton("Add step");
   await waitFor(() => expect(screen.getByLabelText("Analysis target")).toHaveValue("0"));
   expect(manualApi.catalog).toHaveBeenLastCalledWith("/test", {
     kind: "dataset_node", run_id: "six-row-head", node_id: "stage:raw", artifact_id: "six-row-head/raw.csv",
@@ -88,7 +88,7 @@ it("preserves the head's normal default when no node is selected", async () => {
 it("does not substitute head data when the explicit graph selection no longer exists", async () => {
   context.selectedKey = "removed-node-hash";
   render(workspace());
-  fireEvent.click(screen.getByRole("button", { name: "Analyze" }));
+  clickButton("Add step");
   expect(await screen.findByRole("alert")).toHaveTextContent(/selected.*unavailable/i);
   expect(dataApi.listDatasets).not.toHaveBeenCalled();
   expect(manualApi.execute).not.toHaveBeenCalled();
@@ -97,7 +97,7 @@ it("does not substitute head data when the explicit graph selection no longer ex
 it("keeps the selected dataset unbound when the owner no longer exposes that node", async () => {
   vi.mocked(dataApi.listDatasets).mockResolvedValue([{ node_id: "stage:raw", label: "Raw input data" }] as never);
   render(workspace());
-  fireEvent.click(screen.getByRole("button", { name: "Analyze" }));
+  clickButton("Add step");
   expect(await screen.findByRole("alert")).toHaveTextContent(/selected.*unavailable/i);
   expect(screen.getByLabelText("Analysis target")).toHaveValue("");
   expect(manualApi.catalog).not.toHaveBeenCalledWith("/test", expect.objectContaining({ node_id: "stage:raw" }));
@@ -106,13 +106,21 @@ it("keeps the selected dataset unbound when the owner no longer exposes that nod
 
 it("captures the current selection each time Analyze is reopened", async () => {
   const view = render(workspace());
-  fireEvent.click(screen.getByRole("button", { name: "Analyze" }));
+  clickButton("Add step");
   await waitFor(() => expect(screen.getByLabelText("Analysis target")).toHaveValue("1"));
-  fireEvent.click(screen.getByRole("button", { name: "Close Analyze" }));
+  clickButton("Close Add step");
   context.selectedKey = "six-row-hash::stage:cleaned";
   view.rerender(workspace());
-  fireEvent.click(screen.getByRole("button", { name: "Analyze" }));
+  clickButton("Add step");
   await waitFor(() => expect(manualApi.catalog).toHaveBeenLastCalledWith("/test", {
     kind: "dataset_node", run_id: "six-row-head", node_id: "stage:cleaned", artifact_id: "six-row-head/cleaned.parquet",
   }));
+});
+
+it("Add step waits for a run: a project with only an unrun draft cannot open it", () => {
+  render(workspace("draft:genesis_d1"));
+  const addStep = getButton("Add step");
+  expect(addStep).toBeDisabled();
+  expect(addStep).toHaveAttribute("title", "Run the new analysis first");
+  expect(screen.queryByRole("region", { name: "Add step operations" })).toBeNull();
 });

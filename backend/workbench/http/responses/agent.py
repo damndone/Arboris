@@ -132,15 +132,22 @@ class PlanRequirementDefinition(TypedDict):
     allow_not_applicable: NotRequired[bool]
 
 
+class PlanCausalTarget(TypedDict):
+    estimand: Literal["ATT", "ATC", "ATE"]
+    outcome: str
+    treatment: str
+
+
 class PlanCompletionView(TypedDict, total=False):
     scope: str
     playbooks: list[str]
     source: dict[str, Any]
-    target: dict[str, Any]
+    target: PlanCausalTarget
+    targets: list[PlanCausalTarget]
     requirements: list[PlanRequirementDefinition]
 
 
-AgentAnalysisPlan = view_of(Plan, "AgentAnalysisPlan", steps=list[AgentPlanStepView],
+AgentAnalysisPlan = view_of(Plan, "AgentAnalysisPlan", omit=("delivery_request_sha256",), steps=list[AgentPlanStepView],
                            completion=NotRequired[PlanCompletionView], completion_evidence=NotRequired[dict[str, Any]],
                            task_requirements=NotRequired[dict[str, Any]])
 
@@ -158,6 +165,21 @@ class PlanRequirementVerification(TypedDict):
     verified_artifacts: list[PlanVerifiedArtifact]
 
 
+class MissingPlanStep(TypedDict):
+    step_id: str
+    title: str
+    operation_ids: list[str]
+    expected_outputs: list[str]
+    reason: str
+
+
+class VerifiedProposalOutput(TypedDict):
+    step_id: str
+    operation_id: str
+    operation_record_id: str
+    artifacts: list[PlanVerifiedArtifact]
+
+
 class PlanCriteriaVerification(TypedDict):
     plan_id: str
     plan_version: int
@@ -166,6 +188,8 @@ class PlanCriteriaVerification(TypedDict):
     requirements: list[PlanRequirementVerification]
     unbound_slots: list[PlanCriterionSlot]
     unchecked_requirements: NotRequired[list[str]]
+    missing_plan_steps: NotRequired[list[MissingPlanStep]]
+    verified_proposal_outputs: NotRequired[list[VerifiedProposalOutput]]
 
 
 class AgentPlanVerificationResponse(TypedDict):
@@ -251,7 +275,24 @@ class AgentToolActivity(TypedDict):
     seconds: float | None
 
 
+class AgentSavedReport(TypedDict):
+    run_id: str
+    artifact_id: str
+    sha256: str
+
+
+class AgentVerification(TypedDict):
+    """The delivery check beneath a reply, kept apart from the reply text."""
+
+    status: Literal["verified", "unverified"]
+    unverified: list[str]
+    verified_results: int
+    criteria_not_checked: NotRequired[bool]
+    evidence_changed: NotRequired[bool]
+
+
 class AgentMessage(TypedDict):
+    saved_report: NotRequired[AgentSavedReport]
     entry_id: str
     #: When the entry was written (UTC, ISO 8601).
     at: str
@@ -263,6 +304,10 @@ class AgentMessage(TypedDict):
     reasoning: NotRequired[str]
     attachments: NotRequired[list[AgentAttachment]]
     numeric_check: NotRequired[NumericCheckUnverified | NumericCheckFailed]
+    withdrawn_by: NotRequired[Literal["number_check", "method_check", "convention_check", "convention_field_check",
+                                        "period_check", "causal_choice_check", "proportion_check",
+                                        "option_check"]]
+    verification: NotRequired[AgentVerification]
     navigation: list[NavigationRefView]
     compaction: NotRequired[AgentCompactionView]
     activity: NotRequired[AgentToolActivity]
@@ -270,6 +315,7 @@ class AgentMessage(TypedDict):
 
 class AgentSession(TypedDict):
     session_id: str
+    conversation_title: NotRequired[str]
     execution_mode: NotRequired[Literal["ask", "auto"]]
     role: Literal["main", "chain"] | None
     chain_id: str | None
@@ -486,8 +532,14 @@ class OperationReconciled(TypedDict):
     status: str
 
 
+class AgentPreview(TypedDict):
+    reasoning: NotRequired[str]
+    preparing: NotRequired[str]
+
+
 class AgentEvents(TypedDict):
     events: list[AgentEventView]
+    preview: NotRequired[AgentPreview]
 
 
 class AgentInstructionLayer(TypedDict):
@@ -527,7 +579,7 @@ class AgentConversation(TypedDict):
 
     session_id: str
     role: str | None
-    #: The person's title, else the first line of their first message.
+    #: The person's title, else a local summary of their first request.
     title: str
     #: True when the person named it.
     titled: bool
@@ -539,6 +591,10 @@ class AgentConversation(TypedDict):
     messages: int
     replies: int
     archived: bool
+    trashed: NotRequired[bool]
+    origin_root: NotRequired[str]
+    origin_session_id: NotRequired[str]
+    activity: NotRequired[Literal["working", "waiting", "completed", "failed", "idle"]]
     status: str | None
     #: The conversation it branched from, if any.
     forked_from: str | None
@@ -551,6 +607,10 @@ class AgentConversations(TypedDict):
     conversations: list[AgentConversation]
 
 
+class AgentConversationLocation(TypedDict):
+    session_id: str
+
+
 class AgentConversationDeleted(TypedDict):
     session_id: str
     deleted: bool
@@ -560,3 +620,16 @@ class OperationApprovalRevoked(TypedDict):
     approval_id: str
     status: Literal["revoked"]
     operation_record_id: str
+
+
+class LauncherProjectProposal(TypedDict):
+    operation_id: Literal["project.create"]
+    parent: str
+    name: str
+    project_root: str
+
+
+class LauncherAgentReply(TypedDict):
+    scope: Literal["launcher"]
+    reply: str
+    proposal: LauncherProjectProposal | None

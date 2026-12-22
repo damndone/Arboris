@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from workbench.contracts.model.roc_diagnostics import make_result_envelope
+from workbench.data_v2 import group_slices
 
 from .common import (
     _DEFAULT_MAX_BINS,
@@ -49,15 +50,18 @@ def _calibration_bins(
     edges, indices = _calibration_edges(
         scores, calibration_method=calibration_method, n_bins=n_bins
     )
+    positions, offsets = group_slices(indices, edges.size - 1)
+    del indices
     bins: list[dict[str, Any]] = []
     for index in range(edges.size - 1):
-        selected = indices == index
-        count = int(selected.sum())
-        positive_count = int(y_binary[selected].sum())
+        selected = positions[offsets[index]:offsets[index + 1]]
+        observed = y_binary[selected]
+        count = len(selected)
+        positive_count = int(observed.sum())
         negative_count = count - positive_count
         if count:
             mean_probability = float(scores[selected].mean())
-            observed_rate = float(y_binary[selected].mean())
+            observed_rate = float(observed.mean())
             calibration_gap = float(observed_rate - mean_probability)
         else:
             mean_probability = None

@@ -348,6 +348,26 @@ def test_durable_supervisor_is_idempotent_for_same_reservation_and_transition(tm
         store.create(replace(_reservation(), reservation_id="reservation.other"))
 
 
+@pytest.mark.parametrize("change", ["grant", "run", "replayed_transition", "epoch"])
+def test_attempt_identity_and_transitions_must_match_on_restart(tmp_path, change):
+    from workbench.jsonl_store import append_jsonl_atomic
+
+    store = DurableSupervisorStore(tmp_path)
+    reservation = _reservation()
+    first = store.create(reservation)
+    if change == "grant":
+        with pytest.raises(DurableSupervisorError):
+            store.create(replace(reservation, authorization_payload_digest="c" * 64))
+        return
+    requested = first.transition(target_status="spawn_requested", transition_id="requested", owner_id="runner",
+                                 lease_epoch=first.lease_epoch, reason="started")
+    field = {"run": {"run_id": "changed"}, "replayed_transition": {"status": "reserved"}, "epoch": {"lease_epoch": 90}}
+    append_jsonl_atomic(store.journal, {"record_type": store._RECORD_TYPE,
+                                       "attempt": replace(requested, **field[change]).to_dict()})
+    with pytest.raises(DurableSupervisorError):
+        DurableSupervisorStore(tmp_path)
+
+
 def test_durable_supervisor_rejects_reusing_an_executor_idempotency_key_for_another_attempt(tmp_path) -> None:
     store = DurableSupervisorStore(tmp_path)
     store.create(_reservation())

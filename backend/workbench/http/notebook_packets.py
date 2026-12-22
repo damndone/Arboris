@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from ..agent.notebook import NotebookService, OptionDraft, TypedProposal
+from ..notebook import NotebookService, OptionDraft, TypedProposal
 from ..contracts.agent.notebook_option import ExpectedArtifact
 from .notebook_route_models import OptionDraftRequest
 
@@ -65,17 +65,11 @@ def _execution_results_packet(
             continue
         raw = dict(view.execution_results[-1])
         if raw.get("option_revision") != revision.option_revision:
-            # Do not display a result from an older revision as if it proved
-            # the current proposal.  The option revision is the pin.
             continue
         validation = raw.get("artifact_validation")
         if not isinstance(validation, dict):
             capability_execution = raw.get("capability_execution")
             if isinstance(capability_execution, dict):
-                # CF4 has already committed the full ArtifactContract@1.1
-                # aggregate in its own durable store.  The Notebook route
-                # exposes only its server-owned refs; it never accepts or
-                # reconstructs adapter payloads here.
                 results[revision.option_id] = {
                     "option_id": revision.option_id,
                     "option_revision": revision.option_revision,
@@ -130,3 +124,17 @@ def _execution_results_packet(
             ),
         }
     return results
+
+
+def _stale_dependencies_packet(
+    service: NotebookService, notebook_id: str, revisions: list[Any], context: Any
+) -> dict[str, list[str] | None]:
+    """For each stale option, the freshness dependencies that changed; None when unknown."""
+
+    packet: dict[str, list[str] | None] = {}
+    for revision in revisions:
+        if revision.freshness_status != "stale":
+            continue
+        changed = service.stale_dependencies(notebook_id, revision.option_id, context=context)
+        packet[revision.option_id] = None if changed is None else list(changed)
+    return packet

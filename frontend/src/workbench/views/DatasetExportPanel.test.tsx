@@ -1,3 +1,4 @@
+import { changeField, clickButton } from "../../fixtures/testControls";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -45,14 +46,14 @@ describe("DatasetExportPanel", () => {
     await screen.findByLabelText("Export region");
 
     fireEvent.click(screen.getByLabelText("Export region"));
-    fireEvent.change(screen.getByLabelText("Stata version"), { target: { value: "13" } });
-    fireEvent.change(screen.getByLabelText("Value labels"), { target: { value: "strings" } });
-    fireEvent.change(screen.getByLabelText("File name"), { target: { value: "wages" } });
-    fireEvent.click(screen.getByRole("button", { name: "+ Add a condition" }));
-    fireEvent.change(screen.getByLabelText("Row condition 1 variable"), { target: { value: "wage" } });
-    fireEvent.change(screen.getByLabelText("Row condition 1 operator"), { target: { value: "ge" } });
-    fireEvent.change(screen.getByLabelText("Row condition 1 value"), { target: { value: "20" } });
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    changeField("Stata version", "13");
+    changeField("Value labels", "strings");
+    changeField("File name", "wages");
+    clickButton("+ Add a condition");
+    changeField("Row condition 1 variable", "wage");
+    changeField("Row condition 1 operator", "ge");
+    changeField("Row condition 1 value", "20");
+    clickButton("Preview");
 
     await waitFor(() => expect(screen.getByTestId("dataset-export-sample")).toBeTruthy());
     expect(previewDatasetExport).toHaveBeenCalledWith("/p", "r1", "stage:raw", {
@@ -69,8 +70,8 @@ describe("DatasetExportPanel", () => {
     exportDataset.mockResolvedValue({ artifact_id: "x", filename: "stage-raw.sav", download_url: "/x", report: { ...REPORT, notes: [] } });
     render(<DatasetExportPanel projectRoot="/p" runId="r1" />);
     await screen.findByLabelText("Export region");
-    fireEvent.change(screen.getByLabelText("Export format"), { target: { value: "sav" } });
-    fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    changeField("Export format", "sav");
+    clickButton("Export");
     await waitFor(() => expect(screen.getByText(/All labels, measurement levels and missing codes are written/)).toBeTruthy());
     expect(exportDataset.mock.calls[0][3]).toMatchObject({ format: "sav", columns: null, filters: [] });
     expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
@@ -80,7 +81,7 @@ describe("DatasetExportPanel", () => {
     previewDatasetExport.mockRejectedValue(new Error("Stata 13 cannot hold this dataset's non-ASCII names"));
     render(<DatasetExportPanel projectRoot="/p" runId="r1" />);
     await screen.findByLabelText("Export region");
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    clickButton("Preview");
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("non-ASCII"));
   });
 });

@@ -1,3 +1,4 @@
+import { useAgentEnabled } from "../workbench/featureFlags";
 import { Fragment, useEffect, useRef, useState } from "react";
 
 import "./notebook.css";
@@ -9,7 +10,7 @@ import { OptionCard } from "./OptionCard";
 import { PlanComparisonTable } from "./PlanComparisonTable";
 import { PlanDiffConfirmation } from "./PlanDiffConfirmation";
 import { SelectionActions } from "./SelectionActions";
-import { rootToSlug } from "../workbench/projectSlug";
+import { rootToSlug, runOverviewUrl } from "../workbench/projectSlug";
 import type { NotebookInteractionMode } from "./notebookApi";
 import {
   type NotebookExecutionResult,
@@ -90,6 +91,36 @@ function exclusionSummary(reasons: Record<string, number>): string {
 }
 
 const MAX_VISIBLE_EXECUTION_ISSUES = 8;
+
+function completed(result: NotebookExecutionResult) {
+  return result.committed && result.execution_status === "succeeded" &&
+    (!result.workflow_execution || result.workflow_execution.status === "completed") &&
+    (result.capability_execution
+      ? result.capability_execution.dispatch_status === "completed"
+      : Boolean(result.artifact_validation && result.artifact_validation.validation_status !== "failed"));
+}
+
+function ExecutionTarget({ result, root }: { result: NotebookExecutionResult; root?: string }) {
+  const workflow = result.workflow_execution;
+  const branches = workflow?.branch_runs ?? [];
+  const extras = workflow?.post_estimation_artifact_ids.length ?? 0;
+  const title = `${result.option_id} rev ${result.option_revision}`;
+  if (!workflow) return <p>{title} · run {result.run_id ?? "unassigned"}</p>;
+  return <>
+    <p>{title} · workflow {workflow.status}
+      {branches.length === 1 && " · 1 model branch"}
+      {branches.length > 1 && ` · ${branches.length} model branches · no single active head`}
+      {extras > 0 && ` · ${extras} analysis artifact${extras === 1 ? "" : "s"} after estimation`}
+    </p>
+    {root && completed(result) && branches.map(({ branch_id, run_id }) => (
+      <p key={`${branch_id}:${run_id}`}>
+        <a href={runOverviewUrl(root, run_id)}>
+          Open saved result · {branch_id}
+        </a>
+      </p>
+    ))}
+  </>;
+}
 
 function NotebookPlanningProgress({
   onCancel,
@@ -215,6 +246,7 @@ function PlanningRecoveryActions({
 
 export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
   const { view } = props;
+  const agentEnabled = useAgentEnabled();
   const interactionMode = props.interactionMode ?? "plan";
   const actionMode = interactionMode === "action";
   const [intentDraft, setIntentDraft] = useState(props.userIntent ?? "");
@@ -319,6 +351,9 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
   }
 
   const notebook = view.notebook;
+  const currentBatchId = notebook.currentBatchId ?? null;
+  const newestCreatedAt = (options: NotebookOptionRevision[]) =>
+    Math.max(...options.map((option) => Date.parse(option.created_at)));
   const batches = Array.from(
     notebook.options.reduce((groups, option) => {
       const batch = groups.get(option.batch_id) ?? [];
@@ -326,31 +361,15 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
       groups.set(option.batch_id, batch);
       return groups;
     }, new Map<string, NotebookOptionRevision[]>()),
-  ).reverse().sort(([, left], [, right]) => {
-    const leftCreatedAt = Math.max(
-      ...left.map((option) => Date.parse(option.created_at)),
-    );
-    const rightCreatedAt = Math.max(
-      ...right.map((option) => Date.parse(option.created_at)),
-    );
-    return rightCreatedAt - leftCreatedAt;
-  });
-  const currentBatchId =
-    batches.length > 0 ? batches[0][0] : null;
+  ).reverse().sort(([leftId, left], [rightId, right]) =>
+    Number(rightId === currentBatchId) - Number(leftId === currentBatchId)
+    || newestCreatedAt(right) - newestCreatedAt(left),
+  );
   const executing = notebook.options.find((option) => option.lifecycle_status === "executing");
   const outcome = notebook.outcome ?? null;
   const executionResults = Object.values(notebook.executionResults ?? {});
   const contractFailed = outcome !== null && outcome.validation_status === "failed";
-  const genericCommittedResults = executionResults.filter(
-    (result) =>
-      result.committed &&
-      result.execution_status === "succeeded" &&
-      (result.capability_execution
-        ? result.capability_execution.dispatch_status === "completed"
-        : Boolean(result.artifact_validation && result.artifact_validation.validation_status !== "failed")),
-  );
-  const showSuccess =
-    !contractFailed && (notebook.result !== null || genericCommittedResults.length > 0);
+  const showSuccess = !contractFailed && (notebook.result !== null || executionResults.some(completed));
 
   const state = notebook.confirmation
     ? "confirmation"
@@ -427,7 +446,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
           if (goal) props.onUserIntent?.(goal);
         }}
       >
-        <div className="nb-interaction-mode" role="group" aria-label="Planning approach">
+        {agentEnabled && <><div className="nb-interaction-mode" role="group" aria-label="Planning approach">
           <button
             type="button"
             className="nb-interaction-mode-button"
@@ -453,16 +472,16 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
           {actionMode
             ? "Check a specified analysis and prepare one editable Draft. Nothing runs until you confirm."
             : "Explore evidence-backed analysis paths before choosing one Draft. Nothing runs until you confirm."}
-        </p>
+        </p></>}
         <label htmlFor="notebook-user-intent-input">
-          {actionMode ? "What should Workbench do?" : "What do you want to find out?"}
+          {agentEnabled && actionMode ? "What should Workbench do?" : "What do you want to find out?"}
         </label>
         <textarea
           id="notebook-user-intent-input"
           data-testid="notebook-user-intent-input"
           value={intentDraft}
           rows={3}
-          placeholder={actionMode
+          placeholder={agentEnabled && actionMode
             ? "Describe the analysis specification, variables, constraints, and required outputs."
             : "Describe the research question, outcome, constraints, and the comparison you need."}
           onChange={(event) => setIntentDraft(event.target.value)}
@@ -473,7 +492,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
           data-testid="notebook-submit-intent"
           disabled={!intentDraft.trim() || props.planning}
         >
-          {actionMode
+          {!agentEnabled ? "Save goal" : actionMode
             ? props.userIntent ? "Update and prepare Draft" : "Check and prepare Draft"
             : props.userIntent ? "Update goal and replan" : "Plan analysis"}
         </button>
@@ -535,7 +554,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
 
       {notebook.options.length === 0 ? (
         <p className="nb-empty" data-testid="notebook-empty">
-          No analysis options for this context yet — the agent has not proposed one.
+          No analysis options for this context yet.
         </p>
       ) : (
         <section className="nb-option-list" data-testid="notebook-option-list">
@@ -575,6 +594,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
                       onDefer={props.onDeferOption}
                       onReject={props.onRejectOption}
                       onRevalidate={props.onRevalidateOption}
+                      changedDependencies={notebook.staleDependencies?.[option.option_id]}
                       onConfirmAndExecute={props.onConfirmAndExecute}
                     />
                     {notebook.confirmation?.option.option_id === option.option_id ? (
@@ -719,11 +739,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
           <span className="nb-label">Executed analysis</span>
           {executionResults.map((result: NotebookExecutionResult) => (
             <article key={`${result.option_id}:${result.option_revision}`}>
-              <p>
-                {result.workflow_execution
-                  ? `${result.option_id} rev ${result.option_revision} · ${result.workflow_execution.branch_runs.length} model branches · no single active head`
-                  : `${result.option_id} rev ${result.option_revision} · run ${result.run_id ?? "unassigned"}`}
-              </p>
+              <ExecutionTarget result={result} root={props.projectRoot} />
               <p>{`execution ${result.execution_status}${result.artifact_validation ? ` · output contract ${result.artifact_validation.validation_status}` : ""}`}</p>
               {result.capability_execution ? <>
                 <p>{`Committed ${result.committed ? "yes" : "no"} · capability dispatch ${result.capability_execution.dispatch_status}`}</p>
@@ -735,19 +751,12 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
                   ))}</dl>
                 </details>
               </> : null}
-              {result.workflow_execution ? (
-                <>
-                  <p>{`workflow ${result.workflow_execution.status} · ${result.workflow_execution.post_estimation_artifact_ids.length} analysis artifact${result.workflow_execution.post_estimation_artifact_ids.length === 1 ? "" : "s"}`}</p>
-                  {(result.workflow_execution.failed_steps ?? []).length > 0 ? (
-                    <ul aria-label="Workflow failures">
-                      {(result.workflow_execution.failed_steps ?? []).map((failure) => (
-                        <li key={`${failure.step_id}:${failure.error_code}`}>
-                          {`${failure.operation_id} · ${failure.error_code}`}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </>
+              {result.workflow_execution?.failed_steps?.length ? (
+                <ul aria-label="Workflow failures">
+                  {result.workflow_execution.failed_steps.map((failure) => (
+                    <li key={`${failure.step_id}:${failure.error_code}`}>{failure.operation_id} · {failure.error_code}</li>
+                  ))}
+                </ul>
               ) : null}
               {result.artifact_validation ? <>
               <p>{`Committed ${result.committed ? "yes" : "no"}. Checked: ${result.artifact_validation.checked_dimensions.join(

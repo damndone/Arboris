@@ -258,3 +258,54 @@ def test_the_absent_column_guard_reads_statistical_uploads(tmp_path) -> None:
             )
         )
     assert caught.value.code == "MEASUREMENT_LEVEL_UNKNOWN_COLUMN"
+
+
+@pytest.mark.parametrize("fmt", ["sav", "zsav"])
+def test_the_same_data_exported_a_second_later_is_the_same_artifact(tmp_path, monkeypatch, fmt) -> None:
+    """Full suite, 2026-12-14: two exports a second apart differed only in the SPSS header's creation stamp,
+    so the same data got two artifact ids. The first file stays registered; the second is not written over it."""
+    import pyreadstat
+
+    data, _frame = _survey(tmp_path, "sav")
+    project = create_project(tmp_path, "stamp")
+    run_id = _run(project.root, data, "survey.sav")["run_id"]
+    written = []
+    original = pyreadstat.write_sav
+
+    def write_then_stamp(frame, path, **options):
+        original(frame, path, **options)
+        stamp = f"{len(written):02d}"
+        with open(path, "r+b") as handle:
+            handle.seek(107)
+            handle.write(stamp.encode())
+        written.append(path)
+
+    monkeypatch.setattr(pyreadstat, "write_sav", write_then_stamp)
+    first = _export(project.root, run_id, "stage:raw", fmt).json()
+    second = _export(project.root, run_id, "stage:raw", fmt).json()
+    assert len(written) == 2 and first["artifact_id"] == second["artifact_id"]
+    index = json.loads((project.root / "runs" / run_id / "artifacts_index.json").read_text())
+    entry = next(item for item in index["artifacts"] if item["artifact_id"] == first["artifact_id"])
+    assert [item["artifact_id"] for item in index["artifacts"]].count(first["artifact_id"]) == 1
+    published = project.root / "runs" / run_id / entry["path"]
+    assert published.read_bytes()[107:109] == b"00"
+
+
+def test_only_an_spss_creation_stamp_is_left_out_of_the_export_digest(tmp_path) -> None:
+    from workbench.services.data_export import _content_digest
+
+    header = bytearray(b"$FL2" + bytes(200))
+    other = bytearray(header)
+    other[100] = 1
+    changed = bytearray(header)
+    changed[150] = 1
+    plain = bytearray(header)
+    plain[:4] = b"PAR1"
+    plain_other = bytearray(plain)
+    plain_other[100] = 1
+    paths = {}
+    for name, content in {"a": header, "b": other, "c": changed, "d": plain, "e": plain_other}.items():
+        paths[name] = tmp_path / name
+        paths[name].write_bytes(bytes(content))
+    digest = {name: _content_digest(path).hexdigest() for name, path in paths.items()}
+    assert digest["a"] == digest["b"] and digest["a"] != digest["c"] and digest["d"] != digest["e"]

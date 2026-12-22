@@ -16,6 +16,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .result_versions import ResultVersions, VERSIONS_KEY
+
 #: The shared core.  One definition; the contracts import it rather than
 #: restating it, so a change here reaches all of them at once.
 RESULT_ENVELOPE_FIELDS: tuple[str, ...] = (
@@ -135,6 +137,8 @@ def project_result_evidence(
     projected: dict[str, Any] = {
         field: payload.get(field) for field in RESULT_ENVELOPE_FIELDS
     }
+    if VERSIONS_KEY in payload:
+        projected.update(ResultVersions.for_result(payload[VERSIONS_KEY], payload).as_dict())
     if contract is not None:
         projected["result_shape"] = getattr(contract, "result_shape", None)
         projected["family"] = getattr(contract, "family", None)
@@ -145,7 +149,7 @@ def project_result_evidence(
     extras = {
         key: value
         for key, value in payload.items()
-        if key not in RESULT_ENVELOPE_FIELDS
+        if key not in RESULT_ENVELOPE_FIELDS and key != VERSIONS_KEY
     }
     if extras:
         projected["family_evidence"] = extras

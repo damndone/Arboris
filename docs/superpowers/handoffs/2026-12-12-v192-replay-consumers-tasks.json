@@ -1,0 +1,75 @@
+{
+ "handoff_id": "2026-12-12-v192-replay-consumers",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-research-contract.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "Y1",
+   "lane": "Y1",
+   "priority": "P0",
+   "title": "Preserve replay consumers without staging records or duplicating inputs in the A/B worker",
+   "allowed_paths": [
+    "scripts/perf_agent_turn_replay.py",
+    "scripts/agent_eval/recorder.py",
+    "scripts/agent_eval_v192_sentinel.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py",
+    "tests/test_provider_cache_usage.py",
+    "tests/test_v192_eval_sentinel.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check a42b39f7 HEAD -- scripts/perf_agent_turn_replay.py scripts/agent_eval/recorder.py scripts/agent_eval_v192_sentinel.py scripts/lint_rules.py tests/test_lint_rules.py tests/test_provider_cache_usage.py tests/test_v192_eval_sentinel.py && ! grep -F 'tape.queue' scripts/perf_agent_turn_replay.py"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y1": {
+   "status": "done",
+   "commits": [
+    "6c0b61c7"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_provider_cache_usage.py",
+     "reason": "Exercise direct gzip seed remapping, unused tail checks and absence of a staged recording"
+    },
+    {
+     "path": "tests/test_v192_eval_sentinel.py",
+     "reason": "Verify historical request pin access without materializing the full tape and reject mismatched counts before serving"
+    },
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Guard the timing worker against stale queue length access and copying its input bytes"
+    }
+   ]
+  }
+ },
+ "baseline": "a42b39f7650d39f70f09440778614f0879740744"
+}

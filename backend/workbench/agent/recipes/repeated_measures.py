@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from workbench.contracts.agent.repeated_measures import LMM_RECOVERY_ACTION_ID, LMM_RECOVERY_OPERATION_ID
 from workbench.contracts.model.linear_mixed_effects import LmmDiagnostic, LmmModelInput
-from .lmm_explanation import build_lmm_explanation, build_lmm_explanation_from_validated_facts, validate_lmm_diagnostics, validate_lmm_source, validate_recovery_patch
+from .lmm_explanation import build_lmm_explanation_from_validated_facts, validate_lmm_diagnostics, validate_lmm_source, validate_recovery_patch
 
 _NEUTRAL = "未提供可用于生成说明的受控 LMM 诊断。"
 _IMPACT = ("固定效应结构和样本选择保持不变。", "随机效应结构从随机截距加随机时间斜率改为仅随机截距。", "系数、标准误和不确定性将在运行完成后由 ComparePacket 确认。")

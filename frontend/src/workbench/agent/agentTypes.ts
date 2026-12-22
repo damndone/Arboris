@@ -7,7 +7,6 @@ import type { ResponseOf, Schema } from "../../apiTypes";
 export type AgentRole = Schema<"AgentSessionCreateRequest">["role"];
 export type AgentMessage = Schema<"AgentMessage">;
 export type AgentNavigationRef = Schema<"AgentNavigationRef">;
-export type AgentNavigationProjection = Schema<"NavigationProjectionView">;
 export type AgentHierarchyNode = Schema<"HierarchyNodeView">;
 export type AgentActivityItem = Schema<"ActivityOperationItem">;
 export type AgentActivityEventItem = Schema<"ActivityEventItem">;

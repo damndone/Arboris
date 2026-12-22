@@ -75,7 +75,7 @@ Every data change creates a new dataset; the original is kept.
 | `qreg`, `sqreg` | `QUANTILE REGRESSION` | `model.quantile_regression` |
 | `xtreg, fe` / `re` | — | `model.panel_ols` |
 | `mixed` | `MIXED` | `model.linear_mixed_effects` |
-| `ivregress 2sls` / `gmm`, `estat firststage` | `2SLS` | `model.iv_2sls`, `iv.gmm`, `iv.weak_instruments` |
+| `ivregress 2sls` / `gmm`, `estat firststage` | `2SLS` | `model.iv_2sls`, `iv.gmm`, `iv.weak_instruments`, `iv.first_stage` |
 | `svy: regress`, `svy: logit` | Complex Samples | declare the survey design (weight, strata, PSU, FPC or replicate weights) when setting up the model |
 | `stcox`, `sts graph`, `sts test` | `COXREG`, `KM` | `model.survival_cox`, `survival.kaplan_meier`, `survival.log_rank`, `survival.rmst` |
 | `didregress`, `xtdidregress` | — | `model.did` (TWFE, event study, parallel trends, Goodman-Bacon) |
@@ -85,6 +85,21 @@ Every data change creates a new dataset; the original is kept.
 | `meta` | Meta Analysis | `meta.effect_size`, `meta.combine` |
 | `pca`, `factor`, `cluster`, `discrim`, `ca`, `mca` | `FACTOR`, `CLUSTER`, `DISCRIMINANT`, `CORRESPONDENCE` | `multivariate.pca`, `.efa`, `.clustering`, `.discriminant`, `.correspondence`, `.mca` |
 | `lasso`, ridge, random forest | — | `prediction.*` (out-of-sample protocol; never read as causal) |
+
+For a saved unweighted robust 2SLS model, choose **IV first-stage coefficients**
+under **Check a model** and confirm the model and data source. Each endogenous
+variable gets its own table on the model's results page. Read the HC0 standard
+errors alongside the estimates. The joint Wald χ² and its degrees of freedom
+test whether the excluded instruments have zero coefficients in that equation.
+A small p-value establishes evidence of relevance. Instrument validity and
+weak-instrument certification require separate evidence.
+
+With one endogenous variable and one excluded instrument, the IV diagnostics
+also show the **effective F** (Montiel Olea–Pflueger): the squared first-stage
+t of that instrument under the model's own covariance. It matches R
+`fixest` `ivwald1` and `sandwich` with no small-sample adjustment. It is not
+marked strong or weak, because the usual 10 and 104.7 cut-offs were derived
+for homoskedastic errors.
 
 ## After estimation
 

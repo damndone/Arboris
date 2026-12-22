@@ -35,6 +35,7 @@ class ReportPacketContract:
     required_capabilities: tuple[str, ...] = ()
     excluded_fact_ids: frozenset[str] = frozenset()
     capability_manifest: tuple[dict[str, Any], ...] = ()
+    fact_table: tuple[dict[str, Any], ...] = ()
 
 
 def validate_report_packet(packet: dict[str, Any]) -> ReportPacketContract:
@@ -99,6 +100,8 @@ def validate_report_packet(packet: dict[str, Any]) -> ReportPacketContract:
         required_capabilities=required_capabilities,
         excluded_fact_ids=frozenset(excluded_fact_ids),
         capability_manifest=capability_manifest,
+        fact_table=tuple({key: fact.get(key) for key in ("id", "field", "label", "value")} for fact in fact_table)
+        if report_standard == JOURNAL_FULL_REPORT_STANDARD else (),
     )
 
 

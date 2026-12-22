@@ -47,7 +47,6 @@ class ResultPresentation:
     coefficient_interpretation: str = "difference"
     rare_event_check: bool = False
     summary: SummaryBuilder | None = None
-    overdispersion_artifact: str | None = None
     uses_exposure: bool = False
     coefficient_view: Callable | None = None
 
@@ -61,8 +60,8 @@ RESULT_PRESENTATIONS = {
     "panel_ols": ResultPresentation("Panel OLS", "ols"),
     "glm": ResultPresentation(diagnostic_family_field="glm_family"),
     "logit": ResultPresentation("Logit", coefficient_interpretation="log_odds", rare_event_check=True, summary=_logit_summary),
-    "poisson": ResultPresentation("Poisson", coefficient_interpretation="log_count", summary=_poisson_summary, overdispersion_artifact="poisson_1"),
-    "poisson_rate": ResultPresentation("Poisson (rate model)", "poisson", coefficient_interpretation="log_count", summary=_rate_summary, overdispersion_artifact="poisson_1", uses_exposure=True),
+    "poisson": ResultPresentation("Poisson", coefficient_interpretation="log_count", summary=_poisson_summary),
+    "poisson_rate": ResultPresentation("Poisson (rate model)", "poisson", coefficient_interpretation="log_count", summary=_rate_summary, uses_exposure=True),
     "ordinal_logit": ResultPresentation("Ordinal logit"),
     "multinomial_logit": ResultPresentation("Multinomial logit"),
     "survival_cox": ResultPresentation("Survival / Cox"),
@@ -76,11 +75,30 @@ def result_presentation(model_type: str) -> ResultPresentation:
 
 
 def diagnostic_family(result: Mapping[str, Any]) -> str:
+    """The presentation's own family, else the family its result envelope declares for this result type."""
+    from .result_envelope_registry import declaration_for
+
     model_type = result.get("model_type", "ols")
     policy = result_presentation(model_type)
     if policy.diagnostic_family_field:
         return str(result.get(policy.diagnostic_family_field) or model_type)
-    return policy.diagnostic_family or str(model_type)
+    if policy.diagnostic_family:
+        return policy.diagnostic_family
+    declaration = declaration_for(model_type)
+    return declaration.family if declaration is not None else str(model_type)
+
+
+def poisson_dispersion(
+    model_id: str, result: Mapping[str, Any], diagnostics: Mapping[str, Mapping[str, Any]],
+) -> Mapping[str, Any]:
+    """Select the primary fitted model's own Poisson diagnostic packet."""
+    if diagnostic_family(result) != "poisson":
+        return {}
+    packet = diagnostics.get(model_id, {})
+    if packet.get("model_id") != model_id:
+        return {}
+    dispersion = packet.get("overdispersion")
+    return dispersion if isinstance(dispersion, Mapping) else {}
 
 
 def model_summary(model_type, result, *, robust_se_dp, exposure_col, fallback_n):

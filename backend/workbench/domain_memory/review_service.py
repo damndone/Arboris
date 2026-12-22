@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..canonical import sha256_canonical
+from .confirmation import MemoryMutationIntent
 from .candidate_store import MemoryCandidateStore, MemoryCandidateStoreConflict
-from .conflicts import ConflictDetector, ConflictStore, MemoryConflictRecord
-from .contracts import DomainMemoryValidityRecord
+from .conflicts import ConflictStore
+from .contracts import DomainMemoryValidityRecord, memory_time
 from .preferences import DomainMemoryPreferences
-from .service import CandidateApprovalResult, DomainMemoryService, DomainMemoryServiceError
+from .service import CandidateApprovalResult, DomainMemoryService
 
 
 class MemoryReviewServiceError(ValueError):
@@ -27,7 +29,6 @@ class MemoryReviewService:
         self.memory_service = memory_service
         self.candidate_store = candidate_store
         self.conflict_store = conflict_store
-        self.detector = ConflictDetector()
 
     def reject_candidate(self, candidate_id: str, *, expected_revision: int, actor_id: str) -> ReviewStateResult:
         if not actor_id:
@@ -39,66 +40,84 @@ class MemoryReviewService:
         return ReviewStateResult(item.candidate_id, item.revision, item.status)
 
     def approve_candidate(
-        self, candidate_id: str, *, expected_revision: int, actor_id: str, approved_at: str, review_after: str,
+        self, candidate_id: str, *, expected_revision: int, actor_id: str, approved_at: str | None, review_after: str | None,
         resolve_conflicts: bool = False,
     ) -> CandidateApprovalResult:
-        candidate = self.candidate_store.latest(candidate_id)
-        if candidate.revision != expected_revision or candidate.status != "needs_review":
-            raise MemoryReviewServiceError("DOMAIN_MEMORY_CANDIDATE_STALE")
-        conflicts = self.detector.detect(candidate, self.memory_service.store.active_contents())
-        for conflict in conflicts:
-            existing = self.conflict_store.append(conflict)
-            if existing.status == "open" and not resolve_conflicts:
-                raise MemoryReviewServiceError("DOMAIN_MEMORY_CONFLICT_REVIEW_REQUIRED")
-            if existing.status == "open":
-                self.conflict_store.transition(existing.conflict_ref, expected_revision=existing.revision, status="resolved")
         try:
             return self.memory_service.approve_candidate(
                 candidate_id, expected_revision=expected_revision, approver_id=actor_id, approved_at=approved_at,
                 review_after=review_after, global_preferences=DomainMemoryPreferences(),
+                conflict_store=self.conflict_store, resolve_conflicts=resolve_conflicts,
             )
-        except (DomainMemoryServiceError, KeyError, ValueError) as error:
+        except (KeyError, ValueError) as error:
             raise MemoryReviewServiceError(str(error)) from error
 
     def change_memory_state(
         self, memory_id: str, *, expected_approval_ref: str, expected_validity_revision: int,
         state: str, actor_id: str, effective_at: str,
     ) -> DomainMemoryValidityRecord:
+        with self.memory_service.store.transaction() as (snapshot, append):
+            validity = snapshot.current_validity(memory_id)
+            if validity is None or validity.approval_ref != expected_approval_ref or validity.validity_revision != expected_validity_revision:
+                raise MemoryReviewServiceError("DOMAIN_MEMORY_APPROVAL_STALE")
+            return append(("memory_validity", self._deactivate(validity, state, actor_id, effective_at)))
+
+    @staticmethod
+    def _deactivate(validity, state, actor_id, effective_at):
         if state not in {"stale", "archived"} or not actor_id:
             raise MemoryReviewServiceError("DOMAIN_MEMORY_REVIEW_STATE_INVALID")
-        approval = self.memory_service.store.current_approval(memory_id)
-        validity = self.memory_service.store.current_validity(memory_id)
-        if approval is None or validity is None or approval.approval_ref != expected_approval_ref or validity.validity_revision != expected_validity_revision:
-            raise MemoryReviewServiceError("DOMAIN_MEMORY_APPROVAL_STALE")
-        record = DomainMemoryValidityRecord(
-            approval_ref=approval.approval_ref, memory_id=memory_id, content_revision=approval.content_revision,
-            validity_revision=validity.validity_revision + 1, control_sequence=approval.grant_control_sequence,
+        return DomainMemoryValidityRecord(
+            approval_ref=validity.approval_ref, memory_id=validity.memory_id, content_revision=validity.content_revision,
+            validity_revision=validity.validity_revision + 1, control_sequence=validity.control_sequence,
             state=state, effective_at=effective_at, reason=f"explicit review by {actor_id}", authority="user-review", evidence_refs=(actor_id,),
         )
-        return self.memory_service.store.append_validity(record)
+
+    def _archive_intent(self, snapshot, memory_ids):
+        if not memory_ids or len(set(memory_ids)) != len(memory_ids) or any(not key or len(key) > 256 for key in memory_ids):
+            raise MemoryReviewServiceError("memory ids must be unique bounded values")
+        refs = []
+        for key in memory_ids:
+            validity = snapshot.current_validity(key)
+            if validity is None:
+                raise MemoryReviewServiceError("one or more requested memories are not active")
+            refs.append(sha256_canonical([snapshot.approvals[key].to_dict(), validity.to_dict()]))
+        return MemoryMutationIntent("archive_memories", self.memory_service.store.scope.scope_ref, 0, tuple(sorted(refs)))
+
+    def archive_intent(self, memory_ids):
+        return self._archive_intent(self.memory_service.store.snapshot(), memory_ids)
+
+    def archive(self, memory_ids, *, confirmations, receipt, effective_at):
+        with self.memory_service.store.transaction() as (snapshot, append):
+            confirmations.consume(receipt, self._archive_intent(snapshot, memory_ids))
+            append(*(("memory_validity", self._deactivate(snapshot.current_validity(key), "archived", "local-user", effective_at))
+                     for key in memory_ids))
 
     def restore_memory(self, memory_id: str, *, actor_id: str, approved_at: str, evidence_ref: str) -> CandidateApprovalResult:
         if not actor_id:
             raise MemoryReviewServiceError("review actor is required")
-        approval = self.memory_service.store.current_approval(memory_id)
-        if approval is None:
-            raise MemoryReviewServiceError("DOMAIN_MEMORY_APPROVAL_REQUIRED")
-        content = self.memory_service.store.get_content(memory_id, approval.content_revision)
-        current = approval
-        new_approval = type(approval)(
-            approval_ref=f"approval-{memory_id}-restore-{current.grant_control_sequence + 1}", memory_id=memory_id,
-            content_revision=content.revision, content_hash=content.content_hash, scope=content.scope,
-            approver_id=actor_id, approved_at=approved_at, expected_current_approval_ref=current.approval_ref,
-            supersedes_approval_ref=current.approval_ref, grant_control_sequence=current.grant_control_sequence + 1,
-        )
-        self.memory_service.store.append_approval(new_approval)
-        new_validity = DomainMemoryValidityRecord(
-            approval_ref=new_approval.approval_ref, memory_id=memory_id, content_revision=content.revision,
-            validity_revision=1, control_sequence=new_approval.grant_control_sequence, state="active",
-            effective_at=approved_at, reason="explicit restore review", authority="user-review", evidence_refs=(evidence_ref,),
-        )
-        self.memory_service.store.append_validity(new_validity)
-        return CandidateApprovalResult(content, new_approval, new_validity)
+        with self.memory_service.store.transaction() as (snapshot, append):
+            current = snapshot.approvals.get(memory_id)
+            if current and snapshot.latest_validity(memory_id) is None:
+                current = snapshot.grants.get(current.supersedes_approval_ref)
+            previous = snapshot.validity.get(current.approval_ref) if current else None
+            if previous is None or previous.state not in {"stale", "archived"}:
+                raise MemoryReviewServiceError("DOMAIN_MEMORY_APPROVAL_REQUIRED")
+            if memory_time(approved_at) <= memory_time(previous.effective_at) or (memory_id, evidence_ref) in snapshot.restorations:
+                raise MemoryReviewServiceError("DOMAIN_MEMORY_APPROVAL_STALE")
+            content = snapshot.contents[memory_id, current.content_revision]
+            new_approval = type(current)(
+                approval_ref=f"approval-{memory_id}-restore-{current.grant_control_sequence + 1}", memory_id=memory_id,
+                content_revision=content.revision, content_hash=content.content_hash, scope=content.scope,
+                approver_id=actor_id, approved_at=approved_at, expected_current_approval_ref=current.approval_ref,
+                supersedes_approval_ref=current.approval_ref, grant_control_sequence=current.grant_control_sequence + 1,
+            )
+            new_validity = DomainMemoryValidityRecord(
+                approval_ref=new_approval.approval_ref, memory_id=memory_id, content_revision=content.revision,
+                validity_revision=1, control_sequence=new_approval.grant_control_sequence, state="active",
+                effective_at=approved_at, reason="explicit restore review", authority="user-review", evidence_refs=(evidence_ref,),
+            )
+            append(("memory_approval", new_approval), ("memory_validity", new_validity))
+            return CandidateApprovalResult(content, new_approval, new_validity)
 
 
 __all__ = ["MemoryReviewService", "MemoryReviewServiceError", "ReviewStateResult"]

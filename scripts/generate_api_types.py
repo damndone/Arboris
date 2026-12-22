@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,21 @@ def openapi() -> dict:
     return app.openapi()
 
 
+def _share_repeated_types(types: str) -> str:
+    """Name identical generated members without merging different paths or responses."""
+    aliases = []
+    for field, name, body in (
+        ("parameters", "EmptyParameters", "{\n\tquery?: never;\n\theader?: never;\n\tpath?: never;\n\tcookie?: never;\n}"),
+        ("422", "ValidationResponse", '{\n\theaders: {\n\t\t[name: string]: unknown;\n\t};\n\tcontent: {\n'
+         '\t\t"application/json": components["schemas"]["HTTPValidationError"];\n\t};\n}'),
+    ):
+        member = re.compile(r"^(\t+)" + field + ": " + r"\n\1".join(map(re.escape, body.splitlines())) + ";$", re.M)
+        if len(member.findall(types)) > 1:
+            types = member.sub(lambda m: m[1] + field + ": " + name + ";", types)
+            aliases.append(f"type {name} = {body};\n")
+    return types + "".join("\n" + alias for alias in aliases)
+
+
 def render(document: dict) -> str:
     if not GENERATOR.exists():
         raise SystemExit(f"{GENERATOR} is missing; link the shared frontend dependencies")
@@ -47,7 +63,9 @@ def render(document: dict) -> str:
             [str(GENERATOR), str(source), "--output", str(target), "--alphabetize", "--default-non-nullable=false"],
             check=True, capture_output=True, text=True,
         )
-        return HEADER + target.read_text(encoding="utf-8")
+        types = target.read_text(encoding="utf-8")
+        types = re.sub(r"^(?:    )+", lambda m: "\t" * (len(m[0]) // 4), types, flags=re.M)
+        return HEADER + _share_repeated_types(types)
 
 
 def main(argv: list[str] | None = None) -> int:

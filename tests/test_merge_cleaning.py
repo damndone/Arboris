@@ -1,6 +1,7 @@
 import pandas as pd
+import pytest
 
-from workbench.cleaning import clean_frame
+from workbench.cleaning import clean_frame, cleaned_column
 from workbench.config import WorkbenchConfig
 from workbench.merge import recommend_merge
 
@@ -46,6 +47,12 @@ def test_clean_frame_avoids_generated_suffix_collisions():
 
     assert list(cleaned.columns) == ["firm_id", "firm_id_2", "firm_id_2_2"]
     assert cleaned.columns.is_unique
+    artifacts = {"_actions": actions}
+    assert [cleaned_column(artifacts, name) for name in frame] == list(cleaned.columns)
+    with pytest.raises(ValueError, match="exact source"):
+        cleaned_column(artifacts, "Firm.ID")
+    with pytest.raises(ValueError, match="exact source"):
+        cleaned_column(artifacts, "未登记")
     assert any(action["action"] == "deduplicate_column_names" for action in actions)
 
 

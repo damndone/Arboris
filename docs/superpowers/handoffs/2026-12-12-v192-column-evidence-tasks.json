@@ -1,0 +1,137 @@
+{
+ "handoff_id": "2026-12-12-v192-column-evidence",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-column-evidence.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "P1",
+   "title": "Integrate native observed and distinct counts across Workbench metadata, reports and predictor checks",
+   "priority": "P0",
+   "lane": "P1",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/metadata.py",
+    "backend/workbench/orchestrator/_column_checks.py",
+    "backend/workbench/orchestrator/_report_build.py",
+    "backend/workbench/services/dataset_view.py",
+    "native/data_core/src/lib.rs",
+    "tests/test_v192_data_native_column_metadata.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 01dcaff7 HEAD -- backend native tests && test -s tests/test_v192_data_native_column_metadata.py"
+    }
+   ]
+  },
+  {
+   "id": "P2",
+   "title": "Supply bounded same-source column variation before proposals, preserving permissions and output limits",
+   "priority": "P0",
+   "lane": "P2",
+   "allowed_paths": [
+    "backend/workbench/agent/context_tools_support/datasets.py",
+    "backend/workbench/agent/context_tools_support/tool_specs.py",
+    "backend/workbench/agent/request_projection.py",
+    "backend/workbench/data_v2/__init__.py",
+    "tests/test_v192_agent_column_variation.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 01dcaff7 HEAD -- backend native tests && test -s tests/test_v192_agent_column_variation.py"
+    }
+   ]
+  },
+  {
+   "id": "P3",
+   "title": "Eliminate repeated model and index reads from confirmed operation outcomes",
+   "priority": "P0",
+   "lane": "P3",
+   "allowed_paths": [
+    "backend/workbench/agent/operation_outcome.py",
+    "backend/workbench/http/agent_operation_routes.py",
+    "tests/test_agent_operation_outcome.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 01dcaff7 HEAD -- backend native tests && test -s tests/test_agent_operation_outcome.py"
+    }
+   ]
+  },
+  {
+   "id": "P4",
+   "title": "Verify integrated counts, request contents and outstanding gates",
+   "priority": "P0",
+   "lane": "P4",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-column-evidence.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-column-evidence.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "P1": {
+   "status": "done",
+   "commits": [
+    "3c1291f9"
+   ]
+  },
+  "P2": {
+   "status": "blocked",
+   "commits": [
+    "81100bee",
+    "4dbb0728",
+    "23c3ccf8"
+   ],
+   "blocked_reason": "23c3ccf8 touched casts.py outside the original P2 scope. See verified-replay-inputs Q1 for the independent review. The original handoff failed and remains unaccepted."
+  },
+  "P3": {
+   "status": "done",
+   "commits": [
+    "1755c44b"
+   ]
+  },
+  "P4": {
+   "status": "done",
+   "commits": [
+    "0d215a7e"
+   ]
+  }
+ },
+ "baseline": "01dcaff73c13d730f05ee559cca97ec68843d818"
+}

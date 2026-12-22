@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import assert_status
 from workbench.api import app
 from workbench.llm import client as llm_client
 from workbench.llm.config import load_llm_config
@@ -140,7 +141,7 @@ class TestNotConfigured:
 
         response = api.post("/llm/chat", json=_chat_body())
 
-        assert response.status_code == 503, response.text
+        assert_status(response, 503)
         assert response.json()["error"]["code"] == "LLM_NOT_CONFIGURED"
         assert seen == []
 
@@ -292,7 +293,7 @@ class TestHappyPath:
 
         response = api.post("/llm/chat", json=_chat_body())
 
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         assert response.json()["model"] == "deepseek-chat"
 
 
@@ -438,7 +439,7 @@ class TestReportMode:
 
         response = api.post("/llm/chat", json=self._report_body())
 
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         assert response.json()["text"] == "# Report [[c:c1]]\n\n[[fig:coef_plot]]"
         assert len(seen) == 2
         retry_messages = json.loads(seen[1].content)["messages"]
@@ -463,7 +464,7 @@ class TestReportMode:
 
         response = api.post("/llm/chat", json=self._report_body())
 
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         assert response.json()["text"] == "# Report [[c:c1]]\n\n[[fig:coef_plot]]"
         assert attempts == 2
 
@@ -482,7 +483,7 @@ class TestReportMode:
 
         response = api.post("/llm/chat", json=self._report_body())
 
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         payload = json.loads(seen[0].content)
         assert payload["thinking"] == {"type": "disabled"}
         assert payload["max_tokens"] == 8192
@@ -504,15 +505,7 @@ class TestReportMode:
         assert details["retryable"] is True
         assert len(seen) == 2
 
-    def test_report_mode_uses_one_deadline_across_all_corrective_calls(
-        self, api: TestClient, configured_env, monkeypatch
-    ) -> None:
-        """Corrective rounds consume one wall-clock budget instead of resetting it."""
-
-        monkeypatch.setattr(
-            "workbench.http.llm_routes.REPORT_MODE_TIMEOUT_S",
-            0.05,
-        )
+    def _journal_body(self):
         body = self._report_body()
         body["packet"].update(
             {
@@ -531,6 +524,18 @@ class TestReportMode:
                 ],
             }
         )
+        return body
+
+    def test_report_mode_uses_one_deadline_across_all_corrective_calls(
+        self, api: TestClient, configured_env, monkeypatch
+    ) -> None:
+        """Corrective rounds consume one wall-clock budget instead of resetting it."""
+
+        monkeypatch.setattr(
+            "workbench.http.llm_routes.REPORT_MODE_TIMEOUT_S",
+            0.05,
+        )
+        body = self._journal_body()
 
         def slow_invalid(_request: httpx.Request) -> httpx.Response:
             time.sleep(0.03)
@@ -613,24 +618,7 @@ class TestReportMode:
     def test_journal_profile_is_enforced_and_returns_quality_status(
         self, api: TestClient, configured_env, monkeypatch
     ):
-        body = self._report_body()
-        body["packet"].update(
-            {
-                "report_standard": "journal_full_v1",
-                "required_capabilities": ["regression", "diagnostics.robustness"],
-                "excluded_fact_ids": [],
-                "capability_manifest": [
-                    {
-                        "capability_id": "regression",
-                        "provider_id": "evidence.regression.v1",
-                    },
-                    {
-                        "capability_id": "diagnostics.robustness",
-                        "provider_id": "evidence.diagnostics.v1",
-                    },
-                ],
-            }
-        )
+        body = self._journal_body()
         journal_filler = " ".join(
             f"The interpretation remains conditional because the supplied {topic} and {qualifier} limit what this run can establish."
             for topic in [
@@ -683,7 +671,7 @@ The conclusion remains conditional on the supplied evidence.
 
         response = api.post("/llm/chat", json=body)
 
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         assert response.json()["report_quality"]["status"] == "exportable"
         assert len(seen) == 2
         prompt = json.loads(seen[0].content)["messages"][0]["content"]
@@ -706,24 +694,7 @@ The conclusion remains conditional on the supplied evidence.
         from workbench import report_quality
 
         monkeypatch.setattr(report_quality, "JOURNAL_MIN_LATIN_WORDS", 1)
-        body = self._report_body()
-        body["packet"].update(
-            {
-                "report_standard": "journal_full_v1",
-                "required_capabilities": ["regression", "diagnostics.robustness"],
-                "excluded_fact_ids": [],
-                "capability_manifest": [
-                    {
-                        "capability_id": "regression",
-                        "provider_id": "evidence.regression.v1",
-                    },
-                    {
-                        "capability_id": "diagnostics.robustness",
-                        "provider_id": "evidence.diagnostics.v1",
-                    },
-                ],
-            }
-        )
+        body = self._journal_body()
         valid_report = """# Evidence-bounded report
 
 ## Abstract
@@ -777,7 +748,7 @@ The conclusion remains conditional on the supplied evidence, model specification
 
         response = api.post("/llm/chat", json=body)
 
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         assert response.json()["report_quality"]["status"] == "exportable"
         assert len(seen) == 3
         final_prompt = json.loads(seen[-1].content)["messages"][-1]["content"]
@@ -1189,3 +1160,159 @@ class TestFigureVisionOptIn:
     ):
         self._vision_provider(tmp_path, monkeypatch, vision=True)
         assert api.get("/llm/config").json()["supports_vision"] is True
+
+
+class TestLauncherAgentTurn:
+    """POST /agent/launcher/turns — the Agent on the start screen, before any project exists."""
+
+    @pytest.fixture(autouse=True)
+    def no_environment_provider(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A developer shell may export a real (paid) provider; these tests must never reach it."""
+        for name in ("WORKBENCH_LLM_BASE_URL", "WORKBENCH_LLM_API_KEY", "WORKBENCH_LLM_MODEL"):
+            monkeypatch.delenv(name, raising=False)
+
+        def refuse(config):
+            raise AssertionError("a launcher test reached a provider without a mock transport")
+
+        monkeypatch.setattr(llm_client, "_async_client_factory", refuse)
+        monkeypatch.setattr(llm_client, "_client_factory", refuse)
+
+    @staticmethod
+    def _save_provider(model: str = "nvidia/nemotron-3-ultra-550b-a55b") -> None:
+        save_provider_store(ProviderStore(
+            active_provider_id="nvidia",
+            providers=[ProviderRecord(
+                id="nvidia", name="NVIDIA", base_url="https://integrate.api.nvidia.com/v1",
+                model=model, api_key=API_KEY, models=[ModelRecord(model, model)],
+            )],
+        ))
+
+    @staticmethod
+    def _install(monkeypatch, replies: list[dict]) -> list[dict]:
+        sent: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"model": "m", "choices": [{"message": replies[len(sent) - 1]}]})
+
+        transport = httpx.MockTransport(handler)
+        monkeypatch.setattr(
+            llm_client, "_async_client_factory",
+            lambda config: httpx.AsyncClient(transport=transport, timeout=config.timeout_s),
+        )
+        return sent
+
+    @staticmethod
+    def _call(name: str, arguments: dict, call_id: str = "call_1") -> dict:
+        return {"role": "assistant", "content": "", "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}
+
+    @staticmethod
+    def _ask(api: TestClient, text: str = "帮我新建一个项目叫工资分析"):
+        return api.post("/agent/launcher/turns", json={"messages": [{"role": "user", "content": text}]})
+
+    def test_refuses_without_a_provider(self, api: TestClient):
+        response = self._ask(api)
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "LLM_NOT_CONFIGURED"
+        assert response.json()["error"]["details"]["scope"] == "launcher"
+
+    def test_answers_with_the_launcher_scope_and_only_the_create_tool(self, api, monkeypatch, caplog):
+        self._save_provider()
+        sent = self._install(monkeypatch, [{"role": "assistant", "content": "你好，需要先建一个项目。"}])
+        caplog.set_level("DEBUG")
+        response = self._ask(api, "你能做什么？")
+        assert_status(response, 200)
+        assert response.json() == {"scope": "launcher", "reply": "你好，需要先建一个项目。", "proposal": None}
+        assert [tool["function"]["name"] for tool in sent[0]["tools"]] == ["create_project"]
+        assert "launcher scope" in sent[0]["messages"][0]["content"]
+        assert API_KEY not in response.text
+        assert API_KEY not in caplog.text
+
+    def test_a_project_request_becomes_a_proposal_awaiting_approval(self, api, monkeypatch, tmp_path):
+        self._save_provider()
+        self._install(monkeypatch, [self._call("create_project", {"name": "工资分析"})])
+        response = self._ask(api)
+        assert_status(response, 200)
+        proposal = response.json()["proposal"]
+        assert proposal == {
+            "operation_id": "project.create",
+            "parent": str(tmp_path / "Arboris"),
+            "name": "工资分析",
+            "project_root": str(tmp_path / "Arboris" / "工资分析"),
+        }
+        assert not (tmp_path / "Arboris").exists()
+
+    def test_launcher_rejects_analysis_before_a_project_and_approval(self, api, monkeypatch, tmp_path):
+        self._save_provider()
+        sent = self._install(monkeypatch, [
+            self._call("run_operation", {"operation_id": "operation.multi_step"}),
+            {"role": "assistant", "content": "Open a project first."},
+        ])
+        response = self._ask(api, "运行一个分析")
+        assert response.status_code == 200 and response.json()["proposal"] is None
+        assert json.loads(sent[1]["messages"][-1]["content"])["refused"] is True
+        assert not (tmp_path / "Arboris").exists(), "The launcher may only propose a project, never write it."
+
+    def test_a_refused_call_is_returned_to_the_model_with_the_shared_validation_message(self, api, monkeypatch):
+        self._save_provider()
+        sent = self._install(monkeypatch, [
+            self._call("create_project", {"name": "工资/分析"}),
+            self._call("create_project", {"name": "工资分析", "parent": "/tmp/arboris-demo"}, "call_2"),
+        ])
+        response = self._ask(api)
+        assert_status(response, 200)
+        assert response.json()["proposal"]["project_root"] == "/tmp/arboris-demo/工资分析"
+        tool_message = sent[1]["messages"][-1]
+        assert tool_message["role"] == "tool" and tool_message["tool_call_id"] == "call_1"
+        assert "Project name must not contain path separators." in tool_message["content"]
+
+    def test_tools_outside_the_scope_are_refused(self, api, monkeypatch):
+        self._save_provider()
+        sent = self._install(monkeypatch, [
+            self._call("run_operation", {"operation_id": "model.ols"}),
+            {"role": "assistant", "content": "需要先建项目。"},
+        ])
+        response = self._ask(api, "跑一个回归")
+        assert response.json()["proposal"] is None
+        assert "Only create_project is available" in sent[1]["messages"][-1]["content"]
+
+    def test_a_turn_that_never_proposes_a_valid_project_fails_explicitly(self, api, monkeypatch):
+        self._save_provider()
+        self._install(monkeypatch, [self._call("create_project", {"name": ".."}, f"call_{index}") for index in range(3)])
+        response = self._ask(api)
+        assert response.status_code == 422
+        error = response.json()["error"]
+        assert error["code"] == "AGENT_LAUNCHER_NO_PROPOSAL"
+        assert error["message"] == "Project name must be a real directory name."
+
+    def test_the_last_message_must_be_the_persons(self, api):
+        response = api.post("/agent/launcher/turns", json={"messages": [{"role": "assistant", "content": "hi"}]})
+        assert response.status_code == 422
+
+    def test_an_upstream_failure_is_reported_without_the_key(self, api, monkeypatch):
+        self._save_provider()
+        transport = httpx.MockTransport(lambda request: httpx.Response(401, json={"error": API_KEY}))
+        monkeypatch.setattr(
+            llm_client, "_async_client_factory",
+            lambda config: httpx.AsyncClient(transport=transport, timeout=config.timeout_s),
+        )
+        response = self._ask(api)
+        assert response.status_code == 502
+        assert response.json()["error"]["code"] == "LLM_UPSTREAM_ERROR"
+        assert API_KEY not in response.text
+
+    def test_the_provider_saved_on_the_start_screen_is_the_one_projects_use(self, api, monkeypatch, tmp_path, configured_env):
+        created = api.post("/llm/providers", json={
+            "id": "nvidia", "name": "NVIDIA", "base_url": "https://integrate.api.nvidia.com/v1",
+            "model": "nvidia/nemotron-3-ultra-550b-a55b", "api_key": API_KEY,
+            "models": [{"display_name": "Ultra", "request_model": "nvidia/nemotron-3-ultra-550b-a55b"}],
+        })
+        assert_status(created, 200)
+        assert API_KEY not in created.text
+        api.post(f"/llm/providers/{created.json()['id']}/activate")
+        config = api.get("/llm/config").json()
+        assert (config["source"], config["model"]) == ("local", "nvidia/nemotron-3-ultra-550b-a55b")
+        root = api.post("/projects", json={"parent": str(tmp_path), "name": "p"}).json()["project_root"]
+        session = api.post(f"/agent/sessions?project_root={root}", json={"role": "main"}).json()
+        assert (session["provider_id"], session["model"]) == (created.json()["id"], config["model"])

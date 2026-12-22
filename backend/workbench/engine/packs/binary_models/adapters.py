@@ -1,7 +1,6 @@
 """Adapt shared model context to this pack's family-owned fit functions."""
 from __future__ import annotations
-from ...fit_support import _orch, _model_id, _record_fitted_kernel
-from ....contracts.model.count_models import validate_glm_family_options
+from ...fit_support import _orch, _model_id
 
 def _fit_logit(ctx, env):
     model_id = _model_id(ctx, "logit_1")

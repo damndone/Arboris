@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
-from pathlib import Path
-import re
 from typing import Any
-from ...artifacts import sha256_file
-from ..context_compiler import read_context_artifact_index, resolve_registered_artifact
+from ...contracts.workflow.recipes import (
+    RECIPE_RESULT_PROJECTIONS,
+    RecipeResultProjection,
+)
+from ..bounds import head
 from .summaries_public_values import (
     _PUBLIC_RESULT_DENIED_KEYS,
     _PublicResultBudget,
 )
+
+
+__all__ = ["RECIPE_RESULT_PROJECTIONS", "RecipeResultProjection"]
 
 
 def _bounded_node(node: dict[str, Any]) -> dict[str, Any]:
@@ -26,49 +29,6 @@ def _bounded_node(node: dict[str, Any]) -> dict[str, Any]:
         "trust",
     )
     return {key: node[key] for key in allowed if key in node}
-
-
-def _resolve_verified_registered_artifact(
-    run_root: Path,
-    *,
-    artifact_id: str,
-    expected_type: str,
-) -> tuple[dict[str, Any], str] | None:
-    """Resolve a known artifact id and verify its registered content digest."""
-
-    resolved = resolve_registered_artifact(run_root, artifact_id)
-    if resolved is None:
-        return None
-    artifact_type, registered_sha256, payload = resolved
-    if artifact_type != expected_type or not isinstance(registered_sha256, str):
-        return None
-    if re.fullmatch(r"[0-9a-f]{64}", registered_sha256) is None:
-        return None
-    try:
-        index = read_context_artifact_index(run_root)
-    except (OSError, ValueError):
-        return None
-    entries = index.get("artifacts") if isinstance(index, dict) else None
-    entry = next(
-        (
-            item
-            for item in entries or ()
-            if isinstance(item, dict) and item.get("artifact_id") == artifact_id
-        ),
-        None,
-    )
-    relative_path = entry.get("path") if isinstance(entry, dict) else None
-    if not isinstance(relative_path, str) or Path(relative_path).is_absolute():
-        return None
-    try:
-        resolved_root = run_root.resolve()
-        path = (run_root / relative_path).resolve()
-        path.relative_to(resolved_root)
-        if not path.is_file() or sha256_file(path) != registered_sha256:
-            return None
-    except (OSError, ValueError):
-        return None
-    return payload, registered_sha256
 
 
 def _bounded_diagnostics(preview: dict[str, Any], *, persisted=()) -> tuple[dict[str, Any], list[str]]:
@@ -137,7 +97,11 @@ def _bounded_diagnostics(preview: dict[str, Any], *, persisted=()) -> tuple[dict
 
     if persisted:
         diagnostics["persisted_diagnostics"] = []
-        for evidence in persisted[:2]:
+        shown, unlisted = head(persisted, 2)
+        if unlisted:
+            omitted_sections.append("persisted_diagnostics")
+            diagnostics.setdefault("omitted_item_counts", {})["persisted_diagnostics"] = unlisted
+        for evidence in shown:
             public = {key: value for key, value in evidence.items() if key != "summary"}
             if "summary" in evidence:
                 before = budget.omitted_items
@@ -173,25 +137,3 @@ def _bounded_diagnostics(preview: dict[str, Any], *, persisted=()) -> tuple[dict
         diagnostics.setdefault("omitted_item_counts", {})[key] = len(values) - limit
 
     return diagnostics, omitted_sections
-
-
-@dataclass(frozen=True)
-class RecipeResultProjection:
-    """A family whose public result comes from its recipe contract.
-
-    Structurally different from `FamilyEvidenceSpec`: this path builds the
-    projection from a registered artifact via the family's recipe contract, so
-    only the artifact id and the unavailable reason vary. Declaring those two
-    keeps the entry condition a lookup rather than a family name in an `if`.
-    """
-
-    artifact_id: str
-    unavailable_reason_code: str
-
-
-RECIPE_RESULT_PROJECTIONS: dict[str, RecipeResultProjection] = {
-    "time_series.ets": RecipeResultProjection(
-        artifact_id="ets_1",
-        unavailable_reason_code="ETS_PUBLIC_RESULT_UNAVAILABLE",
-    ),
-}

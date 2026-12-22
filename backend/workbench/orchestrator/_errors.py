@@ -27,3 +27,10 @@ class WorkflowValidationError(ValueError):
         super().__init__(message)
         self.error_code = error_code
         self.evidence = evidence or {}
+
+    def as_issue(self, model_type):
+        from ..domain import GuardrailIssue, Severity
+        from ._model_types import requested_model_identity
+
+        evidence = {**requested_model_identity(model_type), **self.evidence}
+        return GuardrailIssue(Severity.BLOCKER, self.error_code, str(self), evidence)

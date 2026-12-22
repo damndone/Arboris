@@ -12,6 +12,7 @@ import pandas as pd
 from scipy.stats import chi2, f as f_distribution
 from statsmodels.stats.anova import AnovaRM
 
+from workbench.data_v2 import all_finite, duplicate_count, group_slices, result_array
 from workbench.contracts.common.envelope import ContractError
 from workbench.contracts.model.repeated_measures_anova import (
     MIXED_DESIGN_OPERATION_ID,
@@ -179,7 +180,7 @@ def _is_missing(value: object) -> bool:
     return isinstance(missing, (bool, np.bool_)) and bool(missing)
 
 
-def _normalized_label(value: object, column: str) -> tuple[tuple[str, Any], Any]:
+def _normalized_label(value: object, column: str) -> tuple[str, Any]:
     if isinstance(value, np.generic):
         value = value.item()
     if _is_missing(value):
@@ -193,18 +194,18 @@ def _normalized_label(value: object, column: str) -> tuple[tuple[str, Any], Any]
                 "REPEATED_MEASURES_ANOVA_EMPTY_LEVEL",
                 f"column {column!r} contains an empty level",
             )
-        return ("str", value), value
+        return ("str", value)
     if type(value) is bool:
-        return ("bool", value), value
+        return ("bool", value)
     if type(value) is int:
-        return ("int", value), value
+        return ("int", value)
     if type(value) is float:
         if not math.isfinite(value):
             _fail(
                 "REPEATED_MEASURES_ANOVA_EMPTY_LEVEL",
                 f"column {column!r} contains a non-finite level",
             )
-        return ("float", value), value
+        return ("float", value)
     _fail(
         "REPEATED_MEASURES_ANOVA_INVALID_LEVEL",
         f"column {column!r} contains an unsupported level type",
@@ -227,17 +228,33 @@ def _check_declared_categorical_levels(selected: pd.DataFrame, column: str) -> N
     dtype = selected[column].dtype
     if not isinstance(dtype, pd.CategoricalDtype):
         return
-    observed: set[tuple[str, Any]] = set()
-    for value in selected[column].tolist():
-        key, _ = _normalized_label(value, column)
-        observed.add(key)
-    for value in dtype.categories.tolist():
-        key, _ = _normalized_label(value, column)
+    observed = {_normalized_label(value, column) for value in selected[column].unique()}
+    for value in dtype.categories:
+        key = _normalized_label(value, column)
         if key not in observed:
             _fail(
                 "REPEATED_MEASURES_ANOVA_EMPTY_LEVEL",
                 f"column {column!r} declares an empty level",
             )
+
+
+def _factor_labels(series):
+    dtype = series.dtype
+    if dtype.kind in "fiub" or isinstance(dtype, (pd.StringDtype, pd.CategoricalDtype)):
+        codes, levels = pd.factorize(series, sort=False, use_na_sentinel=False)
+        return codes, [_normalized_label(value, series.name) for value in levels]
+    order = {}
+    codes = np.fromiter(
+        (order.setdefault(_normalized_label(value, series.name), len(order)) for value in series.array),
+        dtype=np.intp, count=len(series),
+    )
+    return codes, list(order)
+
+
+def _public_column(series, levels, codes):
+    if type(levels[0]) is float:
+        return series.to_numpy(dtype=float)
+    return pd.Index(levels).take(codes)
 
 
 def _prepare_design(frame: pd.DataFrame, request: RepeatedMeasuresAnovaInput) -> _PreparedDesign:
@@ -264,7 +281,7 @@ def _prepare_design(frame: pd.DataFrame, request: RepeatedMeasuresAnovaInput) ->
             "REPEATED_MEASURES_ANOVA_MISSING_COLUMN",
             "unknown columns: " + ", ".join(missing),
         )
-    selected = frame.loc[:, selected_columns].copy()
+    selected = frame.loc[:, selected_columns]
     if selected.empty:
         _fail(
             "REPEATED_MEASURES_ANOVA_TOO_FEW_SUBJECTS",
@@ -289,7 +306,7 @@ def _prepare_design(frame: pd.DataFrame, request: RepeatedMeasuresAnovaInput) ->
             "response_column cannot be represented as real numbers",
         )
         raise AssertionError("unreachable") from exc
-    if not np.isfinite(response).all():
+    if not all_finite(response):
         _fail(
             "REPEATED_MEASURES_ANOVA_NON_FINITE_RESPONSE",
             "response_column contains NaN or infinite values",
@@ -298,58 +315,12 @@ def _prepare_design(frame: pd.DataFrame, request: RepeatedMeasuresAnovaInput) ->
     for column in selected_columns[1:]:
         _check_declared_categorical_levels(selected, column)
 
-    subject_keys: list[tuple[str, Any]] = []
-    subject_public: list[Any] = []
-    within_keys: list[tuple[str, Any]] = []
-    within_public: list[Any] = []
-    between_keys: list[tuple[str, Any]] = []
-    between_public: list[Any] = []
-    for value in selected[request.subject_column].tolist():
-        key, public = _normalized_label(value, request.subject_column)
-        subject_keys.append(key)
-        subject_public.append(public)
-    for value in selected[within_column].tolist():
-        key, public = _normalized_label(value, within_column)
-        within_keys.append(key)
-        within_public.append(public)
-    if request.between_factor_column is not None:
-        for value in selected[request.between_factor_column].tolist():
-            key, public = _normalized_label(value, request.between_factor_column)
-            between_keys.append(key)
-            between_public.append(public)
-
-    _require_homogeneous_label_kinds(subject_keys, request.subject_column)
-    _require_homogeneous_label_kinds(within_keys, within_column)
-    if request.between_factor_column is not None:
-        _require_homogeneous_label_kinds(
-            between_keys,
-            request.between_factor_column,
-        )
-
-    subject_order: list[tuple[str, Any]] = []
-    subject_values: list[Any] = []
-    subject_index: dict[tuple[str, Any], int] = {}
-    within_order: list[tuple[str, Any]] = []
-    within_values: list[Any] = []
-    within_index: dict[tuple[str, Any], int] = {}
-    between_order: list[tuple[str, Any]] = []
-    between_values: list[Any] = []
-    between_index: dict[tuple[str, Any], int] = {}
-    for key, public in zip(subject_keys, subject_public):
-        if key not in subject_index:
-            subject_index[key] = len(subject_order)
-            subject_order.append(key)
-            subject_values.append(public)
-    for key, public in zip(within_keys, within_public):
-        if key not in within_index:
-            within_index[key] = len(within_order)
-            within_order.append(key)
-            within_values.append(public)
-    for key, public in zip(between_keys, between_public):
-        if key not in between_index:
-            between_index[key] = len(between_order)
-            between_order.append(key)
-            between_values.append(public)
+    factors = {name: _factor_labels(selected[name]) for name in selected_columns[1:]}
+    for name, (_, levels) in factors.items():
+        _require_homogeneous_label_kinds(levels, name)
+    subjects, subject_order = factors[request.subject_column]
+    within, within_order = factors[within_column]
+    between, between_order = factors.get(request.between_factor_column, (None, []))
 
     if len(subject_order) > MAX_SUBJECTS:
         _fail(
@@ -383,71 +354,59 @@ def _prepare_design(frame: pd.DataFrame, request: RepeatedMeasuresAnovaInput) ->
                 f"between level count exceeds the bound of {MAX_FACTOR_LEVELS}",
             )
 
-    cell_keys = list(zip(subject_keys, within_keys))
-    if len(set(cell_keys)) != len(cell_keys):
+    cells = pd.DataFrame({"subject": subjects, "within": within}, copy=False)
+    if duplicate_count(cells, stop_at_first=True):
         _fail(
             "REPEATED_MEASURES_ANOVA_DUPLICATE_CELL",
             "each subject by within-factor cell must occur exactly once",
         )
     expected_cells = len(subject_order) * len(within_order)
-    if len(cell_keys) != expected_cells:
+    if len(cells) != expected_cells:
         _fail(
             "REPEATED_MEASURES_ANOVA_INCOMPLETE_BALANCE",
             "every subject must contain every within-factor level",
         )
 
-    subject_group_keys: dict[tuple[str, Any], tuple[str, Any]] = {}
-    if request.between_factor_column is not None:
-        for subject_key, between_key in zip(subject_keys, between_keys):
-            previous = subject_group_keys.setdefault(subject_key, between_key)
-            if previous != between_key:
-                _fail(
-                    "REPEATED_MEASURES_ANOVA_INCONSISTENT_BETWEEN_LABEL",
-                    "each subject must have one stable between-factor label",
-                )
-        subjects_per_group = [
-            sum(1 for value in subject_group_keys.values() if value == key)
-            for key in between_order
-        ]
-        if len(set(subjects_per_group)) != 1:
+    group_indices = np.zeros(len(subject_order), dtype=np.intp)
+    if between is not None:
+        group_indices[subjects] = between
+        if not np.array_equal(group_indices[subjects], between):
+            _fail(
+                "REPEATED_MEASURES_ANOVA_INCONSISTENT_BETWEEN_LABEL",
+                "each subject must have one stable between-factor label",
+            )
+        if np.ptp(np.bincount(group_indices, minlength=len(between_order))):
             _fail(
                 "REPEATED_MEASURES_ANOVA_INCOMPLETE_BALANCE",
                 "between-factor groups must contain the same number of subjects",
             )
 
-    y = np.empty((len(subject_order), len(within_order)), dtype=float)
-    y.fill(np.nan)
-    for value, subject_key, within_key in zip(response, subject_keys, within_keys):
-        y[subject_index[subject_key], within_index[within_key]] = value
-    if not np.isfinite(y).all():
+    y = np.full((len(subject_order), len(within_order)), np.nan)
+    y[subjects, within] = response
+    if not all_finite(y):
         _fail(
             "REPEATED_MEASURES_ANOVA_INCOMPLETE_BALANCE",
             "the balanced subject by within matrix is incomplete",
         )
 
-    subject_group_indices = tuple(
-        between_index[subject_group_keys[key]] if between_order else 0
-        for key in subject_order
-    )
-    working = pd.DataFrame(
-        {
-            request.response_column: response,
-            request.subject_column: subject_public,
-            within_column: within_public,
-        }
-    )
-    working[within_column] = pd.Categorical(
-        working[within_column], categories=within_values, ordered=True
-    )
-    if request.between_factor_column is not None:
-        working[request.between_factor_column] = between_public
+    subject_values = tuple(value for _, value in subject_order)
+    within_values = tuple(value for _, value in within_order)
+    between_values = tuple(value for _, value in between_order)
+    working = pd.DataFrame({
+        request.response_column: response,
+        request.subject_column: _public_column(selected[request.subject_column], subject_values, subjects),
+        within_column: pd.Categorical.from_codes(within, categories=within_values, ordered=True),
+    })
+    if between is not None:
+        name = request.between_factor_column
+        working[name] = _public_column(selected[name], between_values, between)
 
     return _PreparedDesign(
         y=y,
-        subject_values=tuple(subject_values),
-        within_values=tuple(within_values),
-        between_values=tuple(between_values),
-        subject_group_indices=subject_group_indices,
+        subject_values=subject_values,
+        within_values=within_values,
+        between_values=between_values,
+        subject_group_indices=tuple(map(int, group_indices)),
         working_frame=working,
     )
 
@@ -478,7 +437,7 @@ def _is_effectively_zero(value: float, scale: float) -> bool:
 
 def _json_native(value: Any) -> Any:
     if isinstance(value, np.ndarray):
-        return [_json_native(item) for item in value.tolist()]
+        return result_array(value, _json_native)
     if isinstance(value, (np.integer,)):
         return int(value)
     if isinstance(value, (np.floating,)):
@@ -934,7 +893,7 @@ def _mixed_stats(
     n_groups = len(prepared.between_values)
     group_indices = np.asarray(prepared.subject_group_indices, dtype=int)
     subjects_per_group = np.bincount(group_indices, minlength=n_groups)
-    if len(set(subjects_per_group.tolist())) != 1:
+    if np.ptp(subjects_per_group):
         _fail(
             "REPEATED_MEASURES_ANOVA_INCOMPLETE_BALANCE",
             "between-factor groups must contain the same number of subjects",
@@ -943,15 +902,13 @@ def _mixed_stats(
     grand_mean = float(np.mean(y))
     subject_means = np.mean(y, axis=1)
     within_means = np.mean(y, axis=0)
-    group_means = np.asarray(
-        [np.mean(y[group_indices == group_index, :]) for group_index in range(n_groups)]
-    )
-    group_within_means = np.asarray(
-        [
-            np.mean(y[group_indices == group_index, :], axis=0)
-            for group_index in range(n_groups)
-        ]
-    )
+    positions, offsets = group_slices(group_indices, n_groups)
+    group_means = np.empty(n_groups)
+    group_within_means = np.empty((n_groups, n_levels))
+    for i in range(n_groups):
+        sample = y[positions[offsets[i]:offsets[i + 1]]]
+        group_means[i] = np.mean(sample)
+        group_within_means[i] = np.mean(sample, axis=0)
     between_sum_sq = float(
         subjects_per_group_value
         * n_levels
@@ -981,15 +938,9 @@ def _mixed_stats(
             ** 2
         )
     )
-    error_residual = np.empty_like(y)
-    for subject_index in range(n_subjects):
-        group_index = group_indices[subject_index]
-        error_residual[subject_index, :] = (
-            y[subject_index, :]
-            - subject_means[subject_index]
-            - group_within_means[group_index, :]
-            + group_means[group_index]
-        )
+    error_residual = y - subject_means[:, None]
+    error_residual -= group_within_means[group_indices, :]
+    error_residual += group_means[group_indices, None]
     subject_within_sum_sq = float(np.sum(error_residual**2))
     if not all(
         math.isfinite(value)
@@ -1165,6 +1116,11 @@ def _result_payload(
     return _json_native(payload)
 
 
+def prepare_repeated_design(frame, *, formula=None, eval=None, **parameters):
+    request = _validate_declaration(**parameters, formula=formula, eval=eval)
+    return request, _prepare_design(frame, request)
+
+
 def fit_repeated_measures_anova(
     frame: pd.DataFrame,
     *,
@@ -1183,17 +1139,11 @@ def fit_repeated_measures_anova(
     ``run_repeated_measures_anova`` is the envelope-safe alternative.
     """
 
-    request = _validate_declaration(
-        operation_id=operation_id,
-        response_column=response_column,
-        subject_column=subject_column,
-        within_factor_columns=within_factor_columns,
-        between_factor_column=between_factor_column,
-        correction=correction,
-        formula=formula,
-        eval=eval,
+    request, prepared = prepare_repeated_design(
+        frame, operation_id=operation_id, response_column=response_column, subject_column=subject_column,
+        within_factor_columns=within_factor_columns, between_factor_column=between_factor_column,
+        correction=correction, formula=formula, eval=eval,
     )
-    prepared = _prepare_design(frame, request)
     if request.operation_id == REPEATED_ONLY_OPERATION_ID:
         effects, error_layers, sphericity = _repeated_only_stats(prepared, request)
         method = "statsmodels.AnovaRM_with_explicit_sums_of_squares"

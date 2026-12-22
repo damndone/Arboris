@@ -7,6 +7,17 @@ import sys
 
 import pytest
 
+from workbench.capability_factory.adapter_contract import (
+    AdapterCandidateFactory,
+    AdapterContract,
+    AdapterContractError,
+    AdapterSourceGenerator,
+    PythonAdapterExecutionBinding,
+    PythonAdapterExecutionGateway,
+)
+from workbench.capability_factory.validation_contract import ValidationCase
+from workbench.native_containment.contracts import ContainmentReport, ContainmentRequest
+
 
 def _implementation():
     from workbench.capability_factory.contracts import (
@@ -67,8 +78,6 @@ def _consumer_support():
 
 
 def test_adapter_contract_binds_profile_schema_operations_and_consumers_explicitly():
-    from workbench.capability_factory.adapter_contract import AdapterContract
-
     implementation = _implementation()
     adapter = AdapterContract.from_implementation(
         implementation=implementation,
@@ -90,8 +99,6 @@ def test_adapter_contract_binds_profile_schema_operations_and_consumers_explicit
 
 
 def test_adapter_contract_rejects_mismatched_bindings_and_missing_consumer_slots():
-    from workbench.capability_factory.adapter_contract import AdapterContract, AdapterContractError
-
     implementation = _implementation()
     with pytest.raises(AdapterContractError, match="profile"):
         AdapterContract(
@@ -125,8 +132,6 @@ def test_adapter_contract_rejects_mismatched_bindings_and_missing_consumer_slots
 
 
 def test_adapter_contract_cannot_claim_an_undeclared_operation_or_consumer():
-    from workbench.capability_factory.adapter_contract import AdapterContract, AdapterContractError
-
     implementation = _implementation()
     with pytest.raises(AdapterContractError, match="operations"):
         AdapterContract.from_implementation(
@@ -153,12 +158,6 @@ def test_adapter_contract_cannot_claim_an_undeclared_operation_or_consumer():
 
 
 def test_adapter_candidate_factory_emits_typed_candidate_and_empty_validation_bundle(tmp_path):
-    from workbench.capability_factory.adapter_contract import (
-        AdapterCandidateFactory,
-        AdapterSourceGenerator,
-    )
-    from workbench.capability_factory.validation_contract import ValidationCase
-
     implementation = _implementation()
     source = AdapterSourceGenerator().generate(
         implementation=implementation,
@@ -197,9 +196,6 @@ def test_adapter_candidate_factory_emits_typed_candidate_and_empty_validation_bu
 
 
 def test_adapter_candidate_factory_rejects_a_fabricated_source_reference():
-    from workbench.capability_factory.adapter_contract import AdapterCandidateFactory, AdapterContractError
-    from workbench.capability_factory.validation_contract import ValidationCase
-
     implementation = _implementation()
     with pytest.raises(AdapterContractError, match="source_artifact is required"):
         AdapterCandidateFactory().generate(
@@ -225,13 +221,6 @@ def test_adapter_candidate_factory_rejects_a_fabricated_source_reference():
 
 
 def test_adapter_candidate_factory_binds_generated_source_and_entrypoint(tmp_path):
-    from workbench.capability_factory.adapter_contract import (
-        AdapterCandidateFactory,
-        AdapterSourceGenerator,
-    )
-
-    from workbench.capability_factory.validation_contract import ValidationCase
-
     implementation = _implementation()
     source = AdapterSourceGenerator().generate(
         implementation=implementation,
@@ -267,8 +256,6 @@ def test_adapter_candidate_factory_binds_generated_source_and_entrypoint(tmp_pat
 
 
 def test_adapter_source_generator_stores_bounded_agent_output_without_executing_it(tmp_path):
-    from workbench.capability_factory.adapter_contract import AdapterSourceGenerator
-
     implementation = _implementation()
     seen = []
 
@@ -296,8 +283,6 @@ def test_adapter_source_generator_stores_bounded_agent_output_without_executing_
 
 
 def test_adapter_contract_never_grants_execution_capability():
-    from workbench.capability_factory.adapter_contract import AdapterContract
-
     implementation = _implementation()
     adapter = AdapterContract.from_implementation(
         implementation=implementation,
@@ -312,13 +297,7 @@ def test_adapter_contract_never_grants_execution_capability():
 
 
 def test_python_adapter_binding_prepares_a_digest_bound_offline_invocation(tmp_path):
-    from workbench.capability_factory.adapter_contract import (
-        AdapterContract,
-        AdapterSourceGenerator,
-        PythonAdapterExecutionBinding,
-    )
-    from workbench.native_containment.contracts import ContainmentReport, ContainmentRequest, ResourceBudget
-    from workbench.native_containment.policy import ContainmentPolicy
+    from test_native_containment_policy import experimental_darwin_policy
 
     implementation = _implementation()
     source = AdapterSourceGenerator().generate(
@@ -348,20 +327,7 @@ def test_python_adapter_binding_prepares_a_digest_bound_offline_invocation(tmp_p
         output_root=tmp_path / "output",
         interpreter=Path(sys.executable),
     )
-    policy = ContainmentPolicy(
-        profile_id="darwin-seatbelt-experimental-v1",
-        filesystem_mode="sealed_readonly",
-        network_mode="disabled",
-        process_mode="isolated",
-        inherited_descriptors=False,
-        dependency_tree_writable=False,
-        environment_allowlist={"LANG": "C.UTF-8"},
-        locale="C.UTF-8",
-        thread_count=1,
-        budget=ResourceBudget(10_000, 8_000, 64 * 1024 * 1024, 8, 1_000_000, 100_000),
-        allow_weaker_fallback=False,
-        resource_enforcement="observed_memory",
-    )
+    policy = experimental_darwin_policy()
     request = ContainmentRequest(
         request_id="request.adapter.runtime",
         attempt_id="attempt.adapter.runtime",
@@ -403,15 +369,8 @@ def test_python_adapter_binding_prepares_a_digest_bound_offline_invocation(tmp_p
 def test_python_adapter_gateway_rejects_invalid_adapter_output_without_fallback(tmp_path):
     from types import SimpleNamespace
 
-    from workbench.capability_factory.adapter_contract import (
-        AdapterContract,
-        AdapterSourceGenerator,
-        PythonAdapterExecutionBinding,
-        PythonAdapterExecutionGateway,
-    )
-    from workbench.native_containment.contracts import ContainmentReport, ContainmentRequest, ResourceBudget
     from workbench.native_containment.host import CanaryResult
-    from workbench.native_containment.policy import ContainmentPolicy
+    from test_native_containment_policy import experimental_darwin_policy
 
     implementation = _implementation()
     source = AdapterSourceGenerator().generate(
@@ -438,20 +397,7 @@ def test_python_adapter_gateway_rejects_invalid_adapter_output_without_fallback(
         output_root=tmp_path / "output",
         interpreter=Path(sys.executable),
     )
-    policy = ContainmentPolicy(
-        profile_id="darwin-seatbelt-experimental-v1",
-        filesystem_mode="sealed_readonly",
-        network_mode="disabled",
-        process_mode="isolated",
-        inherited_descriptors=False,
-        dependency_tree_writable=False,
-        environment_allowlist={"LANG": "C.UTF-8"},
-        locale="C.UTF-8",
-        thread_count=1,
-        budget=ResourceBudget(10_000, 8_000, 64 * 1024 * 1024, 8, 1_000_000, 100_000),
-        allow_weaker_fallback=False,
-        resource_enforcement="observed_memory",
-    )
+    policy = experimental_darwin_policy()
     request = ContainmentRequest(
         request_id="request.adapter.gateway",
         attempt_id="attempt.adapter.gateway",

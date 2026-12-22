@@ -3,21 +3,10 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
-import pytest
-
 from workbench.canonical import sha256_canonical
-from workbench.contracts.common.envelope import ContractError
-from workbench.contracts.model.time_series_diagnostics import (
-    OperationExecutionEnvelope,
-    TimeSeriesDiagnosticFacts,
-    TimeSeriesDiagnosticAssessmentPacket,
-    TimeSeriesDiagnosticFactsPacket,
-    assessment_content_digest,
-    derive_assessment,
-    facts_content_digest,
-)
 
 
 FIXTURE_ROOT = Path(__file__).parents[1] / "fixtures" / "models" / "time_series_diagnostics"
@@ -96,70 +85,6 @@ def test_raw_fixture_transport_is_ordered_small_and_not_mutated() -> None:
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
 
 
-def test_facts_and_assessment_fixtures_parse_and_recompute_their_digests() -> None:
-    facts_wire = _json_fixture("facts-packet.json")
-    assessment_wire = _json_fixture("assessment-packet.json")
-
-    facts = TimeSeriesDiagnosticFactsPacket.from_dict(facts_wire)
-    assessment = TimeSeriesDiagnosticAssessmentPacket.from_dict(
-        assessment_wire, facts_packet=facts
-    )
-
-    assert facts_content_digest(facts_wire) == facts_wire["facts_content_digest"]
-    assert (
-        assessment_content_digest(assessment_wire)
-        == assessment_wire["assessment_content_digest"]
-    )
-    assert assessment.facts_packet_id == facts.packet_id
-    assert assessment.facts_content_digest == facts.facts_content_digest
-
-
-def test_policy_facts_matrix_fixture_covers_d02_and_d05_boundaries() -> None:
-    path = PACKET_ROOT / "policy-facts-matrix.json"
-    fixture = json.loads(path.read_text(encoding="utf-8"))
-    assert fixture["fixture_id"] == "c1-policy-facts-matrix-v1"
-    for case in fixture["cases"]:
-        facts = TimeSeriesDiagnosticFacts.from_dict(case["facts"])
-        assessment = derive_assessment(facts)
-        assert assessment.conclusion == case["expected_conclusion"], case["name"]
-        assert [advisory.code for advisory in assessment.advisories] == case[
-            "expected_advisories"
-        ], case["name"]
-
-
-@pytest.mark.parametrize(
-    "fixture_name",
-    [
-        "envelope-completed.json",
-        "envelope-rejected.json",
-        "envelope-failed.json",
-        "envelope-cancelled.json",
-    ],
-)
-def test_terminal_envelope_fixtures_are_strictly_parseable(fixture_name: str) -> None:
-    envelope = OperationExecutionEnvelope.from_dict(_json_fixture(fixture_name))
-    if envelope.operation_status == "completed":
-        assert envelope.facts_packet_ref is not None
-        assert envelope.assessment_packet_ref is not None
-    else:
-        assert envelope.facts_packet_ref is None
-        assert envelope.assessment_packet_ref is None
-
-
-@pytest.mark.parametrize(
-    ("fixture_name", "message"),
-    [
-        ("envelope-completed-missing-assessment-ref.json", "completed requires both"),
-        ("envelope-failed-with-refs.json", "packet refs require completed"),
-    ],
-)
-def test_terminal_envelope_negative_fixtures_fail_closed(
-    fixture_name: str, message: str
-) -> None:
-    with pytest.raises(ContractError, match=message):
-        OperationExecutionEnvelope.from_dict(_json_fixture(fixture_name))
-
-
 def test_stale_identity_and_advisory_fixtures_are_non_executable() -> None:
     stale = _json_fixture("stale-pre-run-confirmation.json")
     assert stale["status"] == "stale"
@@ -171,19 +96,6 @@ def test_stale_identity_and_advisory_fixtures_are_non_executable() -> None:
     assert advisory["execution_available"] is False
     assert "operation_token" not in advisory
     assert "forecast" not in advisory
-
-
-def test_changed_packet_content_changes_only_the_appropriate_digest() -> None:
-    facts = _json_fixture("facts-packet.json")
-    assessment = _json_fixture("assessment-packet.json")
-    facts_changed = {**facts, "facts": {"adf": {"p_value": 0.2}}}
-    assessment_changed = {**assessment, "conclusion": "suitable_with_caveats"}
-
-    assert facts_content_digest(facts_changed) != facts["facts_content_digest"]
-    assert (
-        assessment_content_digest(assessment_changed)
-        != assessment["assessment_content_digest"]
-    )
 
 
 def test_oracle_is_independent_and_binds_to_a_frozen_runtime_manifest() -> None:
@@ -229,19 +141,41 @@ def test_resource_limits_are_finite_positive_and_fail_closed() -> None:
         assert limits[key] > 0
 
 
+RELEASED_SOURCE_COMMIT = "10e3a175bd68990b35767e3d6079b14588cca73e"
+RELEASED_TEST_SOURCES = frozenset({
+    "tests/contracts/test_time_series_diagnostics_evaluation_gates.py",
+    "tests/contracts/test_time_series_diagnostics_canonical_packets.py",
+})
+
+
+def _evidence_bytes(repo_root: Path, relative_path: str) -> bytes:
+    """Read one manifest entry from its fixed source.
+
+    The two bound test sources were retired with C1, so they are read from the v1.9.1 release
+    commit. Every other entry is read from the checkout, with no fallback between the two.
+    """
+    if relative_path in RELEASED_TEST_SOURCES:
+        return subprocess.run(
+            ["git", "-C", str(repo_root), "cat-file", "blob", f"{RELEASED_SOURCE_COMMIT}:{relative_path}"],
+            capture_output=True, check=True,
+        ).stdout
+    path = repo_root / relative_path
+    assert path.is_file(), path
+    return path.read_bytes()
+
+
 def test_evidence_manifest_binds_fixture_bytes_and_test_sources() -> None:
     manifest = _evidence_manifest()
     files = manifest["files"]
     assert isinstance(files, list)
     repo_root = Path(__file__).parents[2]
+    assert {entry["path"] for entry in files} >= RELEASED_TEST_SOURCES
 
     for entry in files:
         assert isinstance(entry, dict)
         relative_path = entry["path"]
         assert isinstance(relative_path, str)
-        path = repo_root / relative_path
-        assert path.is_file(), path
-        assert hashlib.sha256(path.read_bytes()).hexdigest() == entry["sha256"]
+        assert hashlib.sha256(_evidence_bytes(repo_root, relative_path)).hexdigest() == entry["sha256"]
 
     unsigned = {key: value for key, value in manifest.items() if key != "evidence_sha256"}
     assert manifest["evidence_sha256"] == sha256_canonical(unsigned)

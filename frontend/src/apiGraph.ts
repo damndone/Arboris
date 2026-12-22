@@ -1,7 +1,4 @@
-import { readResponse } from "./api";
-import { type PipelineDraftResponse } from "./api";
-import { draftUrl } from "./api";
-import { apiUrl } from "./api";
+import { apiUrl, draftUrl, jsonInit, readResponse, type PipelineDraftResponse } from "./api";
 import type { Schema } from "./apiTypes";
 import type { HeadSetResponse } from "./lineage/api/graphViewTypes";
 import type { ManualRerunPatch } from "./lineage/detail/sections/manualRerunPatch";
@@ -33,11 +30,7 @@ export async function createGenesisDraft(
   projectRoot: string,
   body: PipelineDraftGenesisRequest,
 ): Promise<PipelineDraftResponse> {
-  const response = await fetch(draftUrl(projectRoot, "/pipeline-drafts/genesis"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const response = await fetch(draftUrl(projectRoot, "/pipeline-drafts/genesis"), jsonInit("POST", body));
   return readResponse<PipelineDraftResponse>(response);
 }
 
@@ -56,11 +49,7 @@ export async function patchDraftNode(
       projectRoot,
       `/pipeline-drafts/${encodeURIComponent(draftId)}/nodes/${encodeURIComponent(nodeId)}`,
     ),
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonInit("PATCH", body),
   );
   return readResponse<PipelineDraftResponse>(response);
 }
@@ -150,18 +139,24 @@ export async function rerunFromNode(
         op_overrides: args.opOverrides,
         rerun_reason: args.rerunReason ?? "manual_override",
       };
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const response = await fetch(url, jsonInit("POST", body));
   return readResponse<RerunResponseV1>(response);
 }
 
+const terminalStatuses = [
+  "completed", "blocked", "failed", "interrupted", "partial", "cancelled", "PERSISTENCE_INCOMPLETE",
+] as const;
+
+export function isRunTerminal(status: unknown): boolean {
+  return terminalStatuses.some(value => value === status);
+}
+
+export function isRunPublished(status: unknown): boolean {
+  return isRunTerminal(status) && status !== "PERSISTENCE_INCOMPLETE";
+}
+
 export type RunProgressEvent = {
-  event: "step_start" | "step_complete" | "step_blocked"
-       | "workflow_completed" | "workflow_blocked"
-       | "workflow_failed" | "workflow_interrupted";
+  event: "step_start" | "step_complete" | "step_blocked" | `workflow_${typeof terminalStatuses[number]}`;
   run_id: string;
   sequence: number;
   timestamp: string;
@@ -171,6 +166,7 @@ export type RunProgressEvent = {
 };
 
 export type RunProgressCallbacks = {
+  onProgress?: (event: RunProgressEvent) => void;
   onStepStart?: (step: string, msg: string) => void;
   onStepComplete?: (step: string, msg: string) => void;
   onStepBlocked?: (step: string, msg: string) => void;
@@ -188,30 +184,48 @@ export function connectRunEvents(
   );
   const source = new EventSource(url);
 
-  source.addEventListener("step_start", (e: MessageEvent) => {
-    const data = JSON.parse(e.data) as RunProgressEvent;
-    callbacks.onStepStart?.(data.step ?? "", data.message);
-  });
-  source.addEventListener("step_complete", (e: MessageEvent) => {
-    const data = JSON.parse(e.data) as RunProgressEvent;
-    callbacks.onStepComplete?.(data.step ?? "", data.message);
-  });
-  source.addEventListener("step_blocked", (e: MessageEvent) => {
-    const data = JSON.parse(e.data) as RunProgressEvent;
-    callbacks.onStepBlocked?.(data.step ?? "", data.message);
-  });
-
-  const handleTerminal = (e: MessageEvent) => {
-    const data = JSON.parse(e.data) as RunProgressEvent;
-    callbacks.onTerminal?.(data.status ?? "unknown", data.message);
-    source.close();
+  let closed = false;
+  let sequence = -1;
+  const close = () => {
+    if (!closed) {
+      closed = true;
+      source.close();
+    }
   };
-  source.addEventListener("workflow_completed", handleTerminal);
-  source.addEventListener("workflow_blocked", handleTerminal);
-  source.addEventListener("workflow_failed", handleTerminal);
-  source.addEventListener("workflow_interrupted", handleTerminal);
-
-  source.onerror = () => callbacks.onError?.(new Error("SSE connection error"));
-  return () => source.close();
+  const listen = (name: RunProgressEvent["event"], receive: (data: RunProgressEvent) => void) => {
+    source.addEventListener(name, (e: MessageEvent) => {
+      if (closed) return;
+      let data: RunProgressEvent;
+      try {
+        data = JSON.parse(e.data);
+        if (data.event !== name || (data.run_id != null && data.run_id !== runId)
+          || (name.startsWith("workflow_") && name !== "workflow_" + data.status)) {
+          throw new Error("Workflow event identity mismatch");
+        }
+      } catch {
+        close();
+        callbacks.onError?.(new Error("Invalid workflow event"));
+        return;
+      }
+      if (Number.isInteger(data.sequence)) {
+        if (data.sequence <= sequence) return;
+        sequence = data.sequence;
+      }
+      callbacks.onProgress?.(data);
+      receive(data);
+    });
+  };
+  listen("step_start", data => callbacks.onStepStart?.(data.step ?? "", data.message));
+  listen("step_complete", data => callbacks.onStepComplete?.(data.step ?? "", data.message));
+  listen("step_blocked", data => callbacks.onStepBlocked?.(data.step ?? "", data.message));
+  for (const status of terminalStatuses) {
+    listen(`workflow_${status}`, data => {
+      close();
+      callbacks.onTerminal?.(status, data.message);
+    });
+  }
+  source.onerror = () => {
+    if (!closed) callbacks.onError?.(new Error("SSE connection error"));
+  };
+  return close;
 }
-

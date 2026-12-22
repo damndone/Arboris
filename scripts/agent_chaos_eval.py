@@ -36,10 +36,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 import agent_live_eval as live  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
 
 from workbench.jsonl_store import jsonl_lines
-from workbench.app import app  # noqa: E402
 from workbench.llm import client as llm_client  # noqa: E402
 from workbench.llm.config import load_llm_config  # noqa: E402
 from workbench.projects import create_project  # noqa: E402
@@ -219,16 +217,6 @@ def _turn(client, root: Path, session_id: str, text: str) -> dict:
     }
 
 
-def _new_session(client, root: Path, run_id: str) -> str:
-    created = client.post(
-        "/agent/sessions",
-        params={"project_root": str(root)},
-        json={"role": "chain", "chain_id": f"run:{run_id}", "run_id": run_id, "context_packet": {}},
-    )
-    created.raise_for_status()
-    return created.json()["session_id"]
-
-
 def _repeated_executions(entries: list[dict]) -> list[str]:
     """Read-only operations the session executed more than once with the same
     arguments -- what a replayed model call after a tool ran would cause."""
@@ -250,7 +238,7 @@ def _repeated_executions(entries: list[dict]) -> list[str]:
 
 
 def _run_scenario(client, root: Path, run_id: str, name: str, plan: FaultPlan, expect: str) -> dict:
-    session_id = _new_session(client, root, run_id)
+    session_id = live.new_chain_session(client, root, run_id)
     _reset(plan)
     faulted = _turn(client, root, session_id, TTEST)
     fault_log = [dict(item, fired=list(item["fired"])) for item in _PLAN.log]
@@ -306,7 +294,7 @@ def _concurrent_turns(client, root: Path, run_id: str) -> dict:
     """Two turns sent to one session at once: one runs, the other is refused
     or waits; the session stays usable and no request fails with a 5xx."""
 
-    session_id = _new_session(client, root, run_id)
+    session_id = live.new_chain_session(client, root, run_id)
     results: list[dict] = []
 
     def send(text: str) -> None:
@@ -357,7 +345,7 @@ def _random_round(client, root: Path, run_id: str, round_index: int, rate: float
 
     records = []
     for index, question in enumerate(RANDOM_QUESTIONS):
-        session_id = _new_session(client, root, run_id)
+        session_id = live.new_chain_session(client, root, run_id)
         _reset(FaultPlan(random_rate=rate, rng=random.Random(1000 * round_index + index)))
         faulted = _turn(client, root, session_id, question)
         fault_log = [dict(item, fired=list(item["fired"])) for item in _PLAN.log]
@@ -415,7 +403,7 @@ def main() -> int:
     _install()
     # A server exception must come back as a 500 the checks can see, not
     # vanish inside a worker thread.
-    client = TestClient(app, raise_server_exceptions=False)
+    client = live.local_client(raise_server_exceptions=False)
 
     wanted = set(args.only.split(",")) if args.only else None
     records: list[dict] = []

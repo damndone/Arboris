@@ -27,10 +27,10 @@ describe("RecentProjectsPanel", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  it("renders an explicit empty state", () => {
-    render(<RecentProjectsPanel onOpenProject={vi.fn()} />);
-    expect(screen.getByText("Recent projects appear here."))
-      .toBeInTheDocument();
+  it("renders no list and no filler text when there are no recents", () => {
+    const { container } = render(<RecentProjectsPanel onOpenProject={vi.fn()} />);
+    expect(screen.queryByRole("list", { name: "recent projects" })).toBeNull();
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("probes, opens, and reorders a recent project", async () => {
@@ -67,7 +67,7 @@ describe("RecentProjectsPanel", () => {
     render(<RecentProjectsPanel onOpenProject={vi.fn()} />);
 
     fireEvent.click(screen.getByRole("button", { name: /gone/ }));
-    expect(await screen.findByText("stale")).toBeInTheDocument();
+    expect(await screen.findByText("Missing")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(listRecents()).toEqual([]));
   });

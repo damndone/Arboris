@@ -12,38 +12,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_context_compiler_determinism import ROOT_RUN, _compile, project as project
 from workbench.agent.context_compiler import (
     FRESHNESS_DEPENDENCY_FIELDS,
-    compile_notebook_planning_context,
     freshness_dependency_fingerprint,
     generation_context_hash,
 )
 
-FIXTURE = Path(__file__).parent / "fixtures" / "run_family"
-ROOT_RUN = "20260722_043309_451505_f0d8672b"
 CHILD_RUN = "20260722_043812_924307_874cc62b"
-
-
-@pytest.fixture()
-def project(tmp_path: Path) -> Path:
-    project_root = tmp_path / "vix-dofile-repro"
-    runs = project_root / "runs"
-    runs.mkdir(parents=True)
-    for run_dir in sorted(FIXTURE.iterdir()):
-        shutil.copytree(run_dir, runs / run_dir.name)
-    return project_root
-
-
-def _compile(project: Path, **overrides):
-    kwargs = dict(
-        notebook_id="nb_0001",
-        run_family_id="run-family:11111111-1111-4111-8111-111111111111",
-        active_head_run_id=ROOT_RUN,
-        analysis_contract={"objective": "VIX volatility", "revision": 3},
-        user_focus={"selected_text": "persistent conditional variance"},
-    )
-    kwargs.update(overrides)
-    return compile_notebook_planning_context(project, **kwargs)
 
 
 def test_sibling_options_do_not_stale_each_other(project: Path) -> None:
@@ -110,6 +86,32 @@ def test_budget_and_omissions_are_generation_only(project: Path) -> None:
 
     assert freshness_dependency_fingerprint(squeezed) == freshness_dependency_fingerprint(base)
     assert generation_context_hash(squeezed) != generation_context_hash(base)
+
+
+def test_project_one_isolated_snapshot_per_request(project, monkeypatch):
+    from workbench.agent import context_compiler as compiler
+
+    bundle = compiler.NotebookPlanningContextV1
+    payload = bundle.hashable_payload
+    snapshots = []
+
+    def capture(instance):
+        snapshots.append(instance.context_id)
+        return payload(instance)
+
+    monkeypatch.setattr(bundle, "hashable_payload", capture)
+    context = _compile(project, analysis_contract={"x": ["x"]})
+    compile_count = len(snapshots)
+    snapshots.clear()
+    view = compiler.notebook_planning_workbench_context(context, result_blind=True)
+    assert (compile_count, len(snapshots)) == (1, 1), "Meter once, then bind both fingerprints to one snapshot"
+    assert view["generation_context_hash"] == generation_context_hash(context)
+    assert view["freshness_dependency_fingerprint"] == freshness_dependency_fingerprint(context)
+    view["content"]["analysis_contract"]["x"].append("external")
+    view["budget_report"]["sections_truncated"].append("external")
+    assert context.analysis_contract["x"] == ["x"]
+    assert "external" not in context.budget_report["sections_truncated"]
+    assert context.graph_hash == next(entry["hash"] for entry in context.source_manifest if entry["kind"] == "graph")
 
 
 def test_the_two_hashes_are_never_equal(project: Path) -> None:

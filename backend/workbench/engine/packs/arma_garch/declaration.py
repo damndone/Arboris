@@ -15,6 +15,7 @@ from workbench.engine.capabilities import (
     CapabilityDeclaration,
     register_capability_declaration,
 )
+from .. import ARMA_GARCH_RESULT_ID
 from workbench.engine.pack import AnalysisPack, register_pack
 from workbench.engine.registry import ModelHandler
 from workbench.model_options import ModelOptionsContract
@@ -36,7 +37,7 @@ def declare_pack() -> None:
             model_handlers=[
                 ModelHandler(
                     model_type=ARMA_GARCH_PACK_ID,
-                    model_id="arma_garch_1",
+                    model_id=ARMA_GARCH_RESULT_ID,
                     serves_y_types=("continuous",),
                     fit=fit_from_context,
                     validate_model_options=ArmaGarchAnalysisContract.from_dict,

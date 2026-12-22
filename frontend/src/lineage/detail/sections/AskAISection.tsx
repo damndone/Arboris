@@ -2,7 +2,7 @@
 //
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { LlmContextSummary } from "../../../llm/LlmContextSummary";
-import { isAskAIEnabled } from "../../../workbench/featureFlags";
+import { isAskAIEnabled, useAgentEnabled } from "../../../workbench/featureFlags";
 import { useProjectRootOptional } from "../../../workbench/ProjectRootContext";
 import {
   appendAiActivity,
@@ -63,7 +63,7 @@ function artifactCategoryLabel(category: ArtifactCategory, count: number) {
 }
 
 export function AskAISection({ node }: { node: GraphViewNode }) {
-  const askAIEnabled = isAskAIEnabled();
+  const askAIEnabled = useAgentEnabled() && isAskAIEnabled();
   const resolvedContext = useResolvedNodeOperationContext();
   const projectRoot = useProjectRootOptional();
   const resolvedNodeContext =
@@ -82,6 +82,7 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
   useEffect(() => {
     let cancelled = false;
     if (
+      !askAIEnabled ||
       !projectRoot ||
       !analysisLoopRunId ||
       !analysisLoopRequestKey
@@ -115,7 +116,7 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
     return () => {
       cancelled = true;
     };
-  }, [analysisLoopRequestKey, analysisLoopRunId, projectRoot]);
+  }, [askAIEnabled, analysisLoopRequestKey, analysisLoopRunId, projectRoot]);
   const packet = useMemo(
     () =>
       askAIEnabled && resolvedContext?.ok === true

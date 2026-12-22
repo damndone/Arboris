@@ -13,13 +13,14 @@ Proves the V1.5.4.2 wiring (Tasks 1-5) works through real run execution:
 Mirrors tests/test_e2e_imputation_flow.py for client/project/poll/fetch.
 """
 import io
-import time
+from tests.operation_request_fixtures import RunRequests
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import post_project, post_csv_run
 from workbench.api import app
 
 pytest.importorskip("linearmodels")
@@ -50,37 +51,22 @@ def _linear_csv() -> bytes:
 
 def _wait_terminal(client: TestClient, project_root: str, run_id: str,
                    deadline_s: float = 60.0) -> str:
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < deadline_s:
-        status = client.get(
-            f"/runs/{run_id}", params={"project_root": project_root}
-        ).json().get("status")
-        if status in {"completed", "failed", "blocked"}:
-            time.sleep(0.2)
-            return status
-        time.sleep(0.2)
-    raise TimeoutError(f"run {run_id} did not finish within {deadline_s}s")
+    return RunRequests(client).wait(project_root, run_id, deadline_s=deadline_s, interval=0.2)
 
 
 def test_e2e_panel_with_user_columns(tmp_path: Path):
     client = TestClient(app)
-    project_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "panel"}
-    ).json()["project_root"]
+    project_root = post_project(client, tmp_path, "panel").json()["project_root"]
 
-    res = client.post(
-        "/runs",
-        data={
-            "project_root": project_root,
-            "mode": "auto",
-            "model_type": "panel_ols",
-            "y": "profit",
-            "x": "rnd",
-            "entity_col": "firm",
-            "time_col": "yr",
-        },
-        files={"file": ("panel.csv", io.BytesIO(_panel_csv()), "text/csv")},
-    )
+    res = post_csv_run(client, {
+        "project_root": project_root,
+        "mode": "auto",
+        "model_type": "panel_ols",
+        "y": "profit",
+        "x": "rnd",
+        "entity_col": "firm",
+        "time_col": "yr",
+    }, "panel.csv", io.BytesIO(_panel_csv()))
     assert res.status_code == 200, res.text
     run_id = res.json()["run_id"]
     assert _wait_terminal(client, project_root, run_id) == "completed"
@@ -88,24 +74,18 @@ def test_e2e_panel_with_user_columns(tmp_path: Path):
 
 def test_e2e_prediction_artifact_fetchable(tmp_path: Path):
     client = TestClient(app)
-    project_root = client.post(
-        "/projects", json={"parent": str(tmp_path), "name": "pred"}
-    ).json()["project_root"]
+    project_root = post_project(client, tmp_path, "pred").json()["project_root"]
 
-    res = client.post(
-        "/runs",
-        data={
-            "project_root": project_root,
-            "mode": "auto",
-            "model_type": "auto",
-            "y": "y",
-            "x": "x",
-            "prediction_model_type": "prediction_ridge",
-            "prediction_cv_folds": "3",
-            "prediction_data_structure": "iid",
-        },
-        files={"file": ("lin.csv", io.BytesIO(_linear_csv()), "text/csv")},
-    )
+    res = post_csv_run(client, {
+        "project_root": project_root,
+        "mode": "auto",
+        "model_type": "auto",
+        "y": "y",
+        "x": "x",
+        "prediction_model_type": "prediction_ridge",
+        "prediction_cv_folds": "3",
+        "prediction_data_structure": "iid",
+    }, "lin.csv", io.BytesIO(_linear_csv()))
     assert res.status_code == 200, res.text
     run_id = res.json()["run_id"]
     assert _wait_terminal(client, project_root, run_id) == "completed"

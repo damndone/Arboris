@@ -1,0 +1,134 @@
+{
+ "handoff_id": "2026-12-12-v192-physical-inputs",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-physical-inputs.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "L1",
+   "title": "Count fully shared compressed inputs using verified content and APFS allocation identities",
+   "priority": "P0",
+   "lane": "L1",
+   "allowed_paths": [
+    "scripts/storage_guard.py",
+    "tests/test_storage_guard.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 73281a8b HEAD -- scripts/storage_guard.py tests/test_storage_guard.py && test -s scripts/storage_guard.py"
+    }
+   ]
+  },
+  {
+   "id": "L2",
+   "title": "Reuse bounded Rust groups across variance and treatment decompositions",
+   "priority": "P0",
+   "lane": "L2",
+   "allowed_paths": [
+    "backend/workbench/engine/goodman_bacon.py",
+    "backend/workbench/engine/packs/anova/estimation.py",
+    "backend/workbench/engine/packs/repeated_measures_anova/__init__.py",
+    "tests/test_v192_data_native_group_indexes.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 73281a8b HEAD -- backend/workbench/engine/goodman_bacon.py backend/workbench/engine/packs/anova/estimation.py backend/workbench/engine/packs/repeated_measures_anova/__init__.py tests/test_v192_data_native_group_indexes.py && test -s backend/workbench/engine/goodman_bacon.py"
+    }
+   ]
+  },
+  {
+   "id": "L3",
+   "title": "Share native cluster scoring and retain candidates without refitting the winner",
+   "priority": "P0",
+   "lane": "L3",
+   "allowed_paths": [
+    "native/kernels/src/lib.rs",
+    "backend/workbench/native_kernels.py",
+    "backend/workbench/engine/packs/multivariate/clustering.py",
+    "tests/test_v192_data_native_cluster_silhouettes.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 73281a8b HEAD -- native/kernels/src/lib.rs backend/workbench/native_kernels.py backend/workbench/engine/packs/multivariate/clustering.py tests/test_v192_data_native_cluster_silhouettes.py && test -s native/kernels/src/lib.rs"
+    }
+   ]
+  },
+  {
+   "id": "L4",
+   "title": "Record physical allocation reconciliation, native coverage and the remaining acceptance gates",
+   "priority": "P0",
+   "lane": "L4",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-physical-inputs.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-physical-inputs.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "L1": {
+   "status": "done",
+   "commits": [
+    "6abe3dea"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_storage_guard.py",
+     "reason": "Verify the fully shared compressed allocation fallback without inferring sharing from a possible flag or a digest alone."
+    }
+   ]
+  },
+  "L2": {
+   "status": "done",
+   "commits": [
+    "d18909c9"
+   ]
+  },
+  "L3": {
+   "status": "done",
+   "commits": [
+    "500f67c9"
+   ]
+  },
+  "L4": {
+   "status": "done",
+   "commits": [
+    "bebb0ba1"
+   ]
+  }
+ },
+ "baseline": "73281a8ba22396f3cce72f8486cca91216b11208"
+}

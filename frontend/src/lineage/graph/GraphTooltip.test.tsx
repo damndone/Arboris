@@ -1,3 +1,4 @@
+import { expectText } from "../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
@@ -47,11 +48,11 @@ describe("GraphTooltip (T8.4)", () => {
 
   it("renders title, kind, id, trust label, and click hint", () => {
     render(<GraphTooltip node={vn()} x={0} y={0} />);
-    expect(screen.getByText("Primary OLS")).toBeInTheDocument();
-    expect(screen.getByText("model")).toBeInTheDocument();
-    expect(screen.getByText("n1")).toBeInTheDocument();
-    expect(screen.getByText("OK")).toBeInTheDocument();
-    expect(screen.getByText(/click to inspect/i)).toBeInTheDocument();
+    expectText("Primary OLS");
+    expectText("model");
+    expectText("n1");
+    expectText("OK");
+    expectText(/click to inspect/i);
   });
 
   it("omits runtime row when runtimeMs is undefined (V1.5.0 forward-compat)", () => {
@@ -61,15 +62,15 @@ describe("GraphTooltip (T8.4)", () => {
 
   it("renders runtime row when runtimeMs is present (V1.5.x)", () => {
     render(<GraphTooltip node={vn({ runtimeMs: 420 })} x={0} y={0} />);
-    expect(screen.getByText("runtime")).toBeInTheDocument();
-    expect(screen.getByText("420 ms")).toBeInTheDocument();
+    expectText("runtime");
+    expectText("420 ms");
   });
 
   it("renders at most 2 stats samples (plan T8.4 step 3)", () => {
     const stats = { rows: 1234, cols: 12, missing: 0, na_pct: 0 };
     render(<GraphTooltip node={vn({ stats })} x={0} y={0} />);
-    expect(screen.getByText("rows")).toBeInTheDocument();
-    expect(screen.getByText("cols")).toBeInTheDocument();
+    expectText("rows");
+    expectText("cols");
     // Third + fourth stat must be dropped.
     expect(screen.queryByText("missing")).toBeNull();
     expect(screen.queryByText("na_pct")).toBeNull();
@@ -77,21 +78,21 @@ describe("GraphTooltip (T8.4)", () => {
 
   it("formats numeric stats with toLocaleString", () => {
     render(<GraphTooltip node={vn({ stats: { rows: 1234567 } })} x={0} y={0} />);
-    expect(screen.getByText("1,234,567")).toBeInTheDocument();
+    expectText("1,234,567");
   });
 
   it("shows correct trust label for review and caution", () => {
     const { rerender } = render(
       <GraphTooltip node={vn({ trust: "review" })} x={0} y={0} />,
     );
-    expect(screen.getByText("Review")).toBeInTheDocument();
+    expectText("Review");
     rerender(<GraphTooltip node={vn({ trust: "caution" })} x={0} y={0} />);
-    expect(screen.getByText("Caution")).toBeInTheDocument();
+    expectText("Caution");
   });
 
   it("shows the Blocker trust label (v1.6.6 ④)", () => {
     render(<GraphTooltip node={vn({ trust: "blocker" })} x={0} y={0} />);
-    expect(screen.getByText("Blocker")).toBeInTheDocument();
+    expectText("Blocker");
   });
 
   it("surfaces trustReason when present (v1.6.6 ④)", () => {
@@ -102,7 +103,7 @@ describe("GraphTooltip (T8.4)", () => {
         y={0}
       />,
     );
-    expect(screen.getByText("singular design matrix")).toBeInTheDocument();
+    expectText("singular design matrix");
   });
 
   it("DoD: pixel position is independent of canvas zoom (portal to body)", () => {

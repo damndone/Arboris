@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .canonical import numeric_equal, sha256_canonical
-from .contracts import ComparisonTarget, _freeze, _thaw
+from .contracts import ComparisonTarget, _freeze, _PacketFields, _thaw
 from .validation import ValidationPacket
 
 COMPARISON_ALPHA = 0.05
@@ -54,10 +54,6 @@ def _ci_width(record: Mapping[str, Any]) -> float | None:
         return None
     width = float(upper) - float(lower)
     return width if math.isfinite(width) and width >= 0 else None
-
-
-def _significant(p_value: float) -> bool:
-    return math.isfinite(p_value) and p_value < COMPARISON_ALPHA
 
 
 @dataclass(frozen=True)
@@ -263,7 +259,7 @@ def compare_logical_key(
 
 
 @dataclass(frozen=True)
-class ComparePacket:
+class ComparePacket(_PacketFields):
     """Immutable four-layer comparison evidence."""
 
     compare_status: str
@@ -313,61 +309,19 @@ class ComparePacket:
         for field in ("target", "data_diff", "parameter_diff", "result_diff", "conclusion_diff"):
             object.__setattr__(self, field, _freeze(getattr(self, field), field))
 
-    def to_dict(self) -> dict[str, Any]:
-        payload = {
-            "compare_status": self.compare_status,
-            "source_run_id": self.source_run_id,
-            "child_run_id": self.child_run_id,
-            "target": _thaw(self.target),
-            "data_diff": _thaw(self.data_diff),
-            "parameter_diff": _thaw(self.parameter_diff),
-            "result_diff": _thaw(self.result_diff),
-            "conclusion_diff": _thaw(self.conclusion_diff),
-            "validation_status": self.validation_status,
-            "integrity_findings": list(self.integrity_findings),
-            "logical_key": self.logical_key,
-            "strategy_version": self.strategy_version,
-            "schema_version": self.schema_version,
-        }
-        # Omit absent optional fields so every existing OLS packet remains
-        # byte-for-byte wire-compatible.
-        if self.reason_code is not None:
-            payload["reason_code"] = self.reason_code
-        if self.user_safe_message is not None:
-            payload["user_safe_message"] = self.user_safe_message
-        return payload
+    _mapping_name = _field_name = "compare packet"
+    _required = (
+        "compare_status", "source_run_id", "child_run_id", "target", "data_diff", "parameter_diff", "result_diff",
+        "conclusion_diff", "validation_status", "integrity_findings", "logical_key", "strategy_version", "schema_version",
+    )
+    _optional = ("reason_code", "user_safe_message")
 
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ComparePacket":
-        if not isinstance(value, Mapping):
-            raise TypeError("compare packet must be a mapping")
-        required = {
-            "compare_status",
-            "source_run_id",
-            "child_run_id",
-            "target",
-            "data_diff",
-            "parameter_diff",
-            "result_diff",
-            "conclusion_diff",
-            "validation_status",
-            "integrity_findings",
-            "logical_key",
-            "strategy_version",
-            "schema_version",
-        }
-        optional = {"reason_code", "user_safe_message"}
-        extra = set(value) - required - optional
-        missing = required - set(value)
-        if extra:
-            raise ValueError("extra compare packet field(s): " + ", ".join(sorted(extra)))
-        if missing:
-            raise KeyError("missing compare packet field(s): " + ", ".join(sorted(missing)))
-        return cls(
-            **{key: value[key] for key in required},
-            reason_code=value.get("reason_code"),
-            user_safe_message=value.get("user_safe_message"),
-        )
+    def to_dict(self) -> dict[str, Any]:
+        payload = super().to_dict()
+        for key in self._optional:
+            if payload[key] is None:
+                del payload[key]
+        return payload
 
 
 def _run_id(run: Mapping[str, Any]) -> str:
@@ -396,15 +350,6 @@ def _result_map(run: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
         elif type(key) is str:
             result[key] = item
     return result
-
-
-def _run_field(run: Mapping[str, Any], name: str) -> Any:
-    if name in run:
-        return run[name]
-    fingerprints = run.get("fingerprints")
-    if name == "fingerprints" and isinstance(fingerprints, Mapping):
-        return fingerprints
-    return {}
 
 
 def _layer_diff(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:

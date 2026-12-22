@@ -1,0 +1,168 @@
+{
+ "handoff_id": "2026-12-12-v192-shared-model-reads",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-shared-model-reads.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "M1",
+   "lane": "M1",
+   "priority": "P0",
+   "title": "Select matching candidates without repeated sorting and reuse checked control positions",
+   "allowed_paths": [
+    "backend/workbench/engine/packs/matching/runtime.py",
+    "tests/test_v192_data_native_matching_selection.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 80c678af HEAD -- backend/workbench/engine/packs/matching/runtime.py tests/test_v192_data_native_matching_selection.py && test -s backend/workbench/engine/packs/matching/runtime.py"
+    }
+   ]
+  },
+  {
+   "id": "M2",
+   "lane": "M2",
+   "priority": "P0",
+   "title": "Use a single Rust finite-series profile in ETS and GARCH while retaining timestamp precision and error behavior",
+   "allowed_paths": [
+    "native/data_core/src/frequencies.rs",
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/engine/packs/arma_garch/input.py",
+    "backend/workbench/engine/packs/ets/input.py",
+    "tests/test_v192_data_native_finite_series.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 80c678af HEAD -- native/data_core/src/frequencies.rs backend/workbench/data_v2/__init__.py backend/workbench/data_v2/bitmaps.py backend/workbench/engine/packs/arma_garch/input.py backend/workbench/engine/packs/ets/input.py tests/test_v192_data_native_finite_series.py && test -s native/data_core/src/frequencies.rs"
+    }
+   ]
+  },
+  {
+   "id": "M3",
+   "lane": "M3",
+   "priority": "P0",
+   "title": "Budget optional distinct counts in the actual registered schema representation without changing direct or protected reads",
+   "allowed_paths": [
+    "backend/workbench/agent/context_tools_support/datasets.py",
+    "backend/workbench/agent/context_tools_support/registration.py",
+    "backend/workbench/agent/bounds.py",
+    "tests/test_v192_agent_schema_table.py",
+    "tests/test_v192_agent_column_variation.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 80c678af HEAD -- backend/workbench/agent/context_tools_support/datasets.py backend/workbench/agent/context_tools_support/registration.py backend/workbench/agent/bounds.py tests/test_v192_agent_schema_table.py tests/test_v192_agent_column_variation.py && test -s backend/workbench/agent/context_tools_support/datasets.py"
+    }
+   ]
+  },
+  {
+   "id": "M4",
+   "lane": "M4",
+   "priority": "P0",
+   "title": "Load verified fitted models once per branch and project terms through the shared public coefficient reader",
+   "allowed_paths": [
+    "backend/workbench/agent/context_tools_support/model_tools.py",
+    "backend/workbench/agent/context_tools_support/workflow_results.py",
+    "tests/test_agent_refit_outcome_estimates.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 80c678af HEAD -- backend/workbench/agent/context_tools_support/model_tools.py backend/workbench/agent/context_tools_support/workflow_results.py tests/test_agent_refit_outcome_estimates.py && test -s backend/workbench/agent/context_tools_support/model_tools.py"
+    }
+   ]
+  },
+  {
+   "id": "M5",
+   "lane": "M5",
+   "priority": "P0",
+   "title": "Track input eligibility, native activation, receipt equivalence and outstanding gates",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-shared-model-reads.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-shared-model-reads.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "M1": {
+   "status": "done",
+   "commits": [
+    "3c594cfb"
+   ]
+  },
+  "M2": {
+   "status": "done",
+   "commits": [
+    "dfaad8da"
+   ]
+  },
+  "M3": {
+   "status": "done",
+   "commits": [
+    "307577f0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_schema_table.py",
+     "reason": "Exercise the real addressed tool response before and after fallback."
+    }
+   ]
+  },
+  "M4": {
+   "status": "done",
+   "commits": [
+    "2f1fb237",
+    "c16ca5c0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_refit_outcome_estimates.py",
+     "reason": "Require one read per source, reject mismatched paths and retain undisplayed term order."
+    }
+   ]
+  },
+  "M5": {
+   "status": "done",
+   "commits": [
+    "51c2d2a2"
+   ]
+  }
+ },
+ "baseline": "80c678aff196fdc606ec6a3e925c340428458e76"
+}

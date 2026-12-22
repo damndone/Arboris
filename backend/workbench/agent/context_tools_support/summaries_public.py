@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from collections.abc import Mapping
+import json
 import re
 from typing import Any
 from ..context_compiler import (
@@ -11,7 +12,7 @@ from ..context_compiler import (
     read_context_artifact_index,
     resolve_registered_artifact,
 )
-from ..bounds import _bounded_label, _public_stat_number
+from ..bounds import _bounded_label, _bounded_numeric_fields, _public_stat_number, head
 from .summaries_public_values import (
     _PublicResultBudget,
     _bounded_public_result_value,
@@ -72,6 +73,56 @@ def _public_iv_ar_result(payload: dict[str, Any]) -> dict[str, Any]:
     return public
 
 
+def _public_iv_first_stage(result):
+    public = _bounded_numeric_fields(result, fields=("nobs",), string_fields=(
+        "contract", "model_id", "model_run_id", "covariance", "model_sha256", "analysis_sample_fingerprint"))
+    if result.get("strength_certified") is False:
+        public["strength_certified"] = False
+    equations = result.get("equations")
+    equations = equations if isinstance(equations, list) else []
+    selected = []
+    row_limit = 24 // max(1, min(4, len(equations)))
+    for equation in equations[:4]:
+        if not isinstance(equation, dict) or not isinstance(equation.get("coefficients"), list):
+            continue
+        dependent = equation.get("dependent")
+        if not isinstance(dependent, str) or not 0 < len(dependent) <= 128:
+            continue
+        rows = []
+        for coefficient in equation["coefficients"][:row_limit]:
+            row = _bounded_numeric_fields(coefficient, fields=("estimate", "std_error"), string_fields=("term", "role"))
+            if (len(row) == 4 and row["term"] == coefficient["term"]
+                    and row["role"] in ("intercept", "included_exogenous", "excluded_instrument")):
+                rows.append(row)
+        test = equation.get("excluded_instruments_test")
+        joint = _bounded_numeric_fields(test, fields=("df", "statistic", "p_value"),
+                                        string_fields=("test", "reference_distribution", "status"))
+        if isinstance(test, dict) and test.get("status") == "unavailable":
+            for key in ("statistic", "p_value"):
+                if key in test and test[key] is None:
+                    joint[key] = None
+        selected.append({"dependent": dependent, "coefficients": rows,
+                         "coefficients_omitted": len(equation["coefficients"]) - len(rows),
+                         "excluded_instruments_test": joint})
+    return {**public, "equations": selected, "equations_omitted": len(equations) - len(selected)}
+
+
+def _weighted_source_shares(table, budget):
+    """Publish proportions from the same complete frequency column as the displayed percentages."""
+    from ...services.statistic_evidence import weighted_source_total
+
+    if budget.omitted_items or "weighted_count_scope" not in table or not (total := weighted_source_total(table)):
+        return
+    rows = table["frequencies"]
+    if (budget.remaining_items < len(rows) or any(len(row) >= 24 for row in rows)
+            or budget.remaining_key_characters < len("share_of_weighted_source") * len(rows)):
+        return
+    for row in rows:
+        budget.remaining_items -= 1
+        budget.remaining_key_characters -= len("share_of_weighted_source")
+        row["share_of_weighted_source"] = row["count"] / total
+
+
 def _public_operation_artifact_result(
     artifact_type: str,
     payload: dict[str, Any],
@@ -113,9 +164,14 @@ def _public_operation_artifact_result(
                 })
             if isinstance(result.get("coefficients"), dict):
                 coefficients = result["coefficients"]
-                public["coefficients"] = _bounded_public_result_value(dict(list(coefficients.items())[:12]))
+                shown, unlisted = head(coefficients.items(), 12)
+                public["coefficients"] = _bounded_public_result_value(dict(shown))
                 public["coefficient_count"] = len(coefficients)
+                if unlisted:
+                    public["coefficients_omitted"] = unlisted
             return public, ["raw_artifact_payloads", "local_detail"]
+    if artifact_type == "post_estimation" and result.get("contract") == "iv-first-stage.evidence.v1":
+        return _public_iv_first_stage(result), ["raw_artifact_payloads", "raw_rows"]
     if artifact_type == "post_estimation" and result.get("contract") == "iv-ar.evidence.v1":
         return _public_iv_ar_result(payload), ["raw_artifact_payloads", "raw_rows", "full_ar_certificate"]
     source = _dataset_source(artifact_type, payload)
@@ -124,9 +180,9 @@ def _public_operation_artifact_result(
         # result holds the statistics; lifting it keeps them inside the
         # projection's nesting limit.
         result = {
+            **result["result"],
             "operation_id": result.get("operation_id"),
             "source_columns": result.get("source_columns"),
-            **result["result"],
         }
     if (
         artifact_type == "statistical_exploration"
@@ -136,11 +192,12 @@ def _public_operation_artifact_result(
         # A frequency table is an aggregate. Its entries are stored under
         # `rows` for the UI table, a key the projection withholds as raw data.
         result = {**{key: value for key, value in result.items() if key != "rows"}, "frequencies": result["rows"]}
-    if artifact_type == "statistical_test" and isinstance(result.get("by_group"), Mapping):
+    if artifact_type in {"statistical_test", "workflow_capability_result"} and isinstance(result.get("by_group"), Mapping):
         return ({**source, **_public_test_by_group(result)},
                 ["raw_artifact_payloads", "raw_rows", "test_effect_details"])
     budget, max_depth = None, 4
     if artifact_type == "workflow_capability_result":
+        budget = _PublicResultBudget()
         # Test effect summaries can contain distinct estimands with their own
         # intervals. Keep the bounded fields paired with their method labels.
         max_depth = 5
@@ -172,6 +229,34 @@ def _public_operation_artifact_result(
             result = {**result, "groups": [_lift_group_variables(group) for group in groups]}
         budget, max_depth = _PublicResultBudget(remaining_items=320), 5
     public = _bounded_public_result_value(result, budget=budget, max_depth=max_depth)
+    if artifact_type == "statistical_exploration" and isinstance(public, dict) and "weighted_count" in public:
+        _weighted_source_shares(public, budget)
+    if (artifact_type == "workflow_capability_result" and not budget.remaining_items and budget.omitted_items
+            and isinstance(columns := public.get("source_columns"), list) and 4 < len(columns) <= 16
+            and columns == result.get("source_columns") and all(isinstance(name, str) for name in columns)
+            and len(set(columns)) == len(columns)):
+        compact = _PublicResultBudget(compact_order=frozenset(columns))
+        candidate = _bounded_public_result_value(result, budget=compact, max_depth=max_depth)
+        if compact.omitted_items < budget.omitted_items:
+            public = candidate
+    if artifact_type == "p7_analysis":
+        from ...contracts.treatment_effects import TREATMENT_EFFECTS_CONTRACT, inference_label
+
+        if result.get("contract") == TREATMENT_EFFECTS_CONTRACT:
+            public.pop("source_columns", None)
+            public.pop("inference", None)
+            if label := inference_label(result):
+                public["inference"] = label
+            details = result.get("result")
+            controls = details.get("covariate_columns") if isinstance(details, dict) else None
+            if isinstance(controls, list) and len(controls) <= 126:
+                columns = [details.get("treatment_column"), details.get("outcome_column"), *controls]
+                if (all(isinstance(c, str) and 0 < len(c) <= 300 for c in columns)
+                        and len(json.dumps(columns, ensure_ascii=False).encode()) <= 3072):
+                    public["source_columns"] = columns
+                    public["source_column_count"] = len(columns)
+    if "source_columns" in result and public.get("_omitted_item_count"):
+        public["source_columns_incomplete"] = public.get("source_columns") != result["source_columns"]
     public.update(source)
     return public, ["raw_artifact_payloads", "raw_rows"]
 

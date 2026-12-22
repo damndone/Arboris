@@ -42,7 +42,8 @@ export async function loadModelIVDiagnostics(projectRoot: string, runId: string,
   const validWeak = ["strong", "caution", "weak", "unassessed"].includes(weak.verdict as string) &&
     (weak.test == null || typeof weak.test === "string") &&
     (weak.reference_distribution == null || typeof weak.reference_distribution === "string") &&
-    [weak.first_stage_f, weak.first_stage_statistic, weak.threshold, weak.caution_threshold].every(optionalNumber) &&
+    [weak.first_stage_f, weak.first_stage_statistic, weak.threshold,
+      weak.caution_threshold].every(optionalNumber) &&
     validARSet(weak.anderson_rubin_95);
   const endogeneity = iv.endogeneity;
   const overidentification = iv.overidentification;

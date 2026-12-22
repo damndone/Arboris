@@ -1,3 +1,5 @@
+import { getButton, clickButton, getByTestId } from "../../fixtures/testControls";
+import { navigationFixture } from "../../apiFixtures";
 // frontend/src/lineage/graph/NodeActionMenu.test.tsx
 //
 // Rewritten for V1.5.0 contract (spec §10.2 / §10.3 + plan T6.9).
@@ -136,7 +138,7 @@ describe("NodeActionMenu", () => {
   it("hides menu by default; opens when toggle clicked", () => {
     renderMenu(makeNode());
     expect(screen.queryByRole("menu")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     expect(screen.getByRole("menu")).toBeInTheDocument();
   });
 
@@ -147,7 +149,7 @@ describe("NodeActionMenu", () => {
   // reason tooltip rather than being hidden.
   it("exposes View Raw JSON plus the drawer-header registry actions", () => {
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     const items = screen.getAllByRole("menuitem");
     const labels = items.map(
       (el) => el.textContent?.trim().replace(/⌘.*$/, "").trim(),
@@ -171,7 +173,7 @@ describe("NodeActionMenu", () => {
     'disabled placeholder "%s" renders greyed-out with a reason tooltip (plan §11)',
     (label) => {
       renderMenu(makeNode());
-      fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+      clickButton(/node actions/i);
       const item = screen.getByText(label).closest("button");
       expect(item).not.toBeNull();
       expect(item).toBeDisabled();
@@ -186,7 +188,7 @@ describe("NodeActionMenu", () => {
   // v1.6.1 (2C.3): "Rerun from here" is now live — enabled, no reason tooltip.
   it('"Rerun from here" is live (enabled, no disabled tooltip)', () => {
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     const item = screen.getByText("Rerun from here").closest("button");
     expect(item).not.toBeNull();
     expect(item).not.toBeDisabled();
@@ -213,7 +215,7 @@ describe("NodeActionMenu", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     expect(screen.getByText("Choose operation owner").closest("button")).toBeDisabled();
     expect(screen.getByText("Ask Agent about this node").closest("button")).toBeDisabled();
     expect(screen.getByText("Rerun from here").closest("button")).toBeDisabled();
@@ -221,7 +223,7 @@ describe("NodeActionMenu", () => {
 
   it("V1.5.0-era reserved labels are no longer present (Pin to compare / Coming soon)", () => {
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     expect(screen.queryByText(/pin to compare/i)).toBeNull();
     expect(screen.queryByText(/coming soon/i)).toBeNull();
   });
@@ -229,14 +231,14 @@ describe("NodeActionMenu", () => {
   it("Copy node ID writes node.nodeKey (not node.id) — spec §10.2 V2 forward-compat", () => {
     const n = makeNode({ id: "uuid-1", nodeKey: "model:ols_1" });
     renderMenu(n);
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     fireEvent.click(screen.getByText("Copy node ID"));
     expect(writeText).toHaveBeenCalledWith("model:ols_1");
   });
 
   it("Copy as JSON writes pretty-printed node.raw", () => {
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     fireEvent.click(screen.getByText("Copy as JSON"));
     const written = writeText.mock.calls[0][0] as string;
     expect(written).toContain('"id": "model:ols_1"');
@@ -246,14 +248,14 @@ describe("NodeActionMenu", () => {
   it("View Raw JSON fires onShowJson", () => {
     const onShow = vi.fn();
     renderMenu(makeNode(), onShow);
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     fireEvent.click(screen.getByText("View Raw JSON"));
     expect(onShow).toHaveBeenCalledTimes(1);
   });
 
   it("Copy lineage path writes buildBranchPath result", () => {
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     fireEvent.click(screen.getByText("Copy lineage path"));
     const written = writeText.mock.calls[0][0] as string;
     expect(written).toContain("Cleaned");
@@ -262,14 +264,14 @@ describe("NodeActionMenu", () => {
 
   it("clicking any menuitem closes the menu", () => {
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     fireEvent.click(screen.getByText("Copy node ID"));
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("clicking outside the menu closes it", () => {
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     expect(screen.getByRole("menu")).toBeInTheDocument();
     fireEvent.mouseDown(document.body);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -282,8 +284,8 @@ describe("NodeActionMenu", () => {
     // every menuitem mousedown would close the menu before its click
     // fires.
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
-    const popup = screen.getByTestId("node-action-menu-popup");
+    clickButton(/node actions/i);
+    const popup = getByTestId("node-action-menu-popup");
     fireEvent.mouseDown(popup);
     expect(screen.getByRole("menu")).toBeInTheDocument();
   });
@@ -293,16 +295,16 @@ describe("NodeActionMenu", () => {
     // which have overflow:hidden and their own stacking context. The
     // popup must live outside that subtree to escape clipping.
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
-    const wrapper = screen.getByTestId("node-action-menu");
-    const popup = screen.getByTestId("node-action-menu-popup");
+    clickButton(/node actions/i);
+    const wrapper = getByTestId("node-action-menu");
+    const popup = getByTestId("node-action-menu-popup");
     expect(wrapper.contains(popup)).toBe(false);
     expect(document.body.contains(popup)).toBe(true);
   });
 
   it("scroll closes the menu", () => {
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     expect(screen.getByRole("menu")).toBeInTheDocument();
     fireEvent.scroll(window);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -310,14 +312,14 @@ describe("NodeActionMenu", () => {
 
   it("Escape closes the menu", () => {
     renderMenu(makeNode());
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("toggle aria-expanded reflects open state", () => {
     renderMenu(makeNode());
-    const btn = screen.getByRole("button", { name: /node actions/i });
+    const btn = getButton(/node actions/i);
     expect(btn.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(btn);
     expect(btn.getAttribute("aria-expanded")).toBe("true");
@@ -356,7 +358,7 @@ describe("NodeActionMenu", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     fireEvent.click(screen.getByRole("menuitem", { name: /fork draft here/i }));
 
     await waitFor(() =>
@@ -408,7 +410,7 @@ describe("NodeActionMenu", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     fireEvent.click(screen.getByRole("menuitem", { name: /fork draft here/i }));
 
     const alert = await screen.findByRole("alert");
@@ -416,7 +418,7 @@ describe("NodeActionMenu", () => {
     expect(onForkDraft).not.toHaveBeenCalled();
 
     // Re-opening the menu clears the stale error.
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     expect(screen.queryByRole("alert")).toBeNull();
     consoleError.mockRestore();
   });
@@ -447,7 +449,7 @@ describe("NodeActionMenu", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
 
     expect(screen.getByRole("menuitem", { name: /fork draft here/i })).toBeInTheDocument();
   });
@@ -456,29 +458,15 @@ describe("NodeActionMenu", () => {
     const openNavigation = vi.fn().mockReturnValue(true);
     vi.mocked(getAgentGraphNavigation).mockResolvedValue({
       projection: {
-        subject: {
-          kind: "graph_node",
-          id: "run-1::model:ols_1",
-          label: "Model model:ols_1",
-          relation: "context",
-          available: true,
-          href: { view: "graph", run_id: "run-1", node_ref: "model:ols_1" },
-        },
-        links: [{
-          kind: "agent_session",
-          id: "agent_chain_1",
-          label: "Agent agent_chain_1",
-          relation: "child",
-          available: true,
-          href: { view: "agent", session_id: "agent_chain_1" },
-        }, {
-          kind: "run",
-          id: "run-child",
-          label: "Child run run-child",
-          relation: "child",
-          available: true,
-          href: { view: "graph", run_id: "run-child" },
-        }],
+        subject: navigationFixture("graph_node", "run-1::model:ols_1", "Model model:ols_1", "context", {
+          view: "graph",
+          run_id: "run-1",
+          node_ref: "model:ols_1",
+        }),
+        links: [navigationFixture("agent_session", "agent_chain_1", "Agent agent_chain_1", "child", {
+          view: "agent",
+          session_id: "agent_chain_1",
+        }), navigationFixture("run", "run-child", "Child run run-child", "child", { view: "graph", run_id: "run-child" })],
         last_event_seq: 7,
       },
     });
@@ -496,7 +484,7 @@ describe("NodeActionMenu", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     await waitFor(() => expect(getAgentGraphNavigation).toHaveBeenCalledWith(
       "/tmp/project",
       {
@@ -521,18 +509,11 @@ describe("NodeActionMenu", () => {
       session_id: "agent_chain_fork",
       source_session_entry_id: "entry-source",
       proposal: { proposal_id: "proposal-fork" },
-      navigation: {
-        kind: "proposal",
-        id: "proposal-fork",
-        label: "Proposal proposal-fork",
-        relation: "audit",
-        available: true,
-        href: {
-          view: "agent",
-          session_id: "agent_chain_fork",
-          proposal_id: "proposal-fork",
-        },
-      },
+      navigation: navigationFixture("proposal", "proposal-fork", "Proposal proposal-fork", "audit", {
+        view: "agent",
+        session_id: "agent_chain_fork",
+        proposal_id: "proposal-fork",
+      }),
     } as any);
 
     render(
@@ -554,7 +535,7 @@ describe("NodeActionMenu", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
+    clickButton(/node actions/i);
     fireEvent.click(screen.getByRole("menuitem", { name: /fork agent context/i }));
 
     await waitFor(() => expect(createAgentForkProposal).toHaveBeenCalledWith(

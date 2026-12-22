@@ -105,4 +105,4 @@ Every executed step is recorded in `workbench/analysis_ledger.jsonl` under one c
 
 ## Numeric check
 
-Before an Agent reply is shown, every decimal number in it, and every whole number from 1,000 up (years excepted), must match a number the Agent was given, rounded correctly to the digits written, or a value from the `calculate` tool. A failing reply is sent back 1 time(s) with the closest real values; if the rewrite still fails, it is shown with a warning naming the numbers.
+Before an Agent reply is shown, every decimal number in it, and every whole number from 1,000 up (years excepted), must match a number the Agent was given, rounded correctly to the digits written, or a value from the `calculate` tool. A reply with a number that fails is shown with a warning naming the number and the closest real values; it is not sent back to be rewritten.

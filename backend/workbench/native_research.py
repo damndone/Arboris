@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Mapping
@@ -27,20 +26,25 @@ def native_result_operation(artifact_id: str) -> str | None:
 
 def read_native_result_bytes(run_root: Path, entry: dict, path: Path, operation: str) -> bytes | None:
     """Read the bytes attested by both the artifact registry and its result node."""
-    from .lineage.node_write_validation import _read_indexed_node_hash
+    from .lineage.node_index import indexed_node_hash, read_node_index
+    from .services.pinned_run_directory import PinnedRunError
+    from .services.server_run_artifacts import read_product_bytes
 
     digest = entry.get("sha256")
-    if (entry.get("artifact_type") != "workflow_capability_result" or entry.get("step") != operation
+    if (not isinstance(entry.get("path"), str) or run_root / entry["path"] != path
+            or entry.get("artifact_type") != "workflow_capability_result" or entry.get("step") != operation
             or not isinstance(digest, str) or path.suffix != ".json"):
         return None
     try:
-        if digest != _read_indexed_node_hash(run_root, f"native-result:{entry['artifact_id']}"):
+        nodes = read_node_index(run_root)
+        name = f"native-result:{entry['artifact_id']}"
+        node = nodes.get(name, {})
+        if (digest != indexed_node_hash(nodes, name) or node.get("producing_stage", operation) != operation
+                or "cas_ref" in node and node["cas_ref"] != {"node_hash": digest, "artifact": entry["path"]}):
             return None
-        with path.open("rb") as stream:
-            raw = stream.read(16_000_001)
-    except (OSError, ValueError):
+        return read_product_bytes(run_root, entry, 16_000_000)
+    except (OSError, ValueError, PinnedRunError):
         return None
-    return raw if len(raw) <= 16_000_000 and sha256(raw).hexdigest() == digest else None
 
 
 def validate_native_research_size(operation_id: str, spec: Mapping[str, Any], rows: int) -> None:

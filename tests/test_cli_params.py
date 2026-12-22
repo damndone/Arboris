@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -7,23 +8,29 @@ from typer.testing import CliRunner
 from workbench.cli import app
 
 
-def _invoke(monkeypatch, tmp_path: Path, extra_args: list[str]) -> dict[str, object]:
+def invoke_run(monkeypatch, tmp_path: Path, extra_args: list[str], *, commit=True):
     """The keyword arguments `workbench run` hands the workflow.
 
     The CLI submits through the same run service as POST /runs (v1.8.12), so
     the seam is the service's workflow call, after the form is parsed.
     """
     captured: dict[str, object] = {}
+    run_ids = []
 
     def fake_run_workflow(*_args, **kwargs):
+        run_ids.append(_args[1])
         captured.update(kwargs)
-        return {"run_id": _args[1], "status": "completed"}
+        receipt = {"run_id": _args[1], "status": "completed"}
+        if commit:
+            path = _args[0] / "run_manifest.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), **receipt}))
+        return receipt
 
     import workbench.cli as cli_module
     import workbench.services.run_service as run_service
 
     monkeypatch.setattr(run_service, "_run_workflow", fake_run_workflow)
-    monkeypatch.setattr(cli_module, "_lineage_url", lambda *_a: "http://example/run")
+    monkeypatch.setattr(cli_module, "_lineage_url", lambda root, run_id: f"http://example/runs/{run_id}")
 
     CliRunner().invoke(app, ["create", str(tmp_path), "proj"])
     project = tmp_path / "proj"
@@ -33,8 +40,20 @@ def _invoke(monkeypatch, tmp_path: Path, extra_args: list[str]) -> dict[str, obj
     result = CliRunner().invoke(
         app, ["run", str(project), str(data), "y", "--x", "x", *extra_args]
     )
-    assert result.exit_code == 0, result.output
-    return captured
+    if not commit:
+        assert result.exit_code == 1 and "interrupted" in result.output, result.output
+    else:
+        assert result.exit_code == 0, result.output
+    assert len(run_ids) == 1
+    return captured, result, run_ids[0]
+
+
+def _invoke(monkeypatch, tmp_path: Path, extra_args: list[str], *, commit=True):
+    return invoke_run(monkeypatch, tmp_path, extra_args, commit=commit)[0]
+
+
+def test_cli_does_not_accept_a_completed_notification_without_a_saved_result(tmp_path, monkeypatch):
+    _invoke(monkeypatch, tmp_path, [], commit=False)
 
 
 def test_cli_passes_panel_params(tmp_path: Path, monkeypatch):

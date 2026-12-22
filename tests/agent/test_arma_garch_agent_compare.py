@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from workbench.agent.recipes.arma_garch import (
     build_arma_garch_public_result_view,
     normalize_arma_garch_recommended_action,
@@ -313,10 +315,18 @@ def test_unrelated_project_peers_use_sample_membership_not_contract_bound_split_
     assert "SPLIT_HASH_MISMATCH" not in packet.integrity_findings
 
 
-def test_time_series_compare_separates_sample_identity_from_split_contract() -> None:
+@pytest.mark.parametrize("mismatch", [None, "metric", "ts.arma_vs_garch_comparison", "ts.train_validation_split"])
+def test_time_series_compare_separates_sample_identity_from_split_contract(mismatch) -> None:
     source = _artifacts()
     child = _artifacts(rmse=0.8)
-    child["ts.report"]["reproducibility"]["split_hash"] = "different-contract-split-hash"
+    for data, split in ((source, "split-hash"), (child, "different-contract-split-hash")):
+        data["ts.report"]["reproducibility"]["split_hash"] = split
+        data["ts.arma_vs_garch_comparison"]["locked_split_hash"] = split
+        data["ts.train_validation_split"]["split_hash"] = split
+    if mismatch and mismatch != "metric":
+        child[mismatch]["split_hash" if mismatch == "ts.train_validation_split" else "locked_split_hash"] = "stale"
+    elif not mismatch:
+        child["ts.arma_vs_garch_comparison"]["arma_garch"] = {"rmse": 1.2}
 
     packet = build_arma_garch_compare_packet(
         source_run_id="run-source",
@@ -327,6 +337,11 @@ def test_time_series_compare_separates_sample_identity_from_split_contract() -> 
     )
 
     payload = packet.to_dict()
+    if mismatch and mismatch != "metric":
+        assert "CHILD_SPLIT_BINDING_MISMATCH" in packet.integrity_findings and packet.compare_status == "blocked_by_integrity"
+        return
+    assert payload["result_diff"]["arma_vs_garch"]["changed"] is bool(mismatch), "Attribute split identity to lineage only."
+    assert payload["result_diff"]["forecast_metrics"]["changed"] is True
     assert payload["data_diff"]["changed"] is False
     assert payload["data_diff"]["split_contract_changed"] is True
     assert "SPLIT_HASH_MISMATCH" not in packet.integrity_findings
@@ -419,6 +434,90 @@ def test_persisted_compare_reader_keeps_the_frozen_split_membership(tmp_path: Pa
     assert artifacts["ts.train_validation_split"]["training_row_ids"] == [
         f"row-{index}" for index in range(99)
     ]
+
+@pytest.mark.parametrize("issue", [
+    "valid", "digest", "alias", "owner", "duplicate", "missing", "mixed", "legacy_owner",
+    "reindexed", "unlisted", "partial_manifest", "replaced", "stripped", "interrupted",
+])
+def test_unverified_time_series_cannot_supply_run_evidence(tmp_path, issue, monkeypatch):
+    import hashlib
+    import json
+
+    _seed_time_series_run(tmp_path, origins=5)
+    root = tmp_path / "runs" / "run-a"
+    directory = root / "artifacts" / "time_series"
+    report = directory / "ts.report.json"
+    if issue in {"stripped", "interrupted"}:
+        path = directory / "ts.artifact_manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["metadata"]["code_version"] = "1.9.1"
+        if issue == "interrupted":
+            manifest["payload"] = {"status": "interrupted", "complete": False, "terminal_code": "STOPPED"}
+        path.write_text(json.dumps(manifest))
+    if issue in {"owner", "legacy_owner", "mixed"}:
+        body = json.loads(report.read_bytes())
+        field = "dataset_hash" if issue == "mixed" else "run_id"
+        body["metadata"][field] = "other"
+        report.write_text(json.dumps(body))
+        if issue == "mixed":
+            other = directory / "ts.parameters.json"
+            data = json.loads(other.read_bytes())
+            data["metadata"][field] = "original"
+            other.write_text(json.dumps(data))
+    rows = [
+        {"artifact_id": p.stem, "path": p.relative_to(root).as_posix(),
+         "artifact_type": "time_series_manifest" if p.stem == "ts.artifact_manifest" else "time_series_json",
+         "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+        for p in directory.glob("*.json")
+    ]
+    record = next(r for r in rows if r["artifact_id"] == "ts.report")
+    if issue in {"reindexed", "unlisted", "partial_manifest"}:
+        path = directory / "ts.artifact_manifest.json"
+        manifest = json.loads(path.read_bytes())
+        listing = [r for r in rows if r["artifact_id"] != "ts.artifact_manifest"]
+        if issue == "partial_manifest":
+            listing.remove(record)
+        manifest["payload"].update(artifacts=listing, artifact_count_before_manifest=len(listing))
+        path.write_text(json.dumps(manifest))
+        next(r for r in rows if r["artifact_id"] == path.stem)["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        if issue == "reindexed":
+            report.write_bytes(report.read_bytes() + b" ")
+            record["sha256"] = hashlib.sha256(report.read_bytes()).hexdigest()
+        if issue == "unlisted":
+            rows.clear()
+    if issue == "digest":
+        report.write_bytes(report.read_bytes() + b" ")
+    if issue == "alias":
+        report.symlink_to(report.rename(tmp_path / "other.json"))
+    if issue == "duplicate":
+        rows.append(record)
+    if issue == "missing":
+        rows.remove(record)
+    if issue != "legacy_owner":
+        (root / "artifacts_index.json").write_text(json.dumps({"artifacts": rows}))
+    if issue == "replaced":
+        from workbench.services import server_run_artifacts as service
+
+        original = service._read_product_json
+
+        def replace_index(*args):
+            result = original(*args)
+            (root / "artifacts_index.json").write_text('{"artifacts":[]}')
+            return result
+
+        monkeypatch.setattr(service, "_read_product_json", replace_index)
+        assert service.read_registered_json(root, "ts.report") is None, "Discard the snapshot if the index was replaced."
+        (root / "artifacts_index.json").write_text(json.dumps({"artifacts": rows}))
+    if issue in {"valid", "interrupted"}:
+        artifacts, _ = read_time_series_artifacts(root)
+        assert "ts.report" in artifacts
+        if issue == "interrupted":
+            summary = build_arma_garch_public_result_view(artifacts)
+            assert summary.get("status") == issue and summary["terminal_code"] == "STOPPED"
+            assert not summary.keys() & {"answer", "forecast_metrics", "model_result"}, "Honor the terminal manifest."
+        return
+    assert read_time_series_artifacts(root) == ({}, {}), "Bind each time-series file to one unchanged run and dataset."
+
 
 def test_the_public_view_stays_within_the_agent_tool_budget() -> None:
     """Found by a live DeepSeek turn, not by the deterministic suite.
@@ -559,6 +658,65 @@ def test_library_upkeep_warnings_never_reach_a_candidate_record() -> None:
         "Maximum Likelihood optimization failed to converge",
         "overflow encountered in exp",
     ]
+
+
+@pytest.mark.parametrize("source", ["../../other/runs/run-a", "run-a", "linked", "another"])
+def test_a_comparison_requires_one_distinct_local_source(tmp_path, source):
+    import json
+    from workbench.agent.context_tools import InspectTimeSeriesSummaryRequest, NodeOperationContextProvider
+
+    root = tmp_path / "project"
+    other = tmp_path / "other"
+    for project in root, other:
+        _seed_time_series_run(project, origins=5)
+    run = root / "runs" / "run-a"
+    (root / "runs" / "linked").symlink_to(other / "runs" / "run-a", target_is_directory=True)
+    (run / "run_inputs.json").write_text(json.dumps({"rerun_of": source, "form": {}}))
+    if source == "another":
+        path = run / "artifacts/time_series/ts.report.json"
+        body = json.loads(path.read_bytes())
+        body["metadata"]["source_run_id"] = "elsewhere"
+        path.write_text(json.dumps(body))
+    response = NodeOperationContextProvider(root).inspect_time_series_summary(
+        InspectTimeSeriesSummaryRequest("r1", "run-a", "model:arma_garch_1", "run-a"))
+    assert response["compare"] is None
+    assert response["lineage"]["source_run_id"] is None
+    assert not response["time_series_summary"]["available"], "Reject conflicting, self-referential and escaping comparison links."
+
+
+def test_retained_comparison_membership_stays_out_of_public_tool_evidence(tmp_path):
+    import json
+    from workbench.agent.context_tools import InspectTimeSeriesSummaryRequest, NodeOperationContextProvider
+
+    _seed_time_series_run(tmp_path, origins=250)
+    run = tmp_path / "runs" / "run-a"
+    source = run.rename(run.with_name("baseline"))
+    _seed_time_series_run(tmp_path, origins=250)
+    for folder, parent in [(source, None), (run, source.name)]:
+        for path in (folder / "artifacts/time_series").glob("*.json"):
+            body = json.loads(path.read_bytes())
+            body["metadata"].update(run_id=folder.name, source_run_id=parent)
+            if path.stem == "ts.arma_vs_garch_comparison":
+                body["payload"]["runtime_seconds"] = {"arma_garch": 0.7 if parent else 0.5}
+            if path.stem == "ts.forecast_metrics":
+                body["payload"].update(residuals=["SENSITIVE"] if parent else [1.0], rmse=1.0 if parent else 2.0)
+            if path.stem == "ts.final_model":
+                body["payload"]["validation_fit"]["conditional_series"] = {"residual": [22.1 if parent else 9.2] * 250}
+            path.write_text(json.dumps(body))
+    (run / "run_inputs.json").write_text(json.dumps({"rerun_of": source.name, "form": {}}))
+    response = NodeOperationContextProvider(tmp_path).inspect_time_series_summary(
+        InspectTimeSeriesSummaryRequest("r1", "run-a", "model:arma_garch_1", "run-a"))
+    assert response["compare"]["compare_status"] == "complete"
+    assert response["compare"]["source_run_id"] == source.name
+    encoded = json.dumps(response, ensure_ascii=False)
+    assert "source-row:" not in encoded, "Use the public comparison projection for both endpoints."
+    assert "SENSITIVE" not in encoded, "Keep row data out of metrics and the comparison."
+    assert response["time_series_summary"]["forecast_metrics"]["rmse"] == 1.0
+    assert response["compare"]["presentation"]["source_forecast_metrics"] == {"rmse": 2.0}
+    assert "model" in response["compare"]["changed_results"]
+    assert "arma_vs_garch" not in response["compare"]["changed_results"], "Keep elapsed time separate from findings."
+    assert '"residual"' not in encoded, "Retain the model comparison but never send a conditional series."
+    assert len(encoded) <= 12288
 
 
 def test_the_inspect_tool_response_fits_its_budget_not_just_the_view(

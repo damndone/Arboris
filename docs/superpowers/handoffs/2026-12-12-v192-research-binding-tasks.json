@@ -1,0 +1,224 @@
+{
+ "handoff_id": "2026-12-12-v192-research-binding",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-research-binding.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "K1",
+   "lane": "K1",
+   "priority": "P0",
+   "title": "Repair explicit frame and design bindings across plan and proposal boundaries",
+   "allowed_paths": [
+    "backend/workbench/agent/orchestration_tools.py",
+    "backend/workbench/agent/validation_followups.py",
+    "backend/workbench/agent/operations.py",
+    "backend/workbench/agent/plan_binding.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "backend/workbench/agent/toolsets.py",
+    "backend/workbench/agent/request_projection.py",
+    "backend/workbench/agent/prefetch_design.py",
+    "backend/workbench/agent/completion_targets.py",
+    "backend/workbench/agent/context_tools_support/workflow_results.py",
+    "backend/workbench/agent/operation_outcome.py",
+    "backend/workbench/research*.py",
+    "backend/workbench/agent/workflow_contract_parts/*.py",
+    "tests/test_v192_agent_validation_followups.py",
+    "tests/test_research*.py",
+    "tests/test_agent_plan_preflight.py",
+    "tests/test_v192_agent_prefetch.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 50287276 HEAD -- 'backend/workbench/agent/orchestration_tools.py' 'backend/workbench/agent/validation_followups.py' 'backend/workbench/agent/operations.py' 'backend/workbench/agent/plan_binding.py' 'backend/workbench/agent/plan_preflight.py' 'backend/workbench/agent/toolsets.py' 'backend/workbench/agent/request_projection.py' 'backend/workbench/agent/prefetch_design.py' 'backend/workbench/agent/completion_targets.py' 'backend/workbench/agent/context_tools_support/workflow_results.py' 'backend/workbench/agent/operation_outcome.py' 'backend/workbench/research*.py' 'backend/workbench/agent/workflow_contract_parts/*.py' 'tests/test_v192_agent_validation_followups.py' 'tests/test_research*.py' 'tests/test_agent_plan_preflight.py' 'tests/test_v192_agent_prefetch.py' && test -s tests/test_v192_agent_validation_followups.py"
+    }
+   ]
+  },
+  {
+   "id": "K2",
+   "lane": "K2",
+   "priority": "P0",
+   "title": "Improve causal evidence and declared panel assignment checks without choosing assumptions",
+   "allowed_paths": [
+    "backend/workbench/agent/causal*.py",
+    "backend/workbench/agent/p7_*.py",
+    "backend/workbench/agent/p7_pack_adapters/*.py",
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/agent/analysis_integrity.py",
+    "backend/workbench/agent/operation_outcome.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "backend/workbench/research*.py",
+    "backend/workbench/engine/packs/synthetic_control/*.py",
+    "backend/workbench/*causal*.py",
+    "backend/workbench/engine/*causal*.py",
+    "backend/workbench/agent/context_tools_support/*.py",
+    "backend/workbench/egress.py",
+    "backend/workbench/agent/prefetch_design.py",
+    "backend/workbench/agent/request_projection.py",
+    "tests/test_*causal*.py",
+    "tests/test_*synthetic*.py",
+    "tests/test_p7*.py",
+    "tests/test_research*.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 50287276 HEAD -- 'backend/workbench/agent/causal*.py' 'backend/workbench/agent/p7_*.py' 'backend/workbench/agent/p7_pack_adapters/*.py' 'backend/workbench/agent/protocol.py' 'backend/workbench/agent/analysis_integrity.py' 'backend/workbench/agent/operation_outcome.py' 'backend/workbench/agent/plan_preflight.py' 'backend/workbench/research*.py' 'backend/workbench/engine/packs/synthetic_control/*.py' 'backend/workbench/*causal*.py' 'backend/workbench/engine/*causal*.py' 'backend/workbench/agent/context_tools_support/*.py' 'backend/workbench/egress.py' 'backend/workbench/agent/prefetch_design.py' 'backend/workbench/agent/request_projection.py' 'tests/test_*causal*.py' 'tests/test_*synthetic*.py' 'tests/test_p7*.py' 'tests/test_research*.py' && test -s tests/test_statistical_causal_direction.py"
+    }
+   ]
+  },
+  {
+   "id": "K3",
+   "lane": "K3",
+   "priority": "P0",
+   "title": "Stabilize scoped tool publications and preserve current permissions and recovery",
+   "allowed_paths": [
+    "backend/workbench/agent/progressive.py",
+    "backend/workbench/agent/turn_journal.py",
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/agent/core_parts/*.py",
+    "backend/workbench/agent/tool_batches.py",
+    "backend/workbench/agent/context.py",
+    "backend/workbench/agent/request*.py",
+    "backend/workbench/agent/model.py",
+    "backend/workbench/agent/toolsets.py",
+    "backend/workbench/agent/prefetch_design.py",
+    "backend/workbench/llm/client.py",
+    "backend/workbench/egress.py",
+    "tests/test_progressive_disclosure.py",
+    "tests/test_v192_agent_request_projection.py",
+    "tests/test_research*.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 50287276 HEAD -- 'backend/workbench/agent/progressive.py' 'backend/workbench/agent/turn_journal.py' 'backend/workbench/agent/protocol.py' 'backend/workbench/agent/core_parts/*.py' 'backend/workbench/agent/tool_batches.py' 'backend/workbench/agent/context.py' 'backend/workbench/agent/request*.py' 'backend/workbench/agent/model.py' 'backend/workbench/agent/toolsets.py' 'backend/workbench/agent/prefetch_design.py' 'backend/workbench/llm/client.py' 'backend/workbench/egress.py' 'tests/test_progressive_disclosure.py' 'tests/test_v192_agent_request_projection.py' 'tests/test_research*.py' 'scripts/lint_rules.py' 'tests/test_lint_rules.py' && test -s tests/test_progressive_disclosure.py"
+    }
+   ]
+  },
+  {
+   "id": "K4",
+   "lane": "K4",
+   "priority": "P0",
+   "title": "Verify matched request prefixes and targeted correction through registered diagnostics",
+   "allowed_paths": [
+    "scripts/agent_eval/focused_diagnostics.py",
+    "scripts/agent_eval/prefix_stability.py",
+    "scripts/agent_eval/recorder.py",
+    "tests/test_agent_eval_focused_diagnostics.py",
+    "tests/test_agent_eval_prefix_stability.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 50287276 HEAD -- 'scripts/agent_eval/focused_diagnostics.py' 'scripts/agent_eval/prefix_stability.py' 'scripts/agent_eval/recorder.py' 'tests/test_agent_eval_focused_diagnostics.py' 'tests/test_agent_eval_prefix_stability.py' && test -s tests/test_agent_eval_focused_diagnostics.py"
+    }
+   ]
+  },
+  {
+   "id": "K5",
+   "lane": "K5",
+   "priority": "P0",
+   "title": "Record results, score boundaries, open gaps and storage",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-research-binding.md"
+   ],
+   "depends_on": [
+    "K1",
+    "K2",
+    "K3",
+    "K4"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 50287276 HEAD -- 'docs/superpowers/evaluations/2026-12-12-v192-research-binding.md' && test -s docs/superpowers/evaluations/2026-12-12-v192-research-binding.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "K1": {
+   "status": "done",
+   "commits": [
+    "42bdff55",
+    "581f1f07",
+    "8754fe1f",
+    "dfa09538"
+   ],
+   "test_changes": []
+  },
+  "K2": {
+   "status": "done",
+   "commits": [
+    "4973fa5e",
+    "b74db7b9",
+    "d44e2743"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_statistical_causal_direction.py",
+     "reason": "Preserve the full graph assertion as graph_context and independently check the controls used by the fitted predecessor regression."
+    }
+   ]
+  },
+  "K3": {
+   "status": "done",
+   "commits": [
+    "27b5ae5c",
+    "ebba04f3",
+    "1ee2bd5f"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Verify identical wire tool definitions, all step IDs in the typed enum, enforced scoped forms, all reader fallbacks and workflow constraints at activation."
+    }
+   ]
+  },
+  "K4": {
+   "status": "done",
+   "commits": [
+    "a273f9e2",
+    "5c8ac957"
+   ],
+   "test_changes": []
+  },
+  "K5": {
+   "status": "done",
+   "commits": [
+    "b6c3320e"
+   ]
+  }
+ },
+ "baseline": "50287276a2e892ccc3e856ebaf28c5a13fc91d60"
+}

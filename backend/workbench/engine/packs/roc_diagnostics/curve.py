@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from workbench.contracts.model.roc_diagnostics import make_result_envelope
+from workbench.data_v2 import binary_score_ranks
 
 from .common import (
     _DEFAULT_MAX_THRESHOLDS,
@@ -21,8 +22,8 @@ from .common import (
 )
 
 
-def _rank_auc(y_binary: np.ndarray, scores: np.ndarray) -> float:
-    """Compute the Mann-Whitney probability with average ranks for ties."""
+def _reference_rank_sum(positive: np.ndarray, scores: np.ndarray) -> float:
+    """Keep the original NumPy reduction for large samples and unbuilt installations."""
 
     order = np.argsort(scores, kind="mergesort")
     sorted_scores = scores[order]
@@ -35,24 +36,19 @@ def _rank_auc(y_binary: np.ndarray, scores: np.ndarray) -> float:
         average_rank = (start + 1 + end) / 2.0
         ranks[order[start:end]] = average_rank
         start = end
-    positive_count = int(y_binary.sum())
-    negative_count = int(y_binary.size - positive_count)
-    rank_sum = float(ranks[y_binary == 1].sum())
-    auc = (rank_sum - positive_count * (positive_count + 1) / 2.0) / (
-        positive_count * negative_count
-    )
-    return float(min(1.0, max(0.0, auc)))
+    return float(ranks[positive].sum())
 
 
 def _threshold_values(
     scores: np.ndarray, threshold_policy: str, quantile_grid_size: int
-) -> list[float]:
+) -> np.ndarray:
     if threshold_policy == "unique_scores":
-        values = np.unique(scores)
-    else:
-        quantiles = np.linspace(0.0, 1.0, quantile_grid_size)
-        values = np.unique(np.quantile(scores, quantiles, method="linear"))
-    return [float(value) for value in sorted(values.tolist(), reverse=True)]
+        return np.unique(scores)[::-1]
+    quantiles = np.linspace(0.0, 1.0, quantile_grid_size)
+    values = np.unique(np.quantile(scores, quantiles, method="linear"))
+    if not np.isfinite(values).all():
+        return np.asarray(sorted(values.tolist(), reverse=True))
+    return values[::-1]
 
 
 def _rate(numerator: int, denominator: int) -> float | None:
@@ -62,25 +58,14 @@ def _rate(numerator: int, denominator: int) -> float | None:
 
 
 def _threshold_point(
-    y_binary: np.ndarray,
-    scores: np.ndarray,
-    *,
     threshold: float | None,
     threshold_role: str,
+    positives: int,
+    negatives: int,
+    tp: int,
+    fp: int,
 ) -> dict[str, Any]:
-    if threshold_role == "above_max":
-        predicted_positive = np.zeros(scores.size, dtype=bool)
-    elif threshold_role == "below_min":
-        predicted_positive = np.ones(scores.size, dtype=bool)
-    else:
-        predicted_positive = scores >= float(threshold)
-
-    positive = y_binary == 1
-    negative = ~positive
-    tp = int(np.sum(predicted_positive & positive))
-    fp = int(np.sum(predicted_positive & negative))
-    tn = int(np.sum(~predicted_positive & negative))
-    fn = int(np.sum(~predicted_positive & positive))
+    tn, fn = negatives - fp, positives - tp
     sensitivity = _rate(tp, tp + fn)
     specificity = _rate(tn, tn + fp)
     ppv = _rate(tp, tp + fp)
@@ -167,31 +152,20 @@ def run_roc_curve(
             "threshold evidence exceeds max_thresholds",
         )
 
-    threshold_evidence = [
-        _threshold_point(
-            prepared.y_binary,
-            prepared.scores,
-            threshold=None,
-            threshold_role="above_max",
-        )
-    ]
-    threshold_evidence.extend(
-        _threshold_point(
-            prepared.y_binary,
-            prepared.scores,
-            threshold=value,
-            threshold_role="score",
-        )
-        for value in values
-    )
-    threshold_evidence.append(
-        _threshold_point(
-            prepared.y_binary,
-            prepared.scores,
-            threshold=None,
-            threshold_role="below_min",
-        )
-    )
+    positive = prepared.y_binary == 1
+    positives = int(np.count_nonzero(positive))
+    negatives = len(positive) - positives
+    ranking = binary_score_ranks(prepared.scores, positive, values)
+    threshold_evidence = [_threshold_point(None, "above_max", positives, negatives, 0, 0)]
+    for index, value in enumerate(values):
+        if ranking is None:
+            predicted = prepared.scores >= value
+            tp = int(np.count_nonzero(predicted & positive))
+            fp = int(np.count_nonzero(predicted)) - tp
+        else:
+            tp, fp = map(int, ranking[1][index])
+        threshold_evidence.append(_threshold_point(float(value), "score", positives, negatives, tp, fp))
+    threshold_evidence.append(_threshold_point(None, "below_min", positives, negatives, positives, negatives))
 
     roc_points = [
         {
@@ -221,7 +195,9 @@ def run_roc_curve(
         constraint_policy=constraint_policy,
         cost_policy=cost_policy,
     )
-    exact_auc = _rank_auc(prepared.y_binary, prepared.scores)
+    rank_sum = ranking[0] if ranking is not None else _reference_rank_sum(positive, prepared.scores)
+    auc = (rank_sum - positives * (positives + 1) / 2.0) / (positives * negatives)
+    exact_auc = float(min(1.0, max(0.0, auc)))
     sampled_roc_auc = _trapezoid_roc_auc(roc_points)
     sampled_pr_auc = _stepwise_pr_auc(pr_points)
     sampled_area_semantics = (
@@ -244,8 +220,8 @@ def run_roc_curve(
         "positive_label": prepared.positive_label,
         "negative_label": prepared.negative_label,
         "n_observations": int(prepared.y_binary.size),
-        "n_positive": int(prepared.y_binary.sum()),
-        "n_negative": int(prepared.y_binary.size - prepared.y_binary.sum()),
+        "n_positive": positives,
+        "n_negative": negatives,
         "missing_metadata": prepared.missing_metadata,
         "threshold_policy": {
             "name": threshold_policy,

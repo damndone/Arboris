@@ -5,8 +5,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import pandas as pd
 import pytest
+from workbench.artifacts import sha256_file
 from workbench.contracts.common.envelope import thaw_json
 from workbench.econometrics.runner import run_ols
 from workbench.postestimation.registry import run_operation
@@ -15,6 +18,26 @@ from workbench.script_export.result_snapshot import ResultSnapshotRef,result_sna
 from test_script_export_data_oracles import fresh_directory,source,execute
 from test_script_export_render import renderer
 from test_script_export_survey_oracles import executed_oracle,FIXTURES,BACKEND
+
+
+OVERSIZE_SHA = "2b818dc07b8a40bde72f742d0d7b43dd14a118ba98d47dae563f0b9ff5b89227"
+
+
+def oversized_snapshot(path):
+    """Reuse the first retained 16 MiB + 1 space-filled fixture without sharing a writable inode."""
+    stage = path.with_suffix(".tmp")
+    for other in path.parents[2].glob("*/oracle-*/completed_result.json"):
+        if (other != path and other.is_file() and other.stat().st_size == (16 << 20) + 1
+                and other.resolve() == other and sha256_file(other) == OVERSIZE_SHA):
+            subprocess.run(["cp", "-c" if sys.platform == "darwin" else "--reflink=auto", other, stage], check=True)
+            break
+    else:
+        with stage.open("xb") as stream:
+            block = b" " * 65536
+            for _ in range(256):
+                stream.write(block)
+            stream.write(b" ")
+    stage.replace(path)
 
 
 def model_values(actual):
@@ -89,14 +112,17 @@ def test_result_asset_tampering_or_poisoned_expected_exits_nonzero(language,tamp
         saved=directory/'symlink_target.json';shutil.copyfile(path,saved)
         link=directory/'symlink.json';link.symlink_to(saved)
         refs['completed']=ResultSnapshotRef(link.name,refs['completed'].sha256)
-    elif tamper=='oversize':path.write_bytes(b' '*((16*1024*1024)+1))
+    elif tamper=='oversize':oversized_snapshot(path)
     elif tamper in {'expected','post_expected'}:
         index=0 if tamper=='expected' else 1;step=plan.steps[index];expected=thaw_json(step.expected)
         if index==0:expected['coefficients']['x1']=99.
         else:expected['statistics']['test']['value']=99.
         steps=list(plan.steps);steps[index]=replace(step,expected=expected);plan=replace(plan,steps=tuple(steps))
     if tamper in {'identity','duplicates','schema','oversize'}:
-        refs['completed']=replace(refs['completed'],sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        digest = sha256_file(path)
+        if tamper == 'oversize':
+            assert digest == OVERSIZE_SHA
+        refs['completed'] = replace(refs['completed'], sha256=digest)
     monkeypatch.setenv('PYTHONPATH',str(BACKEND))
     exported=renderer()(plan,language,result_snapshots=refs)
     code,output=execute(exported,directory,plan)

@@ -9,16 +9,21 @@ Extracted verbatim from ``api.py`` in v1.6.10 (D1 decomposition, Phase 2).
 """
 from __future__ import annotations
 
-import os
+import math
 import re
 from collections.abc import Mapping
 from pathlib import Path
 
 from ..artifacts import read_json
+from ..contracts.model.result_versions import VERSIONS_KEY, ResultVersions
 from ..domain import GuardrailIssue, Severity
 from ..estimation_engine import engine_provenance
+from ..research_contracts import same_request
 from ..term_parser import is_q_quoted_dummy, parse_term
-from .lmm_result_adapter import read_lmm_public_results
+from .lmm_result_adapter import VersionedResultReadError, read_lmm_public_results
+from .pinned_run_directory import PinnedRunError
+from .server_run_artifacts import read_completion_dataset_source, read_model_sources
+from .research_history import ResearchProducts, registered_workflow_source
 
 
 _OLS_RESULT_CONTRACT_RE = re.compile(r"^ols_result_contract_v(\d+)$")
@@ -75,20 +80,77 @@ def read_coefficient_by_result_id(
     return None
 
 
+class ModelEvidence(dict):
+    """A bounded model plus its issuing source. The identity is never a field of the result."""
+
+    __slots__ = ("owner", "registered_sha256")
+
+    def __init__(self, result, run_root, digest):
+        super().__init__(result)
+        self.owner = (run_root, result["model_id"])
+        self.registered_sha256 = digest
+
+
 def read_model_results(run_root: Path) -> list[dict]:
-    model_dir = run_root / "model_results"
-    results: list[dict] = []
-    if model_dir.is_dir():
-        for path in sorted(model_dir.glob("*.json")):
-            data = read_json(path)
-            if isinstance(data, dict) and isinstance(data.get("coefficients"), dict):
-                results.append(data)
-    # ``exists()`` follows links and returns False for a dangling index
-    # symlink.  A lexical entry is an untrusted versioned-result boundary and
-    # must reach the pinned reader, which rejects it fail-closed.
-    if os.path.lexists(run_root / "artifacts_index.json"):
-        results.extend(read_lmm_public_results(run_root))
+    """Inspect historical files, including pre-version migrations, without issuing evidence."""
+    return _models(run_root, include_sample_rows=True, for_evidence=False)
+
+
+def read_verified_model_results(run_root: Path, *, include_sample_rows: bool = True) -> list[dict]:
+    """Verify indexed files for presentation, reuse and calculation. Unindexed models receive no binding."""
+    return _models(run_root, include_sample_rows=include_sample_rows, for_evidence=True)
+
+
+def _models(run_root, *, include_sample_rows, for_evidence):
+    try:
+        sources, versioned = read_model_sources(run_root, include_sample_rows=include_sample_rows, for_evidence=for_evidence)
+    except (PinnedRunError, OSError, ValueError, RecursionError) as exc:
+        code = exc.code if isinstance(exc, PinnedRunError) else "MODEL_RESULT_SOURCE_INVALID"
+        raise VersionedResultReadError(code, None) from None
+    results = [data if include_sample_rows else ModelEvidence(data, run_root, digest) for data, digest in sources]
+    companion = {}
+    if any(VERSIONS_KEY not in result for result in results) and (run_root / "run_inputs.json").is_file():
+        companion = read_json(run_root / "run_inputs.json").get(VERSIONS_KEY, {})
+        if not isinstance(companion, dict):
+            raise ValueError("RESULT_VERSIONS_INVALID: model receipts must be an object.")
+    for result in results:
+        versions = result.get(VERSIONS_KEY, companion.get(result.get("model_id")))
+        if versions is not None:
+            result.update(ResultVersions.for_result(versions, result).as_dict())
+    if versioned:
+        packets = read_lmm_public_results(run_root)
+        ids = {result["model_id"] for result in results}
+        if any(packet["model_id"] in ids for packet in packets):
+            raise VersionedResultReadError("MODEL_RESULT_ID_AMBIGUOUS", None)
+        results.extend(packets)
     return results
+
+
+def registered_fit_settings(run_root: Path, model_ids):
+    """Read only requested model receipts from one generation of the index."""
+    from ..report_view_model import fit_settings
+    from .server_run_artifacts import RegisteredRunArtifacts
+
+    try:
+        index = RegisteredRunArtifacts(run_root)
+    except (PinnedRunError, OSError, ValueError, TypeError, RecursionError):
+        return {}
+    result = {}
+    for key in model_ids:
+        try:
+            if not index.model_registration(key):
+                continue
+            artifact = index.verified(key)
+            if (artifact and artifact.artifact_type in {"model_result", "model_result_packet"}
+                    and artifact.payload and artifact.payload.get("model_id") == key
+                    and artifact.payload.get("run_id", run_root.name) == run_root.name):
+                result[key] = artifact.sha256, fit_settings(artifact.payload)
+        except (PinnedRunError, OSError, ValueError, TypeError, RecursionError):
+            continue
+    try:
+        return result if index.current() else {}
+    except OSError:
+        return {}
 
 
 def read_model_coefficient_view(run_root: Path, results: list[dict]) -> dict | None:
@@ -107,7 +169,7 @@ def read_model_coefficient_view(run_root: Path, results: list[dict]) -> dict | N
 def _model_results(run_root: Path) -> list[dict]:
     """Compatibility wrapper for the existing HTTP route import."""
 
-    results = read_model_results(run_root)
+    results = read_verified_model_results(run_root)
     # Keep the existing full selection available to API readers. UI/context
     # consumers use the additive bounded receipt, only for opted-in results.
     return [
@@ -176,3 +238,295 @@ def _auto_dummy_coded_issue(column: str) -> dict:
         variables=[column],
         template_key="categorical_auto_dummy",
     ).to_dict()
+
+
+def _numeric(value):
+    return type(value) in (float, int) and math.isfinite(value)
+
+
+def valid_marginal_effects(spec, result):
+    """Require a complete effect row for every requested term on the declared scale."""
+    effects = result.get("effects")
+    variables = spec.get("variables")
+    level = result.get("level")
+    distribution, df = result.get("distribution"), result.get("df")
+    if (not isinstance(effects, list) or not effects or not isinstance(variables, list)
+            or len(variables) != len(effects) or not all(isinstance(v, str) and v for v in variables)
+            or len(set(variables)) != len(variables)
+            or result.get("at") not in ("average", "means") or result["at"] != spec.get("at", "average")
+            or result.get("scale") != "response" or not _numeric(level) or not 0 < level < 1
+            or level != spec.get("level", 0.95) or distribution not in ("t", "z")
+            or (distribution == "t" and (not _numeric(df) or df <= 0)) or (distribution == "z" and df is not None)):
+        return False
+    for field, row in zip(variables, effects):
+        if not isinstance(row, dict) or row.get("variable") != field:
+            return False
+        interval = row.get("ci")
+        if (not _numeric(row.get("estimate")) or not _numeric(row.get("std_error")) or row["std_error"] < 0
+                or not isinstance(interval, list) or len(interval) != 2 or not all(map(_numeric, interval))
+                or not interval[0] <= row["estimate"] <= interval[1]):
+            return False
+        if row["std_error"] == 0 and row.get("statistic") is None and row.get("p_value") is None:
+            continue
+        if not _numeric(row.get("statistic")) or not _numeric(row.get("p_value")) or not 0 <= row["p_value"] <= 1:
+            return False
+    return True
+
+
+def _cells(registry, source, design, states):
+    cells, refs = [], []
+    for period in ("pre", "post"):
+        state = states[period]
+        ref = {"run_id": source["run_id"], "artifact_id": f"statistical_exploration_{str(state['result_fingerprint'])[:24]}"}
+        artifact = registry.small_json(ref, "statistical_exploration")
+        if (ref["artifact_id"] not in state["artifact_ids"] or not artifact or
+                artifact.artifact_type != "statistical_exploration"):
+            return None
+        data = artifact.payload
+        spec, result = data["spec"], data["result"]
+        if (data["fingerprint"] != state["result_fingerprint"] or spec["operation"] != "summarize"
+                or data["source_sha256"] != source["sha256"] or data["source_artifact_id"] != source["artifact_id"]
+                or spec["selected_columns"] != [design["outcome"]]
+                or spec["filters"] != [{"column": design["period"], "operator": "eq", "value": design[period]}]
+                or spec["options"] != {"group_by": design["group"], "group_values": [design["control"], design["treated"]]}
+                or len(result["groups"]) != 2):
+            return None
+        groups = {group["value"]: group["variables"][design["outcome"]] for group in result["groups"]}
+        for role in ("control", "treated"):
+            value = groups[design[role]]
+            if not _numeric(value["mean"]) or type(value["obs"]) is not int or value["obs"] <= 0:
+                return None
+            cells.append({"period": period, "group": role, "mean": value["mean"], "n": value["obs"]})
+        refs.append({**ref, "sha256": artifact.sha256})
+    return cells, refs
+
+
+def _branch_model(registry, source, record, step, state, outcome, predictors, *, derived=None):
+    from ..contracts.model.inference_kernel import validate_inference_kernel
+
+    if step["operation_id"] != "model.genesis" or len(state["model_branches"]) != 1:
+        return None
+    branch = state["model_branches"][0]
+    model_id, run_id = branch["model_id"], branch["run_id"]
+    spec = {"model_family": "ols", "branches": [
+        {"branch_id": branch["branch_id"], "outcome": outcome, "predictors": predictors}]}
+    if derived is not None and "source" in step["spec"]:
+        spec["source"] = {"from_step": "did_interaction", "output": "produced_dataset"}
+    if (not same_request(step["spec"], spec)
+            or branch["branch_spec"] != {"model_family": "ols", "outcome": outcome, "predictors": predictors,
+                                         "covariance": "unadjusted", "categorical": [], "polynomials": []}
+            or f"{run_id}:{model_id}" not in state["artifact_ids"] or model_id not in branch["artifact_ids"]):
+        return None
+    model = registry.entry(run_id, model_id)
+    kernel_ref = {"run_id": run_id, "artifact_id": "inference_kernel_" + model_id}
+    kernel = registry.small_json(kernel_ref, "inference_kernel")
+    if (model["artifact_type"] != "model_result" or not kernel or kernel.inputs != (model_id,)
+            or kernel.sha256 != branch["inference_kernel_sha256"] or kernel.payload["model_id"] != model_id):
+        return None
+    validate_inference_kernel(kernel.payload)
+    terms = kernel.payload["param_names"]
+    if (kernel.payload["model_type"] != "ols" or terms != ["Intercept", *predictors]
+            or kernel.payload["weights"] != "none" or not all(_numeric(v) for v in kernel.payload["params"])):
+        return None
+    run = registry.runs / run_id
+    lineage = read_completion_dataset_source(run, include_contract=True)
+    if not lineage:
+        return None
+    expected = derived or source
+    if lineage["source"] != {"run_id": expected["run_id"], "artifact_id": expected["artifact_id"],
+                             "sha256": expected["content_sha256"] if derived else expected["sha256"]}:
+        return None
+    cleaned, = model["inputs"]
+    clean = registry.entry(run_id, cleaned)
+    raw_id, = clean["inputs"]
+    raw = registry.entry(run_id, raw_id)
+    facts = lineage["contract_summary"]
+    if (clean["artifact_type"] != "processed_data" or raw["artifact_type"] != "raw_data"
+            or raw["sha256"] != lineage["upload_sha256"] or facts["model_type"] != "ols"
+            or facts["y"] != outcome or facts["x"] != predictors or facts["covariance"] != "unadjusted"):
+        return None
+    return ({"run_id": run_id, "artifact_id": model_id, "sha256": model["sha256"]},
+            {**kernel_ref, "sha256": kernel.sha256}, kernel.payload["params"][-1], kernel.payload["nobs"])
+
+
+def _design_inputs(registry, source, design, steps, states, *, descriptive=False):
+    parent = None
+    cell_source = source
+    used = {"pre", "post", "fit", "did_interaction"}
+    if "complete_sample" in steps:
+        parent = "complete_sample"
+        used.add(parent)
+        columns = [design[k] for k in ("outcome", "group", "period")]
+        step = steps[parent]
+        if step["operation_id"] != "data.subset" or step["spec"] != {
+                "columns": columns, "filters": [{"column": col, "op": "not_missing"} for col in columns]}:
+            return None
+        child = states[parent]["produced_dataset"]
+        cell_source = {k: child[k] for k in ("run_id", "artifact_id", "node_ref")}
+        cell_source["sha256"] = child["content_sha256"]
+        item = registry.entry(cell_source["run_id"], cell_source["artifact_id"])
+        if item["sha256"] != cell_source["sha256"] or item["inputs"] != [source["artifact_id"]]:
+            return None
+    for name in ("pre", "post"):
+        if steps[name]["operation_id"] != "statistical.explore" or steps[name].get("depends_on", []) != ([parent] if parent else []):
+            return None
+    if descriptive:
+        if set(steps) != used - {"fit", "did_interaction"}:
+            return None
+        return cell_source, []
+    current = cell_source["artifact_id"]
+    predictors = []
+    for col, levels, name in ((design["group"], [design["control"], design["treated"]], "did_treated"),
+                              (design["period"], [design["pre"], design["post"]], "did_post")):
+        if name in steps:
+            step = steps[name]
+            spec = step["spec"]
+            mapping = {str(int(v) if isinstance(v, float) and v.is_integer() else v): i for i, v in enumerate(levels)}
+            if (step["operation_id"] != "data.feature_recipe" or spec["recipe_operation_id"] != "recode"
+                    or spec["inputs"] != [col] or spec["parameters"] != {"input": col, "mapping": mapping}
+                    or step.get("depends_on", []) != ([parent] if parent else [])):
+                return None
+            produced = states[name]["produced_dataset"]
+            item = registry.entry(source["run_id"], produced["artifact_id"])
+            if item["inputs"] != [current] or item["sha256"] != produced["content_sha256"]:
+                return None
+            current = produced["artifact_id"]
+            used.add(name)
+            parent = name
+            col = spec["output"]
+        elif levels != [0, 1]:
+            return None
+        predictors.append(col)
+    interaction = steps["did_interaction"]
+    spec = interaction["spec"]
+    if (used != set(steps) or interaction["operation_id"] != "data.feature_recipe"
+            or spec["recipe_operation_id"] != "interaction" or spec["inputs"] != predictors
+            or spec["parameters"] != {"left": predictors[0], "right": predictors[1]}
+            or interaction.get("depends_on", []) != ([parent] if parent else [])
+            or steps["fit"]["depends_on"] != ["did_interaction"]):
+        return None
+    result = states["did_interaction"]["produced_dataset"]
+    item = registry.entry(source["run_id"], result["artifact_id"])
+    if item["inputs"] != [current] or item["sha256"] != result["content_sha256"]:
+        return None
+    return cell_source, [*predictors, spec["output"]]
+
+
+def verified_fit(registry, source, record, states, *, outcome=None, term=None, design=None):
+    """Bind the declared single term or four-cell contrast to the persisted fit and source."""
+    steps = {s["step_id"]: s for s in record.changes["steps"]}
+    if (len(steps) != len(record.changes["steps"]) or set(steps) != set(states)
+            or any(s["status"] != "completed" or s.get("error") for s in states.values())):
+        return None
+    cells, refs = [], []
+    if design is None:
+        if len(steps) != 1 or not outcome or not term:
+            return None
+        step_id = next(iter(steps))
+        kind = steps[step_id]["spec"].get("model_family")
+        fitted = _branch_model(registry, source, record, steps[step_id], states[step_id], outcome, [term])
+    else:
+        if not design or outcome is not None or term is not None:
+            return None
+        kind = design["id"]
+        bound = _design_inputs(registry, source, design, steps, states)
+        if not bound:
+            return None
+        cell_source, predictors = bound
+        term = predictors[-1]
+        fitted = _branch_model(registry, source, record, steps["fit"], states["fit"], design["outcome"],
+                               predictors, derived=states["did_interaction"]["produced_dataset"])
+        summaries = _cells(registry, cell_source, design, states)
+        if not summaries:
+            return None
+        cells, refs = summaries
+    if not fitted:
+        return None
+    ref, kernel_ref, estimate, nobs = fitted
+    if not _numeric(estimate):
+        return None
+    if cells:
+        c0, t0, c1, t1 = (cell["mean"] for cell in cells)
+        if (nobs != sum(cell["n"] for cell in cells)
+                or not math.isclose(estimate, (t1 - t0) - (c1 - c0), abs_tol=1e-10, rel_tol=1e-10)):
+            return None
+    evidence = {"kind": kind, "estimate": estimate, "term": term, "source": source, "model": ref, "kernel": kernel_ref,
+                "operation_record_id": record.record_id}
+    if cells:
+        evidence.update(cells=cells, cell_sources=refs, roles=design)
+    return evidence
+
+
+def single_capability_result(root, record, step, *, pack_family=None):
+    """Return a registered result only for the specified one-step research workflow."""
+    source = {**record.target, "sha256": record.preconditions["source_artifact_fingerprint"]}
+    workflow = record.outputs["workflow_state"]
+    key = step["step_id"]
+    state = workflow["steps"][key]
+    saved, = record.changes["steps"]
+    declared = {"depends_on": [], "expected_artifacts": [], **step}
+    if (not same_request({"depends_on": [], "expected_artifacts": [], **saved}, declared)
+            or list(workflow["steps"]) != [key]
+            or state["status"] != "completed" or state["result_fingerprint"] != state["fingerprint"]
+            or workflow["workflow_id"] != record.outputs["workflow_id"]
+            or registered_workflow_source(root, record.target).view() != source):
+        raise ValueError("unverified workflow step")
+    artifact_id, = state["artifact_ids"]
+    ref = {"run_id": source["run_id"], "artifact_id": artifact_id}
+    kind = "p7_analysis" if pack_family else "workflow_capability_result"
+    artifact = ResearchProducts(root).small_json(ref, kind)
+    operation = step["operation_id"]
+    expected = dict(source, workflow_id=workflow["workflow_id"], workflow_step_id=key,
+                    workflow_step_fingerprint=state["fingerprint"], operation_id=operation)
+    if pack_family:
+        expected["pack_family"] = pack_family
+    if (not artifact or artifact.payload["source"] != expected
+            or artifact.payload["result"]["operation_id"] != operation):
+        raise ValueError("unverified capability result")
+    if pack_family:
+        if artifact.payload.get("schema_version") != "workbench.workflow.p7-pack/v1":
+            raise ValueError("unverified pack schema")
+    elif not same_request(artifact.payload["request"], dict(step["spec"], operation_id=operation)):
+        raise ValueError("unverified capability request")
+    return artifact.payload["result"], f"{source['run_id']}:{artifact_id}"
+
+
+def two_period_results(root, record, design):
+    """Publish statistics from the confirmed step receipts and their registered artifacts."""
+    registry = ResearchProducts(root)
+    states = record.outputs["workflow_state"]["steps"]
+    source = {**record.target, "sha256": record.preconditions["source_artifact_fingerprint"]}
+    if registered_workflow_source(root, record.target).view() != source:
+        raise ValueError("unverified source")
+    fitted = None
+    if "fit" in states:
+        fitted = verified_fit(registry, source, record, states, design=design)
+        if not fitted:
+            raise ValueError("unverified interaction")
+        cells, refs = fitted["cells"], fitted["cell_sources"]
+    else:
+        steps = {step["step_id"]: step for step in record.changes["steps"]}
+        cell_source, _ = _design_inputs(registry, source, design, steps, states, descriptive=True)
+        cells, refs = _cells(registry, cell_source, design, states)
+    results = []
+
+    def add(label, value, sources):
+        if not math.isfinite(value):
+            raise ValueError("non-finite result")
+        results.append({"label": label, "value": value,
+                        "refs": [f"{ref['run_id']}:{ref['artifact_id']}" for ref in sources]})
+
+    for cell, ref in zip(cells, (refs[0], refs[0], refs[1], refs[1]), strict=True):
+        add(f"{cell['group'].title()} {cell['period']} mean (n={cell['n']})", cell["mean"], [ref])
+    c0, t0, c1, t1 = (cell["mean"] for cell in cells)
+    add("Treated change", t1 - t0, refs)
+    add("Control change", c1 - c0, refs)
+    add("Difference in differences", (t1 - t0) - (c1 - c0), refs)
+    if fitted:
+        add("OLS interaction", fitted["estimate"], [fitted["model"], fitted["kernel"]])
+        kernel = registry.small_json(fitted["kernel"], "inference_kernel").payload
+        if kernel["vcov"] is not None:
+            add("Unadjusted standard error", math.sqrt(kernel["vcov"][-1][-1]), [fitted["kernel"]])
+        else:
+            results.append({"label": "Standard error", "value": "No covariance matrix was recorded.", "refs": []})
+    return results, min(cell["n"] for cell in cells), fitted is not None

@@ -7,9 +7,17 @@ import pytest
 
 from tests.test_agent_completion_time_series import series, products
 
+from workbench.agent.specification_curves import collect_curve
+from workbench.agent.workflow import (
+    compile_workflow,
+    WorkflowExecutionError,
+    WorkflowExecutor,
+    WorkflowStepResult,
+)
+from workbench.agent.workflow_runtime import build_workflow_step_executor
+
 
 def test_frozen_set_exists_before_the_first_workflow_step_and_cannot_be_replaced(tmp_path):
-    from workbench.agent.workflow import WorkflowExecutor, compile_workflow, WorkflowStepResult, WorkflowExecutionError
     target = {'run_id': 'source', 'artifact_id': 'data', 'node_ref': 'stage:source'}
     draft = compile_workflow(workflow_id='fixed', target=target,
         preconditions={'context_fingerprint': 'source'}, steps=[{'step_id': 'a', 'operation_id': 'report.compose', 'spec': {}}])
@@ -27,8 +35,6 @@ def test_frozen_set_exists_before_the_first_workflow_step_and_cannot_be_replaced
 
 def report_curve(project, workflow_id, term):
     from workbench.agent.report_sources import validate_plan_report_sources
-    from workbench.agent.workflow import WorkflowExecutor, compile_workflow
-    from workbench.agent.workflow_runtime import build_workflow_step_executor
     snapshot = json.loads((project / 'workbench/workflows' / f'{workflow_id}.plan.json').read_text())['draft']
     draft = compile_workflow(workflow_id='curve-report', target=snapshot['target'], preconditions=snapshot['preconditions'],
         steps=[{'step_id': 'report', 'operation_id': 'report.compose', 'spec': {
@@ -68,8 +74,6 @@ def test_native_arima_curve_retains_all_members_and_exact_values(tmp_path):
 def test_failed_and_unattempted_specifications_are_not_dropped(tmp_path):
     from tests.test_data_column_cast import _source_project
     from workbench.artifacts import register_artifact, write_json
-    from workbench.agent.workflow import WorkflowExecutor, compile_workflow, WorkflowExecutionError
-    from workbench.agent.workflow_runtime import build_workflow_step_executor
     project, run, source = _source_project(tmp_path, series())
     run_root = project / 'runs' / run
     write_json(run_root / 'artifacts_index.json', {'schema_version': 1, 'artifacts': []})
@@ -113,7 +117,6 @@ def test_curve_is_embedded_in_standalone_html_and_pdf_and_numeric_xlsx(tmp_path)
 
 
 def test_missing_term_retains_unverified_rows_without_invented_zeroes(tmp_path):
-    from workbench.agent.specification_curves import collect_curve
     project, contract, _ = products(tmp_path, series())
     curve = collect_curve(project, contract['source'], {'workflow_id': 'native-arima',
         'term': 'not_a_fitted_term', 'estimand': 'unavailable'})
@@ -122,8 +125,6 @@ def test_missing_term_retains_unverified_rows_without_invented_zeroes(tmp_path):
 
 
 def test_changed_frozen_set_cannot_be_reinterpreted_after_results(tmp_path):
-    from workbench.agent.specification_curves import collect_curve
-    from workbench.agent.workflow import WorkflowExecutionError
     project, contract, _ = products(tmp_path, series())
     path = project / 'workbench/workflows/native-arima.plan.json'
     snapshot = json.loads(path.read_text())
@@ -131,3 +132,17 @@ def test_changed_frozen_set_cannot_be_reinterpreted_after_results(tmp_path):
     path.write_text(json.dumps(snapshot))
     with pytest.raises(WorkflowExecutionError, match='changed'):
         collect_curve(project, contract['source'], {'workflow_id': 'native-arima', 'term': 'ar.L1', 'estimand': 'AR'})
+
+
+def test_a_curve_requires_the_same_step_receipt_as_workflow_recovery(tmp_path):
+    from dataclasses import replace
+    from workbench.services.workflow_state import WorkflowStateStore
+
+    project, contract, _ = products(tmp_path, series())
+    history = WorkflowStateStore(project, "native-arima")
+    state = history.current()
+    first = next(iter(state.steps))
+    changed = replace(state.steps[first], fingerprint="unrelated-fit")
+    history.append(replace(state, steps={**state.steps, first: changed}))
+    with pytest.raises(WorkflowExecutionError, match="changed"):
+        collect_curve(project, contract["source"], {"workflow_id":"native-arima", "term":"ar.L1", "estimand":"AR"})

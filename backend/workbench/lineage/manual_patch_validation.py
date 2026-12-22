@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from ..model_options import ModelOptionsError, canonicalize_model_options
+from .op_contract import control_problem
 
 
 class ManualPatchValidationError(ValueError):
@@ -76,40 +76,15 @@ def validate_manual_patch(
         field_schema = schema_by_key.get(change.field_id)
         if not field_schema or field_schema.get("editable") is False:
             raise ManualPatchValidationError("FIELD_NOT_EDITABLE")
-        if field_schema.get("kind") == "object" and not isinstance(change.new_value, dict):
-            raise ManualPatchValidationError("INVALID_FIELD_VALUE")
-        if change.field_id == "model_options":
-            try:
-                canonicalize_model_options(change.new_value)
-            except ModelOptionsError as exc:
-                raise ManualPatchValidationError(exc.code) from exc
-        current_value = current_values.get(change.field_id)
-        if normalize_for_compare(change.old_value, field_schema) != normalize_for_compare(
-            current_value, field_schema
-        ):
+        problem = control_problem(change.field_id, change.new_value, field_schema)
+        if problem:
+            code = problem[0]
+            raise ManualPatchValidationError(code if code.startswith("MODEL_OPTIONS_") else "INVALID_FIELD_VALUE")
+        previous = normalize_for_compare(change.old_value, field_schema)
+        if previous != normalize_for_compare(current_values.get(change.field_id), field_schema):
             raise ManualPatchValidationError("FIELD_VALUE_STALE")
-        if normalize_for_compare(change.old_value, field_schema) == normalize_for_compare(
-            change.new_value, field_schema
-        ):
+        if previous == normalize_for_compare(change.new_value, field_schema):
             raise ManualPatchValidationError("NOOP_PATCH")
-        if field_schema.get("options"):
-            allowed = [
-                opt.get("value") if isinstance(opt, dict) else opt
-                for opt in field_schema["options"]
-            ]
-            if field_schema.get("kind") in {"object", "json"}:
-                # Structured controls declare allowed field names, not whole-value enums.
-                valid = isinstance(change.new_value, dict) and all(
-                    key in allowed for key in change.new_value
-                )
-            elif field_schema.get("kind") in {"columns", "multiselect"} and isinstance(
-                change.new_value, list
-            ):
-                valid = all(item in allowed for item in change.new_value)
-            else:
-                valid = change.new_value in allowed
-            if not valid:
-                raise ManualPatchValidationError("INVALID_FIELD_VALUE")
         overrides[change.field_id] = change.new_value
 
     if not overrides:

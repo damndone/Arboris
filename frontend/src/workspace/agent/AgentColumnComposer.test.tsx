@@ -43,6 +43,38 @@ describe("AgentColumnComposer", () => {
     expect(screen.getByText("ols_robust (primary)")).toBeInTheDocument();
   });
 
+  test("the focus chip itself switches nodes without a second chevron or a new request", () => {
+    const choose = vi.fn();
+    Object.assign(surface, { focusPicker: { current: "a", choose, options: [{ key: "a", label: "A" }, { key: "b", label: "B" }] } });
+    try {
+      render(<AgentColumnComposer />);
+      const picker = screen.getByRole("combobox", { name: "Change Agent focus" });
+      expect(picker.parentElement).not.toHaveTextContent("⌄");
+      fireEvent.change(picker, { target: { value: "b" } });
+      expect(choose).toHaveBeenCalledWith("b");
+      expect(surface.sendPrompt).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(surface, "focusPicker");
+    }
+  });
+
+  test("an empty composer ignores the placeholder height even when the panel opens at zero width", () => {
+    const measure = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(430);
+    try {
+      const { rerender } = render(<AgentColumnComposer />);
+      const field = screen.getByRole("textbox", { name: "Ask Agent" });
+      expect(field.style.height).toBe("");
+      surface.prompt = "Several lines of text";
+      rerender(<AgentColumnComposer />);
+      expect(field.style.height).toBe("200px");
+      surface.prompt = "";
+      rerender(<AgentColumnComposer />);
+      expect(field.style.height).toBe("");
+    } finally {
+      measure.mockRestore();
+    }
+  });
+
   test("Enter sends, Shift+Enter does not, and an empty message cannot be sent", () => {
     const { rerender } = render(<AgentColumnComposer />);
     expect(screen.getByRole("button", { name: "Send to Agent" })).toBeDisabled();
@@ -89,8 +121,11 @@ describe("AgentColumnComposer", () => {
   test("while the Agent works, send becomes stop; no dead controls are shown", () => {
     surface.isSubmitting = true;
     render(<AgentColumnComposer />);
-    fireEvent.click(screen.getByRole("button", { name: "Stop Agent" }));
-    expect(surface.abortTurn).toHaveBeenCalled();
+    const stop = screen.getByRole("button", { name: "Stop Agent" });
+    stop.focus();
+    fireEvent.click(stop);
+    expect(screen.getByRole("textbox", { name: "Ask Agent" })).toHaveFocus();
+    expect(surface.abortTurn).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "Voice input" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add context" })).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -138,6 +173,14 @@ describe("AgentColumnComposer", () => {
     delete (surface as Partial<typeof surface> & { queueTurnMessage?: unknown }).queueTurnMessage;
   });
 
+  test("the delivery choice appears only once a message is typed while the Agent works", () => {
+    Object.assign(surface, { queueTurnMessage: vi.fn(), isSubmitting: true, prompt: "" });
+    render(<AgentColumnComposer />);
+    expect(screen.queryByText("Your message waits for this turn to finish")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Steer" })).not.toBeInTheDocument();
+    delete (surface as Partial<typeof surface> & { queueTurnMessage?: unknown }).queueTurnMessage;
+  });
+
   test("an unfinished turn is one banner with Resume", () => {
     const resumeTurn = vi.fn();
     Object.assign(surface, { durableTurns: [{ turn_id: "t1", status: "running", requires_reconcile: false }], resumeTurn });
@@ -146,5 +189,51 @@ describe("AgentColumnComposer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(resumeTurn).toHaveBeenCalledWith("t1");
     Object.assign(surface, { durableTurns: [] });
+  });
+});
+describe("workspace mode shortcut ownership", () => {
+  test("unclaimed Shift+Tab selects the next mode even during work and keeps the draft unsent", () => {
+    surface.prompt = "Export the report";
+    surface.setExecutionPolicy.mockClear();
+    surface.sendPrompt.mockClear();
+    const { rerender } = render(<AgentColumnComposer />);
+    const input = screen.getByRole("textbox", { name: "Ask Agent" });
+    const press = (extras: KeyboardEventInit = {}, claimed = false) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Tab", shiftKey: true, bubbles: true, cancelable: true, ...extras,
+      });
+      if (claimed) event.preventDefault();
+      fireEvent(input, event);
+      return event.defaultPrevented;
+    };
+    for (const extra of [{ shiftKey: false }, { altKey: true }, { ctrlKey: true }, { metaKey: true },
+      { repeat: true }, { isComposing: true }]) expect(press(extra)).toBe(false);
+    press({}, true);
+    expect(surface.setExecutionPolicy).not.toHaveBeenCalled();
+    expect(press()).toBe(true);
+    expect(surface.setExecutionPolicy).toHaveBeenCalledTimes(1);
+    surface.isSubmitting = true;
+    try {
+      rerender(<AgentColumnComposer />);
+      expect(press()).toBe(true);
+      expect(screen.getByRole("button", {name: /^Mode:/})).toBeEnabled();
+      expect(screen.getByRole("button", {name: "Stop Agent"})).toBeEnabled();
+    } finally {
+      surface.isSubmitting = false;
+      surface.prompt = "";
+    }
+    expect(surface.setExecutionPolicy).toHaveBeenCalledTimes(2);
+    expect(surface.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  test("a session offering one mode leaves Shift+Tab to browser navigation", () => {
+    const setter = surface.setExecutionPolicy;
+    Object.assign(surface, { setExecutionPolicy: undefined });
+    try {
+      render(<AgentColumnComposer />);
+      expect(fireEvent.keyDown(screen.getByRole("textbox"), { key: "Tab", shiftKey: true })).toBe(true);
+    } finally {
+      surface.setExecutionPolicy = setter;
+    }
   });
 });

@@ -10,6 +10,7 @@ import json
 import pytest
 from jsonschema import Draft202012Validator
 
+from tests.operation_request_fixtures import tool_event, tool_request, node_conditions
 from workbench.agent.operations import OperationRegistry
 from workbench.agent.session import EntryRef, JsonlSessionRepository
 from workbench.agent.toolsets import build_chain_tool_registry
@@ -23,15 +24,16 @@ def refs():
 def request():
     return {"operation_id": "operation.multi_step", "operation_version": "v1",
         "target": {"run_id": "source", "node_ref": "stage:source", "artifact_id": "data"},
-        "preconditions": {"context_version": "node-operation-context/v1", "context_fingerprint": "source-context",
-            "active_head_run_id": "source", "owner_resolution": "single_candidate"},
+        "preconditions": node_conditions(
+            "node-operation-context/v1", "source-context", "source", "single_candidate",
+        ),
         "changes": {"steps": [{"step_id": "summary", "operation_id": "statistical.explore",
             "spec": {"operation": "tabulate", "selected_columns": ["x"]}}]},
         "evidence_refs": ["source/data"], "expected_effect": ["Summarize the verified source."], "risks": []}
 
 
 def origin(repository, *, session_id="s", invocation="inspection", step=1):
-    call = {"tool_call_id": invocation, "tool_id": "inspect_analysis_completion", "arguments": {}}
+    call = tool_request(invocation, "inspect_analysis_completion", {})
     metadata = {"command_id": "command", "provider_step": step, "tool_call_id": invocation,
         "invocation_id": invocation}
     entry = repository.append_once(session_id, "tool_intent", {**metadata, "session_id": session_id,
@@ -164,7 +166,7 @@ def test_run_operation_keeps_full_envelope_and_accepts_only_an_exclusive_referen
         assert not validator.is_valid({"request_ref": value})
 
 
-@pytest.mark.parametrize("fault", ["string_changes", "missing_target", "misplaced_target", "target_type", "model_patch"])
+@pytest.mark.parametrize("fault", ["string_changes", "missing_changes", "target_type", "model_patch"])
 def test_full_envelope_help_still_selects_its_operation_after_adding_refs(fault):
     from tests.test_agent_tool_feedback_examples import request as model_request
 
@@ -174,32 +176,38 @@ def test_full_envelope_help_still_selects_its_operation_after_adding_refs(fault)
     arguments = request()
     if fault == "string_changes":
         arguments["changes"] = '{"steps": ['
-    elif fault == "missing_target":
-        del arguments["target"]
-    elif fault == "misplaced_target":
-        arguments["changes"]["target"] = arguments.pop("target")
+    elif fault == "missing_changes":
+        del arguments["changes"]
     elif fault == "target_type":
         arguments["target"]["run_id"] = 42
     else:
         arguments = model_request()
         arguments["changes"]["model_type"] = {"old": "linear_mixed_effects", "new": "linear_mixed_effects"}
-    result = asyncio.run(registry.execute({"tool_call_id": "full", "tool_id": "run_operation",
-        "arguments": arguments}, session_id="s"))
+    result = asyncio.run(registry.execute(tool_request("full", "run_operation", arguments), session_id="s"))
     assert not result.ok and result.error == "invalid_tool_arguments"
     assert not any("request_ref" in str(detail) for detail in result.error_details)
     if fault == "string_changes":
         assert any(d.get("expected_type") == "object" and d.get("actual_type") == "string"
             and "caller supplied the string" in d["message"] for d in result.error_details)
-    elif fault == "missing_target":
-        assert any(d.get("required_paths") == ["arguments.target"] for d in result.error_details)
-    elif fault == "misplaced_target":
-        assert any(d.get("example_arguments_patch") == [{"op": "move", "from": "/changes/target", "path": "/target"}]
-            for d in result.error_details)
+    elif fault == "missing_changes":
+        assert any(d.get("required_paths") == ["arguments.changes"] for d in result.error_details)
     elif fault == "target_type":
         assert any(d["path"] == "target.run_id" and d.get("expected_type") == "string" for d in result.error_details)
     else:
         assert any(d.get("example_arguments", {}).get("changes", {}).get("model_type") == "linear_mixed_effects"
             for d in result.error_details)
+
+
+def test_a_target_written_inside_changes_is_submitted_as_the_calls_target():
+    executed = []
+    registry = build_chain_tool_registry(context_tools=(), proposal_tool_schema=OperationRegistry().proposal_tool_schema,
+        update_plan=lambda a, c: None, run_operation=lambda a, c: executed.append(a) or {"ran": True},
+        plan_analysis=lambda a, c: None, inspect_analysis_completion=lambda a, c: None)
+    arguments = request()
+    target = arguments.pop("target")
+    arguments["changes"]["target"] = target
+    result = asyncio.run(registry.execute(tool_request("full", "run_operation", arguments), session_id="s"))
+    assert result.ok and executed[0]["target"] == target and "target" not in executed[0]["changes"]
 
 
 def test_reference_failures_share_the_full_requests_two_attempt_scope(tmp_path):
@@ -208,8 +216,8 @@ def test_reference_failures_share_the_full_requests_two_attempt_scope(tmp_path):
 
     repository, metadata, _, arguments, binding = prepared(tmp_path)
     [offered] = publish(repository, metadata, arguments, binding)
-    full = {"tool_call_id": "full", "tool_id": "run_operation", "arguments": arguments}
-    short = {"tool_call_id": "short", "tool_id": "run_operation", "arguments": {"request_ref": offered["request_ref"]}}
+    full = tool_request("full", "run_operation", arguments)
+    short = tool_request("short", "run_operation", {"request_ref": offered["request_ref"]})
     digest = tool_call_sha256(short)
     first = record_failure(repository, "s", "next-command", 1, full, {"ok": False, "error": "bad fit"})
     second = record_failure(repository, "s", "next-command", 2, short, {"ok": False, "error": "bad fit"})
@@ -233,8 +241,7 @@ def test_inspection_crash_preserves_exact_receipt_boundary(tmp_path, monkeypatch
             self.calls += 1
             if self.inspect:
                 self.inspect = False
-                yield ModelStreamEvent.tool_call_delta(model_request.request_id,
-                    {"tool_call_id": "inspection", "tool_id": "inspect_analysis_completion", "arguments": {}})
+                yield tool_event(model_request.request_id, "inspection", "inspect_analysis_completion", {})
                 yield ModelStreamEvent.done(model_request.request_id, "tool_calls")
             else:
                 yield ModelStreamEvent.text_delta(model_request.request_id, "Inspection recorded.")

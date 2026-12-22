@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { apiUrl, readResponse } from "../api";
+import { apiUrl, readResponse, jsonInit } from "../api";
 import type { Schema } from "../apiTypes";
 
 export type DisclosureLine = {
@@ -44,7 +44,7 @@ async function saveSettings(
 ): Promise<AnalysisDisclosureValue["settings"]> {
   const response = await fetch(
     apiUrl(`/projects/report-disclosure?project_root=${encodeURIComponent(projectRoot)}`),
-    { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings) },
+    jsonInit("PUT", settings),
   );
   return readResponse(response);
 }

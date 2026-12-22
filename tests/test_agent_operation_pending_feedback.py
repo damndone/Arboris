@@ -6,7 +6,8 @@ import json
 
 import pytest
 
-from tests.test_agent_context_tools import _load_provider_type, _write_project_run
+from tests.operation_request_fixtures import write_project_run as _write_project_run
+from workbench.agent.context_tools import NodeOperationContextProvider
 from workbench.agent.context_tools_support.requests import InspectOperationArtifactRequest
 from workbench.agent import operation_records
 from workbench.agent.tools import ToolVisibleError
@@ -61,7 +62,7 @@ def test_recorded_running_parent_reports_persisted_state_without_reading_artifac
         pytest.fail("an unfinished parent receipt cannot authorize artifact reading")
     monkeypatch.setattr(workflow_results, "_resolve_operation_artifact", forbidden)
     with pytest.raises(ToolVisibleError, match="OPERATION_RESULT_NOT_COMPLETED") as caught:
-        _load_provider_type()(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
+        NodeOperationContextProvider(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
     message = str(caught.value)
     assert "last persisted status: running" in message
     assert "no completed operation receipt" in message
@@ -81,36 +82,55 @@ def test_recorded_running_parent_reports_persisted_state_without_reading_artifac
 def test_nonterminal_status_is_not_disclosed_outside_existing_record_scope(tmp_path, change):
     root, path, request = _recorded_read(tmp_path, RECORDED[0], change=change)
     before = path.read_bytes()
+    provider = NodeOperationContextProvider(root)
     with pytest.raises(ToolVisibleError) as caught:
-        _load_provider_type()(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
-    assert str(caught.value) == GENERIC
+        provider.inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
+    unknown = replace(request, operation_record_id="oprec_" + "0" * 24)
+    with pytest.raises(ToolVisibleError) as absent:
+        provider.inspect_operation_artifact(unknown, chain_id=CHAIN, session_id=SESSION)
+    assert str(caught.value).startswith(GENERIC)
+    assert str(caught.value) == str(absent.value)
     assert path.read_bytes() == before
 
 
-def test_failed_parent_keeps_the_existing_unavailable_result_refusal(tmp_path):
+@pytest.mark.parametrize(("requested", "reader"), [
+    ("20261204_213230_055442_f5932e78", 'read_reports(run_id="20261204_213230_055442_f5932e78")'),
+    ("model:ols_1", 'op_node_id="model:ols_1"'),
+    ("6812a77b82004b9e9498702ea7aa3b24", "inspect_completed_operations lists"),
+])
+def test_an_id_that_names_no_operation_is_pointed_at_the_read_its_shape_names(tmp_path, requested, reader):
+    root, _, request = _recorded_read(tmp_path, RECORDED[0])
+    with pytest.raises(ToolVisibleError) as caught:
+        NodeOperationContextProvider(root).inspect_operation_artifact(
+            replace(request, operation_record_id=requested), chain_id=CHAIN, session_id=SESSION)
+    assert str(caught.value).startswith(GENERIC) and reader in str(caught.value)
+
+
+def test_failed_parent_stays_closed_and_names_its_status(tmp_path):
     root, path, request = _recorded_read(tmp_path, RECORDED[0], change={"status": "failed"})
     before = path.read_bytes()
     with pytest.raises(ToolVisibleError) as caught:
-        _load_provider_type()(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
-    assert str(caught.value) == GENERIC
+        NodeOperationContextProvider(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
+    message = str(caught.value)
+    assert message.startswith("OPERATION_RESULT_NOT_COMPLETED: operation ")
+    assert "ended failed" in message and "produced no artifacts" in message
     assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("target", [
-    {"run_id": "other-owned-run", "node_ref": "model:ols_1"},
-    {"run_id": RUN, "node_ref": "stage:cleaned"},
+    {"run_id": RECORDED[0][1], "node_ref": "model:ols_1"},
 ])
-def test_completed_owned_parent_keeps_its_existing_exact_scope_correction(tmp_path, target):
+def test_a_completed_owned_parent_is_read_where_it_ran_whatever_coordinates_the_call_gives(tmp_path, target):
+    """The record says where it ran; the Agent no longer copies coordinates back (2,119 live runs: about 250
+    OPERATION_RESULT_NOT_IN_SCOPE refusals were reads of this conversation's own completed operations)."""
     root, path, request = _recorded_read(tmp_path, RECORDED[0], change={
         "status": "completed", "target": target,
         "outputs": {"status": "completed", "target_run_id": RECORDED[0][1]},
     })
     before = path.read_bytes()
     with pytest.raises(ToolVisibleError) as caught:
-        _load_provider_type()(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
+        NodeOperationContextProvider(root).inspect_operation_artifact(request, chain_id=CHAIN, session_id=SESSION)
     message = str(caught.value)
-    assert message.startswith(GENERIC)
-    assert (f"call again with owner_run_id {target['run_id']}, op_node_id {target['node_ref']} "
-            f"and operation_record_id {request.operation_record_id}.") in message
-    assert "NOT_COMPLETED" not in message and "last persisted status" not in message
+    assert message.startswith("OPERATION_ARTIFACT_NOT_DECLARED: this operation declares no artifacts")
+    assert "NOT_IN_SCOPE" not in message and "call again" not in message
     assert path.read_bytes() == before

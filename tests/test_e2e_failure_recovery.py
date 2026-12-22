@@ -13,7 +13,7 @@ NB: GuardrailIssue.to_dict() serializes evidence under `evidence`
 (backend/workbench/domain.py), NOT `details`.
 """
 import io
-import time
+from tests.operation_request_fixtures import RunRequests
 from pathlib import Path
 
 import pandas as pd
@@ -26,16 +26,7 @@ from workbench.projects import create_project
 
 def _wait_terminal(client: TestClient, project_root: str, run_id: str,
                    deadline_s: float = 30.0) -> str:
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < deadline_s:
-        detail = client.get(f"/runs/{run_id}", params={"project_root": project_root})
-        status = detail.json().get("status")
-        if status in {"completed", "failed", "blocked"}:
-            # Give the background thread a moment to release its slot.
-            time.sleep(0.2)
-            return status
-        time.sleep(0.2)
-    raise TimeoutError(f"run {run_id} did not finish within {deadline_s}s")
+    return RunRequests(client).wait(project_root, run_id, deadline_s=deadline_s, interval=0.2)
 
 
 def _post_run(client: TestClient, project_root: str, model_type: str,

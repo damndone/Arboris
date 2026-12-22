@@ -147,31 +147,22 @@
   font-weight: 500;
 }
 
-.ws-menu__item-description {
-  display: block;
-  margin-top: 1px;
-  color: var(--label-secondary);
-  line-height: 1.35;
-  white-space: normal;
+.ws-menu__mode {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
-.ws-menu__item--described .ws-menu__item-description {
-  max-width: 260px;
+.ws-menu__mode .ws-menu__item {
+  flex: 1;
+  align-items: center;
+  white-space: nowrap;
 }
 
-
-
-
-
-
-
-
-.ws-menu__hint {
-  margin: 4px 8px 2px;
-  color: var(--label-tertiary);
-  font-size: var(--text-caption);
-  line-height: 1.35;
+.ws-menu__mode .info-hint {
+  margin: 0 4px 0 0;
 }
+
 
 /* An unfinished turn, and the line that says what a message does mid-turn. */
 .ws-composer__banner,

@@ -100,3 +100,19 @@ def test_code_execute_replay_repairs_state_after_registration_failpoint(
     assert effect.child_node_id in node_index
     # One preview run, one failed materialization run, and one replay run.
     assert run_calls == 3
+    from types import SimpleNamespace
+    from workbench.services.data_effects import reconcile_data_effect
+
+    bound = {"data_artifact_id": effect.artifact_id, "data_recipe_artifact_id": effect.recipe_artifact_id,
+             "data_child_node_id": effect.child_node_id}
+    record = SimpleNamespace(operation_id=spec.operation_id, execution={"bindings": bound},
+        target={"run_id": run_id, "node_ref": spec.source_node_id, "artifact_id": artifact_id, "code": spec.code},
+        preconditions={"context_fingerprint": preview.fingerprint})
+    restored = reconcile_data_effect(project, record, execution)
+    assert restored.outputs["artifact_id"] == effect.artifact_id and restored.outputs["stdout"] == preview.stdout
+    assert run_calls == 3, "Read the verified receipt without executing user code after binding"
+    record.execution["bindings"] = restored.bindings
+    (run_root / recipe_rel).write_text("{}")
+    with pytest.raises(ValueError):
+        reconcile_data_effect(project, record, execution)
+    assert run_calls == 3

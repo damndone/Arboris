@@ -5,12 +5,9 @@ from __future__ import annotations
 import hashlib
 import io
 import os
-import base64
-import csv
-import stat
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -18,8 +15,12 @@ from urllib.parse import urlsplit
 from ..custom_capability.canonical import domain_digest
 from .bundle_admission import AdmissionError, BundleAdmissionController
 from .bundle_assembler import BundleAssemblyError, BundleAssembler, BundleCandidate
-from .contracts import _plain
-from .dependency_contract import BundleAdmission, DependencyLock, DependencyRequirement
+from .contracts import _digest, _plain, _text
+from .dependency_contract import (
+    BuildEvidence, BundleAdmission, DependencyLock, DependencyPreparationError, DependencyRequirement,
+    QuarantineBuild, SupplyChainAttestation, SupplyChainAttestationError, SupplyChainReport, SupplyChainVerification,
+)
+from .dependency_control import DependencyAuthorizationReceipt, DependencyControlError
 from .dependency_fetch import FetchPolicy, FetchWorker, FetchWorkerError
 from .dependency_resolver import (
     DependencyResolutionError,
@@ -28,35 +29,9 @@ from .dependency_resolver import (
     IndexSnapshot,
 )
 from .dependency_store import DependencyStore, DependencyStoreError
-from .wheel_inspection import WheelInspectionError, inspect_wheel_bytes
-
-
-class DependencyPreparationError(ValueError):
-    """Raised when a locked dependency cannot reach quarantine."""
-
-
-class SupplyChainAttestationError(DependencyPreparationError):
-    """Raised when a bundle lacks server-bound license or vulnerability facts."""
-
-
-def _utc_timestamp(value: object, field: str) -> datetime:
-    """Accept one canonical UTC timestamp for scanner freshness decisions."""
-
-    if not isinstance(value, str) or not value.endswith("Z") or len(value) > 64:
-        raise SupplyChainAttestationError(f"{field} must be a canonical UTC timestamp")
-    try:
-        parsed = datetime.fromisoformat(f"{value[:-1]}+00:00")
-    except ValueError as error:
-        raise SupplyChainAttestationError(f"{field} must be a canonical UTC timestamp") from error
-    if parsed.tzinfo != timezone.utc or parsed.isoformat().replace("+00:00", "Z") != value:
-        raise SupplyChainAttestationError(f"{field} must be a canonical UTC timestamp")
-    return parsed
-
-
-def _require_non_placeholder_digest(value: str, field: str) -> str:
-    if len(set(value)) == 1:
-        raise SupplyChainAttestationError(f"{field} cannot be a placeholder reference")
-    return value
+from .wheel_inspection import (
+    WheelInspectionError, inspect_wheel_bytes, installed_members, sealed_files, wheel_members,
+)
 
 
 class SupplyChainVerifier(Protocol):
@@ -92,215 +67,12 @@ class DependencyPreparation:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class QuarantineBuild:
-    """A read-only dependency tree assembled without importing wheel code."""
-
-    lock_ref: str
-    bundle_ref: str
-    tree_manifest_ref: str
-    sbom_ref: str
-    root: Path
-    license_status: str = "not_assessed"
-    vulnerability_status: str = "not_assessed"
-
-    def __post_init__(self) -> None:
-        from .contracts import _digest
-
-        object.__setattr__(self, "lock_ref", _digest(self.lock_ref, "lock_ref"))
-        object.__setattr__(self, "bundle_ref", _digest(self.bundle_ref, "bundle_ref"))
-        object.__setattr__(self, "tree_manifest_ref", _digest(self.tree_manifest_ref, "tree_manifest_ref"))
-        object.__setattr__(self, "sbom_ref", _digest(self.sbom_ref, "sbom_ref"))
-        root = Path(self.root)
-        if not root.is_absolute() or root.is_symlink() or not root.is_dir():
-            raise DependencyPreparationError("quarantine build root is not a sealed directory")
-        object.__setattr__(self, "root", root)
-        if self.license_status != "not_assessed" or self.vulnerability_status != "not_assessed":
-            raise DependencyPreparationError("untrusted quarantine checks cannot claim assessed status")
-
-    @property
-    def content_digest(self) -> str:
-        return domain_digest(
-            "workbench.capability_factory.quarantine_build/v1",
-            {
-                "bundle_ref": self.bundle_ref,
-                "lock_ref": self.lock_ref,
-                "tree_manifest_ref": self.tree_manifest_ref,
-                "sbom_ref": self.sbom_ref,
-                "license_status": self.license_status,
-                "vulnerability_status": self.vulnerability_status,
-            },
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class SupplyChainAttestation:
-    """External scanner result bound to one exact quarantine build.
-
-    The Workbench does not infer license or vulnerability status from a wheel;
-    a trusted scanner supplies these bounded report references.  ``passed`` is
-    therefore an attestation input, never a claim emitted by the fetcher.
-    """
-
-    bundle_ref: str
-    tree_manifest_ref: str
-    sbom_ref: str
-    license_status: str
-    vulnerability_status: str
-    authority_ref: str
-    license_report_ref: str | None = None
-    vulnerability_report_ref: str | None = None
-
-    def __post_init__(self) -> None:
-        from .contracts import _digest
-
-        for field in ("bundle_ref", "tree_manifest_ref", "sbom_ref", "authority_ref"):
-            object.__setattr__(self, field, _digest(getattr(self, field), field))
-        _require_non_placeholder_digest(self.authority_ref, "authority_ref")
-        for field in ("license_status", "vulnerability_status"):
-            if getattr(self, field) not in {"passed", "blocked", "not_assessed"}:
-                raise SupplyChainAttestationError(f"{field} status is unsupported")
-        for field in ("license_report_ref", "vulnerability_report_ref"):
-            value = getattr(self, field)
-            if value is not None:
-                object.__setattr__(self, field, _digest(value, field))
-                _require_non_placeholder_digest(getattr(self, field), field)
-        if self.license_status == "passed" and self.license_report_ref is None:
-            raise SupplyChainAttestationError("passed license status requires a report")
-        if self.vulnerability_status == "passed" and self.vulnerability_report_ref is None:
-            raise SupplyChainAttestationError("passed vulnerability status requires a report")
-
-    @property
-    def content_digest(self) -> str:
-        return domain_digest(
-            "workbench.capability_factory.supply_chain_attestation/v1",
-            {
-                "bundle_ref": self.bundle_ref,
-                "tree_manifest_ref": self.tree_manifest_ref,
-                "sbom_ref": self.sbom_ref,
-                "license_status": self.license_status,
-                "vulnerability_status": self.vulnerability_status,
-                "license_report_ref": self.license_report_ref,
-                "vulnerability_report_ref": self.vulnerability_report_ref,
-                "authority_ref": self.authority_ref,
-            },
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class SupplyChainVerification:
-    """Server-owned decision from a configured scanner authority."""
-
-    authority_ref: str
-    decision_ref: str
-    status: str
-    attestation_ref: str
-    build_ref: str
-    issued_at: str
-    valid_until: str
-    advisory_snapshot_ref: str
-
-    def __post_init__(self) -> None:
-        from .contracts import _digest
-
-        for field in (
-            "authority_ref",
-            "decision_ref",
-            "attestation_ref",
-            "build_ref",
-            "advisory_snapshot_ref",
-        ):
-            object.__setattr__(self, field, _digest(getattr(self, field), field))
-        _require_non_placeholder_digest(self.authority_ref, "authority_ref")
-        _require_non_placeholder_digest(self.decision_ref, "decision_ref")
-        _require_non_placeholder_digest(self.advisory_snapshot_ref, "advisory_snapshot_ref")
-        if self.status not in {"passed", "blocked"}:
-            raise SupplyChainAttestationError("supply-chain verification status is unsupported")
-        issued_at = _utc_timestamp(self.issued_at, "issued_at")
-        valid_until = _utc_timestamp(self.valid_until, "valid_until")
-        if valid_until <= issued_at:
-            raise SupplyChainAttestationError("supply-chain verification validity window is invalid")
-
-    @property
-    def validity_seconds(self) -> int:
-        return int(
-            (_utc_timestamp(self.valid_until, "valid_until") - _utc_timestamp(self.issued_at, "issued_at"))
-            .total_seconds()
-        )
-
-    def assert_current(self, *, now: datetime | None = None) -> None:
-        """Fail closed when the scanner result is future-dated or expired."""
-
-        current = now or datetime.now(timezone.utc)
-        if current.tzinfo is None:
-            raise SupplyChainAttestationError("supply-chain verification clock must be timezone-aware")
-        current = current.astimezone(timezone.utc)
-        issued_at = _utc_timestamp(self.issued_at, "issued_at")
-        valid_until = _utc_timestamp(self.valid_until, "valid_until")
-        if current < issued_at:
-            raise SupplyChainAttestationError("supply-chain verification is not current yet")
-        if current >= valid_until:
-            raise SupplyChainAttestationError("supply-chain verification freshness has expired")
-
-    @property
-    def content_digest(self) -> str:
-        return domain_digest(
-            "workbench.capability_factory.supply_chain_verification/v1",
-            {
-                "authority_ref": self.authority_ref,
-                "decision_ref": self.decision_ref,
-                "status": self.status,
-                "attestation_ref": self.attestation_ref,
-                "build_ref": self.build_ref,
-                "issued_at": self.issued_at,
-                "valid_until": self.valid_until,
-                "advisory_snapshot_ref": self.advisory_snapshot_ref,
-            },
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class SupplyChainReport:
-    """Immutable, trusted-verifier input for one license or vulnerability fact."""
-
-    report_kind: str
-    build_ref: str
-    sbom_ref: str
-    authority_ref: str
-    status: str
-    evidence_ref: str
-
-    def __post_init__(self) -> None:
-        from .contracts import _digest
-
-        if self.report_kind not in {"license", "vulnerability"}:
-            raise SupplyChainAttestationError("supply-chain report kind is unsupported")
-        for field in ("build_ref", "sbom_ref", "authority_ref", "evidence_ref"):
-            object.__setattr__(self, field, _digest(getattr(self, field), field))
-            _require_non_placeholder_digest(getattr(self, field), field)
-        if self.status not in {"passed", "blocked"}:
-            raise SupplyChainAttestationError("supply-chain report status is unsupported")
-
-    @property
-    def content_digest(self) -> str:
-        return domain_digest(
-            "workbench.capability_factory.supply_chain_report/v1",
-            {
-                "report_kind": self.report_kind,
-                "build_ref": self.build_ref,
-                "sbom_ref": self.sbom_ref,
-                "authority_ref": self.authority_ref,
-                "status": self.status,
-                "evidence_ref": self.evidence_ref,
-            },
-        )
-
-
 class OfflineRuntimeBuilder:
     """Extract locked wheels into a bounded, no-hook, read-only tree."""
 
     _MAX_TOTAL_BYTES = 256 * 1024 * 1024
     _MAX_COMPRESSION_RATIO = 100
+    _verified = None
 
     def build(
         self,
@@ -323,7 +95,7 @@ class OfflineRuntimeBuilder:
             raise DependencyPreparationError("quarantine build root is not a directory")
         expected_members: dict[str, dict[str, str | int]] = {}
         total_bytes = 0
-        seen: set[str] = set()
+        directories = {destination}
         try:
             for requirement in lock.requirements:
                 raw = artifacts.get(requirement.artifact_digest)
@@ -331,13 +103,12 @@ class OfflineRuntimeBuilder:
                     raise DependencyPreparationError("locked artifact bytes are missing for quarantine build")
                 report = inspect_wheel_bytes(raw, expected_digest=requirement.artifact_digest)
                 with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                    self._validate_record_manifest(archive)
+                    declared = wheel_members(archive)
                     for member in archive.infolist():
                         if member.is_dir():
                             continue
-                        if member.filename in seen:
+                        if member.filename in expected_members:
                             raise DependencyPreparationError("dependency tree contains duplicate file paths")
-                        seen.add(member.filename)
                         mode = (member.external_attr >> 16) & 0o170000
                         if mode not in {0, 0o100000} or ".." in member.filename.split("/") or member.filename.startswith("/"):
                             raise DependencyPreparationError("dependency tree contains an unsafe member")
@@ -353,7 +124,11 @@ class OfflineRuntimeBuilder:
                         self._assert_no_symlink_ancestors(parent, stop=destination)
                         parent.mkdir(parents=True, exist_ok=True)
                         self._assert_no_symlink_ancestors(target, stop=destination)
+                        directories.update(destination / p for p in target.relative_to(destination).parents)
                         payload = archive.read(member)
+                        digest = hashlib.sha256(payload).hexdigest()
+                        if declared[member.filename] != (digest, len(payload)):
+                            raise DependencyPreparationError("wheel RECORD does not match archive content")
                         if target.exists():
                             if (
                                 target.is_symlink()
@@ -374,19 +149,15 @@ class OfflineRuntimeBuilder:
                                 raise DependencyPreparationError("dependency tree file cannot be created safely") from error
                             with os.fdopen(descriptor, "wb") as handle:
                                 handle.write(payload)
-                        os.chmod(target, 0o444)
+                        os.chmod(target, 0o444, follow_symlinks=False)
                         expected_members[member.filename] = {
                             "path": member.filename,
-                            "digest": hashlib.sha256(payload).hexdigest(),
+                            "digest": digest,
                             "size": len(payload),
                             "distribution": report.distribution,
                             "version": report.version,
                         }
-            members = self._recompute_manifest(destination, expected_members, seen)
-            manifest_ref = domain_digest(
-                "workbench.capability_factory.installation_tree_manifest/v1",
-                {"bundle_ref": bundle.bundle_ref, "members": members},
-            )
+            manifest_ref = self._manifest_ref(bundle.bundle_ref, [expected_members[k] for k in sorted(expected_members)])
             sbom_ref = domain_digest(
                 "workbench.capability_factory.sbom/v1",
                 {
@@ -402,116 +173,45 @@ class OfflineRuntimeBuilder:
                     "tree_manifest_ref": manifest_ref,
                 },
             )
-            for directory in sorted((item for item in destination.rglob("*") if item.is_dir()), key=lambda item: len(item.parts), reverse=True):
-                os.chmod(directory, 0o555)
-            os.chmod(destination, 0o555)
-            return QuarantineBuild(
+            for directory in sorted(directories, key=lambda item: len(item.parts), reverse=True):
+                os.chmod(directory, 0o555, follow_symlinks=False)
+            build = QuarantineBuild(
                 lock_ref=lock.content_digest,
                 bundle_ref=bundle.bundle_ref,
                 tree_manifest_ref=manifest_ref,
                 sbom_ref=sbom_ref,
                 root=destination,
             )
+            self.require_sealed(build, lock)
+            return build
         except (OSError, zipfile.BadZipFile, WheelInspectionError) as error:
             raise DependencyPreparationError("offline quarantine assembly failed") from error
 
     @staticmethod
-    def _validate_record_manifest(archive: zipfile.ZipFile) -> None:
-        members = [item for item in archive.infolist() if not item.is_dir()]
-        records = [item for item in members if item.filename.endswith(".dist-info/RECORD")]
-        if len(records) != 1 or len({item.filename for item in members}) != len(members):
-            raise DependencyPreparationError("wheel RECORD is missing or duplicated")
-        record = records[0]
-        try:
-            rows = list(csv.reader(archive.read(record).decode("utf-8").splitlines()))
-        except (UnicodeDecodeError, csv.Error, zipfile.BadZipFile) as error:
-            raise DependencyPreparationError("wheel RECORD is unreadable") from error
-        expected = {item.filename: item for item in members}
-        declared: set[str] = set()
-        for row in rows:
-            if len(row) != 3:
-                raise DependencyPreparationError("wheel RECORD has an invalid row")
-            name, digest, size = row
-            if name in declared or name not in expected:
-                raise DependencyPreparationError("wheel RECORD does not match archive members")
-            declared.add(name)
-            if name == record.filename:
-                if digest or size:
-                    raise DependencyPreparationError("wheel RECORD self-entry must be empty")
-                continue
-            if not digest.startswith("sha256=") or not size.isdigit():
-                raise DependencyPreparationError("wheel RECORD has an unsupported digest")
-            encoded = digest.removeprefix("sha256=")
-            padding = "=" * ((4 - len(encoded) % 4) % 4)
-            try:
-                expected_digest = base64.b64decode(
-                    (encoded + padding).encode("ascii"),
-                    altchars=b"-_",
-                    validate=True,
-                )
-            except (ValueError, UnicodeEncodeError) as error:
-                raise DependencyPreparationError("wheel RECORD has an invalid digest") from error
-            if len(expected_digest) != hashlib.sha256().digest_size:
-                raise DependencyPreparationError("wheel RECORD has an invalid digest")
-            payload = archive.read(expected[name])
-            if (
-                hashlib.sha256(payload).digest() != expected_digest
-                or len(payload) != int(size)
-            ):
-                raise DependencyPreparationError("wheel RECORD does not match archive content")
-        if declared != set(expected):
-            raise DependencyPreparationError("wheel RECORD does not declare every archive member")
+    def _manifest_ref(bundle_ref, members):
+        return domain_digest("workbench.capability_factory.installation_tree_manifest/v1",
+                             {"bundle_ref": bundle_ref, "members": members})
 
-    @staticmethod
-    def _read_file_no_follow(path: Path) -> bytes:
-        flags = os.O_RDONLY
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        descriptor = os.open(path, flags)
-        try:
-            metadata = os.fstat(descriptor)
-            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-                raise DependencyPreparationError("dependency tree contains a non-regular file")
-            with os.fdopen(descriptor, "rb") as handle:
-                descriptor = -1
-                return handle.read()
-        finally:
-            if descriptor != -1:
-                os.close(descriptor)
+    def require_sealed(self, build: QuarantineBuild, lock: DependencyLock) -> None:
+        def files():
+            return sealed_files(build.root, max_bytes=self._MAX_TOTAL_BYTES, packages=len(lock.requirements))
 
-    @classmethod
-    def _recompute_manifest(
-        cls,
-        destination: Path,
-        expected_members: dict[str, dict[str, str | int]],
-        seen: set[str],
-    ) -> list[dict[str, str | int]]:
-        actual_members: list[dict[str, str | int]] = []
-        for item in destination.rglob("*"):
-            if item.is_symlink():
-                raise DependencyPreparationError("dependency tree contains a symlink")
-            if not item.is_file():
-                continue
-            relative = item.relative_to(destination).as_posix()
-            expected = expected_members.get(relative)
-            if expected is None:
-                raise DependencyPreparationError("dependency tree contains undeclared files")
-            payload = cls._read_file_no_follow(item)
-            actual_digest = hashlib.sha256(payload).hexdigest()
-            if actual_digest != expected["digest"] or len(payload) != expected["size"]:
-                raise DependencyPreparationError("installation-tree manifest does not match disk")
-            actual_members.append(
-                {
-                    "path": relative,
-                    "digest": actual_digest,
-                    "size": len(payload),
-                    "distribution": expected["distribution"],
-                    "version": expected["version"],
-                }
-            )
-        if set(expected_members) != seen or {item["path"] for item in actual_members} != set(expected_members):
-            raise DependencyPreparationError("dependency tree contains undeclared files")
-        return sorted(actual_members, key=lambda item: str(item["path"]))
+        def snapshot():
+            return {name: stamp for name, stamp, _ in files()}
+
+        try:
+            self._assert_no_symlink_ancestors(build.root)
+            if build.lock_ref != lock.content_digest:
+                raise DependencyPreparationError("installation tree belongs to another lock")
+            stamps = snapshot()
+            if stamps and self._verified == (build, stamps):
+                return
+            members = installed_members(files())
+            if self._manifest_ref(build.bundle_ref, members) != build.tree_manifest_ref or stamps != snapshot():
+                raise DependencyPreparationError("installation-tree manifest does not match the sealed build")
+            self._verified = build, stamps
+        except (OSError, ValueError) as error:
+            raise DependencyPreparationError("cannot verify installation-tree manifest") from error
 
     @staticmethod
     def _assert_no_symlink_ancestors(path: Path, *, stop: Path | None = None) -> None:
@@ -569,18 +269,8 @@ class DependencyService:
                 snapshot=snapshot,
                 policy=policy,
             )
-            bundle = self.assembler.assemble(lock=lock, artifacts=artifacts)
-            admission = self.admission.quarantine(bundle_ref=bundle.bundle_ref)
-            self.store.put_lock(lock)
-            self.store.put_bundle(bundle)
-            self.store.append_admission(admission)
-            return DependencyPreparation(lock=lock, bundle=bundle, admission=admission)
-        except (
-            DependencyResolutionError,
-            BundleAssemblyError,
-            AdmissionError,
-            DependencyStoreError,
-        ) as error:
+            return self._assemble_locked(lock=lock, artifacts=artifacts, reuse=False)
+        except DependencyResolutionError as error:
             raise DependencyPreparationError(str(error)) from error
 
     def fetch_and_prepare(
@@ -615,11 +305,10 @@ class DependencyService:
                 raise DependencyPreparationError(
                     "fetch policy is broader than the approved resolver policy"
                 )
-            self._consume_fetch_authorization(
-                authorization_receipt=authorization_receipt,
-                authorization_root=authorization_root,
-                lock=lock,
-                snapshot=snapshot,
+            if not isinstance(authorization_receipt, DependencyAuthorizationReceipt):
+                raise DependencyPreparationError("dependency fetch requires a confirmed authorization receipt")
+            authorization_receipt.consume_for_fetch(
+                root=authorization_root, lock=lock, snapshot_ref=snapshot.snapshot_ref,
             )
             artifacts: dict[str, bytes] = {}
             for requirement in lock.requirements:
@@ -661,6 +350,7 @@ class DependencyService:
         except DependencyPreparationError:
             raise
         except (
+            DependencyControlError,
             DependencyResolutionError,
             BundleAssemblyError,
             AdmissionError,
@@ -669,101 +359,29 @@ class DependencyService:
         ) as error:
             raise DependencyPreparationError(str(error)) from error
 
-    @staticmethod
-    def _consume_fetch_authorization(
-        *,
-        authorization_receipt: object,
-        authorization_root: Path | str,
-        lock: DependencyLock,
-        snapshot: IndexSnapshot,
-    ) -> None:
-        """Consume the existing proposal/risk grant for this exact lock.
-
-        The import is local to keep the capability-factory contracts usable by
-        the Agent proposal layer without making that layer import the service.
-        This grant authorizes quarantine acquisition only; the proposal's
-        ``execution_allowed`` remains false and no executor is registered here.
-        """
-
-        from ..agent.dependency_control import (
-            DEPENDENCY_ACQUISITION_OPERATION,
-            DEPENDENCY_OPERATION_VERSION,
-            DependencyAuthorizationReceipt,
-        )
-        from ..agent.risk import RiskAuthorizationStore
-
-        if not isinstance(authorization_receipt, DependencyAuthorizationReceipt):
-            raise DependencyPreparationError(
-                "dependency fetch requires a confirmed authorization receipt"
-            )
-        proposal = authorization_receipt.proposal
-        grant = authorization_receipt.risk_authorization
-        if proposal.status != "confirmed" or proposal.execution_allowed:
-            raise DependencyPreparationError("dependency fetch authorization is not quarantine-only")
-        if proposal.lock_ref != lock.content_digest:
-            raise DependencyPreparationError("dependency fetch authorization is bound to another lock")
-        if proposal.policy_ref != lock.resolver_policy_digest:
-            raise DependencyPreparationError("dependency fetch authorization policy is stale")
-        if proposal.index_snapshot_ref != snapshot.snapshot_ref:
-            raise DependencyPreparationError("dependency fetch authorization index snapshot is stale")
-        expected_artifacts = tuple(item.artifact_digest for item in lock.requirements)
-        if proposal.artifact_refs != expected_artifacts:
-            raise DependencyPreparationError("dependency fetch authorization artifact set is stale")
-        if grant.token is None:
-            raise DependencyPreparationError("dependency fetch authorization token is unavailable")
-        if grant.operation_id != DEPENDENCY_ACQUISITION_OPERATION:
-            raise DependencyPreparationError("dependency fetch authorization operation is invalid")
-        if grant.operation_version != DEPENDENCY_OPERATION_VERSION:
-            raise DependencyPreparationError("dependency fetch authorization version is invalid")
-        execution_key = domain_digest(
-            "workbench.capability_factory.dependency_fetch_authorization/v1",
-            {
-                "proposal_id": proposal.proposal_id,
-                "lock_ref": lock.content_digest,
-                "index_snapshot_ref": snapshot.snapshot_ref,
-                "artifact_refs": list(expected_artifacts),
-            },
-        )
-        RiskAuthorizationStore(authorization_root).consume(
-            grant.authorization_id,
-            token=grant.token,
-            operation_id=grant.operation_id,
-            operation_version=grant.operation_version,
-            proposal_id=grant.proposal_id,
-            revision=grant.revision,
-            fingerprint=grant.fingerprint,
-            session_id=grant.session_id,
-            chain_id=grant.chain_id,
-            active_head_run_id=grant.active_head_run_id,
-            execution_key=execution_key,
-        )
-
     def _assemble_locked(
         self,
         *,
         lock: DependencyLock,
         artifacts: dict[str, bytes],
+        reuse: bool = True,
     ) -> DependencyPreparation:
         try:
             bundle = self.assembler.assemble(lock=lock, artifacts=artifacts)
-            try:
-                existing = self.store.get_bundle(bundle.bundle_ref)
-                history = self.store.admission_history(bundle.bundle_ref)
-            except DependencyStoreError:
-                existing = None
-                history = ()
-            if existing is not None:
-                if existing != bundle or not history:
+            existing = self.store.find_bundle(bundle.bundle_ref)
+            history = self.store.admission_history(bundle.bundle_ref)
+            if history or existing is not None:
+                if (
+                    not history or existing != bundle or history[0].validity_ref != bundle.bundle_ref
+                    or (not reuse and history[-1].status != "quarantined")
+                    or self.store.get_lock(bundle.lock_ref) != lock
+                ):
                     raise DependencyPreparationError("persisted dependency bundle history is inconsistent")
-                return DependencyPreparation(
-                    lock=lock,
-                    bundle=existing,
-                    admission=history[-1],
-                )
-            admission = self.admission.quarantine(bundle_ref=bundle.bundle_ref)
+                self.admission.restore(history)
+                return DependencyPreparation(lock=lock, bundle=bundle, admission=history[-1])
             self.store.put_lock(lock)
             self.store.put_bundle(bundle)
-            self.store.append_admission(admission)
+            admission = self.admission.quarantine(bundle_ref=bundle.bundle_ref, publish=self.store.append_admission)
             return DependencyPreparation(lock=lock, bundle=bundle, admission=admission)
         except (BundleAssemblyError, AdmissionError, DependencyStoreError) as error:
             raise DependencyPreparationError(str(error)) from error
@@ -772,6 +390,26 @@ class DependencyService:
     def _origin(url: str) -> str:
         parsed = urlsplit(url)
         return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+
+    def require_quarantine(self, preparation: DependencyPreparation) -> None:
+        """Verify the persisted sources and the attached tree before a scanner sees either."""
+        build = preparation.quarantine_build
+        if build is None:
+            raise SupplyChainAttestationError("supply-chain validation requires an isolated build")
+        evidence = build.evidence()
+        try:
+            persisted = self.store.get_quarantine_build(build.bundle_ref, root=build.root)
+            bundle, lock = self._build_sources(evidence)
+            history = self.store.admission_history(bundle.bundle_ref)
+            if (
+                not history or persisted != build or bundle != preparation.bundle or lock != preparation.lock
+                or history[-1] != preparation.admission or history[-1].status != "quarantined"
+            ):
+                raise SupplyChainAttestationError("quarantine build binding is stale")
+            self.admission.restore(history)
+        except (DependencyStoreError, AdmissionError) as error:
+            raise SupplyChainAttestationError("quarantine build is not durably bound to the dependency store") from error
+        self.builder.require_sealed(build, lock)
 
     def mark_validated(
         self,
@@ -788,40 +426,15 @@ class DependencyService:
         build = preparation.quarantine_build
         if build is None:
             raise SupplyChainAttestationError("supply-chain validation requires an isolated build")
-        if (
-            attestation.bundle_ref != preparation.bundle.bundle_ref
-            or attestation.tree_manifest_ref != build.tree_manifest_ref
-            or attestation.sbom_ref != build.sbom_ref
-        ):
+        evidence = build.evidence()
+        if attestation.bundle_ref != preparation.bundle.bundle_ref or not attestation.matches(evidence):
             raise SupplyChainAttestationError("supply-chain attestation is bound to another build")
-        if attestation.license_status != "passed" or attestation.vulnerability_status != "passed":
-            raise SupplyChainAttestationError("bundle cannot be validated before supply-chain checks pass")
+        self._require_checks_passed(attestation)
         verifier = self.supply_chain_verifier
         if verifier is None:
             raise SupplyChainAttestationError("trusted supply-chain verifier is unavailable")
-        try:
-            persisted_build = self.store.get_quarantine_build(
-                build.bundle_ref,
-                root=build.root,
-            )
-        except DependencyStoreError as error:
-            raise SupplyChainAttestationError(
-                "quarantine build is not durably bound to the dependency store"
-            ) from error
-        if persisted_build != build:
-            raise SupplyChainAttestationError("quarantine build binding is stale")
-        self._require_trusted_report(
-            report_ref=attestation.license_report_ref,
-            report_kind="license",
-            attestation=attestation,
-            build=build,
-        )
-        self._require_trusted_report(
-            report_ref=attestation.vulnerability_report_ref,
-            report_kind="vulnerability",
-            attestation=attestation,
-            build=build,
-        )
+        self.require_quarantine(preparation)
+        self._require_reports(attestation, evidence)
         try:
             verification = verifier.verify(attestation=attestation, build=build)
         except Exception as error:
@@ -831,20 +444,17 @@ class DependencyService:
         if verification.status != "passed":
             raise SupplyChainAttestationError("trusted supply-chain verifier blocked the bundle")
         verification.assert_current()
-        if (
-            verification.authority_ref != attestation.authority_ref
-            or verification.attestation_ref != attestation.content_digest
-            or verification.build_ref != build.content_digest
-        ):
+        self.builder.require_sealed(build, preparation.lock)
+        if not verification.matches(attestation, evidence):
             raise SupplyChainAttestationError("supply-chain verification is bound to another attestation or build")
         try:
+            self.store.put_supply_chain_attestation(attestation)
+            self.store.put_supply_chain_verification(verification, bundle_ref=build.bundle_ref)
             admission = self.admission.mark_validated(
                 bundle_ref=preparation.bundle.bundle_ref,
                 validation_ref=attestation.content_digest,
+                publish=self.store.append_admission,
             )
-            self.store.put_supply_chain_attestation(attestation)
-            self.store.put_supply_chain_verification(verification)
-            self.store.append_admission(admission)
         except (AdmissionError, DependencyStoreError) as error:
             raise SupplyChainAttestationError(str(error)) from error
         return DependencyPreparation(
@@ -868,42 +478,7 @@ class DependencyService:
         reservation, or process creation.
         """
 
-        from .contracts import _digest
-
-        bundle_ref = _digest(bundle_ref, "bundle_ref")
-        try:
-            self.store.get_bundle(bundle_ref)
-            history = self.store.admission_history(bundle_ref)
-            attestation = self.store.get_supply_chain_attestation(bundle_ref)
-            verification = self.store.get_supply_chain_verification(
-                attestation.content_digest
-            )
-        except DependencyStoreError as error:
-            raise DependencyPreparationError(
-                "dependency bundle is not ready for execution"
-            ) from error
-        try:
-            self.admission.restore(history)
-        except AdmissionError as error:
-            raise DependencyPreparationError(
-                "dependency bundle admission history is invalid"
-            ) from error
-        if not history or history[-1].status != "admitted":
-            raise DependencyPreparationError(
-                "dependency bundle has not reached scoped admission"
-            )
-        if verification.status != "passed":
-            raise DependencyPreparationError(
-                "dependency bundle supply-chain verification did not pass"
-            )
-        try:
-            verification.assert_current(now=now)
-        except SupplyChainAttestationError as error:
-            raise DependencyPreparationError(str(error)) from error
-        if history[-1].validity_ref != verification.content_digest:
-            raise DependencyPreparationError(
-                "dependency bundle admission is not bound to current verification"
-            )
+        self._reviewed_verification(bundle_ref, expected="admitted", now=now)
 
     def admit_execution_bundle(
         self,
@@ -919,74 +494,86 @@ class DependencyService:
         digest.  It does not install, import, or spawn anything.
         """
 
-        from .contracts import _digest, _text
-
-        bundle_ref = _digest(bundle_ref, "bundle_ref")
         scope = _text(scope, "scope")
+        verification = self._reviewed_verification(bundle_ref, expected="validated")
         try:
-            self.store.get_bundle(bundle_ref)
-            history = self.store.admission_history(bundle_ref)
-            attestation = self.store.get_supply_chain_attestation(bundle_ref)
-            verification = self.store.get_supply_chain_verification(
-                attestation.content_digest
-            )
-        except DependencyStoreError as error:
-            raise DependencyPreparationError(
-                "dependency bundle is not ready for scoped admission"
-            ) from error
-        if not history or history[-1].status != "validated":
-            raise DependencyPreparationError(
-                "only a validated dependency bundle can be admitted"
-            )
-        if verification.status != "passed":
-            raise DependencyPreparationError(
-                "dependency bundle supply-chain verification did not pass"
-            )
-        try:
-            verification.assert_current()
-        except SupplyChainAttestationError as error:
-            raise DependencyPreparationError(str(error)) from error
-        try:
-            self.admission.restore(history)
             admission = self.admission.admit(
                 bundle_ref=bundle_ref,
                 scope=scope,
                 validity_ref=verification.content_digest,
+                publish=self.store.append_admission,
             )
-            self.store.append_admission(admission)
         except (AdmissionError, DependencyStoreError) as error:
             raise DependencyPreparationError(str(error)) from error
         return admission
 
-    def _require_trusted_report(
-        self,
-        *,
-        report_ref: str | None,
-        report_kind: str,
-        attestation: SupplyChainAttestation,
-        build: QuarantineBuild,
-    ) -> None:
-        if report_ref is None:
-            raise SupplyChainAttestationError(
-                f"passed {report_kind} status requires a trusted report"
-            )
-        try:
-            report = self.store.get_supply_chain_report(report_ref)
-        except DependencyStoreError as error:
-            raise SupplyChainAttestationError(
-                f"{report_kind} report is not trusted or was not persisted"
-            ) from error
-        if (
-            report.report_kind != report_kind
-            or report.status != "passed"
-            or report.build_ref != build.content_digest
-            or report.sbom_ref != build.sbom_ref
-            or report.authority_ref != attestation.authority_ref
-            or report.content_digest != report_ref
+    def _build_sources(self, build: BuildEvidence) -> tuple[BundleCandidate, DependencyLock]:
+        bundle = self.store.get_bundle(build.bundle_ref)
+        lock = self.store.get_lock(bundle.lock_ref)
+        if bundle.lock_ref != build.lock_ref or bundle.artifact_refs != tuple(
+            item.artifact_digest for item in lock.requirements
         ):
-            raise SupplyChainAttestationError(
-                f"{report_kind} report is bound to another build or authority"
-            )
+            raise DependencyStoreError("quarantine build, lock and bundle do not agree")
+        return bundle, lock
+
+    def _reviewed_verification(
+        self, bundle_ref: str, *, expected: str, now: datetime | None = None,
+    ) -> SupplyChainVerification:
+        bundle_ref = _digest(bundle_ref, "bundle_ref")
+        try:
+            build = self.store.get_build_evidence(bundle_ref)
+            self._build_sources(build)
+            attestation = self.store.get_supply_chain_attestation(bundle_ref)
+            verification = self.store.get_supply_chain_verification(attestation.content_digest)
+        except DependencyStoreError as error:
+            stage = "execution" if expected == "admitted" else "scoped admission"
+            raise DependencyPreparationError(f"dependency bundle is not ready for {stage}") from error
+        if verification.status != "passed":
+            raise DependencyPreparationError("dependency bundle supply-chain verification did not pass")
+        if not verification.matches(attestation, build):
+            raise DependencyPreparationError("dependency bundle verification does not match the build")
+        self._require_checks_passed(attestation)
+        self._require_reports(attestation, build)
+        verification.assert_current(now=now)
+        try:
+            history = self.store.admission_history(bundle_ref)
+            if not history or history[-1].status != expected:
+                if expected == "validated":
+                    raise DependencyPreparationError("only a validated dependency bundle can be admitted")
+                raise DependencyPreparationError("dependency bundle has not reached scoped admission")
+            if (
+                len(history) < 2 or history[0].validity_ref != bundle_ref
+                or history[1].validity_ref != attestation.content_digest
+                or expected == "admitted" and history[-1].validity_ref != verification.content_digest
+            ):
+                raise DependencyPreparationError("dependency bundle admission is not bound to current verification")
+            self.admission.restore(history)
+        except (AdmissionError, DependencyStoreError) as error:
+            raise DependencyPreparationError("dependency bundle admission history is invalid") from error
+        return verification
+
+    @staticmethod
+    def _require_checks_passed(attestation: SupplyChainAttestation) -> None:
+        if attestation.license_status != "passed" or attestation.vulnerability_status != "passed":
+            raise SupplyChainAttestationError("bundle cannot be validated before supply-chain checks pass")
+
+    def _require_reports(self, attestation: SupplyChainAttestation, build: BuildEvidence) -> None:
+        build_ref = build.content_digest
+        for kind, reference in (
+            ("license", attestation.license_report_ref), ("vulnerability", attestation.vulnerability_report_ref),
+        ):
+            if reference is None:
+                raise SupplyChainAttestationError(f"passed {kind} status requires a trusted report")
+            try:
+                report = self.store.get_supply_chain_report(reference)
+            except DependencyStoreError as error:
+                raise SupplyChainAttestationError(f"{kind} report is not trusted or was not persisted") from error
+            if (
+                report.report_kind != kind or report.status != "passed"
+                or report.build_ref != build_ref or report.sbom_ref != build.sbom_ref
+                or report.authority_ref != attestation.authority_ref or report.content_digest != reference
+            ):
+                raise SupplyChainAttestationError(f"{kind} report is bound to another build or authority")
 
 
 __all__ = [

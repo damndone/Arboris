@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from tests.operation_request_fixtures import admit_proposal
+from tests.workflow_fixtures import dependent_step, workflow_step
+from tests.operation_request_fixtures import admit_proposal, tool_event, node_target, node_conditions
 
 import asyncio
 import json
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from workbench.agent.chains import RerunExecutionResult
 from workbench.agent.chains import ChainStore
@@ -16,8 +18,7 @@ from workbench.agent.events import AgentEventStream
 from workbench.agent.model import ModelRequest, ModelStreamEvent
 from workbench.agent.orchestrator import WorkbenchOrchestrator
 from workbench.agent.session import JsonlSessionRepository
-from workbench.graph_model import Graph, Node, NodeKind, Stage
-from workbench.graph_store import GraphStore
+from tests.operation_request_fixtures import write_project_run
 from workbench.lineage.run_inputs import write_run_inputs
 from workbench.lineage.upload_store import store_upload_bytes
 from tests.test_data_column_cast import _source_project
@@ -40,7 +41,8 @@ class MultiToolWorkflowAdapter:
         "inspect_artifact_preview",
     )
 
-    def __init__(self) -> None:
+    def __init__(self, covariance) -> None:
+        self.covariance = covariance
         self.requests: list[ModelRequest] = []
         self.context_fingerprint: str | None = None
 
@@ -57,14 +59,7 @@ class MultiToolWorkflowAdapter:
             }
             if tool_id == "inspect_operation_contract":
                 arguments.update({"operation_id": "model.rerun", "operation_version": "v1"})
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": f"call-{request_number}",
-                    "tool_id": tool_id,
-                    "arguments": arguments,
-                },
-            )
+            yield tool_event(request.request_id, f"call-{request_number}", tool_id, arguments)
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
 
@@ -77,33 +72,20 @@ class MultiToolWorkflowAdapter:
             )
             node_context_payload = json.loads(tool_messages[0]["content"])
             self.context_fingerprint = node_context_payload["output"]["context_fingerprint"]
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
+            yield tool_event(
+                request.request_id, "call-proposal", "run_operation",
                 {
-                    "tool_call_id": "call-proposal",
-                    "tool_id": "run_operation",
-                    "arguments": {
-                        "operation_id": "model.rerun",
-                        "operation_version": "v1",
-                        "target": {
-                            "run_id": "run-a",
-                            "node_ref": "model:ols_1",
-                            "node_hash": "hash-a",
-                            "forest_node_key": "hash-a",
-                        },
-                        "preconditions": {
-                            "context_version": "node-operation-context/v1",
-                            "context_fingerprint": self.context_fingerprint,
-                            "active_head_run_id": "run-a",
-                            "owner_resolution": "active_head_contains_node",
-                        },
-                        "changes": {
-                            "covariance": {"old": "nonrobust", "new": "HC1"}
-                        },
-                        "evidence_refs": ["diagnostic:MODEL_DIAGNOSTIC_WARNING"],
-                        "expected_effect": ["standard errors may change"],
-                        "risks": ["small samples may overinflate standard errors"],
-                    },
+                    "operation_id": "model.rerun",
+                    "operation_version": "v1",
+                    "target": node_target("run-a", "model:ols_1", "hash-a", "hash-a"),
+                    "preconditions": node_conditions(
+                        'node-operation-context/v1', self.context_fingerprint, 'run-a',
+                        'active_head_contains_node',
+                    ),
+                    "changes": {"covariance": {"old": "nonrobust", "new": self.covariance}},
+                    "evidence_refs": ["diagnostic:MODEL_DIAGNOSTIC_WARNING"],
+                    "expected_effect": ["standard errors may change"],
+                    "risks": ["small samples may overinflate standard errors"],
                 },
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
@@ -111,100 +93,6 @@ class MultiToolWorkflowAdapter:
 
         yield ModelStreamEvent.text_delta(request.request_id, "proposal prepared")
         yield ModelStreamEvent.done(request.request_id)
-
-
-def _write_project_run(project_root: Path) -> None:
-    runs_root = project_root / "runs"
-    run_root = runs_root / "run-a"
-    run_root.mkdir(parents=True)
-    from workbench.lineage.upload_store import store_upload_bytes
-    upload_sha = store_upload_bytes(project_root, b"y,x\n2,1\n4,2\n6,3\n", filename="source.csv")
-    GraphStore(runs_root).write(
-        Graph(
-            schema_version=3,
-            run_id="run-a",
-            nodes={
-                "model:ols_1": Node(
-                    id="model:ols_1",
-                    kind=NodeKind.MODEL,
-                    display_label="OLS",
-                    created_at="2026-07-14T00:00:00+00:00",
-                    parent_stage_id=None,
-                    branch_id="main",
-                    stage=Stage.MODEL,
-                )
-            },
-            edges={},
-            branches={},
-        )
-    )
-    (run_root / "node_index.json").write_text(
-        json.dumps({"model:ols_1": {"node_hash": "hash-a"}}), encoding="utf-8"
-    )
-    (run_root / "run_inputs.json").write_text(
-        json.dumps({"rerun_of": None, "form": {"model_type": "ols", "y": "y", "x": "x"},
-                    "upload": {"sha256": upload_sha, "filename": "source.csv"}}), encoding="utf-8"
-    )
-    (run_root / "run_manifest.json").write_text(
-        json.dumps(
-            {
-                "status": "completed",
-                "started_at": "2026-07-14T00:00:00+00:00",
-                "model_routing": {
-                    "requested_model_type": "ols",
-                    "effective_model_type": "ols",
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    (run_root / "model_results").mkdir()
-    (run_root / "model_results" / "ols_1.json").write_text(
-        json.dumps(
-            {
-                "model_id": "ols_1",
-                "model_type": "ols",
-                "nobs": 100,
-                "coefficients": {"x1": {"estimate": 1.2}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (run_root / "diagnostic_summary.json").write_text(
-        json.dumps(
-            {
-                "model_identity": {
-                    "model_label": "OLS regression",
-                    "model_family": "ols",
-                    "y_variable": "y",
-                    "x_variables": ["x1"],
-                    "n_observations": 100,
-                },
-                "diagnostics": {
-                    "blockers": [],
-                    "warnings": [
-                        {
-                            "issue_id": "issue-1",
-                            "severity": "WARNING",
-                            "code": "MODEL_DIAGNOSTIC_WARNING",
-                            "message": "Review residual variance before interpretation.",
-                            "variables": ["x1"],
-                            "is_user_action_required": True,
-                        }
-                    ],
-                    "cautions": [],
-                    "info": [],
-                },
-                "narrative_contract": {"constraints": {"causal_language_allowed": False}},
-                "coefficients_summary": {"rows": []},
-                "model_quality": {
-                    "metrics": {"r_squared": 0.72, "aic": 120.5, "bic": 125.1},
-                    "primary_metric_keys": ["r_squared", "aic"],
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
 
 
 def _project_files(project_root: Path) -> dict[Path, bytes]:
@@ -215,12 +103,13 @@ def _project_files(project_root: Path) -> dict[Path, bytes]:
     }
 
 
+@pytest.mark.parametrize("covariance", ["robust", "HC1"])
 def test_main_to_chain_multi_tool_workflow_stops_at_confirmation_then_completes(
-    tmp_path: Path,
+    tmp_path: Path, covariance,
 ) -> None:
     async def scenario() -> None:
         project_root = tmp_path / "project"
-        _write_project_run(project_root)
+        write_project_run(project_root, with_upload=True, report_available=False)
         before_confirmation = _project_files(project_root)
 
         workbench_root = tmp_path / "workbench"
@@ -228,7 +117,7 @@ def test_main_to_chain_multi_tool_workflow_stops_at_confirmation_then_completes(
         repository.create_session("main-session", chain_id="project", role="main")
         repository.create_session("chain-session", chain_id="chain-a", role="chain")
         events = AgentEventStream(workbench_root)
-        adapter = MultiToolWorkflowAdapter()
+        adapter = MultiToolWorkflowAdapter(covariance)
         chain_agent = AgentCore(
             repository,
             events,
@@ -251,7 +140,15 @@ def test_main_to_chain_multi_tool_workflow_stops_at_confirmation_then_completes(
             command_id="command-workflow-1",
         )
         # The reply is written from the persisted proposal, in the question's language.
-        assert (await orchestrator.execute(command.command_id)).startswith("已生成待确认的提案（model.rerun）")
+        reply = await orchestrator.execute(command.command_id)
+        if covariance == "HC1":
+            errors = [m["content"] for m in adapter.requests[-1].messages if m.get("name") == "run_operation"]
+            assert len(errors) == 1 and "invalid_overrides" in errors[0] and "covariance" in errors[0]
+            assert _project_files(project_root) == before_confirmation
+            assert not orchestrator.proposal_store.latest_revisions_for_session("chain-session")
+            assert orchestrator.operation_store.list_records() == []
+            return
+        assert reply.startswith("已生成待确认的提案（model.rerun）")
         # The persisted proposal is already reviewable and confirmation-gated;
         # no extra provider turn is needed merely to restate that boundary.
         assert len(adapter.requests) == 6
@@ -300,7 +197,7 @@ def test_main_to_chain_multi_tool_workflow_stops_at_confirmation_then_completes(
         assert completed.status == "completed"
         assert len(executed_requests) == 1
         assert executed_requests[0].source_node_ref == "model:ols_1"
-        assert executed_requests[0].changes["covariance"]["new"] == "HC1"
+        assert executed_requests[0].changes["covariance"]["new"] == covariance
         assert completed.diff_ref == {"kind": "canonical", "changed": ["covariance"]}
         assert completed.verification["passed"] is True
         child_chain = orchestrator.chain_store.get(completed.execution["child_chain_id"])
@@ -320,8 +217,9 @@ def test_main_to_chain_multi_tool_workflow_stops_at_confirmation_then_completes(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("drift", [False, True, "reconcile", "lost_checkpoint"])
 def test_confirmed_workflow_runs_declared_model_terms_and_post_estimation(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch, drift,
 ) -> None:
     """The normal Agent confirmation path, not a test-only executor, owns the run."""
 
@@ -388,51 +286,35 @@ def test_confirmed_workflow_runs_declared_model_terms_and_post_estimation(
                 "node_ref": "stage:source",
                 "artifact_id": artifact_id,
             },
-            preconditions={
-                "context_version": "node-operation-context/v1",
-                "context_fingerprint": context_fingerprint,
-                "active_head_run_id": run_id,
-                "owner_resolution": "single_candidate",
-            },
+            preconditions=node_conditions(
+                "node-operation-context/v1", context_fingerprint, run_id, "single_candidate",
+            ),
             changes={
                 "steps": [
-                    {
-                        "step_id": "estimate",
-                        "operation_id": "model.genesis",
-                        "spec": {
-                            "model_family": "ols",
-                            "covariance": "unadjusted",
-                            "branches": [
-                                {
-                                    "branch_id": "curved",
-                                    "outcome": "response",
-                                    "predictors": ["exposure"],
-                                    "categorical": ["segment"],
-                                    "polynomials": [
-                                        {"column": "exposure", "degree": 2}
-                                    ],
-                                }
-                            ],
-                        },
-                    },
-                    {
-                        "step_id": "test_terms",
-                        "operation_id": "model.joint_f_test",
-                        "depends_on": ["estimate"],
-                        "spec": {
-                            "branch_id": "curved",
-                            "term_selectors": [
-                                {"kind": "polynomial", "column": "exposure"},
-                                {"kind": "categorical", "column": "segment"},
-                            ],
-                        },
-                    },
-                    {
-                        "step_id": "stationary_point",
-                        "operation_id": "model.quadratic_stationary_point",
-                        "depends_on": ["estimate"],
-                        "spec": {"branch_id": "curved", "column": "exposure"},
-                    },
+                    workflow_step("estimate", "model.genesis", {
+                        "model_family": "ols",
+                        "covariance": "unadjusted",
+                        "branches": [
+                            {
+                                "branch_id": "curved",
+                                "outcome": "response",
+                                "predictors": ["exposure"],
+                                "categorical": ["segment"],
+                                "polynomials": [
+                                    {"column": "exposure", "degree": 2}
+                                ],
+                            }
+                        ],
+                    }),
+                    dependent_step("test_terms", "model.joint_f_test", ["estimate"], {
+                        "branch_id": "curved",
+                        "term_selectors": [
+                            {"kind": "polynomial", "column": "exposure"},
+                            {"kind": "categorical", "column": "segment"},
+                        ],
+                    }),
+                    dependent_step(
+                        "stationary_point", "model.quadratic_stationary_point", ["estimate"], {"branch_id": "curved", "column": "exposure"}),
                 ]
             },
             evidence_refs=["profile:fixture"],
@@ -450,15 +332,66 @@ def test_confirmed_workflow_runs_declared_model_terms_and_post_estimation(
             current_context_fingerprint=context_fingerprint,
             current_active_head_run_id=run_id,
         )
-        completed = await orchestrator.execute_confirmed_operation(
-            record.record_id,
-            project_root=project_root,
-            current_context_fingerprint=context_fingerprint,
-            current_active_head_run_id=run_id,
-            allow_recovery=True,
-        )
+        from workbench.agent import workflow
+        from workbench.agent.proposals import ProposalStaleError
 
-        assert completed.status == "completed"
+        built = []
+        make = workflow._make_step
+
+        def tracked(**kw):
+            built.append(kw["step_id"])
+            return make(**kw)
+
+        async def recover():
+            return await orchestrator.execute_confirmed_operation(
+                record.record_id, project_root=project_root, current_context_fingerprint=context_fingerprint,
+                current_active_head_run_id=run_id, allow_recovery=True)
+
+        monkeypatch.setattr(workflow, "_make_step", tracked)
+        if drift is True:
+            original = {**record.execution, "workflow_plan_fingerprint": "sha256:" + "b" * 64}
+            orchestrator.operation_store.append_status(record.record_id, record.status, execution=original)
+            with pytest.raises(ProposalStaleError, match="workflow plan"):
+                await recover()
+            assert orchestrator.operation_store.get(record.record_id).execution == original
+            assert not (project_root / "workbench" / "workflows").exists()
+            return
+        unrelated = project_root / "runs" / "other"
+        unrelated.mkdir()
+        (unrelated / "artifacts_index.json").write_text(json.dumps({"schema_version": 1, "artifacts": [{
+            "artifact_type": "post_estimation", "artifact_id": "unrelated", "path": "missing.json", "sha256": "a"*64}]}))
+        if drift:
+            from workbench.agent import orchestration_operation_handler as handler
+            from workbench.agent.execution import InjectedOperationCrash, NoopFailpoint
+            from workbench.agent.workflow import WorkflowStateStore
+            from workbench.operation_approvals import OperationApprovalStore
+
+            class CrashAtBinding:
+                def hit(self, point, current):
+                    if point == "after_effect_binding":
+                        raise InjectedOperationCrash(point)
+
+            orchestrator.failpoint = CrashAtBinding()
+            with pytest.raises(InjectedOperationCrash):
+                await recover()
+            orchestrator.failpoint = NoopFailpoint()
+            bound = orchestrator.operation_store.get(record.record_id)
+            store = WorkflowStateStore(project_root, bound.execution["bindings"]["workflow_id"])
+            OperationApprovalStore(orchestrator.operation_store.root).revoke(bound.execution["approval_id"], actor_type="user")
+            if drift == "lost_checkpoint":
+                store.path.rename(store.path.with_suffix(".interrupted"))
+            dispatched = []
+            monkeypatch.setattr(handler, "execute_workflow", lambda *args: dispatched.append(True))
+            resumed = await recover()
+            assert not dispatched, "Reconcile only the already bound effect after approval revocation"
+            assert resumed.status == ("completed" if drift == "reconcile" else "failed"), resumed.error
+            assert resumed.execution["bindings"] == bound.execution["bindings"]
+            if drift == "reconcile":
+                assert len(resumed.outputs["post_estimation_results"]) == 2
+            return
+        completed = await recover()
+        assert completed.status == "completed", completed.error
+        assert len(built) == len(set(built)) == len(record.changes["steps"]), "Reuse one verified workflow draft"
         state = completed.outputs["workflow_state"]
         assert state["status"] == "completed"
         assert state["steps"]["test_terms"]["artifact_ids"]
@@ -494,5 +427,43 @@ def test_confirmed_workflow_runs_declared_model_terms_and_post_estimation(
             "model.quadratic_stationary_point",
         }
         assert {item.status for item in child_operations} == {"completed"}
+        from workbench.contracts.common.errors import WorkflowExecutionError
+        from workbench.agent.workflow import WorkflowStateStore
+
+        draft = orchestrator._compile_workflow_record(completed, project_root=project_root)
+        saved = WorkflowStateStore(project_root, draft.workflow_id).current()
+        from workbench.services.research_history import completed_products as collect
+        from workbench.artifacts import sha256_file
+        from dataclasses import replace
+        assert collect(project_root, draft, saved) == results
+        folder = project_root / "runs" / run_id
+        index = folder / "artifacts_index.json"
+        metadata = json.loads(index.read_text())
+        item = next(i for i in metadata["artifacts"] if i["artifact_id"] == stationary["artifact_id"])
+        index.write_text(json.dumps({**metadata, "artifacts": [*metadata["artifacts"], item]}))
+        with pytest.raises(WorkflowExecutionError):
+            collect(project_root, draft, saved)
+        index.write_text(json.dumps(metadata))
+        proof = saved.steps["stationary_point"]
+        assert proof.product_sha256 == item["sha256"], "Bind every result to the bytes published before recovery"
+        for ids in ((), ("wrong",), (item["artifact_id"], item["artifact_id"])):
+            bad = replace(saved, steps={**saved.steps, proof.step_id: replace(proof, artifact_ids=ids)})
+            with pytest.raises(WorkflowExecutionError):
+                collect(project_root, draft, bad)
+        legacy = replace(saved, steps={key: replace(step, product_sha256=None) for key, step in saved.steps.items()})
+        assert collect(project_root, draft, legacy) == results
+        path = folder / item["path"]
+        replacement = json.loads(path.read_text())
+        replacement["result"]["stationary_point"] = 12345.0
+        path.write_text(json.dumps(replacement))
+        original = index.read_bytes()
+        item["sha256"] = sha256_file(path)
+        index.write_text(json.dumps(metadata))
+        with pytest.raises(WorkflowExecutionError):
+            collect(project_root, draft, saved)
+        index.write_bytes(original)
+        path.write_text("{}")
+        with pytest.raises(WorkflowExecutionError):
+            collect(project_root, draft, saved)
 
     asyncio.run(scenario())

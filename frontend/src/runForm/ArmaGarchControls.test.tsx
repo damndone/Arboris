@@ -1,3 +1,4 @@
+import { columnFixture } from "../apiFixtures";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -17,8 +18,8 @@ const preview: FilePreview = {
   rowCount: 120,
   columnCount: 2,
   columns: [
-    { name: "date", dtype: "datetime", missingRate: 0, uniqueCount: 120, suggestedRole: "time" },
-    { name: "vix", dtype: "numeric", missingRate: 0, uniqueCount: 115, suggestedRole: "x" },
+    columnFixture("date", "datetime", 120, "time"),
+    columnFixture("vix", "numeric", 115, "x"),
   ],
   previewRows: [
     { date: "2025-01-02", vix: 12.1 },

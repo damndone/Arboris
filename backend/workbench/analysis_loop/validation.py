@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal, Self, get_args
 
 from .canonical import sha256_canonical
-from .contracts import SourceRunContract, _freeze, _thaw
+from ..research_contracts import same_request
+from .contracts import SourceRunContract, _freeze, _PacketFields, _thaw
 
 if TYPE_CHECKING:
     from .storage import ValidationPacketStore
@@ -39,8 +41,14 @@ def _check_status(value: Any, field: str = "status") -> str:
     return value
 
 
+class _ValidationFields(_PacketFields):
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> Self:
+        return super().from_dict(_mapping(value, cls._mapping_name))
+
+
 @dataclass(frozen=True)
-class ValidationCheck:
+class ValidationCheck(_ValidationFields):
     """One deterministic validation observation."""
 
     check_id: str
@@ -65,40 +73,12 @@ class ValidationCheck:
         object.__setattr__(self, "expected", _freeze(self.expected, "expected"))
         object.__setattr__(self, "observed", _freeze(self.observed, "observed"))
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "check_id": self.check_id,
-            "status": self.status,
-            "severity": self.severity,
-            "expected": _thaw(self.expected),
-            "observed": _thaw(self.observed),
-            "evidence_refs": list(self.evidence_refs),
-            "reason_code": self.reason_code,
-        }
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ValidationCheck":
-        value = _mapping(value, "validation check")
-        required = {
-            "check_id",
-            "status",
-            "severity",
-            "expected",
-            "observed",
-            "evidence_refs",
-            "reason_code",
-        }
-        extra = set(value) - required
-        missing = required - set(value)
-        if extra:
-            raise ValueError("extra validation check field(s): " + ", ".join(sorted(extra)))
-        if missing:
-            raise KeyError("missing validation check field(s): " + ", ".join(sorted(missing)))
-        return cls(**{key: value[key] for key in required})
+    _mapping_name = _field_name = "validation check"
+    _required = ("check_id", "status", "severity", "expected", "observed", "evidence_refs", "reason_code")
 
 
 @dataclass(frozen=True)
-class ValidationPacket:
+class ValidationPacket(_ValidationFields):
     """Immutable, replayable validation evidence for one child run."""
 
     status: PacketStatus
@@ -144,65 +124,13 @@ class ValidationPacket:
         else:
             object.__setattr__(self, "evidence", _freeze(self.evidence, "evidence"))
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "status": self.status,
-            "overall_status": self.overall_status,
-            "terminal": self.terminal,
-            "checks": [check.to_dict() for check in self.checks],
-            "logical_key": self.logical_key,
-            "child_run_id": self.child_run_id,
-            "source_run_id": self.source_run_id,
-            "plan_hash": self.plan_hash,
-            "executed_payload_hash": self.executed_payload_hash,
-            "artifact_manifest_hash": self.artifact_manifest_hash,
-            "validation_policy_version": self.validation_policy_version,
-            "schema_version": self.schema_version,
-            "evidence": _thaw(self.evidence),
-        }
-
-    @classmethod
-    def from_dict(cls, value: Mapping[str, Any]) -> "ValidationPacket":
-        value = _mapping(value, "validation packet")
-        required = {
-            "status",
-            "overall_status",
-            "terminal",
-            "checks",
-            "logical_key",
-            "child_run_id",
-            "source_run_id",
-            "plan_hash",
-            "executed_payload_hash",
-            "artifact_manifest_hash",
-            "validation_policy_version",
-            "schema_version",
-            "evidence",
-        }
-        extra = set(value) - required
-        missing = required - set(value)
-        if extra:
-            raise ValueError("extra validation packet field(s): " + ", ".join(sorted(extra)))
-        if missing:
-            raise KeyError("missing validation packet field(s): " + ", ".join(sorted(missing)))
-        checks = value["checks"]
-        if not isinstance(checks, (list, tuple)):
-            raise TypeError("checks must be a list or tuple")
-        return cls(
-            status=value["status"],
-            overall_status=value["overall_status"],
-            terminal=value["terminal"],
-            checks=tuple(ValidationCheck.from_dict(item) for item in checks),
-            logical_key=value["logical_key"],
-            child_run_id=value["child_run_id"],
-            source_run_id=value["source_run_id"],
-            plan_hash=value["plan_hash"],
-            executed_payload_hash=value["executed_payload_hash"],
-            artifact_manifest_hash=value["artifact_manifest_hash"],
-            validation_policy_version=value["validation_policy_version"],
-            schema_version=value["schema_version"],
-            evidence=value["evidence"],
-        )
+    _mapping_name = _field_name = "validation packet"
+    _required = (
+        "status", "overall_status", "terminal", "checks", "logical_key", "child_run_id", "source_run_id",
+        "plan_hash", "executed_payload_hash", "artifact_manifest_hash", "validation_policy_version",
+        "schema_version", "evidence",
+    )
+    _sequences = MappingProxyType({"checks": ValidationCheck})
 
 
 def validation_packet_logical_key(
@@ -257,7 +185,8 @@ def _equal_check(
     *,
     reason_code: str,
 ) -> ValidationCheck:
-    equal = expected == observed
+    equal = (isinstance(expected, (str, Mapping)) and bool(expected)
+             and same_request(_thaw(expected), _thaw(observed)))
     return _check(
         check_id,
         "pass" if equal else "fail",
@@ -275,13 +204,61 @@ def _value_check(
     fail_reason: str,
     unknown_reason: str,
 ) -> ValidationCheck:
-    if value in {"pass", True, "complete", "committed"}:
+    if type(value) is type(expected) and value == expected:
         return _check(check_id, "pass", expected=expected, observed=value)
-    if value in {"warning", "warn"}:
+    if value in ("warning", "warn"):
         return _check(check_id, "warning", expected=expected, observed=value)
-    if value in {"fail", False, "failed"}:
+    if value is False or value in ("fail", "failed"):
         return _check(check_id, "fail", expected=expected, observed=value, reason_code=fail_reason)
     return _check(check_id, "unknown", expected=expected, observed=value, reason_code=unknown_reason)
+
+
+def _execution_checks(execution, artifacts, child, plan, source_run_id):
+    yield _equal_check(
+        "execution.confirmed_payload_hash", execution.get("confirmed_payload_hash"), execution["executed_payload_hash"],
+        reason_code="CONFIRMED_EXECUTED_PAYLOAD_HASH_MISMATCH",
+    )
+    for name in ("plan_hash", "canonical_patch_hash"):
+        yield _equal_check(
+            f"execution.{name}", getattr(plan, name, None), execution.get(f"executed_{name}"),
+            reason_code=f"EXECUTED_{name.upper()}_MISMATCH",
+        )
+    projection = execution.get("projection_status")
+    for check_id, value, expected, failed, unknown in (
+        ("execution.effect_committed", execution.get("effect_status"), "committed",
+         "EFFECT_NOT_COMMITTED", "EFFECT_STATUS_UNKNOWN"),
+        ("execution.projection_complete", projection, "complete", "PROJECTION_INCOMPLETE",
+         "PROJECTION_PENDING" if projection == "pending" else "PROJECTION_STATUS_UNKNOWN"),
+        ("execution.child_terminal", execution.get("child_terminal"), True,
+         "CHILD_NOT_TERMINAL", "CHILD_TERMINAL_STATE_UNKNOWN"),
+        ("artifact.complete", artifacts.get("complete"), True, "ARTIFACT_INCOMPLETE", "ARTIFACT_COMPLETENESS_UNKNOWN"),
+        ("artifact.terminal_state", artifacts.get("terminal_state"), "complete",
+         "ARTIFACT_TERMINAL_STATE_INVALID", "ARTIFACT_TERMINAL_STATE_UNKNOWN"),
+    ):
+        yield _value_check(check_id, value, expected=expected, fail_reason=failed, unknown_reason=unknown)
+    yield _equal_check(
+        "execution.lineage", {"source_run_id": source_run_id}, {"source_run_id": child.get("source_run_id")},
+        reason_code="SOURCE_CHILD_LINEAGE_MISMATCH",
+    )
+
+
+def _comparison_checks(comparison, plan):
+    source = comparison.get("source_fingerprints", {})
+    child = comparison.get("child_fingerprints", {})
+    for key in ("analysis_sample", "dataset_snapshot", "point_estimation", "coefficient_schema"):
+        yield _equal_check(
+            f"comparison.{key}_fingerprint", source.get(key), child.get(key),
+            reason_code=f"{key.upper()}_FINGERPRINT_MISMATCH",
+        )
+    target = getattr(plan, "target_identity", None)
+    yield _equal_check(
+        "comparison.primary_target", comparison.get("primary_target_id"),
+        target.get("result_id") if isinstance(target, Mapping) else None, reason_code="PRIMARY_TARGET_MISMATCH",
+    )
+    yield _equal_check(
+        "comparison.inference_config", comparison.get("expected_inference_config"),
+        comparison.get("observed_inference_config"), reason_code="INFERENCE_CONFIG_MISMATCH",
+    )
 
 
 def build_validation_packet(
@@ -315,153 +292,13 @@ def build_validation_packet(
         artifacts.get("manifest_hash"), "artifact_manifest_hash"
     )
 
-    checks: list[ValidationCheck] = []
-    checks.append(
-        _equal_check(
-            "execution.confirmed_payload_hash",
-            execution.get("confirmed_payload_hash"),
-            execution.get("executed_payload_hash"),
-            reason_code="CONFIRMED_EXECUTED_PAYLOAD_HASH_MISMATCH",
-        )
-    )
-    checks.append(
-        _equal_check(
-            "execution.plan_hash",
-            plan_hash,
-            execution.get("executed_plan_hash"),
-            reason_code="EXECUTED_PLAN_HASH_MISMATCH",
-        )
-    )
-    checks.append(
-        _equal_check(
-            "execution.canonical_patch_hash",
-            getattr(plan_diff, "canonical_patch_hash", None),
-            execution.get("executed_canonical_patch_hash"),
-            reason_code="EXECUTED_CANONICAL_PATCH_HASH_MISMATCH",
-        )
-    )
-    checks.append(
-        _value_check(
-            "execution.effect_committed",
-            execution.get("effect_status"),
-            expected="committed",
-            fail_reason="EFFECT_NOT_COMMITTED",
-            unknown_reason="EFFECT_STATUS_UNKNOWN",
-        )
-    )
-    projection_status = execution.get("projection_status")
-    projection_check = _value_check(
-        "execution.projection_complete",
-        projection_status,
-        expected="complete",
-        fail_reason="PROJECTION_INCOMPLETE",
-        unknown_reason="PROJECTION_STATUS_UNKNOWN",
-    )
-    if projection_status == "pending":
-        projection_check = _check(
-            "execution.projection_complete",
-            "unknown",
-            expected="complete",
-            observed=projection_status,
-            reason_code="PROJECTION_PENDING",
-        )
-    checks.append(projection_check)
-    checks.append(
-        _value_check(
-            "execution.child_terminal",
-            execution.get("child_terminal"),
-            expected=True,
-            fail_reason="CHILD_NOT_TERMINAL",
-            unknown_reason="CHILD_TERMINAL_STATE_UNKNOWN",
-        )
-    )
-    checks.append(
-        _value_check(
-            "artifact.complete",
-            artifacts.get("complete"),
-            expected=True,
-            fail_reason="ARTIFACT_INCOMPLETE",
-            unknown_reason="ARTIFACT_COMPLETENESS_UNKNOWN",
-        )
-    )
-    checks.append(
-        _value_check(
-            "artifact.terminal_state",
-            artifacts.get("terminal_state"),
-            expected="complete",
-            fail_reason="ARTIFACT_TERMINAL_STATE_INVALID",
-            unknown_reason="ARTIFACT_TERMINAL_STATE_UNKNOWN",
-        )
-    )
-    checks.append(
-        _equal_check(
-            "execution.lineage",
-            {"source_run_id": source_run_id},
-            {"source_run_id": child.get("source_run_id")},
-            reason_code="SOURCE_CHILD_LINEAGE_MISMATCH",
-        )
-    )
-
+    checks = list(_execution_checks(execution, artifacts, child, plan_diff, source_run_id))
     for name in ("fit", "convergence", "singular", "collinearity", "standard_errors", "nobs"):
-        value = model.get(name)
-        reason = "MODEL_FIT_FAILED" if name == "fit" else f"MODEL_{name.upper()}_FAILED"
-        checks.append(
-            _value_check(
-                f"model.{name}",
-                value,
-                fail_reason=reason,
-                unknown_reason=f"MODEL_{name.upper()}_UNKNOWN",
-            )
-        )
-
-    checks.append(
-        _equal_check(
-            "comparison.analysis_sample_fingerprint",
-            comparison.get("source_fingerprints", {}).get("analysis_sample"),
-            comparison.get("child_fingerprints", {}).get("analysis_sample"),
-            reason_code="ANALYSIS_SAMPLE_FINGERPRINT_MISMATCH",
-        )
-    )
-    checks.append(
-        _equal_check(
-            "comparison.dataset_snapshot_fingerprint",
-            comparison.get("source_fingerprints", {}).get("dataset_snapshot"),
-            comparison.get("child_fingerprints", {}).get("dataset_snapshot"),
-            reason_code="DATASET_SNAPSHOT_FINGERPRINT_MISMATCH",
-        )
-    )
-    checks.append(
-        _equal_check(
-            "comparison.point_estimation_fingerprint",
-            comparison.get("source_fingerprints", {}).get("point_estimation"),
-            comparison.get("child_fingerprints", {}).get("point_estimation"),
-            reason_code="POINT_ESTIMATION_FINGERPRINT_MISMATCH",
-        )
-    )
-    checks.append(
-        _equal_check(
-            "comparison.coefficient_schema_fingerprint",
-            comparison.get("source_fingerprints", {}).get("coefficient_schema"),
-            comparison.get("child_fingerprints", {}).get("coefficient_schema"),
-            reason_code="COEFFICIENT_SCHEMA_FINGERPRINT_MISMATCH",
-        )
-    )
-    checks.append(
-        _equal_check(
-            "comparison.primary_target",
-            comparison.get("primary_target_id"),
-            getattr(getattr(plan_diff, "target_identity", {}), "get", lambda _key: None)("result_id"),
-            reason_code="PRIMARY_TARGET_MISMATCH",
-        )
-    )
-    checks.append(
-        _equal_check(
-            "comparison.inference_config",
-            comparison.get("expected_inference_config"),
-            comparison.get("observed_inference_config"),
-            reason_code="INFERENCE_CONFIG_MISMATCH",
-        )
-    )
+        checks.append(_value_check(
+            f"model.{name}", model.get(name), fail_reason=f"MODEL_{name.upper()}_FAILED",
+            unknown_reason=f"MODEL_{name.upper()}_UNKNOWN",
+        ))
+    checks.extend(_comparison_checks(comparison, plan_diff))
 
     blocked_reasons = {
         "CONFIRMED_EXECUTED_PAYLOAD_HASH_MISMATCH",
@@ -470,7 +307,7 @@ def build_validation_packet(
         "SOURCE_CHILD_LINEAGE_MISMATCH",
     }
     blocking_failure = any(check.reason_code in blocked_reasons for check in checks)
-    pending = projection_status == "pending" or execution.get("child_terminal") is False
+    pending = execution.get("projection_status") == "pending" or execution.get("child_terminal") is False
     if blocking_failure:
         status = "blocked"
     elif pending:
@@ -544,6 +381,7 @@ def build_and_store_validation_packet(
     )
     return store.build_packet(
         logical_key=logical_key,
+        recheck=True,
         builder=lambda: build_validation_packet(
             source=source,
             child=child,

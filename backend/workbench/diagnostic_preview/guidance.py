@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._shared import SEVERITY_ORDER, issue_list
+from ._shared import SEVERITY_ORDER
 
 
 def primary_reasons(issues: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:

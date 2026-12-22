@@ -185,6 +185,7 @@ export function DetailDrawer({
         <DetailDrawerTabs
           tabs={tabs}
           nodes={model.nodes}
+          edges={model.edges}
           activeTabId={activeTabId}
           onActive={setActiveTab}
           onClose={closeTab}

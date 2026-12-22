@@ -1,54 +1,52 @@
-// v1.6.8 T10 — create-project modal.
-//
-// Exported separately so Task 11's topbar project switcher can reuse it.
-// Shared parent/name validation — parent required; name required + no path
-// separators. Browser
-// folder pickers cannot expose a trustworthy absolute server path, so project
-// creation uses an explicit parent path field. Errors render inline in the
-// modal (not the global banner). Dialog pattern mirrors lineage/modals/RawJsonModal.tsx:
-// controlled open/onClose, Escape (capture + stopImmediatePropagation),
-// backdrop click closes.
-
 import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, createProject } from "../api";
+import { CloseIcon } from "../workspace/icons";
+import "./launcher.css";
 
 export const CREATE_PROJECT_TITLE_ID = "create-project-title";
 
 interface CreateProjectModalProps {
   /** Controls visibility; modal renders null when false. */
   open: boolean;
-  /** Called on Escape, close button, or backdrop click. */
+  /** Called on Escape, close button, Cancel, or backdrop click. */
   onClose: () => void;
   /** Called with the backend's project_root after a successful create. */
   onCreated: (projectRoot: string) => void;
+  /** Parent folder the form starts with, such as the latest project's. */
+  defaultParent?: string;
 }
 
+/**
+ * The New project dialog, shared by the start screen and the topbar project
+ * switcher. A browser folder picker cannot report an absolute server path, so
+ * Browse only fills the name; the parent folder is typed.
+ */
 export function CreateProjectModal({
   open,
   onClose,
   onCreated,
+  defaultParent = "",
 }: CreateProjectModalProps) {
-  const [parent, setParent] = useState("");
+  const [parent, setParent] = useState(defaultParent);
   const [name, setName] = useState("demo");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [browseWarning, setBrowseWarning] = useState<string | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-  // T11 R4: reset form state whenever the modal (re)opens — the topbar
-  // project switcher makes reopening common, and a stale error / half-typed
-  // parent from a previous attempt must not leak into the next one.
   useEffect(() => {
     if (!open) return;
-    setParent("");
+    setParent(defaultParent);
     setName("demo");
     setError(null);
     setBrowseWarning(null);
     setBusy(false);
-  }, [open]);
+    window.setTimeout(() => nameInputRef.current?.select(), 0);
+  }, [open, defaultParent]);
 
-  // Modal-scoped Escape listener — same pattern as RawJsonModal.
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e: KeyboardEvent) => {
@@ -64,7 +62,6 @@ export function CreateProjectModal({
 
   if (!open) return null;
 
-  // Shared project-creation validation rules.
   const projectErrors: Record<string, string> = {};
   if (parent.trim() === "") projectErrors.parent = "Required";
   if (name.trim() === "") projectErrors.name = "Required";
@@ -72,8 +69,12 @@ export function CreateProjectModal({
     projectErrors.name = "No path separators";
 
   const canCreate = Object.keys(projectErrors).length === 0 && !busy;
+  const targetParent = parent.trim().replace(/\/+$/, "");
+  const showTarget = Boolean(parent.trim() && name.trim() && !projectErrors.name);
 
-  async function onCreateProject() {
+  async function onCreateProject(event?: FormEvent) {
+    event?.preventDefault();
+    if (!canCreate) return;
     setBusy(true);
     setError(null);
     try {
@@ -100,115 +101,80 @@ export function CreateProjectModal({
       setName(folderName);
     }
     setBrowseWarning(
-      "Browse only sees the relative folder name the browser hands over, not an absolute parent directory the backend can reach. Confirm or type the parent folder before creating.",
+      "The browser shares only the folder name, not an absolute parent directory the backend can reach. Type the parent folder.",
     );
   }
 
-  // Portalled to <body>: a translucent top bar (backdrop-filter) would
-  // otherwise become the containing block of this fixed overlay and clip it.
   return createPortal(
     <div
       role="dialog"
+      aria-modal="true"
       aria-labelledby={CREATE_PROJECT_TITLE_ID}
       data-testid="create-project-modal"
+      className="launcher-dialog-backdrop"
       onClick={(e) => {
-        // Backdrop click closes; clicks inside the card do not.
         if (e.target === e.currentTarget) onClose();
       }}
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "var(--scrim)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 1300,
-      }}
     >
-      <section
-        className="panel create-project-modal"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="panel-heading">
+      <form className="launcher-dialog" onClick={(e) => e.stopPropagation()} onSubmit={onCreateProject}>
+        <header className="launcher-dialog__head">
           <h2 id={CREATE_PROJECT_TITLE_ID}>New project</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            style={{ marginLeft: "auto" }}
-          >
-            ×
+          <button type="button" className="launcher-icon-button" onClick={onClose} aria-label="Close">
+            <CloseIcon />
           </button>
-        </div>
-        <p className="field-hint" style={{ margin: "0 0 12px" }}>
-          Enter an absolute parent directory the backend can reach; browsers cannot reliably report a local absolute path. Creating the project moves on to the data upload step.
-        </p>
-        <div className="create-project-form">
-          <label>
-            Parent folder
+        </header>
+        <label className="launcher-field">
+          <span>Name</span>
+          <input
+            ref={nameInputRef}
+            type="text"
+            aria-label="project name"
+            aria-invalid={Boolean(projectErrors.name)}
+            value={name}
+            spellCheck={false}
+            onChange={(event) => setName(event.target.value)}
+          />
+          {projectErrors.name && name !== "" ? <span className="launcher-field__error">{projectErrors.name}</span> : null}
+        </label>
+        <div className="launcher-field">
+          <label htmlFor="create-project-parent">Location</label>
+          <div className="launcher-field__row">
             <input
+              id="create-project-parent"
+              type="text"
               aria-label="parent folder"
-              aria-invalid={Boolean(projectErrors.parent)}
               placeholder="/path/to/workspace"
               value={parent}
+              spellCheck={false}
               onChange={(event) => setParent(event.target.value)}
             />
-            {projectErrors.parent && (
-              <span className="field-error">{projectErrors.parent}</span>
-            )}
-          </label>
-          <div className="folder-picker">
-            <button
-              type="button"
-              onClick={() => folderInputRef.current?.click()}
-            >
-              Browse
-            </button>
+            <button type="button" onClick={() => folderInputRef.current?.click()}>Browse</button>
             <input
               ref={folderInputRef}
               aria-label="folder picker"
               className="visually-hidden"
               type="file"
               multiple
-              {...({ webkitdirectory: "true", directory: "true" } as Record<
-                string,
-                string
-              >)}
+              {...({ webkitdirectory: "true", directory: "true" } as Record<string, string>)}
               onChange={(event) => onFolderFiles(event.target.files)}
             />
           </div>
-          <label>
-            Project name
-            <input
-              aria-label="project name"
-              aria-invalid={Boolean(projectErrors.name)}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-            {projectErrors.name && (
-              <span className="field-error">{projectErrors.name}</span>
-            )}
-          </label>
-          <button
-            className="create-project-form__submit"
-            type="button"
-            disabled={!canCreate}
-            onClick={onCreateProject}
-          >
+          {browseWarning ? <span className="launcher-field__hint" role="status">{browseWarning}</span> : null}
+        </div>
+        {showTarget ? (
+          <p className="launcher-dialog__target" title={`${targetParent}/${name.trim()}`}>
+            <span className="launcher-dialog__target-parent">{targetParent}</span>
+            <span className="launcher-dialog__target-name">/{name.trim()}</span>
+          </p>
+        ) : null}
+        {error ? <p className="launcher-notice" role="alert">{error}</p> : null}
+        <footer className="launcher-dialog__actions">
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="submit" data-variant="primary" disabled={!canCreate}>
             {busy ? "Creating…" : "Create project"}
           </button>
-          {error && (
-            <p className="field-error" role="alert">
-              {error}
-            </p>
-          )}
-          {browseWarning && (
-            <p className="field-hint" role="status">
-              {browseWarning}
-            </p>
-          )}
-        </div>
-      </section>
+        </footer>
+      </form>
     </div>,
     document.body,
   );

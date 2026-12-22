@@ -12,6 +12,37 @@ from types import SimpleNamespace
 
 import pytest
 
+import workbench.qa.p7_acceptance as acceptance
+from workbench.agent.p7_pack_registry import p7_pack_registry
+from workbench.qa.notebook_acceptance_evidence import (
+    BrowserConfirmationObservation,
+    NotebookAcceptanceEvidenceError,
+    collect_notebook_completion_evidence,
+)
+from workbench.qa.p7_acceptance import (
+    AttemptLedger,
+    AttemptLedgerError,
+    CompletionAuthority,
+    CompletionEvidence,
+    CompletionEvidenceError,
+    ManifestConflictError,
+    ManifestDriftError,
+    RateLimitError,
+    RatePolicy,
+    _canonical_json,
+    _sha256,
+    build_acceptance_batches,
+    build_acceptance_manifest,
+    build_acceptance_matrix,
+    load_acceptance_manifest,
+    registry_digest,
+    resolve_fixture_catalog,
+    token_bucket_admission,
+    validate_completion_evidence,
+    workspace_dirty_digest,
+    write_once_manifest,
+)
+
 
 _PROTOCOL_TOKENS = (
     "operation.multi_step",
@@ -22,8 +53,6 @@ _PROTOCOL_TOKENS = (
 
 def test_current_p7_acceptance_denominator_is_deliberately_pinned() -> None:
     """A red count means registration scope changed and this record needs review."""
-
-    from workbench.agent.p7_pack_registry import p7_pack_registry
 
     operation_ids = p7_pack_registry.operation_ids()
     pack_families = {
@@ -47,6 +76,10 @@ class _InjectedRegistry:
         return self._base.get(operation_id)
 
 
+def _generated_fixture(fixture_id):
+    return {"status": "ready", "fixture_id": fixture_id, "source": "generated_example"}
+
+
 def _fake_operation(operation_id: str = "future.robust_location") -> object:
     return SimpleNamespace(
         operation_id=operation_id,
@@ -65,9 +98,6 @@ def _fake_operation(operation_id: str = "future.robust_location") -> object:
 def test_matrix_keys_equal_live_registry_and_prompts_are_user_language() -> None:
     """A registry addition changes the matrix; no protocol vocabulary leaks to users."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import build_acceptance_matrix
-
     rows = build_acceptance_matrix(registry=p7_pack_registry)
     assert {row.operation_id for row in rows} == set(p7_pack_registry.operation_ids())
     assert len(rows) == len(p7_pack_registry.operation_ids())
@@ -84,9 +114,6 @@ def test_matrix_keys_equal_live_registry_and_prompts_are_user_language() -> None
 
 def test_injected_registry_operation_adds_a_blocked_row_without_a_second_list() -> None:
     """Dependency injection makes a future declaration expose hard-coded projection bugs."""
-
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import build_acceptance_matrix
 
     live_keys = {
         row.operation_id for row in build_acceptance_matrix(registry=p7_pack_registry)
@@ -106,17 +133,10 @@ def test_injected_registry_operation_adds_a_blocked_row_without_a_second_list() 
 def test_caller_fixture_profile_can_make_one_derived_row_ready() -> None:
     """Fixture readiness is supplied separately without changing the denominator."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import build_acceptance_matrix
-
     rows = build_acceptance_matrix(
         registry=p7_pack_registry,
         fixture_profiles={
-            "missingness.profile": {
-                "status": "ready",
-                "fixture_id": "survey_missingness_v1",
-                "source": "generated_example",
-            }
+            "missingness.profile": _generated_fixture("survey_missingness_v1")
         },
     )
     selected = next(row for row in rows if row.operation_id == "missingness.profile")
@@ -127,12 +147,6 @@ def test_caller_fixture_profile_can_make_one_derived_row_ready() -> None:
 
 def test_family_batches_cover_every_live_operation_and_injected_family() -> None:
     """Family packets are a registry projection, never a second operation list."""
-
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import (
-        build_acceptance_batches,
-        build_acceptance_matrix,
-    )
 
     live_batches = build_acceptance_batches(
         build_acceptance_matrix(registry=p7_pack_registry)
@@ -164,22 +178,11 @@ def test_family_batches_cover_every_live_operation_and_injected_family() -> None
 def test_family_fixture_catalog_expands_from_live_family_membership() -> None:
     """One family fixture makes all live members ready without naming them twice."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import (
-        build_acceptance_batches,
-        build_acceptance_matrix,
-        resolve_fixture_catalog,
-    )
-
     profiles = resolve_fixture_catalog(
         registry=p7_pack_registry,
         catalog={
             "families": {
-                "missing_data": {
-                    "status": "ready",
-                    "fixture_id": "missing_data_browser_v1",
-                    "source": "generated_example",
-                }
+                "missing_data": _generated_fixture("missing_data_browser_v1")
             }
         },
     )
@@ -207,11 +210,7 @@ def test_family_fixture_catalog_expands_from_live_family_membership() -> None:
         registry=injected,
         catalog={
             "families": {
-                "future_robust": {
-                    "status": "ready",
-                    "fixture_id": "future_browser_v1",
-                    "source": "generated_example",
-                }
+                "future_robust": _generated_fixture("future_browser_v1")
             }
         },
     )
@@ -222,20 +221,13 @@ def test_family_fixture_catalog_expands_from_live_family_membership() -> None:
             registry=p7_pack_registry,
             catalog={
                 "families": {
-                    "guessed_family": {
-                        "status": "ready",
-                        "fixture_id": "bad",
-                        "source": "generated_example",
-                    }
+                    "guessed_family": _generated_fixture("bad")
                 }
             },
         )
 
 
 def _manifest(tmp_path, **overrides):
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import RatePolicy, build_acceptance_manifest
-
     values = {
         "registry": p7_pack_registry,
         "git_head": "a" * 40,
@@ -245,11 +237,7 @@ def _manifest(tmp_path, **overrides):
         "rate_policy": RatePolicy(capacity=2, refill_per_second=0.5),
         "created_at": "2026-08-09T12:00:00Z",
         "fixture_profiles": {
-            "missingness.profile": {
-                "status": "ready",
-                "fixture_id": "survey_missingness_v1",
-                "source": "generated_example",
-            }
+            "missingness.profile": _generated_fixture("survey_missingness_v1")
         },
     }
     values.update(overrides)
@@ -260,35 +248,16 @@ def _ready_manifest(tmp_path):
     return _manifest(
         tmp_path,
         fixture_profiles={
-            "diagnostics.vif": {
-                "status": "ready",
-                "fixture_id": "design_frame_v1",
-                "source": "generated_example",
-            },
-            "missingness.profile": {
-                "status": "ready",
-                "fixture_id": "survey_missingness_v1",
-                "source": "generated_example",
-            },
+            "diagnostics.vif": _generated_fixture("design_frame_v1"),
+            "missingness.profile": _generated_fixture("survey_missingness_v1"),
         },
     )
 
 
 def _ready_family_manifest(*families: str, capacity: int = 2):
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import (
-        RatePolicy,
-        build_acceptance_manifest,
-        resolve_fixture_catalog,
-    )
-
     catalog = {
         "families": {
-            family: {
-                "status": "ready",
-                "fixture_id": f"{family}_browser_v1",
-                "source": "generated_example",
-            }
+            family: _generated_fixture(f"{family}_browser_v1")
             for family in families
         }
     }
@@ -308,8 +277,6 @@ def _ready_family_manifest(*families: str, capacity: int = 2):
 
 
 def _completion_evidence(operation_id: str, *, authority=None):
-    from workbench.qa.p7_acceptance import CompletionEvidence
-
     parent_id = "operation_record_parent_1"
     child_id = f"operation_record_child_{operation_id.replace('.', '_')}"
     artifact_id = f"artifact_{operation_id.replace('.', '_')}"
@@ -379,12 +346,6 @@ def _completion_evidence(operation_id: str, *, authority=None):
 
 
 def _acceptance_prompt(operation_ids: tuple[str, ...]) -> str:
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import (
-        build_acceptance_batches,
-        build_acceptance_matrix,
-    )
-
     normalized = tuple(sorted(operation_ids))
     rows = build_acceptance_matrix(registry=p7_pack_registry)
     if len(normalized) == 1:
@@ -403,7 +364,6 @@ def _completion_authority_for_fixture(
     *,
     attempt_started_at: float = 100.0,
 ):
-    from workbench.qa.p7_acceptance import CompletionAuthority
 
     normalized = tuple(sorted(operation_ids))
     prompt = _acceptance_prompt(normalized)
@@ -430,10 +390,6 @@ def _write_notebook_chain_fixture(
     operation_ids: tuple[str, ...] | None = None,
     recorded_after: float | None = None,
 ) -> tuple[Path, object, Path]:
-    from workbench.qa.notebook_acceptance_evidence import (
-        BrowserConfirmationObservation,
-    )
-    from workbench.agent.p7_pack_registry import p7_pack_registry
 
     notebook_id = "nb_acceptance"
     option_id = "opt_acceptance"
@@ -880,13 +836,6 @@ def _write_notebook_chain_fixture(
 def test_manifest_is_write_once_and_freezes_all_live_rows(tmp_path) -> None:
     """A changed manifest requires a new path; updating this guard is deliberate."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import (
-        ManifestConflictError,
-        load_acceptance_manifest,
-        write_once_manifest,
-    )
-
     path = tmp_path / "p7-manifest.json"
     manifest = _manifest(tmp_path)
     written = write_once_manifest(path, manifest)
@@ -910,16 +859,7 @@ def test_manifest_is_write_once_and_freezes_all_live_rows(tmp_path) -> None:
     assert path.read_bytes() == original
 
 
-def test_interrupted_manifest_publish_is_recoverable_and_never_partial(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    """The immutable run authority appears only after all bytes are durable."""
-
-    import workbench.qa.p7_acceptance as acceptance
-
-    manifest = _ready_manifest(tmp_path)
-    path = tmp_path / "manifest.json"
+def _interrupt_write(monkeypatch, message):
     original_write = acceptance.os.write
     calls = 0
 
@@ -928,9 +868,21 @@ def test_interrupted_manifest_publish_is_recoverable_and_never_partial(
         calls += 1
         if calls == 1:
             return original_write(descriptor, payload[: max(1, len(payload) // 2)])
-        raise InterruptedError("simulated manifest write interruption")
+        raise InterruptedError(message)
 
     monkeypatch.setattr(acceptance.os, "write", interrupt_after_partial_write)
+    return original_write
+
+
+def test_interrupted_manifest_publish_is_recoverable_and_never_partial(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """The immutable run authority appears only after all bytes are durable."""
+
+    manifest = _ready_manifest(tmp_path)
+    path = tmp_path / "manifest.json"
+    original_write = _interrupt_write(monkeypatch, "simulated manifest write interruption")
     interrupted = False
     try:
         acceptance.write_once_manifest(path, manifest)
@@ -961,14 +913,6 @@ def test_interrupted_manifest_publish_is_recoverable_and_never_partial(
 def test_manifest_rejects_registry_git_and_file_drift(tmp_path) -> None:
     """Frozen authority must fail closed when declarations or context move."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-    from workbench.qa.p7_acceptance import (
-        ManifestDriftError,
-        load_acceptance_manifest,
-        registry_digest,
-        write_once_manifest,
-    )
-
     path = tmp_path / "p7-manifest.json"
     manifest = _manifest(tmp_path)
     write_once_manifest(path, manifest)
@@ -997,8 +941,6 @@ def test_attempt_ledger_is_append_only_hash_chained_and_retry_is_new_attempt(
     tmp_path,
 ) -> None:
     """Retries extend immutable history instead of replacing attempt one."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger
 
     ledger_path = tmp_path / "attempts.jsonl"
     ledger = AttemptLedger(ledger_path, _ready_manifest(tmp_path))
@@ -1035,8 +977,6 @@ def test_attempt_ledger_is_append_only_hash_chained_and_retry_is_new_attempt(
 def test_attempt_ledger_rejects_tampering_and_manifest_drift(tmp_path) -> None:
     """Changing a prior event or its manifest authority invalidates the ledger."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
-
     path = tmp_path / "attempts.jsonl"
     manifest = _ready_manifest(tmp_path)
     ledger = AttemptLedger(path, manifest)
@@ -1056,16 +996,8 @@ def test_attempt_ledger_rejects_tampering_and_manifest_drift(tmp_path) -> None:
         tmp_path,
         model="another-model",
         fixture_profiles={
-            "diagnostics.vif": {
-                "status": "ready",
-                "fixture_id": "design_frame_v1",
-                "source": "generated_example",
-            },
-            "missingness.profile": {
-                "status": "ready",
-                "fixture_id": "survey_missingness_v1",
-                "source": "generated_example",
-            },
+            "diagnostics.vif": _generated_fixture("design_frame_v1"),
+            "missingness.profile": _generated_fixture("survey_missingness_v1"),
         },
     )
     with pytest.raises(AttemptLedgerError, match="manifest"):
@@ -1076,8 +1008,6 @@ def test_resume_reopens_confirmation_reconciles_running_and_skips_terminal(
     tmp_path,
 ) -> None:
     """Resume returns the active row without resubmitting it, then skips terminal rows."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger
 
     ledger = AttemptLedger(tmp_path / "attempts.jsonl", _ready_manifest(tmp_path))
     first_choice = ledger.next_admission(now=100.0)
@@ -1122,8 +1052,6 @@ def test_first_start_freezes_operation_mode_and_manifest_derived_scope(
 ) -> None:
     """The first durable start freezes how and what this runner will cover."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger
-
     manifest = _ready_manifest(tmp_path)
     ledger = AttemptLedger(tmp_path / "attempts.jsonl", manifest)
     ledger.start_attempt("missingness.profile", occurred_at=100.0)
@@ -1145,23 +1073,11 @@ def test_interrupted_run_control_publish_is_recoverable_and_never_partial(
 ) -> None:
     """A crash-like write interruption exposes either no control or a whole one."""
 
-    import workbench.qa.p7_acceptance as acceptance
-
     ledger = acceptance.AttemptLedger(
         tmp_path / "attempts.jsonl",
         _ready_manifest(tmp_path),
     )
-    original_write = acceptance.os.write
-    calls = 0
-
-    def interrupt_after_partial_write(descriptor, payload):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return original_write(descriptor, payload[: max(1, len(payload) // 2)])
-        raise InterruptedError("simulated control write interruption")
-
-    monkeypatch.setattr(acceptance.os, "write", interrupt_after_partial_write)
+    original_write = _interrupt_write(monkeypatch, "simulated control write interruption")
     interrupted = False
     try:
         ledger.start_attempt("missingness.profile", occurred_at=100.0)
@@ -1187,13 +1103,7 @@ def test_interrupted_run_control_publish_is_recoverable_and_never_partial(
     ) == (True, False, None, "awaiting_confirmation")
 
 
-def test_operation_mode_cannot_switch_to_family_batches_after_terminal_state(
-    tmp_path,
-) -> None:
-    """A terminal single item does not authorize changing the frozen run mode."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
-
+def _failed_operation_attempt(tmp_path):
     manifest = _ready_family_manifest("missing_data", "categorical", capacity=2)
     ledger = AttemptLedger(tmp_path / "attempts.jsonl", manifest)
     operation_id = next(
@@ -1209,6 +1119,28 @@ def test_operation_mode_cannot_switch_to_family_batches_after_terminal_state(
         occurred_at=100.1,
         reason_code="visible_failure",
     )
+    return ledger
+
+
+def _failed_family_attempt(tmp_path):
+    manifest = _ready_family_manifest("missing_data", "categorical", capacity=2)
+    ledger = AttemptLedger(tmp_path / "attempts.jsonl", manifest)
+    ledger.start_batch("missing_data", occurred_at=100.0)
+    ledger.record_batch_status(
+        "missing_data",
+        "failed",
+        occurred_at=100.1,
+        reason_code="visible_failure",
+    )
+    return ledger, manifest
+
+
+def test_operation_mode_cannot_switch_to_family_batches_after_terminal_state(
+    tmp_path,
+) -> None:
+    """A terminal single item does not authorize changing the frozen run mode."""
+
+    ledger = _failed_operation_attempt(tmp_path)
 
     with pytest.raises(AttemptLedgerError, match="frozen in operation mode"):
         ledger.start_batch("categorical", occurred_at=100.2)
@@ -1219,17 +1151,7 @@ def test_family_batch_mode_cannot_switch_to_single_items_after_terminal_state(
 ) -> None:
     """A terminal family submission does not authorize splitting later work."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
-
-    manifest = _ready_family_manifest("missing_data", "categorical", capacity=2)
-    ledger = AttemptLedger(tmp_path / "attempts.jsonl", manifest)
-    ledger.start_batch("missing_data", occurred_at=100.0)
-    ledger.record_batch_status(
-        "missing_data",
-        "failed",
-        occurred_at=100.1,
-        reason_code="visible_failure",
-    )
+    ledger, manifest = _failed_family_attempt(tmp_path)
     operation_id = next(
         row.operation_id
         for row in manifest.rows
@@ -1243,23 +1165,7 @@ def test_family_batch_mode_cannot_switch_to_single_items_after_terminal_state(
 def test_resume_api_cannot_switch_away_from_frozen_operation_mode(tmp_path) -> None:
     """Resume must not advertise family work for an operation-mode ledger."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
-
-    manifest = _ready_family_manifest("missing_data", "categorical", capacity=2)
-    ledger = AttemptLedger(tmp_path / "attempts.jsonl", manifest)
-    operation_id = next(
-        row.operation_id
-        for row in manifest.rows
-        if row.pack_family == "missing_data"
-    )
-    ledger.start_attempt(operation_id, occurred_at=100.0)
-    ledger.record_status(
-        operation_id,
-        1,
-        "failed",
-        occurred_at=100.1,
-        reason_code="visible_failure",
-    )
+    ledger = _failed_operation_attempt(tmp_path)
 
     with pytest.raises(AttemptLedgerError, match="frozen in operation mode"):
         ledger.next_batch_admission(now=100.2)
@@ -1270,17 +1176,7 @@ def test_resume_api_cannot_switch_away_from_frozen_family_batch_mode(
 ) -> None:
     """Resume must not advertise single-item work for a family-mode ledger."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
-
-    manifest = _ready_family_manifest("missing_data", "categorical", capacity=2)
-    ledger = AttemptLedger(tmp_path / "attempts.jsonl", manifest)
-    ledger.start_batch("missing_data", occurred_at=100.0)
-    ledger.record_batch_status(
-        "missing_data",
-        "failed",
-        occurred_at=100.1,
-        reason_code="visible_failure",
-    )
+    ledger, manifest = _failed_family_attempt(tmp_path)
 
     with pytest.raises(AttemptLedgerError, match="frozen in family_batch mode"):
         ledger.next_admission(now=100.2)
@@ -1290,8 +1186,6 @@ def test_persisted_progress_cannot_outlive_or_bypass_its_run_control(
     tmp_path,
 ) -> None:
     """Missing mode authority is a visible recovery error, never a fresh run."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
 
     ledger = AttemptLedger(tmp_path / "attempts.jsonl", _ready_manifest(tmp_path))
     ledger.start_attempt("missingness.profile", occurred_at=100.0)
@@ -1303,8 +1197,6 @@ def test_persisted_progress_cannot_outlive_or_bypass_its_run_control(
 
 def test_run_control_mode_must_match_the_first_durable_record_shape(tmp_path) -> None:
     """A self-consistent replacement control cannot reinterpret prior progress."""
-
-    import workbench.qa.p7_acceptance as acceptance
 
     manifest = _ready_family_manifest("missing_data", "categorical", capacity=2)
     ledger = acceptance.AttemptLedger(tmp_path / "attempts.jsonl", manifest)
@@ -1341,8 +1233,6 @@ def test_family_batch_is_one_admission_with_independent_operation_records(
     tmp_path,
 ) -> None:
     """One visible family submission starts every child atomically but costs one token."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger, RateLimitError
 
     ledger = AttemptLedger(
         tmp_path / "attempts.jsonl",
@@ -1395,8 +1285,6 @@ def test_family_batch_is_one_admission_with_independent_operation_records(
 def test_single_resume_refuses_to_split_an_active_family_submission(tmp_path) -> None:
     """The single-item API cannot return one child from a shared browser batch."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
-
     ledger = AttemptLedger(
         tmp_path / "attempts.jsonl",
         _ready_family_manifest("missing_data"),
@@ -1409,8 +1297,6 @@ def test_single_resume_refuses_to_split_an_active_family_submission(tmp_path) ->
 
 def test_family_batch_appends_one_recoverable_transaction_record(tmp_path) -> None:
     """A crash can leave a rejected partial line, never a valid partial family batch."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
 
     ledger = AttemptLedger(
         tmp_path / "attempts.jsonl",
@@ -1436,8 +1322,6 @@ def test_interrupted_completion_append_preserves_running_progress_without_pass(
 ) -> None:
     """A partial completion write cannot hide prior progress or create a pass."""
 
-    import workbench.qa.p7_acceptance as acceptance
-
     manifest = _ready_manifest(tmp_path)
     ledger = acceptance.AttemptLedger(tmp_path / "attempts.jsonl", manifest)
     operation_id = "missingness.profile"
@@ -1446,17 +1330,7 @@ def test_interrupted_completion_append_preserves_running_progress_without_pass(
     authority = ledger.completion_authority(operation_id)
     evidence = _completion_evidence(operation_id, authority=authority)
     durable_prefix = ledger.path.read_bytes()
-    original_write = acceptance.os.write
-    calls = 0
-
-    def interrupt_after_partial_write(descriptor, payload):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return original_write(descriptor, payload[: max(1, len(payload) // 2)])
-        raise InterruptedError("simulated completion append interruption")
-
-    monkeypatch.setattr(acceptance.os, "write", interrupt_after_partial_write)
+    original_write = _interrupt_write(monkeypatch, "simulated completion append interruption")
     interrupted = False
     try:
         ledger.record_status(
@@ -1488,8 +1362,6 @@ def test_interrupted_completion_append_preserves_running_progress_without_pass(
 
 def test_family_batch_completion_requires_one_shared_visible_parent(tmp_path) -> None:
     """A batch cannot be assembled from unrelated successful Notebook proposals."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger, CompletionEvidenceError
 
     ledger = AttemptLedger(
         tmp_path / "attempts.jsonl",
@@ -1531,8 +1403,6 @@ def test_family_batch_retry_preserves_first_attempt_and_retries_as_one_submissio
 ) -> None:
     """A failed first family attempt remains immutable when the family is retried."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger
-
     ledger = AttemptLedger(
         tmp_path / "attempts.jsonl",
         _ready_family_manifest("missing_data"),
@@ -1561,8 +1431,6 @@ def test_family_batch_retry_preserves_first_attempt_and_retries_as_one_submissio
 def test_operation_mode_cannot_retry_a_family_as_one_batch(tmp_path) -> None:
     """Retry cannot reinterpret independent attempts as a family submission."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
-
     manifest = _ready_family_manifest("missing_data", capacity=10)
     ledger = AttemptLedger(tmp_path / "attempts.jsonl", manifest)
     operation_ids = tuple(
@@ -1588,8 +1456,6 @@ def test_operation_mode_cannot_retry_a_family_as_one_batch(tmp_path) -> None:
 def test_family_batch_mode_cannot_retry_one_child_as_a_single_item(tmp_path) -> None:
     """Retry cannot split one failed family submission into independent work."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
-
     manifest = _ready_family_manifest("missing_data", capacity=2)
     ledger = AttemptLedger(tmp_path / "attempts.jsonl", manifest)
     failed = ledger.start_batch("missing_data", occurred_at=100.0)
@@ -1608,8 +1474,6 @@ def test_completion_evidence_cannot_replay_across_submissions_or_retries(
     tmp_path,
 ) -> None:
     """Each first attempt and retry owns a fresh causal evidence authority."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger, CompletionEvidenceError
 
     manifest = _ready_manifest(tmp_path)
     first_ledger = AttemptLedger(tmp_path / "first.jsonl", manifest)
@@ -1657,8 +1521,6 @@ def test_completion_evidence_cannot_replay_across_submissions_or_retries(
 def test_completion_evidence_cannot_claim_records_from_the_future(tmp_path) -> None:
     """A completion event cannot authenticate browser records created after itself."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, CompletionEvidenceError
-
     ledger = AttemptLedger(tmp_path / "attempts.jsonl", _ready_manifest(tmp_path))
     ledger.start_attempt("missingness.profile", occurred_at=100.0)
     authority = ledger.completion_authority("missingness.profile")
@@ -1680,8 +1542,6 @@ def test_completion_evidence_cannot_claim_records_from_the_future(tmp_path) -> N
 
 def test_blocked_fixture_is_counted_and_cannot_start(tmp_path) -> None:
     """A typed blocker stays in the denominator and cannot become a silent skip."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
 
     manifest = _manifest(
         tmp_path,
@@ -1707,8 +1567,6 @@ def test_blocked_fixture_is_counted_and_cannot_start(tmp_path) -> None:
 def test_new_attempt_cannot_orphan_an_active_browser_attempt(tmp_path) -> None:
     """Only the resumed active row may advance until it reaches a terminal state."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, AttemptLedgerError
-
     ledger = AttemptLedger(tmp_path / "attempts.jsonl", _ready_manifest(tmp_path))
     ledger.start_attempt("diagnostics.vif", occurred_at=100.0)
 
@@ -1720,8 +1578,6 @@ def test_new_attempt_cannot_orphan_an_active_browser_attempt(tmp_path) -> None:
 
 def test_token_bucket_reports_next_admission_without_sleep_or_retry() -> None:
     """Rate control returns a timestamp and performs no wait or retry itself."""
-
-    from workbench.qa.p7_acceptance import RatePolicy, token_bucket_admission
 
     policy = RatePolicy(capacity=2, refill_per_second=0.5)
     decision = token_bucket_admission(
@@ -1744,24 +1600,14 @@ def test_next_packets_wait_when_the_frozen_rate_policy_denies_admission(
 ) -> None:
     """A visible packet is not permission to call the provider before admission."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger, RatePolicy
-
     single = AttemptLedger(
         tmp_path / "single.jsonl",
         _manifest(
             tmp_path,
             rate_policy=RatePolicy(capacity=1, refill_per_second=0.5),
             fixture_profiles={
-                "diagnostics.vif": {
-                    "status": "ready",
-                    "fixture_id": "shared_browser_v1",
-                    "source": "generated_example",
-                },
-                "missingness.profile": {
-                    "status": "ready",
-                    "fixture_id": "shared_browser_v1",
-                    "source": "generated_example",
-                },
+                "diagnostics.vif": _generated_fixture("shared_browser_v1"),
+                "missingness.profile": _generated_fixture("shared_browser_v1"),
             },
         ),
     )
@@ -1829,8 +1675,6 @@ def test_cli_rejects_caller_supplied_rate_clock_overrides(tmp_path) -> None:
 def test_rate_policy_rejects_non_finite_values(value: float) -> None:
     """Non-finite rate state is rejected before it can enter a manifest."""
 
-    from workbench.qa.p7_acceptance import RatePolicy
-
     with pytest.raises(ValueError, match="finite"):
         RatePolicy(capacity=1, refill_per_second=value)
     with pytest.raises(ValueError, match="finite"):
@@ -1839,8 +1683,6 @@ def test_rate_policy_rejects_non_finite_values(value: float) -> None:
 
 def test_workspace_dirty_digest_tracks_bytes_not_only_status_paths(tmp_path) -> None:
     """Changing bytes under the same porcelain status must change manifest authority."""
-
-    from workbench.qa.p7_acceptance import workspace_dirty_digest
 
     repository = tmp_path / "repository"
     repository.mkdir()
@@ -1881,14 +1723,6 @@ def test_workspace_dirty_digest_tracks_bytes_not_only_status_paths(tmp_path) -> 
 
 def test_artifact_only_evidence_cannot_be_recorded_as_completed(tmp_path) -> None:
     """An artifact or Notebook record cannot impersonate the visible Agent chain."""
-
-    from dataclasses import replace
-
-    from workbench.qa.p7_acceptance import (
-        AttemptLedger,
-        CompletionEvidenceError,
-        validate_completion_evidence,
-    )
 
     manifest = _ready_manifest(tmp_path)
     row = next(
@@ -1934,13 +1768,6 @@ def test_completed_evidence_requires_exact_parent_child_confirmation_and_provena
 ) -> None:
     """Every completion identity is part of the acceptance contract."""
 
-    from dataclasses import replace
-
-    from workbench.qa.p7_acceptance import (
-        CompletionEvidenceError,
-        validate_completion_evidence,
-    )
-
     manifest = _ready_manifest(tmp_path)
     row = next(
         row for row in manifest.rows if row.operation_id == "missingness.profile"
@@ -1974,19 +1801,14 @@ def test_completed_evidence_requires_exact_parent_child_confirmation_and_provena
         validate_completion_evidence(row, jointly_empty_ids)
 
 
-def test_witness_attested_completion_requires_provider_verification_and_is_labeled(
-    tmp_path,
-) -> None:
-    """A signed provider envelope needs an independently collected result chain."""
-
-    from workbench.qa.p7_acceptance import AttemptLedger, CompletionEvidenceError
+def _attested_attempt(tmp_path, *, identity_verified):
     from workbench.qa.witness import (
         BrowserWitnessAttestation,
         WitnessChallenge,
     )
 
     class TestVerifier:
-        human_identity_verified = True
+        human_identity_verified = identity_verified
 
         def verify(self, *, key_id: str, payload: bytes, signature: str) -> bool:
             expected = hashlib.sha256(
@@ -2041,6 +1863,15 @@ def test_witness_attested_completion_requires_provider_verification_and_is_label
         key_id=placeholder.key_id,
         signature=signature,
     )
+    return ledger, authority, attestation, TestVerifier
+
+
+def test_witness_attested_completion_requires_provider_verification_and_is_labeled(
+    tmp_path,
+) -> None:
+    """A signed provider envelope needs an independently collected result chain."""
+
+    ledger, authority, attestation, _ = _attested_attempt(tmp_path, identity_verified=True)
     evidence = replace(
         _completion_evidence("missingness.profile", authority=authority),
         evidence_kind="browser_witness_attested",
@@ -2082,70 +1913,7 @@ def test_replayed_witness_trust_cannot_be_promoted_by_editing_the_ledger(
 ) -> None:
     """A local ledger rewrite cannot upgrade a provider trust decision."""
 
-    from workbench.qa.p7_acceptance import (
-        AttemptLedger,
-        AttemptLedgerError,
-        _canonical_json,
-        _sha256,
-    )
-    from workbench.qa.witness import BrowserWitnessAttestation, WitnessChallenge
-
-    class TestVerifier:
-        human_identity_verified = False
-
-        def verify(self, *, key_id: str, payload: bytes, signature: str) -> bool:
-            expected = hashlib.sha256(
-                b"test-only-secret:"
-                + key_id.encode("utf-8")
-                + b":"
-                + payload
-            ).hexdigest()
-            return signature == expected
-
-    ledger = AttemptLedger(
-        tmp_path / "attempts.jsonl",
-        _ready_manifest(tmp_path),
-        witness_verifier=TestVerifier(),
-    )
-    ledger.start_attempt("missingness.profile", occurred_at=100.0)
-    authority = ledger.completion_authority("missingness.profile")
-    challenge = WitnessChallenge.create(
-        manifest_digest=authority.manifest_digest,
-        submission_id=authority.submission_id,
-        attempt_no=authority.attempt_no,
-        operation_ids_digest=authority.operation_ids_digest,
-        notebook_id="nb_acceptance",
-        option_id="opt_acceptance",
-        option_revision=1,
-        attempt_started_at=authority.attempt_started_at,
-        issued_at=authority.attempt_started_at,
-        expires_at=authority.attempt_started_at + 86400.0,
-    )
-    placeholder = BrowserWitnessAttestation.create(
-        challenge=challenge,
-        browser_session_id="browser_session_acceptance",
-        confirmation_recorded_at="1970-01-01T00:01:40.200000+00:00",
-        observed_url="http://127.0.0.1:5189/notebook?project_root=%2Ftmp%2Fproject",
-        confirmation_control_name="Confirm workflow",
-        dom_snapshot_sha256="d" * 64,
-        durable_chain_sha256="e" * 64,
-        key_id="test-witness-key",
-        signature="placeholder",
-    )
-    signature = hashlib.sha256(
-        b"test-only-secret:test-witness-key:" + placeholder.signing_payload()
-    ).hexdigest()
-    attestation = BrowserWitnessAttestation.create(
-        challenge=challenge,
-        browser_session_id=placeholder.browser_session_id,
-        confirmation_recorded_at=placeholder.confirmation_recorded_at,
-        observed_url=placeholder.observed_url,
-        confirmation_control_name=placeholder.confirmation_control_name,
-        dom_snapshot_sha256=placeholder.dom_snapshot_sha256,
-        durable_chain_sha256=placeholder.durable_chain_sha256,
-        key_id=placeholder.key_id,
-        signature=signature,
-    )
+    ledger, authority, attestation, TestVerifier = _attested_attempt(tmp_path, identity_verified=False)
     evidence = replace(
         _completion_evidence("missingness.profile", authority=authority),
         evidence_kind="browser_witness_attested",
@@ -2187,8 +1955,6 @@ def test_replayed_witness_trust_cannot_be_promoted_by_editing_the_ledger(
 def test_witness_challenge_is_derived_from_the_active_submission(tmp_path) -> None:
     """The external witness receives a challenge bound to one active option."""
 
-    from workbench.qa.p7_acceptance import AttemptLedger
-
     ledger = AttemptLedger(tmp_path / "attempts.jsonl", _ready_manifest(tmp_path))
     ledger.start_attempt("missingness.profile", occurred_at=100.0)
 
@@ -2206,14 +1972,18 @@ def test_witness_challenge_is_derived_from_the_active_submission(tmp_path) -> No
     ).submission_id
 
 
+def _collect_notebook_evidence(project_root, observation, browser_snapshot, authority):
+    return collect_notebook_completion_evidence(
+        project_root=project_root, operation_id="missingness.profile", notebook_id="nb_acceptance",
+        option_id="opt_acceptance", option_revision=1, observation=observation,
+        browser_snapshot=browser_snapshot, authority=authority,
+    )
+
+
 def test_notebook_evidence_collector_verifies_the_durable_browser_chain(
     tmp_path,
 ) -> None:
     """Completion evidence is collected from real journals and artifact bytes."""
-
-    from workbench.qa.notebook_acceptance_evidence import (
-        collect_notebook_completion_evidence,
-    )
 
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
@@ -2221,16 +1991,7 @@ def test_notebook_evidence_collector_verifies_the_durable_browser_chain(
     authority = _completion_authority_for_fixture(
         project_root, ("missingness.profile",)
     )
-    evidence = collect_notebook_completion_evidence(
-        project_root=project_root,
-        operation_id="missingness.profile",
-        notebook_id="nb_acceptance",
-        option_id="opt_acceptance",
-        option_revision=1,
-        observation=observation,
-        browser_snapshot=browser_snapshot,
-        authority=authority,
-    )
+    evidence = _collect_notebook_evidence(project_root, observation, browser_snapshot, authority)
 
     assert evidence.evidence_kind == "browser_visible_agent"
     assert evidence.agent_session_id == "trace_acceptance"
@@ -2290,11 +2051,6 @@ def test_notebook_evidence_collector_fails_closed_on_durable_chain_drift(
 ) -> None:
     """A broken parent, confirmation, child terminal, or artifact fails closed."""
 
-    from workbench.qa.notebook_acceptance_evidence import (
-        NotebookAcceptanceEvidenceError,
-        collect_notebook_completion_evidence,
-    )
-
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
     )
@@ -2308,29 +2064,13 @@ def test_notebook_evidence_collector_fails_closed_on_durable_chain_drift(
     target.write_text(changed, encoding="utf-8")
 
     with pytest.raises(NotebookAcceptanceEvidenceError, match=message):
-        collect_notebook_completion_evidence(
-            project_root=project_root,
-            operation_id="missingness.profile",
-            notebook_id="nb_acceptance",
-            option_id="opt_acceptance",
-            option_revision=1,
-            observation=observation,
-            browser_snapshot=browser_snapshot,
-            authority=authority,
-        )
+        _collect_notebook_evidence(project_root, observation, browser_snapshot, authority)
 
 
 def test_notebook_evidence_collector_rejects_a_chain_from_an_older_submission(
     tmp_path,
 ) -> None:
     """Durable success from attempt one cannot satisfy a later retry authority."""
-
-    from datetime import datetime, timezone
-
-    from workbench.qa.notebook_acceptance_evidence import (
-        NotebookAcceptanceEvidenceError,
-        collect_notebook_completion_evidence,
-    )
 
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
@@ -2346,16 +2086,7 @@ def test_notebook_evidence_collector_rejects_a_chain_from_an_older_submission(
         NotebookAcceptanceEvidenceError,
         match="option revision predates the active acceptance submission",
     ):
-        collect_notebook_completion_evidence(
-            project_root=project_root,
-            operation_id="missingness.profile",
-            notebook_id="nb_acceptance",
-            option_id="opt_acceptance",
-            option_revision=1,
-            observation=observation,
-            browser_snapshot=browser_snapshot,
-            authority=authority,
-        )
+        _collect_notebook_evidence(project_root, observation, browser_snapshot, authority)
 
 
 @pytest.mark.parametrize(
@@ -2398,11 +2129,6 @@ def test_notebook_evidence_collector_rejects_overbroad_or_drifted_receipts(
 ) -> None:
     """An extra child or loosely matching receipt cannot prove the frozen request."""
 
-    from workbench.qa.notebook_acceptance_evidence import (
-        NotebookAcceptanceEvidenceError,
-        collect_notebook_completion_evidence,
-    )
-
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
     )
@@ -2427,27 +2153,13 @@ def test_notebook_evidence_collector_rejects_overbroad_or_drifted_receipts(
         )
 
     with pytest.raises(NotebookAcceptanceEvidenceError, match=message):
-        collect_notebook_completion_evidence(
-            project_root=project_root,
-            operation_id="missingness.profile",
-            notebook_id="nb_acceptance",
-            option_id="opt_acceptance",
-            option_revision=1,
-            observation=observation,
-            browser_snapshot=browser_snapshot,
-            authority=authority,
-        )
+        _collect_notebook_evidence(project_root, observation, browser_snapshot, authority)
 
 
 def test_notebook_evidence_collector_rejects_a_mismatched_browser_snapshot(
     tmp_path,
 ) -> None:
     """Observation metadata cannot stand in for the captured visible DOM bytes."""
-
-    from workbench.qa.notebook_acceptance_evidence import (
-        NotebookAcceptanceEvidenceError,
-        collect_notebook_completion_evidence,
-    )
 
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
@@ -2461,28 +2173,13 @@ def test_notebook_evidence_collector_rejects_a_mismatched_browser_snapshot(
         NotebookAcceptanceEvidenceError,
         match="browser DOM snapshot hash does not match",
     ):
-        collect_notebook_completion_evidence(
-            project_root=project_root,
-            operation_id="missingness.profile",
-            notebook_id="nb_acceptance",
-            option_id="opt_acceptance",
-            option_revision=1,
-            observation=observation,
-            browser_snapshot=browser_snapshot,
-            authority=authority,
-        )
+        _collect_notebook_evidence(project_root, observation, browser_snapshot, authority)
 
 
 def test_notebook_evidence_collector_rejects_self_certified_dom_without_control(
     tmp_path,
 ) -> None:
     """Rehashing unrelated DOM cannot impersonate a visible confirmation control."""
-
-    from workbench.qa.notebook_acceptance_evidence import (
-        BrowserConfirmationObservation,
-        NotebookAcceptanceEvidenceError,
-        collect_notebook_completion_evidence,
-    )
 
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
@@ -2506,27 +2203,13 @@ def test_notebook_evidence_collector_rejects_self_certified_dom_without_control(
         NotebookAcceptanceEvidenceError,
         match="visible confirmation control",
     ):
-        collect_notebook_completion_evidence(
-            project_root=project_root,
-            operation_id="missingness.profile",
-            notebook_id="nb_acceptance",
-            option_id="opt_acceptance",
-            option_revision=1,
-            observation=forged,
-            browser_snapshot=browser_snapshot,
-            authority=authority,
-        )
+        _collect_notebook_evidence(project_root, forged, browser_snapshot, authority)
 
 
 def test_notebook_evidence_collector_hashes_the_declared_source_artifact(
     tmp_path,
 ) -> None:
     """Source provenance must bind real bytes, not matching caller-authored metadata."""
-
-    from workbench.qa.notebook_acceptance_evidence import (
-        NotebookAcceptanceEvidenceError,
-        collect_notebook_completion_evidence,
-    )
 
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
@@ -2544,27 +2227,13 @@ def test_notebook_evidence_collector_hashes_the_declared_source_artifact(
         NotebookAcceptanceEvidenceError,
         match="source artifact hash",
     ):
-        collect_notebook_completion_evidence(
-            project_root=project_root,
-            operation_id="missingness.profile",
-            notebook_id="nb_acceptance",
-            option_id="opt_acceptance",
-            option_revision=1,
-            observation=observation,
-            browser_snapshot=browser_snapshot,
-            authority=authority,
-        )
+        _collect_notebook_evidence(project_root, observation, browser_snapshot, authority)
 
 
 def test_notebook_evidence_collector_recomputes_the_workflow_plan(
     tmp_path,
 ) -> None:
     """Matching plan labels cannot replace a fingerprint derived from proposal content."""
-
-    from workbench.qa.notebook_acceptance_evidence import (
-        NotebookAcceptanceEvidenceError,
-        collect_notebook_completion_evidence,
-    )
 
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
@@ -2589,27 +2258,13 @@ def test_notebook_evidence_collector_recomputes_the_workflow_plan(
         NotebookAcceptanceEvidenceError,
         match="workflow plan fingerprint",
     ):
-        collect_notebook_completion_evidence(
-            project_root=project_root,
-            operation_id="missingness.profile",
-            notebook_id="nb_acceptance",
-            option_id="opt_acceptance",
-            option_revision=1,
-            observation=observation,
-            browser_snapshot=browser_snapshot,
-            authority=authority,
-        )
+        _collect_notebook_evidence(project_root, observation, browser_snapshot, authority)
 
 
 def test_notebook_evidence_collector_binds_terminal_step_fingerprint(
     tmp_path,
 ) -> None:
     """A completed step must be the exact step compiled from the confirmed option."""
-
-    from workbench.qa.notebook_acceptance_evidence import (
-        NotebookAcceptanceEvidenceError,
-        collect_notebook_completion_evidence,
-    )
 
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
@@ -2629,27 +2284,13 @@ def test_notebook_evidence_collector_binds_terminal_step_fingerprint(
         NotebookAcceptanceEvidenceError,
         match="workflow step fingerprint",
     ):
-        collect_notebook_completion_evidence(
-            project_root=project_root,
-            operation_id="missingness.profile",
-            notebook_id="nb_acceptance",
-            option_id="opt_acceptance",
-            option_revision=1,
-            observation=observation,
-            browser_snapshot=browser_snapshot,
-            authority=authority,
-        )
+        _collect_notebook_evidence(project_root, observation, browser_snapshot, authority)
 
 
 def test_notebook_evidence_collector_binds_artifact_step_fingerprint(
     tmp_path,
 ) -> None:
     """Reindexed artifact bytes still must come from the confirmed workflow step."""
-
-    from workbench.qa.notebook_acceptance_evidence import (
-        NotebookAcceptanceEvidenceError,
-        collect_notebook_completion_evidence,
-    )
 
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
@@ -2696,16 +2337,55 @@ def test_notebook_evidence_collector_binds_artifact_step_fingerprint(
         NotebookAcceptanceEvidenceError,
         match="artifact workflow step fingerprint",
     ):
-        collect_notebook_completion_evidence(
-            project_root=project_root,
-            operation_id="missingness.profile",
-            notebook_id="nb_acceptance",
-            option_id="opt_acceptance",
-            option_revision=1,
-            observation=observation,
-            browser_snapshot=browser_snapshot,
-            authority=authority,
+        _collect_notebook_evidence(project_root, observation, browser_snapshot, authority)
+
+
+def _invoke_acceptance(*arguments, check=False):
+    root = Path(__file__).resolve().parents[1]
+    python = root / ".venv" / "bin" / "python"
+    runner = root / "scripts" / "p7_acceptance_runner.py"
+    return subprocess.run(
+        [str(python), str(runner), *arguments],
+        cwd=root, check=check, text=True, capture_output=True,
+    )
+
+
+class _AcceptanceCLI:
+    def __init__(self, tmp_path: Path, *, check: bool = True):
+        self.fixtures = tmp_path / "fixtures.json"
+        self.manifest = ("--manifest", str(tmp_path / "manifest.json"))
+        self.attempts = tmp_path / "attempts.jsonl"
+        self.check = check
+
+    def initialize(self, capacity="1", refill="1", created="2026-08-09T12:00:00Z"):
+        return self.run(
+            "init", "--fixture-catalog", str(self.fixtures),
+            "--provider", "deepseek", "--model", "deepseek-v4",
+            "--capacity", capacity, "--refill-per-second", refill, "--created-at", created,
         )
+
+    def run(self, action, *arguments):
+        result = _invoke_acceptance(action, *self.manifest, *arguments, check=self.check)
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        return json.loads(result.stdout)
+
+    def attempt(self, action, *arguments):
+        return self.run(action, "--attempts", str(self.attempts), *arguments)
+
+    def operation(self, action, *arguments):
+        return self.attempt(action, "--operation-id", "missingness.profile", *arguments)
+
+    def family(self, action, *arguments):
+        return self.attempt(action, "--pack-family", "missing_data", *arguments)
+
+
+def _completion_args(project_root, observation_path, browser_snapshot):
+    return (
+        "--project-root", str(project_root), "--notebook-id", "nb_acceptance",
+        "--option-id", "opt_acceptance", "--option-revision", "1",
+        "--browser-observation", str(observation_path), "--browser-snapshot", str(browser_snapshot),
+    )
 
 
 def test_cli_builds_browser_work_packets_without_provider_or_auto_confirmation(
@@ -2713,97 +2393,36 @@ def test_cli_builds_browser_work_packets_without_provider_or_auto_confirmation(
 ) -> None:
     """The CLI coordinates human-visible work but never performs it automatically."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-
-    root = Path(__file__).resolve().parents[1]
-    python = root / ".venv" / "bin" / "python"
-    runner = root / "scripts" / "p7_acceptance_runner.py"
-    manifest = tmp_path / "manifest.json"
-    attempts = tmp_path / "attempts.jsonl"
-    fixtures = tmp_path / "fixtures.json"
-    fixtures.write_text(
+    cli = _AcceptanceCLI(tmp_path)
+    cli.fixtures.write_text(
         json.dumps(
             {
-                "missingness.profile": {
-                    "status": "ready",
-                    "fixture_id": "survey_missingness_v1",
-                    "source": "generated_example",
-                }
+                "missingness.profile": _generated_fixture("survey_missingness_v1")
             }
         ),
         encoding="utf-8",
     )
 
-    def run(*arguments: str) -> dict[str, object]:
-        completed = subprocess.run(
-            [str(python), str(runner), *arguments],
-            cwd=root,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-        return json.loads(completed.stdout)
-
-    mismatched = subprocess.run(
-        [
-            str(python),
-            str(runner),
-            "init",
-            "--manifest",
-            str(tmp_path / "mismatched-manifest.json"),
-            "--git-head",
-            "0" * 40,
-            "--provider",
-            "deepseek",
-            "--model",
-            "deepseek-v4",
-            "--refill-per-second",
-            "1",
-        ],
-        cwd=root,
-        check=False,
-        text=True,
-        capture_output=True,
+    mismatched = _invoke_acceptance(
+        "init", "--manifest", str(tmp_path / "mismatched-manifest.json"),
+        "--git-head", "0" * 40, "--provider", "deepseek", "--model", "deepseek-v4",
+        "--refill-per-second", "1",
     )
     assert mismatched.returncode == 2
     assert "does not match the current checkout" in mismatched.stderr
     assert not (tmp_path / "mismatched-manifest.json").exists()
 
-    initialized = run(
-        "init",
-        "--manifest",
-        str(manifest),
-        "--fixture-catalog",
-        str(fixtures),
-        "--provider",
-        "deepseek",
-        "--model",
-        "deepseek-v4",
-        "--capacity",
-        "2",
-        "--refill-per-second",
-        "0.5",
-        "--created-at",
-        "2026-08-09T12:00:00Z",
-    )
+    initialized = cli.initialize("2", "0.5")
     assert initialized["total_rows"] == len(p7_pack_registry.operation_ids())
     assert initialized["ready"] == 1
     assert initialized["blocked"] == len(p7_pack_registry.operation_ids()) - 1
 
-    status = run(
-        "status", "--manifest", str(manifest), "--attempts", str(attempts)
-    )
+    status = cli.attempt("status")
     assert status["counts"]["pending"] == 1
     assert status["counts"]["blocked"] == len(p7_pack_registry.operation_ids()) - 1
-    assert not attempts.exists()
+    assert not cli.attempts.exists()
 
-    next_item = run(
-        "next",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-    )
+    next_item = cli.attempt("next")
     assert next_item["row"]["operation_id"] == "missingness.profile"
     assert next_item["provider_called"] is False
     assert next_item["confirmation_performed"] is False
@@ -2812,63 +2431,31 @@ def test_cli_builds_browser_work_packets_without_provider_or_auto_confirmation(
         token not in next_item["row"]["prompt"].casefold()
         for token in _PROTOCOL_TOKENS
     )
-    assert not attempts.exists()
+    assert not cli.attempts.exists()
 
-    started = run(
-        "start-attempt",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--operation-id",
-        "missingness.profile",
-    )
+    started = cli.operation("start-attempt")
     assert started["attempt"]["attempt_no"] == 1
     assert started["attempt"]["status"] == "awaiting_confirmation"
     assert started["provider_called"] is False
     assert started["confirmation_performed"] is False
     assert "Admission is durable" in started["row"]["next_action"]
 
-    active_next = run(
-        "next",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-    )
+    active_next = cli.attempt("next")
     assert active_next["row"]["operation_id"] == "missingness.profile"
     assert active_next["action"] == "reopen_confirmation"
     assert active_next["attempt_no"] == 1
     assert active_next["requires_provider_admission"] is False
 
-    recorded = run(
+    recorded = cli.operation(
         "record",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--operation-id",
-        "missingness.profile",
-        "--attempt-no",
-        "1",
-        "--status",
-        "failed",
-        "--reason-code",
-        "provider_error",
-        "--reason-detail",
-        "Visible upstream failure.",
+        "--attempt-no", "1",
+        "--status", "failed",
+        "--reason-code", "provider_error",
+        "--reason-detail", "Visible upstream failure.",
     )
     assert recorded["attempt"]["status"] == "failed"
 
-    retried = run(
-        "retry",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--operation-id",
-        "missingness.profile",
-    )
+    retried = cli.operation("retry")
     assert retried["attempt"]["attempt_no"] == 2
     assert retried["attempt"]["retry_of"] == 1
     assert retried["provider_called"] is False
@@ -2879,63 +2466,20 @@ def test_cli_batches_one_live_family_without_a_handwritten_operation_list(
 ) -> None:
     """The batch CLI emits and records one family submission without calling an LLM."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-
-    root = Path(__file__).resolve().parents[1]
-    python = root / ".venv" / "bin" / "python"
-    runner = root / "scripts" / "p7_acceptance_runner.py"
-    manifest = tmp_path / "manifest.json"
-    attempts = tmp_path / "attempts.jsonl"
-    fixtures = tmp_path / "fixtures.json"
-    fixtures.write_text(
+    cli = _AcceptanceCLI(tmp_path)
+    cli.fixtures.write_text(
         json.dumps(
             {
                 "families": {
-                    "missing_data": {
-                        "status": "ready",
-                        "fixture_id": "missing_data_browser_v1",
-                        "source": "generated_example",
-                    }
+                    "missing_data": _generated_fixture("missing_data_browser_v1")
                 }
             }
         ),
         encoding="utf-8",
     )
 
-    def run(*arguments: str) -> dict[str, object]:
-        completed = subprocess.run(
-            [str(python), str(runner), *arguments],
-            cwd=root,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-        return json.loads(completed.stdout)
-
-    run(
-        "init",
-        "--manifest",
-        str(manifest),
-        "--fixture-catalog",
-        str(fixtures),
-        "--provider",
-        "deepseek",
-        "--model",
-        "deepseek-v4",
-        "--capacity",
-        "1",
-        "--refill-per-second",
-        "1",
-        "--created-at",
-        "2026-08-09T12:00:00Z",
-    )
-    next_batch = run(
-        "next-batch",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-    )
+    cli.initialize()
+    next_batch = cli.attempt("next-batch")
     expected_ids = {
         operation_id
         for operation_id in p7_pack_registry.operation_ids()
@@ -2947,45 +2491,20 @@ def test_cli_batches_one_live_family_without_a_handwritten_operation_list(
     assert next_batch["confirmation_performed"] is False
     assert "start-batch before submitting" in next_batch["batch"]["next_action"]
 
-    started = run(
-        "start-batch",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--pack-family",
-        "missing_data",
-    )
+    started = cli.family("start-batch")
     assert {event["operation_id"] for event in started["attempts"]} == expected_ids
     assert len({event["submission_id"] for event in started["attempts"]}) == 1
     assert "Admission is durable" in started["batch"]["next_action"]
 
-    failed = run(
+    failed = cli.family(
         "record-batch",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--pack-family",
-        "missing_data",
-        "--status",
-        "failed",
-        "--reason-code",
-        "provider_error",
-        "--reason-detail",
-        "Visible first attempt failed.",
+        "--status", "failed",
+        "--reason-code", "provider_error",
+        "--reason-detail", "Visible first attempt failed.",
     )
     assert {event["status"] for event in failed["attempts"]} == {"failed"}
 
-    retried = run(
-        "retry-batch",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--pack-family",
-        "missing_data",
-    )
+    retried = cli.family("retry-batch")
     assert {event["attempt_no"] for event in retried["attempts"]} == {2}
     assert {event["retry_of"] for event in retried["attempts"]} == {1}
 
@@ -2995,14 +2514,7 @@ def test_cli_collects_every_family_child_from_one_durable_notebook_chain(
 ) -> None:
     """One browser confirmation proves each batch child against durable records."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-
-    root = Path(__file__).resolve().parents[1]
-    python = root / ".venv" / "bin" / "python"
-    runner = root / "scripts" / "p7_acceptance_runner.py"
-    manifest = tmp_path / "manifest.json"
-    attempts = tmp_path / "attempts.jsonl"
-    fixtures = tmp_path / "fixtures.json"
+    cli = _AcceptanceCLI(tmp_path, check=False)
     operation_ids = tuple(
         operation_id
         for operation_id in p7_pack_registry.operation_ids()
@@ -3013,7 +2525,7 @@ def test_cli_collects_every_family_child_from_one_durable_notebook_chain(
         operation_ids=operation_ids,
     )
     observation_path = tmp_path / "browser-observation.json"
-    fixtures.write_text(
+    cli.fixtures.write_text(
         json.dumps(
             {
                 "families": {
@@ -3032,44 +2544,8 @@ def test_cli_collects_every_family_child_from_one_durable_notebook_chain(
         encoding="utf-8",
     )
 
-    def execute(*arguments: str) -> dict[str, object]:
-        completed = subprocess.run(
-            [str(python), str(runner), *arguments],
-            cwd=root,
-            check=False,
-            text=True,
-            capture_output=True,
-        )
-        if completed.returncode != 0:
-            raise AssertionError(completed.stderr)
-        return json.loads(completed.stdout)
-
-    execute(
-        "init",
-        "--manifest",
-        str(manifest),
-        "--fixture-catalog",
-        str(fixtures),
-        "--provider",
-        "deepseek",
-        "--model",
-        "deepseek-v4",
-        "--capacity",
-        "1",
-        "--refill-per-second",
-        "1",
-        "--created-at",
-        "2026-08-09T12:00:00Z",
-    )
-    started = execute(
-        "start-batch",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--pack-family",
-        "missing_data",
-    )
+    cli.initialize()
+    started = cli.family("start-batch")
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         project_root,
         operation_ids=operation_ids,
@@ -3079,28 +2555,10 @@ def test_cli_collects_every_family_child_from_one_durable_notebook_chain(
         json.dumps(observation.to_dict()),
         encoding="utf-8",
     )
-    completed = execute(
+    completed = cli.family(
         "record-batch",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--pack-family",
-        "missing_data",
-        "--status",
-        "completed",
-        "--project-root",
-        str(project_root),
-        "--notebook-id",
-        "nb_acceptance",
-        "--option-id",
-        "opt_acceptance",
-        "--option-revision",
-        "1",
-        "--browser-observation",
-        str(observation_path),
-        "--browser-snapshot",
-        str(browser_snapshot),
+        "--status", "completed",
+        *_completion_args(project_root, observation_path, browser_snapshot),
     )
 
     assert completed["evidence_collected"] == len(operation_ids)
@@ -3113,16 +2571,7 @@ def test_cli_collects_every_family_child_from_one_durable_notebook_chain(
 def test_cli_rejects_removed_legacy_migration_command(tmp_path) -> None:
     """Development-only ledger migration is absent; uncontrolled history stays closed."""
 
-    root = Path(__file__).resolve().parents[1]
-    python = root / ".venv" / "bin" / "python"
-    runner = root / "scripts" / "p7_acceptance_runner.py"
-    completed = subprocess.run(
-        [str(python), str(runner), "migrate"],
-        cwd=root,
-        check=False,
-        text=True,
-        capture_output=True,
-    )
+    completed = _invoke_acceptance("migrate")
 
     assert completed.returncode == 2
     assert "invalid choice: 'migrate'" in completed.stderr
@@ -3133,17 +2582,12 @@ def test_cli_completed_state_is_collected_from_the_durable_notebook_chain(
 ) -> None:
     """The CLI refuses caller-authored completion and collects the real chain."""
 
-    root = Path(__file__).resolve().parents[1]
-    python = root / ".venv" / "bin" / "python"
-    runner = root / "scripts" / "p7_acceptance_runner.py"
-    manifest = tmp_path / "manifest.json"
-    attempts = tmp_path / "attempts.jsonl"
-    fixtures = tmp_path / "fixtures.json"
+    cli = _AcceptanceCLI(tmp_path)
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         tmp_path / "project"
     )
     observation_path = tmp_path / "browser-observation.json"
-    fixtures.write_text(
+    cli.fixtures.write_text(
         json.dumps(
             {
                 "missingness.profile": {
@@ -3160,42 +2604,8 @@ def test_cli_completed_state_is_collected_from_the_durable_notebook_chain(
         encoding="utf-8",
     )
 
-    def execute(*arguments: str, check: bool = True) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [str(python), str(runner), *arguments],
-            cwd=root,
-            check=check,
-            text=True,
-            capture_output=True,
-        )
-
-    execute(
-        "init",
-        "--manifest",
-        str(manifest),
-        "--fixture-catalog",
-        str(fixtures),
-        "--provider",
-        "deepseek",
-        "--model",
-        "deepseek-v4",
-        "--capacity",
-        "1",
-        "--refill-per-second",
-        "1",
-        "--created-at",
-        "2026-08-09T12:00:00Z",
-    )
-    started = execute(
-        "start-attempt",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--operation-id",
-        "missingness.profile",
-    )
-    started_payload = json.loads(started.stdout)
+    cli.initialize()
+    started_payload = cli.operation("start-attempt")
     project_root, observation, browser_snapshot = _write_notebook_chain_fixture(
         project_root,
         recorded_after=started_payload["attempt"]["occurred_at"],
@@ -3205,49 +2615,20 @@ def test_cli_completed_state_is_collected_from_the_durable_notebook_chain(
         encoding="utf-8",
     )
 
-    missing = execute(
-        "record",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--operation-id",
-        "missingness.profile",
-        "--attempt-no",
-        "1",
-        "--status",
-        "completed",
-        check=False,
+    missing = _invoke_acceptance(
+        "record", *cli.manifest, "--attempts", str(cli.attempts),
+        "--operation-id", "missingness.profile", "--attempt-no", "1",
+        "--status", "completed",
     )
     assert missing.returncode == 2
     assert "completed status requires project_root" in missing.stderr
 
-    completed = execute(
+    payload = cli.operation(
         "record",
-        "--manifest",
-        str(manifest),
-        "--attempts",
-        str(attempts),
-        "--operation-id",
-        "missingness.profile",
-        "--attempt-no",
-        "1",
-        "--status",
-        "completed",
-        "--project-root",
-        str(project_root),
-        "--notebook-id",
-        "nb_acceptance",
-        "--option-id",
-        "opt_acceptance",
-        "--option-revision",
-        "1",
-        "--browser-observation",
-        str(observation_path),
-        "--browser-snapshot",
-        str(browser_snapshot),
+        "--attempt-no", "1",
+        "--status", "completed",
+        *_completion_args(project_root, observation_path, browser_snapshot),
     )
-    payload = json.loads(completed.stdout)
     assert payload["attempt"]["status"] == "completed"
     assert payload["trust_level"] == "coordinator_only"
     assert payload["verification_status"] == "NOT VERIFIED"
@@ -3258,28 +2639,18 @@ def test_cli_completed_state_is_collected_from_the_durable_notebook_chain(
 def test_cli_executes_every_live_p7_operation_through_generic_workflow(tmp_path) -> None:
     """The batch executor records every live operation without browser evidence."""
 
-    from workbench.agent.p7_pack_registry import p7_pack_registry
-
-    root = Path(__file__).resolve().parents[1]
-    python = root / ".venv" / "bin" / "python"
-    runner = root / "scripts" / "p7_acceptance_runner.py"
-    manifest = tmp_path / "manifest.json"
+    cli = _AcceptanceCLI(tmp_path, check=False)
     results = tmp_path / "execution-results.json"
     work_root = tmp_path / "execution-work"
-    fixtures = tmp_path / "fixtures.json"
     families = {
         p7_pack_registry.get(operation_id).pack_family
         for operation_id in p7_pack_registry.operation_ids()
     }
-    fixtures.write_text(
+    cli.fixtures.write_text(
         json.dumps(
             {
                 "families": {
-                    family: {
-                        "status": "ready",
-                        "fixture_id": "p7_generated_example_v1",
-                        "source": "generated_example",
-                    }
+                    family: _generated_fixture("p7_generated_example_v1")
                     for family in sorted(families)
                 }
             }
@@ -3287,45 +2658,12 @@ def test_cli_executes_every_live_p7_operation_through_generic_workflow(tmp_path)
         encoding="utf-8",
     )
 
-    def execute(*arguments: str) -> dict[str, object]:
-        completed = subprocess.run(
-            [str(python), str(runner), *arguments],
-            cwd=root,
-            check=False,
-            text=True,
-            capture_output=True,
-        )
-        if completed.returncode != 0:
-            raise AssertionError(completed.stderr)
-        return json.loads(completed.stdout)
-
-    execute(
-        "init",
-        "--manifest",
-        str(manifest),
-        "--fixture-catalog",
-        str(fixtures),
-        "--provider",
-        "deepseek",
-        "--model",
-        "deepseek-v4",
-        "--capacity",
-        "64",
-        "--refill-per-second",
-        "64",
-        "--created-at",
-        "2026-08-10T12:00:00Z",
-    )
-    payload = execute(
+    cli.initialize("64", "64", "2026-08-10T12:00:00Z")
+    payload = cli.run(
         "execute-batch",
-        "--manifest",
-        str(manifest),
-        "--results",
-        str(results),
-        "--work-root",
-        str(work_root),
-        "--expected-failure",
-        "glm.hurdle_negative_binomial=GLM_NONCONVERGENCE",
+        "--results", str(results),
+        "--work-root", str(work_root),
+        "--expected-failure", "glm.hurdle_negative_binomial=GLM_NONCONVERGENCE",
     )
 
     operation_ids = set(p7_pack_registry.operation_ids())

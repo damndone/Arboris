@@ -1,0 +1,361 @@
+{
+ "handoff_id": "2026-12-03-rules-update-codex",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "readme": "docs/superpowers/handoffs/2026-12-03-rules-update-codex-handoff.md",
+ "integration_branch": "workbench-v1.9.2",
+ "lane_branch_pattern": "v192/<lane>",
+ "max_concurrent_lanes": 1,
+ "forbidden_paths": [
+  "AGENTS.md",
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/storage_guard.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "R1",
+   "priority": "P0",
+   "lane": "R",
+   "title": "workbench-v1.9.2 follows main's AGENTS.md",
+   "objective_items": [
+    "C"
+   ],
+   "depends_on": [],
+   "allowed_paths": [],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "rules-sync",
+     "suggested_command": "python3 scripts/rules_sync.py",
+     "must_match": "^RULES_SYNC ok",
+     "must_not_match": "^FAIL "
+    }
+   ]
+  },
+  {
+   "id": "R2",
+   "priority": "P0",
+   "lane": "R",
+   "title": "No new comments on workbench-v1.9.2",
+   "objective_items": [
+    "C"
+   ],
+   "depends_on": [
+    "R1"
+   ],
+   "allowed_paths": [
+    "backend/*",
+    "frontend/src/*",
+    "native/*",
+    "scripts/*",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "lint-rules",
+     "suggested_command": "python3 scripts/lint_rules.py",
+     "must_match": "^\\d+ rules, 0 violations",
+     "must_not_match": "\\[no-comments\\]"
+    }
+   ]
+  },
+  {
+   "id": "R3",
+   "priority": "P1",
+   "lane": "R",
+   "title": "v1.9.2 performance acceptance uses v1.9.1 as baseline",
+   "objective_items": [
+    "C"
+   ],
+   "depends_on": [
+    "R1"
+   ],
+   "allowed_paths": [
+    "scripts/perf_*.py",
+    "tests/test_perf_*.py"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "perf-tests",
+     "suggested_command": "PYTHONPATH=backend:scripts .venv/bin/python -m pytest tests/test_perf_evidence.py tests/test_perf_ab_gate.py -q -p no:cacheprovider",
+     "must_match": "^\\d+ passed",
+     "must_not_match": "\\b\\d+ (failed|errors?)\\b"
+    },
+    {
+     "kind": "command",
+     "run": "sh -c 'grep -n \"v1.9.1\\|baseline\" .agent/devlines/v1-9-2/events.jsonl | tail -3'",
+     "why": "a STATE_CHANGE event records the 2026-12-03 baseline decision"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "R1": {
+   "status": "done",
+   "commits": [
+    "b24defd8"
+   ],
+   "notes": "Approved main merge ed0e0c60 preserves both sets of checks. RULES_SYNC ok. The approved joint history check is pinned to this pair."
+  },
+  "R2": {
+   "status": "done",
+   "commits": [
+    "e7c1c5c0"
+   ],
+   "notes": "16 rules, 0 violations. The baseline decreased by 11 across six files.",
+   "test_changes": [
+    {
+     "path": "frontend/src/workbench/agent/recordedRefusals.test.ts",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_agent_paid_failure_replay.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_agent_request_budget.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_script_export_native_parent_snapshot.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_binding_ask_policy.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_binding_plan_extension.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_binding_uploaded_fit.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_chain_logit_change.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_ask_first_differences.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_discrete_change.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_iv_first_stage.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_probability_clarification.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_scope.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_compose_probability.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_planedit_requested_output.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_prefetch.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_refusal_paths.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_refusal_step_fields.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_request_projection.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_request_workflow_estimates.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_agent_starter_registration.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_engine_cluster_handoff.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_engine_completion_binding.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_engine_discrete_change.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_engine_iv_requests.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_engine_poisson_requests.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_engine_versions.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_estimation_finite_change.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_estimation_poisson.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_estimation_poisson_covariance.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_estimation_poisson_support.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_estimation_poisson_unit_irr.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_estimation_poisson_workflow.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_estimation_within.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_eval_five_ask_budget.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_eval_generic_grader.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_eval_pilot.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_eval_recovery.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_eval_sentinel.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_eval_state_dirs.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_inference_cluster_diagnostics.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_infsim_study.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_perf_cross_ols.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_perf_gate_group_liveness.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_perf_profile.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_perf_resource_control.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_report_count_ratio.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_report_input_recipe.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_report_journal_grounding.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_report_poisson_hc0.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_report_probability_change.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_report_source_editor.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_stats_boolean_ranks.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_stats_contingency.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    },
+    {
+     "path": "tests/test_v192_stats_mann_whitney_tails.py",
+     "reason": "Removed branch-added explanatory comment text. Existing Python test ASTs were checked for equality and frontend assertions were retained."
+    }
+   ]
+  },
+  "R3": {
+   "status": "done",
+   "commits": [
+    "bf178225"
+   ],
+   "notes": "The release tag v1.9.1 resolves to 10e3a175. Historical October labels are preserved. Devline event 8367ccae-3fcc-4d8d-9043-6466f665633f records the 2026-12-03 decision.",
+   "test_changes": [
+    {
+     "path": "tests/test_perf_ab_gate.py",
+     "reason": "Update the checked baseline identity and expected report label to the approved previous release, preserving attribution and exact commit rejection."
+    },
+    {
+     "path": "tests/test_perf_family_lane.py",
+     "reason": "Update the checked baseline identity and expected report label to the approved previous release, preserving attribution and exact commit rejection."
+    }
+   ]
+  }
+ }
+}

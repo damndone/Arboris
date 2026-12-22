@@ -1,5 +1,6 @@
 """Explicit task overlap with one cross-process NVIDIA HTTP request at a time."""
 import asyncio
+from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
 import threading
@@ -35,6 +36,7 @@ class SharedStartPace:
 
     def __init__(self, path, min_interval_s=None):
         self.path = Path(path)
+        self.halt = Path(str(self.path) + '.stopped')
         self.lock = FileLock(str(self.path) + '.lock')
         # A round sharing the account with other sessions may only start less often, never more.
         self.min_interval_s = max(self.MIN_INTERVAL_S, float(min_interval_s or 0))
@@ -42,18 +44,41 @@ class SharedStartPace:
     def _read(self):
         return float(self.path.read_text()) if self.path.exists() else 0.0
 
-    def wait_turn(self):
+    def stop(self):
+        """A stop is permanent for all lanes sharing this pace file."""
+        with self.lock:
+            if not self.halt.exists():
+                self.halt.touch(mode=0o600, exist_ok=False)
+
+    def require_open(self):
+        if self.halt.exists():
+            raise BudgetStop('NVIDIA shared dispatch stopped; no further request authorized')
+
+    @contextmanager
+    def admission(self):
+        """Serialize the actual start registration with stop, leaving the lock free during waits."""
+        waited = 0.0
         while True:
             with self.lock:
+                self.require_open()
                 now = time.time()
                 allowed = self._read()
                 if now >= allowed:
-                    self.path.write_text(str(now + self.min_interval_s))
+                    yield waited
                     return
             delay = min(allowed - now, 5.0)
             with _paced_lock:
                 _paced_s[0] += delay
+            start = time.monotonic()
             time.sleep(delay)
+            waited += time.monotonic() - start
+
+    def record_start(self):
+        self.path.write_text(str(time.time() + self.min_interval_s))
+
+    def wait_turn(self):
+        with self.admission():
+            self.record_start()
 
     def hold_after_429(self):
         with self.lock:
@@ -77,12 +102,13 @@ class NvidiaSerialCoordinator:
 
     def __init__(self, path):
         self.path = Path(path)
+        self.pace = shared_pace()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = FileLock(str(self.path) + '.lock')
         self.http_lock = FileLock(str(self.path) + '.http.lock', thread_local=False)
         self.owner = uuid4().hex
         self.held = False
-        self.wait_s = 0.0
+        self.wait_s = self.queue_s = 0.0
         with self._change() as state:
             expected = {'schema': 'nvidia-shared-serial/v1', 'provider_id': NVIDIA_PROVIDER_ID,
                 'base_url': NVIDIA_BASE_URL, 'model': NVIDIA_MODEL, 'min_start_interval_s': 2,
@@ -105,6 +131,8 @@ class NvidiaSerialCoordinator:
         return self.state['stopped']
 
     def stop(self, reason):
+        if self.pace:
+            self.pace.stop()
         with self._change() as state:
             if not state['stopped']:
                 state.update(stopped=True, reason=reason)
@@ -113,6 +141,8 @@ class NvidiaSerialCoordinator:
         if self.held:
             if self.stopped:
                 raise BudgetStop(self.state['reason'])
+            if self.pace:
+                self.pace.require_open()
             return
         queued = time.monotonic()
         try:
@@ -120,6 +150,8 @@ class NvidiaSerialCoordinator:
                 state = self.state
                 if state['stopped']:
                     raise BudgetStop(state['reason'])
+                if self.pace:
+                    self.pace.require_open()
                 if abort_event is not None and abort_event.is_set():
                     self.stop('NVIDIA queued request cancelled before send; no further request authorized')
                     raise BudgetStop(self.state['reason'])
@@ -140,24 +172,27 @@ class NvidiaSerialCoordinator:
                             'acquired_at': time.time(), 'reservation': None}
                 if refused:
                     self.http_lock.release()
+                    if self.pace:
+                        self.pace.stop()
                     raise BudgetStop(refused)
                 self.held = True
                 return
         finally:
-            self.wait_s += max(0.0, time.monotonic() - queued)
+            self.queue_s = max(0.0, time.monotonic() - queued)
+            self.wait_s += self.queue_s
 
     def record_start(self, *, reservation, round_ledger, request_sha256):
         if not self.held:
             self.stop('NVIDIA request has no shared serial HTTP lease')
             raise BudgetStop(self.state['reason'])
-        pace = shared_pace()
-        if pace is not None:
-            pace.wait_turn()
+        pace = self.pace
         # The HTTP lease excludes other starts. Release the state lock while
         # sleeping so another process can publish stop during the rate wait.
+        paced = 0.0
         while True:
             refused, delay = None, 0
-            with self._change() as state:
+            with (pace.admission() if pace else nullcontext(0.0)) as held, self._change() as state:
+                paced += held
                 if state['stopped']:
                     refused = state['reason']
                 elif not state['active'] or state['active']['owner'] != self.owner:
@@ -168,21 +203,31 @@ class NvidiaSerialCoordinator:
                         delay = max(0, state['last_start'] + 2 - time.time())
                     if not delay:
                         entry = {'at': time.time(), 'owner': self.owner,
+                            'queue_s': self.queue_s, 'pace_s': paced,
                             'reservation': reservation, 'round_ledger': str(round_ledger),
                             'request_sha256': request_sha256}
+                        if pace:
+                            pace.record_start()
                         state['starts'].append(entry)
                         state['last_start'] = entry['at']
                         state['active'].update(entry)
             if refused:
+                if pace:
+                    pace.stop()
                 raise BudgetStop(refused)
             if not delay:
+                self.queue_s = 0.0
                 return
+            start = time.monotonic()
             time.sleep(delay)
+            paced += time.monotonic() - start
 
     def release(self, *, preserve_unknown=False):
         if not self.held:
             return
         try:
+            if preserve_unknown and self.pace:
+                self.pace.stop()
             with self._change() as state:
                 active = state['active']
                 if active and active['owner'] == self.owner:
@@ -194,6 +239,8 @@ class NvidiaSerialCoordinator:
                         state['active'] = None
                 else:
                     state.update(stopped=True, reason='NVIDIA shared serial HTTP lease owner changed on release')
+            if state['stopped'] and self.pace and not preserve_unknown:
+                self.pace.stop()
         finally:
             self.held = False
             self.http_lock.release()

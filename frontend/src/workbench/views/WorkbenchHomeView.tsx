@@ -1,3 +1,4 @@
+import { useAgentEnabled } from "../featureFlags";
 import { useEffect, useState } from "react";
 import { formatRelativeTime } from "../../lineage/runRail/runFormat";
 import { ApiError, fetchRuns } from "../../api";
@@ -123,7 +124,9 @@ export function WorkbenchHomeView({
     error: null,
   });
 
+  const agentEnabled = useAgentEnabled();
   useEffect(() => {
+    if (!agentEnabled) return;
     let cancelled = false;
     void fetchLlmConfig()
       .then((config) => {
@@ -137,7 +140,7 @@ export function WorkbenchHomeView({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [agentEnabled]);
 
   useEffect(() => {
     let cancelled = false;
@@ -149,9 +152,6 @@ export function WorkbenchHomeView({
           try {
             await fetchRuns(recent.root);
           } catch (error: unknown) {
-            // A recent is a local pointer, not a project registry. Remove it
-            // when the backend proves that its directory moved or disappeared;
-            // transient/backend errors stay visible for a later retry.
             if (error instanceof ApiError && error.code === "PROJECT_NOT_FOUND") {
               removeRecent(recent.root);
             }
@@ -164,8 +164,6 @@ export function WorkbenchHomeView({
           await fetchRuns(projectRoot);
           touchRecent(projectRoot);
         } catch {
-          // The graph route may still be loading; do not manufacture a recent
-          // entry until the backend confirms this project root.
         }
       }
 
@@ -187,9 +185,6 @@ export function WorkbenchHomeView({
     } catch (error: unknown) {
       if (error instanceof ApiError && error.code === "PROJECT_NOT_FOUND") {
         removeProject(root);
-        // A missing recent is a stale local pointer, not a navigable route
-        // failure. Remove it and keep the user on Home without an alert that
-        // looks like the graph route itself has failed.
         setProjectError(null);
       } else {
         setProjectError(error instanceof Error ? error.message : "Unable to open project");
@@ -306,7 +301,7 @@ export function WorkbenchHomeView({
           )}
         </section>
 
-        <section
+        {agentEnabled && <section
           data-testid="workbench-home-llm-card"
           aria-labelledby="llm-status-title"
           style={{ marginTop: 32, padding: 20, borderRadius: 14, border: "1px solid var(--separator)", background: "var(--bg-card-2)" }}
@@ -333,7 +328,7 @@ export function WorkbenchHomeView({
               <div><dt style={{ color: "var(--label-secondary)", fontSize: 12 }}>API key</dt><dd style={{ margin: "4px 0 0" }}>{llm.config.key_present ? "Configured" : "Missing"}</dd></div>
             </dl>
           )}
-        </section>
+        </section>}
 
         <CreateProjectModal
           open={createModalOpen}

@@ -1,0 +1,80 @@
+{
+ "handoff_id": "2026-12-12-v192-text-groups",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-text-groups.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "W1",
+   "title": "Reuse bounded text dictionaries and native grouped counts without changing group or event identity",
+   "priority": "P0",
+   "lane": "W1",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/statistical_test_proportions.py",
+    "tests/test_v192_data_native_text_dictionaries.py",
+    "tests/test_v192_data_native_text_groups.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -p no:cacheprovider -q tests/test_v192_data_native_text_dictionaries.py -k stop_after"
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "title": "Verify text grouping reachability, parity and admission limits",
+   "priority": "P0",
+   "lane": "W2",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-text-groups.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-text-groups.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "W1": {
+   "status": "done",
+   "commits": [
+    "0ca660bd"
+   ]
+  },
+  "W2": {
+   "status": "done",
+   "commits": [
+    "a643f770"
+   ]
+  }
+ },
+ "baseline": "1ce8a16940635b2d0ffd4aaa45ebcf9ef1bfc35f"
+}

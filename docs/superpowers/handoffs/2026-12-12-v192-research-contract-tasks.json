@@ -1,0 +1,226 @@
+{
+ "handoff_id": "2026-12-12-v192-research-contract",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-research-contract.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "W1",
+   "lane": "W1",
+   "priority": "P0",
+   "title": "Stream both provider cache formats without changing the frozen grader or billing",
+   "allowed_paths": [
+    "scripts/agent_eval/prefix_stability.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py",
+    "tests/test_provider_cache_usage.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 4ce5da06 HEAD -- scripts/agent_eval/prefix_stability.py scripts/lint_rules.py tests/test_lint_rules.py tests/test_provider_cache_usage.py && test -s tests/test_provider_cache_usage.py && test -s scripts/agent_eval/prefix_stability.py"
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "lane": "W2",
+   "priority": "P0",
+   "title": "Reuse unchanged admission failures in refusal suggestions and validate edited documents",
+   "allowed_paths": [
+    "backend/workbench/agent/tools.py",
+    "backend/workbench/agent/argument_repair.py",
+    "tests/test_agent_tool_schema_cache.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 4ce5da06 HEAD -- backend/workbench/agent/tools.py backend/workbench/agent/argument_repair.py tests/test_agent_tool_schema_cache.py && test -s tests/test_agent_tool_schema_cache.py && test -s backend/workbench/agent/tools.py"
+    }
+   ]
+  },
+  {
+   "id": "W3",
+   "lane": "W3",
+   "priority": "P0",
+   "title": "Bind actual inference to registered output in the shared public view and guard restricted egress",
+   "allowed_paths": [
+    "backend/workbench/contracts/treatment_effects.py",
+    "backend/workbench/agent/context_tools_support/summaries_public.py",
+    "backend/workbench/agent/request_projection.py",
+    "backend/workbench/egress.py",
+    "tests/test_research_egress.py",
+    "tests/test_inference_receipts.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 4ce5da06 HEAD -- backend/workbench/contracts/treatment_effects.py backend/workbench/agent/context_tools_support/summaries_public.py backend/workbench/agent/request_projection.py backend/workbench/egress.py tests/test_research_egress.py tests/test_inference_receipts.py && test -s tests/test_inference_receipts.py && test -s backend/workbench/contracts/treatment_effects.py"
+    }
+   ]
+  },
+  {
+   "id": "W4",
+   "lane": "W4",
+   "priority": "P0",
+   "title": "Compile explicit treatment designs with shared preflight, verified results and local approvals across manual, Agent and MCP",
+   "allowed_paths": [
+    "backend/workbench/research_intents.py",
+    "backend/workbench/agent/completion_fit_receipt.py",
+    "backend/workbench/agent/p7_pack_adapters/handlers.py",
+    "backend/workbench/agent/p7_pack_adapters/models.py",
+    "backend/workbench/engine/packs/treatment_effects/__init__.py",
+    "tests/test_research_intents.py",
+    "tests/test_research_treatment.py",
+    "frontend/src/manual/ResearchIntent.test.tsx",
+    "frontend/src/manual/ResearchIntent.tsx"
+   ],
+   "depends_on": [
+    "W3"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 4ce5da06 HEAD -- backend/workbench/research_intents.py backend/workbench/agent/completion_fit_receipt.py backend/workbench/agent/p7_pack_adapters/handlers.py backend/workbench/agent/p7_pack_adapters/models.py backend/workbench/engine/packs/treatment_effects/__init__.py tests/test_research_intents.py tests/test_research_treatment.py frontend/src/manual/ResearchIntent.test.tsx frontend/src/manual/ResearchIntent.tsx && test -s tests/test_research_treatment.py && test -s backend/workbench/research_intents.py"
+    }
+   ]
+  },
+  {
+   "id": "W5",
+   "lane": "W5",
+   "priority": "P0",
+   "title": "Publish typed roles from the same declarations for the Agent and keep old forms usable",
+   "allowed_paths": [
+    "backend/workbench/agent/toolsets.py",
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/research_intents.py",
+    "tests/test_research_wire.py",
+    "tests/test_research_intents.py",
+    "docs/manual/user/07-mcp.md"
+   ],
+   "depends_on": [
+    "W4"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 4ce5da06 HEAD -- backend/workbench/agent/toolsets.py backend/workbench/agent/protocol.py backend/workbench/research_intents.py tests/test_research_wire.py tests/test_research_intents.py docs/manual/user/07-mcp.md && test -s tests/test_research_wire.py && test -s backend/workbench/agent/toolsets.py"
+    }
+   ]
+  },
+  {
+   "id": "W6",
+   "lane": "W6",
+   "priority": "P0",
+   "title": "Record activation, raw request differences, physical storage and unresolved gates",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-research-contract.md"
+   ],
+   "depends_on": [
+    "W1",
+    "W2",
+    "W3",
+    "W4",
+    "W5"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-research-contract.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "W1": {
+   "status": "done",
+   "commits": [
+    "3681bd6a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_lint_rules.py",
+     "reason": "Catch whole tape reads in summaries"
+    }
+   ]
+  },
+  "W2": {
+   "status": "done",
+   "commits": [
+    "28d3c40f"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_tool_schema_cache.py",
+     "reason": "Measure validation through real execution and suggestions"
+    }
+   ]
+  },
+  "W3": {
+   "status": "done",
+   "commits": [
+    "824883df"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_egress.py",
+     "reason": "Enforce model data and all source permissions for both reply forms and rereads"
+    }
+   ]
+  },
+  "W4": {
+   "status": "done",
+   "commits": [
+    "f163386c"
+   ]
+  },
+  "W5": {
+   "status": "done",
+   "commits": [
+    "6a3182cc"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_wire.py",
+     "reason": "Assert the registered schema on provider requests"
+    },
+    {
+     "path": "tests/test_research_intents.py",
+     "reason": "Test actual role validation and catalog isolation in place of signatures"
+    }
+   ]
+  },
+  "W6": {
+   "status": "done",
+   "commits": [
+    "8b8d93ef"
+   ]
+  }
+ },
+ "baseline": "4ce5da0656fa4a50668099070b9794bd49aa8b23"
+}

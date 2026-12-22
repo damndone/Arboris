@@ -5,56 +5,23 @@ contract). Flag-on / ?view=headset returns the family head-set: a union DAG keye
 node_hash (shared-prefix nodes appear once), a `heads` list (one per family member), a
 bumped schema_version, and a `legacy` degrade flag.
 """
-import io
 import json
-import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import RunRequests
 from workbench.api import app
 from workbench.projects import create_project
 
 client = TestClient(app)
-
-
-def _csv() -> bytes:
-    rows = "\n".join(f"{1 + 2 * i},{i}" for i in range(35))
-    return ("y,x\n" + rows + "\n").encode()
-
-
-def _wait_terminal(project_root: Path, run_id: str, tries: int = 100) -> str:
-    terminal = {"completed", "failed", "cancelled", "interrupted", "partial"}
-    for _ in range(tries):
-        body = client.get(f"/runs/{run_id}", params={"project_root": str(project_root)}).json()
-        if body.get("status") in terminal:
-            return body["status"]
-        time.sleep(0.1)
-    return body.get("status")
-
-
-def _create_run(project_root: Path, model_type: str = "ols") -> str:
-    resp = client.post(
-        "/runs",
-        data={"project_root": str(project_root), "mode": "auto",
-              "model_type": model_type, "y": "y", "x": "x"},
-        files={"file": ("d.csv", io.BytesIO(_csv()), "text/csv")},
-    )
-    run_id = resp.json()["run_id"]
-    _wait_terminal(project_root, run_id)
-    return run_id
-
-
-def _model_node_id(project_root: Path, run_id: str) -> str:
-    graph = client.get(f"/runs/{run_id}/graph", params={"project_root": str(project_root)}).json()
-    model = next(n for n in graph["nodes"].values() if n.get("stage") == "model")
-    return model["id"]
+runs = RunRequests(client, tries=100)
 
 
 def test_graph_flag_off_is_legacy_shape(tmp_path: Path) -> None:
     project = create_project(tmp_path, "demo")
-    run_id = _create_run(project.root)
+    run_id = runs.create(project.root)
     body = client.get(
         f"/runs/{run_id}/graph", params={"project_root": str(project.root)}
     ).json()
@@ -67,7 +34,7 @@ def test_graph_flag_off_is_legacy_shape(tmp_path: Path) -> None:
 def test_headset_view_shape(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("WORKBENCH_INCREMENTAL_CACHE", "1")
     project = create_project(tmp_path, "demo")
-    run_id = _create_run(project.root)
+    run_id = runs.create(project.root)
     body = client.get(
         f"/runs/{run_id}/graph",
         params={"project_root": str(project.root), "view": "headset"},
@@ -86,8 +53,8 @@ def test_headset_view_shape(monkeypatch, tmp_path: Path) -> None:
 def test_headset_dedups_shared_prefix_across_family(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("WORKBENCH_INCREMENTAL_CACHE", "1")
     project = create_project(tmp_path, "demo")
-    parent = _create_run(project.root)
-    node_id = _model_node_id(project.root, parent)
+    parent = runs.create(project.root)
+    node_id = runs.model_node(project.root, parent)
     resp = client.post(
         f"/runs/{parent}/rerun",
         params={"project_root": str(project.root)},
@@ -95,7 +62,7 @@ def test_headset_dedups_shared_prefix_across_family(monkeypatch, tmp_path: Path)
     )
     assert resp.status_code == 200
     child = resp.json()["run_id"]
-    _wait_terminal(project.root, child)
+    runs.wait(project.root, child)
 
     body = client.get(
         f"/runs/{child}/graph",
@@ -128,8 +95,8 @@ def test_headset_uses_newest_presentation_for_one_shared_result_node(
 
     monkeypatch.setenv("WORKBENCH_INCREMENTAL_CACHE", "1")
     project = create_project(tmp_path, "demo")
-    parent = _create_run(project.root)
-    node_id = _model_node_id(project.root, parent)
+    parent = runs.create(project.root)
+    node_id = runs.model_node(project.root, parent)
     response = client.post(
         f"/runs/{parent}/rerun",
         params={"project_root": str(project.root)},
@@ -137,7 +104,7 @@ def test_headset_uses_newest_presentation_for_one_shared_result_node(
     )
     assert response.status_code == 200
     child = response.json()["run_id"]
-    _wait_terminal(project.root, child)
+    runs.wait(project.root, child)
 
     for run_id, label, summary, created_at in (
         (parent, "legacy presentation", "legacy summary", "2026-01-01T00:00:00+00:00"),
@@ -178,8 +145,8 @@ def test_headset_uses_newest_presentation_for_one_shared_result_node(
 
 def test_headset_exposes_run_level_rerun_from_on_child_head(tmp_path: Path):
     project = create_project(tmp_path, "demo")
-    parent = _create_run(project.root)
-    node_id = _model_node_id(project.root, parent)
+    parent = runs.create(project.root)
+    node_id = runs.model_node(project.root, parent)
     resp = client.post(
         f"/runs/{parent}/rerun",
         params={"project_root": str(project.root)},
@@ -187,7 +154,7 @@ def test_headset_exposes_run_level_rerun_from_on_child_head(tmp_path: Path):
     )
     assert resp.status_code == 200
     child = resp.json()["run_id"]
-    _wait_terminal(project.root, child)
+    runs.wait(project.root, child)
     run_inputs_path = project.root / "runs" / child / "run_inputs.json"
     run_inputs = json.loads(run_inputs_path.read_text(encoding="utf-8"))
     run_inputs.update(
@@ -224,7 +191,7 @@ def test_headset_exposes_run_level_rerun_from_on_child_head(tmp_path: Path):
 def test_headset_legacy_run_degrades(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("WORKBENCH_GRAPH_HEADSET", "1")
     project = create_project(tmp_path, "demo")
-    run_id = _create_run(project.root)
+    run_id = runs.create(project.root)
     # v1.6.1: node_index is now ALWAYS written. A *legacy* run is one that predates the
     # lineage index — simulate by removing it, then the head-set degrades to old shape.
     (project.root / "runs" / run_id / "node_index.json").unlink()

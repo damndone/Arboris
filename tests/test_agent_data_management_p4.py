@@ -8,7 +8,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from tests.test_data_column_cast import _source_project
+from tests.workflow_fixtures import dependent_step, workflow_step
+from tests.test_data_column_cast import _source_project, write_source_run
 from workbench.agent.context_tools import NodeOperationContextProvider
 from workbench.agent.operations import OperationRegistry
 from workbench.contracts.common.errors import OperationValidationError
@@ -68,49 +69,8 @@ def _apply(project: Path, spec: DataTransformSpecV1) -> pd.DataFrame:
 
 
 def _secondary_project(project: Path, run_id: str, frame: pd.DataFrame, artifact_id: str) -> None:
-    run_root = project / "runs" / run_id
-    run_root.mkdir(parents=True)
-    path = run_root / "data.csv"
-    frame.to_csv(path, index=False)
-    from workbench.artifacts import sha256_file, write_json
-    from workbench.graph_model import BranchRef, Graph, Node, NodeKind, Stage
-
-    write_json(
-        run_root / "artifacts_index.json",
-        {
-            "schema_version": 1,
-            "artifacts": [
-                {
-                    "artifact_id": artifact_id,
-                    "path": "data.csv",
-                    "artifact_type": "raw_data",
-                    "step": "fixture",
-                    "sha256": sha256_file(path),
-                    "inputs": [],
-                }
-            ],
-        },
-    )
-    node = Node(
-        id="stage:source",
-        kind=NodeKind.DATASET_STAGE,
-        display_label="Secondary data",
-        created_at="2026-08-08T00:00:00+00:00",
-        parent_stage_id=None,
-        branch_id="main",
-        payload_ref="data.csv",
-        summary=f"Secondary: {len(frame)} rows",
-        stage=Stage.SOURCE,
-    )
-    GraphStore(project / "runs").write(
-        Graph(
-            schema_version=3,
-            run_id=run_id,
-            nodes={node.id: node},
-            edges={},
-            branches={"main": BranchRef("main", None, (node.id,))},
-        )
-    )
+    write_source_run(project, run_id, frame, artifact_id, label="Secondary data",
+                     summary=f"Secondary: {len(frame)} rows", created="2026-08-08T00:00:00+00:00", parents=True)
 
 
 def test_p4_operations_are_registered_with_operation_specific_closed_schemas() -> None:
@@ -383,23 +343,14 @@ def test_atomic_data_operations_reject_invalid_shapes_and_collisions(tmp_path: P
 
 def test_transform_and_model_genesis_compile_in_one_multi_step_plan() -> None:
     steps = [
-        {
-            "step_id": "renamed",
-            "operation_id": "data.rename",
-            "spec": {"mapping": {"x": "x_renamed"}},
-        },
-        {
-            "step_id": "model",
-            "operation_id": "model.genesis",
-            "depends_on": ["renamed"],
-            "spec": {
-                "source": {"from_step": "renamed", "output": "produced_dataset"},
-                "model_family": "ols",
-                "branches": [
-                    {"branch_id": "m1", "outcome": "y", "predictors": ["x_renamed"]}
-                ],
-            },
-        },
+        workflow_step("renamed", "data.rename", {"mapping": {"x": "x_renamed"}}),
+        dependent_step("model", "model.genesis", ["renamed"], {
+            "source": {"from_step": "renamed", "output": "produced_dataset"},
+            "model_family": "ols",
+            "branches": [
+                {"branch_id": "m1", "outcome": "y", "predictors": ["x_renamed"]}
+            ],
+        }),
     ]
     draft = compile_workflow(
         workflow_id="p4-transform-model",
@@ -437,24 +388,15 @@ def test_transform_and_model_genesis_execute_on_real_persisted_child(tmp_path: P
         dag_hash="p4-fixture",
     )
     steps = [
-        {
-            "step_id": "renamed",
-            "operation_id": "data.rename",
-            "spec": {"mapping": {"x": "x_renamed"}},
-        },
-        {
-            "step_id": "model",
-            "operation_id": "model.genesis",
-            "depends_on": ["renamed"],
-            "spec": {
-                "source": {"from_step": "renamed", "output": "produced_dataset"},
-                "model_family": "ols",
-                "covariance": "unadjusted",
-                "branches": [
-                    {"branch_id": "m1", "outcome": "y", "predictors": ["x_renamed"]}
-                ],
-            },
-        },
+        workflow_step("renamed", "data.rename", {"mapping": {"x": "x_renamed"}}),
+        dependent_step("model", "model.genesis", ["renamed"], {
+            "source": {"from_step": "renamed", "output": "produced_dataset"},
+            "model_family": "ols",
+            "covariance": "unadjusted",
+            "branches": [
+                {"branch_id": "m1", "outcome": "y", "predictors": ["x_renamed"]}
+            ],
+        }),
     ]
     draft = compile_workflow(
         workflow_id="p4-transform-model-execution",
@@ -543,3 +485,21 @@ def test_list_project_datasets_does_not_silently_drop_unknown_detail_identity(
             {"detail_for": [{"run_id": "run_missing", "node_id": "stage:source"}]},
             ToolContext(session_id="chain-session"),
         )
+
+
+def test_list_project_datasets_says_where_the_columns_it_does_not_list_are(tmp_path: Path) -> None:
+    """QRData 171: an Agent read the first 64 of 80 columns as the whole table and said r_heel_pain did not exist."""
+    wide = pd.DataFrame({f"c{index:02d}": [index] for index in range(79)} | {"r_heel_pain": [1]})
+    project, run_id, _artifact_id = _source_project(tmp_path, wide)
+    _secondary_project(project, "run_secondary", pd.DataFrame({"id": [1]}), "secondary_data")
+    definition = next(
+        item
+        for item in NodeOperationContextProvider(project).tool_definitions(chain_id="chain-a", session_id="chain-session")
+        if item.tool_id == "list_project_datasets"
+    )
+    datasets = definition.handler({}, ToolContext(session_id="chain-session"))["datasets"]
+    wide_entry = next(item for item in datasets if item["run_id"] == run_id)
+    narrow_entry = next(item for item in datasets if item["run_id"] == "run_secondary")
+    assert wide_entry["columns_omitted"] == 16 and "r_heel_pain" not in wide_entry["columns"]
+    assert wide_entry["columns_not_listed"] == "16 of 80 columns are not listed here; inspect_data_schema lists every column"
+    assert "columns_not_listed" not in narrow_entry

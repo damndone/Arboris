@@ -52,6 +52,32 @@ function enter() {
 afterEach(() => vi.restoreAllMocks());
 
 describe("submitted Agent slash commands", () => {
+  it("leaves an already consumed or repeating shortcut to its current owner", () => {
+    const agent = surface({});
+    mount(agent);
+    const prompt = screen.getByRole("textbox", { name: "Ask Agent" });
+    const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
+    event.preventDefault();
+    fireEvent(prompt, event);
+    fireEvent.keyDown(prompt, { key: "Tab", shiftKey: true, repeat: true });
+    expect(agent.setExecutionMode).not.toHaveBeenCalled();
+  });
+
+  it.each([["zh-CN", "修改原始数据、导出、向外部发送数据和高风险操作仍需逐次确认"],
+    ["en", "Changing raw data, exporting, sending data externally and high-risk actions still require confirmation each time"]])(
+    "states the Auto permission boundary for page language %s", (language, boundary) => {
+      vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN");
+      document.documentElement.lang = language;
+      try {
+        mount(surface({ prompt: "/auto" }));
+        enter();
+        expect(screen.getByRole("status").textContent).toContain(boundary);
+      } finally {
+        document.documentElement.lang = "";
+      }
+    },
+  );
+
   it.each(composers)("%s: /auto reuses mode selection only after submission", (kind) => {
     const agent = surface({ prompt: " /auto " });
     mount(agent, kind);

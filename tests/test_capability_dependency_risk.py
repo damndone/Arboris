@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from workbench.agent.dependency_control import DependencyAcquisitionControl, DependencyControlError
+
 
 def _lock():
     from workbench.capability_factory.dependency_contract import (
@@ -30,8 +32,6 @@ def _lock():
 
 
 def test_dependency_acquisition_is_a_high_risk_confirmation_binding_without_execution():
-    from workbench.agent.dependency_control import DependencyAcquisitionControl
-
     proposal = DependencyAcquisitionControl().create_proposal(
         lock=_lock(),
         index_snapshot_ref="c" * 64,
@@ -55,11 +55,6 @@ def test_dependency_acquisition_is_a_high_risk_confirmation_binding_without_exec
 
 
 def test_dependency_acquisition_requires_confirmation_before_risk_binding():
-    from workbench.agent.dependency_control import (
-        DependencyAcquisitionControl,
-        DependencyControlError,
-    )
-
     proposal = DependencyAcquisitionControl().create_proposal(
         lock=_lock(),
         index_snapshot_ref="c" * 64,
@@ -79,11 +74,6 @@ def test_dependency_acquisition_requires_confirmation_before_risk_binding():
 
 
 def test_dependency_acquisition_cannot_skip_confirmation_or_change_lock_binding():
-    from workbench.agent.dependency_control import (
-        DependencyAcquisitionControl,
-        DependencyControlError,
-    )
-
     control = DependencyAcquisitionControl()
     with pytest.raises(DependencyControlError):
         control.confirm(
@@ -99,7 +89,6 @@ def test_dependency_acquisition_cannot_skip_confirmation_or_change_lock_binding(
 def test_dependency_lifecycle_uses_existing_proposal_and_risk_stores_without_execution(
     tmp_path,
 ):
-    from workbench.agent.dependency_control import DependencyAcquisitionControl
     from workbench.agent.proposals import ProposalStore
     from workbench.agent.risk import RiskAuthorizationStore
 
@@ -143,7 +132,6 @@ def test_dependency_lifecycle_uses_existing_proposal_and_risk_stores_without_exe
 def test_dependency_lifecycle_rejects_stale_confirmation_and_unregistered_execution_surface(
     tmp_path,
 ):
-    from workbench.agent.dependency_control import DependencyAcquisitionControl
     from workbench.agent.operations import OperationRegistry, UnknownOperationError
     from workbench.agent.proposals import ProposalStaleError
 
@@ -177,11 +165,6 @@ def test_dependency_lifecycle_rejects_stale_confirmation_and_unregistered_execut
 
 def test_dependency_risk_grant_requires_the_durable_confirmation_record(tmp_path):
     from dataclasses import replace
-
-    from workbench.agent.dependency_control import (
-        DependencyAcquisitionControl,
-        DependencyControlError,
-    )
 
     control = DependencyAcquisitionControl()
     proposal = control.create_proposal(

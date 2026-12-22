@@ -8,7 +8,7 @@ from .plan import CoverageEntry, LANGUAGES, ScriptExport, ScriptExportRefusal, S
 from .exporters import EXPORTERS
 from .integration_exporters import EXPORTERS as INTEGRATION_EXPORTERS
 from .runtime import RenderContext, PYTHON_PRELUDE, R_PRELUDE, STATA_PRELUDE, CSV_PYTHON_PRELUDE, CSV_R_PRELUDE
-from .syntax import comment, literal, refuse
+from .syntax import comment, refuse
 
 
 def resolve_exporter(step, language):
@@ -98,6 +98,8 @@ def export_script(plan: ScriptPlan, language: Language, *, require_native: bool=
                 lines += ctx.data_checks(step,{'nrows':snap.nrows,'columns':snap.columns})
             else:
                 predecessor=step.parameters['models'][0]
+                if predecessor in ctx.model_steps:
+                    predecessor = ctx.model_steps[predecessor].inputs[0]
                 if predecessor not in ctx.datasets:refuse('Completed post-estimation has no verified dataset predecessor')
                 if language=='stata':lines += [f'frame copy {ctx.ref(predecessor)} {ctx.ref(step.step_id)}',f'frame change {ctx.ref(step.step_id)}']
                 else:lines += [ctx.assign(step.step_id,ctx.ref(predecessor)+('.copy()' if language=='python' else ''))]

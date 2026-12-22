@@ -10,6 +10,7 @@ import pandas as pd
 import statsmodels
 
 from ..canonical import sha256_canonical
+from ..contracts.model.ols import coefficient_result_id
 from ..analysis_loop.fingerprints import (
     analysis_sample_fingerprint,
     coefficient_schema_fingerprint,
@@ -461,6 +462,28 @@ def _primary_estimand(
     }
 
 
+def _observed_product(selected, columns):
+    """Identify a saturated binary interaction by values on the actual estimation rows."""
+    from ..data_v2 import all_zero_one
+
+    arrays = []
+    for name in columns:
+        series = selected[name]
+        if not pd.api.types.is_numeric_dtype(series.dtype) or pd.api.types.is_complex_dtype(series.dtype):
+            return None
+        values = series.to_numpy(copy=False)
+        if not all_zero_one(values):
+            return None
+        arrays.append(values)
+    for index, candidate in enumerate(arrays):
+        first, second = arrays[index - 2], arrays[index - 1]
+        if np.array_equal(candidate, np.logical_and(first, second)):
+            codes = first.astype(np.uint8) * 2 + second.astype(np.uint8)
+            if np.bincount(codes, minlength=4).all():
+                return columns[index]
+    return None
+
+
 def _attach_ols_result_contract(
     result: dict[str, Any],
     *,
@@ -523,12 +546,7 @@ def _attach_ols_result_contract(
     result_id_by_source_id: dict[str, str] = {}
     schema: list[dict[str, Any]] = []
     for position, (term, coefficient) in enumerate(coefficients.items()):
-        identity = {
-            "model": "ols",
-            "model_id": model_id,
-            "term": term,
-        }
-        stable_id = "coef:" + sha256_canonical(identity)
+        stable_id = coefficient_result_id(model_id, term)
         coefficient["result_id"] = stable_id
         coefficient["candidate_result_id"] = stable_id
         coefficient["coefficient_id"] = stable_id
@@ -671,6 +689,14 @@ def _attach_ols_result_contract(
             "entity_col": cluster_col,
         }
     )
+    if (intercept and weights is None and len(x) == len(set(x)) == 3 and not categorical_x
+            and set(coefficients) == {"Intercept", *x} and "Intercept" not in x
+            and result.get("nobs") == len(selected) and result.get("model_id") == model_id
+            and all(_json_safe_float(c.get("estimate")) is not None for c in coefficients.values())):
+        from ..contracts.model.ols import factorial_binding
+
+        if product := _observed_product(selected, x):
+            result["factorial_design"] = {"product": product, "binding": factorial_binding(result, product)}
     return result
 
 

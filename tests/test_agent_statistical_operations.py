@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.workflow_fixtures import dependent_step, model_branch, workflow_step
 from workbench.agent.operations import OperationRegistry
 from workbench.contracts.common.errors import OperationValidationError
 
@@ -33,30 +34,17 @@ def _preconditions() -> dict[str, str]:
 def _changes() -> dict[str, object]:
     return {
         "steps": [
-            {
-                "step_id": "describe",
-                "operation_id": "statistical.explore",
-                "spec": {
-                    "operation": "summarize",
-                    "selected_columns": ["outcome", "rate"],
-                    "options": {"group_by": "wave"},
-                },
-            },
-            {
-                "step_id": "models",
-                "operation_id": "model.genesis",
-                "depends_on": ["describe"],
-                "spec": {
-                    "model_family": "ols",
-                    "branches": [
-                        {
-                            "branch_id": "m1",
-                            "outcome": "outcome",
-                            "predictors": ["rate"],
-                        }
-                    ],
-                },
-            },
+            workflow_step("describe", "statistical.explore", {
+                "operation": "summarize",
+                "selected_columns": ["outcome", "rate"],
+                "options": {"group_by": "wave"},
+            }),
+            dependent_step("models", "model.genesis", ["describe"], {
+                "model_family": "ols",
+                "branches": [
+                    model_branch("m1", "outcome", ["rate"])
+                ],
+            }),
         ]
     }
 

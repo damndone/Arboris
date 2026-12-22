@@ -1,0 +1,146 @@
+{
+ "handoff_id": "2026-12-11-v192-data-confirmation",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-11-v192-data-confirmation.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "J1",
+   "title": "Integrate N27–29 with verified descriptor reads, secondary input identity and bounded cast failures",
+   "priority": "P0",
+   "lane": "J1",
+   "allowed_paths": [
+    "backend/workbench/data_operations/*.py",
+    "tests/test_v192_data_native_*.py",
+    "tests/test_data*py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9e661a01 HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "J2",
+   "title": "Use one fresh operation evaluation at each HTTP and Agent materialization and retain all approval checks",
+   "priority": "P0",
+   "lane": "J2",
+   "allowed_paths": [
+    "backend/workbench/data_operations/*.py",
+    "tests/test_v192_data_native_*.py",
+    "tests/test_data*py",
+    "backend/workbench/http/data_operation_routes.py",
+    "backend/workbench/agent/orchestration_data_effects.py",
+    "backend/workbench/agent/workflow_runtime_parts/operations.py",
+    "tests/test_agent*py",
+    "tests/test_workflow*py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9e661a01 HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "J3",
+   "title": "Stream derived data and check occupied recipes and schema sidecars before writing",
+   "priority": "P0",
+   "lane": "J3",
+   "allowed_paths": [
+    "backend/workbench/data_operations/*.py",
+    "tests/test_v192_data_native_*.py",
+    "tests/test_data*py",
+    "backend/workbench/artifacts.py",
+    "tests/test_artifact*py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9e661a01 HEAD -- backend tests"
+    }
+   ]
+  },
+  {
+   "id": "J4",
+   "title": "Audit actual requests, verify integration and record the remaining measurement gates",
+   "priority": "P0",
+   "lane": "J4",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-11-v192-data-confirmation.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-11-v192-data-confirmation.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "J1": {
+   "status": "done",
+   "commits": [
+    "2acbbc31"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_data_native_selection.py",
+     "reason": "Use the same descriptor-aware decoder signature while preserving no-copy, duplicate-index and blocked conversion assertions."
+    }
+   ]
+  },
+  "J2": {
+   "status": "done",
+   "commits": [
+    "2898e0cd"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_data_operation_routes.py",
+     "reason": "Count the actual HTTP confirmation evaluations of the two existing successful routes and retain the original contract checks."
+    }
+   ]
+  },
+  "J3": {
+   "status": "done",
+   "commits": [
+    "5de5a68e"
+   ]
+  },
+  "J4": {
+   "status": "done",
+   "commits": [
+    "2f3a58ca"
+   ]
+  }
+ },
+ "baseline": "9e661a01b8cd82f3cb13747a11336a91633cb10c"
+}

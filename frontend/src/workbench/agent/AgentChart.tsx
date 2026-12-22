@@ -5,7 +5,9 @@ import { useEffect, useRef, useState } from "react";
 import type { AgentMessage } from "./agentTypes";
 
 export type ChartPoint = { label?: string; series?: string; x?: number; y: number; low?: number; high?: number };
+export type ChartAppearance = { palette?: "default" | "colorblind" | "monochrome"; size?: "compact" | "standard" | "large" };
 export type ChartSpec = {
+  appearance?: ChartAppearance;
   kind: "coefficients" | "bar" | "line" | "scatter";
   title: string;
   x_label?: string;
@@ -14,18 +16,24 @@ export type ChartSpec = {
   points: ChartPoint[];
 };
 
-export function shownChart(message: AgentMessage): ChartSpec | null {
+export function chartReceipt(message: AgentMessage) {
   if (message.role !== "tool" || message.name !== "show_chart") return null;
   try {
-    const payload = JSON.parse(message.content) as { ok?: unknown; output?: { chart?: ChartSpec } };
+    const payload = JSON.parse(message.content) as { ok?: unknown; output?: { chart?: ChartSpec; chart_revision?: string } };
     const chart = payload.output?.chart;
-    return payload.ok === true && chart && Array.isArray(chart.points) && chart.points.length > 0 ? chart : null;
+    return payload.ok === true && chart && Array.isArray(chart.points) && chart.points.length > 0 ? { chart, revision: payload.output?.chart_revision ?? message.entry_id } : null;
   } catch {
     return null;
   }
 }
 
+export function shownChart(message: AgentMessage) {
+  return chartReceipt(message)?.chart ?? null;
+}
+
 const COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)"];
+const COLORBLIND_COLORS = ["var(--chart-cb-1)", "var(--chart-cb-2)", "var(--chart-cb-3)", "var(--chart-cb-4)"];
+const MONOCHROME_COLORS = ["var(--chart-mono-1)", "var(--chart-mono-2)", "var(--chart-mono-3)", "var(--chart-mono-4)"];
 
 function number(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(4)));
@@ -69,7 +77,10 @@ export function AgentChart({ chart }: { chart: ChartSpec }) {
   const [ref, width] = useWidth();
   const [active, setActive] = useState<number | null>(null);
   const series = [...new Set(chart.points.map((point) => point.series ?? ""))];
-  const color = (point: ChartPoint) => COLORS[series.indexOf(point.series ?? "") % COLORS.length];
+  const colors = chart.appearance?.palette === "colorblind" ? COLORBLIND_COLORS
+    : chart.appearance?.palette === "monochrome" ? MONOCHROME_COLORS : COLORS;
+  const scaleSize = chart.appearance?.size === "large" ? 1.4 : chart.appearance?.size === "compact" ? 0.75 : 1;
+  const color = (point: ChartPoint) => colors[series.indexOf(point.series ?? "") % colors.length];
   const values = chart.points.flatMap((point) => [point.y, point.low, point.high]).filter((value): value is number => value !== undefined);
   if (chart.reference !== undefined) values.push(chart.reference);
   if (chart.kind === "bar") values.push(0);
@@ -100,7 +111,7 @@ export function AgentChart({ chart }: { chart: ChartSpec }) {
     const gutter = Math.min(150, width * 0.34);
     const right = width - 12;
     const scale = (value: number) => gutter + ((value - low) / (high - low || 1)) * (right - gutter);
-    const row = 26;
+    const row = 26 * scaleSize;
     const height = chart.points.length * row + 22;
     plot = (
       <svg height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={chart.title}>
@@ -128,8 +139,8 @@ export function AgentChart({ chart }: { chart: ChartSpec }) {
     const left = 44;
     const right = width - 8;
     const top = 6;
-    const bottom = 172;
-    const height = 196 + (chart.x_label ? 14 : 0);
+    const bottom = 172 * scaleSize;
+    const height = bottom + 24 + (chart.x_label ? 14 : 0);
     const yScale = (value: number) => bottom - ((value - low) / (high - low || 1)) * (bottom - top);
     const numeric = chart.kind !== "bar" && chart.points.every((point) => point.x !== undefined);
     const xs = numeric ? chart.points.map((point) => point.x as number) : [];
@@ -160,7 +171,7 @@ export function AgentChart({ chart }: { chart: ChartSpec }) {
           <polyline
             key={name}
             fill="none"
-            stroke={COLORS[seriesIndex % COLORS.length]}
+            stroke={colors[seriesIndex % colors.length]}
             strokeWidth={2}
             strokeLinejoin="round"
             points={chart.points.map((point, index) => ({ point, index }))
@@ -202,7 +213,7 @@ export function AgentChart({ chart }: { chart: ChartSpec }) {
       {series.length > 1 && (
         <div className="agt-chart__legend">
           {series.map((name, index) => (
-            <span key={name}><span className="agt-chart__swatch" style={{ background: COLORS[index % COLORS.length] }} />{name || "—"}</span>
+            <span key={name}><span className="agt-chart__swatch" style={{ background: colors[index % colors.length] }} />{name || "—"}</span>
           ))}
         </div>
       )}

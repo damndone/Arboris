@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tests.operation_request_fixtures import admit_proposal
+from tests.operation_request_fixtures import admit_proposal, node_conditions
 
 import asyncio
 
@@ -12,7 +12,7 @@ from workbench.agent.workflow_contracts import workflow_authorization
 from workbench.agent.operations import OperationRecordStore
 from workbench.agent.proposals import ProposalConfirmation
 from workbench.agent.session import JsonlSessionRepository
-from tests.workflow_fixtures import composed_plan, compile_fixture_workflow
+from tests.workflow_fixtures import composed_plan, fixture_frame
 from workbench.agent.workflow import WorkflowExecutionState, WorkflowStepState
 
 
@@ -96,48 +96,31 @@ def test_child_operation_record_persists_workflow_authorization(tmp_path) -> Non
     assert OperationRecordStore(tmp_path).get(record.record_id) == record
 
 
-def test_completed_workflow_persists_authorized_child_records(tmp_path, monkeypatch) -> None:
-    repository = JsonlSessionRepository(tmp_path)
-    events = AgentEventStream(tmp_path)
+def test_completed_workflow_persists_authorized_child_records(tmp_path) -> None:
+    from tests.test_workflow_runtime import _uploaded_source
+
+    import pandas as pd
+
+    frame = fixture_frame()
+    project, run_id, artifact_id, _ = _uploaded_source(tmp_path, pd.concat(
+        [frame, frame.assign(unit_id=frame.unit_id + len(frame), outcome=frame.outcome + 1)], ignore_index=True))
+    repository = JsonlSessionRepository(project / "workbench")
+    events = AgentEventStream(repository.root)
     repository.create_session("main", chain_id="project", role="main")
     repository.create_session("chain-session", chain_id="chain-1", role="chain")
     agent = AgentCore(repository, events, object(), session_id="chain-session")
     orchestrator = WorkbenchOrchestrator(repository, events, main_session_id="main")
     orchestrator.register_chain("chain-1", "chain-session", agent)
     steps = composed_plan()
-    draft = compile_fixture_workflow(
-        workflow_id="wf-audit", source_fingerprint="ctx-1", steps=steps
-    )
-    state = WorkflowExecutionState(
-        workflow_id=draft.workflow_id,
-        plan_fingerprint=draft.plan_fingerprint,
-        status="completed",
-        steps={
-            step.step_id: WorkflowStepState(
-                step_id=step.step_id,
-                fingerprint=step.fingerprint,
-                status="completed",
-                artifact_ids=(f"artifact-{step.step_id}",),
-                row_counts={"source": 4110},
-            )
-            for step in draft.steps
-        },
-    )
-    monkeypatch.setattr(
-        orchestrator,
-        "_compile_workflow_record",
-        lambda record, project_root: draft,
-    )
-    import workbench.agent.orchestration_operation_handler as orchestrator_module
-
-    monkeypatch.setattr(orchestrator_module, "execute_workflow", lambda root, compiled: state)
+    orchestrator.chain_store.create_root(chain_id="chain-1", run_family_id="family-source",
+        active_head_run_id=run_id, agent_session_id="chain-session")
     proposal = admit_proposal(orchestrator,
         chain_id="chain-1",
         operation_id="operation.multi_step",
-        target=draft.target,
-        preconditions=draft.preconditions,
+        target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
+        preconditions=node_conditions("node-operation-context/v1", "ctx-1", run_id, "single_candidate"),
         changes={"steps": steps},
-        evidence_refs=["schema:raw-1"],
+        evidence_refs=[f"schema:{artifact_id}"],
         expected_effect=[f"{len(steps)} workflow steps"],
         risks=["creates model runs and report artifacts"],
     )
@@ -147,22 +130,24 @@ def test_completed_workflow_persists_authorized_child_records(tmp_path, monkeypa
         fingerprint=proposal.fingerprint,
         actor_type="user",
         current_context_fingerprint="ctx-1",
-        current_active_head_run_id="run-1",
+        current_active_head_run_id=run_id,
     )
 
     completed = asyncio.run(
         orchestrator.execute_confirmed_operation(
             record.record_id,
-            project_root=tmp_path,
+            project_root=project,
             current_context_fingerprint="ctx-1",
-            current_active_head_run_id="run-1",
+            current_active_head_run_id=run_id,
         )
     )
 
-    assert completed.status == "completed"
+    assert completed.status == "completed", completed.error
+    draft = orchestrator._compile_workflow_record(completed, project_root=project)
+    assert draft.workflow_id == f"workflow_{record.record_id}"
     children = [item for item in orchestrator.operation_store.list_records() if item.record_id != record.record_id]
     assert len(children) == len(steps)
-    assert all(item.workflow_id == "wf-audit" for item in children)
+    assert all(item.workflow_id == draft.workflow_id for item in children)
     assert all(item.workflow_confirmation_id == f"confirmation_{record.record_id}" for item in children)
     assert all(item.workflow_plan_fingerprint == draft.plan_fingerprint for item in children)
     assert all(item.execution["workflow_step_status"] == "completed" for item in children)

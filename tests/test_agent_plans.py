@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
 
+from tests.operation_request_fixtures import call_tool
 from tests.test_agent_execution_modes import _with_authority_runner
 from tests.test_read_only_analysis import _Fixture, _recode
 from workbench.agent import plans
 from workbench.agent.plans import PlanError, PlanStore
 
 KNOWN = {"statistical.explore", "data.recode", "model.genesis", "test.t_tests", "export.dataset"}
+
+
+def _merge(previous, steps, *, criteria, budget=None, allowed_classes=None):
+    return plans.merge(previous, question="q", criteria=criteria, budget=budget,
+                       allowed_classes=allowed_classes, steps=steps)
 
 
 def _steps(*items):
@@ -34,84 +39,100 @@ def test_steps_are_validated() -> None:
         _steps(_step("a", ["data.recode"]), _step("a", ["model.genesis"]))
 
 
+@pytest.mark.parametrize("saved_status", ["pending", "done"])
+def test_a_dropped_saved_step_still_depended_on_comes_back_in_its_saved_form(saved_status) -> None:
+    previous = plans.parse_steps([{**_step("a", ["data.recode"]), "title": "Recode", "status": saved_status,
+                                   "expected_outputs": ["recoded"]}], KNOWN)
+    with pytest.raises(plans.SavedStepsError, match="drops them") as refused:
+        plans.parse_steps([_step("b", ["test.t_tests"], ["a", "z"])], KNOWN, previous_steps=previous)
+    assert refused.value.keep_steps == [{"step_id": "a", "title": "Recode", "operation_ids": ["data.recode"],
+                                         "depends_on": [], "expected_outputs": ["recoded"], "status": saved_status}]
+    kept = plans.parse_steps(refused.value.keep_steps + [_step("b", ["test.t_tests"], ["a"])], KNOWN,
+                             previous_steps=previous)
+    assert [step.step_id for step in kept] == ["a", "b"]
+
+
 def test_allowed_classes_come_from_the_steps_and_never_include_the_floor() -> None:
-    plan = plans.merge(None, question="q", criteria=["c"], budget=None, allowed_classes=None,
-                       steps=_steps(_step("a", ["statistical.explore"]), _step("b", ["model.genesis"]),
-                                    _step("c", ["export.dataset"])))
+    plan = _merge(
+        None, _steps(_step("a", ["statistical.explore"]), _step("b", ["model.genesis"]),
+                                    _step("c", ["export.dataset"])), criteria=["c"])
     assert plan.status == "draft" and plan.allowed_classes == ("analyze", "derive")
-    assert plans.merge(None, question="q", criteria=[], budget=None, allowed_classes=["derive", "external"],
-                       steps=_steps(_step("a", ["data.recode"]))).allowed_classes == ("derive",)
+    assert _merge(None, _steps(_step("a", ["data.recode"])), criteria=[], allowed_classes=["derive", "external"]).allowed_classes == ("derive",)
 
 
 def test_after_approval_new_steps_are_exploratory_and_widening_needs_approval_again() -> None:
-    first = plans.merge(None, question="q", criteria=["c"], budget={"steps": 3}, allowed_classes=None,
-                        steps=_steps(_step("a", ["statistical.explore"])))
+    first = _merge(None, _steps(_step("a", ["statistical.explore"])), criteria=["c"], budget={"steps": 3})
     approved = plans.approve(first)
-    same_kind = plans.merge(approved, question="q", criteria=["c"], budget=None, allowed_classes=None,
-                            steps=_steps(_step("a", ["statistical.explore"]), _step("b", ["test.t_tests"])))
+    same_kind = _merge(
+        approved, _steps(_step("a", ["statistical.explore"]), _step("b", ["test.t_tests"])), criteria=["c"])
     assert same_kind.status == "approved"
     assert [s.added_after_results for s in same_kind.steps] == [False, True]
-    wider = plans.merge(same_kind, question="q", criteria=["c"], budget=None, allowed_classes=None,
-                        steps=_steps(_step("a", ["statistical.explore"]), _step("m", ["model.genesis"])))
+    wider = _merge(
+        same_kind, _steps(_step("a", ["statistical.explore"]), _step("m", ["model.genesis"])), criteria=["c"])
     assert wider.status == "needs_approval"
-    changed_criteria = plans.merge(approved, question="q", criteria=["other"], budget=None, allowed_classes=None,
-                                   steps=_steps(_step("a", ["statistical.explore"])))
+    changed_criteria = _merge(approved, _steps(_step("a", ["statistical.explore"])), criteria=["other"])
     assert changed_criteria.status == "needs_approval"
 
 
 def test_scope_covers_only_open_planned_operations() -> None:
-    plan = plans.approve(plans.merge(None, question="q", criteria=[], budget={"steps": 1}, allowed_classes=None,
-                                     steps=_steps(_step("a", ["data.recode"]), _step("b", ["model.genesis"]))))
+    plan = plans.approve(_merge(
+        None, _steps(_step("a", ["data.recode"]), _step("b", ["model.genesis"])), criteria=[], budget={"steps": 1}))
     assert plans.scope_for(plan, ["data.recode"])["in_plan"] is True
     assert plans.scope_for(plan, ["data.recode", "test.t_tests"])["in_plan"] is False
     assert plans.scope_for(plan, ["data.recode"], executed_steps=1)["within_budget"] is False
-    assert plans.scope_for(plans.merge(None, question="q", criteria=[], budget=None, allowed_classes=None,
-                                       steps=_steps(_step("a", ["data.recode"]))), ["data.recode"])["in_plan"] is False
+    assert plans.scope_for(_merge(None, _steps(_step("a", ["data.recode"])), criteria=[]), ["data.recode"])["in_plan"] is False
 
 
 def test_editing_one_budget_cannot_silently_remove_other_approved_limits():
-    approved = plans.approve(plans.merge(None, question="q", criteria=[],
-        budget={"steps": 1, "wall_s": 120, "inferential": 2}, allowed_classes=None,
-        steps=_steps(_step("a", ["data.recode"]))))
-    revised = plans.merge(approved, question="q", criteria=[], budget={"wall_s": 60},
-        allowed_classes=None, steps=approved.steps)
+    approved = plans.approve(_merge(
+        None, _steps(_step("a", ["data.recode"])), criteria=[], budget={"steps": 1, "wall_s": 120, "inferential": 2}))
+    revised = _merge(approved, approved.steps, criteria=[], budget={"wall_s": 60})
     assert revised.budget == {"steps": 1, "wall_s": 60, "inferential": 2}
     assert revised.status == "approved"
     assert plans.scope_for(revised, ["data.recode"], executed_steps=1)["within_budget"] is False
-    wider = plans.merge(revised, question="q", criteria=[], budget={"steps": 2},
-        allowed_classes=None, steps=revised.steps)
+    wider = _merge(revised, revised.steps, criteria=[], budget={"steps": 2})
     assert wider.status == "needs_approval"
     assert wider.budget == {"steps": 2, "wall_s": 60, "inferential": 2}
     assert plans.scope_for(wider, ["data.recode"])["in_plan"] is False
 
 
 def test_explicit_class_restrictions_take_effect_and_cannot_be_silently_reopened():
-    approved = plans.approve(plans.merge(None, question="q", criteria=[], budget=None,
-        allowed_classes=None, steps=_steps(_step("a", ["statistical.explore"]), _step("b", ["model.genesis"]))))
-    restricted = plans.merge(approved, question="q", criteria=[], budget=None,
-        allowed_classes=["analyze"], steps=approved.steps)
+    approved = plans.approve(_merge(
+        None, _steps(_step("a", ["statistical.explore"]), _step("b", ["model.genesis"])), criteria=[]))
+    restricted = _merge(approved, approved.steps, criteria=[], allowed_classes=["analyze"])
     assert restricted.allowed_classes == ("analyze",)
     assert restricted.status == "approved"
-    revoked = plans.merge(restricted, question="q", criteria=[], budget=None,
-        allowed_classes=[], steps=restricted.steps)
+    revoked = _merge(restricted, restricted.steps, criteria=[], allowed_classes=[])
     assert revoked.allowed_classes == ()
     assert plans.scope_for(revoked, ["statistical.explore"])["allowed_classes"] == []
-    progress = plans.merge(revoked, question="q", criteria=[], budget=None,
-        allowed_classes=None, steps=revoked.steps)
+    progress = _merge(revoked, revoked.steps, criteria=[])
     assert progress.status == "approved" and progress.allowed_classes == ()
-    widened = plans.merge(revoked, question="q", criteria=[], budget=None,
-        allowed_classes=["analyze"], steps=revoked.steps)
+    widened = _merge(revoked, revoked.steps, criteria=[], allowed_classes=["analyze"])
     assert widened.status == "needs_approval"
 
 
 def test_store_keeps_every_version(tmp_path: Path) -> None:
     store = PlanStore(tmp_path)
-    plan = plans.merge(None, question="q", criteria=[], budget=None, allowed_classes=None,
-                       steps=_steps(_step("a", ["data.recode"])))
+    plan = _merge(None, _steps(_step("a", ["data.recode"])), criteria=[])
     store.save("s", plan)
     store.save("s", plans.approve(plan))
     assert [p.status for p in store.history("s")] == ["draft", "approved"]
     assert store.current("s").approved_version == 1
+
+
+def test_latest_plan_reads_only_required_lf_records(tmp_path):
+    import json
+
+    store = PlanStore(tmp_path)
+    path = store._path("s")
+    path.parent.mkdir()
+    path.touch()
+    assert store.current("s") is None
+    row = {"plan_id": "p", "question": "甲\u2028乙"}
+    declaration = {**row, "task_requirements": {"status": "verified", "latest_request": {
+        "kind": "user_message", "session_id": "s", "entry_id": "a", "sha256": "a" * 64}}}
+    path.write_text(json.dumps(declaration) + "\n\n" + json.dumps(row, ensure_ascii=False), encoding="utf-8")
+    assert store._current_row("s") == {**row, "delivery_request_sha256": "a" * 64}
 
 
 def test_auto_mode_runs_an_approved_plan_step_and_marks_it_done(tmp_path: Path) -> None:
@@ -120,10 +141,10 @@ def test_auto_mode_runs_an_approved_plan_step_and_marks_it_done(tmp_path: Path) 
     orchestrator = fixture.orchestrator
     orchestrator.execution_mode = "auto"
     registry = orchestrator.tool_registry("chain-a")
-    draft = asyncio.run(registry.execute({"tool_call_id": "p1", "tool_id": "update_plan", "arguments": {
+    draft = call_tool(registry, "p1", "update_plan", {
         "question": "Does group predict wage?", "criteria": ["report the recoded share"],
-        "steps": [{"step_id": "recode", "title": "Recode wage", "operation_ids": ["data.recode"]}]}},
-        session_id="chain-session"))
+        "steps": [{"step_id": "recode", "title": "Recode wage", "operation_ids": ["data.recode"]}]},
+        session_id="chain-session")
     assert draft.ok and draft.output["requires_confirmation"] is True
     # Before approval the step waits for a card.
     assert fixture.propose([_recode()])["requires_confirmation"] is True
@@ -145,8 +166,7 @@ def test_a_status_update_without_question_or_criteria_keeps_them_and_the_approva
     step = {"step_id": "recode", "title": "Recode wage", "operation_ids": ["data.recode"]}
 
     def update(arguments):
-        return asyncio.run(registry.execute({"tool_call_id": "p", "tool_id": "update_plan", "arguments": arguments},
-                                            session_id="chain-session"))
+        return call_tool(registry, "p", "update_plan", arguments, session_id="chain-session")
 
     update({"question": "Does group predict wage?", "criteria": ["report the recoded share"], "steps": [step]})
     store = orchestrator.plan_store
@@ -174,8 +194,8 @@ def test_real_plan_updates_keep_auto_inside_the_restricted_authority(tmp_path, r
              for i in range(2)]
 
     def update(patch):
-        result = asyncio.run(registry.execute({"tool_call_id": "plan", "tool_id": "update_plan",
-            "arguments": {"steps": steps, **patch}}, session_id="chain-session"))
+        result = call_tool(registry, "plan", "update_plan", {"steps": steps, **patch},
+            session_id="chain-session")
         assert result.ok and result.output["saved"], result
         return orchestrator.plan_store.current("chain-session")
 

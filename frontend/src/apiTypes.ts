@@ -21,6 +21,10 @@ export type MethodOf<P extends Path> = {
   [M in Method]-?: undefined extends paths[P][M] ? never : M;
 }[Method];
 
+export type PathFor<M extends Method> = {
+  [P in Path]: M extends MethodOf<P> ? P : never;
+}[Path];
+
 type Operation<P extends Path, M extends MethodOf<P>> = paths[P][M];
 type Success<R> = R extends { 200: infer S } ? S : R extends { 201: infer S } ? S : never;
 type Json<C> = C extends { content: { "application/json": infer T } } ? T : never;

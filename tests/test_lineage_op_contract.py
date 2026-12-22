@@ -63,6 +63,32 @@ def test_unresolvable_model_type_returns_none():
     ) is None
 
 
+def test_graph_uses_one_capability_snapshot_and_skips_noneditable_nodes(monkeypatch):
+    from workbench.http.graph_routes import _annotate_editable_nodes
+    from workbench.lineage import op_contract
+
+    seen = []
+    build = op_contract.build_capabilities
+
+    def snapshot(**kwargs):
+        seen.append(kwargs)
+        return build(**kwargs)
+
+    monkeypatch.setattr(op_contract, "build_capabilities", snapshot)
+    nodes = {"a": {"stage": "clean"}, "b": {"stage": None}}
+    manifest = {"requested_model_type": "ols"}
+    _annotate_editable_nodes({"nodes": nodes}, manifest)
+    assert not seen, "Skip the model catalog for non-editable stages"
+    nodes.update(c={"stage": "model"}, d={"stage": "model"})
+    _annotate_editable_nodes({"nodes": nodes}, manifest)
+    assert seen == [{"for_rerun": True}], "Resolve all controls from the same request's rerun declarations"
+    assert nodes["c"] == nodes["d"] and nodes["c"]["editable"]
+    nodes["c"]["editable_schema"][0]["label"] = "local"
+    assert nodes["c"] != nodes["d"], "Keep mutable controls private to their node"
+    _annotate_editable_nodes({"nodes": nodes}, manifest)
+    assert len(seen) == 2, "Refresh the model catalog on each new graph request"
+
+
 def test_validate_rejects_unknown_key():
     manifest = {"model_routing": {"effective_model_type": "ols"}}
     c = resolve_operation_contract(stage="model", manifest=manifest)

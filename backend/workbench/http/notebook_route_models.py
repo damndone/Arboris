@@ -88,6 +88,11 @@ class RevalidateOptionRequest(OptionDraftRequest):
     pass
 
 
+class RevalidateStoredOptionRequest(_StrictModel):
+    option_revision: int = Field(ge=1)
+    actor: str = Field(min_length=1, max_length=200)
+
+
 class ConfirmOptionRequest(_StrictModel):
     option_revision: int = Field(ge=1)
     proposal_id: str = Field(min_length=1, max_length=200)

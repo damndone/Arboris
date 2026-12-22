@@ -28,6 +28,17 @@ from workbench.analysis_loop.recovery import (
 )
 
 
+def _check_groups(source, column, groups, rows):
+    return preflight_cluster_variable(source, cluster_variable=column, cluster_values=groups, model_row_ids=rows)
+
+
+def _firm_cluster_intent(source, groups, rows):
+    return validate_clustered_intent(
+        source, action_id="ols.use_clustered_covariance_v1",
+        patch={"covariance": "clustered", "cluster_variable": "firm_id"},
+        requested_result_id=None, cluster_values=groups, model_row_ids=rows)
+
+
 def _source(**overrides: object) -> SourceRunContract:
     values: dict[str, object] = {
         "run_id": "run-source",
@@ -67,6 +78,30 @@ def _source(**overrides: object) -> SourceRunContract:
 
 def _aligned_values() -> tuple[list[str], list[str]]:
     return ["a", "a", "b", "b"], ["r1", "r2", "r3", "r4"]
+
+
+def test_one_source_check_per_public_entry_without_reusing_a_previous_call(monkeypatch):
+    from workbench.analysis_loop import preflight
+
+    calls = []
+
+    def record(source):
+        calls.append(source)
+        return validate_source_contract(source)
+
+    monkeypatch.setattr(preflight, "validate_source_contract", record)
+    for source in (_source(), _source(status="running")):
+        expected = validate_source_contract(source)
+        for invoke in (
+            lambda: _firm_cluster_intent(source, *_aligned_values()),
+            lambda: resolve_comparison_target(source, None),
+            lambda: _check_groups(source, "firm_id", *_aligned_values()),
+        ):
+            calls.clear()
+            result = invoke()
+            assert calls == [source], "Validate the immutable source once per call and share that result inside the intent."
+            if not expected.valid:
+                assert result.code == expected.code
 
 
 def test_completed_explicit_unadjusted_supported_source_passes() -> None:
@@ -284,6 +319,27 @@ def test_missing_unknown_or_fuzzy_target_is_rejected_without_guessing(requested:
     )
 
 
+@pytest.mark.parametrize(("predictors", "labels", "bound"), [
+    (["Treatment"], {"coef:treatment": "Treatment", "coef:control": "Intercept"}, "coef:treatment"),
+    (["Treatment", "Control"], {"coef:treatment": "Treatment", "coef:control": "Control"}, None),
+    (["region"], {"coef:treatment": "region[T.b]", "coef:control": "region[T.c]"}, None),
+    ([], {"coef:treatment": "Treatment", "coef:control": "Intercept"}, None),
+])
+def test_a_fit_with_one_predictor_compares_its_coefficient_without_being_asked(predictors, labels, bound) -> None:
+    """dev18 on c47f51679: three clustered reruns of a one-predictor OLS were refused for a target only one
+    coefficient could be. A fit with several predictors, or a categorical one, still needs the exact id."""
+    source = _source(primary_estimand=None, result_labels=labels,
+                     dataset_schema={"y_column": "y", "x_columns": predictors})
+
+    result = resolve_comparison_target(source, requested_result_id=None)
+
+    if bound is None:
+        assert isinstance(result, IntentValidationResult) and result.code == "COMPARISON_TARGET_REQUIRED"
+    else:
+        assert isinstance(result, ComparisonTarget)
+        assert (result.result_id, result.resolution_source) == (bound, "single_predictor")
+
+
 def test_cluster_preflight_accepts_integer_string_and_category_values() -> None:
     values, rows = _aligned_values()
 
@@ -292,12 +348,7 @@ def test_cluster_preflight_accepts_integer_string_and_category_values() -> None:
         ("integer_id", [1, 1, 2, 2]),
         ("category_id", ["a", "a", "b", "b"]),
     ):
-        result = preflight_cluster_variable(
-            _source(),
-            cluster_variable=variable,
-            cluster_values=cluster_values,
-            model_row_ids=rows,
-        )
+        result = _check_groups(_source(), variable, cluster_values, rows)
         assert result.valid is True
         assert result.status == "warning"
         assert result.cluster_count == 2
@@ -306,12 +357,7 @@ def test_cluster_preflight_accepts_integer_string_and_category_values() -> None:
 
 def test_cluster_preflight_accepts_numpy_integer_values() -> None:
     values, rows = _aligned_values()
-    result = preflight_cluster_variable(
-        _source(),
-        cluster_variable="integer_id",
-        cluster_values=[np.int64(1), np.int64(1), np.int64(2), np.int64(2)],
-        model_row_ids=rows,
-    )
+    result = _check_groups(_source(), "integer_id", [np.int64(1), np.int64(1), np.int64(2), np.int64(2)], rows)
 
     assert result.valid is True
     assert result.value_type == "integer"
@@ -321,12 +367,7 @@ def test_cluster_preflight_normalizes_unicode_nfc_and_nfd_group_identity() -> No
     nfc = "é"
     nfd = unicodedata.normalize("NFD", nfc)
     source = _source()
-    result = preflight_cluster_variable(
-        source,
-        cluster_variable="firm_id",
-        cluster_values=[nfc, nfd, nfc, nfd],
-        model_row_ids=list(source.analysis_row_ids),
-    )
+    result = _check_groups(source, "firm_id", [nfc, nfd, nfc, nfd], list(source.analysis_row_ids))
 
     assert result.valid is False
     assert result.code == "CLUSTER_COUNT_TOO_LOW"
@@ -372,12 +413,7 @@ def test_cluster_preflight_rejects_scalar_or_non_sequence_cluster_values(
 def test_pandas_nullable_missing_values_are_audited_as_missing(
     missing: object,
 ) -> None:
-    result = preflight_cluster_variable(
-        _source(),
-        cluster_variable="firm_id",
-        cluster_values=["a", missing, "b", "b"],
-        model_row_ids=["r1", "r2", "r3", "r4"],
-    )
+    result = _check_groups(_source(), "firm_id", ["a", missing, "b", "b"], ["r1", "r2", "r3", "r4"])
 
     assert result.valid is False
     assert result.code == "CLUSTER_VARIABLE_MISSING_VALUES"
@@ -389,18 +425,8 @@ def test_cluster_count_thresholds_are_machine_readable() -> None:
     source = _source(analysis_row_ids=tuple(f"r{i}" for i in range(60)))
     rows = list(source.analysis_row_ids)
 
-    warning = preflight_cluster_variable(
-        source,
-        cluster_variable="firm_id",
-        cluster_values=[f"g{i}" for i in range(2)] * 30,
-        model_row_ids=rows,
-    )
-    passed = preflight_cluster_variable(
-        source,
-        cluster_variable="firm_id",
-        cluster_values=[f"g{i}" for i in range(30)] * 2,
-        model_row_ids=rows,
-    )
+    warning = _check_groups(source, "firm_id", [f"g{i}" for i in range(2)] * 30, rows)
+    passed = _check_groups(source, "firm_id", [f"g{i}" for i in range(30)] * 2, rows)
 
     assert warning.valid is True
     assert warning.status == "warning"
@@ -414,12 +440,7 @@ def test_cluster_count_thresholds_are_machine_readable() -> None:
 
 def test_cluster_singletons_are_allowed_but_recorded_and_all_singletons_warn() -> None:
     source = _source(analysis_row_ids=tuple(f"r{i}" for i in range(30)))
-    result = preflight_cluster_variable(
-        source,
-        cluster_variable="firm_id",
-        cluster_values=[f"g{i}" for i in range(30)],
-        model_row_ids=list(source.analysis_row_ids),
-    )
+    result = _check_groups(source, "firm_id", [f"g{i}" for i in range(30)], list(source.analysis_row_ids))
 
     assert result.valid is True
     assert result.status == "warning"
@@ -443,12 +464,7 @@ def test_cluster_singletons_are_allowed_but_recorded_and_all_singletons_warn() -
 def test_cluster_preflight_rejects_unsafe_field_types_and_values(
     variable: str, values: list[object], code: str
 ) -> None:
-    result = preflight_cluster_variable(
-        _source(),
-        cluster_variable=variable,
-        cluster_values=values,
-        model_row_ids=list(_source().analysis_row_ids),
-    )
+    result = _check_groups(_source(), variable, values, list(_source().analysis_row_ids))
 
     assert result.valid is False
     assert result.status == "fail"
@@ -460,21 +476,14 @@ def test_cluster_preflight_requires_exact_analysis_row_set_and_order() -> None:
     values, rows = _aligned_values()
 
     for bad_rows in (["r2", "r1", "r3", "r4"], ["r1", "r2", "r3"], ["r1", "r2", "r3", "other"]):
-        result = preflight_cluster_variable(
-            _source(),
-            cluster_variable="firm_id",
-            cluster_values=values,
-            model_row_ids=bad_rows,
-        )
+        result = _check_groups(_source(), "firm_id", values, bad_rows)
         assert result.valid is False
         assert result.code == "CLUSTER_ROW_ALIGNMENT_MISMATCH"
 
 
 def test_cluster_preflight_exposes_entity_col_covariance_only_invariants() -> None:
     values, rows = _aligned_values()
-    result = preflight_cluster_variable(
-        _source(), cluster_variable="firm_id", cluster_values=values, model_row_ids=rows
-    )
+    result = _check_groups(_source(), "firm_id", values, rows)
 
     assert result.invariants == {
         "covariance_only": True,
@@ -509,14 +518,7 @@ def test_recovery_registry_contains_exactly_one_action_and_maps_product_to_wire(
 
 def test_valid_intent_canonicalizes_cluster_variable_to_entity_col_without_side_effects() -> None:
     values, rows = _aligned_values()
-    result = validate_clustered_intent(
-        _source(),
-        action_id="ols.use_clustered_covariance_v1",
-        patch={"covariance": "clustered", "cluster_variable": "firm_id"},
-        requested_result_id=None,
-        cluster_values=values,
-        model_row_ids=rows,
-    )
+    result = _firm_cluster_intent(_source(), values, rows)
 
     assert result.valid is True
     assert result.code == "INTENT_VALID"
@@ -547,14 +549,7 @@ def test_intent_nested_contracts_are_typed_on_direct_and_json_boundaries(
     field: str,
 ) -> None:
     values, rows = _aligned_values()
-    result = validate_clustered_intent(
-        _source(),
-        action_id="ols.use_clustered_covariance_v1",
-        patch={"covariance": "clustered", "cluster_variable": "firm_id"},
-        requested_result_id=None,
-        cluster_values=values,
-        model_row_ids=rows,
-    )
+    result = _firm_cluster_intent(_source(), values, rows)
     base = result.__dict__
 
     assert IntentValidationResult(**base | {field: None}).valid is True
@@ -570,20 +565,8 @@ def test_intent_nested_contracts_are_typed_on_direct_and_json_boundaries(
 
 def test_validation_contracts_reject_contradictory_state_direct_and_from_dict() -> None:
     source_validation = validate_source_contract(_source())
-    cluster_preflight = preflight_cluster_variable(
-        _source(),
-        cluster_variable="firm_id",
-        cluster_values=["a", "a", "b", "b"],
-        model_row_ids=["r1", "r2", "r3", "r4"],
-    )
-    intent_validation = validate_clustered_intent(
-        _source(),
-        action_id="ols.use_clustered_covariance_v1",
-        patch={"covariance": "clustered", "cluster_variable": "firm_id"},
-        requested_result_id=None,
-        cluster_values=["a", "a", "b", "b"],
-        model_row_ids=["r1", "r2", "r3", "r4"],
-    )
+    cluster_preflight = _check_groups(_source(), "firm_id", ["a", "a", "b", "b"], ["r1", "r2", "r3", "r4"])
+    intent_validation = _firm_cluster_intent(_source(), ["a", "a", "b", "b"], ["r1", "r2", "r3", "r4"])
     contracts = (source_validation, cluster_preflight, intent_validation)
     contradictions = (
         {"valid": True, "status": "fail", "severity": "error", "reason_codes": ["FAIL"]},
@@ -677,14 +660,7 @@ def test_intent_rejects_inconsistent_recovery_metadata_without_key_error(
     )
 
     values, rows = _aligned_values()
-    result = validate_clustered_intent(
-        _source(),
-        action_id="ols.use_clustered_covariance_v1",
-        patch={"covariance": "clustered", "cluster_variable": "firm_id"},
-        requested_result_id=None,
-        cluster_values=values,
-        model_row_ids=rows,
-    )
+    result = _firm_cluster_intent(_source(), values, rows)
 
     assert result.valid is False
     assert result.code == "RECOVERY_ACTION_METADATA_INVALID"
@@ -729,20 +705,11 @@ def test_new_contracts_round_trip_through_json_compatible_dicts() -> None:
     assert ComparisonTarget.from_dict(target.to_dict()) == target
 
     values, rows = _aligned_values()
-    cluster = preflight_cluster_variable(
-        source, cluster_variable="firm_id", cluster_values=values, model_row_ids=rows
-    )
+    cluster = _check_groups(source, "firm_id", values, rows)
     assert type(cluster.to_dict()["evidence"]) is dict
     assert type(cluster.to_dict()["invariants"]) is dict
 
-    intent = validate_clustered_intent(
-        source,
-        action_id="ols.use_clustered_covariance_v1",
-        patch={"covariance": "clustered", "cluster_variable": "firm_id"},
-        requested_result_id=None,
-        cluster_values=values,
-        model_row_ids=rows,
-    )
+    intent = _firm_cluster_intent(source, values, rows)
     assert IntentValidationResult.from_dict(intent.to_dict()) == intent
 
 
@@ -768,21 +735,9 @@ def test_malformed_json_sequence_fields_are_not_split_into_characters(
 @pytest.mark.parametrize("contract_type", [ClusterPreflightResult, IntentValidationResult])
 def test_malformed_reason_codes_are_rejected_by_new_contract_from_dict(contract_type: type) -> None:
     if contract_type is ClusterPreflightResult:
-        valid = preflight_cluster_variable(
-            _source(),
-            cluster_variable="firm_id",
-            cluster_values=["a", "a", "b", "b"],
-            model_row_ids=["r1", "r2", "r3", "r4"],
-        ).to_dict()
+        valid = _check_groups(_source(), "firm_id", ["a", "a", "b", "b"], ["r1", "r2", "r3", "r4"]).to_dict()
     else:
-        valid = validate_clustered_intent(
-            _source(),
-            action_id="ols.use_clustered_covariance_v1",
-            patch={"covariance": "clustered", "cluster_variable": "firm_id"},
-            requested_result_id=None,
-            cluster_values=["a", "a", "b", "b"],
-            model_row_ids=["r1", "r2", "r3", "r4"],
-        ).to_dict()
+        valid = _firm_cluster_intent(_source(), ["a", "a", "b", "b"], ["r1", "r2", "r3", "r4"]).to_dict()
     valid["reason_codes"] = "not-a-sequence"
 
     with pytest.raises(TypeError):
@@ -803,12 +758,7 @@ def test_source_contract_rejects_scalar_sequence_fields_without_splitting_string
 
 def test_python_and_numpy_integer_values_share_one_cluster_identity() -> None:
     source = _source()
-    result = preflight_cluster_variable(
-        source,
-        cluster_variable="integer_id",
-        cluster_values=[1, np.int64(1), 1, np.int64(1)],
-        model_row_ids=list(source.analysis_row_ids),
-    )
+    result = _check_groups(source, "integer_id", [1, np.int64(1), 1, np.int64(1)], list(source.analysis_row_ids))
 
     assert result.valid is False
     assert result.code == "CLUSTER_COUNT_TOO_LOW"
@@ -908,12 +858,7 @@ def test_cluster_preflight_accepts_numpy_pandas_one_dimensional_vectors() -> Non
         pd.Series(["a", "a", "b", "b"], dtype="string"),
         pd.Categorical(["a", "a", "b", "b"]),
     ):
-        result = preflight_cluster_variable(
-            source,
-            cluster_variable="firm_id",
-            cluster_values=values,
-            model_row_ids=row_ids,
-        )
+        result = _check_groups(source, "firm_id", values, row_ids)
 
         assert result.valid is True
         assert result.cluster_count == 2
@@ -965,24 +910,15 @@ def test_cluster_preflight_rejects_non_vector_row_ids(model_row_ids: object) -> 
 
 
 def test_cluster_preflight_accepts_numpy_string_scalars() -> None:
-    result = preflight_cluster_variable(
-        _source(),
-        cluster_variable="firm_id",
-        cluster_values=[np.str_("a"), np.str_("a"), np.str_("b"), np.str_("b")],
-        model_row_ids=np.asarray(["r1", "r2", "r3", "r4"]),
-    )
+    result = _check_groups(
+        _source(), "firm_id", [np.str_("a"), np.str_("a"), np.str_("b"), np.str_("b")], np.asarray(["r1", "r2", "r3", "r4"]))
 
     assert result.valid is True
     assert result.value_type == "string"
 
 
 def test_cluster_preflight_requires_boolean_all_singleton_clusters() -> None:
-    result = preflight_cluster_variable(
-        _source(),
-        cluster_variable="firm_id",
-        cluster_values=["a", "a", "b", "b"],
-        model_row_ids=["r1", "r2", "r3", "r4"],
-    )
+    result = _check_groups(_source(), "firm_id", ["a", "a", "b", "b"], ["r1", "r2", "r3", "r4"])
     payload = result.to_dict()
     payload["all_singleton_clusters"] = "false"
 
@@ -993,14 +929,7 @@ def test_cluster_preflight_requires_boolean_all_singleton_clusters() -> None:
 
 
 def test_intent_validation_requires_string_message() -> None:
-    result = validate_clustered_intent(
-        _source(),
-        action_id="ols.use_clustered_covariance_v1",
-        patch={"covariance": "clustered", "cluster_variable": "firm_id"},
-        requested_result_id=None,
-        cluster_values=["a", "a", "b", "b"],
-        model_row_ids=["r1", "r2", "r3", "r4"],
-    )
+    result = _firm_cluster_intent(_source(), ["a", "a", "b", "b"], ["r1", "r2", "r3", "r4"])
     payload = result.to_dict()
     payload["message"] = 123
 
@@ -1031,12 +960,7 @@ class _ExplodingIdentityInt(int):
 
 
 def test_exploding_cluster_identity_element_is_uninspectable_with_position_evidence() -> None:
-    result = preflight_cluster_variable(
-        _source(),
-        cluster_variable="integer_id",
-        cluster_values=[1, _ExplodingIdentityInt(2), 3, 4],
-        model_row_ids=["r1", "r2", "r3", "r4"],
-    )
+    result = _check_groups(_source(), "integer_id", [1, _ExplodingIdentityInt(2), 3, 4], ["r1", "r2", "r3", "r4"])
 
     assert result.valid is False
     assert result.code == "CLUSTER_VALUES_UNINSPECTABLE"
@@ -1048,7 +972,7 @@ def test_exploding_cluster_identity_element_is_uninspectable_with_position_evide
 def test_exploding_runtime_dtype_element_is_uninspectable_with_position_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original_runtime_dtype = preflight_cluster_variable.__globals__["_runtime_dtype"]
+    original_runtime_dtype = preflight_cluster_variable.__globals__["cluster_runtime_type"]
 
     def exploding_runtime_dtype(value: object) -> str | None:
         if isinstance(value, _ExplodingIdentityInt):
@@ -1056,14 +980,9 @@ def test_exploding_runtime_dtype_element_is_uninspectable_with_position_evidence
         return original_runtime_dtype(value)
 
     monkeypatch.setitem(
-        preflight_cluster_variable.__globals__, "_runtime_dtype", exploding_runtime_dtype
+        preflight_cluster_variable.__globals__, "cluster_runtime_type", exploding_runtime_dtype
     )
-    result = preflight_cluster_variable(
-        _source(),
-        cluster_variable="integer_id",
-        cluster_values=[1, _ExplodingIdentityInt(2), 3, 4],
-        model_row_ids=["r1", "r2", "r3", "r4"],
-    )
+    result = _check_groups(_source(), "integer_id", [1, _ExplodingIdentityInt(2), 3, 4], ["r1", "r2", "r3", "r4"])
 
     assert result.valid is False
     assert result.code == "CLUSTER_VALUES_UNINSPECTABLE"
@@ -1093,12 +1012,7 @@ def test_invalid_model_row_id_elements_fail_closed_without_raw_evidence(
 
 
 def test_validated_numpy_row_ids_still_preserve_alignment_mismatch_evidence() -> None:
-    result = preflight_cluster_variable(
-        _source(),
-        cluster_variable="firm_id",
-        cluster_values=["a", "a", "b", "b"],
-        model_row_ids=np.asarray(["r2", "r1", "r3", "r4"]),
-    )
+    result = _check_groups(_source(), "firm_id", ["a", "a", "b", "b"], np.asarray(["r2", "r1", "r3", "r4"]))
 
     assert result.valid is False
     assert result.code == "CLUSTER_ROW_ALIGNMENT_MISMATCH"
@@ -1117,12 +1031,7 @@ def test_exploding_cluster_element_is_uninspectable_with_position_evidence(
         return original_isna(value)
 
     monkeypatch.setattr("workbench.analysis_loop.preflight.pd.isna", exploding_isna)
-    result = preflight_cluster_variable(
-        _source(),
-        cluster_variable="firm_id",
-        cluster_values=["a", _ExplodingElement(), "b", "b"],
-        model_row_ids=["r1", "r2", "r3", "r4"],
-    )
+    result = _check_groups(_source(), "firm_id", ["a", _ExplodingElement(), "b", "b"], ["r1", "r2", "r3", "r4"])
 
     assert result.valid is False
     assert result.code == "CLUSTER_VALUES_UNINSPECTABLE"

@@ -9,6 +9,36 @@ from workbench.orchestrator import run_workflow
 from workbench.projects import create_project, create_run
 
 
+def test_simultaneous_mice_draws_use_independent_seeds(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+    from statsmodels.imputation.mice import MICEData
+    from workbench.imputation import draw_mice
+
+    frame = pd.read_csv(Path(__file__).parent / "fixtures/forest_min_missing.csv")[["wage", "education", "experience"]]
+    expected = [draw_mice(frame, seed, 2) for seed in (17, 39)]
+    ready, active = Barrier(2), Event()
+    update = MICEData.update_all
+
+    def observe(instance):
+        assert not active.is_set(), "Serialize access to the shared NumPy stream used by Statsmodels"
+        active.set()
+        try:
+            Event().wait(.02)
+            update(instance)
+        finally:
+            active.clear()
+
+    def draw(seed):
+        ready.wait(timeout=10)
+        return draw_mice(frame, seed, 2)
+
+    monkeypatch.setattr(MICEData, "update_all", observe)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for reference, result in zip(expected, pool.map(draw, (17, 39)), strict=True):
+            pd.testing.assert_frame_equal(reference, result, check_exact=True)
+
+
 def test_mice_imputation_writes_artifacts_without_overwriting_cleaned_dataset(tmp_path: Path):
     project = create_project(tmp_path, "demo")
     run = create_run(project.root, mode="auto")

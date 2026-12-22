@@ -17,9 +17,10 @@ const source: AgentNavigationRef = {
 // Render a real consumer of the route's AgentSurfaceProvider. The navigation
 // handler must reach the Agent, not only its sibling workspace controls.
 vi.mock("../workspace/WorkbenchWorkspace", async () => {
-  const { useAgentSurface } = await import("./agent/AgentSurfaceContext");
+  const { useAgentSurfaceOptional } = await import("./agent/AgentSurfaceContext");
   return { WorkbenchWorkspace: () => {
-    const agent = useAgentSurface();
+    const agent = useAgentSurfaceOptional();
+    if (!agent) return null;
     return <button disabled={!agent.openNavigation} onClick={() => agent.openNavigation?.(source)}>Open recorded source</button>;
   } };
 });

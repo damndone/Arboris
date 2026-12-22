@@ -1,0 +1,134 @@
+{
+ "handoff_id": "2026-12-12-v192-canonical-samples",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-canonical-samples.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "Y1",
+   "title": "Stream versioned historical numeric fingerprints from bounded array blocks through the shared native writer",
+   "priority": "P0",
+   "lane": "Y1",
+   "allowed_paths": [
+    "backend/workbench/engine/packs/arma_garch/completion.py",
+    "backend/workbench/engine/packs/time_series/completion.py",
+    "backend/workbench/native_io.py",
+    "backend/workbench/services/time_series_result_adapter.py",
+    "native/io_writers/io_writers.cpp",
+    "tests/test_v192_data_native_canonical_array_digests.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 764927a8 HEAD -- backend/workbench/native_io.py native/io_writers && test -s tests/test_v192_data_native_canonical_array_digests.py"
+    }
+   ]
+  },
+  {
+   "id": "Y2",
+   "title": "Reuse the shared fingerprint implementation for historical mixed-model data and row identity",
+   "priority": "P0",
+   "lane": "Y2",
+   "allowed_paths": [
+    "backend/workbench/engine/packs/linear_mixed_effects/analysis_evidence.py",
+    "backend/workbench/services/lmm_result_adapter.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 764927a8 HEAD -- backend/workbench/engine/packs/linear_mixed_effects backend/workbench/services/lmm_result_adapter.py"
+    }
+   ]
+  },
+  {
+   "id": "Y3",
+   "title": "Compact the overlapping completed replay transcript files with verified lossless replacement",
+   "priority": "P0",
+   "lane": "Y3",
+   "allowed_paths": [
+    "scripts/agent_eval/compact_rounds.py",
+    "tests/test_v192_eval_compaction.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 764927a8 HEAD -- scripts/agent_eval/compact_rounds.py && test -s tests/test_v192_eval_compaction.py"
+    }
+   ]
+  },
+  {
+   "id": "Y4",
+   "title": "Record exact compatibility checks, physical bytes and unresolved gates",
+   "priority": "P0",
+   "lane": "Y4",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-canonical-samples.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-canonical-samples.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y1": {
+   "status": "done",
+   "commits": [
+    "2feb3548"
+   ]
+  },
+  "Y2": {
+   "status": "done",
+   "commits": [
+    "ef94ea9a"
+   ]
+  },
+  "Y3": {
+   "status": "done",
+   "commits": [
+    "6dcfe6bf"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_eval_compaction.py",
+     "reason": "Exercise closed replay transcript selection and make the distinct-mode fixture actually distinct under umask 077. Preserve all clone, metadata and identity assertions."
+    }
+   ]
+  },
+  "Y4": {
+   "status": "done",
+   "commits": [
+    "a7a423d9"
+   ]
+  }
+ },
+ "baseline": "764927a8c644c9ed726e125e6de56349789fb441"
+}

@@ -7,7 +7,6 @@ export type Stage = Schema<"Stage">;
 export type NodeKind = Schema<"NodeKind">;
 export type Trust = Schema<"Trust">;
 export type DecisionPoint = Schema<"DecisionPoint">;
-export type DecisionSource = DecisionPoint["source"];
 export type Contestability = Schema<"Contestability">;
 export type ReviewStatus = Contestability["review_status"];
 export type AutoChosenReason = Schema<"AutoChosenReason">;

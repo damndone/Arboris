@@ -3,7 +3,6 @@ identity (weighted_avg == TWFE). Kept tiny and dependency-light (statsmodels
 OLS with entity+time dummies) so the test does not depend on linearmodels."""
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 

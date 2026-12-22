@@ -38,7 +38,7 @@ def _proposal_for_session(
 
 
 def _public_proposal(store: ProposalStore, proposal_id: str) -> dict[str, Any]:
-    return _proposal_view(store, store.latest_revision(proposal_id), store.latest_status(proposal_id))
+    return _proposal_view(store, *store.latest_revision_status(proposal_id))
 
 
 def _current_data_columns_cast_fingerprint(root: Path, proposal) -> str:
@@ -51,27 +51,13 @@ def _current_data_columns_cast_fingerprint(root: Path, proposal) -> str:
     path confirms against.
     """
 
-    from ..data_operations import (
-        DataCastItem,
-        DataColumnCastValidationError,
-        DataColumnsCastSpecV1,
-        preview_data_columns_cast,
-    )
+    from ..data_operations import preview_data_columns_cast
+    from ..data_operations.specs import cast_spec
 
-    target = proposal.target
     try:
-        spec = DataColumnsCastSpecV1(
-            source_run_id=str(target["run_id"]),
-            source_node_id=str(target["node_ref"]),
-            source_artifact_id=str(target["artifact_id"]),
-            casts=tuple(
-                DataCastItem(str(item["column"]), str(item["target_dtype"]))
-                for item in target["casts"]
-            ),
-            output_format=str(target.get("output_format", "csv")),
-        )
+        spec = cast_spec("data.columns.cast", proposal.target)
         preview = preview_data_columns_cast(root, spec)
-    except (DataColumnCastValidationError, KeyError, OSError, TypeError, ValueError) as exc:
+    except (KeyError, OSError, TypeError, ValueError) as exc:
         raise WorkbenchAPIError(
             status_code=409,
             code="AGENT_PROPOSAL_STALE",
@@ -108,15 +94,20 @@ def _current_proposal_context_fingerprint(
         requested_active_head_run_id=active_head_run_id,
     )
     from ..agent.session import JsonlSessionRepository
-    from ..agent.notebook.agent_bridge import find_binding, current_binding_context
+    from ..agent.notebook.agent_bridge import find_binding, current_binding_context, refused_stale_card
     from ..agent.notebook import NotebookService
-    from ..agent.notebook.errors import NotebookOptionError
+    from ..agent.notebook.errors import NotebookOptionError, OptionRevisionStale
     from ..lineage.upload_store import UploadHashMismatch, UploadBlobMissing
 
-    binding = find_binding(JsonlSessionRepository(root / "workbench", create=False), proposal)
+    repository = JsonlSessionRepository(root / "workbench", create=False)
+    binding = find_binding(repository, proposal)
     if binding is not None:
+        service = notebook_service or NotebookService(root)
         try:
-            current_binding_context(notebook_service or NotebookService(root), binding, proposal)
+            current_binding_context(service, binding, proposal)
+        except OptionRevisionStale as exc:
+            raise WorkbenchAPIError(status_code=exc.status_code, code=exc.code,
+                message=refused_stale_card(service, repository, proposal, binding, exc), details=exc.details) from exc
         except NotebookOptionError as exc:
             raise WorkbenchAPIError(status_code=exc.status_code, code=exc.code,
                 message=str(exc), details=exc.details) from exc
@@ -125,6 +116,14 @@ def _current_proposal_context_fingerprint(
                 message="The uploaded Notebook source changed or is unavailable.",
                 details={"proposal_id":proposal.proposal_id}) from exc
         return str(proposal.preconditions["context_fingerprint"])
+    from ..agent.export_operations import EXPORT_OPERATIONS
+    from ..services.operation_requests import export_source
+    if proposal.operation_id in EXPORT_OPERATIONS:
+        try:
+            return export_source(root, proposal.operation_id, proposal.target["run_id"], proposal.target["node_ref"])[1]
+        except (OSError, KeyError, ValueError) as exc:
+            raise WorkbenchAPIError(status_code=409, code="AGENT_PROPOSAL_STALE",
+                                    message="The registered export source is unavailable.") from exc
     if proposal.operation_id == "data.columns.cast":
         return _current_data_columns_cast_fingerprint(root, proposal)
     if proposal.operation_id not in {"model.rerun", "metadata.edit", "graph.fork", "operation.multi_step"}:

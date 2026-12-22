@@ -356,6 +356,19 @@ def test_rmst_requires_explicit_tau_and_rejects_out_of_support_tau() -> None:
         fit_rmst(_censored_frame(), duration_column="duration", event_column="event", tau=float("nan"))
 
 
+def test_out_of_support_tau_names_the_largest_admissible_tau_across_groups() -> None:
+    from workbench.engine.packs.survival_analysis import SurvivalAnalysisPackError, fit_kaplan_meier, fit_rmst
+
+    arguments = dict(duration_column="duration", event_column="event", group_column="group")
+    for fit in (fit_rmst, fit_kaplan_meier):
+        with pytest.raises(SurvivalAnalysisPackError, match="SURVIVAL_TAU_OUT_OF_SUPPORT") as error:
+            fit(_tied_group_frame(), tau=5.5, **arguments)
+        assert "tau may be at most 5.0" in str(error.value)
+        assert error.value.details["support_ends"] == {"A": 5.0, "B": 6.0}
+        assert error.value.details["tau"] == 5.5
+    assert fit_rmst(_tied_group_frame(), tau=5.0, **arguments)
+
+
 def test_log_rank_reports_tied_hypergeometric_observed_expected_covariance_and_p() -> None:
     from workbench.engine.packs.survival_analysis import fit_log_rank
 

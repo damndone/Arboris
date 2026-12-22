@@ -1,6 +1,6 @@
 """orchestration forks: methods over the existing shared state."""
 from __future__ import annotations
-from .execution import OperationEffect, execution_key
+from .execution import OperationEffect
 from .operations import OperationRecord
 
 class OrchestrationForks:
@@ -75,13 +75,3 @@ class OrchestrationForks:
             execution=execution,
             status="completed",
         )
-
-
-    async def _reconcile_fork_effect(
-        self,
-        record: OperationRecord,
-        *,
-        execution_key: str,
-    ) -> OperationEffect:
-        return await self._prepare_fork_effect(record, execution_key=execution_key)
-

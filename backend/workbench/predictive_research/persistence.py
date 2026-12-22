@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from itertools import islice
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ from uuid import uuid4
 
 from .. import __version__
 from ..domain import ArtifactRecord
+from ..native_io import json_bytes
 from ..artifact_index import locked_owner_index
 from .schema import PayloadContractError, default_v1_prediction_registry
 from .contracts import ContractError
@@ -31,13 +33,44 @@ def _safe_part(part: str) -> str:
 
 def _json_bytes(payload: Any) -> bytes:
     try:
+        encoded = json_bytes(payload, indent=2, ensure_ascii=False)
+        if encoded is not None:
+            return encoded
         return json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ContractError("PREDICTION_PERSISTENCE_JSON_INVALID", "packet is not JSON serializable") from exc
 
 
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def _json_chunks(payload: dict, *, batch_size: int = 2048):
+    """Preserve pretty JSON bytes while encoding wide packet fields in bounded batches."""
+    if not any(type(v) in (list, dict) and len(v) > batch_size for v in payload.values()):
+        yield _json_bytes(payload)
+        return
+    yield b"{"
+    for index, (key, value) in enumerate(payload.items()):
+        yield (b",\n  " if index else b"\n  ") + _json_bytes(key) + b": "
+        if type(value) not in (list, dict) or len(value) <= batch_size:
+            yield _json_bytes(value).replace(b"\n", b"\n  ")
+            continue
+        mapping = isinstance(value, dict)
+        yield b"{" if mapping else b"["
+        items = iter(value.items()) if mapping else iter(value)
+        for start in range(0, len(value), batch_size):
+            batch = islice(items, batch_size)
+            encoded = _json_bytes(dict(batch) if mapping else list(batch))
+            yield (b",\n  " if start else b"\n  ") + encoded[2:-2].replace(b"\n", b"\n  ")
+        yield b"\n  }" if mapping else b"\n  ]"
+    yield b"\n}"
+
+
+@dataclass(frozen=True)
+class PredictionPacket:
+    artifact_id: str
+    path: tuple[str, str]
+    artifact_type: str
+    schema: str
+    payload: dict
+    inputs: list[str]
 
 
 @dataclass
@@ -121,13 +154,14 @@ class PredictionPersistenceAdmission:
         if directory_fd != self._root_fd:
             os.close(directory_fd)
 
-    def _atomic_write(self, parts: Sequence[str], content: bytes) -> str:
+    def _atomic_write(self, parts: Sequence[str], chunks: Iterable[bytes]) -> str:
         if not parts:
             raise ContractError("PREDICTION_PERSISTENCE_PATH_INVALID", "persistence path cannot be empty")
         checked = tuple(_safe_part(part) for part in parts)
         parent_fd = self._directory(checked[:-1], create=True)
         temporary = f".{checked[-1]}.{uuid4().hex}.tmp"
         temp_fd: int | None = None
+        published = False
         try:
             temp_fd = os.open(
                 temporary,
@@ -135,15 +169,22 @@ class PredictionPersistenceAdmission:
                 0o600,
                 dir_fd=parent_fd,
             )
-            offset = 0
-            while offset < len(content):
-                offset += os.write(temp_fd, content[offset:])
+            digest = hashlib.sha256()
+            for chunk in chunks:
+                digest.update(chunk)
+                pending = memoryview(chunk)
+                while pending:
+                    written = os.write(temp_fd, pending)
+                    if not written:
+                        raise OSError("short packet write")
+                    pending = pending[written:]
             os.fsync(temp_fd)
-            os.close(temp_fd)
-            temp_fd = None
             os.replace(temporary, checked[-1], src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            published = True
             os.fsync(parent_fd)
-            return _sha256(content)
+            if not os.path.samestat(os.fstat(temp_fd), os.stat(checked[-1], dir_fd=parent_fd, follow_symlinks=False)):
+                raise OSError("published packet was replaced")
+            return digest.hexdigest()
         except (OSError, ValueError) as exc:
             raise ContractError(
                 "PREDICTION_PERSISTENCE_WRITE_FAILED",
@@ -152,14 +193,12 @@ class PredictionPersistenceAdmission:
         finally:
             if temp_fd is not None:
                 os.close(temp_fd)
-            try:
-                os.unlink(temporary, dir_fd=parent_fd)
-            except FileNotFoundError:
-                pass
+                if not published:
+                    try:
+                        os.unlink(temporary, dir_fd=parent_fd)
+                    except FileNotFoundError:
+                        pass
             self._close_children(parent_fd)
-
-    def write_json(self, relative_parts: Sequence[str], payload: Any) -> str:
-        return self._atomic_write(relative_parts, _json_bytes(payload))
 
     def _read_json(self, relative_parts: Sequence[str]) -> Any:
         checked = tuple(_safe_part(part) for part in relative_parts)
@@ -183,43 +222,28 @@ class PredictionPersistenceAdmission:
                 os.close(fd)
             self._close_children(parent_fd)
 
-    def register_artifact(
-        self,
-        *,
-        artifact_id: str,
-        relative_parts: Sequence[str],
-        artifact_type: str,
-        step: str,
-        inputs: list[str],
-        sha256: str,
-        payload_contract: Mapping[str, Any],
-    ) -> None:
-        contract = {
-            "payload_schema": payload_contract.get("payload_schema"),
-            "schema_version": payload_contract.get("schema_version"),
-        }
-        if contract["payload_schema"] is None or contract["schema_version"] is None:
-            raise PayloadContractError("ARTIFACT_PAYLOAD_CONTRACT_REQUIRED", "payload schema and version are required")
-        payload = self._read_json(relative_parts)
-        validated = default_v1_prediction_registry().validate(payload)
-        if (
-            validated.get("payload_schema") != contract["payload_schema"]
-            or validated.get("schema_version") != contract["schema_version"]
-        ):
-            raise PayloadContractError("ARTIFACT_PAYLOAD_CONTRACT_MISMATCH", "record contract does not match packet")
+    def write_packets(self, packets: Sequence[PredictionPacket]) -> None:
+        """Validate the exact packets before writing and register their file digests in one index update."""
+        registry = default_v1_prediction_registry()
+        for packet in packets:
+            validated = registry.validate(packet.payload)
+            if validated["payload_schema"] != packet.schema or validated["schema_version"] != 1:
+                raise PayloadContractError("ARTIFACT_PAYLOAD_CONTRACT_MISMATCH", "record contract does not match packet")
         with locked_owner_index(self._require_open()):
             index = self._read_json(("artifacts_index.json",))
             if not isinstance(index, dict) or not isinstance(index.get("artifacts"), list):
                 raise PayloadContractError("ARTIFACT_INDEX_INVALID", "artifacts_index.json has no artifact list")
-            record = ArtifactRecord(
-                artifact_id=artifact_id,
-                path="/".join(_safe_part(part) for part in relative_parts),
-                artifact_type=artifact_type,
-                step=step,
-                sha256=sha256,
-                inputs=inputs,
-                code_version=__version__,
-                payload_contract=contract,
-            )
-            index["artifacts"].append(record.to_dict())
-            self._atomic_write(("artifacts_index.json",), _json_bytes(index))
+            for packet in packets:
+                digest = self._atomic_write(packet.path, _json_chunks(packet.payload))
+                record = ArtifactRecord(
+                    artifact_id=packet.artifact_id,
+                    path="/".join(packet.path),
+                    artifact_type=packet.artifact_type,
+                    step="prediction",
+                    sha256=digest,
+                    inputs=packet.inputs,
+                    code_version=__version__,
+                    payload_contract={"payload_schema": packet.schema, "schema_version": 1},
+                )
+                index["artifacts"].append(record.to_dict())
+            self._atomic_write(("artifacts_index.json",), _json_chunks(index))

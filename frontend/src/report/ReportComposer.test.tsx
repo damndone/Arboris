@@ -1,3 +1,4 @@
+import { modelFields } from "../apiFixtures";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ReportComposer } from "./ReportComposer";
@@ -13,18 +14,8 @@ describe("ReportComposer", () => {
     mockAgent.current = {
       model: "model-a",
       modelOptions: [
-        {
-          display_name: "Model A",
-          request_model: "model-a",
-          context_window_tokens: 128_000,
-          supports_1m: false,
-        },
-        {
-          display_name: "Model B",
-          request_model: "model-b",
-          context_window_tokens: 64_000,
-          supports_1m: false,
-        },
+        modelFields("Model A", "model-a", 128_000),
+        modelFields("Model B", "model-b", 64_000),
       ],
       setModel: vi.fn().mockResolvedValue(undefined),
     };
@@ -101,8 +92,8 @@ describe("ReportComposer", () => {
     mockAgent.current = {
       model: "model-a",
       modelOptions: [
-        { display_name: "Model A", request_model: "model-a", context_window_tokens: 128_000, supports_1m: false },
-        { display_name: "Model B", request_model: "model-b", context_window_tokens: 64_000, supports_1m: false },
+        modelFields("Model A", "model-a", 128_000),
+        modelFields("Model B", "model-b", 64_000),
       ],
       setModel,
     };

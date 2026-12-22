@@ -1,3 +1,4 @@
+import { getButton, clickButton } from "../../fixtures/testControls";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { agentCapabilitiesFixture, agentProposalFixture, operationCapabilityFixture } from "../../apiFixtures";
@@ -44,15 +45,57 @@ describe("AgentApprovalBar", () => {
     surface.abortTurn = vi.fn().mockResolvedValue(undefined);
   });
 
+  test("keep proposal identity and decisions outside the independently scrollable parameters", () => {
+    const first = proposal("one", { risks: ["A long risk ".repeat(100)] });
+    const second = proposal("two", { fingerprint: "new" });
+    const view = (item: AgentProposal) => <AgentApprovalBar proposals={[item]} projectRoot="/proj" />;
+    const rendered = render(view(first));
+    const body = screen.getByText("Details").closest(".wb-agent-approval__body")!;
+    expect(body).toContainElement(screen.getByText(/^A long risk/));
+    expect(body).not.toContainElement(getButton("Confirm proposal one"));
+    expect(body).not.toContainElement(screen.getByText("Run this?"));
+    fireEvent.click(screen.getByText("Details"));
+    expect(screen.getByText(/Technical parameters/)).toBeVisible();
+    rendered.rerender(view(second));
+    expect(screen.getByText("Details").closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByText("Details").closest(".wb-agent-approval__body")).not.toBe(body);
+  });
+
+  test("shows the IV parameters before confirmation while details are collapsed", () => {
+    const iv = proposal("iv", { target: {run_id: "schooling", artifact_id: "cleaned_dataset"},
+      changes: {steps: [{operation_id: "model.genesis", spec: {model_family: "iv_2sls",
+        iv_endog: ["education"], iv_instruments: ["near_college"],
+        branches: [{outcome: "log_wage", predictors: ["mother_educ", "experience"], covariance: "robust"}]}}]} });
+    render(<AgentApprovalBar proposals={[iv]} projectRoot="/proj" />);
+    expect(screen.getByText("Details").closest("details")).not.toHaveAttribute("open");
+    for (const text of ["schooling / cleaned_dataset", "log_wage", "education", "near_college", "mother_educ, experience", "robust"]) {
+      expect(screen.getByText(text)).toBeVisible();
+    }
+    expect(getButton("Confirm proposal iv")).toBeEnabled();
+  });
+
+  test("shows the first IV fit against the selected draft before any run exists", () => {
+    const first = proposal("first", { operation_id: "model.genesis", target: {dataset_source_id: "draft_1"},
+      preconditions: {genesis_draft: {draft_id: "draft_1", draft_hash: "abc"}},
+      changes: {model_params: {model_type: "iv_2sls", y: "wage", x: ["experience"], iv_endog: ["education"],
+        iv_instruments: ["distance"], covariance: "robust"}} });
+    render(<AgentApprovalBar proposals={[first]} projectRoot="/proj" />);
+    expect(screen.getByText("Details").closest("details")).not.toHaveAttribute("open");
+    const summary = screen.getByLabelText("Uploaded IV specification");
+    for (const value of ["draft_1", "wage", "education", "distance", "experience", "robust"]) {
+      expect(summary).toHaveTextContent(value);
+    }
+  });
+
   test("scopes an explicit session grant to the current revision and its server-authorized class", async () => {
     const eligible = proposal("p1", {session_grant_class: "derive"});
     const view = render(<AgentApprovalBar proposals={[eligible]} projectRoot="/proj" />);
-    fireEvent.click(screen.getByRole("button", { name: "Run and allow derive operations in this conversation" }));
+    clickButton("Run and allow derive operations in this conversation");
     expect(surface.confirmProposal).toHaveBeenCalledWith("p1", { grantSession: true });
     await waitFor(() => expect(screen.getByRole("button", {name:"Confirm proposal p1"})).not.toBeDisabled());
     view.rerender(<AgentApprovalBar proposals={[proposal("p2")]} projectRoot="/proj" />);
     expect(screen.queryByRole("button", { name: /Run and allow/ })).not.toBeInTheDocument();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm proposal p2" })));
+    await act(async () => clickButton("Confirm proposal p2"));
     expect(surface.confirmProposal).toHaveBeenLastCalledWith("p2");
   });
 
@@ -61,7 +104,7 @@ describe("AgentApprovalBar", () => {
       proposal("p2", {operation_id:"model.rerun",command_id:"turn",readable:["Fit sensitivity"]})]} projectRoot="/proj" />);
     expect(screen.getByRole("checkbox", { name: /Select proposal p1/ })).toBeChecked();
     fireEvent.click(screen.getByRole("checkbox", { name: /Select proposal p2/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Run selected proposals" }));
+    clickButton("Run selected proposals");
     expect(surface.confirmProposals).toHaveBeenCalledWith(["p1"]);
     expect(surface.confirmProposal).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByRole("button", {name:"Run selected proposals"})).not.toBeDisabled());
@@ -83,23 +126,23 @@ describe("AgentApprovalBar", () => {
     expect(screen.getByText("Assemble the completed steps into a report", { selector: "p" })).toBeInTheDocument();
     expect(screen.getByText("Report assembly only; it fits nothing new.", { selector: "p" })).toBeInTheDocument();
     expect(screen.queryByText("pending")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm proposal p1" }));
+    clickButton("Confirm proposal p1");
     expect(surface.confirmProposal).toHaveBeenCalledWith("p1");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Decline proposal p1" })).not.toBeDisabled());
-    fireEvent.click(screen.getByRole("button", { name: "Decline proposal p1" }));
+    await waitFor(() => expect(getButton("Decline proposal p1")).not.toBeDisabled());
+    clickButton("Decline proposal p1");
     expect(surface.declineProposal).toHaveBeenCalledWith("p1");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Revise proposal p1" })).not.toBeDisabled());
-    fireEvent.click(screen.getByRole("button", { name: "Revise proposal p1" }));
-    expect(screen.getByRole("button", { name: "Confirm proposal p1" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Save revision p1" })).toBeInTheDocument();
+    await waitFor(() => expect(getButton("Revise proposal p1")).not.toBeDisabled());
+    clickButton("Revise proposal p1");
+    expect(getButton("Confirm proposal p1")).toBeDisabled();
+    expect(getButton("Save revision p1")).toBeInTheDocument();
   });
 
   test("several pending proposals are shown one at a time", () => {
     render(<AgentApprovalBar proposals={[proposal("p1"), proposal("p2", { readable: ["Fit the sensitivity model"] })]} projectRoot="/proj" />);
     expect(screen.getByText(/1 of 2/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Next proposal" }));
+    clickButton("Next proposal");
     expect(screen.getByText("Fit the sensitivity model", { selector: "p" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Confirm proposal p2" })).toBeInTheDocument();
+    expect(getButton("Confirm proposal p2")).toBeInTheDocument();
   });
 
   test("only the focused current card accepts confirm and skip shortcuts", async () => {
@@ -116,14 +159,14 @@ describe("AgentApprovalBar", () => {
     fireEvent.keyDown(card, { key: "Enter" });
     expect(surface.confirmProposal).toHaveBeenCalledTimes(1);
     expect(surface.confirmProposal).toHaveBeenCalledWith("p1");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Decline proposal p1" })).not.toBeDisabled());
-    fireEvent.click(screen.getByRole("button", { name: "Next proposal" }));
+    await waitFor(() => expect(getButton("Decline proposal p1")).not.toBeDisabled());
+    clickButton("Next proposal");
     const current = screen.getByRole("article", { name: "Agent proposal p2" });
     current.focus();
     fireEvent.keyDown(current, { key: "S", shiftKey: true });
     expect(surface.declineProposal).toHaveBeenCalledTimes(1);
     expect(surface.declineProposal).toHaveBeenCalledWith("p2");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Revise proposal p2" })).not.toBeDisabled());
+    await waitFor(() => expect(getButton("Revise proposal p2")).not.toBeDisabled());
     expect(surface.confirmProposal).toHaveBeenCalledTimes(1);
   });
 
@@ -132,7 +175,7 @@ describe("AgentApprovalBar", () => {
     const card = screen.getByRole("article", { name: "Agent proposal p1" });
     card.focus();
     fireEvent.keyDown(card, { key: "e" });
-    expect(screen.getByRole("button", { name: "Save revision p1" })).toBeInTheDocument();
+    expect(getButton("Save revision p1")).toBeInTheDocument();
     fireEvent.keyDown(card, { key: "Enter" });
     fireEvent.keyDown(card, { key: "s" });
     expect(surface.confirmProposal).not.toHaveBeenCalled();
@@ -149,13 +192,13 @@ describe("AgentApprovalBar", () => {
 
   test("shortcuts never hijack buttons, text, selection or editable controls", () => {
     render(<AgentApprovalBar proposals={[proposal("p1")]} projectRoot="/proj" />);
-    const decline = screen.getByRole("button", { name: "Decline proposal p1" });
+    const decline = getButton("Decline proposal p1");
     decline.focus();
     for (const key of ["Enter", "e", "s", "Escape"]) fireEvent.keyDown(decline, { key });
     expect(surface.confirmProposal).not.toHaveBeenCalled();
     expect(surface.declineProposal).not.toHaveBeenCalled();
     expect(surface.abortTurn).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Revise proposal p1" }));
+    clickButton("Revise proposal p1");
     for (const name of ["Proposal text", "Proposal long text", "Proposal selection", "Proposal rich text"]) {
       const field = screen.getByLabelText(name);
       field.focus();

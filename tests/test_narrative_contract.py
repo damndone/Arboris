@@ -11,7 +11,7 @@ import re
 
 import pytest
 
-from workbench.diagnostic_summary import build_diagnostic_summary
+from tests.test_diagnostic_summary import diagnostic_example
 from workbench.domain import GuardrailIssue, Severity
 from workbench.narrative.render import render_template
 from workbench.narrative.templates import TEMPLATES
@@ -135,16 +135,9 @@ def test_template_renders_with_plausible_params(key):
 # ---------------------------------------------------------------------------
 
 def test_causal_language_blocked_when_treatment_present():
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
+    summary = diagnostic_example(
         normalized_x=["x8_treatment", "x1"],
         profile={"row_count": 100, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
         variable_roles={
             "x8_treatment": {"roles": [{"role": "treatment", "status": "confirmed_by_rules"}]},
         },
@@ -159,17 +152,9 @@ def test_causal_language_defaults_to_association_only():
     """Without treatment variables, causal_language_allowed is still False
     (system defaults to association-only language), but treatment-specific
     constraints are not activated."""
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
+    summary = diagnostic_example(
         normalized_x=["x1", "x2"],
         profile={"row_count": 100, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     nc = summary["narrative_contract"]
     assert nc["constraints"]["allowed_effect_language"] == "association_only"
@@ -186,16 +171,10 @@ def test_proxy_correlation_adds_required_mentions():
             "template_key": "treatment_proxy_high",
         },
     ]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
         normalized_x=["x8_treatment", "x10_interaction_proxy"],
         profile={"row_count": 50, "column_count": 4},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
         variable_roles={
             "x8_treatment": {"roles": [{"role": "treatment", "status": "confirmed_by_rules"}]},
         },
@@ -215,17 +194,11 @@ def test_rare_event_issue_bucketed_as_warning():
             "template_key": "rare_event_low_epp",
         },
     ]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
         profile={"row_count": 100, "column_count": 3},
-        categorical_vars=set(),
         y_type="binary",
         primary_type="logit",
-        variable_roles={},
     )
     warnings = summary["diagnostics"]["warnings"]
     assert any(i["code"] == "RARE_EVENT_LOW_EPP" for i in warnings)
@@ -237,17 +210,10 @@ def test_perfect_separation_buckets_as_blocker():
         {"severity": "BLOCKER", "code": "PERFECT_SEPARATION", "message": "...",
          "template_key": "perfect_separation"},
     ]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
         y_type="binary",
         primary_type="logit",
-        variable_roles={},
     )
     assert len(summary["diagnostics"]["blockers"]) == 1
     assert summary["diagnostics"]["blockers"][0]["code"] == "PERFECT_SEPARATION"
@@ -264,17 +230,10 @@ def test_blocker_issue_bucketed_correctly():
     issues = [
         {"severity": "BLOCKER", "code": "PERFECT_SEPARATION", "message": "..."},
     ]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
         y_type="binary",
         primary_type="logit",
-        variable_roles={},
     )
     assert summary["run_status"]["model_fit_status"] == "success"
     assert len(summary["diagnostics"]["blockers"]) == 1
@@ -286,24 +245,14 @@ def test_y_types_detected_for_all_supported_types():
         ("binary", "success"),
         ("count", "success"),
     ]:
-        summary = build_diagnostic_summary(
-            issue_dicts=[],
-            model_results=[],
-            routing={"kind": "cross_section"},
-            normalized_y="y",
-            normalized_x=["x1"],
-            profile={"row_count": 50, "column_count": 3},
-            categorical_vars=set(),
+        summary = diagnostic_example(
             y_type=y_type,
-            primary_type="ols_robust",
-            variable_roles={},
         )
         assert summary["run_status"]["model_fit_status"] == expected_fit_type
 
 
 def test_coefficient_rows_filter_intercept():
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
+    summary = diagnostic_example(
         model_results=[{
             "model_id": "ols_1",
             "model_type": "ols_robust",
@@ -313,14 +262,6 @@ def test_coefficient_rows_filter_intercept():
                 "x1": {"estimate": 0.5, "p_value": 0.04, "std_error": 0.2},
             },
         }],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     variables = [row["variable"] for row in summary["coefficients_summary"]["rows"]]
     assert "Intercept" not in variables
@@ -328,18 +269,7 @@ def test_coefficient_rows_filter_intercept():
 
 
 def test_missing_model_results_yields_empty_coefficients():
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
-    )
+    summary = diagnostic_example()
     assert summary["coefficients_summary"]["rows"] == []
 
 
@@ -407,7 +337,7 @@ def test_e2e_issue_to_rendered_text(tmp_path: Path):
 
     variable_roles = infer_variable_roles(frame, ["x8_treatment", "x10_interaction_proxy"])
 
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=[issue.to_dict()],
         model_results=[{
             "model_id": "ols_1",
@@ -419,13 +349,8 @@ def test_e2e_issue_to_rendered_text(tmp_path: Path):
                 "x10_interaction_proxy": {"estimate": 0.3, "p_value": 0.08, "std_error": 0.15},
             },
         }],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
         normalized_x=["x8_treatment", "x10_interaction_proxy"],
         profile={"row_count": 8, "column_count": 4},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
         variable_roles=variable_roles,
     )
 
@@ -448,8 +373,7 @@ def test_e2e_issue_to_rendered_text(tmp_path: Path):
 
 def test_e2e_no_treatment_simple_model():
     """Simple model with no treatment variables — causal caution default."""
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
+    summary = diagnostic_example(
         model_results=[{
             "model_id": "ols_1",
             "model_type": "ols_robust",
@@ -459,14 +383,9 @@ def test_e2e_no_treatment_simple_model():
                 "education": {"estimate": 0.15, "p_value": 0.001, "std_error": 0.02},
             },
         }],
-        routing={"kind": "cross_section"},
         normalized_y="wage",
         normalized_x=["education"],
         profile={"row_count": 500, "column_count": 3},
-        categorical_vars=set(),
-        y_type="continuous",
-        primary_type="ols_robust",
-        variable_roles={},
     )
     nc = summary["narrative_contract"]
     assert nc["constraints"].get("must_not_interpret_treatment_independently") is not True
@@ -474,8 +393,7 @@ def test_e2e_no_treatment_simple_model():
 
 def test_e2e_categorical_variable_encoding():
     """Categorical variable produces correct coefficient metadata."""
-    summary = build_diagnostic_summary(
-        issue_dicts=[],
+    summary = diagnostic_example(
         model_results=[{
             "model_id": "ols_1",
             "model_type": "ols_robust",
@@ -486,13 +404,10 @@ def test_e2e_categorical_variable_encoding():
                 "C(Q('region'))[T.West]": {"estimate": -0.8, "p_value": 0.15, "std_error": 0.6},
             },
         }],
-        routing={"kind": "cross_section"},
         normalized_y="sales",
         normalized_x=["region"],
         profile={"row_count": 200, "column_count": 3},
         categorical_vars={"region"},
-        y_type="continuous",
-        primary_type="ols_robust",
         variable_roles={
             "region": {"roles": [{"role": "categorical", "status": "confirmed_by_rules"}]},
         },
@@ -514,17 +429,10 @@ def test_e2e_blocker_issue_appears_in_blocker_bucket():
             template_key="perfect_separation",
         ).to_dict(),
     ]
-    summary = build_diagnostic_summary(
+    summary = diagnostic_example(
         issue_dicts=issues,
-        model_results=[],
-        routing={"kind": "cross_section"},
-        normalized_y="y",
-        normalized_x=["x1"],
-        profile={"row_count": 50, "column_count": 3},
-        categorical_vars=set(),
         y_type="binary",
         primary_type="logit",
-        variable_roles={},
     )
     assert len(summary["diagnostics"]["blockers"]) == 1
     assert len(summary["narrative_contract"]["forbidden_claims"]) >= 4

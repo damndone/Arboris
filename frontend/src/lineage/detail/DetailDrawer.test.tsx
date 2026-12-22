@@ -5,37 +5,28 @@
 // distributes assertions across the unit that owns the behavior; this
 // drawer-level file holds composition + integration tests only.
 //
-// ┌─────────────────────────────────────────────┬─────────────────────────────────────────────┐
 // │ V1.4.1 Inspector.test.tsx                   │ V1.5.0 location                             │
-// ├─────────────────────────────────────────────┼─────────────────────────────────────────────┤
 // │ "renders title and eyebrow"                 │ DetailHeader.test "title <h2> carries       │
 // │                                             │ DETAIL_HEADER_TITLE_ID" + "kind label"      │
 // │                                             │ + "breadcrumb shows runId · nodeKey"        │
-// ├─────────────────────────────────────────────┼─────────────────────────────────────────────┤
 // │ "renders About prose for MODEL kind"        │ DetailHeader.test "summary line renders     │
 // │                                             │ when node.summary is set"                   │
-// ├─────────────────────────────────────────────┼─────────────────────────────────────────────┤
 // │ 'renders green "All clear" callout when     │ sectionRegistry.test "ok trust + no DPs →   │
 // │  no review needed and trust ok'             │ only lineage+basic" + this file's           │
 // │                                             │ "ok-trust no DPs → only basic+lineage"      │
 // │                                             │ (no trust banner = "all clear" by absence)  │
-// ├─────────────────────────────────────────────┼─────────────────────────────────────────────┤
 // │ 'renders orange "Review required" when      │ TrustBanner.test "review-required wins"     │
 // │  DPs need review'                           │ + "multi-DP pluralises" + "body uses        │
 // │                                             │ decisionRegistry-derived title"             │
-// ├─────────────────────────────────────────────┼─────────────────────────────────────────────┤
 // │ "renders red trust callout when             │ TrustBanner.test "trust=caution → 'Caution' │
 // │  trust=warning and no DP"                   │ variant" + "trustReason used as body".      │
 // │                                             │ NOTE: V1.5.0 adapter normalises warning →   │
 // │                                             │ review (orange); caution/blocker → caution  │
 // │                                             │ (red). The red callout case is now caution. │
-// ├─────────────────────────────────────────────┼─────────────────────────────────────────────┤
 // │ "calls onClose when close button clicked"   │ DetailHeader.test "close button has         │
 // │                                             │ aria-label=Close and fires onClose"         │
-// ├─────────────────────────────────────────────┼─────────────────────────────────────────────┤
 // │ "has role=dialog and aria-labelledby"       │ This file: "renders role=dialog with        │
 // │                                             │ aria-labelledby pointing at the header h2"  │
-// └─────────────────────────────────────────────┴─────────────────────────────────────────────┘
 //
 // Section-system tests (NEW in V1.5.0, no V1.4.1 equivalent):
 //   - "ok-trust node with no DPs → only basic + lineage sections"
@@ -46,6 +37,7 @@
 //   - "full integration: trust + lineage + basic + decision sections
 //      mount together with realistic content" (T6.10 — this file)
 
+import { expectNoTestId, expectTestId, expectText } from "../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -178,7 +170,7 @@ describe("DetailDrawer", () => {
       collapsed: true,
     });
 
-    expect(screen.getByTestId("node-window-controls")).toBeInTheDocument();
+    expectTestId("node-window-controls");
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
     expect(screen.queryByTestId("basic-info-section")).not.toBeInTheDocument();
     expect(screen.queryByTestId("lineage-chain-section")).not.toBeInTheDocument();
@@ -186,11 +178,11 @@ describe("DetailDrawer", () => {
 
   it("ok-trust node with no DPs → only basic + lineage sections (no trust, no decision)", () => {
     renderDrawer(makeCtx(makeNode()));
-    expect(screen.getByTestId("basic-info-section")).toBeInTheDocument();
-    expect(screen.getByTestId("lineage-chain-section")).toBeInTheDocument();
-    expect(screen.queryByTestId("trust-banner-review-suggested")).toBeNull();
-    expect(screen.queryByTestId("trust-banner-caution")).toBeNull();
-    expect(screen.queryByTestId("decision-section")).toBeNull();
+    expectTestId("basic-info-section");
+    expectTestId("lineage-chain-section");
+    expectNoTestId("trust-banner-review-suggested");
+    expectNoTestId("trust-banner-caution");
+    expectNoTestId("decision-section");
   });
 
   it("node with decisions → all 4 sections render (DoD scenario)", () => {
@@ -198,10 +190,10 @@ describe("DetailDrawer", () => {
     // are still stubs until T6.6/T6.7 flesh them out.
     const node = makeNode({ trust: "review", decisions: [dp()] });
     renderDrawer(makeCtx(node));
-    expect(screen.getByTestId("trust-banner-review-suggested")).toBeInTheDocument();
-    expect(screen.getByTestId("lineage-chain-section")).toBeInTheDocument();
-    expect(screen.getByTestId("basic-info-section")).toBeInTheDocument();
-    expect(screen.getByTestId("decision-section")).toBeInTheDocument();
+    expectTestId("trust-banner-review-suggested");
+    expectTestId("lineage-chain-section");
+    expectTestId("basic-info-section");
+    expectTestId("decision-section");
   });
 
   it("sections render in registry `order` regardless of array position", () => {
@@ -250,7 +242,7 @@ describe("DetailDrawer", () => {
     const ctxNode = makeNode({ id: "ctx-node", title: "From context" });
     const propNode = makeNode({ id: "prop-node", title: "From prop" });
     renderDrawer(makeCtx(ctxNode, "ctx-node"), { node: propNode });
-    expect(screen.getByText("From prop")).toBeInTheDocument();
+    expectText("From prop");
     expect(screen.queryByText("From context")).toBeNull();
   });
 
@@ -280,16 +272,14 @@ describe("DetailDrawer", () => {
 
     // Header chrome
     expect(document.getElementById("detail-drawer-title")).not.toBeNull();
-    expect(screen.getByText("Primary OLS")).toBeInTheDocument();
-    expect(screen.getByText(/OLS · HC1 · n=10/)).toBeInTheDocument();
+    expectText("Primary OLS");
+    expectText(/OLS · HC1 · n=10/);
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
     // Trust banner — review-required wins over trust=review (TrustBanner contract)
-    expect(
-      screen.getByTestId("trust-banner-review-required"),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/1 choice needs confirmation/i)).toBeInTheDocument();
+    expectTestId("trust-banner-review-required");
+    expectText(/1 choice needs confirmation/i);
     // Lineage chain (heading)
-    expect(screen.getByText("Lineage path")).toBeInTheDocument();
+    expectText("Lineage path");
     // Basic info K/V (3 rows)
     expect(screen.getByTestId("basic-info-kind").textContent).toBe("model");
     expect(screen.getByTestId("basic-info-stage").textContent).toBe("Model");
@@ -297,7 +287,7 @@ describe("DetailDrawer", () => {
       new Date("2026-05-22T00:00:00Z").toLocaleString(),
     );
     // Decision section heading with count
-    expect(screen.getByText("Decisions (2)")).toBeInTheDocument();
+    expectText("Decisions (2)");
   });
 
   it("T7 renders a tab for each open node and marks the active tab", () => {
@@ -308,7 +298,7 @@ describe("DetailDrawer", () => {
     ];
     renderDrawer(makeTabbedCtx(nodes, "model"));
 
-    expect(screen.getByTestId("detail-drawer-tabs")).toBeInTheDocument();
+    expectTestId("detail-drawer-tabs");
     expect(screen.getByRole("tab", { name: "Raw" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Model" })).toHaveAttribute(
       "aria-current",

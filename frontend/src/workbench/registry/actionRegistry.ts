@@ -85,7 +85,6 @@ export interface ActionEntry extends RegistryEntry<ActionContext> {
 export type ActionSurface =
   | "graph-context-menu"
   | "drawer-header-menu"
-  | "topbar"
   | "shortcut"
   | "command-palette";
 
@@ -206,21 +205,6 @@ export const actionRegistry: ActionEntry[] = [
     invoke: () => {
       /* placeholder — manual flag toggle is backlog W (roadmap §3.5) */
     },
-  },
-  // Topbar action slots (plan §15). v1.6.6 ③: `rerun` is now live and
-  // routes to the same node rerun flow as `rerunFromNode` (open the node's
-  // detail → editable OperationSection → POST /runs/<id>/rerun, forking a
-  // child). Report navigation is intentionally not duplicated here; the
-  // adjacent Report tab is the single entry point.
-  {
-    id: "rerun",
-    order: 110,
-    label: "Rerun",
-    surfaces: ["topbar"],
-    shouldRender: () => true,
-    // Live: opens the (selected/first) node's detail whose OperationSection
-    // submits POST /runs/<id>/rerun — same mechanism as rerunFromNode.
-    invoke: (ctx) => ctx.dispatch.openDetail(ctx.node.nodeKey),
   },
 ];
 

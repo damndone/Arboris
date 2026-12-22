@@ -28,6 +28,30 @@ DECLARATIONS = data_operation_declarations()
 IDS = [declaration.operation for declaration in DECLARATIONS]
 
 
+def test_each_schema_owns_its_mutable_fields_and_all_declared_types_agree():
+    seen = set()
+
+    def check(value):
+        if isinstance(value, (list, dict)):
+            assert id(value) not in seen, "Generate a fresh schema for each field, including nested items."
+            seen.add(id(value))
+            for child in value.values() if isinstance(value, dict) else value:
+                check(child)
+
+    for declaration in DECLARATIONS:
+        schemas = declaration.field_schemas
+        check(schemas)
+        assert schemas.keys() == declaration.fields.keys()
+        for name, schema in schemas.items():
+            kind = schema["type"]
+            if isinstance(kind, list):
+                assert name not in declaration.field_types
+            else:
+                assert declaration.field_types[name] == ("list" if kind == "array" else kind)
+        for name, choices in declaration.field_enums.items():
+            assert choices == tuple(schemas[name]["enum"])
+
+
 def test_every_data_operation_is_declared() -> None:
     assert set(IDS) == {
         "aggregate", "append", "dedupe", "fill_missing", "lag", "merge", "recode",
@@ -184,9 +208,12 @@ def test_every_operation_offered_to_the_agent_directly_can_execute() -> None:
     assert "operation.multi_step" in offered
     for operation_id in offered:
         assert registry.require(operation_id).executor_key in dedicated, operation_id
-    assert set(registry.proposal_tool_schema()["properties"]["operation_id"]["enum"]) == set(
-        registry.natural_language_operation_ids()
-    )
+    generic = set(registry.proposal_tool_schema()["properties"]["operation_id"]["enum"])
+    exports = {"export.dataset", "export.analysis_script"}
+    assert generic == set(offered)
+    assert generic.isdisjoint(exports)
+    assert set(registry.natural_language_operation_ids()) == generic | exports
+    assert set(registry.chain_tool_operation_ids()) == generic | exports
 
 
 def test_natural_language_steps_are_composable_in_a_plan() -> None:

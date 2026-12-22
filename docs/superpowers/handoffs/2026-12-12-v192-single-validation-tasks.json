@@ -1,0 +1,146 @@
+{
+ "handoff_id": "2026-12-12-v192-single-validation",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-single-validation.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "V1",
+   "lane": "V1",
+   "priority": "P0",
+   "title": "Reuse ordered grouped sums, projection, entity clusters and period row selection across panel estimators without numerical drift",
+   "allowed_paths": [
+    "backend/workbench/engine/cs_attgt.py",
+    "backend/workbench/engine/cs_inference.py",
+    "backend/workbench/engine/dcdh_estimator.py",
+    "backend/workbench/engine/honest_did_adapter.py",
+    "backend/workbench/engine/sa_attgt.py",
+    "backend/workbench/native_kernels.py",
+    "native/kernels/src/group_rows.rs",
+    "native/kernels/src/lib.rs",
+    "tests/test_v192_data_native_did_rows.py",
+    "tests/test_v192_data_native_group_rows.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 936ed64a HEAD -- backend/workbench/engine/cs_attgt.py backend/workbench/engine/cs_inference.py backend/workbench/engine/dcdh_estimator.py backend/workbench/engine/honest_did_adapter.py backend/workbench/engine/sa_attgt.py backend/workbench/native_kernels.py native/kernels/src/group_rows.rs native/kernels/src/lib.rs tests/test_v192_data_native_did_rows.py tests/test_v192_data_native_group_rows.py && test -s backend/workbench/engine/cs_attgt.py"
+    }
+   ]
+  },
+  {
+   "id": "V2",
+   "lane": "V2",
+   "priority": "P0",
+   "title": "Validate unchanged tools once and revalidate repaired inputs without weakening schema checks",
+   "allowed_paths": [
+    "backend/workbench/agent/tools.py",
+    "tests/test_agent_tool_schema_cache.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 936ed64a HEAD -- backend/workbench/agent/tools.py tests/test_agent_tool_schema_cache.py && test -s backend/workbench/agent/tools.py"
+    }
+   ]
+  },
+  {
+   "id": "V3",
+   "lane": "V3",
+   "priority": "P0",
+   "title": "Remove duplicate copying when building executable and model tool declarations while preserving schema ownership",
+   "allowed_paths": [
+    "backend/workbench/agent/operation_request_refs.py",
+    "backend/workbench/agent/toolsets.py",
+    "backend/workbench/agent/operations.py",
+    "tests/test_orchestrator_module_boundaries.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 936ed64a HEAD -- backend/workbench/agent/operation_request_refs.py backend/workbench/agent/toolsets.py backend/workbench/agent/operations.py tests/test_orchestrator_module_boundaries.py && test -s backend/workbench/agent/operation_request_refs.py"
+    }
+   ]
+  },
+  {
+   "id": "V4",
+   "lane": "V4",
+   "priority": "P0",
+   "title": "Track native activation, validation passes, unchanged declarations and outstanding gates",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-single-validation.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-single-validation.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "V1": {
+   "status": "done",
+   "commits": [
+    "ed5937ad"
+   ]
+  },
+  "V2": {
+   "status": "done",
+   "commits": [
+    "0816d5b0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_tool_schema_cache.py",
+     "reason": "Verify a single admission scan for each distinct normalized input, including invalid wrapped values"
+    }
+   ]
+  },
+  "V3": {
+   "status": "done",
+   "commits": [
+    "522d413f"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_orchestrator_module_boundaries.py",
+     "reason": "Verify fresh schema ownership and isolation of borrowed envelopes"
+    }
+   ]
+  },
+  "V4": {
+   "status": "done",
+   "commits": [
+    "db1bff26"
+   ]
+  }
+ },
+ "baseline": "936ed64a02ae91c3b1726c33cedfa6a857f4fa94"
+}

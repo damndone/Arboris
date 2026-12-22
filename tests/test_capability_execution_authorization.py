@@ -72,6 +72,14 @@ def _authorization(
     )
 
 
+def _transition(store, authorization, transition_id, expected, target, epoch, digest, metadata):
+    return store.transition(
+        authorization.authorization_id, transition_id=transition_id, idempotency_key=authorization.idempotency_key,
+        expected_status=expected, target_status=target, owner_id="executor_a", lease_epoch=epoch,
+        prior_receipt_digest=digest, metadata=metadata,
+    )
+
+
 def test_authorization_is_immutable_and_binds_the_exact_payload() -> None:
     now = datetime(2026, 7, 26, tzinfo=timezone.utc)
     original = _authorization(now=now)
@@ -225,6 +233,28 @@ def test_claim_is_atomic_idempotent_and_binds_freshness(tmp_path: Path) -> None:
     assert second_store.read(authorization.authorization_id).status == "invalidated"
 
 
+def _issued_execution(tmp_path):
+    now = datetime(2026, 7, 26, tzinfo=timezone.utc)
+    store = OptionExecutionAuthorizationStore(tmp_path, clock=_clock(now))
+    authorization = _authorization(now=now)
+    authorization = with_operation_approval(tmp_path, authorization)
+    store.issue(authorization)
+    return store, authorization
+
+
+def _claimed_execution(tmp_path):
+    store, authorization = _issued_execution(tmp_path)
+    claimed = store.claim(
+        authorization.authorization_id,
+        idempotency_key=authorization.idempotency_key,
+        current_binding_ref=authorization.capability_resolution_binding_ref,
+        current_freshness_cursor_ref=authorization.freshness_cursor_ref,
+        owner_id="executor_a",
+        lease_seconds=30,
+    )
+    return store, authorization, claimed
+
+
 @pytest.mark.parametrize(
     ("binding", "freshness", "expected"),
     [
@@ -235,11 +265,7 @@ def test_claim_is_atomic_idempotent_and_binds_freshness(tmp_path: Path) -> None:
 def test_claim_rejects_stale_binding_without_claiming(
     tmp_path: Path, binding: str, freshness: str, expected: str
 ) -> None:
-    now = datetime(2026, 7, 26, tzinfo=timezone.utc)
-    store = OptionExecutionAuthorizationStore(tmp_path, clock=_clock(now))
-    authorization = _authorization(now=now)
-    authorization = with_operation_approval(tmp_path, authorization)
-    store.issue(authorization)
+    store, authorization = _issued_execution(tmp_path)
 
     with pytest.raises(ExecutionAuthorizationRejected, match=expected):
         store.claim(
@@ -283,43 +309,19 @@ def test_expiry_is_rejected_and_never_creates_a_claim(tmp_path: Path) -> None:
 def test_claim_records_a_receipt_digest_and_post_claim_transitions_are_idempotent(
     tmp_path: Path,
 ) -> None:
-    now = datetime(2026, 7, 26, tzinfo=timezone.utc)
-    store = OptionExecutionAuthorizationStore(tmp_path, clock=_clock(now))
-    authorization = _authorization(now=now)
-    authorization = with_operation_approval(tmp_path, authorization)
-    store.issue(authorization)
-    claimed = store.claim(
-        authorization.authorization_id,
-        idempotency_key=authorization.idempotency_key,
-        current_binding_ref=authorization.capability_resolution_binding_ref,
-        current_freshness_cursor_ref=authorization.freshness_cursor_ref,
-        owner_id="executor_a",
-        lease_seconds=30,
-    )
+    store, authorization, claimed = _claimed_execution(tmp_path)
 
-    reserved = store.transition(
-        authorization.authorization_id,
-        transition_id="transition_reserve_1",
-        idempotency_key=authorization.idempotency_key,
-        expected_status="claimed",
-        target_status="dispatch_reserved",
-        owner_id="executor_a",
-        lease_epoch=claimed.lease_epoch,
-        prior_receipt_digest=claimed.receipt_digest,
+    reserved = _transition(store, authorization, "transition_reserve_1",
+        expected="claimed", target="dispatch_reserved", epoch=claimed.lease_epoch,
+        digest=claimed.receipt_digest,
         metadata={
             "reservation_id": "reservation_1",
             "reservation_digest": "a" * 64,
         },
     )
-    repeated = store.transition(
-        authorization.authorization_id,
-        transition_id="transition_reserve_1",
-        idempotency_key=authorization.idempotency_key,
-        expected_status="claimed",
-        target_status="dispatch_reserved",
-        owner_id="executor_a",
-        lease_epoch=claimed.lease_epoch,
-        prior_receipt_digest=claimed.receipt_digest,
+    repeated = _transition(store, authorization, "transition_reserve_1",
+        expected="claimed", target="dispatch_reserved", epoch=claimed.lease_epoch,
+        digest=claimed.receipt_digest,
         metadata={
             "reservation_id": "reservation_1",
             "reservation_digest": "a" * 64,
@@ -339,56 +341,23 @@ def test_claim_records_a_receipt_digest_and_post_claim_transitions_are_idempoten
 def test_transition_binds_prior_receipt_lease_and_transition_payload(
     tmp_path: Path,
 ) -> None:
-    now = datetime(2026, 7, 26, tzinfo=timezone.utc)
-    store = OptionExecutionAuthorizationStore(tmp_path, clock=_clock(now))
-    authorization = _authorization(now=now)
-    authorization = with_operation_approval(tmp_path, authorization)
-    store.issue(authorization)
-    claimed = store.claim(
-        authorization.authorization_id,
-        idempotency_key=authorization.idempotency_key,
-        current_binding_ref=authorization.capability_resolution_binding_ref,
-        current_freshness_cursor_ref=authorization.freshness_cursor_ref,
-        owner_id="executor_a",
-        lease_seconds=30,
-    )
+    store, authorization, claimed = _claimed_execution(tmp_path)
 
     with pytest.raises(ExecutionAuthorizationTransitionError, match="prior receipt"):
-        store.transition(
-            authorization.authorization_id,
-            transition_id="transition_bad_prior",
-            idempotency_key=authorization.idempotency_key,
-            expected_status="claimed",
-            target_status="dispatch_reserved",
-            owner_id="executor_a",
-            lease_epoch=claimed.lease_epoch,
-            prior_receipt_digest="b" * 64,
+        _transition(store, authorization, "transition_bad_prior",
+            expected="claimed", target="dispatch_reserved", epoch=claimed.lease_epoch, digest="b" * 64,
             metadata={"reservation_id": "reservation_1"},
         )
 
     with pytest.raises(ExecutionAuthorizationTransitionError, match="lease epoch"):
-        store.transition(
-            authorization.authorization_id,
-            transition_id="transition_bad_lease",
-            idempotency_key=authorization.idempotency_key,
-            expected_status="claimed",
-            target_status="dispatch_reserved",
-            owner_id="executor_a",
-            lease_epoch=2,
-            prior_receipt_digest=claimed.receipt_digest,
+        _transition(store, authorization, "transition_bad_lease",
+            expected="claimed", target="dispatch_reserved", epoch=2, digest=claimed.receipt_digest,
             metadata={"reservation_id": "reservation_1"},
         )
 
     with pytest.raises(ExecutionAuthorizationTransitionError, match="transition"):
-        store.transition(
-            authorization.authorization_id,
-            transition_id="transition_bad_target",
-            idempotency_key=authorization.idempotency_key,
-            expected_status="claimed",
-            target_status="consumed",
-            owner_id="executor_a",
-            lease_epoch=claimed.lease_epoch,
-            prior_receipt_digest=claimed.receipt_digest,
+        _transition(store, authorization, "transition_bad_target",
+            expected="claimed", target="consumed", epoch=claimed.lease_epoch, digest=claimed.receipt_digest,
             metadata={},
         )
 
@@ -396,119 +365,47 @@ def test_transition_binds_prior_receipt_lease_and_transition_payload(
 def test_transition_rejects_replay_with_changed_metadata_and_terminal_reuse(
     tmp_path: Path,
 ) -> None:
-    now = datetime(2026, 7, 26, tzinfo=timezone.utc)
-    store = OptionExecutionAuthorizationStore(tmp_path, clock=_clock(now))
-    authorization = _authorization(now=now)
-    authorization = with_operation_approval(tmp_path, authorization)
-    store.issue(authorization)
-    claimed = store.claim(
-        authorization.authorization_id,
-        idempotency_key=authorization.idempotency_key,
-        current_binding_ref=authorization.capability_resolution_binding_ref,
-        current_freshness_cursor_ref=authorization.freshness_cursor_ref,
-        owner_id="executor_a",
-        lease_seconds=30,
-    )
-    store.transition(
-        authorization.authorization_id,
-        transition_id="transition_reserve_2",
-        idempotency_key=authorization.idempotency_key,
-        expected_status="claimed",
-        target_status="dispatch_reserved",
-        owner_id="executor_a",
-        lease_epoch=claimed.lease_epoch,
-        prior_receipt_digest=claimed.receipt_digest,
-        metadata={"reservation_id": "reservation_2"},
+    store, authorization, claimed = _claimed_execution(tmp_path)
+    _transition(store, authorization, "transition_reserve_2",
+        expected="claimed", target="dispatch_reserved", epoch=claimed.lease_epoch,
+        digest=claimed.receipt_digest, metadata={"reservation_id": "reservation_2"},
     )
 
     with pytest.raises(ExecutionAuthorizationReplay, match="transition"):
-        store.transition(
-            authorization.authorization_id,
-            transition_id="transition_reserve_2",
-            idempotency_key=authorization.idempotency_key,
-            expected_status="claimed",
-            target_status="dispatch_reserved",
-            owner_id="executor_a",
-            lease_epoch=claimed.lease_epoch,
-            prior_receipt_digest=claimed.receipt_digest,
-            metadata={"reservation_id": "reservation_other"},
+        _transition(store, authorization, "transition_reserve_2",
+            expected="claimed", target="dispatch_reserved", epoch=claimed.lease_epoch,
+            digest=claimed.receipt_digest, metadata={"reservation_id": "reservation_other"},
         )
 
     current = store.read(authorization.authorization_id)
     with pytest.raises(ExecutionAuthorizationTransitionError, match="transition"):
-        store.transition(
-            authorization.authorization_id,
-            transition_id="transition_illegal_after_reservation",
-            idempotency_key=authorization.idempotency_key,
-            expected_status="dispatch_reserved",
-            target_status="consumed",
-            owner_id="executor_a",
-            lease_epoch=current.lease_epoch,
-            prior_receipt_digest=current.receipt_digest,
-            metadata={},
+        _transition(store, authorization, "transition_illegal_after_reservation",
+            expected="dispatch_reserved", target="consumed", epoch=current.lease_epoch,
+            digest=current.receipt_digest, metadata={},
         )
 
 
 def test_running_may_be_consumed_once_and_unknown_is_terminal_for_this_slice(
     tmp_path: Path,
 ) -> None:
-    now = datetime(2026, 7, 26, tzinfo=timezone.utc)
-    store = OptionExecutionAuthorizationStore(tmp_path, clock=_clock(now))
-    authorization = _authorization(now=now)
-    authorization = with_operation_approval(tmp_path, authorization)
-    store.issue(authorization)
-    claimed = store.claim(
-        authorization.authorization_id,
-        idempotency_key=authorization.idempotency_key,
-        current_binding_ref=authorization.capability_resolution_binding_ref,
-        current_freshness_cursor_ref=authorization.freshness_cursor_ref,
-        owner_id="executor_a",
-        lease_seconds=30,
+    store, authorization, claimed = _claimed_execution(tmp_path)
+    reserved = _transition(store, authorization, "transition_reserve_3",
+        expected="claimed", target="dispatch_reserved", epoch=claimed.lease_epoch,
+        digest=claimed.receipt_digest, metadata={"reservation_id": "reservation_3"},
     )
-    reserved = store.transition(
-        authorization.authorization_id,
-        transition_id="transition_reserve_3",
-        idempotency_key=authorization.idempotency_key,
-        expected_status="claimed",
-        target_status="dispatch_reserved",
-        owner_id="executor_a",
-        lease_epoch=claimed.lease_epoch,
-        prior_receipt_digest=claimed.receipt_digest,
-        metadata={"reservation_id": "reservation_3"},
-    )
-    running = store.transition(
-        authorization.authorization_id,
-        transition_id="transition_running_3",
-        idempotency_key=authorization.idempotency_key,
-        expected_status="dispatch_reserved",
-        target_status="running",
-        owner_id="executor_a",
-        lease_epoch=reserved.lease_epoch,
-        prior_receipt_digest=reserved.receipt_digest,
+    running = _transition(store, authorization, "transition_running_3",
+        expected="dispatch_reserved", target="running", epoch=reserved.lease_epoch,
+        digest=reserved.receipt_digest,
         metadata={"reservation_id": "reservation_3", "attempt_id": "attempt_3"},
     )
-    consumed = store.transition(
-        authorization.authorization_id,
-        transition_id="transition_consumed_3",
-        idempotency_key=authorization.idempotency_key,
-        expected_status="running",
-        target_status="consumed",
-        owner_id="executor_a",
-        lease_epoch=running.lease_epoch,
-        prior_receipt_digest=running.receipt_digest,
+    consumed = _transition(store, authorization, "transition_consumed_3",
+        expected="running", target="consumed", epoch=running.lease_epoch, digest=running.receipt_digest,
         metadata={"reservation_id": "reservation_3"},
     )
 
     assert consumed.status == "consumed"
     with pytest.raises(ExecutionAuthorizationTransitionError, match="transition"):
-        store.transition(
-            authorization.authorization_id,
-            transition_id="transition_after_consumed",
-            idempotency_key=authorization.idempotency_key,
-            expected_status="consumed",
-            target_status="running",
-            owner_id="executor_a",
-            lease_epoch=consumed.lease_epoch,
-            prior_receipt_digest=consumed.receipt_digest,
-            metadata={},
+        _transition(store, authorization, "transition_after_consumed",
+            expected="consumed", target="running", epoch=consumed.lease_epoch,
+            digest=consumed.receipt_digest, metadata={},
         )

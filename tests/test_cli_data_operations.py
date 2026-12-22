@@ -63,6 +63,60 @@ def test_new_registered_declaration_automatically_reaches_cli_help(monkeypatch):
     assert "--columns" in invoke("data", "future_data", "--help").output
 
 
+def test_manual_preview_and_confirm_do_not_import_agent_runtime(tmp_path):
+    target = source(tmp_path)
+    code = """
+import sys,json
+from typer.testing import CliRunner
+from workbench.cli import app
+def invoke(args):
+    result = CliRunner().invoke(app, args)
+    if result.exception:
+        raise result.exception
+    return json.loads(result.stdout)
+args = json.loads(sys.argv[1])
+preview = invoke(args)
+request = ["data", "confirm", args[2], "--request-id", preview["request_id"], "--preview-id",
+           preview["preview_id"], "--fingerprint", preview["fingerprint"]]
+result = invoke(request)
+assert result["status"] == "completed" and invoke(request) == result
+modules = sorted(k.removeprefix("workbench.agent.") for k in sys.modules if k.startswith("workbench.agent."))
+print(json.dumps(modules))
+"""
+    args = args_for("subset", target, {"columns": ["x"]})
+    result = subprocess.run([sys.executable, "-B", "-c", code, json.dumps(args)], cwd=REPO,
+        env={**os.environ, "PYTHONPATH": str(REPO / "backend"), **WIDE}, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    loaded = json.loads(result.stdout)
+    runtime = {"model", "core", "orchestrator", "orchestration_tools", "tools", "context_compiler",
+               "completion", "plan_preflight", "operation_outcome"}
+    assert not runtime.intersection(loaded), "Use the shared Workbench operation service for manual confirmation"
+
+
+def test_manual_confirmation_reconciles_a_missing_terminal_ledger_entry(tmp_path, monkeypatch):
+    from workbench import analysis_ledger
+    target = source(tmp_path)
+    preview = json.loads(invoke(*args_for("subset", target, {"columns": ["x"]})).stdout)
+    with monkeypatch.context() as context:
+        def power_cut(*args, **kwargs):
+            raise OSError("lost ledger writer")
+        context.setattr(analysis_ledger, "record", power_cut)
+        interrupted = confirm(target[0], preview)
+        assert interrupted.exit_code != 0
+    records = target[0] / "workbench/operation-records"
+
+    def log_bytes():
+        return {p.name: p.read_bytes() for p in records.glob("*.jsonl")}
+
+    before = log_bytes()
+    assert before and not analysis_ledger.read(target[0])
+    completed = json.loads(confirm(target[0], preview).stdout)
+    assert completed["status"] == "completed"
+    assert json.loads(confirm(target[0], preview).stdout) == completed
+    [entry] = analysis_ledger.read(target[0])
+    assert entry["record_id"] == completed["operation_record_id"] and before == log_bytes()
+
+
 def test_subset_preview_confirm_replay_and_true_cli_provenance(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("CLI data operation cannot contact a provider")

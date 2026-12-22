@@ -11,6 +11,32 @@ from workbench.lineage.run_inputs import write_run_inputs
 from workbench.reporting import render_html_report
 
 
+def test_report_publication_retains_original_and_recognizes_only_matching_legacy_bytes(tmp_path):
+    from workbench.artifacts import write_json
+    from workbench.services.server_run_artifacts import read_report_preview
+
+    fixture(tmp_path)
+    run = tmp_path / "runs/r"
+    index = run / "artifacts_index.json"
+    first = render_html_report({"title": "Original"}, run)
+    original = first.read_bytes()
+    last = render_html_report({"title": "Other"}, run, artifact_id="composed", inputs=["fit"])
+    current = last.read_bytes()
+    assert current != original and first.read_bytes() == original
+    assert render_html_report({"title": "Other"}, run, artifact_id="composed", inputs=["fit"]) == last
+    records = json.loads(index.read_bytes())
+    a, b = [r for r in records["artifacts"] if r["step"] == "reporting"]
+    assert read_report_preview(run, a) == original and read_report_preview(run, b) == current
+
+    b["path"] = a["path"]
+    first.write_bytes(current)
+    write_json(index, records)
+    assert read_report_preview(run, a) is None and read_report_preview(run, b) == current
+    a["sha256"] = b["sha256"]
+    write_json(index, records)
+    assert read_report_preview(run, a) is None and read_report_preview(run, b) is None
+
+
 def test_real_html_report_is_checked_through_its_registered_sources(tmp_path):
     contract, evidence = fixture(tmp_path)
     run = tmp_path / 'runs/r'
@@ -183,8 +209,9 @@ def test_recovery_reports_newly_verified_delivery_without_reusing_partial_text(t
         resumed, fresh, repo = setup(tmp_path, adapter, create=False)
         resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
         answer = await resumed.resume(record.turn_id)
-        assert answer.startswith('Required delivery evidence is now verified')
-        assert 'Partially complete' not in answer
+        from tests.agent_reply_view import latest_reply_view
+        assert answer.startswith('The estimates are recorded.') and 'Partially complete' not in answer
+        assert latest_reply_view(repo, 'session-a')['status'] == 'verified'
         last = [entry for entry in repo.get_branch('session-a') if entry.entry_type == 'message'][-1]
         assert last.payload['completion_check']['status'] == 'requirements_met'
         assert not adapter.requests and fresh.get(record.turn_id).steps_used == 1

@@ -13,6 +13,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from .contracts.common.field_semantics import CONFIDENCE, level_schema
+
 
 @dataclass(frozen=True)
 class TestParameter:
@@ -20,6 +22,8 @@ class TestParameter:
     field_type: str
     schema: Mapping[str, Any]
     column_role: str | None = None
+    automatic_argument: str | None = None
+    named_only: bool = False
 
 
 DEFAULT_TEST_PARAMETERS = {
@@ -54,45 +58,14 @@ PROPORTION_PARAMETERS = {
         "The two group values in order: estimates are first minus (or over) second. Default: sorted order.",
         "list", {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": ["string", "number", "boolean"]}}),
     "confidence_level": TestParameter(
-        "Interval confidence level, default 0.95.", "number", {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}),
+        "Interval confidence level, default 0.95.", "number",
+        {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, **level_schema(CONFIDENCE)}),
 }
 
 
 @dataclass(frozen=True)
 class StatisticalTestRequest:
     parameters: Mapping[str, TestParameter]
-
-    @property
-    def fields(self):
-        return {
-            "analysis_columns": (
-                "Explicit source columns for this named statistical family; "
-                "columns are never inferred or silently dropped."
-            ),
-            **{name: parameter.description for name, parameter in self.parameters.items()},
-            "by_group": (
-                "Optional grouping column: the test runs separately within each group "
-                "(a missing value is a group of its own; at most 50 groups), and each "
-                "test's p-values are also adjusted across groups (Holm and "
-                "Benjamini-Hochberg). Groups side by side are not a test of a difference."
-            ),
-        }
-
-    @property
-    def field_types(self):
-        return {
-            "analysis_columns": "list",
-            **{name: parameter.field_type for name, parameter in self.parameters.items()},
-            "by_group": "string",
-        }
-
-    @property
-    def field_schemas(self):
-        # Existing fields keep their original semantic checks and error text.
-        return {
-            name: deepcopy(dict(parameter.schema)) for name, parameter in self.parameters.items()
-            if name not in DEFAULT_TEST_PARAMETERS
-        }
 
     @property
     def option_schemas(self):
@@ -105,70 +78,6 @@ class StatisticalTestRequest:
                 continue
             if not Draft202012Validator(parameter.schema).is_valid(values[name]):
                 raise ValueError(f"{operation_id} {name} does not match its declared {parameter.field_type}")
-
-    def validate_named_spec(self, operation_id, spec):
-        by_group = spec.get("by_group")
-        if by_group is not None:
-            if not isinstance(by_group, str) or not by_group.strip():
-                raise ValueError(f"{operation_id} by_group must name one column")
-            if by_group in (spec.get("analysis_columns") or []):
-                raise ValueError(
-                    f"{operation_id} by_group cannot also be an analysis column"
-                )
-        analysis_columns = spec.get("analysis_columns")
-        if not isinstance(analysis_columns, list) or not analysis_columns:
-            raise ValueError(
-                f"{operation_id} requires a non-empty analysis_columns list"
-            )
-        if any(not isinstance(column, str) or not column for column in analysis_columns):
-            raise ValueError(
-                f"{operation_id} analysis_columns must contain non-empty strings"
-            )
-        if len(set(analysis_columns)) != len(analysis_columns):
-            raise ValueError(
-                f"{operation_id} analysis_columns must not contain duplicates"
-            )
-        reference_means = spec.get("reference_means")
-        if reference_means is not None:
-            if not isinstance(reference_means, Mapping):
-                raise ValueError(
-                    f"{operation_id} reference_means must be an object"
-                )
-            if any(
-                not isinstance(value, (int, float))
-                or isinstance(value, bool)
-                or not math.isfinite(float(value))
-                for value in reference_means.values()
-            ):
-                raise ValueError(
-                    f"{operation_id} reference_means values must be finite numbers"
-                )
-        paired_columns = spec.get("paired_columns")
-        if paired_columns is not None:
-            if not isinstance(paired_columns, list):
-                raise ValueError(
-                    f"{operation_id} paired_columns must be a list"
-                )
-            for pair in paired_columns:
-                if (
-                    not isinstance(pair, list)
-                    or len(pair) != 2
-                    or any(not isinstance(column, str) or not column for column in pair)
-                    or pair[0] == pair[1]
-                ):
-                    raise ValueError(
-                        f"{operation_id} paired_columns must contain distinct two-column lists"
-                    )
-
-        self._validate_new_parameters(operation_id, spec)
-
-    def referenced_columns(self, spec):
-        columns = {str(item) for item in spec.get("analysis_columns", []) or []}
-        if isinstance(spec.get("by_group"), str) and spec["by_group"]:
-            columns.add(spec["by_group"])
-        for name, parameter in self.parameters.items():
-            columns.update(self._parameter_columns(parameter, spec.get(name)))
-        return columns
 
     @staticmethod
     def _parameter_columns(parameter, value):
@@ -185,9 +94,14 @@ class StatisticalTestRequest:
             return set(value or [])
         return set()
 
+    def role_columns(self, options):
+        return [column for name, parameter in self.parameters.items()
+                for column in sorted(self._parameter_columns(parameter, options.get(name)))]
+
     def kernel_arguments(self, values, *, named):
         arguments = {
-            name: values.get(name) for name in self.parameters
+            (name if named else parameter.automatic_argument or name): values.get(name)
+            for name, parameter in self.parameters.items()
             if name in values or name in DEFAULT_TEST_PARAMETERS
         }
         if named:

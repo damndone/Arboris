@@ -10,6 +10,8 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import assert_status
+from tests.workflow_fixtures import dependent_step, workflow_step
 from tests.test_data_column_cast import _source_project
 from workbench.agent.operations import OperationRegistry
 from workbench.agent.workflow_capability_registry import workflow_capability_registry
@@ -386,13 +388,13 @@ def test_hourly_preview_refuses_a_specification_with_insufficient_search_budget(
     response = TestClient(app).post("/operations/run", params={"project_root": str(root)}, json={
         "mode": "preview", "request_id": "hourly-budget",
         "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
-        "steps": [{"step_id": "native", "operation_id": operation_id, "spec": {
+        "steps": [workflow_step("native", operation_id, {
             "input_mode": "frame", "column_bindings": bindings,
             "options": {"seasonal_period": 24, "ar_order": 2, "seasonal_ar_order": 1,
                         "seasonal_differences": 0, "forecast_periods": 4},
-        }}],
+        })],
     })
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     assert "budget" in response.json()["error"]["message"]
     assert not (root / "workbench" / "proposals").exists()
 
@@ -425,11 +427,11 @@ def test_manual_preview_checks_rows_on_the_selected_frame(tmp_path, operation_id
     response = TestClient(app).post("/operations/run", params={"project_root": str(root)}, json={
         "mode": "preview", "request_id": "native-size-check",
         "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
-        "steps": [{"step_id": "native", "operation_id": operation_id, "spec": {
+        "steps": [workflow_step("native", operation_id, {
             "input_mode": "frame", "column_bindings": bindings, "options": {**options, **override},
-        }}],
+        })],
     })
-    assert response.status_code == 422, response.text
+    assert_status(response, 422)
     error = response.json()["error"]
     assert error["code"] == "OPERATION_INVALID"
     assert operation_id in error["message"] and message in error["message"]
@@ -445,22 +447,22 @@ def test_manual_preview_defers_row_bounds_for_an_unmaterialized_dataset(tmp_path
     monkeypatch.setattr("workbench.agent.workflow_capability_adapters.compute_native_research", no_compute)
     root, run_id, source_id = _source_project(tmp_path, pd.DataFrame({"t": [1, 2], "a": [.01, .02], "b": [.03, .04]}))
     steps = [
-        {"step_id": "reshape", "operation_id": "data.reshape", "spec": {
+        workflow_step("reshape", "data.reshape", {
             "direction": "wide_to_long", "id_columns": ["t"], "value_columns": ["a", "b"],
             "var_name": "asset", "value_name": "ret",
-        }},
-        {"step_id": "index", "operation_id": "data.row_index", "depends_on": ["reshape"], "spec": {"output": "period"}},
-        {"step_id": "risk", "operation_id": "quant.rolling_risk", "depends_on": ["index"], "spec": {
+        }),
+        dependent_step("index", "data.row_index", ["reshape"], {"output": "period"}),
+        dependent_step("risk", "quant.rolling_risk", ["index"], {
             "input_mode": "frame", "column_bindings": {"time_col": "period", "return_columns": ["ret"]},
             "options": {"window": 3},
-        }},
+        }),
     ]
     response = TestClient(app).post("/operations/run", params={"project_root": str(root)}, json={
         "mode": "preview", "request_id": "native-produced-size",
         "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
         "steps": steps,
     })
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     preview = response.json()
     assert preview["status"] == "awaiting_confirmation"
     assert any("after it is produced" in note for note in preview["risks"])
@@ -525,16 +527,15 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
     body = {
         "mode": "preview", "request_id": "native-product-path",
         "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
-        "steps": [{"step_id": "analyze", "operation_id": operation_id,
-                   "spec": spec}],
+        "steps": [workflow_step("analyze", operation_id, spec)],
     }
     response = client.post("/operations/run", params=params, json=body)
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     preview = response.json()
     assert preview["status"] == "awaiting_confirmation"
     confirm = {"mode": "confirm", **{key: preview[key] for key in ("request_id", "preview_id", "fingerprint")}}
     response = client.post("/operations/run", params=params, json=confirm)
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     outcome = response.json()
     assert outcome["status"] == "completed", outcome
     step = outcome["steps"][0]
@@ -544,7 +545,7 @@ def test_manual_confirmation_publishes_an_exact_download_and_agent_readable_line
     assert graph.nodes[node_id].parent_stage_id == "stage:source"
     assert any(edge.source_id == "stage:source" and edge.target_id == node_id for edge in graph.edges.values())
     downloaded = client.get(f"/runs/{run_id}/artifacts/{artifact_id}", params=params)
-    assert downloaded.status_code == 200, downloaded.text
+    assert_status(downloaded, 200)
     saved = downloaded.json()
     assert saved["source"]["sha256"] == source_sha
     assert saved["source"]["operation_id"] == operation_id
@@ -865,7 +866,7 @@ def test_offline_agent_executes_the_same_native_operation_and_only_receives_aggr
                         "target": {"run_id": run_id, "node_ref": node_id, "artifact_id": source_id},
                         "preconditions": {key: context[key] for key in (
                             "context_version", "context_fingerprint", "active_head_run_id", "owner_resolution")},
-                        "changes": {"steps": [{"step_id": "native", "operation_id": operation_id, "spec": spec}]},
+                        "changes": {"steps": [workflow_step("native", operation_id, spec)]},
                         "evidence_refs": ["verified source"], "expected_effect": ["Calculate and save the selected result."],
                         "risks": [],
                     },
@@ -887,28 +888,28 @@ def test_offline_agent_executes_the_same_native_operation_and_only_receives_aggr
                 "role": "chain", "chain_id": f"run:{run_id}", "run_id": run_id, "context_packet": {},
                 "focus": {"kind": "node", "id": node_id, "run_id": run_id, "label": "Imported data"},
             })
-            assert response.status_code == 200, response.text
+            assert_status(response, 200)
             session = response.json()["session_id"]
             path = f"/agent/sessions/{session}"
             response = client.post(path + "/turns", params=params, json={
                 "question": question, "execution_policy": "proposal_only", "execution_mode": mode,
             })
-            assert response.status_code == 200, response.text
+            assert_status(response, 200)
             if mode == "auto":
                 plan = client.get(path + "/plan", params=params).json()["plan"]
                 assert plan["status"] == "draft"
                 approved = client.post(path + "/plan/approve", params=params, json={"version": plan["version"]})
-                assert approved.status_code == 200, approved.text
+                assert_status(approved, 200)
             else:
                 listed = client.get(path + "/proposals", params=params).json()["proposals"]
                 [proposal] = [item for item in listed if item["status"] == "pending"]
                 confirmed = client.post(path + f"/proposals/{proposal['proposal_id']}/confirm", params=params, json={
                     "revision": proposal["revision"], "fingerprint": proposal["fingerprint"], "active_head_run_id": run_id,
                 })
-                assert confirmed.status_code == 200, confirmed.text
+                assert_status(confirmed, 200)
                 assert confirmed.json()["operation"]["status"] == "completed", confirmed.json()
             continued = client.post(path + "/continue", params=params, json={"execution_mode": mode})
-            assert continued.status_code == 200, continued.text
+            assert_status(continued, 200)
 
     [record] = [item for item in OperationRecordStore(root / "workbench", create=False).list_records()
                 if item.operation_id == "operation.multi_step"]
@@ -971,11 +972,11 @@ def test_quant_replay_saves_every_period_without_changing_primary_or_default_sou
     client = TestClient(app, base_url="http://127.0.0.1")
     body = {"mode": "preview", "request_id": "full-replay-ledger",
             "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
-            "steps": [{"step_id": "replay", "operation_id": "quant.replay", "spec": spec},
-                      {"step_id": "summary", "operation_id": "statistical.explore", "depends_on": ["replay"],
-                       "spec": {"operation": "summarize", "selected_columns": ["return_a"]}}]}
+            "steps": [workflow_step("replay", "quant.replay", spec),
+                      dependent_step("summary", "statistical.explore", ["replay"],
+                          {"operation": "summarize", "selected_columns": ["return_a"]})]}
     response = client.post("/operations/run", params=params, json=body)
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     preview = response.json()
     assert "source" not in preview["steps"][1]["spec"]
     confirm = {"mode": "confirm", **{key: preview[key] for key in ("request_id", "preview_id", "fingerprint")}}
@@ -1051,6 +1052,10 @@ def test_quant_replay_saves_every_period_without_changing_primary_or_default_sou
                replace(node, node_hash="0" * 64) if change == "primary_hash" else
                replace(node, annotations=({**annotation, "artifact_id": "another_ledger"},)))
         store.write(replace(original_graph, nodes={**original_graph.nodes, node.id: bad}))
+        if change == "primary_hash":
+            with pytest.raises(WorkflowExecutionError, match="identity changed"):
+                _publish_native_result_node(run_root, primary["source"], primary_id, primary_path,
+                    "Portfolio replay", "quant.replay", "unchanged")
         with pytest.raises(WorkflowExecutionError, match="identity changed|binding changed"):
             _publish_native_result_node(run_root, primary["source"], primary_id, primary_path,
                 "Portfolio replay", "quant.replay", "unchanged", replay_ledger=annotation)
@@ -1074,11 +1079,11 @@ def test_quant_replay_bad_clock_does_not_publish_a_ledger(tmp_path):
     response = client.post("/operations/run", params=params, json={
         "mode": "preview", "request_id": "bad-replay-clock",
         "target": {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": source_id},
-        "steps": [{"step_id": "replay", "operation_id": "quant.replay", "spec": {
+        "steps": [workflow_step("replay", "quant.replay", {
             "input_mode": "frame", "column_bindings": {name: OPTIONS[name] for name in CASES["quant.replay"][0]},
-            "options": {name: OPTIONS[name] for name in ("transaction_cost_bps", "initial_equity")}}}],
+            "options": {name: OPTIONS[name] for name in ("transaction_cost_bps", "initial_equity")}})],
     })
-    assert response.status_code == 200, response.text
+    assert_status(response, 200)
     preview = response.json()
     response = client.post("/operations/run", params=params, json={
         "mode": "confirm", **{key: preview[key] for key in ("request_id", "preview_id", "fingerprint")}})

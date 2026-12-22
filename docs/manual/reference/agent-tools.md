@@ -20,7 +20,9 @@ Tool-result content classes, including historical persisted tool names. Retired 
 |---|---|
 | `calculate` | `workbench_state` |
 | `check_model_claims` | `model_result` |
+| `create_project` | `workbench_state` |
 | `decline_notebook_plan` | `workbench_state` |
+| `delegate_plan_step` | `model_result` |
 | `export_analysis_script` | `workbench_state` |
 | `export_dataset` | `metadata` |
 | `inspect_analysis_completion` | `model_result` |
@@ -47,14 +49,18 @@ Tool-result content classes, including historical persisted tool names. Retired 
 | `inspect_project_numeric_summary` | `aggregate` |
 | `inspect_project_statistical_evidence` | `model_result` |
 | `inspect_repeated_measures_recipe` | `workbench_state` |
+| `inspect_request_details` | `workbench_state` |
 | `inspect_result_summary` | `model_result` |
 | `inspect_statistical_evidence` | `model_result` |
 | `inspect_time_series_summary` | `aggregate` |
+| `inspect_uploaded_draft` | `metadata` |
 | `list_project_datasets` | `metadata` |
 | `plan_analysis` | `workbench_state` |
+| `propose_uploaded_fit` | `workbench_state` |
 | `read_project_conversation` | `workbench_state` |
 | `read_reports` | `model_result` |
 | `request_notebook_inspections` | `aggregate` |
+| `revalidate_notebook_option` | `workbench_state` |
 | `run_operation` | `workbench_state` |
 | `save_report_version` | `workbench_state` |
 | `search_project_conversations` | `workbench_state` |

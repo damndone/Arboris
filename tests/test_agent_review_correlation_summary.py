@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from tests.test_agent_completion import artifact
+from tests.test_agent_completion import artifact, exploration_result
 from workbench.agent.plans import Plan
 from workbench.agent.research_review import build_context
 from workbench.agent.session import JsonlSessionRepository
@@ -17,8 +17,7 @@ def test_complete_review_packet_cannot_drop_computed_correlation_pairs(tmp_path)
         ExplorationSpec(operation='corr', selected_columns=('x', 'y'), options={}))
     assert computed['pairs'] == [{'a': 'x', 'b': 'y', 'r': -1.0, 'n': 4}]
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {})
-    result, _ = artifact(tmp_path, 'q', 'correlation', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1', 'result': computed}, ['data'])
+    result, _ = exploration_result(tmp_path, source, ('x', 'y'), computed)
     repository = JsonlSessionRepository(tmp_path / 'workbench')
     repository.create_session('session-a', role='chain', chain_id='chain-a')
     question = 'What is the correlation of x with y?'

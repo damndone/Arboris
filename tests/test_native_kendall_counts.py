@@ -9,7 +9,6 @@ also have an independent, exact O(n squared) pair-enumeration oracle.
 """
 from array import array
 from collections import Counter
-import importlib
 import importlib.util
 from itertools import product
 import math
@@ -27,11 +26,14 @@ def test_required_native_kendall_pilot_exists():
 
 @pytest.fixture(scope='module')
 def native():
-    if importlib.util.find_spec('_kendall_counts') is None:
+    from workbench.native_kendall import _load_native
+
+    module = _load_native()
+    if module is None:
         if os.environ.get('NATIVE_KENDALL_REQUIRED') != '1':
-            pytest.skip('independent native Kendall pilot not built/on PYTHONPATH')
+            pytest.skip('independent native Kendall pilot not built under local/native-kendall')
         pytest.fail('required native Kendall pilot is missing')
-    return importlib.import_module('_kendall_counts')
+    return module
 
 
 def tie_stats(values):

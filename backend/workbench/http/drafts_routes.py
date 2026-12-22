@@ -10,15 +10,14 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from ..analysis_ledger import record_ui_action
-from ..lineage.pipeline_drafts import DraftHashConflict, DraftLockedForExecution, DraftNodeNotFound, DraftNodePatchConflict, DraftNotFound, DraftValidationFailure, PipelineDraftStore, validate_draft_for_execution
+from ..lineage.pipeline_drafts import DraftHashConflict, DraftLockedForExecution, DraftNodeNotFound, DraftNodePatchConflict, DraftNotFound, DraftValidationFailure, PipelineDraftStore
 from ..lineage.upload_store import delete_upload_if_unreferenced
 from ..services.draft_materialization import (
-    _inject_focal_x_control,
     create_genesis_draft,
     create_rerun_draft_from_node,
 )
 
-from ..services.draft_service import execute_genesis_draft, execute_rerun_child_draft
+from ..services.draft_service import execute_genesis_draft, execute_rerun_child_draft, validate_current_draft
 from ..api_errors import WorkbenchAPIError
 from .responses.drafts import (
     DraftExecution,
@@ -262,7 +261,7 @@ def validate_pipeline_draft(
         stored = _pipeline_draft_store(project_root).get(draft_id)
     except Exception as exc:
         raise _draft_http_error(exc) from exc
-    return validate_draft_for_execution(stored.draft, execution_mode=body.execution_mode)
+    return validate_current_draft(Path(project_root), stored.draft, body.execution_mode)
 
 
 @router.post("/pipeline-drafts/{draft_id}/execute")
@@ -297,7 +296,7 @@ def execute_pipeline_draft(
         )
     else:
         response = execute_rerun_child_draft(
-            draft_id, project_root, root, store, first,
+            draft_id, root, store, first,
             validated_draft_hash=body.validated_draft_hash,
             execution_mode=body.execution_mode,
             idempotency_key=body.idempotency_key,

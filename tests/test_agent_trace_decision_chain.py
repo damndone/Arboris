@@ -134,6 +134,7 @@ def test_all_registered_trace_event_types_are_registered() -> None:
         "agent.plan.completed",
         "option.revision.created",
         "option.lifecycle.changed",
+        "option.revalidation.requested",
         "user.decision.recorded",
         "proposal.validation.completed",
         "option.execution.started",

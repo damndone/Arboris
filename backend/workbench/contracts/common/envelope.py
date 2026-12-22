@@ -3,10 +3,82 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
+
+
+class TracePayloadError(ValueError):
+    """A payload that does not match its registered schema."""
+
+
+@dataclass(frozen=True, slots=True)
+class TraceSchemaDescriptor:
+    """The package-neutral part of one versioned Core Trace schema."""
+
+    payload_schema: str
+    required: tuple[str, ...]
+    optional: tuple[str, ...] = ()
+    forbidden: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for field, value in (
+            ("payload_schema", self.payload_schema),
+            ("required", self.required),
+            ("optional", self.optional),
+            ("forbidden", self.forbidden),
+        ):
+            if field == "payload_schema":
+                if not isinstance(value, str) or not value or len(value) > 256:
+                    raise TracePayloadError("payload_schema must be bounded non-empty text")
+                continue
+            if not isinstance(value, tuple) or any(
+                not isinstance(item, str) or not item or len(item) > 128
+                for item in value
+            ):
+                raise TracePayloadError(f"{field} must contain bounded field names")
+            if len(set(value)) != len(value):
+                raise TracePayloadError(f"{field} must not contain duplicate field names")
+        if set(self.required) & set(self.optional):
+            raise TracePayloadError("required and optional trace fields must be disjoint")
+        if set(self.forbidden) & (set(self.required) | set(self.optional)):
+            raise TracePayloadError("forbidden trace fields must be outside the schema")
+
+    def to_schema(self) -> "TraceSchemaDescriptor":
+        return self
+
+    def validate(self, payload: dict[str, Any], *, event_type: str) -> None:
+        keys = set(payload)
+        missing = [key for key in self.required if key not in keys]
+        if missing:
+            raise TracePayloadError(
+                f"{event_type}: payload is missing required field(s): {', '.join(missing)}"
+            )
+        smuggled = sorted(keys & set(self.forbidden))
+        if smuggled:
+            raise TracePayloadError(
+                f"{event_type}: field(s) {', '.join(smuggled)} do not belong in a trace. "
+                "The Core Trace records what occurred; labels, rewards and scores are "
+                "the v1.8.2 evaluation harness's job (DEC-TRACE-001)."
+            )
+        unexpected = sorted(keys - set(self.required) - set(self.optional))
+        if unexpected:
+            raise TracePayloadError(
+                f"{event_type}: unexpected payload field(s): {', '.join(unexpected)}"
+            )
+
+
+def trace_descriptors(
+    fields: dict[str, frozenset[str]],
+) -> dict[str, TraceSchemaDescriptor]:
+    return {
+        event_type: TraceSchemaDescriptor(
+            payload_schema=event_type.replace(".", "-").replace("_", "-") + "/v1",
+            required=tuple(sorted(event_fields)),
+        )
+        for event_type, event_fields in fields.items()
+    }
 
 
 class ContractError(ValueError):
@@ -109,4 +181,40 @@ class PacketEnvelope:
             contract_version=value["contract_version"],
             producer_version=value["producer_version"],
             payload=value["payload"],
+        )
+
+
+FULL_REQUEST_FIELDS = ("operation_id", "target", "preconditions", "changes", "evidence_refs", "expected_effect", "risks")
+
+
+@dataclass(frozen=True)
+class OperationRequest:
+    """An operation's existing fields, without caller-owned scope authority.
+
+    Registry validation and ProposalStore's sequence normalization retain their
+    original ordering; constructing the envelope performs no new validation.
+    """
+
+    operation_id: str
+    target: dict[str, Any]
+    preconditions: dict[str, Any]
+    changes: dict[str, Any]
+    evidence_refs: Iterable[str]
+    expected_effect: Iterable[str]
+    risks: Iterable[str]
+    operation_version: str = "v1"
+
+    @classmethod
+    def from_arguments(cls, arguments: Mapping[str, Any]) -> OperationRequest:
+        """Adapt the existing tool schema without changing its wire fields."""
+
+        return cls(
+            operation_id=arguments["operation_id"],
+            operation_version=arguments.get("operation_version", "v1"),
+            target=arguments["target"],
+            preconditions=arguments["preconditions"],
+            changes=arguments["changes"],
+            evidence_refs=arguments["evidence_refs"],
+            expected_effect=arguments["expected_effect"],
+            risks=arguments["risks"],
         )

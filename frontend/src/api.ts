@@ -1,5 +1,4 @@
-import { type RunProgressEvent } from "./apiGraph";
-import { connectRunEvents } from "./apiGraph";
+import { connectRunEvents, isRunTerminal, type RunProgressEvent } from "./apiGraph";
 import type { ResponseOf, Schema } from "./apiTypes";
 import type { GraphResponse } from "./lineage/types";
 import type { HeadSetResponse } from "./lineage/api/graphViewTypes";
@@ -7,25 +6,17 @@ import type { ManualRerunPatch } from "./lineage/detail/sections/manualRerunPatc
 
 export type ProjectResponse = Schema<"ProjectCreated">;
 
-export type RunStatus = "completed" | "blocked" | string;
-
 export type RunResponse = Schema<"RunSubmitted">;
 
 export type RunDeletionPreview = Schema<"RunDeletionPreview">;
 
 export type RunDeletionReceipt = Schema<"RunDeletionReceipt">;
 
-export type BatchRunSummary = Schema<"BatchRunEntry">;
-
 export type BatchRunResponse = Schema<"BatchRunSubmitted">;
 
 export type RunSummary = Schema<"RunSummary">;
 
 export type IssueRecord = Schema<"IssueRecord">;
-
-export type TrustStatus = Schema<"PreviewRunStatus">["status"];
-
-export type TrustLabel = Schema<"DiagnosticSummaryPreview">["trust_label"];
 
 export type DiagnosticSummaryPreview = Schema<"DiagnosticSummaryPreview">;
 
@@ -68,8 +59,6 @@ export type CoefficientRisk = {
 export type PostEstimationResult = Schema<"PostEstimationResult">;
 
 export type PredictionResearchEvidence = NonNullable<Schema<"RunDetail">["prediction_evidence"]>;
-
-export type PredictionControlEvidence = Schema<"PredictionControl">;
 
 export type RunDetail = Schema<"RunDetail">;
 
@@ -146,6 +135,10 @@ export class ApiError extends Error {
 
 const API_PREFIX = "/api";
 
+export function jsonInit(method: "POST" | "PUT" | "PATCH", body: unknown): RequestInit {
+  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
 export function apiUrl(path: string): string {
   return `${API_PREFIX}${path}`;
 }
@@ -218,11 +211,7 @@ export async function createProject(
   parent: string,
   name: string
 ): Promise<ProjectResponse> {
-  const response = await fetch(apiUrl("/projects"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ parent, name })
-  });
+  const response = await fetch(apiUrl("/projects"), jsonInit("POST", { parent, name }));
   return readResponse<ProjectResponse>(response);
 }
 
@@ -715,10 +704,27 @@ export function fetchRunDetail(
   const shared = runDetailInFlight.get(url);
   if (shared) return shared;
   // async: a failure to even start the request still arrives as a rejection.
-  const request = (async () => readResponse<RunDetail>(await fetch(url)))();
+  const request = (async () => {
+    const detail = await readResponse<RunDetail>(await fetch(url));
+    if (detail.run_id != null && detail.run_id !== runId) {
+      throw new ApiError(409, "Run detail belongs to another run.", "SOURCE_CONTEXT_MISMATCH");
+    }
+    return detail;
+  })();
   runDetailInFlight.set(url, request);
   queueMicrotask(() => runDetailInFlight.delete(url));
   return request;
+}
+
+export async function cancelRun(
+  projectRoot: string,
+  runId: string,
+): Promise<ResponseOf<"/runs/{run_id}/cancel", "post">> {
+  const response = await fetch(
+    apiUrl(`/runs/${encodeURIComponent(runId)}/cancel?project_root=${encodeURIComponent(projectRoot)}`),
+    { method: "POST" },
+  );
+  return readResponse(response);
 }
 
 export async function previewRunDeletion(
@@ -743,14 +749,10 @@ export async function confirmRunDeletion(
     apiUrl(
       `/runs/${encodeURIComponent(runId)}/deletion-confirmation?project_root=${encodeURIComponent(projectRoot)}`,
     ),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        fingerprint: confirmation.fingerprint,
-        confirmation_run_id: confirmation.confirmationRunId,
-      }),
-    },
+    jsonInit("POST", {
+      fingerprint: confirmation.fingerprint,
+      confirmation_run_id: confirmation.confirmationRunId,
+    }),
   );
   const body = await readResponse<{ deletion: RunDeletionReceipt }>(response);
   return body.deletion;
@@ -783,29 +785,40 @@ export type WaitForRunTerminalOpts = {
   signal?: AbortSignal;
 };
 
-class _SseUnavailable extends Error {
-  constructor() {
-    super("SSE stream errored; falling back to polling");
-    this.name = "SseUnavailable";
-  }
+type RunWait = WaitForRunTerminalOpts & { intervalMs: number; deadline: number };
+
+function awaitStream(projectRoot: string, runId: string, opts: RunWait): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => finish(new DOMException("waitForRunTerminal aborted", "AbortError"));
+    const finish = (error?: Error) => {
+      close();
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolve();
+    };
+    const close = connectRunEvents(projectRoot, runId, {
+      onProgress: event => opts.onTick?.(null, event),
+      onTerminal: () => finish(),
+      onError: () => finish(),
+    });
+    const timer = setTimeout(() => finish(new Error(`Run ${runId} still running after deadline.`)),
+      Math.max(0, opts.deadline - Date.now()));
+    opts.signal?.addEventListener("abort", abort);
+  });
 }
 
 async function _pollUntilTerminal(
   projectRoot: string,
   runId: string,
-  opts: {
-    intervalMs: number;
-    deadline: number;
-    signal?: AbortSignal;
-    onTick?: WaitForRunTerminalOpts["onTick"];
-  },
+  opts: RunWait,
 ): Promise<RunDetail> {
   while (true) {
     if (opts.signal?.aborted) {
       throw new DOMException("waitForRunTerminal aborted", "AbortError");
     }
     const detail = await fetchRunDetail(projectRoot, runId);
-    if (detail.status !== "running") return detail;
+    if (isRunTerminal(detail.status)) return detail;
     opts.onTick?.(detail);
     if (Date.now() >= opts.deadline) {
       throw new Error(
@@ -816,121 +829,29 @@ async function _pollUntilTerminal(
   }
 }
 
-function _subscribeUntilTerminal(
-  projectRoot: string,
-  runId: string,
-  opts: {
-    signal?: AbortSignal;
-    onTick?: WaitForRunTerminalOpts["onTick"];
-  },
-): Promise<RunDetail> {
-  return new Promise<RunDetail>((resolve, reject) => {
-    if (opts.signal?.aborted) {
-      reject(new DOMException("waitForRunTerminal aborted", "AbortError"));
-      return;
-    }
-    let close: (() => void) | null = null;
-    let settled = false;
-    let sequence = 0;
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      close?.();
-      reject(new DOMException("waitForRunTerminal aborted", "AbortError"));
-    };
-    opts.signal?.addEventListener("abort", onAbort);
-
-    const cleanup = () => {
-      settled = true;
-      opts.signal?.removeEventListener("abort", onAbort);
-    };
-
-    const emit = (
-      event: RunProgressEvent["event"],
-      step: string | null,
-      message: string,
-      status: string | null,
-    ) => {
-      sequence += 1;
-      const lastEvent: RunProgressEvent = {
-        event,
-        run_id: runId,
-        sequence,
-        timestamp: new Date().toISOString(),
-        step,
-        message,
-        status,
-      };
-      opts.onTick?.(null, lastEvent);
-    };
-
-    close = connectRunEvents(projectRoot, runId, {
-      onStepStart: (step, msg) => emit("step_start", step, msg, null),
-      onStepComplete: (step, msg) => emit("step_complete", step, msg, null),
-      onStepBlocked: (step, msg) => emit("step_blocked", step, msg, null),
-      onTerminal: (status, msg) => {
-        if (settled) return;
-        // connectRunEvents closes the EventSource for us before
-        // returning from its terminal handler; fetch the final detail
-        // (graph.json + manifest are flushed by now) and resolve.
-        emit("workflow_completed", null, msg, status);
-        cleanup();
-        fetchRunDetail(projectRoot, runId).then(resolve, reject);
-      },
-      onError: () => {
-        if (settled) return;
-        cleanup();
-        close?.();
-        reject(new _SseUnavailable());
-      },
-    });
-  });
-}
-
 export async function waitForRunTerminal(
   projectRoot: string,
   runId: string,
   opts: WaitForRunTerminalOpts = {},
 ): Promise<RunDetail> {
-  const intervalMs = opts.intervalMs ?? 500;
-  const maxMs = opts.maxMs ?? 30 * 60 * 1000;
-  const deadline = Date.now() + maxMs;
-  const pollArgs = {
-    intervalMs,
-    deadline,
-    signal: opts.signal,
-    onTick: opts.onTick,
-  };
-
-  // Older browsers / jsdom don't ship EventSource. Skip straight to
-  // polling so dev/test still work without the SSE path.
-  if (typeof EventSource === "undefined") {
-    return _pollUntilTerminal(projectRoot, runId, pollArgs);
+  const wait = { ...opts, intervalMs: opts.intervalMs ?? 500, deadline: Date.now() + (opts.maxMs ?? 30 * 60 * 1000) };
+  if (typeof EventSource !== "undefined" && !opts.signal?.aborted) {
+    await awaitStream(projectRoot, runId, wait);
   }
-
-  try {
-    return await _subscribeUntilTerminal(projectRoot, runId, {
-      signal: opts.signal,
-      onTick: opts.onTick,
-    });
-  } catch (err) {
-    if (err instanceof _SseUnavailable) {
-      // SSE stream broke (network blip, proxy stripping `text/event-stream`,
-      // etc.). Fall through to the polling loop with whatever time is
-      // left on the shared deadline.
-      return _pollUntilTerminal(projectRoot, runId, pollArgs);
-    }
-    throw err;
-  }
+  return _pollUntilTerminal(projectRoot, runId, wait);
 }
 
-/** Runs draw their figures when first read; GET routes stay read-only, so this asks first. */
-export async function drawRunFigures(projectRoot: string, runId: string): Promise<void> {
-  const response = await fetch(
-    apiUrl(`/runs/${encodeURIComponent(runId)}/figures?project_root=${encodeURIComponent(projectRoot)}`),
-    { method: "POST" },
-  );
-  await readResponse(response);
+const pendingFigureDraws = new Map<string, Promise<void>>();
+
+export function drawRunFigures(projectRoot: string, runId: string): Promise<void> {
+  const url = apiUrl(`/runs/${encodeURIComponent(runId)}/figures?project_root=${encodeURIComponent(projectRoot)}`);
+  const pending = pendingFigureDraws.get(url);
+  if (pending) return pending;
+  const drawing = fetch(url, { method: "POST" })
+    .then((response) => readResponse<void>(response))
+    .finally(() => pendingFigureDraws.delete(url));
+  pendingFigureDraws.set(url, drawing);
+  return drawing;
 }
 
 export async function fetchRunArtifacts(
@@ -1009,11 +930,7 @@ export async function createPipelineDraftFromNode(
   projectRoot: string,
   body: PipelineDraftFromNodeRequest,
 ): Promise<PipelineDraftResponse> {
-  const response = await fetch(draftUrl(projectRoot, "/pipeline-drafts/from-node"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const response = await fetch(draftUrl(projectRoot, "/pipeline-drafts/from-node"), jsonInit("POST", body));
   return readResponse<PipelineDraftResponse>(response);
 }
 
@@ -1034,11 +951,7 @@ export async function patchPipelineDraftParams(
 ): Promise<PipelineDraftResponse> {
   const response = await fetch(
     draftUrl(projectRoot, `/pipeline-drafts/${encodeURIComponent(draftId)}`),
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonInit("PATCH", body),
   );
   return readResponse<PipelineDraftResponse>(response);
 }
@@ -1050,11 +963,7 @@ export async function validatePipelineDraft(
 ): Promise<DraftValidationResult> {
   const response = await fetch(
     draftUrl(projectRoot, `/pipeline-drafts/${encodeURIComponent(draftId)}/validate`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ execution_mode: executionMode }),
-    },
+    jsonInit("POST", { execution_mode: executionMode }),
   );
   return readResponse<DraftValidationResult>(response);
 }
@@ -1066,11 +975,7 @@ export async function executePipelineDraft(
 ): Promise<DraftExecutionResult> {
   const response = await fetch(
     draftUrl(projectRoot, `/pipeline-drafts/${encodeURIComponent(draftId)}/execute`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonInit("POST", body),
   );
   return readResponse<DraftExecutionResult>(response);
 }

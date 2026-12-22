@@ -1,0 +1,182 @@
+{
+ "handoff_id": "2026-12-11-v192-research-interface",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/handoffs/2026-12-11-v192-research-interface.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-research-*",
+ "max_concurrent_lanes": 4,
+ "forbidden_paths": [
+  "AGENTS.md",
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/storage_guard.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "I1",
+   "title": "Declare research intents and compile through shared Workbench preview, Agent and receipt paths",
+   "priority": "P0",
+   "lane": "I1",
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "backend/workbench/services/*",
+    "backend/workbench/research*",
+    "backend/workbench/contracts/common/*",
+    "frontend/src/generated/*",
+    "tests/test_*research*",
+    "tests/test_v192_agent_chain_refit_contrast.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py",
+    "docs/manual/*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -m pytest -q -p no:cacheprovider tests/test_research_intents.py"
+    }
+   ]
+  },
+  {
+   "id": "I2",
+   "title": "Local stdio MCP server and client for scoped discovery and research preview",
+   "priority": "P0",
+   "lane": "I2",
+   "allowed_paths": [
+    "backend/workbench/mcp*",
+    "tests/test_mcp*",
+    "docs/manual/user/*mcp*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -m pytest -q -p no:cacheprovider tests/test_mcp_research.py"
+    }
+   ]
+  },
+  {
+   "id": "I3",
+   "title": "Manual research intent editor and results, through normal preview and approval",
+   "priority": "P0",
+   "lane": "I3",
+   "allowed_paths": [
+    "frontend/src/manual/*",
+    "frontend/src/theme/*"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s frontend/src/manual/ResearchIntent.tsx"
+    }
+   ]
+  },
+  {
+   "id": "I4",
+   "title": "Prevent false causal and ratio evidence and incomplete target binding",
+   "priority": "P0",
+   "lane": "I4",
+   "allowed_paths": [
+    "backend/workbench/agent/causal_choice_check.py",
+    "backend/workbench/agent/proportion_check.py",
+    "backend/workbench/agent/completion_targets.py",
+    "backend/workbench/agent/task_requirements.py",
+    "tests/test_research_accuracy.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -m pytest -q -p no:cacheprovider tests/test_research_accuracy.py"
+    }
+   ]
+  },
+  {
+   "id": "I5",
+   "title": "Record scope, offline, browser, replay and panel readiness, residual risks",
+   "priority": "P0",
+   "lane": "I5",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/*research-interface*",
+    "scripts/inference_sim/runner.py",
+    "tests/test_v192_infsim_receipts.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-11-v192-research-interface.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "I1": {
+   "status": "done",
+   "commits": [
+    "2600e632"
+   ],
+   "notes": "One design registry, manual review, compact run_operation schema, verified DID receipts. Includes targeted manual and receipt tests.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_chain_refit_contrast.py",
+     "reason": "The first unseen confirmed result is full text. Assert its child run, unchanged head and model address against the operation record and the prefetched source. Separate tests check compact rereads."
+    }
+   ]
+  },
+  "I2": {
+   "status": "done",
+   "commits": [
+    "7a8f224a"
+   ],
+   "notes": "Integrated e2bf4b94. Local stdio only. Real child-process preview, UI approval and status checked."
+  },
+  "I3": {
+   "status": "done",
+   "commits": [
+    "865bd78b",
+    "f3d870a0"
+   ],
+   "notes": "Integrated bd2ab81c and 0f318607. The main browser verified full application and standalone panel widths after wrapping evidence."
+  },
+  "I4": {
+   "status": "done",
+   "commits": [
+    "136e1757"
+   ],
+   "notes": "Integrated d91ba29f. Scoped causal negation, ratio evidence and explicit multi-outcome targets."
+  },
+  "I5": {
+   "status": "done",
+   "commits": [
+    "34dc6fd0"
+   ],
+   "notes": "Historical test fixture reconstructed without changing the production verifier. Separate review of rejected verifier expansion in 3a005b6d. See evaluation report for constraints.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_infsim_receipts.py",
+     "reason": "Reconstruct the seven-file 994d0e48 archive. Require exact sampler identity for verification and reject changed verifier, mixed revisions and resume. No change to the production hash pin."
+    }
+   ]
+  }
+ },
+ "baseline": "b3699a1552adc202187f2ca9b56faff7673c8532"
+}

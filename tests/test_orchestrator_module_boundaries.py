@@ -88,7 +88,11 @@ def test_tool_builder_uses_injected_handlers_and_preserves_descriptors():
     descriptors = {item["tool_id"]: item for item in registry.descriptors()}
     assert set(descriptors) == {"inspect", "update_plan", "run_operation", "plan_analysis", "inspect_analysis_completion"}
     assert descriptors["run_operation"]["max_output_budget"] == 24_000
-    assert descriptors["update_plan"]["input_schema"] is module._UPDATE_PLAN_SCHEMA
+    assert registry._definitions["update_plan"].model_schema is module._UPDATE_PLAN_SCHEMA
+    published = descriptors["update_plan"]["input_schema"]
+    assert published == module._UPDATE_PLAN_SCHEMA and published is not module._UPDATE_PLAN_SCHEMA
+    published["properties"]["question"].clear()
+    assert module._UPDATE_PLAN_SCHEMA["properties"]["question"], "Copy nested declarations before publishing tools"
     assert descriptors["run_operation"]["side_effect"] == "proposal"
     assert seen == []
     result = asyncio.run(registry.execute(
@@ -97,6 +101,20 @@ def test_tool_builder_uses_injected_handlers_and_preserves_descriptors():
     ))
     assert result.ok and result.output == {"requires_confirmation": True}
     assert seen == [("propose", "chain-session")]
+
+
+def test_run_schema_owns_factory_documents_and_detaches_borrowed_envelopes():
+    from workbench.agent.operations import OperationRegistry
+
+    module = _toolsets()
+    ops = OperationRegistry()
+    original = ops.proposal_tool_schema()
+    owned = ops.proposal_tool_schema()
+    built = module._run_schema(lambda: owned)
+    assert built is owned and built == module._run_schema(original)
+    built["properties"]["operation_id"]["enum"].clear()
+    built["oneOf"][0]["properties"].clear()
+    assert ops.proposal_tool_schema() == original
 
 
 def test_duplicate_tool_is_rejected_before_building_the_proposal_schema():

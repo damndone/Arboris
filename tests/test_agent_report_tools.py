@@ -77,7 +77,11 @@ def test_a_number_from_nowhere_is_refused_and_nothing_is_saved(project):
 
 @pytest.mark.parametrize("text,code", [
     ("Effect [v:fact_1].", "REPORT_MARKER_MALFORMED"),
-    ("| a | b |\n|---|---|\n| [[v:fact_1]] | x |", "REPORT_TABLE_UNSUPPORTED")])
+    ("| a |\n|---|\n| [[v:fact_1]]] |", "REPORT_MARKER_MALFORMED"),
+    ("| a | b |\n|---|---|\n| [[v:fact_1]] |", "REPORT_TABLE_UNSUPPORTED"),
+    ("| a | b |\n|---|---|\n| 0.9876 | x |", "REPORT_NUMBER_UNVERIFIED"),
+    ("| N | b |\n|---|---|\n| [[v:fact_1]] | x |", "REPORT_SAMPLE_SIZE_UNBOUND"),
+    ("| a | b |\n|---|---|\n| Sample size | 17 |", "REPORT_SAMPLE_SIZE_UNBOUND")])
 def test_what_the_reader_would_see_as_raw_text_is_refused(project, text, code):
     with pytest.raises(ToolVisibleError, match=code):
         run(report_tools.report_save_tool(project.root, session_id="s"), {"run_id": "run_1", "title": "T", "text": text})
@@ -87,3 +91,36 @@ def test_what_the_reader_would_see_as_raw_text_is_refused(project, text, code):
 def test_another_sessions_tool_is_refused(project):
     with pytest.raises(ToolVisibleError, match="SESSION_MISMATCH"):
         run(report_tools.report_read_tool(project.root, session_id="s"), {"run_id": "run_1"}, session="other")
+
+
+def test_an_unknown_version_names_the_saved_ones_and_the_draft(project):
+    read = report_tools.report_read_tool(project.root, session_id="s")
+    with pytest.raises(ToolVisibleError, match=r"no version html in this run\. Saved versions: none\. Omit report_id"):
+        run(read, {"run_id": "run_1", "report_id": "html"})
+    first = run(report_tools.report_save_tool(project.root, session_id="s"),
+                {"run_id": "run_1", "title": "T", "text": "Education [[v:fact_1]]."})
+    with pytest.raises(ToolVisibleError, match=f'Saved versions: \\["{first["report_id"]}"\\]'):
+        run(read, {"run_id": "run_1", "report_id": "workflow_report_html"})
+
+
+def test_every_problem_of_a_draft_is_named_in_one_refusal(project):
+    save = report_tools.report_save_tool(project.root, session_id="s")
+    text = "Slope 0.9876.\n\n| a | b |\n|---|---|\n| Sample size | 17 |"
+    with pytest.raises(ToolVisibleError) as error:
+        run(save, {"run_id": "run_1", "title": "T", "text": text})
+    message = str(error.value)
+    assert message.startswith("REPORT_NUMBER_UNVERIFIED") and "0.9876" in message
+    assert "REPORT_SAMPLE_SIZE_UNBOUND" in message and "in one revision" in message
+    assert project.saved == []
+
+
+def test_exact_integer_statistics_do_not_substitute_for_observation_counts(project):
+    repository = JsonlSessionRepository(project.root / "workbench")
+    repository.append("s", "message", {"role": "tool", "name": "inspect_operation_artifact",
+                                         "content": {"df_resid": 31, "nobs": 33}})
+    save = report_tools.report_save_tool(project.root, session_id="s")
+    row = "| Statistic | Value |\n|---|---|\n| Residual degrees of freedom | 31 |"
+    assert run(save, {"run_id": "run_1", "title": "T", "text": row})["saved"]
+    with pytest.raises(ToolVisibleError, match="REPORT_SAMPLE_SIZE_UNBOUND"):
+        run(save, {"run_id": "run_1", "title": "T", "text": "There are 31 observations."})
+    assert len(project.saved) == 1

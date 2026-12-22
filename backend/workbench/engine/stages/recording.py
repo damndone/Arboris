@@ -227,18 +227,9 @@ class RecordingStage:
             # loudly when called as a pure function / in tests).
             try:
                 from ...lineage.role_layer import (
-                    RoleAssignment, canonicalize_focal_x, derive_roles,
+                    RoleAssignment, derive_roles,
                 )
                 from ...lineage.role_inputs_from_ctx import build_resolved_inputs
-
-                if "_focal_x" not in ctx.artifacts:
-                    focal_raw = ""
-                    try:
-                        from ...lineage.run_inputs import read_run_inputs
-                        focal_raw = (read_run_inputs(run_root).get("form") or {}).get("focal_x", "")
-                    except Exception:
-                        focal_raw = ""
-                    ctx.artifacts["_focal_x"] = canonicalize_focal_x(focal_raw, normalized_x)
 
                 assignments = derive_roles(build_resolved_inputs(ctx))
                 _dropped_cols = {entry["variable"] for entry in dropped_vars}
@@ -289,8 +280,9 @@ class RecordingStage:
         _node_hashes = ctx.artifacts.get("_node_hashes")
         if _node_hashes:
             from ...lineage.node_index import write_node_index
+            from ..estimation_identity import model_node_hashes
             write_node_index(
-                run_root, _node_hashes,
+                run_root, model_node_hashes(_node_hashes, ctx.artifacts.get("_model_versions", {})),
                 normalized_y=normalized_y, normalized_x=normalized_x,
                 model_results=model_results,
                 upload_hash=ctx.artifacts.get("_upload_hash", ""),

@@ -108,7 +108,8 @@ def test_rejected_ph_and_unverified_entry_remain_explicit_completion_gaps():
     assert native_findings('survival', [unsupported]) == ['survival:diagnostics:delayed_entry_not_validated']
 
 
-def test_companion_cannot_be_reused_after_primary_result_changes(native_products, tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_companion_requires_unchanged_primary_and_registered_hashes(native_products, tmp_path, legacy):
     import hashlib
     import shutil
     from workbench.agent.completion import evaluate
@@ -116,14 +117,28 @@ def test_companion_cannot_be_reused_after_primary_result_changes(native_products
     copy = tmp_path / 'copy'
     shutil.copytree(project, copy)
     run = copy / 'runs' / contract['source']['run_id']
-    path = run / 'model_results/survival_cox_1.json'
+    key = evidence["diagnostics" if legacy else "models"][0]["artifact_id"]
+    path = run / "model_results" / (key + ".json")
     value = json.loads(path.read_text())
-    value['coefficients']['x1']['estimate'] += 1
+    if legacy:
+        from workbench.canonical import sha256_canonical
+        value.pop("diagnostic_artifact_sha256")
+        value.pop("sample")
+        value.update(contract="analysis-completion.evidence.v1", retained_positions=list(range(value["nobs"])))
+        value["analysis_sample_fingerprint"] = sha256_canonical(value["retained_positions"])
+    else:
+        value["coefficients"]["x1"]["estimate"] += 1
     path.write_text(json.dumps(value))
     index_path = run / 'artifacts_index.json'
     index = json.loads(index_path.read_text())
-    next(a for a in index['artifacts'] if a['artifact_id'] == 'survival_cox_1')['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    next(a for a in index['artifacts'] if a['artifact_id'] == key)['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
     index_path.write_text(json.dumps(index))
+    if legacy:
+        from workbench.services.model_evidence import ModelEvidence
+        products = ModelEvidence(copy)
+        ref, = evidence["diagnostics"]
+        saved = products.load(ref)
+        assert saved.payload == value and products.diagnostic(ref, saved) is None
     checked = evaluate(copy, contract, evidence)
     assert checked['status'] == 'partial' and 'survival:model:survival_cox' in checked['missing']
 

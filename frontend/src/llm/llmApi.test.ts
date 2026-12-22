@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createLlmProvider } from "./llmApi";
+import { createLlmProvider, fetchLlmProviders } from "./llmApi";
 
 describe("llmApi", () => {
   beforeEach(() => {
@@ -8,6 +8,11 @@ describe("llmApi", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it.each([[null], [{ id: "p", models: [null] }]])("rejects malformed provider records before rendering %j", async (provider) => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ providers: [provider] })));
+    await expect(fetchLlmProviders()).rejects.toThrow("Invalid provider list");
   });
 
   it("creates a provider without exposing its API key in the public type", async () => {

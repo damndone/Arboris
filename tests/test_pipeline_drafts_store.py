@@ -75,6 +75,26 @@ def _draft() -> dict:
     }
 
 
+@pytest.mark.parametrize("change", ["draft", "link", "copy", "parent", "directory"])
+def test_store_refuses_redirected_draft_identity(tmp_path, change):
+    store = PipelineDraftStore(tmp_path)
+    draft = _draft()
+    store.create(draft)
+    key = draft["draft_id"]
+    path = store._path(key)
+    if change == "draft":
+        path.rename(store._path(key + "x"))
+        key += "x"
+    elif change == "copy":
+        path.with_suffix(".other").hardlink_to(path)
+    else:
+        target = {"parent": path.parent.parent, "directory": path.parent, "link": path}[change]
+        original = target.rename(target.with_suffix(".original"))
+        target.symlink_to(original)
+    with pytest.raises((OSError, DraftPathError)):
+        store.get(key)
+
+
 def test_draft_id_is_path_safe() -> None:
     for _ in range(20):
         draft_id = new_draft_id()
@@ -150,6 +170,41 @@ def test_empty_caller_supplied_draft_id_is_rejected() -> None:
         _resolved_draft_id("")
 
 
+def test_draft_execution_lock_serializes_independent_processes(tmp_path):
+    import subprocess
+    import sys
+
+    store = PipelineDraftStore(tmp_path)
+    saved = store.create(_draft())
+    probe = """
+import sys
+from pathlib import Path
+sys.path.insert(0, "backend")
+from workbench.lineage.pipeline_drafts import PipelineDraftStore, DraftLockedForExecution
+try:
+    PipelineDraftStore(Path(sys.argv[1])).update_params(
+        "draft_abc123", model_node_id="model_1", base_draft_hash=sys.argv[2], params={"x": ["x2"]})
+except DraftLockedForExecution:
+    sys.exit(0)
+sys.exit(1)
+"""
+    with store.execution_lock("draft_abc123"):
+        result = subprocess.run([sys.executable, "-B", "-c", probe, str(tmp_path), saved.draft_hash], timeout=20)
+        assert result.returncode == 0, "Use the same draft lock for an edit in a second process"
+        assert store.get("draft_abc123").draft_hash == saved.draft_hash
+
+
+def test_draft_lock_preserves_unrelated_contents(tmp_path):
+    store = PipelineDraftStore(tmp_path)
+    store.create(_draft())
+    path = store.drafts_dir / ".draft_abc123.lock"
+    path.write_bytes(b"unrelated")
+    with pytest.raises(DraftPathError):
+        with store.execution_lock("draft_abc123"):
+            pytest.fail("Reject an occupied lock path before the lock backend truncates it")
+    assert path.read_bytes() == b"unrelated"
+
+
 def test_store_locks_are_shared_across_instances(tmp_path: Path) -> None:
     store_a = PipelineDraftStore(tmp_path)
     store_b = PipelineDraftStore(tmp_path)
@@ -220,106 +275,28 @@ def test_validate_blocks_invalid_editable_schema_hash() -> None:
     assert any(c["code"] == "EDITABLE_SCHEMA_HASH_MISMATCH" for c in result["checks"])
 
 
-def test_validate_blocks_invalid_select_option() -> None:
+_MODEL = {"key": "model_type", "kind": "select", "label": "Model", "options": ["ols", "logit"]}
+_COV = {"key": "covariance", "kind": "select", "label": "Covariance"}
+_CHOICES = {**_COV, "options": ["robust", "clustered"]}
+
+
+@pytest.mark.parametrize("schema,source,change,valid", [
+    ([_CHOICES], {"covariance": "robust"}, {"covariance": "not_allowed"}, False),
+    ([_MODEL, _CHOICES], {"model_type": "auto", "covariance": "robust"},
+     {"model_type": "auto", "covariance": "clustered"}, True),
+    ([{"key": "x", "kind": "columns", "label": "X"}, _COV],
+     {"x": ["x1"], "covariance": "robust"}, {"covariance": "robust"}, True),
+    ([_MODEL], {"model_type": "auto"}, {"model_type": "logit"}, True),
+    ([_MODEL], {"model_type": "auto"}, {"model_type": "bogus"}, False),
+    ([{"key": "value", "kind": "select", "options": [1]}], {"value": 1}, {"value": True}, False),
+], ids=["bad-option", "unchanged-auto", "omitted-x", "switch", "unknown-model", "changed-type"])
+def test_only_exact_inherited_values_bypass_current_choices(schema, source, change, valid):
     draft = _draft()
-    schema = [
-        {
-            "key": "covariance",
-            "kind": "select",
-            "label": "Covariance",
-            "options": ["robust", "clustered"],
-        }
-    ]
-    draft["graph"]["nodes"][1]["editable_schema"] = schema
-    draft["graph"]["nodes"][1]["editable_schema_hash"] = schema_hash(schema)
-    draft["graph"]["nodes"][1]["source_params"] = {"covariance": "robust"}
-    draft["graph"]["nodes"][1]["params"] = {"covariance": "not_allowed"}
-
+    draft["graph"]["nodes"][1].update(editable_schema=schema, editable_schema_hash=schema_hash(schema),
+                                       source_params=source, params=change)
     result = validate_draft_for_execution(draft, execution_mode="rerun_child")
-
-    assert result["ok"] is False
-    assert any(c["code"] == "INVALID_PARAM_OPTION" for c in result["checks"])
-
-
-def test_validate_skips_unchanged_inherited_param_outside_options() -> None:
-    """P1 (v1.6.10): a param whose value is byte-identical to the inherited
-    source value is trusted as-is — it came from a real executed run — even when
-    that value is not in the (possibly narrower) editable_schema options. Fixes
-    auto-mode drafts (model_type='auto' ∉ concrete-family options) being
-    completely un-editable: editing ONLY covariance must succeed."""
-    draft = _draft()
-    schema = [
-        {"key": "model_type", "kind": "select", "label": "Model",
-         "options": ["ols", "logit"]},  # inherited "auto" is deliberately absent
-        {"key": "covariance", "kind": "select", "label": "Covariance",
-         "options": ["robust", "clustered"]},
-    ]
-    draft["graph"]["nodes"][1]["editable_schema"] = schema
-    draft["graph"]["nodes"][1]["editable_schema_hash"] = schema_hash(schema)
-    draft["graph"]["nodes"][1]["source_params"] = {"model_type": "auto", "covariance": "robust"}
-    # user changed ONLY covariance; model_type stays the inherited "auto"
-    draft["graph"]["nodes"][1]["params"] = {"model_type": "auto", "covariance": "clustered"}
-
-    result = validate_draft_for_execution(draft, execution_mode="rerun_child")
-
-    assert result["ok"] is True, result["checks"]
-
-
-def test_validate_allows_omitting_an_unchanged_inherited_param() -> None:
-    """A full draft patch may omit a source control to keep its inherited value."""
-    draft = _draft()
-    schema = [
-        {"key": "x", "kind": "columns", "label": "X"},
-        {"key": "covariance", "kind": "select", "label": "Covariance"},
-    ]
-    draft["graph"]["nodes"][1]["editable_schema"] = schema
-    draft["graph"]["nodes"][1]["editable_schema_hash"] = schema_hash(schema)
-    draft["graph"]["nodes"][1]["source_params"] = {
-        "x": ["x1"],
-        "covariance": "robust",
-    }
-    draft["graph"]["nodes"][1]["params"] = {"covariance": "robust"}
-
-    result = validate_draft_for_execution(draft, execution_mode="rerun_child")
-
-    assert result["ok"] is True, result["checks"]
-
-
-def test_validate_allows_changing_inherited_param_to_valid_option() -> None:
-    """Changing an inherited out-of-options value to a valid in-options value
-    passes (the skip is not required, normal validation accepts it)."""
-    draft = _draft()
-    schema = [
-        {"key": "model_type", "kind": "select", "label": "Model",
-         "options": ["ols", "logit"]},
-    ]
-    draft["graph"]["nodes"][1]["editable_schema"] = schema
-    draft["graph"]["nodes"][1]["editable_schema_hash"] = schema_hash(schema)
-    draft["graph"]["nodes"][1]["source_params"] = {"model_type": "auto"}
-    draft["graph"]["nodes"][1]["params"] = {"model_type": "logit"}
-
-    result = validate_draft_for_execution(draft, execution_mode="rerun_child")
-
-    assert result["ok"] is True, result["checks"]
-
-
-def test_validate_still_blocks_changed_param_outside_options() -> None:
-    """The skip applies ONLY to unchanged inherited values — a param the user
-    actually edits to an out-of-options value is still rejected."""
-    draft = _draft()
-    schema = [
-        {"key": "model_type", "kind": "select", "label": "Model",
-         "options": ["ols", "logit"]},
-    ]
-    draft["graph"]["nodes"][1]["editable_schema"] = schema
-    draft["graph"]["nodes"][1]["editable_schema_hash"] = schema_hash(schema)
-    draft["graph"]["nodes"][1]["source_params"] = {"model_type": "auto"}
-    draft["graph"]["nodes"][1]["params"] = {"model_type": "bogus"}  # user changed to invalid
-
-    result = validate_draft_for_execution(draft, execution_mode="rerun_child")
-
-    assert result["ok"] is False
-    assert any(c["code"] == "INVALID_PARAM_OPTION" for c in result["checks"])
+    assert result["ok"] is valid, result["checks"]
+    assert any(c["code"] == "INVALID_PARAM_OPTION" for c in result["checks"]) is not valid
 
 
 def _make_draft(draft_id: str, status: str = "draft", model_type: str = "ols") -> dict:

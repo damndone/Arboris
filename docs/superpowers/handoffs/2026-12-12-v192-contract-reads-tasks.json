@@ -1,0 +1,132 @@
+{
+ "handoff_id": "2026-12-12-v192-contract-reads",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-contract-reads.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "X1",
+   "title": "Project only requested live step declarations and share the session registry",
+   "priority": "P0",
+   "lane": "X1",
+   "allowed_paths": [
+    "backend/workbench/agent/workflow_contract_parts/registry.py",
+    "backend/workbench/agent/workflow_contract_parts/signature.py",
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/agent/context_tools_support/node_tools.py",
+    "backend/workbench/agent/context_tools_support/registration.py",
+    "backend/workbench/agent/operations.py",
+    "tests/test_v192_scoped_vocabulary.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -p no:cacheprovider -q tests/test_v192_scoped_vocabulary.py -k selected"
+    }
+   ]
+  },
+  {
+   "id": "X2",
+   "title": "Reuse identical parent step declarations for verified child lookups",
+   "priority": "P0",
+   "lane": "X2",
+   "allowed_paths": [
+    "backend/workbench/agent/request_projection.py",
+    "tests/test_v192_inspected_child.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -p no:cacheprovider -q tests/test_v192_inspected_child.py -k round_trip"
+    }
+   ]
+  },
+  {
+   "id": "X3",
+   "title": "Make independent source and contract reads usable in the same model turn",
+   "priority": "P0",
+   "lane": "X3",
+   "allowed_paths": [
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/agent/tool_batches.py",
+    "backend/workbench/agent/tools.py",
+    "backend/workbench/agent/context_tools_support/tool_specs.py",
+    "tests/test_v192_paired_inspections.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -p no:cacheprovider -q tests/test_v192_paired_inspections.py -k paired"
+    }
+   ]
+  },
+  {
+   "id": "X4",
+   "title": "Reconcile actual request digests and retained gates",
+   "priority": "P0",
+   "lane": "X4",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-contract-reads.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-contract-reads.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "X1": {
+   "status": "done",
+   "commits": [
+    "43e3f802"
+   ]
+  },
+  "X2": {
+   "status": "done",
+   "commits": [
+    "9e1344fd"
+   ]
+  },
+  "X3": {
+   "status": "done",
+   "commits": [
+    "ff83f0c1"
+   ]
+  },
+  "X4": {
+   "status": "done",
+   "commits": [
+    "c8d01b1c"
+   ]
+  }
+ },
+ "baseline": "8a49ba6dde2b29df59060ed595d9b47d68f2b43c"
+}

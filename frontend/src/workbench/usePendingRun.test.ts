@@ -3,7 +3,8 @@ import { act, renderHook } from "@testing-library/react";
 import { useState } from "react";
 import { usePendingRun } from "./usePendingRun";
 
-vi.mock("../api", () => ({
+vi.mock("../api", async importOriginal => ({
+  ...(await importOriginal<typeof import("../api")>()),
   fetchRunDetail: vi.fn(),
 }));
 import { fetchRunDetail } from "../api";
@@ -19,6 +20,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+function draftObserver(status: string, attempts = 0, indexed = false) {
+  if (status === "network") vi.mocked(fetchRunDetail).mockRejectedValue(new Error("network"));
+  else vi.mocked(fetchRunDetail).mockResolvedValue({ status } as never);
+  const pending = { runId: "r1", draftId: "d1", attempts };
+  const props = {
+    pending, projectRoot: "/p", forest: forestWith(indexed ? ["r1"] : []),
+    refetch: vi.fn(), onIndexed: vi.fn(), onFailed: vi.fn(), setPending: vi.fn(),
+  };
+  const { unmount } = renderHook(() => usePendingRun(props));
+  function update() {
+    expect(props.setPending).toHaveBeenCalledWith(expect.any(Function));
+    const calls = props.setPending.mock.calls;
+    return calls[calls.length - 1][0](pending);
+  }
+  return { ...props, unmount, update };
+}
+
 describe("usePendingRun", () => {
   it("preserves the default draft contract when an indexed run is still running", () => {
     const onIndexed = vi.fn();
@@ -30,7 +48,7 @@ describe("usePendingRun", () => {
     expect(fetchRunDetail).not.toHaveBeenCalled();
   });
 
-  it.each(["failed", "blocked", "cancelled", "interrupted", "partial"])("manual observation never accepts an indexed %s child as success", async status => {
+  it.each(["failed", "blocked", "cancelled", "interrupted", "partial", "PERSISTENCE_INCOMPLETE"])("manual observation never accepts an indexed %s child as success", async status => {
     const detail = {status, errors: {issues: [{code: "WORKFLOW_FAILED", message: "'hac'"}]}};
     vi.mocked(fetchRunDetail).mockResolvedValue(detail as never);
     const onIndexed = vi.fn(), onStatus = vi.fn(), setPending = vi.fn();
@@ -124,204 +142,57 @@ describe("usePendingRun", () => {
   });
 
   it("does not burn attempts while the run is still running", async () => {
-    (fetchRunDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
-      status: "running",
+    vi.mocked(fetchRunDetail).mockResolvedValue({ status: "running" } as never);
+    const refetch = vi.fn(), onIndexed = vi.fn(), onFailed = vi.fn();
+    const forest = forestWith([]);
+    const { result } = renderHook(() => {
+      const [pending, setPending] = useState<import("./usePendingRun").PendingRun | null>(
+        { runId: "r1", draftId: "d1", attempts: 0 },
+      );
+      usePendingRun({ pending, projectRoot: "/p", forest, refetch, onIndexed, onFailed, setPending });
+      return pending;
     });
-    const refetch = vi.fn();
-    const onIndexed = vi.fn();
-    const onFailed = vi.fn();
-    renderHook(() =>
-      usePendingRun({
-        pending: { runId: "r1", draftId: "d1", attempts: 0 },
-        projectRoot: "/p",
-        forest: forestWith([]),
-        refetch,
-        onIndexed,
-        onFailed,
-        setPending: vi.fn(),
-      }),
-    );
-    for (let i = 0; i < 50; i++) await vi.advanceTimersByTimeAsync(1000);
+    for (let i = 0; i < 50; i++) await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(result.current?.attempts).toBe(0);
     expect(onFailed).not.toHaveBeenCalled();
     expect(onIndexed).not.toHaveBeenCalled();
-    expect(refetch).toHaveBeenCalled();
+    expect(refetch).toHaveBeenCalledTimes(50);
   });
 
-  it("calls onFailed when the run reaches a terminal failure", async () => {
-    (fetchRunDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
-      status: "failed",
-    });
-    const onFailed = vi.fn();
-    renderHook(() =>
-      usePendingRun({
-        pending: { runId: "r1", draftId: "d1", attempts: 0 },
-        projectRoot: "/p",
-        forest: forestWith([]),
-        refetch: vi.fn(),
-        onIndexed: vi.fn(),
-        onFailed,
-        setPending: vi.fn(),
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(onFailed).toHaveBeenCalledWith("d1");
-  });
-
-  it("calls onFailed when the run reaches a terminal blocked state", async () => {
-    (fetchRunDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
-      status: "blocked",
-    });
-    const onFailed = vi.fn();
-    const setPending = vi.fn();
-    renderHook(() =>
-      usePendingRun({
-        pending: { runId: "r1", draftId: "d1", attempts: 0 },
-        projectRoot: "/p",
-        forest: forestWith([]),
-        refetch: vi.fn(),
-        onIndexed: vi.fn(),
-        onFailed,
-        setPending,
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(onFailed).toHaveBeenCalledWith("d1");
-    // Terminal failure clears the pending state.
-    expect(setPending).toHaveBeenCalledWith(expect.any(Function));
-    const clearer = setPending.mock.calls[setPending.mock.calls.length - 1][0] as (
-      c: unknown,
-    ) => unknown;
-    expect(clearer({ runId: "r1", draftId: "d1", attempts: 0 })).toBeNull();
-  });
+  it.each(["failed", "blocked", "cancelled", "interrupted", "partial", "PERSISTENCE_INCOMPLETE"])(
+    "clears the draft wait when the run reaches %s", async status => {
+      const observer = draftObserver(status);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(observer.onFailed).toHaveBeenCalledWith("d1");
+      expect(observer.update()).toBeNull();
+    },
+  );
 
   it("calls onIndexed once the run appears in the forest", async () => {
-    (fetchRunDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
-      status: "completed",
-    });
-    const onIndexed = vi.fn();
-    renderHook(() =>
-      usePendingRun({
-        pending: { runId: "r1", draftId: "d1", attempts: 0 },
-        projectRoot: "/p",
-        forest: forestWith(["r1"]),
-        refetch: vi.fn(),
-        onIndexed,
-        onFailed: vi.fn(),
-        setPending: vi.fn(),
-      }),
-    );
+    const { onIndexed } = draftObserver("completed", 0, true);
     await vi.advanceTimersByTimeAsync(0);
     expect(onIndexed).toHaveBeenCalledWith("r1");
   });
 
-  it("burns an attempt on a completed (non-running, unindexed) poll", async () => {
-    (fetchRunDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
-      status: "completed",
-    });
-    const setPending = vi.fn();
-    renderHook(() =>
-      usePendingRun({
-        pending: { runId: "r1", draftId: "d1", attempts: 0 },
-        projectRoot: "/p",
-        forest: forestWith([]),
-        refetch: vi.fn(),
-        onIndexed: vi.fn(),
-        onFailed: vi.fn(),
-        setPending,
-      }),
-    );
+  it.each([
+    ["completed", 0, 1], ["running", 3, 3], ["network", 0, 1],
+    ["queued", 3, 3], ["cancelling", 3, 3], ["created", 3, 3],
+  ] as const)("counts indexing attempts for %s", async (status, attempts, next) => {
+    const observer = draftObserver(status, attempts);
     await vi.advanceTimersByTimeAsync(1000);
-    const updater = setPending.mock.calls[setPending.mock.calls.length - 1][0] as (
-      c: { runId: string; draftId: string; attempts: number } | null,
-    ) => { attempts: number } | null;
-    expect(updater({ runId: "r1", draftId: "d1", attempts: 0 })).toEqual({
-      runId: "r1",
-      draftId: "d1",
-      attempts: 1,
-    });
+    expect(observer.onFailed).not.toHaveBeenCalled();
+    expect(observer.update()).toEqual({ runId: "r1", draftId: "d1", attempts: next });
   });
 
-  it("does NOT burn an attempt while still running", async () => {
-    (fetchRunDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
-      status: "running",
-    });
-    const setPending = vi.fn();
-    renderHook(() =>
-      usePendingRun({
-        pending: { runId: "r1", draftId: "d1", attempts: 3 },
-        projectRoot: "/p",
-        forest: forestWith([]),
-        refetch: vi.fn(),
-        onIndexed: vi.fn(),
-        onFailed: vi.fn(),
-        setPending,
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(1000);
-    const updater = setPending.mock.calls[setPending.mock.calls.length - 1][0] as (
-      c: { runId: string; draftId: string; attempts: number } | null,
-    ) => { attempts: number } | null;
-    expect(updater({ runId: "r1", draftId: "d1", attempts: 3 })).toEqual({
-      runId: "r1",
-      draftId: "d1",
-      attempts: 3,
-    });
-  });
-
-  it("burns an attempt on a transient fetch failure", async () => {
-    (fetchRunDetail as ReturnType<typeof vi.fn>).mockRejectedValue(
-      new Error("network"),
-    );
-    const setPending = vi.fn();
-    const onFailed = vi.fn();
-    renderHook(() =>
-      usePendingRun({
-        pending: { runId: "r1", draftId: "d1", attempts: 0 },
-        projectRoot: "/p",
-        forest: forestWith([]),
-        refetch: vi.fn(),
-        onIndexed: vi.fn(),
-        onFailed,
-        setPending,
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(onFailed).not.toHaveBeenCalled();
-    const updater = setPending.mock.calls[setPending.mock.calls.length - 1][0] as (
-      c: { runId: string; draftId: string; attempts: number } | null,
-    ) => { attempts: number } | null;
-    expect(updater({ runId: "r1", draftId: "d1", attempts: 0 })).toEqual({
-      runId: "r1",
-      draftId: "d1",
-      attempts: 1,
-    });
-  });
-
-  it("gives up (clears pending, warns) once the retry budget is exhausted", async () => {
+  it("clears pending and warns once the retry budget is exhausted", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    (fetchRunDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
-      status: "completed",
-    });
-    const setPending = vi.fn();
-    renderHook(() =>
-      usePendingRun({
-        pending: { runId: "r1", draftId: "d1", attempts: 30 },
-        projectRoot: "/p",
-        forest: forestWith([]),
-        refetch: vi.fn(),
-        onIndexed: vi.fn(),
-        onFailed: vi.fn(),
-        setPending,
-      }),
-    );
-    // No timer needed — the budget check fires synchronously in the effect.
-    expect(warn).toHaveBeenCalled();
-    expect(setPending).toHaveBeenCalledWith(expect.any(Function));
-    const clearer = setPending.mock.calls[setPending.mock.calls.length - 1][0] as (
-      c: unknown,
-    ) => unknown;
-    expect(clearer({ runId: "r1", draftId: "d1", attempts: 30 })).toBeNull();
-    warn.mockRestore();
+    try {
+      const observer = draftObserver("completed", 30);
+      expect(warn).toHaveBeenCalled();
+      expect(observer.update()).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("does nothing when there is no pending run", async () => {
@@ -374,20 +245,7 @@ describe("usePendingRun", () => {
   });
 
   it("cancels the timer on unmount (no poll fires)", async () => {
-    (fetchRunDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
-      status: "running",
-    });
-    const { unmount } = renderHook(() =>
-      usePendingRun({
-        pending: { runId: "r1", draftId: "d1", attempts: 0 },
-        projectRoot: "/p",
-        forest: forestWith([]),
-        refetch: vi.fn(),
-        onIndexed: vi.fn(),
-        onFailed: vi.fn(),
-        setPending: vi.fn(),
-      }),
-    );
+    const { unmount } = draftObserver("running");
     unmount();
     await vi.advanceTimersByTimeAsync(2000);
     expect(fetchRunDetail).not.toHaveBeenCalled();

@@ -213,6 +213,17 @@ def test_dispatcher_returns_stable_rejection_without_executing_formula_or_callba
         fit_zero_inflated_poisson(y, X, predictor_columns=["x"], callback=lambda _: None)
 
 
+def test_named_matrix_labels_are_not_executable_formulas():
+    y, matrix = _beta_data()
+    label = "rate ~ monthly"
+    baseline = run_glm_extension("glm.beta", y, matrix, predictor_columns=["x"])
+    renamed = run_glm_extension("glm.beta", y, matrix.rename(columns={"x": label}), predictor_columns=[label])
+    assert renamed["result"]["status"] == "completed", "Only accept a typed frame and treat column names as data."
+    for result in baseline, renamed:
+        assert result["result"]["status"] == "completed"
+    assert renamed["result"]["coefficient_estimands"]["mean"][label] == baseline["result"]["coefficient_estimands"]["mean"]["x"]
+
+
 def test_nonconvergence_is_not_reported_as_completed():
     y, X = _zip_data()
     rejected = run_glm_extension(

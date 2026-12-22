@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -197,10 +198,17 @@ def run_conversation(client, root: Path, run_id: str, prompt: str, policy: Polic
     # As the UI does after an import: a chain session on the run, focused on
     # its model node. The UI also sends a client-built node context packet;
     # the harness sends none, for every version alike.
+    conversation = os.environ.get("WORKBENCH_EVAL_CONVERSATION", "chain")
+    if conversation == "chain":
+        session = {"role": "chain", "chain_id": f"run:{run_id}", "run_id": run_id}
+    elif conversation == "unified":
+        session = {"role": "main"}
+    else:
+        raise ValueError(f"unknown Agent evaluation conversation: {conversation}")
     created = client.post(
         "/agent/sessions",
         params={"project_root": str(root)},
-        json={"role": "chain", "chain_id": f"run:{run_id}", "run_id": run_id, "context_packet": {},
+        json={**session, "context_packet": {},
               "focus": {"kind": "node", "id": focus_node, "run_id": run_id,
                         "label": "Imported data" if focus_node.startswith('stage:') else "Imported data and first model"}},
     )

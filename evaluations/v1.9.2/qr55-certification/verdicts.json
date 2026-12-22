@@ -1,0 +1,1016 @@
+{
+ "qrdata.006": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "rows": {
+    "python": 1691,
+    "r": 1691
+   }
+  },
+  "reference": "1691",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.007": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "dtype": {
+    "python": "categorical",
+    "r": "categorical"
+   }
+  },
+  "reference": "categorical",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.008": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "dtype": {
+    "python": "categorical",
+    "r": "categorical"
+   }
+  },
+  "reference": "categorical",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.009": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "dtype": {
+    "python": "numerical",
+    "r": "numerical"
+   }
+  },
+  "reference": "numerical",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.014": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "mean_vs_median": {
+    "python": "right skewed",
+    "r": "right skewed"
+   },
+   "sample_skewness": {
+    "python": "right skewed",
+    "r": "right skewed"
+   }
+  },
+  "reference": "right skewed",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.027": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "chi2_plain": {
+    "python": "no",
+    "r": "no"
+   },
+   "chi2_yates": {
+    "python": "no",
+    "r": "no"
+   },
+   "fisher": {
+    "python": "no",
+    "r": "no"
+   }
+  },
+  "reference": "no",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.028": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "difference": {
+    "python": 0.23,
+    "r": 0.23
+   }
+  },
+  "reference": "0.23",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.031": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "one_value_per_loan": {
+    "python": "yes",
+    "r": "yes"
+   }
+  },
+  "reference": "yes",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.032": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "share": {
+    "python": 0.61,
+    "r": 0.61
+   }
+  },
+  "reference": "0.61",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.033": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "share": {
+    "python": 0.095,
+    "r": 0.095
+   }
+  },
+  "reference": "0.095",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.054": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "bins_inside_180_185": {
+    "python": 0.69,
+    "r": 0.69
+   }
+  },
+  "reference": "0.69",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.068": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "margin_scales_with_root_n": {
+    "python": "smaller",
+    "r": "smaller"
+   }
+  },
+  "reference": "smaller",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.070": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "odds_ratio_log_wald_length": {
+    "python": 0.313,
+    "r": 0.313
+   },
+   "risk_ratio_log_wald_length": {
+    "python": 0.31,
+    "r": 0.31
+   },
+   "wald_difference_length": {
+    "python": 0.006,
+    "r": 0.006
+   }
+  },
+  "reference": "0.006",
+  "type": "numerical",
+  "why": "readings disagree with the reference: odds_ratio_log_wald_length, risk_ratio_log_wald_length"
+ },
+ "qrdata.079": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "success_failure_10": {
+    "python": "no",
+    "r": "no"
+   }
+  },
+  "reference": "no",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.103": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "new_paired": {
+    "python": 1.63,
+    "r": 1.63
+   },
+   "used_paired": {
+    "python": 2.65,
+    "r": 2.65
+   }
+  },
+  "reference": "1.63",
+  "type": "numerical",
+  "why": "readings disagree with the reference: used_paired"
+ },
+ "qrdata.104": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "new_paired": {
+    "python": 2.2,
+    "r": 2.2
+   },
+   "used_paired": {
+    "python": 4.6,
+    "r": 4.6
+   }
+  },
+  "reference": "2.20",
+  "type": "numerical",
+  "why": "readings disagree with the reference: used_paired"
+ },
+ "qrdata.106": {
+  "certified": false,
+  "failed": "2 reproduced twice",
+  "readings": {
+   "new_paired": {
+    "python": 0.33,
+    "r": 0.33
+   },
+   "used_paired": {
+    "python": 6.88,
+    "r": 6.88
+   }
+  },
+  "reference": "0.32",
+  "type": "numerical",
+  "why": "no reading reproduces the reference"
+ },
+ "qrdata.108": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "paired_two_sided": {
+    "python": 0.019,
+    "r": 0.019
+   }
+  },
+  "reference": "0.019",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.109": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "paired_one_sided": {
+    "python": "Type 1 Error",
+    "r": "Type 1 Error"
+   }
+  },
+  "reference": "Type 1 Error",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.110": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "paired_interval": {
+    "python": "no",
+    "r": "no"
+   }
+  },
+  "reference": "no",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.116": {
+  "certified": false,
+  "failed": "3 supported by the data",
+  "readings": {
+   "bnlearn_pc_stable": {
+    "r": "a pair column is absent or constant"
+   },
+   "bnlearn_pc_stable_path": {
+    "r": "a pair column is absent or constant"
+   },
+   "pcalg_g2": {
+    "r": "a pair column is absent or constant"
+   },
+   "pcalg_g2_path": {
+    "r": "a pair column is absent or constant"
+   }
+  },
+  "reference": "C",
+  "type": "multiple_choice",
+  "why": "methods select pcalg_g2:r=a pair column is absent or constant, bnlearn_pc_stable:r=a pair column is absent or constant, pcalg_g2_path:r=a pair column is absent or constant, bnlearn_pc_stable_path:r=a pair column is absent or constant"
+ },
+ "qrdata.122": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "bnlearn_pc_stable": {
+    "r": "C"
+   },
+   "bnlearn_pc_stable_path": {
+    "r": "C"
+   },
+   "pcalg_g2": {
+    "r": "C"
+   },
+   "pcalg_g2_path": {
+    "r": "C"
+   }
+  },
+  "reference": "C",
+  "type": "multiple_choice",
+  "why": "every method selects the reference option under both readings"
+ },
+ "qrdata.171": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "bnlearn_pc_stable": {
+    "r": "B"
+   },
+   "bnlearn_pc_stable_path": {
+    "r": "B"
+   },
+   "pcalg_g2": {
+    "r": "B"
+   },
+   "pcalg_g2_path": {
+    "r": "B"
+   }
+  },
+  "reference": "B",
+  "type": "multiple_choice",
+  "why": "every method selects the reference option under both readings"
+ },
+ "qrdata.193": {
+  "certified": false,
+  "failed": "3 supported by the data",
+  "readings": {
+   "bnlearn_pc_stable": {
+    "r": "no option"
+   },
+   "bnlearn_pc_stable_path": {
+    "r": "no option"
+   },
+   "pcalg_g2": {
+    "r": "no option"
+   },
+   "pcalg_g2_path": {
+    "r": "no option"
+   }
+  },
+  "reference": "A",
+  "type": "multiple_choice",
+  "why": "methods select pcalg_g2:r=no option, bnlearn_pc_stable:r=no option, pcalg_g2_path:r=no option, bnlearn_pc_stable_path:r=no option"
+ },
+ "qrdata.222": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "direct_lingam": {
+    "python": "D"
+   },
+   "direct_lingam_path": {
+    "python": "B"
+   },
+   "pcalg_gauss": {
+    "r": "D"
+   },
+   "pcalg_gauss_path": {
+    "r": "no option"
+   }
+  },
+  "reference": "D",
+  "type": "multiple_choice",
+  "why": "every method selects the reference as a direct edge, not as a directed path: direct_lingam:python=D, direct_lingam_path:python=B, pcalg_gauss:r=D, pcalg_gauss_path:r=no option"
+ },
+ "qrdata.224": {
+  "certified": false,
+  "failed": "3 supported by the data",
+  "readings": {
+   "direct_lingam": {
+    "python": "B"
+   },
+   "direct_lingam_path": {
+    "python": "B"
+   },
+   "pcalg_gauss": {
+    "r": "D"
+   },
+   "pcalg_gauss_path": {
+    "r": "no option"
+   }
+  },
+  "reference": "D",
+  "type": "multiple_choice",
+  "why": "methods select direct_lingam:python=B, direct_lingam_path:python=B, pcalg_gauss:r=D, pcalg_gauss_path:r=no option"
+ },
+ "qrdata.226": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "direct_lingam": {
+    "python": "B"
+   },
+   "direct_lingam_path": {
+    "python": "B"
+   },
+   "pcalg_gauss": {
+    "r": "B"
+   },
+   "pcalg_gauss_path": {
+    "r": "B"
+   }
+  },
+  "reference": "B",
+  "type": "multiple_choice",
+  "why": "every method selects the reference option under both readings"
+ },
+ "qrdata.239": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "direct_lingam": {
+    "python": "D"
+   },
+   "direct_lingam_path": {
+    "python": "B"
+   },
+   "pcalg_gauss": {
+    "r": "D"
+   },
+   "pcalg_gauss_path": {
+    "r": "no option"
+   }
+  },
+  "reference": "D",
+  "type": "multiple_choice",
+  "why": "every method selects the reference as a direct edge, not as a directed path: direct_lingam:python=D, direct_lingam_path:python=B, pcalg_gauss:r=D, pcalg_gauss_path:r=no option"
+ },
+ "qrdata.248": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {},
+  "reference": "D",
+  "type": "multiple_choice",
+  "why": "options A and B name the same variable twice"
+ },
+ "qrdata.275": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "direct_lingam": {
+    "python": "C"
+   },
+   "direct_lingam_path": {
+    "python": "A"
+   },
+   "pcalg_gauss": {
+    "r": "C"
+   },
+   "pcalg_gauss_path": {
+    "r": "no option"
+   }
+  },
+  "reference": "C",
+  "type": "multiple_choice",
+  "why": "every method selects the reference as a direct edge, not as a directed path: direct_lingam:python=C, direct_lingam_path:python=A, pcalg_gauss:r=C, pcalg_gauss_path:r=no option"
+ },
+ "qrdata.281": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "direct_lingam": {
+    "python": "B"
+   },
+   "direct_lingam_path": {
+    "python": "B"
+   },
+   "pcalg_gauss": {
+    "r": "B"
+   },
+   "pcalg_gauss_path": {
+    "r": "B"
+   }
+  },
+  "reference": "B",
+  "type": "multiple_choice",
+  "why": "every method selects the reference option under both readings"
+ },
+ "qrdata.283": {
+  "certified": false,
+  "failed": "3 supported by the data",
+  "readings": {
+   "direct_lingam": {
+    "python": "A"
+   },
+   "direct_lingam_path": {
+    "python": "A"
+   },
+   "pcalg_gauss": {
+    "r": "A"
+   },
+   "pcalg_gauss_path": {
+    "r": "A"
+   }
+  },
+  "reference": "C",
+  "type": "multiple_choice",
+  "why": "methods select direct_lingam:python=A, direct_lingam_path:python=A, pcalg_gauss:r=A, pcalg_gauss_path:r=A"
+ },
+ "qrdata.309": {
+  "certified": false,
+  "failed": "3 supported by the data",
+  "readings": {
+   "direct_lingam": {
+    "python": "B"
+   },
+   "direct_lingam_path": {
+    "python": "B"
+   },
+   "pcalg_gauss": {
+    "r": "A"
+   },
+   "pcalg_gauss_path": {
+    "r": "A"
+   }
+  },
+  "reference": "B",
+  "type": "multiple_choice",
+  "why": "methods select direct_lingam:python=B, direct_lingam_path:python=B, pcalg_gauss:r=A, pcalg_gauss_path:r=A"
+ },
+ "qrdata.312": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "aipw": {
+    "python": 3.97,
+    "r": 3.97
+   },
+   "ipw": {
+    "python": 4.03,
+    "r": 4.03
+   },
+   "ols_adjusted": {
+    "python": 3.93,
+    "r": 3.93
+   },
+   "regression_imputation": {
+    "python": 3.96,
+    "r": 3.96
+   }
+  },
+  "reference": "4.02",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.316": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "aipw": {
+    "python": 3.92,
+    "r": 3.92
+   },
+   "ipw": {
+    "python": 3.88,
+    "r": 3.88
+   },
+   "ols_adjusted": {
+    "python": 3.9,
+    "r": 3.9
+   },
+   "regression_imputation": {
+    "python": 3.92,
+    "r": 3.92
+   }
+  },
+  "reference": "4.00",
+  "type": "numerical",
+  "why": "readings disagree with the reference: ipw"
+ },
+ "qrdata.319": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "aipw": {
+    "python": 3.93,
+    "r": 3.93
+   },
+   "ipw": {
+    "python": 3.91,
+    "r": 3.91
+   },
+   "ols_adjusted": {
+    "python": 3.93,
+    "r": 3.93
+   },
+   "regression_imputation": {
+    "python": 3.95,
+    "r": 3.95
+   }
+  },
+  "reference": "4.00",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.322": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "aipw": {
+    "python": 3.9,
+    "r": 3.9
+   },
+   "ipw": {
+    "python": 3.85,
+    "r": 3.85
+   },
+   "ols_adjusted": {
+    "python": 3.91,
+    "r": 3.91
+   },
+   "regression_imputation": {
+    "python": 3.92,
+    "r": 3.92
+   }
+  },
+  "reference": "4.00",
+  "type": "numerical",
+  "why": "readings disagree with the reference: ipw"
+ },
+ "qrdata.323": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "aipw": {
+    "python": 4.13,
+    "r": 4.13
+   },
+   "ipw": {
+    "python": 4.21,
+    "r": 4.21
+   },
+   "ols_adjusted": {
+    "python": 3.91,
+    "r": 3.91
+   },
+   "regression_imputation": {
+    "python": 4.11,
+    "r": 4.11
+   }
+  },
+  "reference": "4.34",
+  "type": "numerical",
+  "why": "readings disagree with the reference: aipw, ols_adjusted, regression_imputation"
+ },
+ "qrdata.327": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "aipw": {
+    "python": 4.03,
+    "r": 4.03
+   },
+   "ipw": {
+    "python": 4.13,
+    "r": 4.13
+   },
+   "ols_adjusted": {
+    "python": 3.96,
+    "r": 3.96
+   },
+   "regression_imputation": {
+    "python": 3.99,
+    "r": 3.99
+   }
+  },
+  "reference": "4.00",
+  "type": "numerical",
+  "why": "readings disagree with the reference: ipw"
+ },
+ "qrdata.343": {
+  "certified": false,
+  "failed": "2 reproduced twice",
+  "readings": {
+   "aipw": {
+    "python": 0.007,
+    "r": 0.007
+   },
+   "ipw": {
+    "python": 0.01,
+    "r": 0.01
+   },
+   "ols_adjusted": {
+    "python": 0.017,
+    "r": 0.017
+   },
+   "regression_imputation": {
+    "python": 0.02,
+    "r": 0.02
+   }
+  },
+  "reference": "0.025",
+  "type": "numerical",
+  "why": "no reading reproduces the reference"
+ },
+ "qrdata.349": {
+  "certified": false,
+  "failed": "2 reproduced twice",
+  "readings": {
+   "aipw": {
+    "python": 0.053,
+    "r": 0.053
+   },
+   "ipw": {
+    "python": 0.06,
+    "r": 0.06
+   },
+   "ols_adjusted": {
+    "python": 0.059,
+    "r": 0.059
+   },
+   "regression_imputation": {
+    "python": 0.062,
+    "r": 0.062
+   }
+  },
+  "reference": "0.075",
+  "type": "numerical",
+  "why": "no reading reproduces the reference"
+ },
+ "qrdata.351": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "aipw": {
+    "python": 0.063,
+    "r": 0.063
+   },
+   "ipw": {
+    "python": 0.072,
+    "r": 0.072
+   },
+   "ols_adjusted": {
+    "python": 0.062,
+    "r": 0.062
+   },
+   "regression_imputation": {
+    "python": 0.065,
+    "r": 0.065
+   }
+  },
+  "reference": "0.073",
+  "type": "numerical",
+  "why": "readings disagree with the reference: aipw, ols_adjusted, regression_imputation"
+ },
+ "qrdata.352": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "ols": {
+    "python": -4.91,
+    "r": -4.91
+   }
+  },
+  "reference": "-4.91",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.354": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "log_hourly_100b": {
+    "python": "4.11%",
+    "r": "4.11%"
+   },
+   "log_hourly_exp": {
+    "python": "4.20%",
+    "r": "4.20%"
+   },
+   "log_wage_with_hours_100b": {
+    "python": "4.35%",
+    "r": "4.35%"
+   }
+  },
+  "reference": "4.11%",
+  "type": "numerical",
+  "why": "readings disagree with the reference: log_wage_with_hours_100b"
+ },
+ "qrdata.355": {
+  "certified": false,
+  "failed": "2 reproduced twice",
+  "readings": {
+   "log_predicted_at_12": {
+    "python": 18.74,
+    "r": 18.74
+   },
+   "one_year_slope": {
+    "python": 1.22,
+    "r": 1.22
+   },
+   "predicted_hourly_at_12": {
+    "python": 20.53,
+    "r": 20.53
+   },
+   "twelve_years_slope": {
+    "python": 14.66,
+    "r": 14.66
+   }
+  },
+  "reference": "4.90",
+  "type": "numerical",
+  "why": "no reading reproduces the reference"
+ },
+ "qrdata.356": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "credit_limit": {
+    "python": 4.41,
+    "r": 4.41
+   },
+   "credit_limit_and_risk_score": {
+    "python": 4.43,
+    "r": 4.43
+   },
+   "risk_score": {
+    "python": 2.45,
+    "r": 2.45
+   },
+   "unadjusted": {
+    "python": -0.62,
+    "r": -0.62
+   }
+  },
+  "reference": "4.43",
+  "type": "numerical",
+  "why": "readings disagree with the reference: risk_score, unadjusted"
+ },
+ "qrdata.360": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "agreement_is_post_treatment": {
+    "python": "no",
+    "r": "no"
+   }
+  },
+  "reference": "no",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.364": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "iv_wald_vs_regression": {
+    "python": "B",
+    "r": "B"
+   }
+  },
+  "reference": "B",
+  "type": "multiple_choice",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.368": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "interaction_ols": {
+    "python": 6.52,
+    "r": 6.52
+   },
+   "two_by_two": {
+    "python": 6.52,
+    "r": 6.52
+   }
+  },
+  "reference": "6.52",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.374": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "convex_weights_pre_cigsale": {
+    "python": -19.51,
+    "r": -19.51
+   }
+  },
+  "reference": "-19.51",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.380": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "after_per_restaurant": {
+    "python": 0.048,
+    "r": 0.048
+   },
+   "after_pooled": {
+    "python": 0.023,
+    "r": 0.023
+   },
+   "before_per_restaurant": {
+    "python": -0.013,
+    "r": -0.013
+   },
+   "before_pooled": {
+    "python": -0.057,
+    "r": -0.057
+   }
+  },
+  "reference": "0.048",
+  "type": "numerical",
+  "why": "readings disagree with the reference: after_pooled, before_per_restaurant, before_pooled"
+ },
+ "qrdata.381": {
+  "certified": false,
+  "failed": "2 reproduced twice",
+  "readings": {
+   "after_per_restaurant": {
+    "python": 0.031,
+    "r": 0.031
+   },
+   "after_pooled": {
+    "python": 0.008,
+    "r": 0.008
+   },
+   "before_per_restaurant": {
+    "python": -0.037,
+    "r": -0.037
+   },
+   "before_pooled": {
+    "python": -0.067,
+    "r": -0.067
+   }
+  },
+  "reference": "0.032",
+  "type": "numerical",
+  "why": "no reading reproduces the reference"
+ },
+ "qrdata.390": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "two_party_share_gap": {
+    "python": 0.433,
+    "r": 0.433
+   }
+  },
+  "reference": "0.433",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.397": {
+  "certified": true,
+  "failed": null,
+  "readings": {
+   "r_squared": {
+    "python": 0.851,
+    "r": 0.851
+   }
+  },
+  "reference": "0.851",
+  "type": "numerical",
+  "why": "every reading reproduces the reference in R and Python"
+ },
+ "qrdata.403": {
+  "certified": false,
+  "failed": "1 determinate",
+  "readings": {
+   "literal_all_nodes": {
+    "python": 0.0,
+    "r": 0
+   },
+   "reachable_only": {
+    "python": 0.033,
+    "r": 0.033
+   },
+   "unreachable_at_n": {
+    "python": 0.022,
+    "r": 0.022
+   }
+  },
+  "reference": "0.022",
+  "type": "numerical",
+  "why": "readings disagree with the reference: literal_all_nodes, reachable_only"
+ }
+}

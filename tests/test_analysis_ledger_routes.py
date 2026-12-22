@@ -8,14 +8,22 @@ import importlib
 import inspect
 import pkgutil
 
+import pytest
+
 import workbench.http as http_package
 
 LIFECYCLE = "recorded at the operation-lifecycle exit (orchestrator), whoever confirmed it"
 NO_ANALYSIS = "runs no analysis and changes no data"
 
 EXEMPT: dict[tuple[str, str], str] = {
+    ("PATCH", "/agent/sessions/{session_id}/charts/{entry_id}/appearance"): "records a palette or size revision of one existing chart",
+    ("POST", "/runs/{run_id}/report-sources/{kind}/{report_id}"): "saves an author's source edition of an existing report",
+    ("POST", "/runs/{run_id}/report-sources/{kind}/{report_id}/pdf/export"): "compiles the edited source for preview",
+    ("POST", "/runs/{run_id}/report-sources/{kind}/{report_id}/tex/export"): "packages edited source and its registered evidence",
+    ("POST", "/runs/{run_id}/report-sources/{kind}/{report_id}/citations"): "compares cited displays with a saved report snapshot",
     # Agent: proposals are records; execution is recorded by the lifecycle.
     ("POST", "/agent/sessions"): NO_ANALYSIS,
+    ("POST", "/agent/launcher/turns"): "before a project exists, returns only a proposed location awaiting approval",
     ("POST", "/agent/attachments"): NO_ANALYSIS,
     ("POST", "/llm/providers/models/discover"): "lists a provider's models; persists nothing",
     ("POST", "/runs/{run_id}/figures"): "draws the run's deferred figures from its own recorded inputs; decides nothing",
@@ -36,6 +44,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("PATCH", "/agent/sessions/{session_id}/plan"): "records human plan revisions and question-change intent; analyses still use the recorded operation lifecycle",
     ("POST", "/agent/sessions/{session_id}/continue"): "a turn like /turns: read-only workflows it runs are recorded by the lifecycle",
     ("POST", "/agent/sessions/{session_id}/resume"): "repairs original receipts without recounting analyses; any subsequent execution is recorded by the shared lifecycle",
+    ("POST", "/agent/sessions/{session_id}/end-turn"): "ends an unfinished turn with a failure reply; reruns and records no analysis",
     # Conversation management (v1.9.0): the conversation log and its display
     # metadata only; no data, model or result changes.
     ("POST", "/agent/sessions/{session_id}/rewind"): "moves the conversation's leaf; the log keeps every entry",
@@ -43,6 +52,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/agent/sessions/{session_id}/chapters"): "pins a message as a chapter",
     ("DELETE", "/agent/sessions/{session_id}/chapters/{entry_id}"): "unpins a chapter",
     ("POST", "/agent/sessions/{session_id}/compact"): "summarizes the earlier conversation; the log keeps every entry",
+    ("POST", "/agent/conversations/{session_id}/move"): "moves only a local shortcut outside both projects",
     ("PATCH", "/agent/conversations/{session_id}"): "renames, archives or restores a conversation",
     ("DELETE", "/agent/conversations/{session_id}"): "deletes a conversation log; ledger, proposals and records stay",
     ("PUT", "/agent/instructions"): "writes the person's or the project's AGENTS.md",
@@ -63,6 +73,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/data-operations/transform/preview"): "preview only",
     ("POST", "/data-operations/code-execute/preview"): "preview only",
     ("POST", "/statistical-explorations/preview"): "preview only",
+    ("POST", "/research/preview"): "pins a research workflow for review; it runs through POST /operations/run",
     ("POST", "/statistical-explorations/ols-context"): NO_ANALYSIS,
     ("POST", "/runs/arma-garch/transform-preflight"): "preview only",
     ("POST", "/uploads/preview"): "preview only",
@@ -84,6 +95,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("DELETE", "/notebooks/{notebook_id}/planning/{attempt_id}"): NO_ANALYSIS,
     ("POST", "/notebooks/{notebook_id}/options/propose"): NO_ANALYSIS,
     ("POST", "/notebooks/{notebook_id}/options/{option_id}/revalidate"): NO_ANALYSIS,
+    ("POST", "/notebooks/{notebook_id}/options/{option_id}/revalidate-stored"): NO_ANALYSIS,
     ("POST", "/notebooks/{notebook_id}/options/{option_id}/confirm"): "confirmation only; dispatch is recorded",
     ("POST", "/notebooks/{notebook_id}/options/{option_id}/decision"): NO_ANALYSIS,
     ("POST", "/notebooks/{notebook_id}/options/{option_id}/execute"): "completion bookkeeping for a dispatched run",
@@ -200,3 +212,56 @@ def test_ui_data_changes_enter_the_ledger(tmp_path) -> None:
     ]
     assert all(entry["changes_data"] for entry in entries)
     assert entries[1]["produced_run_id"] == edited.json()["run_id"]
+
+
+def _entry(identity):
+    from workbench.analysis_ledger import LedgerEntry, LedgerStep
+
+    return LedgerEntry(actor="user", authorized_by="user", source="run.submit", status="completed",
+                       record_id=identity, steps=(LedgerStep.of("run.submit"),))
+
+
+@pytest.mark.parametrize("identified", [False, True])
+def test_ledger_preserves_a_complete_legacy_row_when_writing_a_successor(tmp_path, identified):
+    from workbench import analysis_ledger as ledger
+
+    first = ledger.record(tmp_path, _entry("stable"))
+    path = ledger.ledger_path(tmp_path)
+    before = path.read_bytes().rstrip(b"\n")
+    path.write_bytes(before)
+    if identified:
+        assert ledger.record(tmp_path, _entry("stable")) == first
+        assert path.read_bytes() == before
+    second = ledger.record(tmp_path, _entry("next" if identified else None))
+    assert path.read_bytes().startswith(before + b"\n{")
+    assert ledger.read(tmp_path) == [first, second]
+
+
+@pytest.mark.parametrize("tail", [b'{"at":', b'{"a":2,"a":1}\n', b'[]\n', b'{"bad":"\xe8'])
+def test_incomplete_ledger_cannot_hide_or_merge_a_new_action(tmp_path, tail, caplog):
+    from workbench import analysis_ledger as ledger
+
+    ledger.record(tmp_path, _entry("first"))
+    path = ledger.ledger_path(tmp_path)
+    before = path.read_bytes() + tail
+    path.write_bytes(before)
+    with pytest.raises(ValueError):
+        ledger.record(tmp_path, _entry("later"))
+    ledger.record_ui_action(tmp_path, source="run.submit", steps=("run.submit",))
+    assert path.read_bytes() == before, "Leave a failed journal untouched and surface a reconciliation error"
+    assert "analysis ledger write failed" in caplog.text
+
+
+def test_numbered_and_ordinary_ledger_writers_share_one_project_commit_order(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from workbench import analysis_ledger as ledger
+
+    def publish(n):
+        return ledger.record(tmp_path, _entry("same" if n % 2 else None))
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(publish, range(24)))
+    saved = ledger.read(tmp_path)
+    assert len(saved) == 13
+    assert [row for row in saved if row["record_id"]] == [results[1]]
+    assert all(row == results[1] for row in results[1::2])

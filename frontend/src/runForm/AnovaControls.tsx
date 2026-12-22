@@ -1,3 +1,4 @@
+import { InfoHint } from "../theme/InfoHint";
 /**
  * Entry point for factorial ANOVA and ANCOVA.
  *
@@ -110,7 +111,13 @@ export function AnovaControls(props: {
       </label>
 
       <label className="ios-field">
-        <span>Post-hoc comparisons</span>
+        <span>
+          Post-hoc comparisons
+          <InfoHint label="About post-hoc comparisons">
+            The overall F says a difference exists, not which pair differs; a post-hoc test
+            answers the second question.
+          </InfoHint>
+        </span>
         <select
           aria-label="ANOVA post-hoc"
           value={props.value.posthoc}
@@ -122,10 +129,6 @@ export function AnovaControls(props: {
           ))}
         </select>
       </label>
-      <p className="ios-hint">
-        The overall F says a difference exists, not which pair differs; a post-hoc test
-        answers the second question.
-      </p>
     </div>
   );
 }

@@ -21,7 +21,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-GUIDES = Path(__file__).with_name("guides")
+from ..services import instruction_draft
+
+GUIDES = instruction_draft.GUIDES
+template = instruction_draft.template
 INSTRUCTIONS_NAME = "workbench_instructions"
 FILENAME = "AGENTS.md"
 # Codex's project_doc_max_bytes default.
@@ -49,10 +52,6 @@ def layer_path(kind: Kind, project_root: Path) -> Path:
     if kind == "personal":
         return personal_path()
     return project_path(project_root)
-
-
-def template(kind: Literal["personal", "project"]) -> str:
-    return (GUIDES / f"{kind}_template.md").read_text(encoding="utf-8")
 
 
 @dataclass(frozen=True)

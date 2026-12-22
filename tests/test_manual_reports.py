@@ -11,11 +11,15 @@ from fastapi.testclient import TestClient
 import pytest
 
 from response_contracts import violations
-from workbench.api_errors import register_error_handlers
-from workbench.artifacts import register_artifact, write_json
+from tests.operation_request_fixtures import assert_status, project_get
+from workbench.api_errors import register_error_handlers, WorkbenchAPIError
+from workbench.artifacts import read_json, register_artifact, sha256_file, write_json
 from workbench.graph_model import Edge, Graph, Node, NodeKind
 from workbench.graph_store import GraphStore
 from workbench.projects import create_project, create_run
+from workbench.engine.stages.report import _refresh_artifact_checksum
+from workbench.services.manual_report_text import render_values, resolve, value_ids
+from workbench.services.manual_reports import ManualReportRequest, save_manual_report
 
 
 @pytest.fixture
@@ -51,9 +55,8 @@ def report_case(tmp_path, monkeypatch):
 
 def draft(case):
     client, project, run, _ = case
-    response = client.get(f"/runs/{run.run_id}/manual-reports/draft",
-                          params={"project_root": str(project.root)})
-    assert response.status_code == 200, response.text
+    response = project_get(client, f"/runs/{run.run_id}/manual-reports/draft", project.root)
+    assert_status(response, 200)
     return response.json()
 
 
@@ -70,6 +73,33 @@ def post(case, payload):
                        params={"project_root": str(project.root)}, json=payload)
 
 
+def test_manual_report_route_with_agent_unavailable(report_case):
+    import json
+    import subprocess
+    import sys
+
+    _, project, run, _ = report_case
+    subprocess.run([sys.executable, "-B", "-c", """
+import json, sys
+sys.modules["workbench.agent"] = None
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from workbench.http.manual_report_routes import router
+
+app = FastAPI()
+app.include_router(router)
+path = f"/runs/{sys.argv[2]}/manual-reports"
+params = {"project_root": sys.argv[1]}
+request = json.load(sys.stdin)
+with TestClient(app) as client:
+    assert client.get(path + "/draft", params=params).json()["source_fingerprint"] == request["source_fingerprint"]
+    assert client.post(path, params=params, json=request).status_code == 200
+    assert client.get(path, params=params).json()["reports"][0]["author"] == "user"
+    body = client.get(path + "/" + request["id"] + "/export", params=params).text
+    assert request["text"] in body and "NEVER_PROJECT_THIS" not in body
+""", str(project.root), run.run_id], input=json.dumps(request_for(draft(report_case))), text=True, check=True)
+
+
 def test_offline_draft_edit_save_history_and_export(report_case):
     snapshot = draft(report_case)
     assert snapshot == draft(report_case)
@@ -82,23 +112,22 @@ def test_offline_draft_edit_save_history_and_export(report_case):
     estimate = next(f for f in snapshot["facts"] if f["field"].endswith("/estimate") and f["value"] == 1.25)
     payload = request_for(snapshot, text=f"My interpretation of the computed results. The slope is [[v:{estimate['id']}]].")
     saved = post(report_case, payload)
-    assert saved.status_code == 200, saved.text
+    assert_status(saved, 200)
     record = saved.json()["record"]
     assert record["author"] == "user" and record["draft_origin"] == "deterministic"
     assert "model" not in record
     assert record["text"] == payload["text"]
     assert record["facts"] == snapshot["facts"]
     client, project, run, result = report_case
-    history = client.get(f"/runs/{run.run_id}/manual-reports", params={"project_root": str(project.root)})
+    history = project_get(client, f"/runs/{run.run_id}/manual-reports", project.root)
     assert history.json()["reports"] == [record]
     from workbench.http.responses.manual_reports import ManualReportDraft, ManualReportSaved, ManualReportHistory
     assert violations(ManualReportDraft, snapshot) == []
     assert violations(ManualReportSaved, saved.json()) == []
     assert violations(ManualReportHistory, history.json()) == []
     for format in ("html", "docx", "tex", "pdf-print"):
-        exported = client.get(f"/runs/{run.run_id}/manual-reports/mrpt_first/export",
-                             params={"project_root": str(project.root), "format": format})
-        assert exported.status_code == 200, exported.text
+        exported = project_get(client, f"/runs/{run.run_id}/manual-reports/mrpt_first/export", project.root, format=format)
+        assert_status(exported, 200)
         if format in ("html", "pdf-print"):
             assert "My interpretation" in exported.text and "data:image/png;base64" in exported.text
             # The marker becomes the value; the appendix lists the fact it shows.
@@ -113,7 +142,6 @@ def test_agent_report_requires_the_registered_sample_size_marker(tmp_path, monke
     from workbench.agent.context_tools import NodeOperationContextProvider
     from workbench.agent.session import JsonlSessionRepository
     from workbench.agent.tools import ToolRegistry
-    from workbench.artifacts import read_json, sha256_file
     from workbench.http.manual_report_routes import router
     from workbench.orchestrator import run_workflow
 
@@ -184,7 +212,7 @@ def test_agent_report_requires_the_registered_sample_size_marker(tmp_path, monke
     assert good.ok, good.error_details
     report_id = good.output["report_id"]
     exported = client.get(f"{route}/{report_id}/export", params={**params, "format": "html"})
-    assert exported.status_code == 200, exported.text
+    assert_status(exported, 200)
     assert "The OLS fit used 37 observations." in exported.text
     assert f"model_results:ols_1; {count['id']}" in exported.text
     history = client.get(route, params=params).json()["reports"]
@@ -200,19 +228,15 @@ def test_human_report_prose_remains_editable_with_a_count_citation(report_case):
     count = next(fact for fact in snapshot["facts"] if fact["field"] == "model/nobs")
     text = f"I expected 25 observations, but the registered sample size is [[v:{count['id']}]]."
     saved = post(report_case, request_for(snapshot, text=text))
-    assert saved.status_code == 200, saved.text
+    assert_status(saved, 200)
     assert saved.json()["record"]["text"] == text
     client, project, run, _ = report_case
-    exported = client.get(f"/runs/{run.run_id}/manual-reports/mrpt_first/export",
-                          params={"project_root": str(project.root), "format": "html"})
-    assert exported.status_code == 200, exported.text
+    exported = project_get(client, f"/runs/{run.run_id}/manual-reports/mrpt_first/export", project.root, format="html")
+    assert_status(exported, 200)
     assert "I expected 25 observations, but the registered sample size is 24." in exported.text
 
 
 def test_agent_report_binds_each_count_to_its_model_in_a_multi_model_run(report_case):
-    from workbench.api_errors import WorkbenchAPIError
-    from workbench.services.manual_reports import ManualReportRequest, save_manual_report
-
     _, _, run, model = report_case
     other = run.root / "model_results/ols_2.json"
     write_json(other, {**model, "model_id": "ols_2", "nobs": 22})
@@ -231,18 +255,13 @@ def test_agent_report_binds_each_count_to_its_model_in_a_multi_model_run(report_
     saved = save_manual_report(run.root, request, author="agent")
     assert saved["record"]["id"] == "mrpt_first" and saved["record"]["author"] == "agent"
     client, project, _, _ = report_case
-    exported = client.get(f"/runs/{run.run_id}/manual-reports/mrpt_first/export",
-                          params={"project_root": str(project.root), "format": "html"})
-    assert exported.status_code == 200, exported.text
+    exported = project_get(client, f"/runs/{run.run_id}/manual-reports/mrpt_first/export", project.root, format="html")
+    assert_status(exported, 200)
     assert "ols_1 was estimated on 24 observations" in exported.text
     assert "ols_2 was estimated on 22 observations" in exported.text
 
 
 def test_agent_report_checks_the_run_models_when_a_parent_selected_one_count(report_case):
-    from workbench.api_errors import WorkbenchAPIError
-    from workbench.artifacts import read_json
-    from workbench.services.manual_reports import ManualReportRequest, save_manual_report
-
     _, _, run, model = report_case
     other = run.root / "model_results/ols_2.json"
     write_json(other, {**model, "model_id": "ols_2", "nobs": 22})
@@ -252,7 +271,7 @@ def test_agent_report_checks_the_run_models_when_a_parent_selected_one_count(rep
                  if fact["source"]["node_key"] == "model:ols_2" and fact["field"] == "model/nobs")
     selected = request_for(snapshot, fact_ids=[count["id"]])
     parent = post(report_case, selected)
-    assert parent.status_code == 200, parent.text
+    assert_status(parent, 200)
     request = ManualReportRequest(**{**selected, "id": "mrpt_child", "parent_report_id": selected["id"],
                                     "text": f"ols_1 used [[v:{count['id']}]] observations."})
     with pytest.raises(WorkbenchAPIError, match="model/id") as failure:
@@ -268,11 +287,6 @@ def test_agent_report_checks_the_run_models_when_a_parent_selected_one_count(rep
 
 
 def test_unit_based_model_sample_size_uses_its_registered_basis(report_case):
-    from workbench.api_errors import WorkbenchAPIError
-    from workbench.engine.stages.report import _refresh_artifact_checksum
-    from workbench.services.manual_reports import ManualReportRequest, save_manual_report
-    from workbench.services.manual_report_text import render_values
-
     client, project, run, model = report_case
     model_path = run.root / "model_results/ols_1.json"
     write_json(model_path, {**model, "model_type": "cs_did", "nobs_basis": "units", "n_rows": 96})
@@ -297,20 +311,16 @@ def test_unit_based_model_sample_size_uses_its_registered_basis(report_case):
     # A source update cannot reinterpret a saved version's count basis.
     write_json(model_path, {**model, "nobs": 96})
     _refresh_artifact_checksum(run.root, "ols_1", model_path)
-    exported = client.get(f"/runs/{run.run_id}/manual-reports/mrpt_first/export",
-                          params={"project_root": str(project.root), "format": "html"})
-    assert exported.status_code == 200, exported.text
+    exported = project_get(client, f"/runs/{run.run_id}/manual-reports/mrpt_first/export", project.root, format="html")
+    assert_status(exported, 200)
     assert "The fit used 24 units." in exported.text
     report_path = run.root / "reports/manual_report_mrpt_first.json"
     report_path.write_bytes(report_path.read_bytes() + b"\n")
-    changed = client.get(f"/runs/{run.run_id}/manual-reports/mrpt_first/export",
-                         params={"project_root": str(project.root), "format": "html"})
+    changed = project_get(client, f"/runs/{run.run_id}/manual-reports/mrpt_first/export", project.root, format="html")
     assert changed.status_code == 409 and "registered revision" in changed.text
 
 
 def test_legacy_agent_report_history_preserves_text_and_rechecks_export(report_case):
-    from workbench.engine.stages.report import _refresh_artifact_checksum
-
     snapshot = draft(report_case)
     count = next(fact for fact in snapshot["facts"] if fact["field"] == "model/nobs")
     client, project, run, _ = report_case
@@ -322,7 +332,7 @@ def test_legacy_agent_report_history_preserves_text_and_rechecks_export(report_c
                          ("unbound", "Number of observations (N): 25.")):
         request = request_for(snapshot, id=f"mrpt_{status}", text=text)
         saved = post(report_case, request)
-        assert saved.status_code == 200, saved.text
+        assert_status(saved, 200)
         # Reproduce a registered revision from before Agent sample-size validation.
         payload = saved.json()
         payload["record"]["author"] = "agent"
@@ -348,7 +358,6 @@ def test_legacy_agent_report_history_preserves_text_and_rechecks_export(report_c
 
 
 def test_draft_reads_as_prose_with_every_number_bound_to_a_fact(report_case):
-    from workbench.services.manual_report_text import render_values, resolve, value_ids
     snapshot = draft(report_case)
     facts = {fact["id"]: fact for fact in snapshot["facts"]}
     assert "[[c:" not in snapshot["text"] and value_ids(snapshot["text"])
@@ -360,7 +369,6 @@ def test_draft_reads_as_prose_with_every_number_bound_to_a_fact(report_case):
 
 
 def test_value_markers_name_one_fact_by_a_short_prefix():
-    from workbench.services.manual_report_text import resolve, render_values
     facts = {"f_aaaaaaaaaa11": {"id": "f_aaaaaaaaaa11", "field": "x/estimate", "value": 2.5},
              "f_aaaaaaaaaa22": {"id": "f_aaaaaaaaaa22", "field": "x/p_value", "value": 0.0}}
     assert resolve("f_aaaaaaaaaa1", facts) == "f_aaaaaaaaaa11"
@@ -391,7 +399,6 @@ def test_stale_source_and_changed_figure_fail_closed(report_case):
     write_json(run.root / "model_results/ols_1.json", result)
     response = post(report_case, request_for(snapshot))
     assert response.status_code == 409
-    from workbench.engine.stages.report import _refresh_artifact_checksum
     _refresh_artifact_checksum(run.root, "ols_1", run.root / "model_results/ols_1.json")
     snapshot = draft(report_case)
     (run.root / "figures/coef.png").write_bytes(b"changed")
@@ -406,7 +413,7 @@ def test_immutable_idempotent_revisions_and_parent_evidence(report_case):
     assert post(report_case, {**payload, "text": "Overwrite"}).status_code == 409
     revision = {**payload, "id": "mrpt_second", "parent_report_id": "mrpt_first", "text": "Edited prose"}
     second = post(report_case, revision)
-    assert second.status_code == 200, second.text
+    assert_status(second, 200)
     assert second.json()["record"]["revision_number"] == 2
     assert first.json()["record"]["facts"] == second.json()["record"]["facts"]
     assert post(report_case, {**revision, "id": "mrpt_fork"}).status_code == 409
@@ -424,12 +431,10 @@ def test_export_rejects_changed_assets_and_foreign_run(report_case):
     assert post(report_case, request_for(draft(report_case))).status_code == 200
     client, project, run, _ = report_case
     (run.root / "figures/coef.png").write_bytes(b"replacement")
-    response = client.get(f"/runs/{run.run_id}/manual-reports/mrpt_first/export",
-                          params={"project_root": str(project.root), "format": "html"})
+    response = project_get(client, f"/runs/{run.run_id}/manual-reports/mrpt_first/export", project.root, format="html")
     assert response.status_code == 409
     other = create_run(project.root, mode="auto")
-    response = client.get(f"/runs/{other.run_id}/manual-reports/mrpt_first/export",
-                          params={"project_root": str(project.root), "format": "html"})
+    response = project_get(client, f"/runs/{other.run_id}/manual-reports/mrpt_first/export", project.root, format="html")
     assert response.status_code == 404
 
 
@@ -478,7 +483,6 @@ def test_fact_identities_do_not_alias_terms_with_path_separators(report_case):
     result["coefficients"]["x"]["inference"] = {"std_error": .2}
     result["coefficients"]["x/inference"] = {"estimate": 3, "std_error": .4}
     write_json(run.root / "model_results/ols_1.json", result)
-    from workbench.engine.stages.report import _refresh_artifact_checksum
     _refresh_artifact_checksum(run.root, "ols_1", run.root / "model_results/ols_1.json")
     snapshot = draft(report_case)
     identities = [fact["id"] for fact in snapshot["facts"]]
@@ -500,13 +504,13 @@ def test_post_estimation_facts_keep_the_owning_run_and_reject_corruption(report_
     assert any(fact["value"] == .03 for fact in facts)
     path.write_text("{}")
     client = report_case[0]
-    response = client.get(f"/runs/{run.run_id}/manual-reports/draft", params={"project_root": str(project.root)})
+    response = project_get(client, f"/runs/{run.run_id}/manual-reports/draft", project.root)
     assert response.status_code == 422
 
 
 def _draft_response(case):
     client, project, run, _ = case
-    return client.get(f"/runs/{run.run_id}/manual-reports/draft", params={"project_root": str(project.root)})
+    return project_get(client, f"/runs/{run.run_id}/manual-reports/draft", project.root)
 
 
 @pytest.mark.parametrize("link", [False, True])
@@ -578,7 +582,7 @@ def test_report_diagnostics_require_registration_integrity_and_run_identity(repo
         path.symlink_to(foreign)
     response = _draft_response(report_case)
     if corruption == "unregistered":
-        assert response.status_code == 200, response.text
+        assert_status(response, 200)
         assert not any(fact["field"].startswith("metric/") for fact in response.json()["facts"])
     else:
         assert response.status_code == (409 if corruption == "hash" else 422), response.text

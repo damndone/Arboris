@@ -14,6 +14,8 @@ from statsmodels.discrete.discrete_model import Logit
 
 from workbench.contracts.model.matching import MatchingInput, make_matching_result
 from workbench.engine.packs.p7_common import make_p7_scope
+from workbench.data_v2 import all_finite, all_zero_one, ordered_page
+from workbench.native_kernels import standardized_norm_bounds
 
 
 class MatchingPackError(ValueError):
@@ -58,7 +60,7 @@ def _policy_input(operation_id: str, *, outcome_column: str | None, **kwargs: An
         _fail("MATCHING_INVALID_POLICY", message)
 
 
-def _validate_frame(frame: Any, request: MatchingInput, *, require_outcome: bool) -> pd.DataFrame:
+def _validate_frame(frame: Any, request: MatchingInput, *, require_outcome: bool):
     if not isinstance(frame, pd.DataFrame) or frame.empty:
         _fail("MATCHING_INVALID_INPUT", "frame must be a non-empty DataFrame")
     required = [request.treatment_column, request.id_column, *request.covariate_columns]
@@ -75,7 +77,7 @@ def _validate_frame(frame: Any, request: MatchingInput, *, require_outcome: bool
         treatment_values = treatment.to_numpy(dtype=float)
     except (TypeError, ValueError) as exc:
         raise MatchingPackError("MATCHING_TREATMENT", "treatment must be numeric 0/1") from exc
-    if not np.isfinite(treatment_values).all() or set(np.unique(treatment_values)) != {0.0, 1.0}:
+    if not all_zero_one(treatment_values) or not treatment_values.any() or treatment_values.all():
         _fail("MATCHING_TREATMENT", "treatment must contain both numeric 0 and 1")
     for column in request.covariate_columns:
         series = frame[column]
@@ -85,7 +87,7 @@ def _validate_frame(frame: Any, request: MatchingInput, *, require_outcome: bool
             values = series.to_numpy(dtype=float)
         except (TypeError, ValueError) as exc:
             raise MatchingPackError("MATCHING_NON_NUMERIC", f"covariate {column} must be numeric") from exc
-        if not np.isfinite(values).all():
+        if not all_finite(values):
             _fail("MATCHING_NONFINITE", f"covariate {column} must be finite")
     if require_outcome:
         if not pd.api.types.is_numeric_dtype(frame[request.outcome_column or ""]):
@@ -94,14 +96,12 @@ def _validate_frame(frame: Any, request: MatchingInput, *, require_outcome: bool
             outcomes = frame[request.outcome_column or ""].to_numpy(dtype=float)
         except (TypeError, ValueError) as exc:
             raise MatchingPackError("MATCHING_NON_NUMERIC", "outcome must be numeric") from exc
-        if not np.isfinite(outcomes).all():
+        if not all_finite(outcomes):
             _fail("MATCHING_NONFINITE", "outcome must be finite")
-    return frame.reset_index(drop=True).copy()
+    return treatment_values, np.flatnonzero(treatment_values == 1.0), np.flatnonzero(treatment_values == 0.0)
 
 
-def _fit_propensity(frame: pd.DataFrame, request: MatchingInput) -> tuple[np.ndarray, list[str]]:
-    treatment = frame[request.treatment_column].to_numpy(dtype=float)
-    matrix = frame[list(request.covariate_columns)].to_numpy(dtype=float)
+def _fit_propensity(matrix, treatment, request: MatchingInput) -> tuple[np.ndarray, list[str]]:
     design = sm.add_constant(matrix, has_constant="add")
     names = ["const", *request.covariate_columns]
     policy = dict(request.propensity_policy)
@@ -114,7 +114,7 @@ def _fit_propensity(frame: pd.DataFrame, request: MatchingInput) -> tuple[np.nda
     if not bool(getattr(fitted, "mle_retvals", {}).get("converged", True)):
         _fail("MATCHING_PROPENSITY_FAILURE", "propensity model did not converge")
     probabilities = np.asarray(fitted.predict(design), dtype=float)
-    if not np.isfinite(probabilities).all():
+    if not all_finite(probabilities):
         _fail("MATCHING_PROPENSITY_EXTREME", "propensity probabilities are non-finite")
     lower, upper = float(policy["min_probability"]), float(policy["max_probability"])
     if np.any(probabilities < lower) or np.any(probabilities > upper):
@@ -148,24 +148,20 @@ def _scope(estimand: str) -> dict[str, Any]:
     )
 
 
-def _smd(treated: np.ndarray, control: np.ndarray) -> float | None:
-    pooled = math.sqrt(max((float(np.var(treated, ddof=1)) + float(np.var(control, ddof=1))) / 2.0, 0.0)) if treated.size > 1 and control.size > 1 else 0.0
+def _balance_metrics(treated: np.ndarray, control: np.ndarray):
+    pooled = 0.0
+    ratio = None
+    if treated.size > 1 and control.size > 1:
+        left, right = float(np.var(treated, ddof=1)), float(np.var(control, ddof=1))
+        pooled = math.sqrt(max((left + right) / 2.0, 0.0))
+        if right != 0.0:
+            ratio = left / right
     if pooled == 0.0:
-        return 0.0 if np.isclose(float(np.mean(treated)), float(np.mean(control))) else None
-    return float((np.mean(treated) - np.mean(control)) / pooled)
+        return (0.0 if np.isclose(float(np.mean(treated)), float(np.mean(control))) else None), ratio
+    return float((np.mean(treated) - np.mean(control)) / pooled), ratio
 
 
-def _variance_ratio(treated: np.ndarray, control: np.ndarray) -> float | None:
-    if treated.size < 2 or control.size < 2:
-        return None
-    denominator = float(np.var(control, ddof=1))
-    numerator = float(np.var(treated, ddof=1))
-    if denominator == 0.0:
-        return None if numerator == 0.0 else None
-    return float(numerator / denominator)
-
-
-def assess_balance(frame: pd.DataFrame, *, treatment_column: str, covariate_columns: Sequence[str], id_column: str, matched_pairs: Sequence[Mapping[str, Any]] | None = None, balance_threshold: float | None = 0.1, missing_policy: str = "reject") -> dict[str, Any]:
+def prepare_balance(frame, *, treatment_column, covariate_columns, id_column, matched_pairs=None, balance_threshold=0.1, missing_policy="reject"):
     request = _policy_input(
         "matching.balance", treatment_column=treatment_column, outcome_column=None,
         covariate_columns=covariate_columns, id_column=id_column,
@@ -177,98 +173,127 @@ def assess_balance(frame: pd.DataFrame, *, treatment_column: str, covariate_colu
         unmatched_policy="reject",
         balance_threshold=balance_threshold, missing_policy=missing_policy,
     )
-    value = _validate_frame(frame, request, require_outcome=False)
-    treatment = value[treatment_column].to_numpy(dtype=float)
-    treated_indices = np.flatnonzero(treatment == 1.0).tolist()
-    control_indices = np.flatnonzero(treatment == 0.0).tolist()
-    if matched_pairs is None:
-        after_treated = treated_indices
-        after_control = control_indices
-    else:
+    _, treated, controls = _validate_frame(frame, request, require_outcome=False)
+    matched = None
+    if matched_pairs is not None:
         try:
-            after_treated = [int(pair["treated_position"]) for pair in matched_pairs]
-            after_control = [int(pair["control_position"]) for pair in matched_pairs]
+            matched = tuple(np.fromiter((int(pair[key]) for pair in matched_pairs), dtype=np.intp)
+                            for key in ("treated_position", "control_position"))
         except (KeyError, TypeError, ValueError) as exc:
             raise MatchingPackError("MATCHING_INVALID_PAIRS", "matched_pairs must contain positions") from exc
+    return request, treated, controls, matched
+
+
+def assess_balance(frame: pd.DataFrame, *, treatment_column: str, covariate_columns: Sequence[str], id_column: str, matched_pairs: Sequence[Mapping[str, Any]] | None = None, balance_threshold: float | None = 0.1, missing_policy: str = "reject") -> dict[str, Any]:
+    request, treated, controls, matched = prepare_balance(
+        frame, treatment_column=treatment_column, covariate_columns=covariate_columns, id_column=id_column,
+        matched_pairs=matched_pairs, balance_threshold=balance_threshold, missing_policy=missing_policy,
+    )
+    return _balance(frame, request, treated, controls, matched)
+
+
+def _balance(value, request, treated, controls, matched):
+    balance_threshold = request.balance_threshold
     evidence: dict[str, Any] = {}
-    for column in covariate_columns:
+    for column in request.covariate_columns:
         array = value[column].to_numpy(dtype=float)
-        before_treated, before_control = array[treated_indices], array[control_indices]
-        after_treated_values, after_control_values = array[after_treated], array[after_control]
+        before = _balance_metrics(array[treated], array[controls])
+        after = before if matched is None else _balance_metrics(array[matched[0]], array[matched[1]])
         evidence[column] = {
-            "before_smd": _smd(before_treated, before_control),
-            "after_smd": _smd(after_treated_values, after_control_values),
-            "before_variance_ratio": _variance_ratio(before_treated, before_control),
-            "after_variance_ratio": _variance_ratio(after_treated_values, after_control_values),
+            "before_smd": before[0],
+            "after_smd": after[0],
+            "before_variance_ratio": before[1],
+            "after_variance_ratio": after[1],
         }
     threshold_ok = balance_threshold is None or all(item["after_smd"] is not None and abs(float(item["after_smd"])) <= float(balance_threshold) for item in evidence.values())
     result = {
         "estimand": "covariate_balance",
         "balance_ok": bool(threshold_ok),
-        "causal_claim_eligible": bool(threshold_ok and matched_pairs is not None),
+        "causal_claim_eligible": bool(threshold_ok and matched is not None),
         "balance_threshold": balance_threshold,
         "covariates": evidence,
-        "matched_pair_count": 0 if matched_pairs is None else len(matched_pairs),
+        "matched_pair_count": 0 if matched is None else len(matched[0]),
         "scope": _scope("covariate balance before and after declared matches"),
     }
     return make_matching_result(operation_id="matching.balance", status="completed", reason_code="MATCHING_COMPLETED", n_observations=len(value), result=result)
 
 
+def _nearest_controls(matrix, scales, logits, treated, available, ratio, caliper):
+    """Only prune strict lower-bound misses beyond the largest of ratio feasible distances."""
+    def distance(control):
+        return np.linalg.norm((matrix[treated] - matrix[control]) / scales)
+
+    primary = standardized_norm_bounds(matrix, scales, treated, available) if len(available) > ratio else None
+    if primary is None:
+        primary = np.fromiter(map(distance, available), dtype=float, count=len(available))
+    else:
+        seeds = np.array([primary.argmin()]) if ratio == 1 else np.argpartition(primary, ratio - 1)[:ratio]
+        for i in seeds:
+            primary[i] = distance(available[i])
+        pending = primary <= primary[seeds].max()
+        pending[seeds] = False
+        for i in np.flatnonzero(pending):
+            primary[i] = distance(available[i])
+    secondary = np.abs(logits[treated] - logits[available])
+    if not all_finite(primary) or not all_finite(secondary):
+        order = sorted(range(len(available)), key=lambda i: (primary[i], secondary[i], available[i]))
+        if caliper is not None:
+            order = [i for i in order if primary[i] <= float(caliper)]
+        return np.asarray(order[:ratio], dtype=np.intp)
+    if len(primary) < ratio:
+        return np.flatnonzero(primary <= float(caliper)) if caliper is not None else np.arange(len(primary))
+    if ratio == 1:
+        cutoff = primary.min()
+    else:
+        boundary = ordered_page(pd.Series(primary, copy=False), offset=ratio - 1, limit=1, descending=False)[0]
+        cutoff = primary[boundary]
+    if caliper is not None:
+        cutoff = min(cutoff, float(caliper))
+    eligible = np.flatnonzero(primary <= cutoff)
+    order = np.lexsort((available[eligible], secondary[eligible], primary[eligible]))
+    return eligible[order[:ratio]]
+
+
+def prepare_att(frame, **parameters):
+    request = _policy_input("matching.att", **parameters)
+    treatment, treated, controls = _validate_frame(frame, request, require_outcome=True)
+    return request, treatment, treated, controls
+
+
 def estimate_att(frame: pd.DataFrame, *, treatment_column: str, outcome_column: str, covariate_columns: Sequence[str], id_column: str, propensity_policy: Mapping[str, Any], matching_geometry_policy: str, support_distance_policy: str, ratio: int, caliper: float | None, replacement: bool, tie_policy: str, common_support_policy: str, unmatched_policy: str, balance_threshold: float | None, missing_policy: str) -> dict[str, Any]:
-    request = _policy_input(
-        "matching.att", outcome_column=outcome_column, treatment_column=treatment_column,
+    request, treatment, treated, controls = prepare_att(
+        frame, outcome_column=outcome_column, treatment_column=treatment_column,
         covariate_columns=covariate_columns, id_column=id_column, propensity_policy=propensity_policy,
-        matching_geometry_policy=matching_geometry_policy,
-        support_distance_policy=support_distance_policy,
-        ratio=ratio, caliper=caliper, replacement=replacement,
-        tie_policy=tie_policy, common_support_policy=common_support_policy,
-        unmatched_policy=unmatched_policy, balance_threshold=balance_threshold, missing_policy=missing_policy,
+        matching_geometry_policy=matching_geometry_policy, support_distance_policy=support_distance_policy,
+        ratio=ratio, caliper=caliper, replacement=replacement, tie_policy=tie_policy,
+        common_support_policy=common_support_policy, unmatched_policy=unmatched_policy,
+        balance_threshold=balance_threshold, missing_policy=missing_policy,
     )
-    value = _validate_frame(frame, request, require_outcome=True)
-    treatment = value[treatment_column].to_numpy(dtype=float)
-    treated_covariates = value.loc[treatment == 1.0, list(request.covariate_columns)].to_numpy(dtype=float)
-    control_covariates = value.loc[treatment == 0.0, list(request.covariate_columns)].to_numpy(dtype=float)
-    if any(
-        float(np.max(treated_covariates[:, index])) < float(np.min(control_covariates[:, index]))
-        or float(np.max(control_covariates[:, index])) < float(np.min(treated_covariates[:, index]))
-        for index in range(treated_covariates.shape[1])
-    ):
-        _fail("MATCHING_NO_COMMON_SUPPORT", "a declared covariate has disjoint treated/control ranges")
-    probabilities, propensity_names = _fit_propensity(value, request)
-    treated = np.flatnonzero(treatment == 1.0)
-    controls = np.flatnonzero(treatment == 0.0)
+    covariate_matrix = frame[list(request.covariate_columns)].copy().to_numpy(dtype=float)
+    for column in covariate_matrix.T:
+        left, right = column[treated], column[controls]
+        if left.max() < right.min() or right.max() < left.min():
+            _fail("MATCHING_NO_COMMON_SUPPORT", "a declared covariate has disjoint treated/control ranges")
+    probabilities, propensity_names = _fit_propensity(covariate_matrix, treatment, request)
     treated_prob, control_prob = probabilities[treated], probabilities[controls]
     lower, upper = max(float(treated_prob.min()), float(control_prob.min())), min(float(treated_prob.max()), float(control_prob.max()))
     if lower > upper:
         _fail("MATCHING_NO_COMMON_SUPPORT", "treated and control propensity ranges do not overlap")
     # This declared policy rejects disjoint support and never silently trims the
     # target population. A future trimming policy needs its own typed estimand.
-    keep = np.ones(probabilities.size, dtype=bool)
-    treated = treated[keep[treated]]
-    controls = controls[keep[controls]]
     if treated.size == 0 or controls.size == 0:
         _fail("MATCHING_NO_COMMON_SUPPORT", "common-support trimming removed one treatment arm")
     distances = _logit(probabilities)
-    covariate_matrix = value[list(request.covariate_columns)].to_numpy(dtype=float)
     scales = np.std(covariate_matrix, axis=0, ddof=1)
     scales = np.where(scales > 0.0, scales, 1.0)
-    available = list(map(int, controls))
+    available = controls
+    capacity = len(treated) if replacement else min(len(treated), len(controls) // request.ratio)
+    selected = np.empty((capacity, request.ratio), dtype=np.intp)
     pairs: list[dict[str, Any]] = []
-    for treated_position in map(int, treated):
-        candidates = sorted(
-            available,
-            key=lambda control_position: (
-                float(np.linalg.norm((covariate_matrix[treated_position] - covariate_matrix[control_position]) / scales)),
-                abs(float(distances[treated_position] - distances[control_position])),
-                control_position,
-            ),
-        )
-        if caliper is not None:
-            candidates = [
-                control_position
-                for control_position in candidates
-                if float(np.linalg.norm((covariate_matrix[treated_position] - covariate_matrix[control_position]) / scales)) <= float(caliper)
-            ]
+    units = frame[id_column].array
+    for row, treated_position in enumerate(map(int, treated)):
+        candidates = _nearest_controls(covariate_matrix, scales, distances, treated_position,
+                                       available, request.ratio, caliper)
         if len(candidates) < request.ratio:
             _fail(
                 "MATCHING_UNMATCHED_TREATED",
@@ -276,21 +301,22 @@ def estimate_att(frame: pd.DataFrame, *, treatment_column: str, outcome_column: 
                 f"({treated.size} treated, {controls.size} controls, replacement={replacement}, caliper={caliper}, "
                 "with the caliper measured on standardized covariate distance)",
             )
-        selected = candidates[:request.ratio]
-        for control_position in selected:
-            pairs.append({"treated_position": treated_position, "control_position": control_position, "control_unit": value.iloc[control_position][id_column]})
+        selected[row] = available[candidates]
+        for control_position in map(int, selected[row]):
+            unit = units[control_position]
+            if isinstance(unit, (np.integer, np.floating, np.bool_)):
+                unit = unit.item()
+            pairs.append({"treated_position": treated_position, "control_position": control_position,
+                          "control_unit": unit})
         if not replacement:
-            available = [item for item in available if item not in selected]
+            available = np.delete(available, candidates)
     if not pairs:
         _fail("MATCHING_UNMATCHED_TREATED", "no treated unit received a match")
-    outcomes = value[outcome_column].to_numpy(dtype=float)
-    treated_effects: list[float] = []
-    for treated_position in map(int, treated):
-        matched_controls = [pair["control_position"] for pair in pairs if pair["treated_position"] == treated_position]
-        if matched_controls:
-            treated_effects.append(float(outcomes[treated_position] - np.mean(outcomes[matched_controls])))
+    outcomes = frame[outcome_column].to_numpy(dtype=float)
+    treated_effects = outcomes[treated] - np.mean(outcomes[selected], axis=1)
     att = float(np.mean(treated_effects))
-    balance = assess_balance(value, treatment_column=treatment_column, covariate_columns=covariate_columns, id_column=id_column, matched_pairs=pairs, balance_threshold=balance_threshold, missing_policy=missing_policy)
+    matched = np.repeat(treated, request.ratio), selected.ravel()
+    balance = _balance(frame, request, treated, controls, matched)
     result = {
         "estimand": "ATT",
         "att": att,
@@ -305,7 +331,7 @@ def estimate_att(frame: pd.DataFrame, *, treatment_column: str, outcome_column: 
         "causal_claim_eligible": bool(balance["result"]["causal_claim_eligible"]),
         "scope": _scope("ATT among supported treated units under declared matching design"),
     }
-    return make_matching_result(operation_id="matching.att", status="completed", reason_code="MATCHING_COMPLETED", n_observations=len(value), result=result)
+    return make_matching_result(operation_id="matching.att", status="completed", reason_code="MATCHING_COMPLETED", n_observations=len(frame), result=result)
 
 
 __all__ = ["MatchingPackError", "assess_balance", "estimate_att"]

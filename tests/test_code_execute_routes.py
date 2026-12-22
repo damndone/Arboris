@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.test_data_column_cast import _source_project
+from tests.operation_request_fixtures import project_request
 from workbench.app import app
 from workbench.sandbox import isolation_backend
 
@@ -37,21 +38,16 @@ def test_code_execute_preview_confirm_and_provenance_readback(tmp_path: Path) ->
     code = "result = df.assign(doubled=df['age'] * 2)"
 
     with TestClient(app) as client:
-        preview_response = client.post(
-            "/data-operations/code-execute/preview",
-            params={"project_root": str(project)},
-            json=_request(run_id, artifact_id, code),
-        )
+        preview_response = project_request(
+            client.post, "/data-operations/code-execute/preview", project, _request(run_id, artifact_id, code))
         assert preview_response.status_code == 200
         preview = preview_response.json()["preview"]
         assert preview["status"] == "ready"
         assert preview["columns_added"] == ["doubled"]
         assert preview["row_count_after"] == 2
 
-        authorize_response = client.post(
-            "/data-operations/code-execute/risk-authorize",
-            params={"project_root": str(project)},
-            json={
+        authorize_response = project_request(
+            client.post, "/data-operations/code-execute/risk-authorize", project, {
                 **_request(run_id, artifact_id, code),
                 "preview_fingerprint": preview["fingerprint"],
                 "session_id": "agent_data_ui",
@@ -61,17 +57,13 @@ def test_code_execute_preview_confirm_and_provenance_readback(tmp_path: Path) ->
         assert authorize_response.status_code == 200, authorize_response.text
         authorization = authorize_response.json()["risk_authorization"]
 
-        confirm_response = client.post(
-            "/data-operations/code-execute/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id, code),
-                "preview_fingerprint": preview["fingerprint"],
-                "session_id": "agent_data_ui",
-                "risk_authorization_id": authorization["authorization_id"],
-                "risk_authorization_token": authorization["token"],
-            },
-        )
+        confirm_response = project_request(client.post, "/data-operations/code-execute/confirm", project, {
+            **_request(run_id, artifact_id, code),
+            "preview_fingerprint": preview["fingerprint"],
+            "session_id": "agent_data_ui",
+            "risk_authorization_id": authorization["authorization_id"],
+            "risk_authorization_token": authorization["token"],
+        })
         assert confirm_response.status_code == 200, confirm_response.text
         body = confirm_response.json()
         assert body["status"] == "completed"
@@ -114,14 +106,10 @@ def test_code_execute_confirm_refuses_a_blocked_preview(tmp_path: Path) -> None:
     project, run_id, artifact_id = _source_project(tmp_path, _frame())
 
     with TestClient(app) as client:
-        response = client.post(
-            "/data-operations/code-execute/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id, "result = df['missing']"),
-                "preview_fingerprint": "whatever",
-            },
-        )
+        response = project_request(client.post, "/data-operations/code-execute/confirm", project, {
+            **_request(run_id, artifact_id, "result = df['missing']"),
+            "preview_fingerprint": "whatever",
+        })
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "DATA_OPERATION_BLOCKED"
@@ -131,14 +119,10 @@ def test_code_execute_confirm_rejects_a_mismatched_fingerprint(tmp_path: Path) -
     project, run_id, artifact_id = _source_project(tmp_path, _frame())
 
     with TestClient(app) as client:
-        response = client.post(
-            "/data-operations/code-execute/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id, "result = df.assign(x=1)"),
-                "preview_fingerprint": "f" * 64,
-            },
-        )
+        response = project_request(client.post, "/data-operations/code-execute/confirm", project, {
+            **_request(run_id, artifact_id, "result = df.assign(x=1)"),
+            "preview_fingerprint": "f" * 64,
+        })
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "DATA_OPERATION_STALE"
@@ -151,21 +135,14 @@ def test_code_execute_confirm_rejects_nondeterministic_code(tmp_path: Path) -> N
     code = "import random\nresult = df.assign(n=[random.random() for _ in range(len(df))])\n"
 
     with TestClient(app) as client:
-        preview = client.post(
-            "/data-operations/code-execute/preview",
-            params={"project_root": str(project)},
-            json=_request(run_id, artifact_id, code),
-        ).json()["preview"]
+        preview = project_request(
+            client.post, "/data-operations/code-execute/preview", project, _request(run_id, artifact_id, code)).json()["preview"]
         assert preview["status"] == "ready"
 
-        response = client.post(
-            "/data-operations/code-execute/confirm",
-            params={"project_root": str(project)},
-            json={
-                **_request(run_id, artifact_id, code),
-                "preview_fingerprint": preview["fingerprint"],
-            },
-        )
+        response = project_request(client.post, "/data-operations/code-execute/confirm", project, {
+            **_request(run_id, artifact_id, code),
+            "preview_fingerprint": preview["fingerprint"],
+        })
 
     # The confirm-time re-preview already diverges, so this is caught before any
     # proposal is confirmed; either way nothing is written.

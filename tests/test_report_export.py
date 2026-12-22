@@ -17,6 +17,7 @@ from workbench.report_export import export_report
 def _fixture(tmp_path: Path) -> tuple[Path, str]:
     project = create_project(tmp_path, "demo")
     run = create_run(project.root, mode="auto")
+    write_json(run.root / "run_manifest.json", {"run_id": run.run_id, "mode": "auto", "status": "completed"})
     (run.root / "figures").mkdir(parents=True, exist_ok=True)
     (run.root / "figures" / "coef_plot.png").write_bytes(b"\x89PNG fake")
     write_json(

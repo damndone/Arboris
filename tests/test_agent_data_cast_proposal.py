@@ -34,6 +34,17 @@ def _frame() -> pd.DataFrame:
     return pd.DataFrame({"age": ["10", "11"], "name": ["a", "b"]})
 
 
+def _cast_request(run_id, column, *, artifact=None, fingerprint=None):
+    target = {"run_id": run_id, "node_ref": "stage:source"}
+    conditions = {"active_head_run_id": run_id}
+    if artifact:
+        target["artifact_id"] = artifact
+    if fingerprint:
+        conditions["context_fingerprint"] = fingerprint
+    target["casts"] = [{"column": column, "target_dtype": "numeric"}]
+    return {"operation_id": "data.columns.cast", "target": target, "preconditions": conditions, "changes": {}}
+
+
 def _orchestrator(project: Path) -> WorkbenchOrchestrator:
     workbench_root = project / "workbench"
     repository = JsonlSessionRepository(workbench_root)
@@ -163,16 +174,7 @@ def test_canonicalization_binds_the_artifact_and_the_real_preview_fingerprint(
     orchestrator = _orchestrator(project)
 
     # What a model can honestly know: the run, the node, the intent.
-    proposed = {
-        "operation_id": "data.columns.cast",
-        "target": {
-            "run_id": run_id,
-            "node_ref": "stage:source",
-            "casts": [{"column": "age", "target_dtype": "numeric"}],
-        },
-        "preconditions": {"active_head_run_id": run_id},
-        "changes": {},
-    }
+    proposed = _cast_request(run_id, "age")
 
     canonical = orchestrator._canonicalize_proposal_arguments(
         "data.columns.cast", proposed, session_id="s1"
@@ -211,20 +213,7 @@ def test_a_model_supplied_artifact_id_and_fingerprint_are_overridden(
 
     canonical = orchestrator._canonicalize_proposal_arguments(
         "data.columns.cast",
-        {
-            "operation_id": "data.columns.cast",
-            "target": {
-                "run_id": run_id,
-                "node_ref": "stage:source",
-                "artifact_id": "some_other_artifact_the_model_named",
-                "casts": [{"column": "age", "target_dtype": "numeric"}],
-            },
-            "preconditions": {
-                "active_head_run_id": run_id,
-                "context_fingerprint": "f" * 64,
-            },
-            "changes": {},
-        },
+        _cast_request(run_id, "age", artifact="some_other_artifact_the_model_named", fingerprint="f" * 64),
         session_id="s1",
     )
 
@@ -320,16 +309,7 @@ def test_the_canonical_proposal_passes_the_operation_validator(tmp_path: Path) -
 
     canonical = orchestrator._canonicalize_proposal_arguments(
         "data.columns.cast",
-        {
-            "operation_id": "data.columns.cast",
-            "target": {
-                "run_id": run_id,
-                "node_ref": "stage:source",
-                "casts": [{"column": "age", "target_dtype": "numeric"}],
-            },
-            "preconditions": {"active_head_run_id": run_id},
-            "changes": {},
-        },
+        _cast_request(run_id, "age"),
         session_id="s1",
     )
 
@@ -341,22 +321,34 @@ def test_the_canonical_proposal_passes_the_operation_validator(tmp_path: Path) -
     )
 
 
+@pytest.mark.parametrize("extra, changes", [
+    (["ignored"], {}), ([{"column": "name", "target_dtype": "string", "other": True}], {}),
+    ([{"column": "age", "target_dtype": "string"}], {}),
+    ([{"column": 1, "target_dtype": "numeric"}], {}),
+    ([], {"casts": [{"column": "name", "target_dtype": "string"}]}), ([], {"output_format": "xlsx"}),
+])
+def test_binding_preserves_every_requested_cast_or_rejects_the_proposal(tmp_path, extra, changes):
+    from workbench.contracts.common.errors import OperationValidationError
+
+    project, run_id, artifact_id = _source_project(tmp_path, _frame())
+    casts = [{"column": "age", "target_dtype": "numeric"}, *extra]
+    proposed = dict(operation_id="data.columns.cast", changes=changes,
+                    target=dict(run_id=run_id, node_ref="stage:source", artifact_id=artifact_id, casts=casts),
+                    preconditions=dict(active_head_run_id=run_id, context_version="data-columns-cast.v1",
+                                       context_fingerprint="a"*64, owner_resolution="typed_data_node"))
+    result = _orchestrator(project)._canonicalize_proposal_arguments("data.columns.cast", proposed, session_id="s1")
+    definition = OperationRegistry().require("data.columns.cast", "v1")
+    with pytest.raises(OperationValidationError):
+        definition.validate(target=result["target"], preconditions=result["preconditions"], changes=result["changes"])
+
+
 def test_a_bad_column_is_left_to_the_validator_not_silently_dropped(
     tmp_path: Path,
 ) -> None:
     project, run_id, _artifact_id = _source_project(tmp_path, _frame())
     orchestrator = _orchestrator(project)
 
-    proposed = {
-        "operation_id": "data.columns.cast",
-        "target": {
-            "run_id": run_id,
-            "node_ref": "stage:source",
-            "casts": [{"column": "does_not_exist", "target_dtype": "numeric"}],
-        },
-        "preconditions": {"active_head_run_id": run_id},
-        "changes": {},
-    }
+    proposed = _cast_request(run_id, "does_not_exist")
 
     canonical = orchestrator._canonicalize_proposal_arguments(
         "data.columns.cast", proposed, session_id="s1"
@@ -404,6 +396,37 @@ def test_agent_confirm_rederives_the_cast_preview_fingerprint(tmp_path: Path) ->
         ),
     )
     assert fingerprint == expected.fingerprint
+
+
+def test_agent_review_executes_the_same_cast_as_the_manual_preview(tmp_path):
+    from fastapi.testclient import TestClient
+    from workbench.agent.chains import ensure_chain_root
+    from workbench.app import app
+
+    project, run_id, artifact = _source_project(tmp_path, _frame())
+    owner = _orchestrator(project)
+    chain = f"data_chain:{run_id}"
+    owner.repository.create_session("s1", role="chain", chain_id=chain)
+    ensure_chain_root(owner.repository.root, runs_root=project / "runs", chain_id=chain,
+                      active_head_run_id=run_id, agent_session_id="s1")
+    casts = [{"column": "age", "target_dtype": "string"}, {"column": "name", "target_dtype": "string"}]
+    args = owner._canonicalize_proposal_arguments("data.columns.cast", dict(operation_id="data.columns.cast",
+        target=dict(run_id=run_id, node_ref="stage:source", casts=casts),
+        preconditions=dict(active_head_run_id=run_id)), session_id="s1")
+    proposal = owner.proposal_store.create(session_id="s1", chain_id=chain, **args, evidence_refs=[],
+                                           expected_effect=["derive columns"], risks=["rerun downstream models"])
+    params = {"project_root": str(project)}
+    with TestClient(app) as client:
+        preview = client.post("/data-operations/columns-cast/preview", params=params, json=dict(
+            source_run_id=run_id, source_node_id="stage:source", source_artifact_id=artifact, casts=casts)).json()["preview"]
+        assert proposal.preconditions["context_fingerprint"] == preview["fingerprint"]
+        response = client.post(f"/agent/sessions/s1/proposals/{proposal.proposal_id}/confirm", params=params,
+            json=dict(active_head_run_id=run_id, revision=1, fingerprint=proposal.fingerprint))
+    assert response.status_code == 200, response.text
+    operation = response.json()["operation"]
+    assert operation["status"] == "completed"
+    assert operation["outputs"]["preview_fingerprint"] == preview["fingerprint"]
+    assert operation["verification"]["checks"]["columns_cast"] == ["age", "name"]
 
 
 def test_agent_confirm_refuses_a_cast_that_cannot_convert(tmp_path: Path) -> None:

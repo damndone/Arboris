@@ -1,3 +1,4 @@
+import { getButton, clickByTestId, getByTestId, findByTestId, queryByTestId } from "../../../fixtures/testControls";
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
@@ -146,7 +147,7 @@ describe("OperationSection (editable)", () => {
     const { submitRerun } = renderWithRerun({ ...modelNode(), editableSchema: [{
       kind: "columns", key: "iv_endog", label: "Endogenous", options: ["d0", "d30"], value: ["d0", "d30"],
     }] });
-    const preview = screen.getByRole("button", { name: "Preview changes" });
+    const preview = getButton("Preview changes");
     const last = screen.getByRole("checkbox", { name: "d30" });
     expect(preview).toBeDisabled();
     fireEvent.click(last);
@@ -161,7 +162,7 @@ describe("OperationSection (editable)", () => {
     render(<RerunContext.Provider value={{submitRerun: vi.fn(), activeRunId: "run_a", receipt: {
       runId, contextFingerprint: "nocv1:test", status: "failed", issue, href: "/runs/child?tab=overview",
     }}}><OperationSection node={modelNode()}/></RerunContext.Provider>);
-    const receipt = screen.getByTestId("operation-rerun-receipt");
+    const receipt = getByTestId("operation-rerun-receipt");
     expect(receipt).toHaveTextContent(runId);
     expect(receipt).toHaveTextContent(issue);
     expectWrappedFeedback(receipt);
@@ -171,9 +172,9 @@ describe("OperationSection (editable)", () => {
     const issue = "POST_FAILED_" + "x".repeat(1000);
     renderWithRerun(modelNode(), vi.fn().mockRejectedValue(new Error(issue)));
     fireEvent.change(screen.getByRole("combobox"), {target: {value: "robust"}});
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    const error = await screen.findByTestId("operation-rerun-error");
+    clickByTestId("operation-rerun-submit");
+    clickByTestId("operation-rerun-submit");
+    const error = await findByTestId("operation-rerun-error");
     expect(error).toHaveTextContent(issue);
     expectWrappedFeedback(error);
   });
@@ -185,21 +186,21 @@ describe("OperationSection (editable)", () => {
     const node = modelNode();
     const {rerender} = render(<RerunContext.Provider value={value}><OperationSection node={node}/></RerunContext.Provider>);
     fireEvent.change(screen.getByRole("combobox"), {target: {value: "robust"}});
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    await screen.findByTestId("operation-rerun-submitted");
+    clickByTestId("operation-rerun-submit");
+    clickByTestId("operation-rerun-submit");
+    await findByTestId("operation-rerun-submitted");
     expect(screen.queryByText(/Rerun completed/)).toBeNull();
     rerender(<RerunContext.Provider value={{...value, receipt: {
       runId: "run_child", contextFingerprint: "nocv1:test", status: "failed", issue: "WORKFLOW_FAILED: 'hac'",
       href: "/runs/run_child?project_root=%2Fproj&tab=overview",
     }}}><OperationSection node={node}/></RerunContext.Provider>);
     expect(screen.getByRole("combobox")).toHaveValue("robust");
-    expect(screen.getByTestId("operation-rerun-receipt")).toHaveTextContent("run_child");
+    expect(getByTestId("operation-rerun-receipt")).toHaveTextContent("run_child");
     expect(screen.getByRole("alert")).toHaveTextContent("failed");
     expect(screen.getByRole("alert")).toHaveTextContent("WORKFLOW_FAILED: 'hac'");
     expect(screen.getByRole("link", {name: "Open child run"})).toHaveAttribute("href", "/runs/run_child?project_root=%2Fproj&tab=overview");
     expect(submitRerun).toHaveBeenCalledOnce();
-    expect(screen.queryByTestId("operation-rerun-done")).toBeNull();
+    expect(queryByTestId("operation-rerun-done")).toBeNull();
   });
 
   it("blocks invalid nested options and confirms only the latest structured edit", async () => {
@@ -210,14 +211,14 @@ describe("OperationSection (editable)", () => {
     const {submitRerun} = renderWithRerun(node);
     const input = screen.getByLabelText("Options.bootstrap_reps");
     fireEvent.change(input, {target: {value: "2.5"}});
-    expect(screen.getByTestId("operation-rerun-submit")).toBeDisabled();
+    expect(getByTestId("operation-rerun-submit")).toBeDisabled();
     fireEvent.change(input, {target: {value: "40"}});
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    expect(screen.getByTestId("manual-patch-preview")).toHaveTextContent('"bootstrap_reps":40');
+    clickByTestId("operation-rerun-submit");
+    expect(getByTestId("manual-patch-preview")).toHaveTextContent('"bootstrap_reps":40');
     fireEvent.change(input, {target: {value: "60"}});
-    expect(screen.queryByTestId("manual-patch-preview")).toBeNull();
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
+    expect(queryByTestId("manual-patch-preview")).toBeNull();
+    clickByTestId("operation-rerun-submit");
+    clickByTestId("operation-rerun-submit");
     await waitFor(() => expect(submitRerun).toHaveBeenCalledOnce());
     expect(submitRerun.mock.calls[0][0].manualPatch.changes).toEqual([
       {field_id: "model_options", old_value: {bootstrap_reps: 20}, new_value: {bootstrap_reps: 60}}
@@ -238,7 +239,7 @@ describe("OperationSection (editable)", () => {
     ];
     renderWithRerun(node);
 
-    expect(screen.getByTestId("operation-control-x")).toHaveAttribute(
+    expect(getByTestId("operation-control-x")).toHaveAttribute(
       "title",
       expect.stringContaining("Uncheck a regressor to drop it"),
     );
@@ -252,16 +253,16 @@ describe("OperationSection (editable)", () => {
 
   it("submit is disabled until a value changes", () => {
     renderWithRerun(modelNode());
-    expect((screen.getByTestId("operation-rerun-submit") as HTMLButtonElement).disabled).toBe(true);
+    expect((getByTestId("operation-rerun-submit") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("previews a manual patch before submitting rerun", async () => {
     const { submitRerun } = renderWithRerun(modelNode());
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "robust" } });
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    expect(screen.getByTestId("manual-patch-preview")).toHaveTextContent(/covariance/i);
+    clickByTestId("operation-rerun-submit");
+    expect(getByTestId("manual-patch-preview")).toHaveTextContent(/covariance/i);
     expect(submitRerun).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
+    clickByTestId("operation-rerun-submit");
     await waitFor(() => expect(submitRerun).toHaveBeenCalledTimes(1));
     expect(submitRerun).toHaveBeenCalledWith({
       context: makeContext(),
@@ -277,8 +278,8 @@ describe("OperationSection (editable)", () => {
         ],
       }),
     });
-    await screen.findByTestId("operation-rerun-submitted");
-    expect(screen.queryByTestId("operation-rerun-done")).toBeNull();
+    await findByTestId("operation-rerun-submitted");
+    expect(queryByTestId("operation-rerun-done")).toBeNull();
   });
 
   it("resets edited values and submit state when context identity changes", async () => {
@@ -335,9 +336,9 @@ describe("OperationSection (editable)", () => {
     );
 
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "robust" } });
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    await screen.findByTestId("operation-rerun-submitted");
+    clickByTestId("operation-rerun-submit");
+    clickByTestId("operation-rerun-submit");
+    await findByTestId("operation-rerun-submitted");
 
     resolvedContextMock.current = { ok: true, context: secondContext };
     rerender(
@@ -349,9 +350,9 @@ describe("OperationSection (editable)", () => {
     expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe(
       "unadjusted",
     );
-    expect(screen.queryByTestId("operation-rerun-done")).toBeNull();
-    expect(screen.queryByTestId("operation-rerun-error")).toBeNull();
-    expect((screen.getByTestId("operation-rerun-submit") as HTMLButtonElement).disabled).toBe(true);
+    expect(queryByTestId("operation-rerun-done")).toBeNull();
+    expect(queryByTestId("operation-rerun-error")).toBeNull();
+    expect((getByTestId("operation-rerun-submit") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("renders read-only controls and resolver failure state when context resolution fails", () => {
@@ -380,9 +381,9 @@ describe("OperationSection (editable)", () => {
       </RerunContext.Provider>,
     );
 
-    expect(screen.queryByTestId("operation-rerun-submit")).toBeNull();
-    expect(screen.getByTestId("operation-control-covariance").textContent).toContain("clustered");
-    expect(screen.getByTestId("resolver-failure-state")).toHaveTextContent(
+    expect(queryByTestId("operation-rerun-submit")).toBeNull();
+    expect(getByTestId("operation-control-covariance").textContent).toContain("clustered");
+    expect(getByTestId("resolver-failure-state")).toHaveTextContent(
       "ambiguous_owner_run",
     );
   });
@@ -397,7 +398,7 @@ describe("OperationSection (editable)", () => {
       </RerunContext.Provider>,
     );
 
-    expect(screen.queryByTestId("operation-rerun-submit")).toBeNull();
+    expect(queryByTestId("operation-rerun-submit")).toBeNull();
     expect(submitRerun).not.toHaveBeenCalled();
   });
 
@@ -416,8 +417,8 @@ describe("OperationSection (editable)", () => {
       </RerunContext.Provider>,
     );
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "robust" } });
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
+    clickByTestId("operation-rerun-submit");
+    clickByTestId("operation-rerun-submit");
     await waitFor(() => expect(submitRerun).toHaveBeenCalledTimes(1));
     expect(submitRerun).toHaveBeenCalledWith({
       context,
@@ -439,10 +440,10 @@ describe("OperationSection (editable)", () => {
     );
     renderWithRerun(modelNode(), submitRerun);
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "robust" } });
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
-    fireEvent.click(screen.getByTestId("operation-rerun-submit"));
+    clickByTestId("operation-rerun-submit");
+    clickByTestId("operation-rerun-submit");
 
-    expect(await screen.findByTestId("operation-rerun-error")).toHaveTextContent(
+    expect(await findByTestId("operation-rerun-error")).toHaveTextContent(
       "A child run already exists for this request",
     );
   });
@@ -450,9 +451,9 @@ describe("OperationSection (editable)", () => {
   it("degrades to read-only without a RerunProvider", () => {
     resolvedContextMock.current = { ok: true, context: makeContext() };
     render(<OperationSection node={modelNode()} />);
-    expect(screen.queryByTestId("operation-rerun-submit")).toBeNull();
+    expect(queryByTestId("operation-rerun-submit")).toBeNull();
     // read-only row still shows the value
-    expect(screen.getByTestId("operation-control-covariance").textContent).toContain("clustered");
+    expect(getByTestId("operation-control-covariance").textContent).toContain("clustered");
   });
 });
 

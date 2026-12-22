@@ -6,14 +6,14 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field, with_config
 from typing_extensions import TypedDict
 
-from ..agent.permission_config import (
+from ..operation_approvals import (
+    PermissionClass, Rules,
     permission_rules_document,
     read_project_permission_settings,
     save_project_permission_settings,
 )
-from ..agent.permissions import PermissionClass, Rules
 from ..api_errors import WorkbenchAPIError
-from .agent_route_context import _project_root
+from ..repository.run_repository import require_project_root as _project_root
 from .typed_routes import TypedAPIRoute
 
 router = APIRouter(route_class=TypedAPIRoute)

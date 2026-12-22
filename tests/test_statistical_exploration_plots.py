@@ -27,7 +27,7 @@ def test_scatter_result_drops_only_rows_missing_either_plot_value() -> None:
     assert result["plot"]["plotted_row_count"] == 1
 
 
-def test_scatter_confirm_creates_one_registered_figure_artifact(tmp_path: Path) -> None:
+def test_scatter_confirm_creates_one_registered_figure_artifact(tmp_path: Path, monkeypatch) -> None:
     project, run_id, artifact_id = _source_project(
         tmp_path,
         pd.DataFrame({"pfl": [1.0, 2.0, None], "spending": [10.0, None, 30.0]}),
@@ -48,18 +48,38 @@ def test_scatter_confirm_creates_one_registered_figure_artifact(tmp_path: Path) 
             json=request,
         ).json()["preview"]
         body = {**request, "preview_fingerprint": preview["fingerprint"]}
-        first = client.post(
-            "/statistical-explorations/confirm",
-            params={"project_root": str(project)},
-            json=body,
-        )
-        second = client.post(
-            "/statistical-explorations/confirm",
-            params={"project_root": str(project)},
-            json=body,
-        )
+        from workbench import artifact_index, statistical_exploration_persist as persistence
 
-    assert first.status_code == 200
+        def confirm():
+            return client.post("/statistical-explorations/confirm", params={"project_root": str(project)}, json=body)
+
+        def interrupt(*args, **kwargs):
+            raise OSError("interrupted before figure registration")
+
+        with monkeypatch.context() as crash:
+            crash.setattr(persistence, "register_artifact", interrupt)
+            assert confirm().status_code == 409
+        figure, = (project / "runs" / run_id / "figures").glob("statistical_scatter_*.png")
+        before = figure.stat().st_ino
+        first = confirm()
+        assert first.status_code == 200 and figure.stat().st_ino == before, "Recover only the same figure in place"
+        reads = []
+        original = artifact_index.artifact_index_transaction
+
+        def observe(path, *, read_owners=()):
+            assert not read_owners
+            reads.append(path)
+            return original(path, read_owners=read_owners)
+
+        with monkeypatch.context() as monitor:
+            monitor.setattr(artifact_index, "artifact_index_transaction", observe)
+            second = confirm()
+        saved = project / "runs" / run_id / first.json()["exploration"]["path"]
+        saved.write_text("{}")
+        stale = confirm()
+        assert (stale.status_code, saved.read_text()) == (409, "{}"), "Verify existing evidence before any write"
+        assert len(reads) == 1, "Check all products against one index snapshot per confirmation"
+
     assert second.status_code == 200
     assert first.json()["plot"] == second.json()["plot"]
     plot = first.json()["plot"]

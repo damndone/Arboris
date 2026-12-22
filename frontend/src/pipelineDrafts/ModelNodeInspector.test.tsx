@@ -1,19 +1,14 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { vi } from "vitest";
 import { ModelNodeInspector } from "./ModelNodeInspector";
-import { draftSourceRefFixture } from "../apiFixtures";
+import { editableModelFixture } from "../apiFixtures";
 
 test("saves full params with base_draft_hash", () => {
   const onSave = vi.fn();
   render(
     <ModelNodeInspector
       draftHash="h1"
-      node={{
-        node_id: "model_1",
-        node_type: "model",
-        model_family: "regression",
-        model_type: "ols",
-        schema_id: "ols@v1",
+      node={editableModelFixture({
         editable_schema: [
           {
             key: "model_type",
@@ -23,11 +18,9 @@ test("saves full params with base_draft_hash", () => {
             options: ["ols", "logit"],
           },
         ],
-        editable_schema_hash: "schema",
-        source_ref: draftSourceRefFixture(),
         source_params: { model_type: "ols" },
         params: { model_type: "ols" },
-      }}
+      })}
       onSave={onSave}
     />,
   );
@@ -80,21 +73,14 @@ test("shows a changed-fields summary vs source params (§6.5)", () => {
   render(
     <ModelNodeInspector
       draftHash="h1"
-      node={{
-        node_id: "model_1",
-        node_type: "model",
-        model_family: "regression",
-        model_type: "ols",
-        schema_id: "ols@v1",
+      node={editableModelFixture({
         editable_schema: [
           { key: "covariance", kind: "select", label: "Covariance", value: "",
             options: ["", "robust", "clustered"] },
         ],
-        editable_schema_hash: "schema",
-        source_ref: draftSourceRefFixture(),
         source_params: { covariance: "" },
         params: { covariance: "" },
-      }}
+      })}
       onSave={vi.fn()}
     />,
   );
@@ -111,22 +97,13 @@ test("keeps changed fields compact while preserving expandable exact details", (
   render(
     <ModelNodeInspector
       draftHash="h1"
-      node={{
-        node_id: "model_1",
-        node_type: "model",
-        model_family: "regression",
-        model_type: "ols",
-        schema_id: "ols@v1",
-        editable_schema: [],
-        editable_schema_hash: "schema",
-        source_ref: draftSourceRefFixture(),
-        source_params: {},
+      node={editableModelFixture({
         params: {
           model_options: { covariance: "robust", threads: 1 },
           x: ["alpha", "beta", "gamma", "delta"],
           y: "outcome",
         },
-      }}
+      })}
       onSave={vi.fn()}
     />,
   );
@@ -145,18 +122,7 @@ test("separates model edit actions and gives Save the primary emphasis", () => {
   render(
     <ModelNodeInspector
       draftHash="h1"
-      node={{
-        node_id: "model_1",
-        node_type: "model",
-        model_family: "regression",
-        model_type: "ols",
-        schema_id: "ols@v1",
-        editable_schema: [],
-        editable_schema_hash: "schema",
-        source_ref: draftSourceRefFixture(),
-        source_params: {},
-        params: {},
-      }}
+      node={editableModelFixture()}
       onSave={vi.fn()}
     />,
   );
@@ -173,12 +139,7 @@ test("keeps the OLS Agent envelope out of the human covariance editor", () => {
   render(
     <ModelNodeInspector
       draftHash="h1"
-      node={{
-        node_id: "model_1",
-        node_type: "model",
-        model_family: "regression",
-        model_type: "ols",
-        schema_id: "ols@v1",
+      node={editableModelFixture({
         editable_schema: [
           {
             key: "covariance",
@@ -194,8 +155,6 @@ test("keeps the OLS Agent envelope out of the human covariance editor", () => {
             value: { covariance: "robust" },
           } as never,
         ],
-        editable_schema_hash: "schema",
-        source_ref: draftSourceRefFixture(),
         source_params: {
           covariance: "robust",
           model_options: { covariance: "robust" },
@@ -204,7 +163,7 @@ test("keeps the OLS Agent envelope out of the human covariance editor", () => {
           covariance: "robust",
           model_options: { covariance: "robust" },
         },
-      }}
+      })}
       onSave={vi.fn()}
     />,
   );

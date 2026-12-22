@@ -5,6 +5,7 @@ from workbench.agent.turn_messages import (
     detect_language,
     matches_language,
     proposal_summary,
+    recheck_facts,
 )
 
 
@@ -42,3 +43,26 @@ def test_the_budget_message_says_what_was_tried_and_why_it_stopped() -> None:
     assert "步数预算已用完" in text
     assert "list_project_datasets、inspect_node_context" in text
     assert "OLS golden-flow" in text
+
+
+def test_a_rechecked_card_says_what_changed_and_which_card_it_replaces() -> None:
+    from workbench.agent.context_compiler import FRESHNESS_DEPENDENCY_FIELDS, FRESHNESS_DEPENDENCY_LABELS
+
+    assert all(set(labels) == set(FRESHNESS_DEPENDENCY_FIELDS) for labels in FRESHNESS_DEPENDENCY_LABELS.values())
+    proposal = {"operation_id": "operation.multi_step", "changes": {"steps": []}}
+    assert recheck_facts({"proposal": proposal}) is None
+    changed = recheck_facts({"changed_dependencies": ["user_focus", "dataset_profile"], "replaces_proposal_id": "p_old"})
+    assert "变化的是：目标或模式、数据。旧卡片 p_old 已撤下。" in proposal_summary(proposal, "zh", changed)
+    assert "what changed: goal or mode, data. The old card p_old was withdrawn." in proposal_summary(proposal, "en", changed)
+    unknown = proposal_summary(proposal, "zh", recheck_facts({"changed_dependencies": None, "replaces_proposal_id": "p"}))
+    assert "无法确定具体哪些条件变了" in unknown
+    assert "沿用原卡片" in proposal_summary(proposal, "zh", recheck_facts({"changed_dependencies": []}))
+    assert "变化" not in proposal_summary(proposal, "zh")
+
+
+def test_text_after_the_step_list_is_its_own_paragraph() -> None:
+    proposal = {"operation_id": "operation.multi_step", "changes": {"steps": [{"operation_id": "model.genesis", "spec": {"model_family": "ols"}}]}}
+    recheck = recheck_facts({"changed_dependencies": ["user_focus"], "replaces_proposal_id": "p_old"})
+    paragraphs = proposal_summary(proposal, "zh", recheck).split("\n\n")
+    assert paragraphs[0].endswith("1. Estimate OLS model")
+    assert paragraphs[1].startswith("已按原方案") and paragraphs[2].startswith("请在提案卡片")

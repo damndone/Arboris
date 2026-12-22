@@ -108,3 +108,47 @@ def model_rerun_proposal(
         },
         "changes": {"model_options": {"covariance": covariance}},
     }
+
+
+def make_dataset_projection(service, digest, filename):
+    return service.ensure_default_projection(
+        dataset={"kind": "dataset", "upload_sha256": digest, "filename": filename, "sheet_names": []},
+        created_by="ui",
+    )
+
+
+def make_profile_pack(upload_sha, columns):
+    return {
+        "schema_version": "data-evidence-pack/v1",
+        "source_id": f"dataset:{upload_sha}",
+        "records": [{
+            "evidence_id": "evidence:profile",
+            "inspection_id": "profile.v1",
+            "source_refs": [f"dataset_profile:{upload_sha}"],
+            "protocol_version": "profile/v1",
+            "status": "completed",
+            "observations": {"columns": columns},
+            "metrics": {}, "warnings": [], "omissions": [], "failure_code": None,
+            "result_hash": "sha256:profile-result",
+        }],
+        "pack_omissions": [],
+        "content_hash": "sha256:profile-pack",
+        "evidence_pack_hash": "sha256:profile-pack",
+    }
+
+
+def workflow_proposal(proposal_id, target, preconditions, steps):
+    return {
+        "proposal_id": proposal_id, "proposal_revision": 1,
+        "operation_id": "operation.multi_step", "operation_version": "v1",
+        "target": target, "preconditions": preconditions, "changes": {"steps": steps},
+    }
+
+
+def model_proposal(proposal_id, dataset_id, preconditions, params):
+    return {
+        "proposal_id": proposal_id, "proposal_revision": 1,
+        "operation_id": "model.genesis", "operation_version": "v1",
+        "target": {"dataset_source_id": dataset_id}, "preconditions": preconditions,
+        "changes": {"model_params": params},
+    }

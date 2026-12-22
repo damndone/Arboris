@@ -4,24 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping
-import pandas as pd
-from ..artifacts import (
-    register_artifact,
-    read_json,
-    sha256_file,
-    write_bytes_durable,
-    write_json,
-    write_text_durable,
-)
-from ..tabular_io import STATISTICAL_FORMATS, read_table
+from typing import Any
+from ..artifacts import register_artifact, read_json, sha256_file, write_json
 from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
-from ..predictive_research.contracts import FeatureRecipeV1
-from ..predictive_research.feature_recipe import apply_feature_recipe
+from .frames import _schema_sidecar_path
+from .source_cache import SourceGeneration, dataset_graph, load_verified_frame, schema_snapshot, source_generation
 from .specs import DataColumnCastPreview, DataColumnCastSpecV1, DataColumnCastValidationError, DataColumnsCastPreview, DataColumnsCastSpecV1, DataTransformPreview, DataTransformSpecV1, FeatureRecipeOperationSpecV1, FeatureRecipePreview
 
 
@@ -109,53 +99,133 @@ def _commit_batch_graph_child(
     )
 
 
-def _resolve_source(
-    project_root: Path | str,
-    spec: DataColumnCastSpecV1,
-) -> tuple[Path, Any, Any, dict[str, Any], Path]:
+def node_artifact(records: list[dict[str, Any]], node: Any, node_id: str, artifact_id=None) -> dict[str, Any]:
+    """The registered artifact a dataset node's payload is: by its payload path, or the one raw snapshot."""
+
+    if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
+        raise DataColumnCastValidationError("source artifact index is malformed")
+    if node.payload_ref:
+        candidates = [item for item in records if item.get("path") == node.payload_ref]
+        if len(candidates) != 1:
+            raise DataColumnCastValidationError("source node must resolve to exactly one registered artifact")
+        return candidates[0]
+    if node_id in {"stage:raw", "stage:source"}:
+        raw_artifacts = [
+            item
+            for item in records
+            if item.get("artifact_type") == "raw_data"
+            and (artifact_id is None or item.get("artifact_id") == artifact_id)
+            and str(item.get("path") or "").startswith("raw_snapshot/")
+        ]
+        if len(raw_artifacts) != 1:
+            raise DataColumnCastValidationError(
+                "raw source node does not resolve to exactly one raw artifact"
+            )
+        return raw_artifacts[0]
+    raise DataColumnCastValidationError("source dataset node has no materialized artifact")
+
+
+def locate_source(project_root, run_id, node_id, artifact_id=None):
     root = Path(project_root).expanduser().resolve()
     runs_root = root / "runs"
-    run_root = (runs_root / spec.source_run_id).resolve()
-    try:
-        run_root.relative_to(runs_root.resolve())
-    except ValueError as exc:
-        raise DataColumnCastValidationError("source run is outside project runs") from exc
+    run_root = runs_root / run_id
+    if run_root.parent != runs_root or run_root.resolve() != run_root or run_id != run_root.name:
+        raise DataColumnCastValidationError("source run is outside project runs")
     if not run_root.is_dir():
         raise DataColumnCastValidationError("source run was not found")
-    from ..graph_store import GraphStore
+    graph = dataset_graph(run_root)
+    node, artifact, source_path, _ = registered_dataset(run_root, graph, node_id, artifact_id)
+    return run_root, graph, node, artifact, source_path
 
-    graph = GraphStore(runs_root).read(spec.source_run_id)
+
+def registered_dataset(run_root, graph, node_id, artifact_id=None, *, index=None):
+    """Resolve one owned stage, immutable artifact address and the metadata that proved it."""
+    from ..services.pinned_run_directory import PinnedRunError
+    from ..services.server_run_artifacts import read_workflow_index
+
     try:
-        node = graph.nodes[spec.source_node_id]
+        node = graph.nodes[node_id]
     except KeyError as exc:
         raise DataColumnCastValidationError("source graph node was not found") from exc
+    if graph.run_id != run_root.name or node.id != node_id:
+        raise DataColumnCastValidationError("source graph or node identity does not match the request")
     if node.kind != NodeKind.DATASET_STAGE:
         raise DataColumnCastValidationError("source node must be a dataset_stage node")
-    index = read_json(run_root / "artifacts_index.json")
-    records = index.get("artifacts", [])
     try:
-        artifact = next(
-            item for item in records if item.get("artifact_id") == spec.source_artifact_id
-        )
-    except StopIteration as exc:
-        raise DataColumnCastValidationError("source artifact was not found") from exc
+        if index is None:
+            records = read_workflow_index(run_root).get("artifacts", [])
+        elif index.root == run_root and artifact_id and index.current():
+            records = [index.entry(artifact_id)]
+        else:
+            raise DataColumnCastValidationError("source artifact index changed")
+    except PinnedRunError as exc:
+        raise DataColumnCastValidationError("source artifact index is invalid or linked") from exc
+    artifact = node_artifact(records, node, node_id, artifact_id)
+    registered = artifact.get("artifact_id")
+    if (not isinstance(registered, str) or not registered or artifact_id is not None and registered != artifact_id
+            or sum(item.get("artifact_id") == registered for item in records) != 1):
+        raise DataColumnCastValidationError("source artifact identity is missing, ambiguous or outside the node")
     relative = artifact.get("path")
     if not isinstance(relative, str) or not relative:
         raise DataColumnCastValidationError("source artifact has no path")
-    source_path = (run_root / relative).resolve()
-    try:
-        source_path.relative_to(run_root.resolve())
-    except ValueError as exc:
-        raise DataColumnCastValidationError("source artifact escapes run root") from exc
+    source_path = run_root / relative
+    if sum(item.get("path") == relative for item in records) != 1:
+        raise DataColumnCastValidationError("source artifact path is ambiguous")
+    if (Path(relative).is_absolute() or Path(relative).as_posix() != relative
+            or source_path.resolve() != source_path or _schema_sidecar_path(source_path).is_symlink()):
+        raise DataColumnCastValidationError("source artifact escapes run root or uses a link")
     if not source_path.is_file():
         raise DataColumnCastValidationError("source artifact file is missing")
-    expected_sha = artifact.get("sha256")
-    actual_sha = sha256_file(source_path)
-    if expected_sha and expected_sha != actual_sha:
+    return node, artifact, source_path, records
+
+
+def _resolve_source(project_root, spec):
+    resolved = locate_source(project_root, spec.source_run_id, spec.source_node_id, spec.source_artifact_id)
+    expected = resolved[3].get("sha256")
+    if expected and expected != sha256_file(resolved[4]):
         raise DataColumnCastValidationError("source artifact fingerprint changed")
-    if node.payload_ref and node.payload_ref != relative:
-        raise DataColumnCastValidationError("source node payload does not match artifact")
-    return run_root, graph, node, artifact, source_path
+    return resolved
+
+
+@dataclass(frozen=True)
+class VerifiedInput:
+    address: tuple[Path | str, str, str, str]
+    generation: SourceGeneration
+    digest: str
+    schema_digest: str | None
+
+    def current(self):
+        root, graph, node, artifact, path = locate_source(*self.address)
+        registered = artifact.get("sha256")
+        if ((registered and registered != self.digest)
+                or self.generation != source_generation(path, _schema_sidecar_path(path))):
+            raise DataColumnCastValidationError("source artifact fingerprint changed")
+        return root, graph, node, artifact
+
+
+def read_operation_source(project_root, spec, decode, *, secondary=False):
+    """Verify and decode the same descriptor. Keep the binding, without keeping the decoded input."""
+    address = ((project_root, spec.secondary_run_id, spec.secondary_node_id, spec.secondary_artifact_id)
+               if secondary else (project_root, spec.source_run_id, spec.source_node_id, spec.source_artifact_id))
+    _, graph, _, artifact, path = locate_source(*address)
+    schema = _schema_sidecar_path(path)
+    generation = source_generation(path, schema)
+    digest, frame = load_verified_frame(path, schema, artifact.get("sha256"),
+                                        lambda stream: decode(path, stream=stream), cached=False)
+    schema_digest, _ = schema_snapshot(schema)
+    if generation != source_generation(path, schema):
+        raise DataColumnCastValidationError("source artifact fingerprint changed during read")
+    return graph, VerifiedInput(address, generation, digest, schema_digest), frame
+
+
+def preview_fingerprint(identity, primary: VerifiedInput, secondary: VerifiedInput | None = None) -> str:
+    if primary.schema_digest:
+        identity["source_schema_sha256"] = primary.schema_digest
+    if secondary and secondary.schema_digest:
+        identity["secondary_schema_sha256"] = secondary.schema_digest
+    return hashlib.sha256(
+        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
 
 
 def _ensure_registered_artifact(
@@ -166,15 +236,15 @@ def _ensure_registered_artifact(
     artifact_type: str,
     step: str,
     inputs: list[str],
-) -> None:
+) -> str:
     index_path = run_root / "artifacts_index.json"
     index = read_json(index_path)
     existing = [item for item in index.get("artifacts", []) if item.get("artifact_id") == artifact_id]
     if existing:
         if len(existing) != 1 or existing[0].get("sha256") != sha256_file(path):
             raise DataColumnCastValidationError("artifact binding is not deterministic")
-        return
-    register_artifact(run_root, artifact_id, path, artifact_type, step, inputs)
+        return existing[0]["sha256"]
+    return register_artifact(run_root, artifact_id, path, artifact_type, step, inputs).sha256
 
 
 def _ensure_node_index_entry(
@@ -446,7 +516,7 @@ def _commit_data_transform_graph_child(
         payload_ref=artifact_rel,
         summary=(
             f"{spec.operation}: {preview.row_count_before} → {preview.row_count_after} rows; "
-            "downstream rerun required"
+            "downstream rerun required" + (f". {preview.reason}" if preview.reason else "")
         ),
         annotations=(
             {
@@ -455,6 +525,7 @@ def _commit_data_transform_graph_child(
                 "execution_key": execution_key,
                 "recipe_path": recipe_rel,
                 "schema_fingerprint": preview.schema_fingerprint_after,
+                **({"impact": preview.impact} if preview.impact else {}),
                 "typed_payload": spec.to_dict(),
             },
         ),

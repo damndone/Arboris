@@ -2,7 +2,6 @@
 from __future__ import annotations
 from pathlib import Path
 from typing import Any
-from workbench.artifacts import read_json
 
 def _lmm_published_results(run_root: Path) -> list[dict[str, Any]]:
     """An LMM result in the shared result shape: its published estimand and,
@@ -20,8 +19,16 @@ def _lmm_published_results(run_root: Path) -> list[dict[str, Any]]:
         records = read_lmm_public_results(run_root)
     except VersionedResultReadError:
         return []
+    return project_published_coefficients(run_root, records)
+
+
+def project_published_coefficients(run_root, records):
+    """Project a packet that has already passed the versioned reader, retaining ordinary estimates."""
     results = []
     for record in records:
+        if "coefficients" in record:
+            results.append(record)
+            continue
         payload = record.get("payload")
         if not isinstance(payload, dict) or payload.get("status") != "complete":
             continue
@@ -50,19 +57,12 @@ def _kernel_fixed_effects(run_root: Path, model_id: Any) -> dict[str, dict[str, 
     """Estimate, SE, z-test and 95% interval of every kernel parameter (z reference)."""
     from scipy import stats
 
-    from workbench.contracts.model.inference_kernel import kernel_relative_path, validate_inference_kernel
-    from workbench.postestimation.comparison_data import assert_completed_kernel
+    from ..contracts.common.errors import WorkflowExecutionError
+    from ..postestimation.comparison_data import load_completed_kernel
 
-    if not isinstance(model_id, str) or not model_id:
-        return {}
-    path = run_root / kernel_relative_path(model_id)
     try:
-        if not path.is_file():
-            return {}
-        kernel = read_json(path)
-        validate_inference_kernel(kernel)
-        assert_completed_kernel(run_root, kernel)
-    except (OSError, ValueError):
+        kernel = load_completed_kernel(run_root, model_id, suggest_owners=False)
+    except (OSError, ValueError, WorkflowExecutionError):
         return {}
     if kernel.get("model_id") != model_id or kernel.get("vcov_scope") != "full" or kernel.get("reference_distribution") != "z":
         return {}

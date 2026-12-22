@@ -1,20 +1,22 @@
 import { AgentUsagePanel } from "./AgentUsagePanel";
+import { recordedRefusal } from "./recordedRefusals";
 import { AgentPlanPanel } from "./AgentPlanPanel";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { buildTurns, duration, messageTime } from "./transcript/turns";
 import { MessageActions } from "./transcript/MessageActions";
-import { useAgentSurface } from "./AgentSurfaceContext";
+import { useAgentProgress, useAgentSurface } from "./AgentSurfaceContext";
 import { agentAuditExportUrl } from "./agentApi";
-import { AgentAttachmentLink, AgentAuditLink } from "./AgentFileViewer";
+import { AgentAttachmentLink, AgentAuditLink, AgentSavedReport } from "./AgentFileViewer";
 import { AgentComposer } from "./AgentComposer";
 import { agentTurnActive } from "./AgentRunControls";
 import type { AgentMessage, AgentNavigationRef } from "./agentTypes";
 import { AgentRowsTable, shownRows } from "./AgentRowsTable";
-import { AgentChart, shownChart } from "./AgentChart";
+import { EditableAgentChart } from "./EditableAgentChart";
+import { chartReceipt } from "./AgentChart";
 import { AgentTargetRecovery } from "./AgentTargetRecovery";
 import { renderMarkdown } from "../../report/markdown";
 import "./agent.css";
-import { formatPValue } from "../../format/numbers";
+import { AgentOperationResult, completedProposalFor } from "./AgentOperationResult";
 import { AgentApprovalBar } from "./AgentApprovalBar";
 import { AgentProposalReceipt, receiptsByTurn } from "./AgentProposalReceipt";
 import { activeToolActivityLabel, observableActivity, toolStep } from "./toolActivity";
@@ -32,72 +34,12 @@ function roleLabel(role: string): string {
   return "tool";
 }
 
-/** Reader-facing names for declared post-estimation operations. An unknown
- * operation falls back to its id rather than being hidden. */
-const AGENT_POST_ESTIMATION_LABELS: Record<string, string> = {
-  "model.quadratic_stationary_point": "Quadratic stationary point",
-  "model.joint_f_test": "Joint F test",
-  "model.white_test": "White test",
-};
-
-function formatAgentResultValue(value: unknown): string {
-  if (value === null || value === undefined) return "—";
-  if (typeof value === "boolean") return value ? "yes" : "no";
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return "—";
-    return Number.isInteger(value) ? String(value) : value.toFixed(4);
-  }
-  if (Array.isArray(value)) return value.map(formatAgentResultValue).join(", ");
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
-}
-
-const INTERNAL_RESULT_FIELD = /(^|_)(id|ref|schema|version|parent)$|^producer$/;
-
-function isScalar(value: unknown): boolean {
-  return value === null || ["string", "number", "boolean"].includes(typeof value);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-/** One readable line for a record's fields; identity and provenance stay in the record. */
-function resultFacts(record: Record<string, unknown>): string {
-  const facts: string[] = [];
-  for (const [key, value] of Object.entries(record)) {
-    const label = key.replace(/_/g, " ");
-    if (INTERNAL_RESULT_FIELD.test(key) || holdsRecords(value)) continue;
-    if (/p_value(_corrected)?$/.test(key) && typeof value === "number") facts.push(`${label}: ${formatPValue(value)}`);
-    else if (isScalar(value)) facts.push(`${label}: ${formatAgentResultValue(value)}`);
-    else if (Array.isArray(value) && value.length && value.every(isScalar)) facts.push(`${label}: ${formatAgentResultValue(value)}`);
-    else if (isRecord(value)) {
-      const inner = Object.values(value).filter(isScalar).map(formatAgentResultValue).join(" ");
-      if (inner) facts.push(`${label}: ${inner}`);
-    }
-  }
-  return facts.join(" · ");
-}
-
-function holdsRecords(value: unknown): boolean {
-  return Array.isArray(value) ? value.some(isRecord) : isRecord(value) && Object.values(value).some(holdsRecords);
-}
-
-/** A result's own fields, then one line per record it holds, never its raw JSON. */
-export function resultLines(result: Record<string, unknown>): string[] {
-  const nested = Object.values(result).flatMap((value): string[] => {
-    if (Array.isArray(value)) return value.filter(isRecord).flatMap(resultLines);
-    return isRecord(value) && holdsRecords(value) ? resultLines(value) : [];
-  });
-  return [resultFacts(result), ...nested].filter(Boolean);
-}
-
 function terminalFailureMessage(
   messages: Array<{ role: string; stop_reason?: string | null; error?: string | null }>,
   transportError: string | null,
   hasPendingProposal: boolean,
 ): string | null {
-  // A current UI action failure takes precedence over the latest saved reply.
+  // A failure of the current turn takes precedence over the latest saved reply.
   const latest = [...messages].reverse().find((message) => message.role === "assistant");
   const terminal = latest?.stop_reason === "error" ? latest : undefined;
   const error = transportError ?? terminal?.error;
@@ -120,6 +62,12 @@ function terminalFailureMessage(
   }
   if (error === "LLMUpstreamError" || error.startsWith("LLMUpstreamError:")) {
     return `The configured provider did not return a usable response. Check the selected model in Settings. ${retained}`;
+  }
+  if (error === "turn_ended") {
+    return "Turn ended. Completed operations and results remain recorded; nothing was rerun.";
+  }
+  if (error === "turn_ended_mid_step") {
+    return "Turn ended. Completed operations and results remain recorded; nothing was rerun. The step that was running when it stopped may have saved results; review them before continuing.";
   }
   if (error === "tool_runtime_error") {
     return `The Agent tool runtime stopped unexpectedly. ${retained}`;
@@ -212,6 +160,8 @@ export function toolStatusLine(content: string, toolName?: string | null): strin
         ? toolName
         : "tool";
   if (record.ok === false) {
+    const explanation = recordedRefusal(record);
+    if (explanation) return `${toolId} ✗ ${explanation}`;
     const error = typeof record.error === "string" ? record.error : "failed";
     const message = Array.isArray(record.error_details)
       ? record.error_details.map(detail => detail?.message).find((message): message is string => typeof message === "string" && Boolean(message.trim()))
@@ -300,6 +250,47 @@ export function workSummary(steps: number, drafts: number): string {
   return parts.join(" · ");
 }
 
+export function ReplyVerification({ verification }: { verification: NonNullable<AgentMessage["verification"]> }) {
+  const changed = verification.evidence_changed ? <span className="wb-agent-verification__changed">Results changed after this reply</span> : null;
+  const criteria = verification.criteria_not_checked ? <span className="wb-agent-verification__note">Plan criteria not checked one by one</span> : null;
+  if (verification.status === "verified") {
+    const count = verification.verified_results;
+    return (
+      <p className="wb-agent-verification" data-testid="agent-verification" data-status="verified">
+        <span aria-hidden="true">✓</span> {count > 0 ? `Verified against ${count} saved ${count === 1 ? "result" : "results"}` : "Verified"}
+        {changed}
+      </p>
+    );
+  }
+  return (
+    <details className="wb-agent-verification" data-testid="agent-verification" data-status="unverified">
+      <summary>Not verified · {verification.unverified.length}{criteria}{changed}</summary>
+      <ul>{verification.unverified.map((item) => <li key={item}>{item}</li>)}</ul>
+    </details>
+  );
+}
+
+export function withdrawnReason(message: AgentMessage): string {
+  switch (message.withdrawn_by) {
+    case "method_check":
+      return "Earlier draft, withdrawn: its estimate came from a model not declared for this outcome, so the Agent rewrote the answer below.";
+    case "convention_check":
+      return "Earlier draft, withdrawn: it gave a percentage change without saying which scale it used, so the Agent rewrote the answer below.";
+    case "option_check":
+      return "Earlier draft, withdrawn: it never stated its chosen option in the question's words, so the Agent rewrote the answer below.";
+    case "convention_field_check":
+      return "Earlier draft, withdrawn: its answer used one convention where the conventions disagree, so the Agent checked the question's definition and rewrote the answer below.";
+    case "period_check":
+      return "Earlier draft, withdrawn: it read only the earlier period where the question named none, so the Agent chose the period and rewrote the answer below.";
+    case "proportion_check":
+      return "Earlier draft, withdrawn: it divided group totals or means where each unit's own proportion is averaged, so the Agent rewrote the answer below.";
+    case "causal_choice_check":
+      return "Earlier draft, withdrawn: its choice differed from the most supported direct edge in the causal test result, so the Agent rewrote the answer below.";
+    default:
+      return `Earlier draft, withdrawn by the number check: ${withdrawnNumbers(message)} matched no result, so the Agent rewrote the answer below.`;
+  }
+}
+
 function withdrawnNumbers(message: AgentMessage): string {
   const check = message.numeric_check;
   const unverified = check && "unverified" in check ? check.unverified : [];
@@ -325,6 +316,87 @@ function navigationButtonLabel(ref: {
   return `Open ${relation} ${label}`;
 }
 
+function TurnTime({ inline = false }: { inline?: boolean }) {
+  const elapsedSeconds = useElapsedSeconds(useAgentSurface().activeTurnStartedAt, true);
+  return inline ? (
+    <span className="agt-working__time">{elapsedSeconds === null ? "Elapsed time unavailable" : `${elapsedSeconds} s`}</span>
+  ) : (
+    <span data-testid="agent-turn-progress" aria-live="polite">
+      {elapsedSeconds === null ? "Working · time unavailable" : `Working · ${elapsedSeconds}s`}
+    </span>
+  );
+}
+
+function EventCursor() {
+  const agent = useAgentSurface();
+  const lastEventType = useAgentProgress(agent, "lastEventType");
+  const cursor = useAgentProgress(agent, "eventCursor");
+  return (
+    <span
+      data-testid="agent-event-cursor"
+      title={lastEventType ? `last event: ${lastEventType}` : "No Agent events yet"}
+    >
+      events #{cursor}
+    </span>
+  );
+}
+
+function lastRecordedAction(steps: AgentMessage[]) {
+  for (let index = steps.length - 1; index >= 0; index--) {
+    const message = steps[index];
+    if (message.role !== "tool") continue;
+    const step = toolStep(toolStatusLine(message.content, message.name), message.activity);
+    const label = [step.title, step.target].filter(Boolean).join(" ");
+    return { label: step.state === "failed" ? "Failed · " + label : label, state: step.state };
+  }
+}
+
+function LiveReply({ follow }: { follow: () => void }) {
+  const agent = useAgentSurface();
+  const tools = useAgentProgress(agent, "activeToolCalls");
+  const lastEventType = useAgentProgress(agent, "lastEventType");
+  const text = useAgentProgress(agent, "liveResponseText");
+  const thought = useAgentProgress(agent, "liveThought");
+  const preparing = useAgentProgress(agent, "preparingTool");
+  const activity = activeToolActivityLabel(tools) ?? (preparing ? `Preparing ${preparing}` : observableActivity(lastEventType));
+  useLayoutEffect(follow, [follow, text, tools, thought, activity]);
+  const currentStep = agent.plan?.steps.find(step => ["running", "in_progress"].includes(step.status));
+  const progress = (
+    <span
+      data-testid="agent-execution-trace"
+      className="agt-working"
+      aria-label="Agent execution progress"
+      aria-live="polite"
+    >
+      <span className="agt-working__dot" aria-hidden="true" />
+      <span className="agt-working__label">{activity}</span>
+      {currentStep && <span className="wb-agent-activity-label" title={currentStep.title}>{currentStep.title}</span>}
+      <TurnTime inline />
+    </span>
+  );
+  return (
+    <div className="wb-agent-turn wb-agent-turn--live">
+      {thought ? (
+        <details className="wb-agent-thinking wb-agent-thinking--live">
+          <summary>{progress}</summary>
+          <div className="wb-agent-thinking__text" aria-label="Live thought" dir="auto">{thought}</div>
+        </details>
+      ) : progress}
+      {text && (
+        <div
+          data-testid="agent-live-response"
+          className="wb-agent-terminal-line"
+          data-role="assistant"
+          aria-label="Live Agent response"
+        >
+          <span className="wb-agent-terminal-marker" aria-hidden="true">{roleMarker("assistant")}</span>
+          <div className="wb-agent-terminal-content wb-agent-terminal-markdown">{renderMarkdown(text)}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AgentPanel({
   runId,
   projectRoot,
@@ -344,14 +416,14 @@ export function AgentPanel({
   const stoppedReplyRef = useRef<HTMLDivElement | null>(null);
   const [reviewProblem, setReviewProblem] = useState<string | null>(null);
   const shouldFollowTranscriptRef = useRef(true);
-  const hasMeasuredTranscriptRef = useRef(false);
   const turnActive = agentTurnActive(agent);
-  const elapsedSeconds = useElapsedSeconds(agent.activeTurnStartedAt, turnActive);
+  const providerSteps = useAgentProgress(agent, "providerSteps");
+  const turnError = agent.errorFromTurn ? agent.error : null;
   const terminalFailure = turnActive
     ? null
     : terminalFailureMessage(
       agent.messages,
-      agent.error,
+      turnError,
       agent.proposals.some((proposal) => proposal.status === "pending"),
     );
   const auditSessionId = agent.navigationLinks.find(
@@ -360,27 +432,34 @@ export function AgentPanel({
   const turns = buildTurns(agent.messages);
   const currentTurn = turns[turns.length - 1];
   const stoppedReply = currentTurn ? [...currentTurn.responses].reverse().find(message => message.stop_reason === "error") : undefined;
-  const inspectCurrentTurn = Boolean(terminalFailure && (stoppedReply || agent.error));
+  const inspectCurrentTurn = Boolean(terminalFailure && (stoppedReply || turnError));
   const stoppedReceipts = inspectCurrentTurn ? currentTurn?.steps.filter(message => message.role === "tool") ?? [] : [];
   const stoppedResult = stoppedOperation(stoppedReceipts);
   const lastActivityTurn = [...turns].reverse().find(turn => turn.steps.length > 0 || turn.drafts.length > 0);
   const pendingProposals = agent.proposals.filter((proposal) => proposal.status === "pending");
   const settledProposals = agent.proposals.filter((proposal) => proposal.status !== "pending");
   const receipts = receiptsByTurn(turns, settledProposals);
+  const operation = agent.activeOperation;
+  const operationOwner = completedProposalFor(operation, settledProposals);
+  const renderReceipts = (turnId: string) => receipts.get(turnId)?.map(proposal => (
+    <AgentProposalReceipt key={proposal.proposal_id} proposal={proposal}
+      operation={proposal === operationOwner ? operation : null} />
+  ));
   const pinned = new Set((agent.chapters ?? []).map((chapter) => chapter.entry_id));
   useEffect(() => { setReviewProblem(null); }, [agent.sessionId, currentTurn?.id, terminalFailure]);
+  const follow = useCallback(() => {
+    const log = transcriptRef.current;
+    if (log && shouldFollowTranscriptRef.current) log.scrollTop = log.scrollHeight;
+  }, []);
   useLayoutEffect(() => {
-    const transcript = transcriptRef.current;
-    if (!transcript) return;
-    if (!hasMeasuredTranscriptRef.current) {
-      shouldFollowTranscriptRef.current = transcriptIsAtBottom(transcript);
-      hasMeasuredTranscriptRef.current = true;
-      return;
-    }
-    if (shouldFollowTranscriptRef.current) {
-      transcript.scrollTop = transcript.scrollHeight;
-    }
-  }, [agent.activeToolCalls, agent.liveResponseText, agent.messages]);
+    shouldFollowTranscriptRef.current = true;
+    const log = transcriptRef.current;
+    if (!log || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(follow);
+    observer.observe(log);
+    return () => observer.disconnect();
+  }, [agent.sessionId, follow]);
+  useLayoutEffect(follow, [agent.messages, operation, follow]);
   const reviewStoppedContent = (kind: "steps" | "reply") => {
     const target = kind === "steps" ? stoppedWorkRef.current : stoppedReplyRef.current;
     if (!target) {
@@ -464,10 +543,12 @@ export function AgentPanel({
             )}
             {message.stop_reason === "revised" && (
               <p data-testid="agent-withdrawn-draft" className="wb-agent-withdrawn-draft">
-                Earlier draft, withdrawn by the number check: {withdrawnNumbers(message)} matched no result, so the Agent rewrote the answer below.
+                {withdrawnReason(message)}
               </p>
             )}
             {renderMarkdown(message.content)}
+            {message.verification && <ReplyVerification verification={message.verification} />}
+            <AgentSavedReport message={message} projectRoot={projectRoot} />
           </div>
         ) : (
           <span className="wb-agent-terminal-content wb-agent-terminal-plain">
@@ -492,9 +573,9 @@ export function AgentPanel({
       aria-label="Agent panel"
       className="wb-agent-panel"
     >
-      {compactHeader && (agent.providerSteps?.length || auditSessionId) ? (
+      {compactHeader && (providerSteps.length || auditSessionId) ? (
         <div className="wb-agent-meta">
-          <AgentUsagePanel events={agent.providerSteps ?? []} compact />
+          <AgentUsagePanel events={providerSteps} compact />
           {auditSessionId && (
             <AgentAuditLink url={agentAuditExportUrl(projectRoot, auditSessionId)} title="Agent audit">Audit</AgentAuditLink>
           )}
@@ -502,24 +583,14 @@ export function AgentPanel({
       ) : null}
       {!compactHeader && <header className="wb-agent-panel__header">
         <strong>agent</strong>
-        {!compactHeader && <span style={{ color: "var(--label-secondary)" }}>{agent.scopeLabel}</span>}
-        {!compactHeader && turnActive && (
-          <span data-testid="agent-turn-progress" style={{ color: "var(--label-tertiary)" }} aria-live="polite">
-            {elapsedSeconds === null ? "Working · time unavailable" : `Working · ${elapsedSeconds}s`}
-          </span>
-        )}
-        {!compactHeader && <span
-          data-testid="agent-event-cursor"
-          title={agent.lastEventType ? `last event: ${agent.lastEventType}` : "No Agent events yet"}
-          style={{ color: "var(--label-tertiary)" }}
-        >
-          events #{agent.eventCursor}
-        </span>}
+        <span className="wb-agent-panel__scope">{agent.scopeLabel}</span>
+        {turnActive && <TurnTime />}
+        <EventCursor />
         {auditSessionId && (
           <AgentAuditLink url={agentAuditExportUrl(projectRoot, auditSessionId)} title="Agent audit" className="wb-agent-audit-link">Agent audit</AgentAuditLink>
         )}
       </header>}
-      {!compactHeader && <AgentUsagePanel events={agent.providerSteps ?? []} />}
+      {!compactHeader && <AgentUsagePanel events={providerSteps} />}
       <AgentPlanPanel key={agent.sessionId ?? "new"} />
       <div
         ref={transcriptRef}
@@ -538,8 +609,8 @@ export function AgentPanel({
                 key={chapter.entry_id}
                 type="button"
                 title={`Pinned ${messageTime(chapter.at)}`}
-                onClick={() => transcriptRef.current
-                  ?.querySelector(`[data-entry-id="${CSS.escape(chapter.entry_id)}"]`)
+                onClick={() => (transcriptRef.current?.querySelector(`[data-chart-entry="${CSS.escape(chapter.entry_id)}"]`) ?? transcriptRef.current
+                  ?.querySelector(`[data-entry-id="${CSS.escape(chapter.entry_id)}"]`))
                   ?.scrollIntoView({ behavior: "smooth", block: "start" })}
               >
                 {chapter.title}
@@ -552,17 +623,19 @@ export function AgentPanel({
         ) : turns.map((turn, index) => {
           const latest = index === turns.length - 1;
           const live = turnActive && latest;
+          const action = lastRecordedAction(turn.steps);
           const lastReply = turn.responses[turn.responses.length - 1];
           if (turn.summary) return <CompactionMarker key={turn.id} message={turn.summary} />;
           return (
             <div key={turn.id} className="wb-agent-turn">
               {turn.user && renderTranscriptMessage(turn.user)}
               {(turn.steps.length > 0 || turn.drafts.length > 0) && (
-                <details ref={latest && inspectCurrentTurn ? stoppedWorkRef : undefined} data-testid={`agent-reasoning-${turn.id}`} className="wb-agent-reasoning" open={turn === lastActivityTurn}>
+                <details ref={latest && inspectCurrentTurn ? stoppedWorkRef : undefined} data-testid={`agent-reasoning-${turn.id}`} className="wb-agent-reasoning" open={turn === lastActivityTurn && (inspectCurrentTurn || agent.sessionStatus === "interrupted" || action?.state === "failed")}>
                   <summary>
                     <span>
                       {live ? "Working" : lastReply?.stop_reason === "error" || lastReply?.stop_reason === "aborted" ? "Stopped" : "Worked"}
                       <span className="wb-agent-work-count"> · {workSummary(turn.steps.length, turn.drafts.length)}</span>
+                      {action && <span className="wb-agent-activity-label" title={action.label}>{action.label}</span>}
                     </span>
                     {turn.seconds !== null && <span>{duration(turn.seconds)}</span>}
                   </summary>
@@ -577,8 +650,10 @@ export function AgentPanel({
                 return shown ? <AgentRowsTable key={`rows-${message.entry_id}`} shown={shown} /> : null;
               })}
               {turn.steps.map((message) => {
-                const chart = shownChart(message);
-                return chart ? <AgentChart key={`chart-${message.entry_id}`} chart={chart} /> : null;
+                const receipt = chartReceipt(message);
+                return receipt ? <EditableAgentChart key={JSON.stringify([projectRoot, agent.sessionId, message.entry_id, receipt.revision])}
+                  {...receipt} projectRoot={projectRoot} sessionId={agent.sessionId ?? null} entryId={message.entry_id}
+                  disabled={turnActive} pinned={pinned.has(message.entry_id)} onPin={agent.pinChapter} onUnpin={agent.unpinChapter} /> : null;
               })}
               {turn.steps.filter((message) => message.role === "tool").map((message) => (
                 <AgentTargetRecovery key={`target-recovery-${message.entry_id}`} content={message.content}
@@ -587,11 +662,12 @@ export function AgentPanel({
               ))}
               {turn.responses.map(renderTranscriptMessage)}
               {!live && lastReply?.stop_reason === "aborted" && <small data-testid="agent-turn-stopped" className="wb-agent-stop-note">Stopped</small>}
-              {receipts.get(turn.id)?.map((proposal) => <AgentProposalReceipt key={proposal.proposal_id} proposal={proposal} />)}
+              {renderReceipts(turn.id)}
             </div>
           );
         })}
-        {receipts.get("")?.map((proposal) => <AgentProposalReceipt key={proposal.proposal_id} proposal={proposal} />)}
+        {renderReceipts("")}
+        {operation && !operationOwner && <AgentOperationResult key={operation.record_id} operation={operation} />}
         {terminalFailure && (
           <div data-testid="agent-turn-error" role="status" className="wb-agent-callout">
             <span>{terminalFailure}</span>
@@ -610,131 +686,8 @@ export function AgentPanel({
             {reviewProblem && <small role="alert" className="wb-agent-stop-note">{reviewProblem}</small>}
           </div>
         )}
-        {turnActive && (
-          /* The turn in progress lives in the conversation, where its reply
-           * will land, instead of in boxes above that push it away. */
-          <div className="wb-agent-turn wb-agent-turn--live">
-            <div
-              data-testid="agent-execution-trace"
-              className="agt-working"
-              aria-label="Agent execution progress"
-              aria-live="polite"
-            >
-              <span className="agt-working__dot" aria-hidden="true" />
-              <span className="agt-working__label">{activeToolActivityLabel(agent.activeToolCalls) ?? observableActivity(agent.lastEventType)}</span>
-              <span className="agt-working__time">{elapsedSeconds === null ? "Elapsed time unavailable" : `${elapsedSeconds} s`}</span>
-            </div>
-            {agent.liveResponseText && (
-              <div
-                data-testid="agent-live-response"
-                className="wb-agent-terminal-line"
-                data-role="assistant"
-                aria-label="Live Agent response"
-              >
-                <span className="wb-agent-terminal-marker" aria-hidden="true">{roleMarker("assistant")}</span>
-                <div className="wb-agent-terminal-content wb-agent-terminal-markdown">{renderMarkdown(agent.liveResponseText)}</div>
-              </div>
-            )}
-          </div>
-        )}
+        {turnActive && <LiveReply follow={follow} />}
       </div>
-      {agent.activeOperation && (
-        <div
-          data-testid="agent-operation-status"
-          role="status"
-          aria-live="polite"
-          className="wb-agent-terminal-line"
-          data-role="tool"
-          style={{
-            flex: "0 0 auto",
-            fontFamily: "var(--font-mono, ui-monospace, monospace)",
-            fontSize: 12,
-          }}
-        >
-          <span className="wb-agent-terminal-marker" aria-hidden="true">⋮</span>
-          <span>
-            {agent.activeOperation.operation_id === "operation.multi_step" ? "Workflow" : agent.activeOperation.operation_id} → {agent.activeOperation.status}
-            {agent.activeOperation.target_run_id
-              ? ` · child run ${agent.activeOperation.target_run_id}`
-              : ""}
-          </span>
-        </div>
-      )}
-      {agent.activeOperation && agent.activeOperation.postEstimationResults.length > 0 && (
-        /* The answer to the question that prompted the workflow. Without it a
-         * confirmed operation reports only that it finished, and the computed
-         * result stays in an artifact the user never opens. */
-        <details
-          data-testid="agent-operation-post-estimation"
-          className="wb-agent-terminal-line agt-op-results"
-          data-role="tool"
-          open={agent.activeOperation.postEstimationResults.length === 1}
-        >
-          <summary>Results of {agent.activeOperation.postEstimationResults.length} {agent.activeOperation.postEstimationResults.length === 1 ? "step" : "steps"}</summary>
-          <div className="agt-op-results__list">
-            {agent.activeOperation.postEstimationResults.map((entry) => (
-              <div key={entry.artifact_id}>
-                <div style={{ fontWeight: 600 }}>
-                  {AGENT_POST_ESTIMATION_LABELS[entry.operation_id] ?? entry.operation_id}
-                  <span style={{ fontWeight: 400, opacity: 0.7 }}>
-                    {" "}· step {entry.workflow_step_id}
-                  </span>
-                </div>
-                {resultLines(entry.result).map((line, index) => (
-                  <div key={index} className="agt-op-results__line">{line}</div>
-                ))}
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-      {agent.activeOperation?.stdout && (
-        /* What the sandboxed program printed. This is the captured output of a
-         * finished run, not a live stream — the operation's stdout is only
-         * durable once the record completes, so nothing here should read as
-         * "watch it run". */
-        <div
-          data-testid="agent-operation-stdout"
-          className="wb-agent-terminal-line"
-          data-role="tool"
-          style={{ flex: "0 0 auto", fontSize: 12, alignItems: "flex-start" }}
-        >
-          <span className="wb-agent-terminal-marker" aria-hidden="true">↳</span>
-          <pre
-            style={{
-              margin: 0,
-              maxHeight: 160,
-              overflow: "auto",
-              whiteSpace: "pre-wrap",
-              fontFamily: "var(--font-mono, ui-monospace, monospace)",
-              fontSize: 12,
-            }}
-          >
-            {agent.activeOperation.stdout}
-          </pre>
-        </div>
-      )}
-      {agent.activeOperation?.diffFocused && agent.activeOperation.diff_ref && (
-        <div
-          data-testid="agent-operation-diff"
-          className="wb-agent-terminal-line"
-          data-role="tool"
-          style={{ flex: "0 0 auto", fontSize: 12 }}
-        >
-          <span className="wb-agent-terminal-marker" aria-hidden="true">↳</span>
-          <span>
-            Diff · {String(agent.activeOperation.diff_ref.kind ?? "operation")}
-            {(() => {
-              const changed = agent.activeOperation?.diff_ref?.changed_fields
-                ?? agent.activeOperation?.diff_ref?.changed;
-              if (!Array.isArray(changed)) return "";
-              const fields = changed.filter((value): value is string => typeof value === "string");
-              return fields.length > 0 ? ` · changed: ${fields.join(", ")}` : "";
-            })()}
-            {agent.activeOperation.verification.passed === true ? " · verified" : " · verification failed"}
-          </span>
-        </div>
-      )}
       {pendingProposals.length > 0 && (
         <aside data-testid="agent-action-rail" aria-label="Agent actions" className="wb-agent-action-rail">
           <AgentApprovalBar proposals={pendingProposals} projectRoot={projectRoot} />

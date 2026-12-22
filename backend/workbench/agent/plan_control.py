@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import hashlib
 import json
 
 from .. import analysis_ledger
+from ..repository.plans import revision_digest
 from . import plans
 
 
@@ -13,11 +13,6 @@ class PlanControlError(ValueError):
     def __init__(self, code, message, *, status=409, details=None):
         super().__init__(message)
         self.code, self.status, self.details = code, status, details or {}
-
-
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
-                                    separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
 class PlanControl:
@@ -101,9 +96,7 @@ class PlanControl:
             if previous is None:
                 self._require_version(previous, version)
             key = f"{previous.plan_id}:{version + 1}"
-            intents = [entry for entry in self.repository.get_branch(self.session_id)
-                       if entry.idempotency and entry.idempotency["key"] == key
-                       and entry.idempotency["stage"] == "plan_edit_intent"]
+            intents = self.repository.branch_stages(self.session_id, key, "plan_edit_intent")
             if intents:
                 if len(intents) != 1 or intents[0].payload["changes"] != changes:
                     raise PlanControlError("AGENT_PLAN_CHANGED", "This plan revision has a different recorded edit.")
@@ -112,7 +105,7 @@ class PlanControl:
                 if previous == target:
                     return previous  # Repair only the missing notice.
                 self._require_version(previous, version)
-                if _digest(previous.to_dict()) != intent["before_sha256"]:
+                if revision_digest(previous.to_dict()) != intent["before_sha256"]:
                     raise PlanControlError("AGENT_PLAN_CHANGED", "The recorded edit no longer matches this plan.")
                 return target
 
@@ -126,8 +119,7 @@ class PlanControl:
             if "steps" in changes:
                 from .operations import OperationRegistry
                 from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
-                known = set(WORKFLOW_STEP_SPEC_CONTRACTS) | set(OperationRegistry().natural_language_operation_ids(
-                    scope_requirements=("chain", "active_head")))
+                known = set(WORKFLOW_STEP_SPEC_CONTRACTS) | set(OperationRegistry().chain_tool_operation_ids())
                 requested = plans.parse_steps(changes["steps"], known, previous_steps=previous.steps)
                 old = {step.step_id: step for step in previous.steps}
                 incoming = {step.step_id: step for step in requested}
@@ -156,17 +148,19 @@ class PlanControl:
                 from .task_requirements import human_revision
                 plan = replace(plan, task_requirements=human_revision(self.repository, self.session_id, question,
                     plan_id=plan.plan_id, version=plan.version, changes=changes))
+            from .task_requirements import edits_targets, human_target_revision
+            if edits_targets(previous.completion, changes):
+                plan = replace(plan, task_requirements=human_target_revision(
+                    self.repository, self.session_id, plan.task_requirements, completion=changes["completion"],
+                    plan_id=plan.plan_id, version=plan.version, changes=changes))
             def execution_scope(items):
                 return [(step.step_id, step.operation_ids, step.depends_on, step.expected_outputs, step.proposal_ref)
                         for step in items]
             if previous.approved_version is not None and (contract_changed or execution_scope(steps) != execution_scope(previous.steps)):
                 plan = replace(plan, status="needs_approval")
-            if previous.approved_version is not None and plan.question != previous.question:
-                event = analysis_ledger.record_plan_event_once(self.root, session_id=self.session_id,
-                    event_type="question_change", plan_snapshot=plan.to_dict(), actor="user")
-                plan = plans.Plan.from_dict(event["plan_snapshot"])
+            plan = plans.track_question_change(self.root, self.session_id, previous, plan, actor="user")
             self.repository.append_once(self.session_id, "plan_edit_intent", {
-                "requested_version": version, "changes": changes, "before_sha256": _digest(previous.to_dict()),
+                "requested_version": version, "changes": changes, "before_sha256": revision_digest(previous.to_dict()),
                 "snapshot": plan.to_dict(),
             }, key=key, stage="plan_edit_intent")
             return plan

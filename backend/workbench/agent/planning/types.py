@@ -9,8 +9,8 @@ from ...contracts.agent.notebook_option import EvidenceRef, ExpectedArtifact
 from ..context_compiler import NotebookPlanningContextV1
 
 if TYPE_CHECKING:
-    from ..notebook.evidence import DataEvidencePackV1, InspectionRequest
-    from ..notebook.proposal import TypedProposal
+    from ...notebook.evidence import DataEvidencePackV1, InspectionRequest
+    from ...notebook.proposal import TypedProposal
 
 
 class NotebookPlanningUnavailable(RuntimeError):

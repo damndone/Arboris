@@ -3,6 +3,7 @@
 // graph, drawn as a tree of cards that fits 280px. A chain stays at one
 // indent; a branch steps in, so the shape of the analysis reads at a glance.
 
+import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import type { GraphViewEdge, GraphViewNode, Stage, Trust } from "../lineage/api/graphViewTypes";
 import "./mapTree.css";
 
@@ -11,6 +12,7 @@ export interface MapRow {
   /** "data": the data part; "analysis": models and what hangs off them. */
   group: "data" | "analysis";
   depth: number;
+  parentId?: string;
 }
 
 const DATA_STAGES: ReadonlySet<Stage> = new Set<Stage>(["source", "eda", "clean", "transform", "unknown"]);
@@ -33,34 +35,41 @@ export function mapRows(nodes: GraphViewNode[], edges: GraphViewEdge[]): MapRow[
   }
   const rows: MapRow[] = [];
   const seen = new Set<string>();
-  const place = (id: string, depth: number, group: MapRow["group"] = "data") => {
+  const place = (id: string, depth: number, group: MapRow["group"] = "data", parentId?: string) => {
     seen.add(id);
-    rows.push({ node: byId.get(id)!, depth, group });
+    rows.push({ node: byId.get(id)!, depth, group, parentId });
   };
   const kidsIn = (id: string, stages: ReadonlySet<Stage> | null) =>
     (children.get(id) ?? []).filter((child) => !seen.has(child) && (!stages || stages.has(byId.get(child)!.stage)));
 
-  const visitData = (id: string, depth: number) => {
+  const visitData = (id: string, depth: number, parentId?: string) => {
     if (seen.has(id)) return;
-    place(id, depth);
+    place(id, depth, "data", parentId);
     const next = kidsIn(id, DATA_STAGES);
-    next.forEach((child) => visitData(child, next.length > 1 ? depth + 1 : depth));
+    next.forEach((child) => visitData(child, next.length > 1 ? depth + 1 : depth, id));
   };
   const visitOutputs = (id: string, depth: number) => {
     for (const child of kidsIn(id, null)) {
-      if (ANALYSIS_STAGES.has(byId.get(child)!.stage) || DATA_STAGES.has(byId.get(child)!.stage)) continue;
-      place(child, depth, "analysis");
+      if (seen.has(child) || DATA_STAGES.has(byId.get(child)!.stage)) continue;
+      place(child, depth, "analysis", id);
       visitOutputs(child, depth);
     }
   };
 
   nodes.filter((n) => !hasParent.has(n.id) && DATA_STAGES.has(n.stage)).forEach((root) => visitData(root.id, 0));
   nodes.filter((n) => DATA_STAGES.has(n.stage)).forEach((n) => visitData(n.id, 0));
-  for (const n of nodes.filter((node) => ANALYSIS_STAGES.has(node.stage))) {
-    if (seen.has(n.id)) continue;
-    place(n.id, 0, "analysis");
-    visitOutputs(n.id, 1);
+  const outputs = new Set<string>();
+  for (const [source, targets] of children) {
+    if (!DATA_STAGES.has(byId.get(source)!.stage)) targets.forEach(target => outputs.add(target));
   }
+  const analyses = nodes.filter(node => ANALYSIS_STAGES.has(node.stage));
+  const visitAnalysis = (node: GraphViewNode) => {
+    if (seen.has(node.id)) return;
+    place(node.id, 0, "analysis");
+    visitOutputs(node.id, 1);
+  };
+  analyses.filter(node => !outputs.has(node.id)).forEach(visitAnalysis);
+  analyses.forEach(visitAnalysis);
   nodes.forEach((n) => {
     if (!seen.has(n.id)) place(n.id, 0);
   });
@@ -97,13 +106,28 @@ export function MapTree({
   edges,
   selectedKey,
   onSelect,
+  foldState,
 }: {
+  foldState?: [Set<string>, Dispatch<SetStateAction<Set<string>>>];
   nodes: GraphViewNode[];
   edges: GraphViewEdge[];
   selectedKey: string | null;
   onSelect: (nodeKey: string) => void;
 }) {
-  const rows = mapRows(nodes, edges);
+  const rows = useMemo(() => mapRows(nodes, edges), [nodes, edges]);
+  const localFolds = useState<Set<string>>(() => new Set());
+  const [collapsed, setCollapsed] = foldState ?? localFolds;
+  const toggle = (key: string) => setCollapsed(previous => {
+    const next = new Set(previous);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    return next;
+  });
+  const branches = new Set(rows.map(row => row.parentId));
+  const hidden = new Set<string>();
+  for (const { node, parentId } of rows) {
+    if (parentId && (hidden.has(parentId) || collapsed.has(parentId))) hidden.add(node.id);
+  }
   if (rows.length === 0) return <p className="ws-map-tree__empty">No steps yet. Import data to begin.</p>;
   const groups: Array<{ id: MapRow["group"]; label: string }> = [
     { id: "data", label: "Data" },
@@ -114,11 +138,18 @@ export function MapTree({
       {groups.map(({ id, label }) => {
         const groupRows = rows.filter((row) => row.group === id);
         if (groupRows.length === 0) return null;
+        const groupKey = "group:" + id;
+        const open = !collapsed.has(groupKey);
         return (
           <section key={id} className="ws-map-tree__group" aria-labelledby={`ws-map-${id}`}>
-            <h3 id={`ws-map-${id}`} className="ws-map-tree__heading">{label}</h3>
-            <ul className="ws-map-tree__list" aria-label={id === "data" ? "Data steps" : "Analyses"}>
+            <h3 id={`ws-map-${id}`} className="ws-map-tree__heading">
+              <button type="button" aria-expanded={open} onClick={() => toggle(groupKey)}>
+                {label}<span>{groupRows.length}</span>
+              </button>
+            </h3>
+            {open && <ul className="ws-map-tree__list" aria-label={id === "data" ? "Data steps" : "Analyses"}>
               {groupRows.map(({ node, depth }) => {
+                if (hidden.has(node.id)) return null;
                 const flag = TRUST_LABEL[node.trust];
                 const detail = node.summary ?? node.subtitle;
                 return (
@@ -132,16 +163,25 @@ export function MapTree({
                       onClick={() => onSelect(node.nodeKey)}
                     >
                       <span className="ws-map-tree__glyph"><StageGlyph stage={node.stage} /></span>
-                      <span className="ws-map-tree__text">
+                      <span className="ws-map-tree__text" title={[node.title, detail].filter(Boolean).join(" · ")}>
                         <span className="ws-map-tree__title">{node.title}</span>
                         {detail && <span className="ws-map-tree__detail">{detail}</span>}
                       </span>
                       {flag && <span className="ws-map-tree__flag" data-trust={node.trust}>{flag}</span>}
                     </button>
+                    {branches.has(node.id) && (
+                      <button
+                        type="button"
+                        className="ws-map-tree__fold"
+                        aria-expanded={!collapsed.has(node.id)}
+                        aria-label={(collapsed.has(node.id) ? "Expand " : "Collapse ") + node.title}
+                        onClick={() => toggle(node.id)}
+                      />
+                    )}
                   </li>
                 );
               })}
-            </ul>
+            </ul>}
           </section>
         );
       })}

@@ -13,6 +13,7 @@ import pandas as pd
 
 from ..contracts.model.presentation import diagnostic_family, result_presentation
 from ..artifacts import write_json
+from ..data_v2 import numeric_traits
 from ..domain import GuardrailIssue, Severity
 
 
@@ -164,6 +165,10 @@ def _detect_binary_vars(frame: pd.DataFrame, x_vars: list[str]) -> set[str]:
     binary: set[str] = set()
     for var in x_vars:
         if var not in frame.columns:
+            continue
+        if (traits := numeric_traits(frame[var])) is not None:
+            if traits.binary:
+                binary.add(var)
             continue
         unique = frame[var].dropna().unique()  # only the set matters; sorting 1M floats cost 0.5 s
         if len(unique) == 2:

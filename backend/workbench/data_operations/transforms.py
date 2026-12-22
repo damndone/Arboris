@@ -2,38 +2,24 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
-import math
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Mapping
 import numpy as np
 import pandas as pd
-from ..artifacts import (
-    register_artifact,
-    read_json,
-    sha256_file,
-    write_bytes_durable,
-    write_json,
-    write_text_durable,
-)
-from ..tabular_io import STATISTICAL_FORMATS, read_table
-from ..graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
-from ..predictive_research.contracts import FeatureRecipeV1
-from ..predictive_research.feature_recipe import apply_feature_recipe
-from .specs import AGGREGATE_FUNCTIONS, DataColumnCastValidationError, DataTransformPreview, DataTransformSpecV1, FILL_MISSING_STRATEGIES, FeatureRecipeEffect, TSSET_FREQUENCIES
-from .frames import _read_frame, _schema_fingerprint, _write_frame_artifact
-from .common import _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask, _transform_source_spec
-from .graph import _commit_data_transform_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, _resolve_source
+from ..data_v2 import duplicate_count
+from ..graph_model import NodeKind
+from .specs import WorkflowInput, require_data_preview, AGGREGATE_FUNCTIONS, DataColumnCastValidationError, DataTransformPreview, DataTransformSpecV1, FeatureRecipeEffect, TSSET_FREQUENCIES
+from .frames import _read_frame, _schema_fingerprint, write_derived_artifact
+from .common import _prepare_recode, _recode_into_new_column, _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask
+from .graph import _commit_data_transform_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
 
 
-def _execute_append(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _execute_append(left, parameters, right=None):
+    _prepare_append(left, parameters, right)
+    return pd.concat([left, right], ignore_index=True, sort=False)
+
+
+def _prepare_append(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(
         parameters, {"schema_policy", "row_growth_policy", "max_growth_factor"}, "append"
@@ -50,9 +36,8 @@ def _execute_append(
             "DATA_APPEND_SCHEMA_INCOMPATIBLE; "
             "next_step=choose schema_policy=union or align columns and dtypes"
         )
-    output = pd.concat([left, right], ignore_index=True, sort=False)
     _enforce_growth_policy(
-        len(output),
+        len(left) + len(right),
         len(left),
         operation_code="DATA_APPEND",
         growth_error_code="DATA_APPEND_ROW_GROWTH_BLOCKED",
@@ -62,14 +47,16 @@ def _execute_append(
             legacy_factor_name="max_growth_factor",
         ),
     )
-    return output
 
 
-def _execute_merge(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _duplicate_reason(frame, keys):
+    """Report excess observations on the joint key without exporting identifiers or row data."""
+    excess = duplicate_count(frame, keys)
+    if excess:
+        return f"{excess} duplicate observation(s) beyond the first per key [{', '.join(keys)}]"
+
+
+def _prepare_merge(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(
         parameters,
@@ -85,10 +72,13 @@ def _execute_merge(
         raise DataColumnCastValidationError(
             f"merge keys missing: left={missing_left}, right={missing_right}"
         )
-    if left.duplicated(keys).any() and right.duplicated(keys).any():
-        raise DataColumnCastValidationError(
-            "DATA_MERGE_MANY_TO_MANY_BLOCKED; next_step=declare a one-to-one or one-to-many key contract"
-        )
+    if secondary := _duplicate_reason(right, keys):
+        if primary := _duplicate_reason(left, keys):
+            raise DataColumnCastValidationError(
+                f"DATA_MERGE_MANY_TO_MANY_BLOCKED; primary: {primary}; secondary: {secondary}; "
+                "next_step=verify the join keys and supply one secondary record per key"
+            )
+        raise DataColumnCastValidationError(f"merge key contract rejected: the secondary keys must be unique. {secondary}")
     how = parameters.get("how", "left")
     if not isinstance(how, str) or how not in {"left", "right", "inner", "outer"}:
         raise DataColumnCastValidationError("merge how must be left, right, inner, or outer")
@@ -108,6 +98,15 @@ def _execute_merge(
             )
     else:
         indicator_name = False
+    return keys, how, indicator_name
+
+
+def _execute_merge(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    keys, how, indicator_name = _prepare_merge(left, parameters, right)
     try:
         merged = left.merge(
             right,
@@ -130,6 +129,17 @@ def _execute_merge(
         ),
     )
     return merged
+
+
+def _prepare_reshape(left, parameters, right=None):
+    if parameters["direction"] == "long_to_wide":
+        keys = [*parameters["index"], parameters["columns"]]
+        if reason := _duplicate_reason(left, keys):
+            raise DataColumnCastValidationError(f"long_to_wide requires one row for each index and column key. {reason}")
+    else:
+        names = (parameters.get("var_name", "variable"), parameters.get("value_name", "value"))
+        if names[0] == names[1] or set(names).intersection(parameters["id_columns"]):
+            raise DataColumnCastValidationError("wide_to_long output names must not collide with id_columns")
 
 
 def _execute_reshape(
@@ -165,10 +175,7 @@ def _execute_reshape(
         value_name = _require_non_empty_string(
             parameters.get("value_name", "value"), "reshape.value_name"
         )
-        if var_name == value_name or var_name in id_columns or value_name in id_columns:
-            raise DataColumnCastValidationError(
-                "wide_to_long output names must not collide with id_columns"
-            )
+        _prepare_reshape(left, parameters)
         return left.melt(
             id_vars=id_columns,
             value_vars=value_columns,
@@ -200,7 +207,8 @@ def _execute_subset(
         {"columns", "equals", "filters", "row_indices", "row_index_range", "row_range", "exclude_row_indices"},
         "subset",
     )
-    columns = _require_string_list(parameters.get("columns"), "subset.columns")
+    columns = (list(left.columns) if parameters.get("columns") is None
+               else _require_string_list(parameters.get("columns"), "subset.columns"))
     _require_columns_exist(left, columns, "subset")
     legacy_equals = parameters.get("equals", {})
     if not isinstance(legacy_equals, Mapping):
@@ -213,6 +221,7 @@ def _execute_subset(
         filters = []
     if not isinstance(filters, list):
         raise DataColumnCastValidationError("subset.filters must be a list")
+    mask = pd.Series(True, index=left.index) if filters or legacy_equals else None
     filter_columns: list[str] = []
     for index, filter_spec in enumerate(filters):
         parsed = _require_nested_keys(
@@ -226,22 +235,18 @@ def _execute_subset(
         )
         filter_columns.append(filter_column)
         _require_columns_exist(left, [filter_column], "subset.filters")
-        _subset_filter_mask(left[filter_column], parsed, f"subset.filters[{index}]")
+        mask &= _subset_filter_mask(left[filter_column], parsed, f"subset.filters[{index}]")
     overlap = set(legacy_equals) & set(filter_columns)
     if overlap:
         raise DataColumnCastValidationError(
             "subset.equals and subset.filters cannot both declare: "
             + ", ".join(sorted(overlap))
         )
-    mask = pd.Series(True, index=left.index)
     for column, value in legacy_equals.items():
         mask &= left[column].eq(value).fillna(False)
-    for index, filter_spec in enumerate(filters):
-        column = str(filter_spec["column"])
-        mask &= _subset_filter_mask(
-            left[column], filter_spec, f"subset.filters[{index}]"
-        )
-    result = left.loc[mask].loc[:, columns].copy()
+    result = left.loc[:, columns]
+    if mask is not None:
+        result = result.loc[mask]
     row_indices = parameters.get("row_indices")
     if "row_index_range" in parameters and "row_range" in parameters:
         raise DataColumnCastValidationError(
@@ -313,11 +318,7 @@ def _execute_subset(
     return result.reset_index(drop=True)
 
 
-def _execute_dedupe(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _prepare_dedupe(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"columns", "keep"}, "dedupe")
     columns = _require_string_list(parameters.get("columns"), "dedupe.columns")
@@ -325,14 +326,19 @@ def _execute_dedupe(
     keep = parameters.get("keep")
     if keep not in {"first", "last"}:
         raise DataColumnCastValidationError("dedupe.keep must be first or last")
-    return left.drop_duplicates(subset=columns, keep=keep, ignore_index=True)
+    return columns, keep
 
 
-def _execute_rename(
+def _execute_dedupe(
     left: pd.DataFrame,
     parameters: Mapping[str, Any],
     right: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
+    columns, keep = _prepare_dedupe(left, parameters, right)
+    return left.drop_duplicates(subset=columns, keep=keep, ignore_index=True)
+
+
+def _prepare_rename(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"mapping"}, "rename")
     mapping = parameters.get("mapping")
@@ -359,16 +365,21 @@ def _execute_rename(
         raise DataColumnCastValidationError(
             f"rename.mapping collides with existing columns: {collisions}"
         )
+    return mapping
+
+
+def _execute_rename(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    mapping = _prepare_rename(left, parameters, right)
     # pandas 3.0 keeps Copy-on-Write active and deprecates the rename
     # ``copy`` keyword; preserve the old eager-copy contract explicitly.
     return left.rename(columns=dict(mapping)).copy()
 
 
-def _execute_aggregate(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _prepare_aggregate(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"group_by", "aggregations"}, "aggregate")
     group_by = _require_string_list(parameters.get("group_by"), "aggregate.group_by")
@@ -404,101 +415,136 @@ def _execute_aggregate(
                 f"aggregate output collides with an existing output: {output}"
             )
         named[output] = pd.NamedAgg(column=column, aggfunc=function)
+    return group_by, named
+
+
+def _execute_aggregate(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    group_by, named = _prepare_aggregate(left, parameters, right)
     try:
         return left.groupby(group_by, dropna=False, sort=False).agg(**named).reset_index()
     except (TypeError, ValueError, KeyError) as exc:
         raise DataColumnCastValidationError(f"aggregate failed: {exc}") from exc
 
 
-def _execute_fill_missing(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
-    parameters = dict(parameters)
-    _reject_unknown_parameters(parameters, {"strategies"}, "fill_missing")
-    strategies = parameters.get("strategies")
-    if not isinstance(strategies, list) or not strategies:
-        raise DataColumnCastValidationError(
-            "fill_missing.strategies must be a non-empty list"
-        )
-    result = left.copy()
-    seen_columns: set[str] = set()
-    for index, strategy_spec in enumerate(strategies):
-        parsed = _require_nested_keys(
-            strategy_spec,
-            name=f"fill_missing.strategies[{index}]",
-            required={"column", "strategy"},
-            optional={"value"},
-        )
-        column = _require_non_empty_string(
-            parsed["column"], f"fill_missing.strategies[{index}].column"
-        )
-        strategy = _require_non_empty_string(
-            parsed["strategy"], f"fill_missing.strategies[{index}].strategy"
-        )
-        _require_columns_exist(result, [column], "fill_missing")
-        if column in seen_columns:
-            raise DataColumnCastValidationError(
-                f"fill_missing may declare one strategy per column: {column}"
-            )
-        seen_columns.add(column)
-        if strategy not in FILL_MISSING_STRATEGIES:
-            raise DataColumnCastValidationError(
-                "fill_missing strategy must be one of: "
-                + ", ".join(sorted(FILL_MISSING_STRATEGIES))
-            )
-        has_value = "value" in parsed
-        if strategy == "constant":
-            if not has_value:
+def _prepare_fill_missing(left, parameters):
+    from ..data_operation_registry import get_data_operation
+
+    declaration = get_data_operation("fill_missing")
+    _reject_unknown_parameters(parameters, set(declaration.fields), declaration.operation)
+    try:
+        declaration.validate(parameters)
+    except ValueError as exc:
+        raise DataColumnCastValidationError(f"fill_missing: {exc}") from exc
+    _require_columns_exist(left, sorted(declaration.referenced_columns(parameters)), "fill_missing")
+    keys = parameters.get("group_by")
+    if keys:
+        for key in keys:
+            missing = int(left[key].isna().sum())
+            if missing:
                 raise DataColumnCastValidationError(
-                    f"fill_missing.strategies[{index}].value is required for constant"
+                    f"fill_missing found {missing} missing group keys in {key}. Resolve the key first."
                 )
-            result[column] = result[column].fillna(parsed["value"])
-            continue
-        if has_value:
-            raise DataColumnCastValidationError(
-                f"fill_missing.strategies[{index}].value is only allowed for constant"
-            )
+        return left.groupby(keys, observed=True, sort=False, dropna=False).ngroup()
+    return None
+
+
+def _grouped_fill(series, strategy, codes):
+    present = series.notna()
+    observed = present.groupby(codes, sort=False).any()
+    empty = int((~observed).sum())
+    if empty or not len(series):
+        raise DataColumnCastValidationError(
+            f"Cannot compute {strategy} for {series.name} in {empty} empty groups. "
+            "Check the group keys or choose an explicit alternative."
+        )
+    if strategy == "mode":
+        frequencies = pd.DataFrame({"group": codes, "value": series}).groupby(
+            ["group", "value"], observed=True, sort=False, dropna=True
+        ).size().reset_index(name="frequency")
+        winners = frequencies.sort_values(["frequency", "value"], ascending=[False, True]).drop_duplicates("group")
+        values = codes.map(winners.set_index("group")["value"])
+    else:
+        values = series.groupby(codes, sort=False).transform(strategy)
+    if values.isna().any():
+        raise DataColumnCastValidationError(f"Cannot compute a within-group {strategy} for {series.name}.")
+    if strategy != "mode" and pd.api.types.is_integer_dtype(series.dtype) and series.hasnans:
+        series = series.astype("Float64")
+    return series.fillna(values)
+
+
+def _execute_fill_missing(left, parameters, right=None):
+    codes = _prepare_fill_missing(left, parameters)
+    result = left.copy()
+    for item in parameters["strategies"]:
+        column, strategy = item["column"], item["strategy"]
         if strategy == "drop_rows":
             result = result.dropna(subset=[column])
             continue
         series = result[column]
-        if not series.notna().any():
-            raise DataColumnCastValidationError(
-                f"fill_missing cannot calculate {strategy} for all-missing column {column}"
-            )
         try:
-            if strategy == "mean":
-                fill_value = series.mean()
-            elif strategy == "median":
-                fill_value = series.median()
+            if strategy == "constant":
+                result[column] = series.fillna(item["value"])
+            elif codes is not None:
+                result[column] = _grouped_fill(series, strategy, codes)
             else:
-                modes = series.mode(dropna=True)
-                if modes.empty:
+                if not series.notna().any():
                     raise DataColumnCastValidationError(
-                        f"fill_missing cannot calculate mode for column {column}"
+                        f"fill_missing cannot calculate {strategy} for all-missing column {column}"
                     )
-                fill_value = modes.iloc[0]
-            if pd.isna(fill_value):
-                raise DataColumnCastValidationError(
-                    f"fill_missing calculated a missing {strategy} for column {column}"
-                )
-            result[column] = series.fillna(fill_value)
+                value = series.mode(dropna=True).iloc[0] if strategy == "mode" else getattr(series, strategy)()
+                if pd.isna(value):
+                    raise DataColumnCastValidationError(f"fill_missing calculated a missing {strategy} for column {column}")
+                result[column] = series.fillna(value)
         except DataColumnCastValidationError:
             raise
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, IndexError, OverflowError) as exc:
             raise DataColumnCastValidationError(
-                f"fill_missing {strategy} failed for column {column}: {exc}"
+                f"fill_missing {strategy} failed for column {column}. Check the variable type and strategy."
             ) from exc
     return result.reset_index(drop=True)
 
 
-def _execute_tsset(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _impact_fill_missing(left, parameters, output):
+    columns = [item["column"] for item in parameters["strategies"]]
+    keys = parameters.get("group_by", [])
+    if output is None:
+        _require_columns_exist(left, columns + keys, "fill_missing")
+        output = _execute_fill_missing(left[columns + keys], parameters)
+    return {
+        **({"groups": len(left) - duplicate_count(left, keys)} if keys else {}),
+        "missing_cells_before": sum(int(left[col].isna().sum()) for col in columns),
+        "missing_cells_after": sum(int(output[col].isna().sum()) for col in columns),
+        "rows_removed": len(left) - len(output),
+    }
+
+
+def _impact_dedupe(left, parameters, output):
+    columns, _ = _prepare_dedupe(left, parameters)
+    repeated = int(left.duplicated(columns, keep=False).sum())
+    removed = len(left) - len(output) if output is not None else duplicate_count(left, columns)
+    return {"duplicate_keys": repeated - removed, "rows_in_duplicates": repeated, "rows_removed": removed}
+
+
+def _impact_recode(left, parameters, output):
+    column, target = _prepare_recode(left, parameters)
+    if output is None:
+        try:
+            output = _recode_into_new_column(left[[column]], parameters)
+        except DataColumnCastValidationError as exc:
+            raise DataColumnCastValidationError(
+                f"Check the variable type and cover every observed value of {column} with an explicit rule."
+            ) from exc
+    before = left[column].isna()
+    after = output[target].isna()
+    return {"missing_before": int(before.sum()), "new_missing": int((after & ~before).sum()),
+            "missing_after": int(after.sum())}
+
+
+def _prepare_tsset(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(
         parameters, {"time_column", "frequency", "panel_id_column"}, "tsset"
@@ -527,10 +573,20 @@ def _execute_tsset(
     duplicate_keys = [panel_column, time_column] if panel_column else [time_column]
     if panel_column and left[panel_column].isna().any():
         raise DataColumnCastValidationError("tsset.panel_id_column must not contain missing values")
-    if left.duplicated(duplicate_keys).any():
+    normalized = pd.DataFrame({key: converted if key == time_column else left[key] for key in duplicate_keys}, copy=False)
+    if reason := _duplicate_reason(normalized, duplicate_keys):
         raise DataColumnCastValidationError(
-            "tsset rejects duplicate time keys for the declared panel"
+            f"tsset rejects duplicate time keys for the declared panel. {reason}. Check the unit and time coding."
         )
+    return converted, panel_column
+
+
+def _execute_tsset(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    converted, panel_column = _prepare_tsset(left, parameters, right)
     working = left.copy()
     sort_key = "__workbench_tsset_time__"
     while sort_key in working.columns:
@@ -544,11 +600,7 @@ def _execute_tsset(
     )
 
 
-def _execute_lag(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
+def _prepare_lag(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"columns", "lags", "difference"}, "lag")
     columns = _require_string_list(parameters.get("columns"), "lag.columns")
@@ -572,6 +624,15 @@ def _execute_lag(
         raise DataColumnCastValidationError(
             f"lag output columns collide with existing columns: {output_names}"
         )
+    return columns, lags, difference
+
+
+def _execute_lag(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    columns, lags, difference = _prepare_lag(left, parameters, right)
     result = left.copy()
     for column in columns:
         base = result[column].diff(difference) if difference else result[column]
@@ -581,16 +642,7 @@ def _execute_lag(
 
 
 
-def _execute_row_index(
-    left: pd.DataFrame,
-    parameters: Mapping[str, Any],
-    right: pd.DataFrame | None = None,
-) -> pd.DataFrame:
-    """Each row's position in the dataset's current order, 1..n (or from ``start``).
-
-    QRData 222 and 239 asked for Granger tests on a series with no time column; the
-    rows are in time order, and the time-series operations need that order as a column.
-    """
+def _prepare_row_index(left, parameters, right=None):
     parameters = dict(parameters)
     _reject_unknown_parameters(parameters, {"output", "start"}, "row_index")
     output = _require_non_empty_string(parameters.get("output"), "row_index.output")
@@ -599,6 +651,15 @@ def _execute_row_index(
         raise DataColumnCastValidationError("row_index.start must be an integer")
     if output in left.columns:
         raise DataColumnCastValidationError(f"row_index.output already exists: {output}")
+    return output, start
+
+
+def _execute_row_index(
+    left: pd.DataFrame,
+    parameters: Mapping[str, Any],
+    right: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    output, start = _prepare_row_index(left, parameters, right)
     result = left.copy()
     result[output] = range(start, start + len(result))
     return result
@@ -619,23 +680,67 @@ def _execute_data_transform(
 
 
 def preview_data_transform(project_root: Path | str, spec: DataTransformSpecV1) -> DataTransformPreview:
-    left_root, graph, _node, left_artifact, left_path = _resolve_source(
-        project_root, _transform_source_spec(spec.source_run_id, spec.source_node_id, spec.source_artifact_id)
-    )
-    left = _read_frame(left_path)
-    right = None
-    right_artifact = None
+    preview, _, _, _ = _prepare_data_transform(project_root, spec)
+    return preview
+
+
+def _declared_unit(graph, source):
+    """Read the last explicit unit through transforms that preserve its columns."""
+    while source in graph.nodes:
+        node = graph.nodes[source]
+        step = next((a["typed_payload"] for a in node.annotations
+                     if isinstance(a, Mapping) and a.get("type") == "data_operation" and "typed_payload" in a), None)
+        if not step:
+            break
+        operation, params = step["operation_id"], step["parameters"]
+        if operation == "data.tsset":
+            return [k for k in (params.get("panel_id_column"), params["time_column"]) if k]
+        if operation == "data.aggregate":
+            return params["group_by"]
+        if operation == "data.reshape" and params["direction"] == "long_to_wide":
+            return params["index"]
+        if operation not in {"data.subset", "data.recode", "data.lag", "data.merge"}:
+            break
+        source = node.parent_stage_id
+    return []
+
+
+def _unit_warning(graph, spec, output):
+    if spec.operation != "recode" and (spec.operation != "merge" or spec.parameters.get("how") not in {"right", "outer"}):
+        return None
+    keys = _declared_unit(graph, spec.source_node_id)
+    if not keys:
+        return None
+    if spec.operation == "merge":
+        keys = [k if k in output else k + "_left" for k in keys]
+    if not set(keys).issubset(output):
+        return None
+    if spec.operation == "recode":
+        column = spec.parameters["column"]
+        if column not in keys:
+            return None
+        candidate = [spec.parameters["output"] if key == column else key for key in keys]
+        if reason := _duplicate_reason(output, candidate):
+            return f"Using the recoded column as a unit key would give {reason}. The original key is unchanged."
+    elif reason := _duplicate_reason(output, keys):
+        raise DataColumnCastValidationError(f"Merge violates the declared observation unit. {reason}. Check the join keys.")
+
+
+def _prepare_data_transform(
+    project_root: Path | str, spec: DataTransformSpecV1,
+):
+    graph, source, left = read_operation_source(project_root, spec, _read_frame)
+    secondary = right = None
     if spec.secondary_run_id and spec.secondary_node_id and spec.secondary_artifact_id:
-        _right_root, _right_graph, _right_node, right_artifact, right_path = _resolve_source(
-            project_root,
-            _transform_source_spec(spec.secondary_run_id, spec.secondary_node_id, spec.secondary_artifact_id),
-        )
-        right = _read_frame(right_path)
+        _, secondary, right = read_operation_source(project_root, spec, _read_frame, secondary=True)
+    source_sha = source.digest
+    secondary_sha = secondary.digest if secondary else None
+    from ..data_operation_registry import get_data_operation
+
     output = _execute_data_transform(left, spec, right)
-    source_sha = str(left_artifact.get("sha256") or sha256_file(left_path))
-    secondary_sha = (
-        str(right_artifact.get("sha256") or "") if right_artifact is not None else None
-    )
+    declaration = get_data_operation(spec.operation)
+    impact = declaration.impact(left, spec.parameters, output) if declaration.impact else {}
+    warning = _unit_warning(graph, spec, output)
     before = _schema_fingerprint(left)
     after = _schema_fingerprint(output)
     identity = {
@@ -646,15 +751,16 @@ def preview_data_transform(project_root: Path | str, spec: DataTransformSpecV1) 
         "schema_after": after,
         "row_count_after": len(output),
     }
-    fingerprint = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    fingerprint = preview_fingerprint(identity, source, secondary)
     return DataTransformPreview(
         spec=spec,
         source_sha256=source_sha,
         secondary_source_sha256=secondary_sha,
         row_count_before=len(left),
         row_count_after=len(output),
+        reason=warning,
+        impact=impact,
+        next_step="Verify the observation key before estimation." if warning else None,
         input_columns=tuple(str(column) for column in left.columns),
         output_columns=tuple(str(column) for column in output.columns),
         schema_fingerprint_before=before,
@@ -663,7 +769,7 @@ def preview_data_transform(project_root: Path | str, spec: DataTransformSpecV1) 
         downstream_invalidation=tuple(
             node_id for node_id, candidate in graph.nodes.items() if candidate.kind == NodeKind.MODEL
         ),
-    )
+    ), output, source, secondary
 
 
 def apply_data_transform(
@@ -675,23 +781,18 @@ def apply_data_transform(
 ) -> FeatureRecipeEffect:
     if preview.spec != spec:
         raise DataColumnCastValidationError("preview spec does not match data operation spec")
-    fresh = preview_data_transform(project_root, spec)
-    if fresh.fingerprint != preview.fingerprint:
-        raise DataColumnCastValidationError("data operation preview is stale")
-    left_root, graph, _node, left_artifact, left_path = _resolve_source(
-        project_root, _transform_source_spec(spec.source_run_id, spec.source_node_id, spec.source_artifact_id)
-    )
-    right = None
-    secondary_graph = None
-    secondary_node = None
-    if spec.secondary_run_id and spec.secondary_node_id and spec.secondary_artifact_id:
-        _right_root, secondary_graph, secondary_node, _right_artifact, right_path = _resolve_source(
-            project_root,
-            _transform_source_spec(spec.secondary_run_id, spec.secondary_node_id, spec.secondary_artifact_id),
-        )
-        right = _read_frame(right_path)
-    output = _execute_data_transform(_read_frame(left_path), spec, right)
-    execution = execution_key_value or f"exec_{fresh.fingerprint[:32]}"
+    _, effect = confirm_data_transform(project_root, spec, preview.fingerprint, execution_key_value=execution_key_value)
+    return effect
+
+
+def confirm_data_transform(project_root, spec, expected: str | WorkflowInput, *, execution_key_value=None):
+    fresh, output, source, secondary = _prepare_data_transform(project_root, spec)
+    workflow_key = require_data_preview(fresh, expected, source, secondary)
+    left_root, _, _, _ = source.current()
+    secondary_graph = secondary_node = None
+    if secondary:
+        _, secondary_graph, secondary_node, _ = secondary.current()
+    execution = workflow_key or execution_key_value or f"exec_{fresh.fingerprint[:32]}"
     suffix = execution.removeprefix("exec_")
     artifact_id = f"{spec.operation}_{suffix}"
     recipe_artifact_id = f"{spec.operation}_recipe_{suffix}"
@@ -700,23 +801,19 @@ def apply_data_transform(
     recipe_rel = (relative_dir / "recipe.json").as_posix()
     artifact_path = left_root / artifact_rel
     recipe_path = left_root / recipe_rel
-    _write_frame_artifact(artifact_path, output, "csv")
     recipe_payload = {
         "payload_schema": "workbench.data-operation",
         "schema_version": 1,
         "execution_key": execution,
         "spec": spec.to_dict(),
-        "preview": fresh.to_dict(),
+        "preview": {key: value for key, value in fresh.to_dict().items() if key != "impact"},
         "result": {"artifact_id": artifact_id, "path": artifact_rel},
     }
-    if recipe_path.exists() and read_json(recipe_path) != recipe_payload:
-        raise DataColumnCastValidationError("deterministic data operation path is occupied")
-    if not recipe_path.exists():
-        write_json(recipe_path, recipe_payload)
+    write_derived_artifact(artifact_path, output, "csv", recipe_path, recipe_payload)
     inputs = [spec.source_artifact_id]
     if spec.secondary_artifact_id:
         inputs.append(spec.secondary_artifact_id)
-    _ensure_registered_artifact(left_root, artifact_id=artifact_id, path=artifact_path, artifact_type="derived_data", step=f"data.{spec.operation}", inputs=inputs)
+    digest = _ensure_registered_artifact(left_root, artifact_id=artifact_id, path=artifact_path, artifact_type="derived_data", step=f"data.{spec.operation}", inputs=inputs)
     _ensure_registered_artifact(left_root, artifact_id=recipe_artifact_id, path=recipe_path, artifact_type="metadata", step=f"data.{spec.operation}", inputs=inputs + [artifact_id])
     child_node_id = f"data-{spec.operation}:{suffix}"
     _graph_store_for(left_root).mutate(
@@ -729,7 +826,7 @@ def apply_data_transform(
             recipe_rel=recipe_rel,
             child_node_id=child_node_id,
             execution_key=execution,
-            node_hash=sha256_file(artifact_path),
+            node_hash=digest,
             secondary_graph=secondary_graph,
             secondary_node=secondary_node,
         ),
@@ -737,9 +834,9 @@ def apply_data_transform(
     _ensure_node_index_entry(
         left_root,
         child_node_id=child_node_id,
-        node_hash=sha256_file(artifact_path),
+        node_hash=digest,
         artifact_rel=artifact_rel,
         producing_stage=f"data.{spec.operation}",
         create_if_missing=True,
     )
-    return FeatureRecipeEffect(execution, artifact_id, artifact_rel, recipe_artifact_id, recipe_rel, child_node_id)
+    return fresh, FeatureRecipeEffect(execution, artifact_id, artifact_rel, recipe_artifact_id, recipe_rel, child_node_id)

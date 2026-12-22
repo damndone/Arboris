@@ -7,6 +7,7 @@ import os
 import platform
 from pathlib import Path
 from collections.abc import Mapping
+from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
 
@@ -36,43 +37,56 @@ PACKAGE_VERSION_NAMES = (
 )
 
 
-def write_text_durable(path: Path, text: str) -> None:
+@contextmanager
+def durable_file(path: Path, *, binary: bool = False, require_identical: bool = False):
+    """Publish a flushed file, optionally keeping an existing equal file without overwriting it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    with temp_path.open("w", encoding="utf-8") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    temp_path.replace(path)
+    handle = temp_path.open("xb" if binary else "x", encoding=None if binary else "utf-8")
+    try:
+        with handle:
+            yield handle
+            handle.flush()
+            os.fsync(handle.fileno())
+        if require_identical:
+            try:
+                os.link(temp_path, path)
+            except FileExistsError:
+                if path.is_symlink() or not path.is_file() or sha256_file(path) != sha256_file(temp_path):
+                    raise
+            temp_path.unlink()
+        else:
+            temp_path.replace(path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
     directory_fd = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(directory_fd)
     finally:
         os.close(directory_fd)
+
+
+def write_text_durable(path: Path, text: str) -> None:
+    with durable_file(path) as handle:
+        handle.write(text)
 
 
 def write_bytes_durable(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    with temp_path.open("wb") as handle:
+    with durable_file(path, binary=True) as handle:
         handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    temp_path.replace(path)
-    directory_fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
+
+
+def json_output_bytes(payload: Any) -> bytes:
+    data = native_io.json_bytes(payload, indent=2, ensure_ascii=False)
+    if data is not None and os.linesep == "\n":
+        return data
+    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    return text.replace("\n", os.linesep).encode("utf-8")
 
 
 def write_json(path: Path, payload: Any) -> None:
-    data = native_io.json_bytes(payload, indent=2, ensure_ascii=False)
-    if data is not None and os.linesep == "\n":
-        write_bytes_durable(path, data)
-        return
-    text = json.dumps(payload, indent=2, ensure_ascii=False)
-    write_text_durable(path, text)
+    write_bytes_durable(path, json_output_bytes(payload))
 
 
 def initialize_artifact_index(run_root: Path) -> None:
@@ -124,9 +138,13 @@ def read_model_result_without_sample_rows(path: Path) -> Any:
     120 MiB of row-ID strings otherwise (2026-11-09: the report's survey-design facts
     raised the default 1M-row OLS peak footprint by 60-110 MiB in most runs).
     """
-    text = path.read_text(encoding="utf-8")
+    return json.loads(without_sample_rows(path.read_text(encoding="utf-8")))
+
+
+def without_sample_rows(text: str) -> str:
+    """Reuse the producer's bounded view on bytes already authenticated by a result reader."""
     text = _without_sample_list(text, "row_set", "row_order") or text
-    return json.loads(_without_sample_list(text, "row_order", "fingerprint") or text)
+    return _without_sample_list(text, "row_order", "fingerprint") or text
 
 
 def sha256_file(path: Path) -> str:
@@ -149,7 +167,7 @@ def registered_artifacts_at(run_root: Path, relative_path: str) -> list[dict[str
             if isinstance(item, dict) and item.get("path") == relative_path]
 
 
-def register_artifact(
+def artifact_record(
     run_root: Path,
     artifact_id: str,
     path: Path,
@@ -195,6 +213,20 @@ def register_artifact(
         code_version=__version__,
         payload_contract=normalized_contract,
     )
+    return record
+
+
+def register_artifact(
+    run_root: Path,
+    artifact_id: str,
+    path: Path,
+    artifact_type: str,
+    step: str,
+    inputs: list[str],
+    *,
+    payload_contract: Mapping[str, Any] | None = None,
+) -> ArtifactRecord:
+    record = artifact_record(run_root, artifact_id, path, artifact_type, step, inputs, payload_contract=payload_contract)
     with artifact_index_transaction(run_root) as index:
         index["artifacts"].append(record.to_dict())
     return record

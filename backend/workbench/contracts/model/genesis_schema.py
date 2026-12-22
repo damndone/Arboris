@@ -72,7 +72,7 @@ def _genesis_survey_fields() -> dict[str, str]:
 def model_genesis_parameters() -> dict[str, Any]:
     """Build the live metadata consumed by workflow admission and CLI help."""
     return dict(
-        summary="Estimate one or more models from the source table.",
+        summary="Several model branches compared in one step.",
         fields={
             # Read off the registry, never typed out: this sentence is the only
             # place an Agent learns which families exist, and a hand-written
@@ -94,7 +94,7 @@ def model_genesis_parameters() -> dict[str, Any]:
                 "omitted (CR1, t(G-1), as Stata's xtreg, fe vce(robust)); to cluster at the level "
                 "where treatment was assigned, name that column in model_options.cluster. robust "
                 "(not clustered) is inconsistent with a fixed number of periods; offer it only to "
-                "reproduce earlier work."
+                "reproduce earlier work. ols clusters only by the column named in model_options.cluster."
             ),
             "model_options": (
                 "Family-owned JSON options. Only the selected model family's declared "

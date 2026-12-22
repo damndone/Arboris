@@ -94,6 +94,7 @@ export interface WorkbenchState {
   contextMenu: ContextMenuState | null;
   /** Monotonic refresh signal for per-run graph view cleanup state. */
   graphCleanupVersion: number;
+  documentPanelCollapsed: boolean;
   /** What a page declares the Agent is about (the Data page's dataset); null
    * lets the graph selection or the project decide (agent/focus.ts). */
   agentFocus: FocusRef | null;
@@ -101,7 +102,7 @@ export interface WorkbenchState {
 
 export interface WorkbenchDispatch {
   // §7 transition rows ───────────────────────────────────────────
-  selectByCanvasClick(nodeKey: string): void;
+  selectByCanvasClick(nodeKey: string, options?: { reveal: boolean }): void;
   selectByTabSwitch(tabId: string): void;
   /** Forces `pinned=0`. */
   selectBySearchCommit(nodeKey: string, query: string): void;
@@ -114,6 +115,7 @@ export interface WorkbenchDispatch {
   unpinFocus(): void;
   closeTab(tabId: string): void;
   openReportReview(): void;
+  setDocumentPanelCollapsed(collapsed: boolean): void;
   // View / panel / search ────────────────────────────────────────
   setView(view: ViewMode): void;
   setBottomPanel(panel: BottomPanelId): void;
@@ -282,6 +284,9 @@ export function WorkbenchStateProvider({
     null,
   );
   const [graphCleanupVersion, setGraphCleanupVersion] = useState(0);
+  const [documentPanelCollapsed, setDocumentPanelCollapsed] = useState(
+    () => !params.get("active") || params.get("active") !== tabsSlice.activeTabId,
+  );
 
   // ── single-commit URL writer ──────────────────────────────────
   // Every dispatch builds a partial { tabs?, slice? } and commit
@@ -331,8 +336,9 @@ export function WorkbenchStateProvider({
   // ── §7 transition implementations ────────────────────────────
 
   const selectByCanvasClick = useCallback(
-    (nodeKey: string) => {
+    (nodeKey: string, options?: { reveal: boolean }) => {
       if (!nodeKey || nodeKey === REPORT_REVIEW_TAB_ID) return;
+      if (options?.reveal !== false) setDocumentPanelCollapsed(false);
       const { next, evicted, nextClock } = reduceOpenTab(
         tabsRef.current,
         clockRef.current,
@@ -350,6 +356,7 @@ export function WorkbenchStateProvider({
   const selectByTabSwitch = useCallback(
     (tabId: string) => {
       const next = reduceSetActive(tabsRef.current, tabId);
+      if (next.activeTabId === tabId) setDocumentPanelCollapsed(false);
       if (next === tabsRef.current) return; // no-op
       const tab = next.tabs.find((t) => t.id === tabId);
       if (!tab) return;
@@ -374,6 +381,7 @@ export function WorkbenchStateProvider({
   const selectBySearchCommit = useCallback(
     (nodeKey: string, query: string) => {
       if (!nodeKey || nodeKey === REPORT_REVIEW_TAB_ID) return;
+      setDocumentPanelCollapsed(false);
       const { next, evicted, nextClock } = reduceOpenTab(
         tabsRef.current,
         clockRef.current,
@@ -465,6 +473,7 @@ export function WorkbenchStateProvider({
 
   const setView = useCallback(
     (view: ViewMode) => {
+      if (view !== urlRef.current.view) setDocumentPanelCollapsed(true);
       let tabs = tabsRef.current;
       let slice: WorkbenchUrlSlice = { ...urlRef.current, view };
       if (view === "report") {
@@ -499,6 +508,7 @@ export function WorkbenchStateProvider({
   // The report, its versions and any unsaved edit live in the report workspace,
   // not in this tab: closing and reopening it loses nothing.
   const openReportReview = useCallback(() => {
+    setDocumentPanelCollapsed(false);
     reportReviewClosedRef.current = false;
     clockRef.current += 1;
     const tabs = reduceSetActive(ensureReportReviewTab(tabsRef.current, clockRef.current), REPORT_REVIEW_TAB_ID);
@@ -569,6 +579,7 @@ export function WorkbenchStateProvider({
         searchCursorKey,
         contextMenu,
         graphCleanupVersion,
+        documentPanelCollapsed,
         agentFocus,
       },
       dispatch: {
@@ -580,6 +591,7 @@ export function WorkbenchStateProvider({
         unpinFocus,
         closeTab,
         openReportReview,
+        setDocumentPanelCollapsed,
         setView,
         setBottomPanel,
         clearSearch,
@@ -603,6 +615,7 @@ export function WorkbenchStateProvider({
       searchCursorKey,
       contextMenu,
       graphCleanupVersion,
+      documentPanelCollapsed,
       agentFocus,
       setAgentFocus,
       selectByCanvasClick,

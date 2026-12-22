@@ -1,24 +1,29 @@
 """Model tools: bounded read-only context projection."""
 
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
+import json
+from contextvars import copy_context
+from pathlib import Path
 import math
 from typing import Any
-from ...lineage.run_inputs import read_run_inputs
-from ...services.results_service import read_model_results
-from ...analysis_loop.time_series_compare import read_time_series_artifacts as _read_time_series_artifacts
+from ...analysis_loop.time_series_compare import project_time_series_result
 from ..tools import ToolVisibleError
+from ...services.model_evidence import model_evidence_ref
 from ..context_compiler import (
+    read_model_results,
     CONTEXT_DATA_PROFILE_REF,
-    model_evidence_ref,
     read_context_artifact_index,
     read_context_data_profile,
 )
 from ..bounds import _public_stat_number
+from ...services.lmm_coefficients import project_published_coefficients
 from .coefficients import (
-    _lmm_published_results,
     _public_requested_model_coefficients,
     _run_term_labeler,
 )
+from .iv_diagnostics import iv_coefficient_inference, selected_iv_diagnostics
 from .figures import (
     _bounded_model_figure_numeric_source,
 )
@@ -32,16 +37,79 @@ from .requests import (
     InspectTimeSeriesSummaryRequest,
 )
 from .summaries import (
-    RECIPE_RESULT_PROJECTIONS,
-    _analysis_contract_from_run_inputs,
     _bounded_node,
     _bounded_statistics_evidence,
-    _resolve_verified_registered_artifact,
 )
 
 
 
+def _coefficient_models(run_root: Path):
+    return project_published_coefficients(run_root, read_model_results(run_root))
+
+
+def _read_requested_models(run_root: Path, terms: tuple[str, ...], *, results=None) -> list[dict[str, Any]]:
+    models = []
+    labeler = _run_term_labeler(run_root)
+    if results is None:
+        results = _coefficient_models(run_root)
+    for result in results:
+        public_model = _public_requested_model_coefficients(
+            run_id=run_root.name,
+            result=result,
+            requested_terms=terms,
+            labeler=labeler,
+            run_root=run_root,
+        )
+        if public_model is not None:
+            if public_model["model_type"] == "iv_2sls":
+                public_model["iv_diagnostics"] = selected_iv_diagnostics(run_root, public_model["model_id"])
+                kernel = iv_coefficient_inference(run_root, public_model["model_id"])
+                if kernel is not None:
+                    public_model["coefficient_inference"] = kernel
+            models.append(public_model)
+    return models
+
+
+COEFFICIENT_PAGE_CHARS = 6500
+
+
+def _coefficient_page(models: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Whole runs in request order while they fit one reply; the first run is always shown."""
+    shown: list[dict[str, Any]] = []
+    unread: list[str] = []
+    used = 0
+    for run_id, group in groupby(models, key=lambda model: model.get("run_id")):
+        group = list(group)
+        size = len(json.dumps(group, ensure_ascii=False, default=str))
+        if unread or (shown and used + size > COEFFICIENT_PAGE_CHARS):
+            unread.append(str(run_id))
+            continue
+        shown.extend(group)
+        used += size
+    return shown, unread
+
+
 class ModelToolsMixin:
+    def _verified_model_root(self, run_id: str) -> Path:
+        root = self._project_run_root(run_id)
+        if root.name != run_id:
+            raise ToolVisibleError("PROJECT_RUN_ID_INVALID: a requested run resolves to another run.")
+        return root
+
+    def _fitted_branch_coefficients(self, run_id, limit, model_ids):
+        root = self._verified_model_root(run_id)
+        results = _coefficient_models(root)
+        if model_ids is not None:
+            results = [m for m in results if isinstance(m, dict) and isinstance(m.get("model_id"), str)
+                       and m["model_id"] in model_ids]
+        terms = list(dict.fromkeys(
+            term for result in results
+            if isinstance(result, dict) and isinstance(result.get("coefficients"), dict)
+            for term in result["coefficients"]))
+        not_shown = terms[limit:] if len(terms) > limit else []
+        requested = tuple(terms[:limit] if not_shown else terms)
+        return root, _read_requested_models(root, requested, results=results), not_shown
+
     def inspect_project_model_coefficients(
         self,
         request: InspectProjectModelCoefficientsRequest,
@@ -54,24 +122,24 @@ class ModelToolsMixin:
         question.  Missing terms remain visible rather than being inferred.
         """
 
-        models: list[dict[str, Any]] = []
-        for run_id in request.run_ids:
-            run_root = self._project_run_root(run_id)
-            labeler = _run_term_labeler(run_root)
-            for result in [*read_model_results(run_root), *_lmm_published_results(run_root)]:
-                public_model = _public_requested_model_coefficients(
-                    run_id=run_id,
-                    result=result,
-                    requested_terms=request.terms,
-                    labeler=labeler,
-                    run_root=run_root,
-                )
-                if public_model is not None:
-                    models.append(public_model)
-        return {
-            "models": models,
+        roots = [self._verified_model_root(run_id) for run_id in request.run_ids]
+        if len(roots) <= 1:
+            models = _read_requested_models(roots[0], request.terms) if roots else []
+        else:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="coefficient-read") as pool:
+                futures = [pool.submit(copy_context().run, _read_requested_models, root, request.terms)
+                           for root in roots]
+                models = [model for future in futures for model in future.result()]
+        shown, unread = _coefficient_page(models)
+        result = {
+            "models": shown,
             "omitted_sections": ["raw_model_results", "raw_rows"],
         }
+        if unread:
+            result["unread_run_ids"] = unread
+            result["next_step"] = ("These runs did not fit in this reply and were not read into it: call again with "
+                                   "run_ids " + json.dumps(unread) + " and the same terms.")
+        return result
 
     def inspect_project_model_figure_evidence(
         self,
@@ -109,7 +177,7 @@ class ModelToolsMixin:
                 raise ToolVisibleError(
                     "PROJECT_MODEL_FIGURE_EVIDENCE_UNAVAILABLE: requested artifact is not a persisted figure."
                 )
-            models = [result for result in read_model_results(run_root) if isinstance(result, dict)]
+            models = read_model_results(run_root, include_sample_rows=True)
             if len(models) != 1 or not isinstance(models[0].get("model_id"), str):
                 raise ToolVisibleError(
                     "PROJECT_MODEL_FIGURE_EVIDENCE_UNAVAILABLE: the figure does not resolve to exactly one persisted model."
@@ -119,6 +187,7 @@ class ModelToolsMixin:
                 run_root,
                 node_id=f"model:{model_id}",
                 artifact_id=artifact_id,
+                models=models,
             )
             if numeric_source is None:
                 raise ToolVisibleError(
@@ -357,172 +426,12 @@ class ModelToolsMixin:
     ) -> dict[str, Any]:
         """Return the public projection owned by the run's actual Recipe."""
 
-        canonical, node, manifest = self._read_node_snapshot(
-            request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
-        )
+        canonical, node, manifest = self._read_node_snapshot(request)
         run_root = self.project_root / "runs" / request.owner_run_id
-        try:
-            run_inputs = read_run_inputs(run_root)
-        except (FileNotFoundError, OSError, TypeError, ValueError):
-            run_inputs = {}
-        routing = manifest.get("model_routing")
-        manifest_model_type = (
-            routing.get("effective_model_type")
-            if isinstance(routing, dict)
-            else None
-        )
-        effective_model_type = manifest_model_type
-        input_model_types: list[str] = []
-        if isinstance(run_inputs, dict):
-            for section_name in ("executed_payload", "confirmed_payload", "form"):
-                section = run_inputs.get(section_name)
-                model_type = section.get("model_type") if isinstance(section, dict) else None
-                if isinstance(model_type, str) and model_type:
-                    input_model_types.append(model_type)
-        input_model_type_set = set(input_model_types)
-        if len(input_model_type_set) > 1 or (
-            manifest_model_type in {"time_series.ets", "time_series.arma_garch"}
-            and input_model_type_set
-            and input_model_type_set != {manifest_model_type}
-        ):
-            return {
-                **canonical,
-                "node": _bounded_node(node),
-                "lineage": {
-                    "run_id": request.owner_run_id,
-                    "source_run_id": None,
-                    "node_id": node.get("id"),
-                    "model_type": manifest_model_type,
-                },
-                "time_series_summary": {
-                    "available": False,
-                    "reason_code": "TIME_SERIES_MODEL_IDENTITY_CONFLICT",
-                },
-                "compare": None,
-                "omitted_sections": ["raw_series"],
-            }
-        if input_model_types and effective_model_type not in {
-            "time_series.ets",
-            "time_series.arma_garch",
-        }:
-            effective_model_type = input_model_types[0]
-
-        recipe_projection = RECIPE_RESULT_PROJECTIONS.get(effective_model_type)
-        if recipe_projection is not None:
-            from ..recipe_contracts import recipe_contract
-
-            registered = _resolve_verified_registered_artifact(
-                run_root,
-                artifact_id=recipe_projection.artifact_id,
-                expected_type="model_result",
-            )
-            summary = (
-                recipe_contract(effective_model_type).public_result_projection().build(
-                    registered[0],
-                    artifact_id=recipe_projection.artifact_id,
-                    artifact_sha256=registered[1],
-                )
-                if registered is not None
-                else {
-                    "available": False,
-                    "reason_code": recipe_projection.unavailable_reason_code,
-                }
-            )
-            return {
-                **canonical,
-                "node": _bounded_node(node),
-                "lineage": {
-                    "run_id": request.owner_run_id,
-                    "source_run_id": None,
-                    "node_id": node.get("id"),
-                    "model_type": effective_model_type,
-                },
-                "time_series_summary": summary,
-                "compare": None,
-                "omitted_sections": ["raw_series"],
-            }
-
-        if effective_model_type != "time_series.arma_garch":
-            return {
-                **canonical,
-                "node": _bounded_node(node),
-                "lineage": {
-                    "run_id": request.owner_run_id,
-                    "source_run_id": None,
-                    "node_id": node.get("id"),
-                    "model_type": effective_model_type,
-                },
-                "time_series_summary": {
-                    "available": False,
-                    "reason_code": "TIME_SERIES_PUBLIC_RESULT_UNSUPPORTED",
-                },
-                "compare": None,
-                "omitted_sections": ["raw_series"],
-            }
-
-        from ..recipe_contracts import recipe_contract
-
-        artifacts, metadata = _read_time_series_artifacts(run_root)
-        projection = recipe_contract(effective_model_type).public_result_projection()
-        summary = projection.build(
-            {"artifacts": artifacts},
-            artifact_id=None,
-            artifact_sha256=None,
-        )
-        if "ts.analysis_contract" not in artifacts:
-            recovered = _analysis_contract_from_run_inputs(run_inputs)
-            if recovered is not None:
-                artifacts["ts.analysis_contract"] = recovered
-            summary = projection.build(
-                {"artifacts": artifacts},
-                artifact_id=None,
-                artifact_sha256=None,
-            )
-        persisted_source_run_id = run_inputs.get("rerun_of")
-        declared_source_run_id = metadata.get("source_run_id")
-        source_run_id = (
-            persisted_source_run_id
-            if isinstance(persisted_source_run_id, str) and persisted_source_run_id
-            else declared_source_run_id
-        )
-        compare = None
-        if isinstance(source_run_id, str) and source_run_id:
-            source_root = self.project_root / "runs" / source_run_id
-            source_artifacts, _ = _read_time_series_artifacts(source_root)
-            if source_artifacts:
-                from ...analysis_loop.time_series_compare import (
-                    build_arma_garch_compare_packet,
-                )
-
-                compare = build_arma_garch_compare_packet(
-                    source_run_id=source_run_id,
-                    child_run_id=request.owner_run_id,
-                    source_artifacts=source_artifacts,
-                    child_artifacts=artifacts,
-                    child_source_run_id=(
-                        declared_source_run_id
-                        if isinstance(declared_source_run_id, str)
-                        else persisted_source_run_id
-                    ),
-                ).to_dict()
-        omitted = summary.pop("omitted_sections", [])
         return {
             **canonical,
             "node": _bounded_node(node),
-            "lineage": {
-                "run_id": request.owner_run_id,
-                "source_run_id": source_run_id,
-                "node_id": metadata.get("node_id"),
-                "dataset_ref": metadata.get("dataset_ref"),
-                "dataset_hash": metadata.get("dataset_hash"),
-                "contract_hash": metadata.get("contract_hash"),
-            },
-            "time_series_summary": summary,
-            "compare": compare,
-            "omitted_sections": omitted,
+            **project_time_series_result(run_root, manifest, node.get("id")),
         }
 
     def inspect_repeated_measures_recipe(
@@ -531,12 +440,7 @@ class ModelToolsMixin:
     ) -> dict[str, Any]:
         """Return only the sealed, read-only LMM explanation/recovery view."""
 
-        canonical, node, manifest = self._read_node_snapshot(
-            request_id=request.request_id,
-            owner_run_id=request.owner_run_id,
-            op_node_id=request.op_node_id,
-            active_head_run_id=request.active_head_run_id,
-        )
+        canonical, node, manifest = self._read_node_snapshot(request)
         neutral = {
             "proposal": None,
             "plan_diff": None,

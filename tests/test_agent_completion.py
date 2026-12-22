@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.operation_request_fixtures import async_test, tool_request, call_tool, execute_tool
 from workbench.artifacts import register_artifact
 from workbench.artifacts import sha256_file
 
@@ -17,7 +18,7 @@ def api():
     return importlib.import_module('workbench.agent.completion')
 
 
-def artifact(project, run, name, kind, payload, inputs=()):
+def artifact(project, run, name, kind, payload, inputs=(), step='fixture'):
     root = project / 'runs' / run
     path = root / f'{name}.json'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -25,8 +26,22 @@ def artifact(project, run, name, kind, payload, inputs=()):
     index = root / 'artifacts_index.json'
     if not index.exists():
         index.write_text(json.dumps({'artifacts': []}))
-    record = register_artifact(root, name, path, kind, 'fixture', list(inputs))
+    record = register_artifact(root, name, path, kind, step, list(inputs))
     return {'run_id': run, 'artifact_id': name}, record.sha256
+
+
+def exploration_result(project, source, columns, result, *, foreign=False):
+    from workbench.statistical_exploration import ExplorationSpec, SCHEMA_VERSION, exploration_fingerprint
+
+    run, key = source["run_id"], source["artifact_id"]
+    records = json.loads((project / "runs" / run / "artifacts_index.json").read_text())["artifacts"]
+    digest, = (r["sha256"] for r in records if r["artifact_id"] == key)
+    spec = ExplorationSpec(operation=result.get("operation", "tabulate"), selected_columns=columns)
+    fingerprint = exploration_fingerprint(digest, spec)
+    return artifact(project, run, "statistical_exploration_" + fingerprint[:24], "statistical_exploration", {
+        "schema_version": SCHEMA_VERSION, "spec": spec.to_dict(), "fingerprint": fingerprint,
+        "source_artifact_id": key, "source_sha256": digest, "result": result,
+    }, [] if foreign else [key], step="statistical_exploration")
 
 
 def fixture(project):
@@ -239,7 +254,8 @@ def test_final_reply_is_replaced_with_visible_missing_items_before_streaming(tmp
     agent, adapter, repo, events = _agent(tmp_path, ['分析完成。'])
     agent.completion_check = lambda: api().evaluate(tmp_path, contract, evidence)
     answer = asyncio.run(agent.prompt('请做完整分析'))
-    assert '部分完成' in answer and 'OLS 主模型' in answer
+    from tests.agent_reply_view import unverified
+    assert 'OLS: a source-bound primary fit is missing.' in unverified(repo, 's')
     assert '分析完成' not in answer
     assert len(adapter.requests) == 1
     visible = [e.payload for e in events.replay('s') if e.event_type in {'message_update', 'message_end'}]
@@ -249,17 +265,26 @@ def test_final_reply_is_replaced_with_visible_missing_items_before_streaming(tmp
 
 def test_no_contract_does_not_silently_certify_a_completion_claim(tmp_path):
     from tests.test_numeric_grounding import _agent
-    agent, _, _, _ = _agent(tmp_path, ['Analysis complete.'])
+    agent, _, repo, _ = _agent(tmp_path, ['Analysis complete.'])
     agent.completion_check = lambda: api().evaluate(tmp_path, None, None)
     answer = asyncio.run(agent.prompt('Perform the full analysis'))
-    assert 'Partially complete' in answer and 'dataset source' in answer
+    from tests.agent_reply_view import unverified
+    assert answer == 'Analysis complete.' and 'dataset source' in unverified(repo, 's')
 
 
 def capability_result(project, name='evidence', *, inputs=('data',), error=None, run='q'):
-    payload = {'schema_version': 'workbench.workflow.capability/v1', 'result_sha256': 'x',
-               'result': {'operation_id': 'test.evidence', 'result': {'results': [{'statistic': 2.0}]},
-                          **({'error': error} if error else {})}}
-    return artifact(project, run, name, 'workflow_capability_result', payload, list(inputs))[0]
+    from workbench.research_contracts import workflow_fingerprint
+
+    op = 'test.evidence'
+    request = {'operation_id': op, 'input_mode': 'frame', 'column_bindings': {'columns': ['x', 'y']}, 'options': {}}
+    result = {'operation_id': op, 'result': {'results': [{'statistic': 2.0}]}, **({'error': error} if error else {})}
+    source = {'run_id': run, 'artifact_id': inputs[0], 'operation_id': op, 'node_ref': 'stage:source',
+              'sha256': sha256_file(project / 'runs' / run / f'{inputs[0]}.json'), 'workflow_id': 'wf',
+              'workflow_step_id': name, 'workflow_step_fingerprint': 'sha256:' + 'b' * 64}
+    payload = {'schema_version': 'workbench.workflow.capability/v1', 'request': request, 'source': source,
+               'request_fingerprint': workflow_fingerprint(request), 'result_schema': 'test.evidence/v1',
+               'result': result, 'result_sha256': workflow_fingerprint(result).removeprefix('sha256:')}
+    return artifact(project, run, name, 'workflow_capability_result', payload, inputs, step=op)[0]
 
 
 def operation_record(project, session, *, outputs, target=None, status='completed', record='oprec_a'):
@@ -304,9 +329,8 @@ def test_a_question_binds_what_this_conversation_computed_from_its_source(tmp_pa
 
 def test_a_question_binds_a_step_result_named_only_by_its_id(tmp_path):
     contract = question_contract(tmp_path)
-    artifact(tmp_path, 'q', 'summary', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1', 'result': {'rows': [{'count': 7}]}}, ['data'])
-    operation_record(tmp_path, 's1', outputs={'artifact_ids': ['summary']}, target={'run_id': 'q'})
+    summary, _ = exploration_result(tmp_path, contract['source'], ('group',), {'rows': [{'count': 7}]})
+    operation_record(tmp_path, 's1', outputs={'artifact_ids': [summary['artifact_id']]}, target={'run_id': 'q'})
     assert checked_question(tmp_path, contract)[0]['status'] == 'requirements_met'
 
 
@@ -350,16 +374,14 @@ def test_a_question_without_a_session_binds_nothing(tmp_path):
 
 def test_focused_question_verifies_its_result_without_an_unrequested_model(tmp_path):
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {'fixture': 'category table'})
-    result, _ = artifact(tmp_path, 'q', 'summary', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1', 'result': {
-            'operation': 'tabulate', 'rows': [{'value': 'red', 'count': 7}, {'value': 'blue', 'count': 3}]}}, ['data'])
+    result, _ = exploration_result(tmp_path, source, ('colour',), {
+            'operation': 'tabulate', 'rows': [{'value': 'red', 'count': 7}, {'value': 'blue', 'count': 3}]})
     contract = {'scope': 'question', 'playbooks': [], 'source': {**source, 'sha256': digest}}
     check = api().evaluate(tmp_path, contract, {'results': [result]})
     assert check['status'] == 'requirements_met' and check['scope'] == 'question'
-    assert api().publication('Answer: categorical. FINAL ANSWER: categorical', check, 'en',
-                             request_text='Classify the recorded variable.') .endswith('categorical')
+    assert api().verification_view(check)['status'] == 'verified'
     assert api().evaluate(tmp_path, contract, {})['status'] == 'partial'
-    (tmp_path / 'runs/q/summary.json').write_text('{}')
+    (tmp_path / f"runs/q/{result['artifact_id']}.json").write_text('{}')
     assert api().evaluate(tmp_path, contract, {'results': [result]})['status'] == 'partial'
 
 
@@ -375,15 +397,13 @@ def test_focused_scope_cannot_satisfy_a_full_analysis_request(tmp_path):
 @pytest.mark.parametrize('problem', ['foreign', 'failed', 'missing', 'empty'])
 def test_focused_question_rejects_bad_evidence_even_alongside_a_valid_result(tmp_path, problem):
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {})
-    valid, _ = artifact(tmp_path, 'q', 'valid', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1', 'result': {'operation': 'tabulate', 'rows': [{'count': 3}]}}, ['data'])
-    payload = {'schema_version': 'statistical-exploration.v1', 'result': {'operation': 'tabulate'}}
+    valid, _ = exploration_result(tmp_path, source, ('valid',), {'operation': 'tabulate', 'rows': [{'count': 3}]})
+    payload = {'operation': 'tabulate'}
     if problem == 'failed':
-        payload['result']['status'] = 'failed'
+        payload['status'] = 'failed'
     if problem == 'empty':
-        payload['result'] = {}
-    invalid, _ = artifact(tmp_path, 'q', 'invalid', 'statistical_exploration', payload,
-                          [] if problem == 'foreign' else ['data'])
+        payload = {}
+    invalid, _ = exploration_result(tmp_path, source, ('invalid',), payload, foreign=problem == 'foreign')
     if problem == 'missing':
         invalid['artifact_id'] = 'absent'
     contract = {'scope': 'question', 'playbooks': [], 'source': {**source, 'sha256': digest}}
@@ -393,14 +413,14 @@ def test_focused_question_rejects_bad_evidence_even_alongside_a_valid_result(tmp
 def test_focused_question_offline_turn_preserves_answer_and_cannot_downgrade_full_request(tmp_path):
     from tests.test_numeric_grounding import _agent
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {})
-    result, _ = artifact(tmp_path, 'q', 'summary', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1', 'result': {'operation': 'tabulate', 'rows': [{'count': 3}]}}, ['data'])
+    result, _ = exploration_result(tmp_path, source, ('group',), {'operation': 'tabulate', 'rows': [{'count': 3}]})
     contract = {'scope': 'question', 'playbooks': [], 'source': {**source, 'sha256': digest}}
     for question, allowed in [('Classify this variable.', True), ('Perform the full analysis.', False)]:
-        agent, _, _, _ = _agent(tmp_path / str(allowed), ['Answer: categorical. FINAL ANSWER: categorical'])
+        agent, _, repo, _ = _agent(tmp_path / str(allowed), ['Answer: categorical. FINAL ANSWER: categorical'])
         agent.completion_check = lambda: api().evaluate(tmp_path, contract, {'results': [result]})
         answer = asyncio.run(agent.prompt(question))
-        assert ('Partially complete' in answer) != allowed
+        from tests.agent_reply_view import latest_reply_view
+        assert (latest_reply_view(repo, 's')['status'] == 'verified') == allowed
         if allowed:
             assert 'FINAL ANSWER: categorical' in answer
 
@@ -417,22 +437,24 @@ def test_question_contract_schema_is_explicit_and_does_not_change_legacy_analysi
 def test_question_contract_roundtrips_through_the_actual_plan_tools(tmp_path):
     from tests.test_read_only_analysis import _Fixture
     source, digest = artifact(tmp_path, 'q', 'data', 'processed_data', {})
-    result, _ = artifact(tmp_path, 'q', 'summary', 'statistical_exploration', {
-        'schema_version': 'statistical-exploration.v1', 'result': {'operation': 'tabulate', 'rows': [{'count': 3}]}}, ['data'])
+    result, _ = exploration_result(tmp_path, source, ('group',), {'operation': 'tabulate', 'rows': [{'count': 3}]})
     runtime = _Fixture(tmp_path / 'runtime')
     runtime.orchestrator.context_provider.project_root = tmp_path
     runtime.repository.append('chain-session', 'message', {'role': 'user', 'content': 'Classify the variable.'})
     registry = runtime.orchestrator.tool_registry('chain-a')
-    call = {'tool_call_id': 'plan', 'tool_id': 'update_plan', 'arguments': {
-        'question': 'Classify the variable.',
-        'steps': [{'step_id': 'summary', 'title': 'Tabulate', 'operation_ids': ['statistical.explore']}],
-        'completion': {'scope': 'question', 'playbooks': [], 'source': source},
-        'completion_evidence': {'results': [result]}}}
-    saved = asyncio.run(registry.execute(call, session_id='chain-session'))
+    call = tool_request(
+        'plan', 'update_plan',
+        {
+            'question': 'Classify the variable.',
+            'steps': [{'step_id': 'summary', 'title': 'Tabulate', 'operation_ids': ['statistical.explore']}],
+            'completion': {'scope': 'question', 'playbooks': [], 'source': source},
+            'completion_evidence': {'results': [result]},
+        },
+    )
+    saved = execute_tool(registry, call, session_id='chain-session')
     assert saved.ok and saved.output['saved'], saved
     assert saved.output['plan']['completion']['source']['sha256'] == digest
-    check = asyncio.run(registry.execute({'tool_call_id': 'check', 'tool_id': 'inspect_analysis_completion',
-                                         'arguments': {}}, session_id='chain-session'))
+    check = call_tool(registry, 'check', 'inspect_analysis_completion', {}, session_id='chain-session')
     assert check.ok and check.output['status'] == 'requirements_met', check
 
 
@@ -441,11 +463,15 @@ def test_model_cannot_reword_a_full_user_request_into_a_question_contract(tmp_pa
     runtime = _Fixture(tmp_path)
     runtime.repository.append('chain-session', 'message', {'role': 'user', 'content': 'Perform the full analysis.'})
     registry = runtime.orchestrator.tool_registry('chain-a')
-    saved = asyncio.run(registry.execute({'tool_call_id': 'plan', 'tool_id': 'update_plan', 'arguments': {
+    saved = call_tool(registry, 'plan', 'update_plan', {
         'question': 'Only classify a variable.',
         'steps': [{'step_id': 'summary', 'title': 'Tabulate', 'operation_ids': ['statistical.explore']}],
-        'completion': {'scope': 'question', 'playbooks': [], 'source': {
-            'run_id': runtime.run_id, 'artifact_id': runtime.artifact_id}}}}, session_id='chain-session'))
+        'completion': {
+            'scope': 'question',
+            'playbooks': [],
+            'source': {'run_id': runtime.run_id, 'artifact_id': runtime.artifact_id},
+        },
+    }, session_id='chain-session')
     assert saved.ok and not saved.output['saved']
     assert 'task_scope:full_analysis_required' in saved.output['error']
 
@@ -485,6 +511,10 @@ def test_full_analysis_report_must_cover_its_target_result_too(tmp_path):
     contract['target'] = {'estimand': 'ATT', 'outcome': 'y', 'treatment': 'treated'}
     evidence['results'] = [matched]
     assert api().evaluate(tmp_path, contract, evidence)['missing'] == ['report:result_sources']
+    catalog = api().evaluate(tmp_path, contract, evidence, suggest=True)['evidence_catalog']
+    assert catalog['reports'] == [{'ref': evidence['report'], 'covers_submitted_evidence': False}], (
+        'Use the same report coverage rule for the catalog and final gate, including target results'
+    )
     derived, notes = api().derive_evidence(tmp_path, contract, evidence)
     assert derived['results'] == [matched]
     assert {**matched, 'role': 'diagnostic'} in notes['compose_report']['spec']['result_refs']
@@ -498,18 +528,23 @@ def test_product_registration_and_plan_tool_share_the_final_gate(tmp_path):
     f.repository.append('chain-session', 'message', {
         'role': 'user', 'content': 'Complete the source-bound linear analysis.'})
     registry = f.orchestrator.tool_registry('chain-a')
-    call = {'tool_call_id': 'plan', 'tool_id': 'update_plan', 'arguments': {
-        'question': 'Complete the source-bound linear analysis',
-        'steps': [{'step_id': 'fit', 'title': 'Fit', 'operation_ids': ['model.genesis']}],
-        'completion': contract, 'completion_evidence': evidence}}
-    result = asyncio.run(registry.execute(call, session_id='chain-session'))
+    call = tool_request(
+        'plan', 'update_plan',
+        {
+            'question': 'Complete the source-bound linear analysis',
+            'steps': [{'step_id': 'fit', 'title': 'Fit', 'operation_ids': ['model.genesis']}],
+            'completion': contract,
+            'completion_evidence': evidence,
+        },
+    )
+    result = execute_tool(registry, call, session_id='chain-session')
     assert result.ok and result.output['saved']
-    check = {'tool_call_id': 'check', 'tool_id': 'inspect_analysis_completion', 'arguments': {}}
-    result = asyncio.run(registry.execute(check, session_id='chain-session'))
+    check = tool_request('check', 'inspect_analysis_completion', {})
+    result = execute_tool(registry, check, session_id='chain-session')
     assert result.ok and result.output['status'] == 'requirements_met'
     assert result.output['criteria_not_machine_checked'] is True
     assert f.orchestrator._chain('chain-a')[1].completion_check()['status'] == 'requirements_met'
-    assert not asyncio.run(registry.execute(check, session_id='wrong')).ok
+    assert not execute_tool(registry, check, session_id='wrong').ok
 
 
 def test_high_influence_requires_a_changed_sample_not_just_different_controls(tmp_path):
@@ -528,13 +563,12 @@ def test_high_influence_requires_a_changed_sample_not_just_different_controls(tm
 
 def test_tool_call_narration_cannot_claim_a_missing_model_complete(tmp_path):
     from tests.test_numeric_grounding import _agent, INSPECT
-    agent, adapter, _, events = _agent(tmp_path, [INSPECT, 'Analysis complete.'])
+    agent, adapter, repo, events = _agent(tmp_path, [INSPECT, 'Analysis complete.'])
     agent.completion_check = lambda: api().evaluate(tmp_path, None, None)
     answer = asyncio.run(agent.prompt('Perform the analysis'))
-    assert 'Partially complete' in answer
+    from tests.agent_reply_view import unverified
+    assert 'dataset source' in unverified(repo, 's') and answer == 'Analysis complete.'
     assert len(adapter.requests) == 2
-    assert not any('Analysis complete' in json.dumps(e.payload) for e in events.replay('s')
-                   if e.event_type in {'message_update', 'message_end'})
 
 
 M0_ROOT = Path(__file__).parent / 'fixtures' / 'agent_completion'
@@ -570,39 +604,40 @@ def test_m0_original_failures_replay_without_provider_or_heldout(tmp_path, case)
     agent, adapter, repo, events = _agent(tmp_path, [original])
     agent.completion_check = lambda: api().evaluate(project, case['contract'], case['evidence'])
     answer = asyncio.run(agent.prompt('请汇报这项完整分析的完成情况', budget={'max_steps': 1}))
-    assert '部分完成' in answer
+    from tests.agent_reply_view import unverified
+    assert unverified(repo, 's')
     assert len(adapter.requests) == 1
     assert all('分析完成' not in json.dumps(e.payload, ensure_ascii=False) for e in events.replay('s')
                if e.event_type in {'message_update', 'message_end'})
     assert repo.get_branch('s')[-1].payload['completion_check']['status'] == 'partial'
 
 
-def test_resume_rechecks_products_before_publishing_an_old_final_payload(tmp_path, monkeypatch):
+@async_test
+async def test_resume_rechecks_products_before_publishing_an_old_final_payload(tmp_path, monkeypatch):
     from tests.test_agent_core_restart import setup, ProcessLost
     from tests.test_numeric_grounding import ScriptedAdapter
 
-    async def scenario():
-        contract, evidence = fixture(tmp_path / 'project')
-        core, store, _ = setup(tmp_path, ScriptedAdapter(['Analysis complete.']))
-        core.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
-        async def lost(*args, **kwargs):
-            raise ProcessLost()
-        monkeypatch.setattr(core, '_finish_assistant', lost)
-        with pytest.raises(ProcessLost):
-            await core.prompt('Perform the analysis', budget={'max_steps': 2, 'timeout_s': 30})
-        [record] = store.list_active()
-        (tmp_path / 'project/runs/r/fit.json').write_text('{}')
-        adapter = ScriptedAdapter([])
-        resumed, fresh, repo = setup(tmp_path, adapter, create=False)
-        resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
-        answer = await resumed.resume(record.turn_id)
-        assert 'Partially complete' in answer
-        assert not adapter.requests and fresh.get(record.turn_id).steps_used == 1
-        last = [e for e in repo.get_branch('session-a') if e.entry_type == 'message'][-1]
-        assert last.payload['completion_check']['status'] == 'partial'
-        visible = [e.payload for e in resumed.events.replay('session-a') if e.event_type == 'message_end']
-        assert all('Analysis complete' not in json.dumps(item) for item in visible)
-    asyncio.run(scenario())
+    contract, evidence = fixture(tmp_path / 'project')
+    core, store, _ = setup(tmp_path, ScriptedAdapter(['Analysis complete.']))
+    core.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
+    async def lost(*args, **kwargs):
+        raise ProcessLost()
+    monkeypatch.setattr(core, '_finish_assistant', lost)
+    with pytest.raises(ProcessLost):
+        await core.prompt('Perform the analysis', budget={'max_steps': 2, 'timeout_s': 30})
+    [record] = store.list_active()
+    (tmp_path / 'project/runs/r/fit.json').write_text('{}')
+    adapter = ScriptedAdapter([])
+    resumed, fresh, repo = setup(tmp_path, adapter, create=False)
+    resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
+    answer = await resumed.resume(record.turn_id)
+    from tests.agent_reply_view import unverified
+    assert unverified(repo, 'session-a')
+    assert not adapter.requests and fresh.get(record.turn_id).steps_used == 1
+    last = [e for e in repo.get_branch('session-a') if e.entry_type == 'message'][-1]
+    assert last.payload['completion_check']['status'] == 'partial'
+    visible = [e.payload for e in resumed.events.replay('session-a') if e.event_type == 'message_end']
+    assert visible and answer == 'Analysis complete.'
 
 
 def test_completion_tool_output_has_a_fixed_bound_even_with_maximum_references(tmp_path):
@@ -620,29 +655,30 @@ def test_completion_tool_output_has_a_fixed_bound_even_with_maximum_references(t
 
 
 
-def test_terminal_checkpoint_recovery_does_not_reissue_stale_completion(tmp_path, monkeypatch):
+@async_test
+async def test_terminal_checkpoint_recovery_does_not_reissue_stale_completion(tmp_path, monkeypatch):
     from tests.test_agent_core_restart import setup, ProcessLost
     from tests.test_numeric_grounding import ScriptedAdapter
-    async def scenario():
-        contract, evidence = fixture(tmp_path / 'project')
-        core, store, _ = setup(tmp_path, ScriptedAdapter(['Analysis complete.']))
-        core.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
-        original = store.transition
-        def lost(turn_id, status, **kwargs):
-            if status == 'completed':
-                raise ProcessLost()
-            return original(turn_id, status, **kwargs)
-        monkeypatch.setattr(store, 'transition', lost)
-        with pytest.raises(ProcessLost):
-            await core.prompt('Perform the analysis', budget={'max_steps': 1, 'timeout_s': 30})
-        [record] = store.list_active()
-        (tmp_path / 'project/runs/r/fit.json').write_text('{}')
-        adapter = ScriptedAdapter([])
-        resumed, fresh, _ = setup(tmp_path, adapter, create=False)
-        resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
-        assert 'Partially complete' in (await resumed.resume(record.turn_id))
-        assert not adapter.requests and fresh.get(record.turn_id).steps_used == 1
-    asyncio.run(scenario())
+    contract, evidence = fixture(tmp_path / 'project')
+    core, store, _ = setup(tmp_path, ScriptedAdapter(['Analysis complete.']))
+    core.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
+    original = store.transition
+    def lost(turn_id, status, **kwargs):
+        if status == 'completed':
+            raise ProcessLost()
+        return original(turn_id, status, **kwargs)
+    monkeypatch.setattr(store, 'transition', lost)
+    with pytest.raises(ProcessLost):
+        await core.prompt('Perform the analysis', budget={'max_steps': 1, 'timeout_s': 30})
+    [record] = store.list_active()
+    (tmp_path / 'project/runs/r/fit.json').write_text('{}')
+    adapter = ScriptedAdapter([])
+    resumed, fresh, repo = setup(tmp_path, adapter, create=False)
+    resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
+    await resumed.resume(record.turn_id)
+    from tests.agent_reply_view import unverified
+    assert unverified(repo, 'session-a')
+    assert not adapter.requests and fresh.get(record.turn_id).steps_used == 1
 
 
 def test_source_receipt_is_discoverable_without_reading_or_guessing_file_paths(tmp_path):
@@ -651,8 +687,8 @@ def test_source_receipt_is_discoverable_without_reading_or_guessing_file_paths(t
     f = _Fixture(tmp_path / 'runtime')
     f.orchestrator.context_provider.project_root = tmp_path / 'project'
     source = {k: v for k, v in contract['source'].items() if k != 'sha256'}
-    call = {'tool_call_id': 'source', 'tool_id': 'inspect_analysis_completion', 'arguments': {'source': source}}
-    result = asyncio.run(f.orchestrator.tool_registry('chain-a').execute(call, session_id='chain-session'))
+    call = tool_request('source', 'inspect_analysis_completion', {'source': source})
+    result = execute_tool(f.orchestrator.tool_registry('chain-a'), call, session_id='chain-session')
     assert result.ok and result.output['source'] == contract['source']
     assert 'rows' not in json.dumps(result.output)
 
@@ -663,10 +699,15 @@ def test_invalid_source_contract_does_not_freeze_an_unrepairable_plan(tmp_path):
     contract['source']['sha256'] = 'f' * 64
     f = _Fixture(tmp_path / 'runtime')
     f.orchestrator.context_provider.project_root = tmp_path / 'project'
-    call = {'tool_call_id': 'plan', 'tool_id': 'update_plan', 'arguments': {
-        'question': 'q', 'completion': contract,
-        'steps': [{'step_id': 'fit', 'title': 'Fit', 'operation_ids': ['model.genesis']}]}}
-    result = asyncio.run(f.orchestrator.tool_registry('chain-a').execute(call, session_id='chain-session'))
+    call = tool_request(
+        'plan', 'update_plan',
+        {
+            'question': 'q',
+            'completion': contract,
+            'steps': [{'step_id': 'fit', 'title': 'Fit', 'operation_ids': ['model.genesis']}],
+        },
+    )
+    result = execute_tool(f.orchestrator.tool_registry('chain-a'), call, session_id='chain-session')
     # The registered dataset's sha256 is bound (since v1.9.1), so a wrong value cannot freeze an
     # unrepairable plan: what is saved is the real source. An unregistered source is still refused
     # (test_an_unregistered_source_is_still_refused_with_a_way_forward).
@@ -710,10 +751,11 @@ def test_single_result_answers_and_ordinary_tool_narration_do_not_require_full_a
                                   'All requested analyses have been completed.', 'Everything is done.'])
 def test_completion_phrasings_cannot_bypass_missing_contract(tmp_path, claim):
     from tests.test_numeric_grounding import _agent
-    agent, _, _, _ = _agent(tmp_path, [claim])
+    agent, _, repo, _ = _agent(tmp_path, [claim])
     agent.completion_check = lambda: api().evaluate(tmp_path, None, None)
     answer = asyncio.run(agent.prompt('Please perform the full analysis'))
-    assert 'Partially complete' in answer
+    from tests.agent_reply_view import unverified
+    assert answer == claim and unverified(repo, 's')
 
 
 def test_completed_single_operation_is_not_a_full_analysis_claim(tmp_path):
@@ -727,33 +769,34 @@ def test_active_incomplete_plan_also_blocks_generic_done_after_continue(tmp_path
     from tests.test_numeric_grounding import _agent
     contract, evidence = fixture(tmp_path / 'project')
     evidence['models'] = []
-    agent, _, _, _ = _agent(tmp_path, ['全部完成。'])
+    agent, _, repo, _ = _agent(tmp_path, ['全部完成。'])
     agent.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
     answer = asyncio.run(agent.prompt('继续'))
-    assert '部分完成' in answer and '全部完成' not in answer
+    from tests.agent_reply_view import unverified
+    assert answer == '全部完成。' and unverified(repo, 's')
 
 
-def test_recovering_the_same_partial_answer_does_not_duplicate_the_notice(tmp_path, monkeypatch):
+@async_test
+async def test_recovering_the_same_partial_answer_does_not_duplicate_the_notice(tmp_path, monkeypatch):
     from tests.test_agent_core_restart import setup, ProcessLost
     from tests.test_numeric_grounding import ScriptedAdapter
-    async def scenario():
-        contract, evidence = fixture(tmp_path / 'project')
-        evidence['models'] = []
-        core, store, _ = setup(tmp_path, ScriptedAdapter(['Analysis complete.']))
-        core.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
-        async def lost(*args, **kwargs):
-            raise ProcessLost()
-        monkeypatch.setattr(core, '_finish_assistant', lost)
-        with pytest.raises(ProcessLost):
-            await core.prompt('Perform the full analysis', budget={'max_steps': 1, 'timeout_s': 30})
-        [record] = store.list_active()
-        adapter = ScriptedAdapter([])
-        resumed, _, _ = setup(tmp_path, adapter, create=False)
-        resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
-        answer = await resumed.resume(record.turn_id)
-        assert answer.count('Partially complete') == 1
-        assert not adapter.requests
-    asyncio.run(scenario())
+    contract, evidence = fixture(tmp_path / 'project')
+    evidence['models'] = []
+    core, store, _ = setup(tmp_path, ScriptedAdapter(['Analysis complete.']))
+    core.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
+    async def lost(*args, **kwargs):
+        raise ProcessLost()
+    monkeypatch.setattr(core, '_finish_assistant', lost)
+    with pytest.raises(ProcessLost):
+        await core.prompt('Perform the full analysis', budget={'max_steps': 1, 'timeout_s': 30})
+    [record] = store.list_active()
+    adapter = ScriptedAdapter([])
+    resumed, _, repo = setup(tmp_path, adapter, create=False)
+    resumed.completion_check = lambda: api().evaluate(tmp_path / 'project', contract, evidence)
+    answer = await resumed.resume(record.turn_id)
+    from tests.agent_reply_view import unverified
+    assert 'Partially complete' not in answer and unverified(repo, 'session-a')
+    assert not adapter.requests
 
 
 @pytest.mark.parametrize('given', ['missing', 'one_digit_off'])
@@ -770,17 +813,22 @@ def test_the_source_sha256_is_bound_from_the_registered_dataset(tmp_path, given)
     f.repository.append('chain-session', 'message', {
         'role': 'user', 'content': 'Complete the source-bound linear analysis.'})
     registry = f.orchestrator.tool_registry('chain-a')
-    call = {'tool_call_id': 'plan', 'tool_id': 'update_plan', 'arguments': {
-        'question': 'Complete the source-bound linear analysis',
-        'steps': [{'step_id': 'fit', 'title': 'Fit', 'operation_ids': ['model.genesis']}],
-        'completion': {**contract, 'source': source}, 'completion_evidence': evidence}}
-    result = asyncio.run(registry.execute(call, session_id='chain-session'))
+    call = tool_request(
+        'plan', 'update_plan',
+        {
+            'question': 'Complete the source-bound linear analysis',
+            'steps': [{'step_id': 'fit', 'title': 'Fit', 'operation_ids': ['model.genesis']}],
+            'completion': {**contract, 'source': source},
+            'completion_evidence': evidence,
+        },
+    )
+    result = execute_tool(registry, call, session_id='chain-session')
     assert result.ok and result.output['saved'], result
     assert result.output['plan']['completion']['source']['sha256'] == truth
     if given == 'one_digit_off':
         assert 'differed in 1 of 64' in result.output['workbench_notes'][0]
-    check = {'tool_call_id': 'check', 'tool_id': 'inspect_analysis_completion', 'arguments': {}}
-    checked = asyncio.run(registry.execute(check, session_id='chain-session')).output
+    check = tool_request('check', 'inspect_analysis_completion', {})
+    checked = execute_tool(registry, check, session_id='chain-session').output
     assert checked['status'] == 'requirements_met' and checked['missing'] == []
 
 
@@ -790,8 +838,38 @@ def test_an_unregistered_source_is_still_refused_with_a_way_forward(tmp_path):
     f = _Fixture(tmp_path / 'runtime')
     f.orchestrator.context_provider.project_root = tmp_path / 'project'
     registry = f.orchestrator.tool_registry('chain-a')
-    call = {'tool_call_id': 'plan', 'tool_id': 'update_plan', 'arguments': {
-        'question': 'q', 'steps': [{'step_id': 'fit', 'title': 'Fit', 'operation_ids': ['model.genesis']}],
-        'completion': {**contract, 'source': {'run_id': 'r', 'artifact_id': 'no_such_dataset'}}}}
-    result = asyncio.run(registry.execute(call, session_id='chain-session'))
+    call = tool_request(
+        'plan', 'update_plan',
+        {
+            'question': 'q',
+            'steps': [{'step_id': 'fit', 'title': 'Fit', 'operation_ids': ['model.genesis']}],
+            'completion': {**contract, 'source': {'run_id': 'r', 'artifact_id': 'no_such_dataset'}},
+        },
+    )
+    result = execute_tool(registry, call, session_id='chain-session')
     assert 'not a registered dataset' in json.dumps(result.output if result.ok else result.error_details)
+
+
+def test_a_delivery_decision_reads_the_current_user_once_and_refreshes_on_the_next_question(tmp_path, monkeypatch):
+    from workbench.agent import delivery
+    from workbench.agent.session import JsonlSessionRepository
+    from workbench.agent.task_requirements import RequirementBinder
+
+    repository = JsonlSessionRepository(tmp_path / "workbench")
+    repository.create_session("s", chain_id="c", role="chain")
+    read, seen = delivery.verified_user_request, []
+
+    def record(*args):
+        latest = read(*args)
+        seen.append(latest[1].payload["content"])
+        return latest
+
+    monkeypatch.setattr(delivery, "verified_user_request", record)
+    requirements = None
+    questions = ["Compare the two group means.", "Now show the standard deviation."]
+    for i, text in enumerate(questions):
+        repository.append("s", "message", {"role": "user", "content": text, "command_id": str(i)})
+        requirements = RequirementBinder(repository).bind("s", requirements)
+        result = delivery.delivery_check(tmp_path, None, session_id="s", requirements=requirements)
+        assert result["status"] == "partial"
+    assert seen == questions, "Verify one user request per decision without reusing an earlier command"

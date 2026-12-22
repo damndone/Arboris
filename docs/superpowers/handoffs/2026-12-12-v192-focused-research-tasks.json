@@ -1,0 +1,187 @@
+{
+ "handoff_id": "2026-12-12-v192-focused-research",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-focused-research.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "F1",
+   "lane": "F1",
+   "priority": "P0",
+   "title": "Keep verified research turns and scoped tool selections on a stable prefix",
+   "allowed_paths": [
+    "backend/workbench/agent/progressive.py",
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/agent/request_projection.py",
+    "backend/workbench/agent/request_details.py",
+    "backend/workbench/agent/prefetch_design.py",
+    "backend/workbench/agent/core_parts/turn_loop.py",
+    "backend/workbench/agent/tool_batches.py",
+    "backend/workbench/agent/core_parts/finish.py",
+    "backend/workbench/agent/turn_journal.py",
+    "backend/workbench/agent/context.py",
+    "tests/test_progressive_disclosure.py",
+    "tests/test_research_wire.py",
+    "tests/test_v192_agent_request_projection.py",
+    "tests/test_research_preparation.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check bd2c3fad HEAD -- 'backend/workbench/agent/progressive.py' 'backend/workbench/agent/protocol.py' 'backend/workbench/agent/request_projection.py' 'backend/workbench/agent/request_details.py' 'backend/workbench/agent/prefetch_design.py' 'backend/workbench/agent/core_parts/turn_loop.py' 'backend/workbench/agent/tool_batches.py' 'backend/workbench/agent/core_parts/finish.py' 'backend/workbench/agent/turn_journal.py' 'backend/workbench/agent/context.py' 'tests/test_progressive_disclosure.py' 'tests/test_research_wire.py' 'tests/test_v192_agent_request_projection.py' 'tests/test_research_preparation.py' 'scripts/lint_rules.py' 'tests/test_lint_rules.py' && test -s tests/test_progressive_disclosure.py"
+    }
+   ]
+  },
+  {
+   "id": "F2",
+   "lane": "F2",
+   "priority": "P0",
+   "title": "Publish binding guidance and reuse bounded owner validation before approval",
+   "allowed_paths": [
+    "backend/workbench/agent/p7_pack_adapters/*.py",
+    "backend/workbench/agent/p7_pack_registry.py",
+    "backend/workbench/agent/plan_preflight.py",
+    "tests/test_agent_plan_preflight.py",
+    "tests/test_p7_pack_registry.py",
+    "tests/test_p7_frame_preflight.py",
+    "backend/workbench/engine/packs/glm_extensions/*.py",
+    "backend/workbench/engine/packs/time_series/input.py",
+    "backend/workbench/research_actions.py",
+    "backend/workbench/research_orchestration.py",
+    "backend/workbench/research_intents.py",
+    "backend/workbench/agent/context_tools_support/*.py",
+    "backend/workbench/agent/operations.py",
+    "backend/workbench/agent/workflow_contract_parts/*.py",
+    "backend/workbench/egress.py",
+    "tests/test_research_actions.py",
+    "tests/test_research_orchestration.py",
+    "tests/test_research_intents.py",
+    "tests/test_p7_adoption_calls.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check bd2c3fad HEAD -- 'backend/workbench/agent/p7_pack_adapters/*.py' 'backend/workbench/agent/p7_pack_registry.py' 'backend/workbench/agent/plan_preflight.py' 'tests/test_agent_plan_preflight.py' 'tests/test_p7_pack_registry.py' 'tests/test_p7_frame_preflight.py' 'backend/workbench/engine/packs/glm_extensions/*.py' 'backend/workbench/engine/packs/time_series/input.py' 'backend/workbench/research_actions.py' 'backend/workbench/research_orchestration.py' 'backend/workbench/research_intents.py' 'backend/workbench/agent/context_tools_support/*.py' 'backend/workbench/agent/operations.py' 'backend/workbench/agent/workflow_contract_parts/*.py' 'backend/workbench/egress.py' 'tests/test_research_actions.py' 'tests/test_research_orchestration.py' 'tests/test_research_intents.py' 'tests/test_p7_adoption_calls.py' && test -s tests/test_p7_frame_preflight.py"
+    }
+   ]
+  },
+  {
+   "id": "F3",
+   "lane": "F3",
+   "priority": "P0",
+   "title": "Select wrong and slow tasks for paced diagnostics and audit disputed references",
+   "allowed_paths": [
+    "scripts/agent_eval/focused_diagnostics.py",
+    "scripts/agent_eval/dispatch_timing.py",
+    "scripts/agent_eval/nvidia_serial.py",
+    "scripts/agent_eval/replay_round.py",
+    "tests/test_agent_eval_focused_diagnostics.py",
+    "tests/test_agent_eval_nvidia_serial.py",
+    "docs/superpowers/evaluations/2026-12-12-v192-focused-research-errata.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check bd2c3fad HEAD -- 'scripts/agent_eval/focused_diagnostics.py' 'scripts/agent_eval/dispatch_timing.py' 'scripts/agent_eval/nvidia_serial.py' 'scripts/agent_eval/replay_round.py' 'tests/test_agent_eval_focused_diagnostics.py' 'tests/test_agent_eval_nvidia_serial.py' 'docs/superpowers/evaluations/2026-12-12-v192-focused-research-errata.md' && test -s tests/test_agent_eval_focused_diagnostics.py"
+    }
+   ]
+  },
+  {
+   "id": "F4",
+   "lane": "F4",
+   "priority": "P0",
+   "title": "Verify guarded requests, diagnostic evidence, storage and remaining acceptance gaps",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-focused-research.md"
+   ],
+   "depends_on": [
+    "F1",
+    "F2",
+    "F3"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check bd2c3fad HEAD -- 'docs/superpowers/evaluations/2026-12-12-v192-focused-research.md' && test -s docs/superpowers/evaluations/2026-12-12-v192-focused-research.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "F1": {
+   "status": "done",
+   "commits": [
+    "8219936f",
+    "b73ecc92",
+    "a3f51a5b",
+    "59e7584a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Replace forced full restoration with scoped workflows, readers and explicit fallback. Tighten the wire cap and check revision, mixed delivery, permissions and confirmation paths."
+    },
+    {
+     "path": "tests/test_v192_agent_request_projection.py",
+     "reason": "Allow the scripted fixture to exercise longer read sequences while retaining the same default step limit."
+    }
+   ]
+  },
+  "F2": {
+   "status": "done",
+   "commits": [
+    "2c861c34",
+    "b710119e"
+   ]
+  },
+  "F3": {
+   "status": "done",
+   "commits": [
+    "8baf9a7d",
+    "a3fc27e7",
+    "224071c3",
+    "446ac347"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_agent_eval_focused_diagnostics.py",
+     "reason": "Extend imports for explored-only selection and raw interrupted charge reporting, with focused tests for both."
+    }
+   ]
+  },
+  "F4": {
+   "status": "done",
+   "commits": [
+    "c67d8006"
+   ]
+  }
+ },
+ "baseline": "bd2c3fadd6169f5dd85259e88120247bce01124b"
+}

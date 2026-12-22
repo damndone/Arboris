@@ -18,7 +18,7 @@ import pytest
 
 from tests.test_egress import REMOTE, _send
 from workbench.agent.context_tools_support.summaries_public import _public_operation_artifact_result
-from workbench.agent.workflow_runtime import _named_test_by_group
+from workbench.combinators.by_group import run_test_by_group
 from workbench.egress import EgressPolicy, egress_project, read_audit, save_policy
 from workbench.statistical_exploration_compute import execute_exploration
 from workbench.statistical_exploration_spec import ExplorationSpec, FilterSpec
@@ -39,7 +39,7 @@ def _exploration(spec: ExplorationSpec) -> dict:
 
 
 def _grouped_test(column: str) -> dict:
-    result = _named_test_by_group(_frame(30), column, "test.correlations", lambda rows: run_named_statistical_test(
+    result = run_test_by_group(_frame(30), column, "test.correlations", lambda rows: run_named_statistical_test(
         rows, family="correlations", analysis_columns=["x", "y"], dataset_sha256="0" * 64,
         lineage_parent="cleaned_dataset"))
     public, _ = _public_operation_artifact_result("statistical_test", {"result": result})

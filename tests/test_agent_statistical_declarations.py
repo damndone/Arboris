@@ -12,7 +12,7 @@ from workbench import statistical_tests
 from workbench.contracts.common.errors import OperationValidationError
 
 
-def _probe(monkeypatch, *, named=True):
+def _probe(monkeypatch):
     parameter_type = getattr(statistical_tests, "TestParameter", None)
     assert parameter_type is not None, "statistical parameters still have separate workflow owners"
     base = statistical_tests.TEST_FAMILIES["correlations"]
@@ -34,11 +34,10 @@ def _probe(monkeypatch, *, named=True):
         return {"extension_probe":calculate(frame, **kwargs)}
     monkeypatch.setattr(statistical_tests, "run_named_statistical_test", named_probe)
     monkeypatch.setattr(statistical_tests, "run_statistical_tests", automatic)
-    from workbench.agent.workflow_contract_parts.declarations import statistical_workflow_step_contracts
     from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
     from workbench.agent.workflow_capability_registry import workflow_capability_step_contracts
     monkeypatch.setitem(WORKFLOW_STEP_SPEC_CONTRACTS, "test.extension_probe",
-        (statistical_workflow_step_contracts() if named else workflow_capability_step_contracts())["test.extension_probe"])
+        workflow_capability_step_contracts()["test.extension_probe"])
     return "test.extension_probe"
 
 
@@ -49,14 +48,15 @@ def test_native_declaration_publishes_validates_and_binds_new_parameters(tmp_pat
     from workbench.agent.workflow_capability_registry import workflow_capability_registry
     from workbench.agent.workflow_contracts import workflow_step_vocabulary
 
-    spec = {"analysis_columns":["x", "y"], "offset":2.5, "contrast_column":"z"}
+    spec = {"input_mode":"frame", "column_bindings":{"columns":["x", "y", "z"]},
+            "options":{"offset":2.5, "contrast_column":"z"}}
     published = workflow_step_vocabulary()["step_operations"][operation_id]
-    assert published["field_types"]["offset"] == "number"
-    assert "contrast_column" in published["fields"]
+    options = published["field_schemas"]["options"]["properties"]
+    assert options["offset"]["type"] == "number" and "contrast_column" in options
     _validate_step_spec(operation_id, spec)
     assert _spec_columns(operation_id, spec) == {"x", "y", "z"}
     with pytest.raises(OperationValidationError, match="offset"):
-        _validate_step_spec(operation_id, {**spec, "offset":"invalid"})
+        _validate_step_spec(operation_id, {**spec, "options":{**spec["options"], "offset":"invalid"}})
     operation = workflow_capability_registry().require(operation_id)
     assert operation.request_schema["properties"]["options"]["properties"]["offset"] == {
         "type": "number", "description": "Declared numeric offset.",
@@ -68,20 +68,6 @@ def test_native_declaration_publishes_validates_and_binds_new_parameters(tmp_pat
         "column_bindings":{"columns":["x", "y", "z"]}, "options":{"offset":2.5, "contrast_column":"z"}})
     frame = pd.DataFrame({"x":[1.,2.,3.], "y":[2.,1.,4.], "z":[2.,3.,4.]})
     assert operation.execute(frame, request)["result"]["results"][0]["statistic"] == 11.5
-
-    # Exercise the actual named-workflow dispatcher and its persisted receipt.
-    from types import SimpleNamespace
-    from tests.test_data_column_cast import _source_project
-    from workbench.artifacts import sha256_file
-    from workbench.agent.workflow_runtime_parts.operations import _execute_named_statistical_step
-    project, run_id, artifact_id = _source_project(tmp_path, frame)
-    effect = _execute_named_statistical_step(root=project,
-        draft=SimpleNamespace(target={"run_id":run_id}),
-        lineage={"sha256":sha256_file(project / "runs" / run_id / "data.csv"),
-                 "artifact_id":artifact_id, "node_ref":"stage:source"},
-        step=SimpleNamespace(operation_id=operation_id, spec=spec, fingerprint="probe-original"), frame=frame)
-    assert effect.payload["result"]["results"][0]["statistic"] == 11.5
-    assert len(effect.artifact_ids) == 1
 
 
 def test_new_column_parameter_cannot_read_an_undeclared_adapter_column(monkeypatch):
@@ -98,7 +84,7 @@ def test_declared_parameters_reach_current_workflow_receipt_without_model_calls(
     from tests.test_read_only_analysis import _Fixture
     from workbench.agent.workflow_contracts import workflow_step_vocabulary
 
-    operation_id = _probe(monkeypatch, named=False)
+    operation_id = _probe(monkeypatch)
     fixture = _Fixture(tmp_path)
     published = workflow_step_vocabulary()["step_operations"][operation_id]
     assert "offset" in published["field_schemas"]["options"]["properties"]

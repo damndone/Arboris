@@ -13,6 +13,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.operation_request_fixtures import write_fixture
 from workbench.api import app
 from workbench.lineage.project_forest import build_project_forest
 
@@ -34,60 +35,43 @@ def _write_run(
 ) -> None:
     run_root = runs_dir / run_id
     (run_root / "artifacts" / "time_series").mkdir(parents=True)
-    (run_root / "run_manifest.json").write_text(
-        json.dumps(
-            {
-                "status": "completed",
-                "started_at": "2026-07-21T00:00:00+00:00",
-                "model_routing": {
-                    "requested_model_type": pack,
-                    "effective_model_type": pack,
-                },
+    write_fixture(run_root / "run_manifest.json", {
+        "status": "completed",
+        "started_at": "2026-07-21T00:00:00+00:00",
+        "model_routing": {
+            "requested_model_type": pack,
+            "effective_model_type": pack,
+        },
+    }, encoding="utf-8")
+    write_fixture(
+        run_root / "run_inputs.json", {"rerun_of": rerun_of, "form": {"model_type": pack}}, encoding="utf-8"
+    )
+    write_fixture(
+        run_root / "node_index.json", {NODE_ID: {"node_hash": node_hash, "producing_stage": "model"}}, encoding="utf-8"
+    )
+    write_fixture(run_root / "graph.json", {
+        "schema_version": 3,
+        "run_id": run_id,
+        "nodes": {
+            NODE_ID: {
+                "id": NODE_ID,
+                "kind": "model",
+                "display_label": "ARMA-GARCH",
+                "created_at": "2026-07-21T00:00:00+00:00",
+                "parent_stage_id": None,
+                "branch_id": "main",
+                "stage": "model",
             }
-        ),
-        encoding="utf-8",
-    )
-    (run_root / "run_inputs.json").write_text(
-        json.dumps({"rerun_of": rerun_of, "form": {"model_type": pack}}),
-        encoding="utf-8",
-    )
-    (run_root / "node_index.json").write_text(
-        json.dumps({NODE_ID: {"node_hash": node_hash, "producing_stage": "model"}}),
-        encoding="utf-8",
-    )
-    (run_root / "graph.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 3,
-                "run_id": run_id,
-                "nodes": {
-                    NODE_ID: {
-                        "id": NODE_ID,
-                        "kind": "model",
-                        "display_label": "ARMA-GARCH",
-                        "created_at": "2026-07-21T00:00:00+00:00",
-                        "parent_stage_id": None,
-                        "branch_id": "main",
-                        "stage": "model",
-                    }
-                },
-                "edges": {},
-                "branches": {},
-            }
-        ),
-        encoding="utf-8",
-    )
+        },
+        "edges": {},
+        "branches": {},
+    }, encoding="utf-8")
     for artifact_id, payload in _artifacts(rmse=rmse).items():
-        (run_root / "artifacts" / "time_series" / f"{artifact_id}.json").write_text(
-            json.dumps(
-                {
-                    "artifact_id": artifact_id,
-                    "metadata": {"run_id": run_id, "source_run_id": rerun_of, "node_id": NODE_ID},
-                    "payload": payload,
-                }
-            ),
-            encoding="utf-8",
-        )
+        write_fixture(run_root / "artifacts" / "time_series" / f"{artifact_id}.json", {
+            "artifact_id": artifact_id,
+            "metadata": {"run_id": run_id, "source_run_id": rerun_of, "node_id": NODE_ID},
+            "payload": payload,
+        }, encoding="utf-8")
 
 
 def _project(tmp_path: Path, **kwargs) -> Path:
@@ -176,6 +160,17 @@ def test_a_rerun_child_is_recorded_as_a_descendant_not_an_unrelated_pair(
     assert record["relation"] == "ancestor_descendant"
     # The ancestor is the baseline, whichever way the user clicked.
     assert record["left"]["run_id"] == "run-a"
+
+
+def test_reject_durable_comparison_when_recorded_sources_disagree(tmp_path):
+    runs_dir = _project(tmp_path, rerun_of="run-a")
+    report = runs_dir / "run-b" / "artifacts/time_series/ts.report.json"
+    body = json.loads(report.read_bytes())
+    body["metadata"]["source_run_id"] = "other"
+    write_fixture(report, body)
+    response = _create(runs_dir.parent)
+    assert response.status_code == 422, "Confirm the recorded lineage before saving a comparison."
+    assert response.json()["error"]["code"] == "COMPARE_EVIDENCE_INVALID"
 
 
 def test_comparing_a_node_with_itself_is_refused_with_a_reason(tmp_path: Path) -> None:

@@ -2,19 +2,28 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import importlib
 import json
+import shutil
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+from tests.operation_request_fixtures import write_fixture, tool_event, tool_request, write_project_run as _write_project_run
 from workbench.agent.core import AgentCore
 from workbench.agent.chains import ChainStore
-from workbench.agent.context_tools import InspectTimeSeriesSummaryRequest
+from workbench.agent.context_tools import (
+    NodeOperationContextProvider as ContextProvider,
+    _bounded_model_figure_numeric_source,
+    _public_operation_artifact_result,
+    InspectArtifactPreviewRequest,
+    InspectProjectModelFigureEvidenceRequest,
+    InspectResultSummaryRequest,
+    InspectTimeSeriesSummaryRequest,
+)
 from workbench.agent.events import AgentEventStream
 from workbench.agent.model import ModelStreamEvent
-from workbench.agent.operations import OperationRecordStore
+from workbench.agent.operations import OperationRecordStore, OperationRegistry
 from workbench.agent.orchestrator import WorkbenchOrchestrator
 from workbench.agent.proposals import ProposalConfirmation
 from workbench.agent.session import JsonlSessionRepository
@@ -35,8 +44,6 @@ class IdleAdapter:
                                               "path": "/private/source.csv"}}),
 ])
 def test_public_operation_result_keeps_the_producers_input_binding(artifact_type: str, source: dict) -> None:
-    from workbench.agent.context_tools import _public_operation_artifact_result
-
     public, _ = _public_operation_artifact_result(artifact_type, {
         **source, "result": {"filtered_row_count": 12, "filters": []},
     })
@@ -46,8 +53,6 @@ def test_public_operation_result_keeps_the_producers_input_binding(artifact_type
 
 
 def test_public_proportions_result_keeps_estimands_and_sample_bindings() -> None:
-    from workbench.agent.context_tools import _public_operation_artifact_result
-
     public, _ = _public_operation_artifact_result("workflow_capability_result", {
         "request": {"options": {"events_column": "events", "non_events_column": "no_events"}},
         "result": {
@@ -70,8 +75,6 @@ def test_public_proportions_result_keeps_estimands_and_sample_bindings() -> None
 
 def test_p7_public_projection_preserves_hurdle_approximation_labels() -> None:
     """Agent evidence must not detach an approximate p-value from its method."""
-
-    from workbench.agent.context_tools import _public_operation_artifact_result
 
     many_coefficients = {
         f"x_{index}": {"estimate": float(index), "standard_error": 0.1, "p_value": 0.04}
@@ -118,17 +121,9 @@ class CompletedResultAnswerAdapter:
     async def stream(self, request):
         self.requests.append(request)
         if len(self.requests) == 1:
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
-                {
-                    "tool_call_id": "call-discover-completed",
-                    "tool_id": "inspect_completed_operations",
-                    "arguments": {
-                        "owner_run_id": "run-a",
-                        "op_node_id": "model:ols_1",
-                        "active_head_run_id": "run-a",
-                    },
-                },
+            yield tool_event(
+                request.request_id, "call-discover-completed", "inspect_completed_operations",
+                {**_ols_address()},
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
             return
@@ -140,18 +135,12 @@ class CompletedResultAnswerAdapter:
                 and message.get("name") == "inspect_completed_operations"
             )
             discovered = json.loads(tool_message["content"])["output"]["completed_operations"][0]
-            yield ModelStreamEvent.tool_call_delta(
-                request.request_id,
+            yield tool_event(
+                request.request_id, "call-read-completed-artifact", "inspect_operation_artifact",
                 {
-                    "tool_call_id": "call-read-completed-artifact",
-                    "tool_id": "inspect_operation_artifact",
-                    "arguments": {
-                        "owner_run_id": "run-a",
-                        "op_node_id": "model:ols_1",
-                        "active_head_run_id": "run-a",
-                        "operation_record_id": discovered["operation_record_id"],
-                        "artifact_id": discovered["artifact_ids"][0],
-                    },
+                    **_ols_address(),
+                    "operation_record_id": discovered["operation_record_id"],
+                    "artifact_id": discovered["artifact_ids"][0],
                 },
             )
             yield ModelStreamEvent.done(request.request_id, finish_reason="tool_calls")
@@ -172,105 +161,6 @@ class CompletedResultAnswerAdapter:
         yield ModelStreamEvent.done(request.request_id)
 
 
-def _write_project_run(project_root: Path, *, run_id: str = "run-a") -> None:
-    runs_root = project_root / "runs"
-    run_root = runs_root / run_id
-    run_root.mkdir(parents=True)
-    GraphStore(runs_root).write(
-        Graph(
-            schema_version=3,
-            run_id=run_id,
-            nodes={
-                "model:ols_1": Node(
-                    id="model:ols_1",
-                    kind=NodeKind.MODEL,
-                    display_label="OLS",
-                    created_at="2026-07-14T00:00:00+00:00",
-                    parent_stage_id=None,
-                    branch_id="main",
-                    stage=Stage.MODEL,
-                )
-            },
-            edges={},
-            branches={},
-        )
-    )
-    (run_root / "node_index.json").write_text(
-        json.dumps({"model:ols_1": {"node_hash": "hash-a"}}),
-        encoding="utf-8",
-    )
-    (run_root / "run_inputs.json").write_text(
-        json.dumps({"rerun_of": None, "form": {"model_type": "ols"}}),
-        encoding="utf-8",
-    )
-    (run_root / "run_manifest.json").write_text(
-        json.dumps(
-            {
-                "status": "completed",
-                "started_at": "2026-07-14T00:00:00+00:00",
-                "model_routing": {
-                    "requested_model_type": "ols",
-                    "effective_model_type": "ols",
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    (run_root / "model_results").mkdir()
-    (run_root / "model_results" / "ols_1.json").write_text(
-        json.dumps(
-            {
-                "model_id": "ols_1",
-                "model_type": "ols",
-                "nobs": 100,
-                "coefficients": {"x1": {"estimate": 1.2}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (run_root / "diagnostic_summary.json").write_text(
-        json.dumps(
-            {
-                "model_identity": {
-                    "model_label": "OLS regression",
-                    "model_family": "ols",
-                    "y_variable": "y",
-                    "x_variables": ["x1"],
-                    "n_observations": 100,
-                },
-                "diagnostics": {
-                    "blockers": [],
-                    "warnings": [
-                        {
-                            "issue_id": "issue-1",
-                            "severity": "WARNING",
-                            "code": "MODEL_DIAGNOSTIC_WARNING",
-                            "message": "Review residual variance before interpretation.",
-                            "variables": ["x1"],
-                            "is_user_action_required": True,
-                        }
-                    ],
-                    "cautions": [],
-                    "info": [],
-                },
-                "run_status": {
-                    "report_render_status": "complete",
-                    "report_available": True,
-                },
-                "narrative_contract": {
-                    "constraints": {"causal_language_allowed": False}
-                },
-                "coefficients_summary": {"rows": []},
-                "model_quality": {
-                    "metrics": {"r_squared": 0.72, "aic": 120.5, "bic": 125.1},
-                    "primary_metric_keys": ["r_squared", "aic"],
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
 def _write_notebook_workflow_receipt(project_root: Path) -> None:
     """Persist one committed Notebook receipt with sibling model runs.
 
@@ -286,33 +176,23 @@ def _write_notebook_workflow_receipt(project_root: Path) -> None:
     artifacts_root = source_root / "artifacts" / "statistical_test"
     artifacts_root.mkdir(parents=True)
     joint_result = artifacts_root / "joint_test.json"
-    joint_result.write_text(
-        json.dumps(
+    write_fixture(joint_result, {
+        "result": {
+            "test_statistic": 12.4,
+            "p_value": 0.003,
+            "raw_rows": [{"response": 1.0}],
+        }
+    })
+    write_fixture(source_root.joinpath("artifacts_index.json"), {
+        "artifacts": [
             {
-                "result": {
-                    "test_statistic": 12.4,
-                    "p_value": 0.003,
-                    "raw_rows": [{"response": 1.0}],
-                }
+                "artifact_id": "joint-test-result",
+                "artifact_type": "statistical_test",
+                "path": "artifacts/statistical_test/joint_test.json",
+                "sha256": hashlib.sha256(joint_result.read_bytes()).hexdigest(),
             }
-        ),
-        encoding="utf-8",
-    )
-    source_root.joinpath("artifacts_index.json").write_text(
-        json.dumps(
-            {
-                "artifacts": [
-                    {
-                        "artifact_id": "joint-test-result",
-                        "artifact_type": "statistical_test",
-                        "path": "artifacts/statistical_test/joint_test.json",
-                        "sha256": "test-result-sha",
-                    }
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
+        ]
+    })
 
     options_root = project_root / "notebooks" / "notebook-workflow" / "options"
     options_root.mkdir(parents=True)
@@ -403,60 +283,52 @@ def _write_completed_workflow_result(
     artifact_id: str = "statistical_exploration_summary",
     artifact_type: str = "statistical_exploration",
     artifact_payload: dict | None = None,
+    declared: list[str] | None = None,
+    status="completed",
 ) -> tuple[str, str]:
     """Persist one completed workflow record with a public result artifact."""
 
     run_root = project_root / "runs" / "run-a"
     artifact_path = run_root / "artifacts" / artifact_type / f"{artifact_id}.json"
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
-    artifact_path.write_text(
-        json.dumps(
-            artifact_payload
-            or {
-                "schema_version": "statistical-exploration.v1",
-                "source_artifact_id": "cleaned_dataset",
-                "source_sha256": "source-sha",
-                "spec": {
-                    "operation": "summarize",
-                    "selected_columns": ["outcome"],
-                    "filters": [],
-                },
-                "result": {
-                    "schema_version": "statistical-exploration.v1",
-                    "operation": "summarize",
-                    "source_row_count": 4,
-                    "filtered_row_count": 4,
-                    "missing_policy": "variablewise",
-                    "variables": {
-                        "outcome": {
-                            "obs": 4,
-                            "mean": 2.5,
-                            "std_dev": 1.29,
-                            "min": 1.0,
-                            "max": 4.0,
-                            "raw_rows": [{"outcome": 1.0}],
-                        }
-                    },
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    (run_root / "artifacts_index.json").write_text(
-        json.dumps(
+    write_fixture(artifact_path, artifact_payload
+    or {
+        "schema_version": "statistical-exploration.v1",
+        "source_artifact_id": "cleaned_dataset",
+        "source_sha256": "source-sha",
+        "spec": {
+            "operation": "summarize",
+            "selected_columns": ["outcome"],
+            "filters": [],
+        },
+        "result": {
+            "schema_version": "statistical-exploration.v1",
+            "operation": "summarize",
+            "source_row_count": 4,
+            "filtered_row_count": 4,
+            "missing_policy": "variablewise",
+            "variables": {
+                "outcome": {
+                    "obs": 4,
+                    "mean": 2.5,
+                    "std_dev": 1.29,
+                    "min": 1.0,
+                    "max": 4.0,
+                    "raw_rows": [{"outcome": 1.0}],
+                }
+            },
+        },
+    })
+    write_fixture(run_root / "artifacts_index.json", {
+        "artifacts": [
             {
-                "artifacts": [
-                    {
-                        "artifact_id": artifact_id,
-                        "artifact_type": artifact_type,
-                        "path": str(artifact_path.relative_to(run_root)),
-                        "sha256": "artifact-sha",
-                    }
-                ]
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
+                "path": str(artifact_path.relative_to(run_root)),
+                "sha256": hashlib.sha256(artifact_path.read_bytes()).hexdigest(),
             }
-        ),
-        encoding="utf-8",
-    )
+        ]
+    })
     confirmation = ProposalConfirmation(
         proposal_id=proposal_id,
         operation_id="operation.multi_step",
@@ -475,9 +347,10 @@ def _write_completed_workflow_result(
     )
     store = OperationRecordStore(project_root / "workbench")
     pending = store.create_pending(confirmation)
-    completed = store.append_status(
+    saved = store.append_status(
         pending.record_id,
-        "completed",
+        status,
+        error={"message": "processing failed"} if status == "failed" else None,
         outputs={
             "workflow_state": {
                 "workflow_id": "workflow-result",
@@ -485,24 +358,96 @@ def _write_completed_workflow_result(
                 "steps": {
                     "summary": {
                         "status": "completed",
-                        "artifact_ids": [artifact_id],
+                        "artifact_ids": declared or [artifact_id],
                         "row_counts": {"source": 4, "filtered": 4},
                     }
                 },
             }
         },
     )
-    return completed.record_id, artifact_id
+    return saved.record_id, artifact_id
 
 
-def _load_provider_type():
-    try:
-        module = importlib.import_module("workbench.agent.context_tools")
-    except ModuleNotFoundError:
-        pytest.fail("provider-backed context module is not registered")
-    provider_type = getattr(module, "NodeOperationContextProvider", None)
-    assert provider_type is not None, "node context provider is not registered"
-    return provider_type
+def _ols_address():
+    return {"owner_run_id": "run-a", "op_node_id": "model:ols_1", "active_head_run_id": "run-a"}
+
+
+def _project_bytes(project_root):
+    return {
+        path.relative_to(project_root): path.read_bytes()
+        for path in project_root.rglob("*")
+        if path.is_file()
+    }
+
+
+def _project_run(tmp_path):
+    project_root = tmp_path / "project"
+    _write_project_run(project_root)
+    return project_root
+
+
+@pytest.fixture
+def project_root(tmp_path):
+    return _project_run(tmp_path)
+
+
+def _context_call(registry, call_id, tool_id, arguments, *, session_id="chain-session"):
+    return asyncio.run(registry.execute(tool_request(call_id, tool_id, arguments), session_id=session_id))
+
+
+def _chain_read(orchestrator, call_id, tool, **fields):
+    return _context_call(orchestrator.tool_registry("chain-a"), call_id, tool, {**_ols_address(), **fields})
+
+
+def _global_registry(provider):
+    registry = ToolRegistry()
+    for definition in provider.global_tool_definitions(session_id="main-session"):
+        registry.register(definition)
+    return registry
+
+
+def _chain_context(tmp_path, project_root):
+    provider = ContextProvider(project_root)
+    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    return provider, orchestrator
+
+
+@pytest.mark.parametrize("change", ["stale", "missing", "duplicate_slot", "duplicate_file", "alias", "unindexed"])
+def test_inspect_model_checks_one_source_before_publishing_coefficients(tmp_path, change):
+    from tests.test_v192_agent_request_iv_diagnostics import selected_iv
+    from workbench.agent.context_tools_support.requests import InspectProjectModelCoefficientsRequest
+
+    project = tmp_path / "project"
+    provider = ContextProvider(project)
+    query = InspectProjectModelCoefficientsRequest(run_ids=("run-a",), terms=("x1",))
+    if change == "unindexed":
+        _write_project_run(project)
+        model, = provider.inspect_project_model_coefficients(query)["models"]
+        assert model["coefficients"][0]["estimate"] == 1.2
+        assert "completion_ref" not in model["evidence_ref"]
+        return
+    selected_iv(project)
+    root = project / "runs/run-a"
+    path = root / "model_results/ols_1.json"
+    if change in {"duplicate_slot", "alias"}:
+        index = root / "artifacts_index.json"
+        value = json.loads(index.read_text())
+        extra = dict(value["artifacts"][0])
+        if change == "alias":
+            extra.update(artifact_id="alias", path="other.json")
+        value["artifacts"].append(extra)
+        write_fixture(index, value)
+    elif change == "missing":
+        path.rename(path.with_suffix(".missing"))
+    elif change == "duplicate_file":
+        path.with_name("alias.json").write_bytes(path.read_bytes())
+    else:
+        value = json.loads(path.read_text())
+        value["coefficients"]["x1"]["estimate"] = 9876543
+        write_fixture(path, value)
+    with pytest.raises(ToolVisibleError, match="MODEL_RESULT") as denied:
+        provider.inspect_project_model_coefficients(query)
+    assert denied.value.refusal_fix["decide"]
 
 
 def test_unconfigured_orchestrator_does_not_expose_project_context_tool(
@@ -521,88 +466,34 @@ def test_unconfigured_orchestrator_does_not_expose_project_context_tool(
     assert "inspect_artifact_preview" not in tool_ids
 
 
-def test_configured_chain_exposes_read_only_node_context_provider(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+def test_configured_chain_exposes_read_only_node_context_provider(tmp_path, project_root) -> None:
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     registry = orchestrator.tool_registry("chain-a")
 
-    tool_ids = {item["tool_id"] for item in registry.descriptors()}
-    assert {
-        "run_operation",
-        "list_project_datasets",
-        "inspect_node_context",
-        "inspect_operation_contract",
-        "inspect_diagnostics",
-        "inspect_result_summary",
-        "inspect_time_series_summary",
-        "inspect_repeated_measures_recipe",
-        "inspect_artifact_preview",
-    } <= tool_ids
-    descriptors = {
-        item["tool_id"]: item
-        for item in registry.descriptors()
-        if item["tool_id"]
-        in {
-            "list_project_datasets",
-            "inspect_node_context",
-            "inspect_operation_contract",
-            "inspect_diagnostics",
-            "inspect_result_summary",
-            "inspect_time_series_summary",
-            "inspect_repeated_measures_recipe",
-            "inspect_artifact_preview",
-        }
-    }
-    assert set(descriptors) == {
-        "list_project_datasets",
-        "inspect_node_context",
-        "inspect_operation_contract",
-        "inspect_diagnostics",
-        "inspect_result_summary",
-        "inspect_time_series_summary",
-        "inspect_repeated_measures_recipe",
-        "inspect_artifact_preview",
-    }
-    for descriptor in descriptors.values():
+    published = registry.descriptors()
+    descriptors = {item["tool_id"]: item for item in published}
+    assert len(descriptors) == len(published), "register each tool once"
+    assert "run_operation" in descriptors
+    for name, budget in {
+        "list_project_datasets": 16384,
+        "inspect_node_context": 8192,
+        "inspect_operation_contract": 65536,
+        "inspect_diagnostics": 8192,
+        "inspect_result_summary": 8192,
+        "inspect_time_series_summary": 12288,
+        "inspect_repeated_measures_recipe": 8192,
+        "inspect_artifact_preview": 8192,
+    }.items():
+        descriptor = descriptors[name]
         assert descriptor["side_effect"] == "none"
         assert descriptor["scope_requirements"] == ["project", "chain"]
-        # The contract tool returns schema rather than rows, so it carries a
-        # larger budget than the row-dumping inspectors — see its definition.
-        expected = (
-            16384
-            if descriptor["tool_id"] == "list_project_datasets"
-            else 65536
-            if descriptor["tool_id"] == "inspect_operation_contract"
-            else 12288
-            if descriptor["tool_id"] == "inspect_time_series_summary"
-            else 8192
-        )
-        assert descriptor["max_output_budget"] == expected
+        assert descriptor["max_output_budget"] == budget
 
-    before = {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-context-1",
-                "tool_id": "inspect_node_context",
-                "arguments": {
-                    "request_id": "inspect-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    before = _project_bytes(project_root)
+    result = _context_call(registry, "call-context-1", "inspect_node_context", {
+        "request_id": "inspect-1",
+        **_ols_address(),
+    })
 
     assert result.ok is True
     assert result.output["context_version"] == "node-operation-context/v1"
@@ -616,23 +507,12 @@ def test_configured_chain_exposes_read_only_node_context_provider(
     assert result.output["owner_resolution"] == "active_head_contains_node"
     assert result.output["node"]["id"] == "model:ols_1"
     assert result.output["node"]["stage"] == "model"
-    contract_result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-contract-1",
-                "tool_id": "inspect_operation_contract",
-                "arguments": {
-                    "request_id": "inspect-contract-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_id": "model.rerun",
-                    "operation_version": "v1",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    contract_result = _context_call(registry, "call-contract-1", "inspect_operation_contract", {
+        "request_id": "inspect-contract-1",
+        **_ols_address(),
+        "operation_id": "model.rerun",
+        "operation_version": "v1",
+    })
 
     assert contract_result.ok is True
     assert contract_result.output["context_fingerprint"] == result.output["context_fingerprint"]
@@ -653,21 +533,10 @@ def test_configured_chain_exposes_read_only_node_context_provider(
         "covariance", "entity_col",
     }
 
-    diagnostics_result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-diagnostics-1",
-                "tool_id": "inspect_diagnostics",
-                "arguments": {
-                    "request_id": "inspect-diagnostics-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    diagnostics_result = _context_call(registry, "call-diagnostics-1", "inspect_diagnostics", {
+        "request_id": "inspect-diagnostics-1",
+        **_ols_address(),
+    })
 
     assert diagnostics_result.ok is True
     assert diagnostics_result.output["context_fingerprint"] == result.output["context_fingerprint"]
@@ -691,21 +560,10 @@ def test_configured_chain_exposes_read_only_node_context_provider(
         "coefficient_risk",
     ]
 
-    result_summary = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-result-summary-1",
-                "tool_id": "inspect_result_summary",
-                "arguments": {
-                    "request_id": "inspect-result-summary-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result_summary = _context_call(registry, "call-result-summary-1", "inspect_result_summary", {
+        "request_id": "inspect-result-summary-1",
+        **_ols_address(),
+    })
 
     assert result_summary.ok is True
     assert result_summary.output["context_fingerprint"] == result.output["context_fingerprint"]
@@ -727,21 +585,10 @@ def test_configured_chain_exposes_read_only_node_context_provider(
     assert summary["full_table_ref"] is None
     assert result_summary.output["omitted_sections"] == ["raw_model_results"]
 
-    artifact_result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-artifact-preview-1",
-                "tool_id": "inspect_artifact_preview",
-                "arguments": {
-                    "request_id": "inspect-artifact-preview-1",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    artifact_result = _context_call(registry, "call-artifact-preview-1", "inspect_artifact_preview", {
+        "request_id": "inspect-artifact-preview-1",
+        **_ols_address(),
+    })
 
     assert artifact_result.ok is True
     assert artifact_result.output["context_fingerprint"] == result.output["context_fingerprint"]
@@ -768,11 +615,23 @@ def test_configured_chain_exposes_read_only_node_context_provider(
         "raw_rows",
         "image_pixels",
     ]
-    assert before == {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    assert before == _project_bytes(project_root)
+
+
+def _sibling_evidence(project_root):
+    return [
+        {
+            "artifact_id": "joint-test-result",
+            "artifact_type": "statistical_test",
+            "evidence_ref": {
+                "run_id": "source-run",
+                "artifact_id": "joint-test-result",
+                "artifact_type": "statistical_test",
+                "sha256": hashlib.sha256((project_root / "runs/source-run/artifacts/statistical_test/joint_test.json").read_bytes()).hexdigest(),
+            },
+            "result": {"p_value": 0.003, "test_statistic": 12.4},
+        }
+    ]
 
 
 def test_notebook_workflow_results_discover_only_committed_sibling_evidence(
@@ -780,28 +639,18 @@ def test_notebook_workflow_results_discover_only_committed_sibling_evidence(
 ) -> None:
     project_root = tmp_path / "project"
     _write_notebook_workflow_receipt(project_root)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     registry = orchestrator.tool_registry("chain-a")
 
     assert "inspect_notebook_workflow_results" in {
         item["tool_id"] for item in registry.descriptors()
     }
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-notebook-workflow-results",
-                "tool_id": "inspect_notebook_workflow_results",
-                "arguments": {
-                    "request_id": "inspect-notebook-workflow-results",
-                    "owner_run_id": "branch-east",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "branch-east",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-notebook-workflow-results", "inspect_notebook_workflow_results", {
+        "request_id": "inspect-notebook-workflow-results",
+        "owner_run_id": "branch-east",
+        "op_node_id": "model:ols_1",
+        "active_head_run_id": "branch-east",
+    })
 
     assert result.ok is True
     workflows = result.output["notebook_workflows"]
@@ -812,19 +661,7 @@ def test_notebook_workflow_results_discover_only_committed_sibling_evidence(
         {"branch_id": "east", "run_id": "branch-east"},
         {"branch_id": "west", "run_id": "branch-west"},
     ]
-    assert workflow["post_estimation_evidence"] == [
-        {
-            "artifact_id": "joint-test-result",
-            "artifact_type": "statistical_test",
-            "evidence_ref": {
-                "run_id": "source-run",
-                "artifact_id": "joint-test-result",
-                "artifact_type": "statistical_test",
-                "sha256": "test-result-sha",
-            },
-            "result": {"p_value": 0.003, "test_statistic": 12.4},
-        }
-    ]
+    assert workflow["post_estimation_evidence"] == _sibling_evidence(project_root)
     public_output = json.dumps(result.output)
     assert "workflow-foreign" not in public_output
     assert "raw_rows" not in json.dumps(workflow["post_estimation_evidence"])
@@ -837,21 +674,11 @@ def test_global_workflow_reader_discovers_only_committed_visible_branch_evidence
 ) -> None:
     project_root = tmp_path / "project"
     _write_notebook_workflow_receipt(project_root)
-    provider = _load_provider_type()(project_root)
-    registry = ToolRegistry()
-    for definition in provider.global_tool_definitions(session_id="main-session"):
-        registry.register(definition)
+    registry = _global_registry(ContextProvider(project_root))
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-notebook-workflow-results",
-                "tool_id": "inspect_project_notebook_workflow_results",
-                "arguments": {"run_ids": ["branch-east"]},
-            },
-            session_id="main-session",
-        )
-    )
+    result = _context_call(
+        registry, "call-global-notebook-workflow-results", "inspect_project_notebook_workflow_results",
+        {"run_ids": ["branch-east"]}, session_id="main-session")
 
     assert result.ok is True
     assert result.output["workflows"] == [
@@ -863,19 +690,7 @@ def test_global_workflow_reader_discovers_only_committed_visible_branch_evidence
                 {"branch_id": "east", "run_id": "branch-east"},
                 {"branch_id": "west", "run_id": "branch-west"},
             ],
-            "post_estimation_evidence": [
-                {
-                    "artifact_id": "joint-test-result",
-                    "artifact_type": "statistical_test",
-                    "evidence_ref": {
-                        "run_id": "source-run",
-                        "artifact_id": "joint-test-result",
-                        "artifact_type": "statistical_test",
-                        "sha256": "test-result-sha",
-                    },
-                    "result": {"p_value": 0.003, "test_statistic": 12.4},
-                }
-            ],
+            "post_estimation_evidence": _sibling_evidence(project_root),
             "unavailable_post_estimation_artifact_count": 0,
         }
     ]
@@ -902,7 +717,7 @@ def test_global_workflow_reader_handles_eight_candidates_in_one_bounded_lookup(
         _write_project_run(project_root, run_id=run_id)
         candidate_run_ids.append(run_id)
 
-    provider = _load_provider_type()(project_root)
+    provider = ContextProvider(project_root)
     registry = ToolRegistry()
     definitions = provider.global_tool_definitions(session_id="main-session")
     for definition in definitions:
@@ -913,16 +728,9 @@ def test_global_workflow_reader_handles_eight_candidates_in_one_bounded_lookup(
     )
     assert descriptor["input_schema"]["properties"]["run_ids"]["maxItems"] >= 8
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "one-bounded-project-receipt-lookup",
-                "tool_id": "inspect_project_notebook_workflow_results",
-                "arguments": {"run_ids": candidate_run_ids},
-            },
-            session_id="main-session",
-        )
-    )
+    result = _context_call(
+        registry, "one-bounded-project-receipt-lookup", "inspect_project_notebook_workflow_results",
+        {"run_ids": candidate_run_ids}, session_id="main-session")
 
     assert result.ok is True
     assert [workflow["workflow_id"] for workflow in result.output["workflows"]] == [
@@ -934,99 +742,59 @@ def test_global_workflow_reader_handles_eight_candidates_in_one_bounded_lookup(
     assert result.output["omitted_sections"] == ["raw_artifact_payloads", "raw_rows"]
 
 
-def test_global_numeric_summary_and_linear_interaction_effect_are_bounded(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_global_numeric_summary_and_linear_interaction_effect_are_bounded(project_root) -> None:
     run_root = project_root / "runs" / "run-a"
-    (run_root / "model_results" / "ols_1.json").write_text(
-        json.dumps(
-            {
-                "model_id": "ols_1",
-                "model_type": "ols",
-                "coefficients": {
-                    "share": {"estimate": 1.2},
-                    "share_x_group": {"estimate": 0.5},
-                    "ln_size": {"estimate": -4052.1594},
-                    "middle": {"estimate": 0.022887},
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(run_root / "model_results" / "ols_1.json", {
+        "model_id": "ols_1",
+        "model_type": "ols",
+        "coefficients": {
+            "share": {"estimate": 1.2},
+            "share_x_group": {"estimate": 0.5},
+            "ln_size": {"estimate": -4052.1594},
+            "middle": {"estimate": 0.022887},
+        },
+    })
     profile_path = run_root / "staged" / "data_profile.json"
     profile_path.parent.mkdir()
-    profile_path.write_text(
-        json.dumps(
-            {
-                "row_count": 100,
-                "column_count": 2,
-                "columns": {
-                    "share": {"dtype": "float64", "mean": 0.3, "std": 0.1},
-                    "group": {"dtype": "float64", "mean": 0.4, "std": 0.2},
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    provider = _load_provider_type()(project_root)
-    registry = ToolRegistry()
-    for definition in provider.global_tool_definitions(session_id="main-session"):
-        registry.register(definition)
+    write_fixture(profile_path, {
+        "row_count": 100,
+        "column_count": 2,
+        "columns": {
+            "share": {"dtype": "float64", "mean": 0.3, "std": 0.1},
+            "group": {"dtype": "float64", "mean": 0.4, "std": 0.2},
+        },
+    })
+    registry = _global_registry(ContextProvider(project_root))
 
-    summary = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-numeric-summary",
-                "tool_id": "inspect_project_numeric_summary",
-                "arguments": {"run_id": "run-a", "columns": ["share", "group"]},
-            },
-            session_id="main-session",
-        )
-    )
-    effects = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-linear-interaction-effects",
-                "tool_id": "inspect_project_linear_interaction_effects",
-                "arguments": {
-                    "effects": [
-                        {
-                            "run_id": "run-a",
-                            "focal_term": "share",
-                            "interaction_term": "share_x_group",
-                            "moderator_column": "group",
-                        }
-                    ]
+    summary = _context_call(
+        registry, "call-global-numeric-summary", "inspect_project_numeric_summary",
+        {"run_id": "run-a", "columns": ["share", "group"]}, session_id="main-session")
+    effects = _context_call(
+        registry, "call-global-linear-interaction-effects", "inspect_project_linear_interaction_effects", {
+            "effects": [
+                {
+                    "run_id": "run-a",
+                    "focal_term": "share",
+                    "interaction_term": "share_x_group",
+                    "moderator_column": "group",
+                }
+            ]
+        }, session_id="main-session")
+    transformed = _context_call(
+        registry, "call-global-coefficient-transforms", "inspect_project_coefficient_transforms", {
+            "transforms": [
+                {
+                    "run_id": "run-a",
+                    "term": "ln_size",
+                    "transform": "scale_0_01",
                 },
-            },
-            session_id="main-session",
-        )
-    )
-    transformed = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-coefficient-transforms",
-                "tool_id": "inspect_project_coefficient_transforms",
-                "arguments": {
-                    "transforms": [
-                        {
-                            "run_id": "run-a",
-                            "term": "ln_size",
-                            "transform": "scale_0_01",
-                        },
-                        {
-                            "run_id": "run-a",
-                            "term": "middle",
-                            "transform": "expm1_percent",
-                        },
-                    ]
+                {
+                    "run_id": "run-a",
+                    "term": "middle",
+                    "transform": "expm1_percent",
                 },
-            },
-            session_id="main-session",
-        )
-    )
+            ]
+        }, session_id="main-session")
 
     assert summary.ok is True
     assert summary.output == {
@@ -1092,15 +860,9 @@ def test_global_numeric_summary_and_linear_interaction_effect_are_bounded(
     }
 
 
-def test_workflow_step_contract_is_read_through_the_multi_step_contract(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
+def test_workflow_step_contract_is_read_through_the_multi_step_contract(project_root) -> None:
+    provider = ContextProvider(project_root)
     registry = ToolRegistry()
-    from workbench.agent.operations import OperationRegistry
-
     operation_registry = OperationRegistry()
     for definition in provider.tool_definitions(
         chain_id="chain-a",
@@ -1109,39 +871,24 @@ def test_workflow_step_contract_is_read_through_the_multi_step_contract(
     ):
         registry.register(definition)
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-workflow-step-contract",
-                "tool_id": "inspect_operation_contract",
-                "arguments": {
-                    "request_id": "inspect-workflow-step-contract",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_id": "model.joint_f_test",
-                    "operation_version": "v1",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-workflow-step-contract", "inspect_operation_contract", {
+        "request_id": "inspect-workflow-step-contract",
+        "run_id": "run-a",
+        "node_id": "model:ols_1",
+        "active_head_run_id": "run-a",
+        "operation_id": "model.joint_f_test",
+        "operation_version": "v1",
+    })
 
     assert result.ok is True
     assert "is a workflow step" in result.output["workbench_notes"][0]
     assert list(result.output["contract"]["step_vocabulary"]["step_operations"]) == ["model.joint_f_test"]
 
 
-def test_operation_contract_tool_only_advertises_top_level_operations(
-    tmp_path: Path,
-) -> None:
+def test_operation_contract_tool_only_advertises_top_level_operations(project_root) -> None:
     """The direct contract tool must not advertise workflow-only child IDs."""
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
-    from workbench.agent.operations import OperationRegistry
-
+    provider = ContextProvider(project_root)
     definition = next(
         definition
         for definition in provider.tool_definitions(
@@ -1161,17 +908,11 @@ def test_operation_contract_tool_only_advertises_top_level_operations(
     assert "operation.multi_step" in operation_ids
 
 
-def test_multi_step_contract_publishes_live_step_vocabulary_on_model_nodes(
-    tmp_path: Path,
-) -> None:
+def test_multi_step_contract_publishes_live_step_vocabulary_on_model_nodes(project_root) -> None:
     """The parent workflow contract must not be shadowed by a model pack."""
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
+    provider = ContextProvider(project_root)
     registry = ToolRegistry()
-    from workbench.agent.operations import OperationRegistry
-
     operation_registry = OperationRegistry()
     for definition in provider.tool_definitions(
         chain_id="chain-a",
@@ -1180,24 +921,13 @@ def test_multi_step_contract_publishes_live_step_vocabulary_on_model_nodes(
     ):
         registry.register(definition)
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-multi-step-contract",
-                "tool_id": "inspect_operation_contract",
-                "arguments": {
-                    "request_id": "inspect-multi-step-contract",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_id": "operation.multi_step",
-                    "operation_version": "v1",
-                    "step_operation_ids": ["diagnostics.vif"],
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-multi-step-contract", "inspect_operation_contract", {
+        "request_id": "inspect-multi-step-contract",
+        **_ols_address(),
+        "operation_id": "operation.multi_step",
+        "operation_version": "v1",
+        "step_operation_ids": ["diagnostics.vif"],
+    })
 
     assert result.ok is True
     contract = result.output["contract"]
@@ -1207,75 +937,69 @@ def test_multi_step_contract_publishes_live_step_vocabulary_on_model_nodes(
     assert list(vocabulary["step_operations"]) == ["diagnostics.vif"]
     assert "dispatcher_key" not in vocabulary["step_operations"]["diagnostics.vif"]
     diagnostics_vif = vocabulary["step_operations"]["diagnostics.vif"]
-    assert diagnostics_vif["required"] == [
-        "input_mode",
-        "column_bindings",
-        "options",
-    ]
+    assert diagnostics_vif["required"] == ["input_mode", "column_bindings"]
+    assert diagnostics_vif["field_defaults"] == {"options": {}}
     assert diagnostics_vif["field_enums"]["input_mode"] == ["typed"]
 
 
-def test_multi_step_contract_without_step_ids_indexes_every_step_compactly(tmp_path: Path) -> None:
+def test_multi_step_contract_without_step_ids_indexes_every_step_compactly(project_root) -> None:
     """v1.9.1 M0: the full vocabulary was 250 KB per call; the index keeps every step discoverable."""
     import json as _json
 
     from workbench.agent.workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
+    provider = ContextProvider(project_root)
     registry = ToolRegistry()
-    from workbench.agent.operations import OperationRegistry
-
     for definition in provider.tool_definitions(chain_id="chain-a", session_id="chain-session",
                                                 operation_registry=OperationRegistry()):
         registry.register(definition)
     arguments = {"owner_run_id": "run-a", "op_node_id": "model:ols_1", "active_head_run_id": "run-a",
                  "operation_id": "operation.multi_step"}
-    index = asyncio.run(registry.execute({"tool_call_id": "c1", "tool_id": "inspect_operation_contract",
-                                          "arguments": arguments}, session_id="chain-session"))
+    index = _context_call(registry, "c1", "inspect_operation_contract", arguments)
     vocabulary = index.output["contract"]["step_vocabulary"]
     listed = {line.split(":", 1)[0] for line in vocabulary["step_index"]}
     assert listed == set(WORKFLOW_STEP_SPEC_CONTRACTS)
     assert "step_operations" not in vocabulary and "how_to_get_specs" in vocabulary
+    assert "covariance_by_family" not in vocabulary
     assert len(_json.dumps(index.output, ensure_ascii=False)) < 40_000
 
-    wrong = asyncio.run(registry.execute({"tool_call_id": "c2", "tool_id": "inspect_operation_contract",
-                                          "arguments": {**arguments, "step_operation_ids": ["model.genesis", "nope.step"]}},
-                                         session_id="chain-session"))
+    wrong = _context_call(
+        registry, "c2", "inspect_operation_contract",
+        {**arguments, "step_operation_ids": ["model.genesis", "nope.step"]})
     detail = wrong.output["contract"]["step_vocabulary"]
     assert list(detail["step_operations"]) == ["model.genesis"]
     assert detail["unknown_step_operation_ids"] == ["nope.step"]
+    assert "clustered" not in detail["covariance_by_family"]["iv_2sls"]
+    assert "clustered" in detail["covariance_by_family"]["panel_ols"]
 
 
-def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+@pytest.mark.parametrize("declared", [
+    ["statistical_exploration_summary", "statistical_exploration_summary_html"],
+    ["statistical_exploration_summary", "run-b:logit_1"],
+])
+def test_completed_operations_give_each_registered_result_with_its_run(tmp_path, project_root, declared) -> None:
+    """A bare artifact_id never leaves its run to inference; ids with no registered JSON result get no pair."""
+    _write_completed_workflow_result(project_root, declared=declared)
+    _provider, orchestrator = _chain_context(tmp_path, project_root)
+    registry = orchestrator.tool_registry("chain-a")
+
+    discovery = _context_call(registry, "c1", "inspect_completed_operations", _ols_address())
+
+    operation = discovery.output["completed_operations"][0]
+    assert operation["artifact_ids"] == declared
+    assert operation["completion_refs"] == [{"run_id": "run-a", "artifact_id": "statistical_exploration_summary"}]
+
+
+def test_completed_workflow_result_is_discoverable_as_bounded_evidence(tmp_path, project_root) -> None:
     operation_record_id, artifact_id = _write_completed_workflow_result(project_root)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     registry = orchestrator.tool_registry("chain-a")
 
     tool_ids = {item["tool_id"] for item in registry.descriptors()}
     assert "inspect_completed_operations" in tool_ids
     assert "inspect_operation_artifact" in tool_ids
 
-    discovery = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-completed-operations",
-                "tool_id": "inspect_completed_operations",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    discovery = _context_call(registry, "call-completed-operations", "inspect_completed_operations", _ols_address())
 
     assert discovery.ok is True
     assert discovery.output["completed_operations"][0] == {
@@ -1284,6 +1008,7 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
         "operation_version": "v1",
         "status": "completed",
         "artifact_ids": [artifact_id],
+        "completion_refs": [{"run_id": "run-a", "artifact_id": artifact_id}],
         "workflow": {
             "workflow_id": "workflow-result",
             "status": "completed",
@@ -1298,22 +1023,11 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
         },
     }
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-operation-artifact",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(registry, "call-operation-artifact", "inspect_operation_artifact", {
+        **_ols_address(),
+        "operation_record_id": operation_record_id,
+        "artifact_id": artifact_id,
+    })
 
     assert result.ok is True
     evidence = result.output["artifact_evidence"]
@@ -1321,7 +1035,8 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
         "operation_record_id": operation_record_id,
         "artifact_id": artifact_id,
         "artifact_type": "statistical_exploration",
-        "sha256": "artifact-sha",
+        "sha256": hashlib.sha256((project_root / "runs" / "run-a" / "artifacts" /
+                                  "statistical_exploration" / f"{artifact_id}.json").read_bytes()).hexdigest(),
     }
     assert evidence["result"]["variables"]["outcome"] == {
         "obs": 4,
@@ -1334,13 +1049,8 @@ def test_completed_workflow_result_is_discoverable_as_bounded_evidence(
     assert "raw_rows" in result.output["omitted_sections"]
 
 
-def test_rerun_precheck_rejects_non_option_fields_before_confirmation(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+def test_rerun_precheck_rejects_non_option_fields_before_confirmation(tmp_path, project_root) -> None:
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     with pytest.raises(ToolVisibleError, match="OLS_MODEL_OPTIONS_UNKNOWN_FIELD"):
         orchestrator._precheck_model_options(
@@ -1349,18 +1059,13 @@ def test_rerun_precheck_rejects_non_option_fields_before_confirmation(
         )
 
 
-def test_rerun_precheck_uses_the_proposals_model_type_for_an_auto_run(
-    tmp_path: Path,
-) -> None:
+def test_rerun_precheck_uses_the_proposals_model_type_for_an_auto_run(tmp_path, project_root) -> None:
     """User review 6: a run fitted with model_type auto refused every
     covariance patch, even with the model_type the error asked for."""
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     inputs = project_root / "runs" / "run-a" / "run_inputs.json"
-    inputs.write_text(json.dumps({"rerun_of": None, "form": {"model_type": "auto"}}))
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    write_fixture(inputs, {"rerun_of": None, "form": {"model_type": "auto"}})
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
     with pytest.raises(ToolVisibleError, match="also set changes.model_type"):
         orchestrator._precheck_model_options(
@@ -1379,11 +1084,7 @@ def test_rerun_precheck_uses_the_proposals_model_type_for_an_auto_run(
         )
 
 
-def test_operation_artifact_rejects_a_record_from_another_chain(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_operation_artifact_rejects_a_record_from_another_chain(tmp_path, project_root) -> None:
     _write_completed_workflow_result(project_root)
     foreign_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
@@ -1391,36 +1092,17 @@ def test_operation_artifact_rejects_a_record_from_another_chain(
         session_id="other-session",
         chain_id="chain-b",
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-foreign-operation-artifact",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": foreign_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _chain_read(orchestrator, "call-foreign-operation-artifact", "inspect_operation_artifact",
+                         operation_record_id=foreign_record_id, artifact_id=artifact_id)
 
     assert result.ok is False
     assert result.error == "ToolVisibleError"
     assert "OPERATION_RESULT_NOT_IN_SCOPE" in result.error_details[0]["message"]
 
 
-def test_operation_artifact_refuses_an_unregistered_figure_payload(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_operation_artifact_refuses_an_unregistered_figure_payload(tmp_path, project_root) -> None:
     operation_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
         artifact_id="plot-packet",
@@ -1430,25 +1112,10 @@ def test_operation_artifact_refuses_an_unregistered_figure_payload(
             "rendered_path": "artifacts/figures/plot.png",
         },
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-unregistered-figure",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _chain_read(orchestrator, "call-unregistered-figure", "inspect_operation_artifact",
+                         operation_record_id=operation_record_id, artifact_id=artifact_id)
 
     assert result.ok is True
     evidence = result.output["artifact_evidence"]
@@ -1462,11 +1129,9 @@ def test_operation_artifact_refuses_an_unregistered_figure_payload(
 
 @pytest.mark.parametrize("artifact_type", ["statistical_test", "post_estimation"])
 def test_operation_artifact_projects_declared_model_post_estimation_results(
-    tmp_path: Path,
+    tmp_path, project_root,
     artifact_type: str,
 ) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     operation_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
         artifact_id=f"declared_{artifact_type}",
@@ -1480,25 +1145,10 @@ def test_operation_artifact_projects_declared_model_post_estimation_results(
             }
         },
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-declared-post-estimation",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _chain_read(orchestrator, "call-declared-post-estimation", "inspect_operation_artifact",
+                         operation_record_id=operation_record_id, artifact_id=artifact_id)
 
     assert result.ok is True
     evidence = result.output["artifact_evidence"]
@@ -1512,11 +1162,7 @@ def test_operation_artifact_projects_declared_model_post_estimation_results(
     assert "raw_rows" not in json.dumps(evidence["result"])
 
 
-def test_operation_artifact_enforces_a_total_public_result_budget(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_operation_artifact_enforces_a_total_public_result_budget(tmp_path, project_root) -> None:
     operation_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
         artifact_payload={
@@ -1528,25 +1174,10 @@ def test_operation_artifact_enforces_a_total_public_result_budget(
             }
         },
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-large-public-result",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _chain_read(orchestrator, "call-large-public-result", "inspect_operation_artifact",
+                         operation_record_id=operation_record_id, artifact_id=artifact_id)
 
     assert result.ok is True
     public_result = result.output["artifact_evidence"]["result"]
@@ -1554,11 +1185,7 @@ def test_operation_artifact_enforces_a_total_public_result_budget(
     assert public_result["variables"]["_omitted_item_count"] > 0
 
 
-def test_operation_artifact_reserves_its_omission_marker(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_operation_artifact_reserves_its_omission_marker(tmp_path, project_root) -> None:
     operation_record_id, artifact_id = _write_completed_workflow_result(
         project_root,
         artifact_payload={
@@ -1568,38 +1195,19 @@ def test_operation_artifact_reserves_its_omission_marker(
             }
         },
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-reserved-omission-marker",
-                "tool_id": "inspect_operation_artifact",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_record_id": operation_record_id,
-                    "artifact_id": artifact_id,
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _chain_read(orchestrator, "call-reserved-omission-marker", "inspect_operation_artifact",
+                         operation_record_id=operation_record_id, artifact_id=artifact_id)
 
     public_result = result.output["artifact_evidence"]["result"]
     assert "_omitted_item_count" not in public_result
     assert public_result["variables"]["outcome"]["mean"] == 2.5
 
 
-def test_agent_uses_completed_operation_evidence_before_answering(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_agent_uses_completed_operation_evidence_before_answering(tmp_path, project_root) -> None:
     _write_completed_workflow_result(project_root)
-    provider = _load_provider_type()(project_root)
+    provider = ContextProvider(project_root)
     adapter = CompletedResultAnswerAdapter()
     orchestrator = _make_orchestrator(
         tmp_path,
@@ -1623,13 +1231,8 @@ def test_agent_uses_completed_operation_evidence_before_answering(
     assert len(adapter.requests) == 3
 
 
-def test_managed_chain_context_tool_rejects_a_forged_active_head(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+def test_managed_chain_context_tool_rejects_a_forged_active_head(tmp_path, project_root) -> None:
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     ChainStore(project_root / "workbench").create_root(
         chain_id="chain-a",
         run_family_id="legacy-family:run-b",
@@ -1637,21 +1240,10 @@ def test_managed_chain_context_tool_rejects_a_forged_active_head(
         agent_session_id="chain-session",
     )
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-forged-head",
-                "tool_id": "inspect_node_context",
-                "arguments": {
-                    "request_id": "inspect-forged-head",
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(orchestrator.tool_registry("chain-a"), "call-forged-head", "inspect_node_context", {
+        "request_id": "inspect-forged-head",
+        **_ols_address(),
+    })
 
     assert result.ok is False
     # Still refused; the refusal now names this conversation's own head.
@@ -1660,28 +1252,14 @@ def test_managed_chain_context_tool_rejects_a_forged_active_head(
     assert message.startswith("ACTIVE_HEAD_MISMATCH") and "current head run-b" in message
 
 
-def test_invalid_node_probe_returns_one_visible_error_with_valid_targets(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+def test_invalid_node_probe_returns_one_visible_error_with_valid_targets(tmp_path, project_root) -> None:
+    provider, orchestrator = _chain_context(tmp_path, project_root)
 
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-invalid-node",
-                "tool_id": "inspect_node_context",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:does-not-exist",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    result = _context_call(orchestrator.tool_registry("chain-a"), "call-invalid-node", "inspect_node_context", {
+        "owner_run_id": "run-a",
+        "op_node_id": "model:does-not-exist",
+        "active_head_run_id": "run-a",
+    })
 
     assert result.ok is False
     assert result.error == "ToolVisibleError"
@@ -1690,11 +1268,7 @@ def test_invalid_node_probe_returns_one_visible_error_with_valid_targets(
     assert "model:ols_1" in message
 
 
-def test_result_summary_bounds_coefficient_rows_and_preserves_artifact_ref(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_result_summary_bounds_coefficient_rows_and_preserves_artifact_ref(tmp_path, project_root) -> None:
     summary_path = project_root / "runs" / "run-a" / "diagnostic_summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     summary["coefficients_summary"] = {
@@ -1714,23 +1288,9 @@ def test_result_summary_bounds_coefficient_rows_and_preserves_artifact_ref(
             for index in range(10)
         ],
     }
-    summary_path.write_text(json.dumps(summary), encoding="utf-8")
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-result-summary-bounded",
-                "tool_id": "inspect_result_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    write_fixture(summary_path, summary)
+    provider, orchestrator = _chain_context(tmp_path, project_root)
+    result = _chain_read(orchestrator, "call-result-summary-bounded", "inspect_result_summary")
 
     assert result.ok is True
     summary_output = result.output["result_summary"]
@@ -1746,63 +1306,44 @@ def test_result_summary_bounds_coefficient_rows_and_preserves_artifact_ref(
     assert "coefficient_rows" in result.output["omitted_sections"]
 
 
-def test_global_coefficient_inspector_returns_requested_persisted_intervals(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_global_coefficient_inspector_returns_requested_persisted_intervals(project_root) -> None:
     result_path = project_root / "runs" / "run-a" / "model_results" / "ols_1.json"
-    result_path.write_text(
-        json.dumps(
-            {
-                "model_id": "ols_1",
-                "model_type": "ols_robust",
-                "nobs": 100,
-                "r_squared": 0.42,
-                "r_squared_adj": 0.41,
-                "df_model": 2,
-                "df_resid": 97,
-                "y_column": "outcome",
-                "x_columns": ["share", "control"],
-                "entity_col": "firm_id",
-                "time_col": "year",
-                "covariance": "robust",
-                "covariance_estimator": "HC1",
-                "covariance_evidence": {
-                    "confidence_level": 0.95,
-                    "confidence_interval_method": "normal_z",
-                },
-                "coefficients": {
-                    "share": {
-                        "estimate": 1.2,
-                        "std_error": 0.3,
-                        "p_value": 0.001,
-                        "ci_lower": 0.61,
-                        "ci_upper": 1.79,
-                        "source_id": "model_results.ols_1.coefficients.share",
-                    },
-                    "control": {"estimate": 0.4},
-                },
-                "raw_rows": [{"outcome": 99}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    provider = _load_provider_type()(project_root)
-    registry = ToolRegistry()
-    for definition in provider.global_tool_definitions(session_id="main-session"):
-        registry.register(definition)
-
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-coefficients",
-                "tool_id": "inspect_project_model_coefficients",
-                "arguments": {"run_ids": ["run-a"], "terms": ["share"]},
+    write_fixture(result_path, {
+        "model_id": "ols_1",
+        "model_type": "ols_robust",
+        "nobs": 100,
+        "r_squared": 0.42,
+        "r_squared_adj": 0.41,
+        "df_model": 2,
+        "df_resid": 97,
+        "y_column": "outcome",
+        "x_columns": ["share", "control"],
+        "entity_col": "firm_id",
+        "time_col": "year",
+        "covariance": "robust",
+        "covariance_estimator": "HC1",
+        "covariance_evidence": {
+            "confidence_level": 0.95,
+            "confidence_interval_method": "normal_z",
+        },
+        "coefficients": {
+            "share": {
+                "estimate": 1.2,
+                "std_error": 0.3,
+                "p_value": 0.001,
+                "ci_lower": 0.61,
+                "ci_upper": 1.79,
+                "source_id": "model_results.ols_1.coefficients.share",
             },
-            session_id="main-session",
-        )
-    )
+            "control": {"estimate": 0.4},
+        },
+        "raw_rows": [{"outcome": 99}],
+    })
+    registry = _global_registry(ContextProvider(project_root))
+
+    result = _context_call(
+        registry, "call-global-coefficients", "inspect_project_model_coefficients",
+        {"run_ids": ["run-a"], "terms": ["share"]}, session_id="main-session")
 
     assert result.ok is True
     assert result.output == {
@@ -1858,57 +1399,68 @@ def test_global_coefficient_inspector_returns_requested_persisted_intervals(
     assert "99" not in json.dumps(result.output)
 
 
-def test_global_dataset_schema_inspector_exposes_only_bounded_column_metadata(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_coefficient_reader_takes_sixteen_runs_and_terms_and_names_the_runs_left_for_another_call(project_root) -> None:
+    """Round 27b6209a9: nine reads were refused for naming five runs or five terms. Long lists are taken and
+    paged by whole run; the runs that did not fit are named for the next call, never silently dropped."""
+    terms = [f"x{index}" for index in range(16)]
+    run_ids = [f"run-{letter}" for letter in "abcde"]
+    model = {"model_id": "ols_1", "model_type": "ols", "nobs": 100, "y_column": "y", "x_columns": terms,
+             "coefficients": {term: {"estimate": 0.123456789, "std_error": 0.0123456789, "p_value": 0.0123,
+                                     "ci_lower": 0.1, "ci_upper": 0.2,
+                                     "source_id": f"model_results.ols_1.coefficients.{term}"} for term in terms}}
+    source = project_root / "runs" / "run-a"
+    for run_id in run_ids[1:]:
+        shutil.copytree(source, project_root / "runs" / run_id)
+    for run_id in run_ids:
+        write_fixture(project_root / "runs" / run_id / "model_results" / "ols_1.json", model)
+    registry = _global_registry(ContextProvider(project_root))
+
+    first = _context_call(registry, "call-many", "inspect_project_model_coefficients",
+                          {"run_ids": run_ids, "terms": terms}, session_id="main-session")
+
+    assert first.ok is True, first.error_details
+    shown = [item["run_id"] for item in first.output["models"]]
+    assert shown and shown == run_ids[:len(shown)] and len(shown) < len(run_ids)
+    assert first.output["unread_run_ids"] == run_ids[len(shown):]
+    assert all(len(item["coefficients"]) == 16 for item in first.output["models"])
+    assert "truncated_sections" not in first.output and json.dumps(first.output["unread_run_ids"]) in first.output["next_step"]
+    rest = _context_call(registry, "call-rest", "inspect_project_model_coefficients",
+                         {"run_ids": first.output["unread_run_ids"], "terms": terms}, session_id="main-session")
+    assert rest.ok is True and rest.output["models"][0]["run_id"] == first.output["unread_run_ids"][0]
+
+
+def test_global_dataset_schema_inspector_exposes_only_bounded_column_metadata(project_root) -> None:
     profile_path = project_root / "runs" / "run-a" / "staged" / "data_profile.json"
     profile_path.parent.mkdir()
-    profile_path.write_text(
-        json.dumps(
-            {
-                "row_count": 100,
-                "column_count": 3,
-                "columns": {
-                    "outcome": {
-                        "dtype": "float64",
-                        "missing_rate": 0.0,
-                        "unique_count": 100,
-                        "mean": 999.0,
-                    },
-                    "year": {
-                        "dtype": "int64",
-                        "missing_rate": 0.0,
-                        "unique_count": 6,
-                        "mean": 2007.0,
-                    },
-                    "group": {
-                        "dtype": "object",
-                        "missing_rate": 0.1,
-                        "unique_count": 4,
-                    },
-                },
-                "correlations": {"outcome": {"year": 0.42}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    provider = _load_provider_type()(project_root)
-    registry = ToolRegistry()
-    for definition in provider.global_tool_definitions(session_id="main-session"):
-        registry.register(definition)
-
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-global-dataset-schema",
-                "tool_id": "inspect_project_dataset_schema",
-                "arguments": {"run_id": "run-a"},
+    write_fixture(profile_path, {
+        "row_count": 100,
+        "column_count": 3,
+        "columns": {
+            "outcome": {
+                "dtype": "float64",
+                "missing_rate": 0.0,
+                "unique_count": 100,
+                "mean": 999.0,
             },
-            session_id="main-session",
-        )
-    )
+            "year": {
+                "dtype": "int64",
+                "missing_rate": 0.0,
+                "unique_count": 6,
+                "mean": 2007.0,
+            },
+            "group": {
+                "dtype": "object",
+                "missing_rate": 0.1,
+                "unique_count": 4,
+            },
+        },
+        "correlations": {"outcome": {"year": 0.42}},
+    })
+    registry = _global_registry(ContextProvider(project_root))
+
+    result = _context_call(
+        registry, "call-global-dataset-schema", "inspect_project_dataset_schema",
+        {"run_id": "run-a"}, session_id="main-session")
 
     assert result.ok is True
     assert result.output == {
@@ -1950,12 +1502,8 @@ def test_global_dataset_schema_inspector_exposes_only_bounded_column_metadata(
     assert '"correlations": {' not in json.dumps(result.output)
 
 
-def test_chain_context_exposes_the_same_bounded_exact_coefficient_reader(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
+def test_chain_context_exposes_the_same_bounded_exact_coefficient_reader(project_root) -> None:
+    provider = ContextProvider(project_root)
 
     definitions = provider.tool_definitions(
         chain_id="chain:run-a",
@@ -1967,30 +1515,19 @@ def test_chain_context_exposes_the_same_bounded_exact_coefficient_reader(
     } >= {"inspect_project_model_coefficients"}
 
 
-def test_selected_model_result_summary_keeps_public_fit_and_interval_facts(
-    tmp_path: Path,
-) -> None:
-    from workbench.agent.context_tools import InspectResultSummaryRequest
-
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_selected_model_result_summary_keeps_public_fit_and_interval_facts(project_root) -> None:
     result_path = project_root / "runs" / "run-a" / "model_results" / "ols_1.json"
-    result_path.write_text(
-        json.dumps(
-            {
-                "model_id": "ols_1",
-                "model_type": "ols",
-                "nobs": 100,
-                "r_squared": 0.42,
-                "r_squared_adj": 0.41,
-                "coefficients": {
-                    "share": {"estimate": 1.2, "ci_lower": 0.61, "ci_upper": 1.79},
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    provider = _load_provider_type()(project_root)
+    write_fixture(result_path, {
+        "model_id": "ols_1",
+        "model_type": "ols",
+        "nobs": 100,
+        "r_squared": 0.42,
+        "r_squared_adj": 0.41,
+        "coefficients": {
+            "share": {"estimate": 1.2, "ci_lower": 0.61, "ci_upper": 1.79},
+        },
+    })
+    provider = ContextProvider(project_root)
 
     output = provider.inspect_result_summary(
         InspectResultSummaryRequest(
@@ -2017,23 +1554,21 @@ def test_selected_model_result_summary_keeps_public_fit_and_interval_facts(
 
 
 def test_model_summary_binds_inference_facts_to_the_selected_model_beyond_the_preview(tmp_path: Path) -> None:
-    from workbench.agent.context_tools import InspectResultSummaryRequest
-
     project = tmp_path / "project"
     _write_project_run(project)
     models = project / "runs" / "run-a" / "model_results"
     for model_id in ("a_sibling", "b_sibling"):
-        (models / f"{model_id}.json").write_text(json.dumps({
+        write_fixture(models / f"{model_id}.json", {
             "model_id": model_id, "model_type": "ols", "nobs": 99,
             "survey_design": {"degf": 7},
             "coefficients": {"x1": {"estimate": -9.0}},
-        }))
-        (models / f"checks_{model_id}.json").write_text(json.dumps({
+        })
+        write_fixture(models / f"checks_{model_id}.json", {
             "checks": [{"check_id": "sibling.check", "status": "warn"}],
-        }))
-    (models / "checks_ols_1.json").write_text(json.dumps({
+        })
+    write_fixture(models / "checks_ols_1.json", {
         "checks": [{"check_id": "selected.check", "status": "ok"}],
-    }))
+    })
     summary_path = models.parent / "diagnostic_summary.json"
     summary = json.loads(summary_path.read_text())
     summary["model_identity"]["n_observations"] = 99
@@ -2041,8 +1576,8 @@ def test_model_summary_binds_inference_facts_to_the_selected_model_beyond_the_pr
         "full_table_ref": "model_results/a_sibling.json",
         "rows": [{"variable": "x1", "estimate": -9.0}],
     }
-    summary_path.write_text(json.dumps(summary))
-    provider = _load_provider_type()(project)
+    write_fixture(summary_path, summary)
+    provider = ContextProvider(project)
     request = InspectResultSummaryRequest(
         request_id="summary", owner_run_id="run-a", op_node_id="model:ols_1", active_head_run_id="run-a",
     )
@@ -2067,33 +1602,18 @@ def test_model_summary_binds_inference_facts_to_the_selected_model_beyond_the_pr
     assert unavailable["survey_design"] is None
 
 
-def test_model_figure_evidence_exposes_binned_numeric_facts_not_raw_vectors(
-    tmp_path: Path,
-) -> None:
+def test_model_figure_evidence_exposes_binned_numeric_facts_not_raw_vectors(project_root) -> None:
     """A residual figure needs run-specific evidence without revealing rows."""
 
-    from workbench.agent.context_tools import (
-        InspectArtifactPreviewRequest,
-        InspectProjectModelFigureEvidenceRequest,
-        _bounded_model_figure_numeric_source,
-    )
-
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     run_root = project_root / "runs" / "run-a"
-    (run_root / "model_results" / "ols_1.json").write_text(
-        json.dumps(
-            {
-                "model_id": "ols_1",
-                "model_type": "ols",
-                "nobs": 20,
-                "coefficients": {},
-                "residuals": [float(index - 10) / 10 for index in range(20)],
-                "fitted_values": [float(index) for index in range(20)],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(run_root / "model_results" / "ols_1.json", {
+        "model_id": "ols_1",
+        "model_type": "ols",
+        "nobs": 20,
+        "coefficients": {},
+        "residuals": [float(index - 10) / 10 for index in range(20)],
+        "fitted_values": [float(index) for index in range(20)],
+    })
     index = {
         "artifacts": [
             {
@@ -2105,14 +1625,14 @@ def test_model_figure_evidence_exposes_binned_numeric_facts_not_raw_vectors(
             }
         ]
     }
-    (run_root / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
+    write_fixture(run_root / "artifacts_index.json", index)
     assert _bounded_model_figure_numeric_source(
         run_root,
         node_id="model:ols_1",
         artifact_id="residuals_fitted",
     ) is not None
 
-    output = _load_provider_type()(project_root).inspect_artifact_preview(
+    output = ContextProvider(project_root).inspect_artifact_preview(
         InspectArtifactPreviewRequest(
             request_id="residual-figure",
             owner_run_id="run-a",
@@ -2130,39 +1650,24 @@ def test_model_figure_evidence_exposes_binned_numeric_facts_not_raw_vectors(
     assert '"fitted_values":' not in serialized
 
 
-def test_model_predictor_residual_figure_exposes_binned_numeric_facts_not_rows(
-    tmp_path: Path,
-) -> None:
+def test_model_predictor_residual_figure_exposes_binned_numeric_facts_not_rows(project_root) -> None:
     """A persisted residual-vs-predictor chart is answerable without row access."""
 
-    from workbench.agent.context_tools import (
-        InspectArtifactPreviewRequest,
-        InspectProjectModelFigureEvidenceRequest,
-        _bounded_model_figure_numeric_source,
-    )
-
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     run_root = project_root / "runs" / "run-a"
     processed = run_root / "processed"
     processed.mkdir()
     frame = pd.DataFrame({"exposure": list(range(12)), "outcome": list(range(12))})
     frame.to_parquet(processed / "cleaned_dataset.parquet", index=False)
-    (run_root / "model_results" / "ols_1.json").write_text(
-        json.dumps(
-            {
-                "model_id": "ols_1",
-                "model_type": "ols",
-                "nobs": 12,
-                "x_columns": ["exposure"],
-                "coefficients": {},
-                "analysis_sample": {"row_order": [str(index) for index in range(12)]},
-                "residuals": [float(index - 5) / 4 for index in range(12)],
-                "fitted_values": [float(index) for index in range(12)],
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(run_root / "model_results" / "ols_1.json", {
+        "model_id": "ols_1",
+        "model_type": "ols",
+        "nobs": 12,
+        "x_columns": ["exposure"],
+        "coefficients": {},
+        "analysis_sample": {"row_order": [str(index) for index in range(12)]},
+        "residuals": [float(index - 5) / 4 for index in range(12)],
+        "fitted_values": [float(index) for index in range(12)],
+    })
     index = {
         "artifacts": [
             {
@@ -2181,7 +1686,7 @@ def test_model_predictor_residual_figure_exposes_binned_numeric_facts_not_rows(
             },
         ]
     }
-    (run_root / "artifacts_index.json").write_text(json.dumps(index), encoding="utf-8")
+    write_fixture(run_root / "artifacts_index.json", index)
 
     direct = _bounded_model_figure_numeric_source(
         run_root,
@@ -2194,7 +1699,7 @@ def test_model_predictor_residual_figure_exposes_binned_numeric_facts_not_rows(
     assert direct["plotted_observations"] == 12
     assert direct["bins"]
 
-    output = _load_provider_type()(project_root).inspect_artifact_preview(
+    output = ContextProvider(project_root).inspect_artifact_preview(
         InspectArtifactPreviewRequest(
             request_id="predictor-residual-figure",
             owner_run_id="run-a",
@@ -2213,7 +1718,7 @@ def test_model_predictor_residual_figure_exposes_binned_numeric_facts_not_rows(
     assert '"residuals": [' not in serialized
     assert '"exposure": [' not in serialized
 
-    project_figure = _load_provider_type()(project_root).inspect_project_model_figure_evidence(
+    project_figure = ContextProvider(project_root).inspect_project_model_figure_evidence(
         InspectProjectModelFigureEvidenceRequest(
             figures=({"run_id": "run-a", "artifact_id": "residuals_vs_exposure"},)
         )
@@ -2227,33 +1732,23 @@ def test_model_predictor_residual_figure_exposes_binned_numeric_facts_not_rows(
     }
 
 
-def test_raw_node_preview_exposes_only_registered_statistical_result_facts(
-    tmp_path: Path,
-) -> None:
+def test_raw_node_preview_exposes_only_registered_statistical_result_facts(project_root) -> None:
     """Direct UI results become readable evidence only through declared inputs."""
 
-    from workbench.agent.context_tools import InspectArtifactPreviewRequest
     from workbench.artifacts import sha256_file
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     run_root = project_root / "runs" / "run-a"
     raw_path = run_root / "raw_snapshot" / "source.csv"
     raw_path.parent.mkdir()
     raw_path.write_text("outcome\n1\n2\n3\n4\n", encoding="utf-8")
     summary_path = run_root / "artifacts" / "statistical_exploration" / "summary.json"
     summary_path.parent.mkdir(parents=True)
-    summary_path.write_text(
-        json.dumps(
-            {
-                "result": {
-                    "operation": "summarize",
-                    "variables": {"outcome": {"mean": 2.5, "raw_rows": [{"outcome": 1}]}},
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(summary_path, {
+        "result": {
+            "operation": "summarize",
+            "variables": {"outcome": {"mean": 2.5, "raw_rows": [{"outcome": 1}]}},
+        }
+    })
     graph_store = GraphStore(project_root / "runs")
     graph = graph_store.read("run-a")
     graph_store.write(
@@ -2279,32 +1774,27 @@ def test_raw_node_preview_exposes_only_registered_statistical_result_facts(
     )
     node_index = json.loads((run_root / "node_index.json").read_text(encoding="utf-8"))
     node_index["stage:raw"] = {"node_hash": sha256_file(raw_path)}
-    (run_root / "node_index.json").write_text(json.dumps(node_index), encoding="utf-8")
-    (run_root / "artifacts_index.json").write_text(
-        json.dumps(
+    write_fixture(run_root / "node_index.json", node_index)
+    write_fixture(run_root / "artifacts_index.json", {
+        "artifacts": [
             {
-                "artifacts": [
-                    {
-                        "artifact_id": "source_data",
-                        "artifact_type": "raw_data",
-                        "path": "raw_snapshot/source.csv",
-                        "sha256": sha256_file(raw_path),
-                        "inputs": [],
-                    },
-                    {
-                        "artifact_id": "summary",
-                        "artifact_type": "statistical_exploration",
-                        "path": "artifacts/statistical_exploration/summary.json",
-                        "sha256": sha256_file(summary_path),
-                        "inputs": ["source_data"],
-                    },
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
+                "artifact_id": "source_data",
+                "artifact_type": "raw_data",
+                "path": "raw_snapshot/source.csv",
+                "sha256": sha256_file(raw_path),
+                "inputs": [],
+            },
+            {
+                "artifact_id": "summary",
+                "artifact_type": "statistical_exploration",
+                "path": "artifacts/statistical_exploration/summary.json",
+                "sha256": sha256_file(summary_path),
+                "inputs": ["source_data"],
+            },
+        ]
+    })
 
-    output = _load_provider_type()(project_root).inspect_artifact_preview(
+    output = ContextProvider(project_root).inspect_artifact_preview(
         InspectArtifactPreviewRequest(
             request_id="raw-statistical-result",
             owner_run_id="run-a",
@@ -2319,62 +1809,39 @@ def test_raw_node_preview_exposes_only_registered_statistical_result_facts(
     assert "raw_rows" not in json.dumps(evidence)
 
 
-def test_time_series_summary_reads_only_bounded_public_artifacts(
-    tmp_path: Path,
-) -> None:
-    from tests.agent.test_arma_garch_agent_compare import _artifacts
-
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    run_root = project_root / "runs" / "run-a"
+def _mark_arma_garch(run_root):
     manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
     manifest["model_routing"] = {
         "requested_model_type": "time_series.arma_garch",
         "effective_model_type": "time_series.arma_garch",
     }
-    (run_root / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    write_fixture(run_root / "run_manifest.json", manifest)
+
+
+def test_time_series_summary_reads_only_bounded_public_artifacts(tmp_path, project_root) -> None:
+    from tests.agent.test_arma_garch_agent_compare import _artifacts
+
+    run_root = project_root / "runs" / "run-a"
+    _mark_arma_garch(run_root)
     run_inputs = json.loads((run_root / "run_inputs.json").read_text(encoding="utf-8"))
     run_inputs["form"]["model_type"] = "time_series.arma_garch"
-    (run_root / "run_inputs.json").write_text(json.dumps(run_inputs), encoding="utf-8")
+    write_fixture(run_root / "run_inputs.json", run_inputs)
     artifact_root = run_root / "artifacts" / "time_series"
     artifact_root.mkdir(parents=True)
     for artifact_id, payload in _artifacts().items():
-        (artifact_root / f"{artifact_id}.json").write_text(
-            json.dumps(
-                {
-                    "artifact_id": artifact_id,
-                    "metadata": {
-                        "run_id": "run-a",
-                        "source_run_id": None,
-                        "node_id": "model:ols_1",
-                    },
-                    "payload": payload,
-                }
-            ),
-            encoding="utf-8",
-        )
-
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    before = {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-time-series-summary",
-                "tool_id": "inspect_time_series_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
+        write_fixture(artifact_root / f"{artifact_id}.json", {
+            "artifact_id": artifact_id,
+            "metadata": {
+                "run_id": "run-a",
+                "source_run_id": None,
+                "node_id": "model:ols_1",
             },
-            session_id="chain-session",
-        )
-    )
+            "payload": payload,
+        })
+
+    provider, orchestrator = _chain_context(tmp_path, project_root)
+    before = _project_bytes(project_root)
+    result = _chain_read(orchestrator, "call-time-series-summary", "inspect_time_series_summary")
 
     assert result.ok is True
     summary = result.output["time_series_summary"]
@@ -2386,20 +1853,25 @@ def test_time_series_summary_reads_only_bounded_public_artifacts(
         "observation_count": 120,
     }
     assert "raw_rows" in result.output["omitted_sections"]
-    assert before == {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    assert before == _project_bytes(project_root)
 
 
 def test_time_series_summary_reads_blocked_manifest_and_frozen_run_input(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
     from tests.agent.test_arma_garch_agent_compare import _contract
+    from workbench.contracts.workflow import arma_garch
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+    projections = []
+    build = arma_garch.build_arma_garch_public_result_view
+
+    def record(artifacts):
+        projections.append("ts.analysis_contract" in artifacts)
+        return build(artifacts)
+
+    monkeypatch.setattr(arma_garch, "build_arma_garch_public_result_view", record)
+
+    project_root = _project_run(tmp_path)
     run_root = project_root / "runs" / "run-a"
     run_inputs = json.loads((run_root / "run_inputs.json").read_text(encoding="utf-8"))
     run_inputs["executed_payload"] = {
@@ -2407,7 +1879,7 @@ def test_time_series_summary_reads_blocked_manifest_and_frozen_run_input(
         "model_options": _contract(),
     }
     run_inputs["form"]["model_type"] = "time_series.arma_garch"
-    (run_root / "run_inputs.json").write_text(json.dumps(run_inputs), encoding="utf-8")
+    write_fixture(run_root / "run_inputs.json", run_inputs)
     artifact_root = run_root / "artifacts" / "time_series"
     artifact_root.mkdir(parents=True)
     diagnostic = {
@@ -2423,65 +1895,43 @@ def test_time_series_summary_reads_blocked_manifest_and_frozen_run_input(
             }
         ],
     }
-    (artifact_root / "ts.artifact_manifest.json").write_text(
-        json.dumps(
-            {
-                "artifact_id": "ts.artifact_manifest",
-                "metadata": {"run_id": "run-a", "node_id": "stage:ts-analysis-view"},
-                "payload": {
-                    "status": "blocked",
-                    "terminal_code": diagnostic["code"],
-                    "complete": False,
-                    "diagnostic": diagnostic,
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_fixture(artifact_root / "ts.artifact_manifest.json", {
+        "artifact_id": "ts.artifact_manifest",
+        "metadata": {"run_id": "run-a", "node_id": "stage:ts-analysis-view"},
+        "payload": {
+            "status": "blocked",
+            "terminal_code": diagnostic["code"],
+            "complete": False,
+            "diagnostic": diagnostic,
+        },
+    })
 
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-blocked-time-series-summary",
-                "tool_id": "inspect_time_series_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    provider, orchestrator = _chain_context(tmp_path, project_root)
+    result = _chain_read(orchestrator, "call-blocked-time-series-summary", "inspect_time_series_summary")
 
     assert result.ok is True
     summary = result.output["time_series_summary"]
     assert summary["available"] is True
+    assert projections == [True], "Restore the frozen inputs before building a single public view."
     assert summary["terminal_code"] == "LOG_REQUIRES_POSITIVE_VALUES"
     assert summary["recommended_actions"][0]["changes"] == {
         "model_options": {"transform": "level", "transform_confirmed": True}
     }
 
 
-def test_time_series_summary_projects_a_registered_ets_result_without_raw_series(
-    tmp_path: Path,
-) -> None:
+def test_time_series_summary_projects_a_registered_ets_result_without_raw_series(tmp_path, project_root) -> None:
     """ETS uses its registered model-result artifact, never an OLS fallback."""
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     run_root = project_root / "runs" / "run-a"
     manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
     manifest["model_routing"] = {
         "requested_model_type": "time_series.ets",
         "effective_model_type": "time_series.ets",
     }
-    (run_root / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    write_fixture(run_root / "run_manifest.json", manifest)
     run_inputs = json.loads((run_root / "run_inputs.json").read_text(encoding="utf-8"))
     run_inputs["form"]["model_type"] = "time_series.ets"
-    (run_root / "run_inputs.json").write_text(json.dumps(run_inputs), encoding="utf-8")
+    write_fixture(run_root / "run_inputs.json", run_inputs)
     payload = {
         "result": {
             "contract_version": "1.1",
@@ -2515,38 +1965,19 @@ def test_time_series_summary_projects_a_registered_ets_result_without_raw_series
     artifact_path = run_root / "model_results" / "ets_1.json"
     encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
     artifact_path.write_bytes(encoded)
-    (run_root / "artifacts_index.json").write_text(
-        json.dumps(
+    write_fixture(run_root / "artifacts_index.json", {
+        "artifacts": [
             {
-                "artifacts": [
-                    {
-                        "artifact_id": "ets_1",
-                        "artifact_type": "model_result",
-                        "path": "model_results/ets_1.json",
-                        "sha256": hashlib.sha256(encoded).hexdigest(),
-                    }
-                ]
+                "artifact_id": "ets_1",
+                "artifact_type": "model_result",
+                "path": "model_results/ets_1.json",
+                "sha256": hashlib.sha256(encoded).hexdigest(),
             }
-        ),
-        encoding="utf-8",
-    )
+        ]
+    })
 
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-ets-summary",
-                "tool_id": "inspect_time_series_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    provider, orchestrator = _chain_context(tmp_path, project_root)
+    result = _chain_read(orchestrator, "call-ets-summary", "inspect_time_series_summary")
 
     assert result.ok is True
     summary = result.output["time_series_summary"]
@@ -2594,21 +2025,16 @@ def test_time_series_summary_projects_a_registered_ets_result_without_raw_series
     payload["result"] = {"model_type": "time_series.ets"}
     corrupted = json.dumps(payload, sort_keys=True).encode("utf-8")
     artifact_path.write_bytes(corrupted)
-    (run_root / "artifacts_index.json").write_text(
-        json.dumps(
+    write_fixture(run_root / "artifacts_index.json", {
+        "artifacts": [
             {
-                "artifacts": [
-                    {
-                        "artifact_id": "ets_1",
-                        "artifact_type": "model_result",
-                        "path": "model_results/ets_1.json",
-                        "sha256": hashlib.sha256(corrupted).hexdigest(),
-                    }
-                ]
+                "artifact_id": "ets_1",
+                "artifact_type": "model_result",
+                "path": "model_results/ets_1.json",
+                "sha256": hashlib.sha256(corrupted).hexdigest(),
             }
-        ),
-        encoding="utf-8",
-    )
+        ]
+    })
     malformed = provider.inspect_time_series_summary(
         InspectTimeSeriesSummaryRequest(
             request_id="malformed-ets-summary",
@@ -2622,21 +2048,16 @@ def test_time_series_summary_projects_a_registered_ets_result_without_raw_series
         "reason_code": "ETS_PUBLIC_RESULT_MALFORMED",
     }
 
-    (run_root / "artifacts_index.json").write_text(
-        json.dumps(
+    write_fixture(run_root / "artifacts_index.json", {
+        "artifacts": [
             {
-                "artifacts": [
-                    {
-                        "artifact_id": "ets_1",
-                        "artifact_type": "model_result",
-                        "path": "model_results/ets_1.json",
-                        "sha256": "0" * 64,
-                    }
-                ]
+                "artifact_id": "ets_1",
+                "artifact_type": "model_result",
+                "path": "model_results/ets_1.json",
+                "sha256": "0" * 64,
             }
-        ),
-        encoding="utf-8",
-    )
+        ]
+    })
     tampered = provider.inspect_time_series_summary(
         InspectTimeSeriesSummaryRequest(
             request_id="tampered-ets-summary",
@@ -2651,23 +2072,19 @@ def test_time_series_summary_projects_a_registered_ets_result_without_raw_series
     }
 
 
-def test_time_series_summary_rejects_manifest_and_input_model_conflict(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_time_series_summary_rejects_manifest_and_input_model_conflict(project_root) -> None:
     run_root = project_root / "runs" / "run-a"
     manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
     manifest["model_routing"] = {
         "requested_model_type": "time_series.ets",
         "effective_model_type": "time_series.ets",
     }
-    (run_root / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    write_fixture(run_root / "run_manifest.json", manifest)
     run_inputs = json.loads((run_root / "run_inputs.json").read_text(encoding="utf-8"))
     run_inputs["form"]["model_type"] = "time_series.arma_garch"
-    (run_root / "run_inputs.json").write_text(json.dumps(run_inputs), encoding="utf-8")
+    write_fixture(run_root / "run_inputs.json", run_inputs)
 
-    provider = _load_provider_type()(project_root)
+    provider = ContextProvider(project_root)
     result = provider.inspect_time_series_summary(
         InspectTimeSeriesSummaryRequest(
             request_id="conflicting-time-series-summary",
@@ -2683,35 +2100,15 @@ def test_time_series_summary_rejects_manifest_and_input_model_conflict(
     }
 
 
-def test_operation_contract_rejects_unregistered_operation_without_writes(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
+def test_operation_contract_rejects_unregistered_operation_without_writes(tmp_path, project_root) -> None:
+    provider, orchestrator = _chain_context(tmp_path, project_root)
     registry = orchestrator.tool_registry("chain-a")
 
-    before = {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_call_id": "call-contract-unknown",
-                "tool_id": "inspect_operation_contract",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                    "operation_id": "graph.unknown",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    before = _project_bytes(project_root)
+    result = _context_call(registry, "call-contract-unknown", "inspect_operation_contract", {
+        **_ols_address(),
+        "operation_id": "graph.unknown",
+    })
 
     assert result.ok is False
     # The operation_id schema now enumerates registered operations (live smoke
@@ -2727,69 +2124,29 @@ def test_operation_contract_rejects_unregistered_operation_without_writes(
     assert detail["constraint"] == "enum"
     assert "data.columns.cast" in detail["message"]
     assert "error_details" in result.to_payload()
-    assert before == {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    assert before == _project_bytes(project_root)
 
 
-def test_diagnostics_preserves_malformed_summary_as_read_only_preview_state(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_diagnostics_preserves_malformed_summary_as_read_only_preview_state(tmp_path, project_root) -> None:
     (project_root / "runs" / "run-a" / "diagnostic_summary.json").write_text(
         "not json",
         encoding="utf-8",
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-diagnostics-malformed",
-                "tool_id": "inspect_diagnostics",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    provider, orchestrator = _chain_context(tmp_path, project_root)
+    result = _chain_read(orchestrator, "call-diagnostics-malformed", "inspect_diagnostics")
 
     assert result.ok is True
     assert result.output["diagnostics"]["preview_status"] == "malformed"
     assert result.output["diagnostics"]["trust_label"] == "contract_unavailable"
 
 
-def test_result_summary_preserves_malformed_summary_state_without_raw_results(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_result_summary_preserves_malformed_summary_state_without_raw_results(tmp_path, project_root) -> None:
     (project_root / "runs" / "run-a" / "diagnostic_summary.json").write_text(
         "not json",
         encoding="utf-8",
     )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-result-summary-malformed",
-                "tool_id": "inspect_result_summary",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+    provider, orchestrator = _chain_context(tmp_path, project_root)
+    result = _chain_read(orchestrator, "call-result-summary-malformed", "inspect_result_summary")
 
     assert result.ok is True
     summary = result.output["result_summary"]
@@ -2799,36 +2156,41 @@ def test_result_summary_preserves_malformed_summary_state_without_raw_results(
     assert result.output["omitted_sections"] == ["raw_model_results"]
 
 
-def test_artifact_preview_reports_running_lifecycle_without_writes(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
-    (project_root / "runs" / "run-a" / "run_manifest.json").write_text(
-        json.dumps({"status": "running"}),
-        encoding="utf-8",
-    )
-    provider = _load_provider_type()(project_root)
-    orchestrator = _make_orchestrator(tmp_path, context_provider=provider)
-    before = {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
-    result = asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {
-                "tool_call_id": "call-artifact-preview-running",
-                "tool_id": "inspect_artifact_preview",
-                "arguments": {
-                    "owner_run_id": "run-a",
-                    "op_node_id": "model:ols_1",
-                    "active_head_run_id": "run-a",
-                },
-            },
-            session_id="chain-session",
-        )
-    )
+@pytest.mark.parametrize("status,expected", [("running", "pending"), ("queued", "pending"),
+                                              ("PERSISTENCE_INCOMPLETE", "lifecycle_unavailable"),
+                                              ("completed", "complete")])
+def test_result_readers_wait_for_publication_and_reuse_one_summary(tmp_path, monkeypatch, status, expected):
+    project = _project_run(tmp_path)
+    run = project / "runs" / "run-a"
+    write_fixture(run / "run_manifest.json", {"status": status})
+    reads = []
+    read = Path.read_text
+
+    def tracked(path, *args, **kwargs):
+        if path.name == "diagnostic_summary.json" or path.parent.name == "model_results":
+            reads.append(path.name)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", tracked)
+    provider = ContextProvider(project)
+    request = dict(request_id="summary", owner_run_id="run-a", op_node_id="model:ols_1", active_head_run_id="run-a")
+    summary = provider.inspect_result_summary(InspectResultSummaryRequest(**request))["result_summary"]
+    if status == "completed":
+        assert reads.count("diagnostic_summary.json") == 1 and summary["persisted_models"]
+        return
+    from workbench.agent.context_tools import InspectDiagnosticsRequest
+    diagnostic = provider.inspect_diagnostics(InspectDiagnosticsRequest(**request))["diagnostics"]
+    artifact = provider.inspect_artifact_preview(InspectArtifactPreviewRequest(**request))["artifact_preview"]
+    assert summary["summary_status"] == diagnostic["preview_status"] == artifact["preview_status"] == expected
+    assert not summary["persisted_models"] and not diagnostic.get("persisted_diagnostics")
+    assert not artifact["figure_evidence"] and not artifact["public_result_evidence"] and not reads
+
+
+def test_artifact_preview_reports_running_lifecycle_without_writes(tmp_path, project_root) -> None:
+    write_fixture(project_root / "runs" / "run-a" / "run_manifest.json", {"status": "running"})
+    provider, orchestrator = _chain_context(tmp_path, project_root)
+    before = _project_bytes(project_root)
+    result = _chain_read(orchestrator, "call-artifact-preview-running", "inspect_artifact_preview")
 
     assert result.ok is True
     artifact_preview = result.output["artifact_preview"]
@@ -2841,18 +2203,12 @@ def test_artifact_preview_reports_running_lifecycle_without_writes(
         "raw_rows",
         "image_pixels",
     ]
-    assert before == {
-        path.relative_to(project_root): path.read_bytes()
-        for path in project_root.rglob("*")
-        if path.is_file()
-    }
+    assert before == _project_bytes(project_root)
 
 
-def _inspect_contract(project_root: Path, provider_type) -> dict:
+def _inspect_contract(project_root: Path) -> dict:
     from workbench.agent.context_tools import InspectOperationContractRequest
-    from workbench.agent.operations import OperationRegistry
-
-    return provider_type(project_root).inspect_operation_contract(
+    return ContextProvider(project_root).inspect_operation_contract(
         InspectOperationContractRequest(
             request_id="r1",
             owner_run_id="run-a",
@@ -2864,7 +2220,7 @@ def _inspect_contract(project_root: Path, provider_type) -> dict:
     )
 
 
-def test_arma_garch_contract_publishes_its_option_vocabulary(tmp_path: Path) -> None:
+def test_arma_garch_contract_publishes_its_option_vocabulary(project_root) -> None:
     """The pack's editable schema is one opaque `model_options` JSON control.
 
     Without a vocabulary the Agent has to guess field names, closed value sets,
@@ -2872,17 +2228,10 @@ def test_arma_garch_contract_publishes_its_option_vocabulary(tmp_path: Path) -> 
     is what makes a natural-language request into a legal typed patch.
     """
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     run_root = project_root / "runs" / "run-a"
-    manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
-    manifest["model_routing"] = {
-        "requested_model_type": "time_series.arma_garch",
-        "effective_model_type": "time_series.arma_garch",
-    }
-    (run_root / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    _mark_arma_garch(run_root)
 
-    contract = _inspect_contract(project_root, _load_provider_type())["contract"]
+    contract = _inspect_contract(project_root)["contract"]
 
     assert contract["op_type"] == "time_series.arma_garch"
     vocabulary = contract["option_vocabulary"]
@@ -2891,13 +2240,11 @@ def test_arma_garch_contract_publishes_its_option_vocabulary(tmp_path: Path) -> 
     assert vocabulary["cross_field_rules"]
 
 
-def test_ols_contract_publishes_its_bounded_option_vocabulary(tmp_path: Path) -> None:
+def test_ols_contract_publishes_its_bounded_option_vocabulary(project_root) -> None:
     # OLS now owns a small Agent envelope; publishing it prevents the Agent
     # from guessing the nested covariance field or its closed value set.
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
 
-    contract = _inspect_contract(project_root, _load_provider_type())["contract"]
+    contract = _inspect_contract(project_root)["contract"]
 
     assert contract["op_type"] == "ols"
     vocabulary = contract["option_vocabulary"]
@@ -2912,9 +2259,7 @@ def test_ols_contract_publishes_its_bounded_option_vocabulary(tmp_path: Path) ->
     assert {"time_order", "hac_lags"} <= set(vocabulary["fields"])
 
 
-def test_the_arma_garch_contract_payload_fits_the_tool_output_budget(
-    tmp_path: Path,
-) -> None:
+def test_the_arma_garch_contract_payload_fits_the_tool_output_budget(project_root) -> None:
     """Found by a live DeepSeek turn, not by the deterministic suite.
 
     The vocabulary made `inspect_operation_contract` exceed the tool's output
@@ -2925,24 +2270,15 @@ def test_the_arma_garch_contract_payload_fits_the_tool_output_budget(
     it has to fit in the response the model actually receives.
     """
 
-    from workbench.agent.operations import OperationRegistry
-
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     run_root = project_root / "runs" / "run-a"
-    manifest = json.loads((run_root / "run_manifest.json").read_text(encoding="utf-8"))
-    manifest["model_routing"] = {
-        "requested_model_type": "time_series.arma_garch",
-        "effective_model_type": "time_series.arma_garch",
-    }
-    (run_root / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    _mark_arma_garch(run_root)
 
-    payload = _inspect_contract(project_root, _load_provider_type())
+    payload = _inspect_contract(project_root)
     serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
     budget = next(
         definition.max_output_budget
-        for definition in _load_provider_type()(project_root).tool_definitions(
+        for definition in ContextProvider(project_root).tool_definitions(
             chain_id="chain-a",
             session_id="chain-session",
             operation_registry=OperationRegistry(),
@@ -2957,27 +2293,21 @@ def test_the_arma_garch_contract_payload_fits_the_tool_output_budget(
 
 
 def _inspect_artifact(orchestrator, **arguments):
-    return asyncio.run(
-        orchestrator.tool_registry("chain-a").execute(
-            {"tool_call_id": "call-artifact", "tool_id": "inspect_operation_artifact", "arguments": arguments},
-            session_id="chain-session",
-        )
-    )
+    return _context_call(
+        orchestrator.tool_registry("chain-a"), "call-artifact", "inspect_operation_artifact", arguments)
 
 
-def test_operation_artifact_accepts_the_workflow_id_of_its_own_record(tmp_path: Path) -> None:
+def test_operation_artifact_accepts_the_workflow_id_of_its_own_record(tmp_path, project_root) -> None:
     """v1.9.1 smoke: the Agent named the workflow id the result showed, not the record id."""
 
     from workbench.agent.context_tools_support.workflow_results import _record_ids
     from workbench.agent.operations import OperationRecordStore
 
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     record_id, artifact_id = _write_completed_workflow_result(project_root)
     record = next(r for r in OperationRecordStore(project_root / "workbench", create=False).list_records()
                   if r.record_id == record_id)
     (workflow_id,) = _record_ids(record) - {record_id}
-    orchestrator = _make_orchestrator(tmp_path, context_provider=_load_provider_type()(project_root))
+    _, orchestrator = _chain_context(tmp_path, project_root)
 
     result = _inspect_artifact(orchestrator, owner_run_id="run-a", op_node_id="model:ols_1",
                                active_head_run_id="run-a", operation_record_id=workflow_id, artifact_id=artifact_id)
@@ -2986,38 +2316,103 @@ def test_operation_artifact_accepts_the_workflow_id_of_its_own_record(tmp_path: 
     assert result.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == record_id
 
 
-def test_operation_artifact_out_of_scope_names_where_its_own_record_ran(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+@pytest.mark.parametrize("scope", ["owned", "other-chain", "other-session", "inactive", "absent", "wrong-id"])
+@pytest.mark.parametrize("status", ["completed", "running", "failed"])
+def test_exact_receipt_across_project_selections(project_root, scope, status, monkeypatch):
+    from workbench.agent.context_tools_support.workflow_results import _record_ids
+    from tests.test_v192_main_session_active_chain import _node
+    from workbench.http.agent_session_routes import _refresh_focus
+
+    orch = _make_orchestrator(project_root, context_provider=ContextProvider(project_root))
+    repo, session = orch.repository, "main-session"
+    chains = ChainStore(repo.root)
+    _write_project_run(project_root, run_id="run-b")
+    for run in ("run-a", "run-b"):
+        _refresh_focus(repo, session, _node(run))
+        if run == "run-a" and scope == "absent":
+            continue
+        owner = "foreign" if run == "run-a" and scope == "other-chain" else session
+        chains.create_root(chain_id="chain-" + run, run_family_id="family", active_head_run_id=run, agent_session_id=owner)
+    if scope == "inactive":
+        chains._update("chain-run-a", status="archived")
+    if scope == "wrong-id":
+        chains._update("chain-run-a", chain_id="chain-run-b")
+    key, item = _write_completed_workflow_result(project_root, chain_id="chain-run-a",
+        session_id="foreign" if scope == "other-session" else session, status=status)
+    if status == "running":
+        _refresh_focus(repo, session, _node("run-a"))
+    orch.register_main(session, AgentCore(repo, orch.events, IdleAdapter(), session_id=session))
+    registry = orch.tool_registry("project")
+
+    def read(record, **target):
+        return _context_call(registry, "lookup", "inspect_operation_artifact",
+                             {"operation_record_id": record, "artifact_id": item, **target}, session_id=session)
+
+    alias, = _record_ids(OperationRecordStore(repo.root).get(key)) - {key}
+    legacy = read(alias)
+    assert not legacy.ok
+    if status != "running" or scope != "owned":
+        assert "OPERATION_RESULT_NOT_IN_SCOPE" in str(legacy.error_details), "aliases stay on the selected chain"
+    if scope == "wrong-id":
+        assert legacy.error_details[0]["decide"] == "Check the saved chain identities before retrying."
+    result = read(key)
+    if status != "completed":
+        targeted = read(key, run_id="run-a", node_id="model:ols_1")
+        assert not targeted.ok and not result.ok
+        if scope == "owned":
+            hint = "processing failed" if status == "failed" else "Do not automatically rerun"
+            assert hint in str(targeted.error_details)
+            if status == "running":
+                assert hint in str(result.error_details)
+            else:
+                assert "OPERATION_RESULT_NOT_IN_SCOPE" in str(result.error_details)
+        else:
+            assert "OPERATION_RESULT_NOT_IN_SCOPE" in str(targeted.error_details)
+        return
+    if scope == "owned":
+        assert result.ok, result.error_details
+
+        def no_scan(*args):
+            pytest.fail("look up the exact receipt without enumerating project chains or operation history")
+
+        monkeypatch.setattr(ChainStore, "list_records", no_scan)
+        monkeypatch.setattr(OperationRecordStore, "list_records", no_scan)
+        assert read(key).output == result.output
+        assert result.output["run_id"] == result.output["owner_run_id"] == "run-a"
+        assert result.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == key
+    else:
+        assert not result.ok and "OPERATION_RESULT_NOT_IN_SCOPE" in str(result.error_details)
+        assert "run-a" not in str(result.error_details)
+
+
+def test_operation_artifact_of_this_conversation_is_read_where_it_ran(tmp_path, project_root) -> None:
     _write_project_run(project_root, run_id="run-b")
     record_id, artifact_id = _write_completed_workflow_result(project_root)
     foreign_id, _ = _write_completed_workflow_result(project_root, proposal_id="proposal-foreign",
                                                      session_id="other-session", chain_id="chain-b")
-    orchestrator = _make_orchestrator(tmp_path, context_provider=_load_provider_type()(project_root))
+    _, orchestrator = _chain_context(tmp_path, project_root)
 
     own = _inspect_artifact(orchestrator, owner_run_id="run-b", op_node_id="model:ols_1",
                             active_head_run_id="run-b", operation_record_id=record_id, artifact_id=artifact_id)
     foreign = _inspect_artifact(orchestrator, owner_run_id="run-b", op_node_id="model:ols_1",
                                 active_head_run_id="run-b", operation_record_id=foreign_id, artifact_id=artifact_id)
 
-    message = own.error_details[0]["message"]
-    assert own.ok is False and "OPERATION_RESULT_NOT_IN_SCOPE" in message
-    assert "owner_run_id run-a, op_node_id model:ols_1" in message
+    assert own.ok is True
+    assert own.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == record_id
+    assert own.output["owner_run_id"] == "run-a"
     # Another conversation's record stays unnamed.
     assert foreign.ok is False and "run-a" not in foreign.error_details[0]["message"]
 
 
-def test_operation_artifact_says_a_report_file_is_not_a_json_result(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
+def test_operation_artifact_says_a_report_file_is_not_a_json_result(tmp_path, project_root) -> None:
     record_id, _ = _write_completed_workflow_result(project_root, artifact_id="workflow_report_html")
     run_root = project_root / "runs" / "run-a"
     index = json.loads((run_root / "artifacts_index.json").read_text())
     index["artifacts"][0].update({"artifact_type": "report", "path": "reports/workflow.html"})
-    (run_root / "artifacts_index.json").write_text(json.dumps(index))
+    write_fixture(run_root / "artifacts_index.json", index)
     (run_root / "reports").mkdir()
     (run_root / "reports" / "workflow.html").write_text("<html></html>")
-    orchestrator = _make_orchestrator(tmp_path, context_provider=_load_provider_type()(project_root))
+    _, orchestrator = _chain_context(tmp_path, project_root)
 
     result = _inspect_artifact(orchestrator, owner_run_id="run-a", op_node_id="model:ols_1",
                                active_head_run_id="run-a", operation_record_id=record_id,
@@ -3027,28 +2422,330 @@ def test_operation_artifact_says_a_report_file_is_not_a_json_result(tmp_path: Pa
     assert "is a .html file" in result.error_details[0]["message"]
 
 
-def test_project_conversations_read_nodes_named_by_forest_key(tmp_path: Path) -> None:
+def test_operation_artifact_that_is_a_produced_table_points_to_its_rows(tmp_path, project_root) -> None:
+    """Replay of 22ee4cf2 (qrdata 381): an aggregate's table was read as an artifact and refused as a report."""
+    import dataclasses
+
+    record_id, _ = _write_completed_workflow_result(project_root, artifact_id="aggregate_sha256:abc")
+    run_root = project_root / "runs" / "run-a"
+    table = "derived/data_operations/aggregate/sha256:abc/data.csv"
+    index = json.loads((run_root / "artifacts_index.json").read_text())
+    index["artifacts"][0].update({"artifact_type": "derived_data", "path": table})
+    write_fixture(run_root / "artifacts_index.json", index)
+    (run_root / table).parent.mkdir(parents=True)
+    (run_root / table).write_text("g,n\na,1\n")
+    store = GraphStore(project_root / "runs")
+    graph = store.read("run-a")
+    node = dataclasses.replace(graph.nodes["model:ols_1"], id="data-aggregate:sha256:abc", kind=NodeKind.DATASET_STAGE,
+                               payload_ref=table)
+    store.write(dataclasses.replace(graph, nodes={**graph.nodes, node.id: node}))
+    _, orchestrator = _chain_context(tmp_path, project_root)
+
+    result = _inspect_artifact(orchestrator, owner_run_id="run-a", op_node_id="model:ols_1",
+                               active_head_run_id="run-a", operation_record_id=record_id,
+                               artifact_id="aggregate_sha256:abc")
+
+    assert result.ok is False
+    message = result.error_details[0]["message"]
+    assert message.startswith("OPERATION_ARTIFACT_IS_A_TABLE") and '"data-aggregate:sha256:abc"' in message
+
+
+def test_project_conversations_read_nodes_named_by_forest_key(tmp_path, project_root) -> None:
     """A whole-project conversation has no Chain record, and its context names nodes as
     `<node hash>::<node id>` (live UI check, 2026-11-02: both reads failed as a bare ValueError)."""
-    project_root = tmp_path / "project"
-    _write_project_run(project_root)
     chain_id = f"project:{project_root}"
     repository = JsonlSessionRepository(tmp_path / "workbench")
     repository.create_session("main-session", chain_id="project", role="main")
     repository.create_session("project-session", chain_id=chain_id, role="chain")
     events = AgentEventStream(tmp_path / "workbench")
     orchestrator = WorkbenchOrchestrator(repository, events, main_session_id="main-session",
-                                         context_provider=_load_provider_type()(project_root))
+                                         context_provider=ContextProvider(project_root))
     orchestrator.register_chain(chain_id, "project-session",
                                 AgentCore(repository, events, IdleAdapter(), session_id="project-session"))
     registry = orchestrator.tool_registry(chain_id)
 
     def read(node_id: str):
-        return asyncio.run(registry.execute(
-            {"tool_call_id": "call", "tool_id": "inspect_node_context",
-             "arguments": {"owner_run_id": "run-a", "op_node_id": node_id, "active_head_run_id": "run-a"}},
-            session_id="project-session"))
+        return _context_call(
+            registry, "call", "inspect_node_context",
+            {"owner_run_id": "run-a", "op_node_id": node_id, "active_head_run_id": "run-a"}, session_id="project-session")
 
     assert read("hash-a::model:ols_1").ok is True
     stale = read("hash-b::model:ols_1")
     assert stale.ok is False and "Valid node IDs for run run-a: model:ols_1" in repr(stale)
+
+
+@pytest.mark.parametrize("tool_id,extra", [
+    ("inspect_node_context", {}),
+    ("inspect_operation_contract", {"operation_id": "operation.multi_step"}),
+])
+def test_project_conversation_reads_take_the_run_read_as_their_head(project_root, tool_id, extra) -> None:
+    """Live NVIDIA check, 2026-12-19: a whole-project conversation read operation.multi_step with run_id and
+    node_id and no head, and the read crashed as ValueError (record id must be path-safe) twice."""
+    chain_id = f"project:{project_root}"
+    repository = JsonlSessionRepository(project_root / "workbench")
+    repository.create_session("main-session", chain_id=chain_id, role="main")
+    events = AgentEventStream(project_root / "workbench")
+    orchestrator = WorkbenchOrchestrator(repository, events, main_session_id="main-session",
+                                         context_provider=ContextProvider(project_root))
+    orchestrator.register_main("main-session",
+                               AgentCore(repository, events, IdleAdapter(), session_id="main-session"))
+    registry = orchestrator.tool_registry(chain_id)
+
+    named = _context_call(registry, "call", tool_id, {"run_id": "run-a", "node_id": "model:ols_1", **extra},
+                          session_id="main-session")
+    unnamed = _context_call(registry, "call", tool_id, {"node_id": "model:ols_1", **extra},
+                            session_id="main-session")
+
+    assert named.ok is True, repr(named)
+    assert unnamed.ok is False
+    assert "ValueError" not in repr(unnamed)
+    assert "run_id" in unnamed.error_details[0]["message"]
+
+
+def test_operation_artifact_is_read_by_its_id_alone(tmp_path, project_root) -> None:
+    """2,119 live runs: reads needed four ids and the right run among several; about 1,090 refusals were
+    addressing. An artifact one completed operation of this conversation declares names its result."""
+    _write_completed_workflow_result(project_root, proposal_id="proposal-foreign", session_id="other-session",
+                                     chain_id="chain-b", artifact_id="foreign_only")
+    record_id, artifact_id = _write_completed_workflow_result(project_root)
+    _, orchestrator = _chain_context(tmp_path, project_root)
+
+    alone = _inspect_artifact(orchestrator, artifact_id=artifact_id)
+    foreign = _inspect_artifact(orchestrator, artifact_id="foreign_only")
+
+    assert alone.ok is True
+    assert alone.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == record_id
+    assert alone.output["artifact_evidence"]["result"] is not None
+    assert foreign.ok is False
+    assert foreign.error_details[0]["message"].startswith(
+        "OPERATION_RESULT_NOT_IN_SCOPE: no completed operation of this conversation declares artifact foreign_only")
+
+
+@pytest.mark.parametrize("owner_run_id", ["", "run-a", "run-elsewhere"])
+def test_a_composed_artifact_id_is_refused_with_the_ids_this_conversation_can_read(
+        tmp_path, project_root, owner_run_id: str) -> None:
+    """Live dev18 round on 375ebe71f: the model composed hex artifact ids seven times in one task and each
+    refusal sent it to another listing call. The refusal names the readable ids and never a foreign one."""
+    _write_completed_workflow_result(project_root, proposal_id="proposal-foreign", session_id="other-session",
+                                     chain_id="chain-b", artifact_id="foreign_only")
+    _record_id, artifact_id = _write_completed_workflow_result(project_root)
+    _, orchestrator = _chain_context(tmp_path, project_root)
+    arguments = {"owner_run_id": owner_run_id} if owner_run_id else {}
+
+    composed = _inspect_artifact(orchestrator, artifact_id="workflow_p7_diagnostics_vif_c0e9b8a2", **arguments)
+
+    detail = composed.error_details[0]
+    assert composed.ok is False and detail["message"].startswith("OPERATION_RESULT_NOT_IN_SCOPE")
+    assert detail["field"] == "artifact_id" and artifact_id in detail["choices"]
+    assert "foreign_only" not in json.dumps(detail)
+
+
+def test_a_conversation_with_no_results_is_told_it_has_none_to_read(tmp_path, project_root) -> None:
+    _, orchestrator = _chain_context(tmp_path, project_root)
+
+    composed = _inspect_artifact(orchestrator, artifact_id="anything")
+
+    assert composed.error_details[0]["message"].endswith(
+        "This conversation has no completed operation that declares artifacts yet.")
+
+
+def test_an_artifact_id_two_operations_declare_asks_for_the_record(tmp_path, project_root) -> None:
+    first, artifact_id = _write_completed_workflow_result(project_root)
+    second, _ = _write_completed_workflow_result(project_root, proposal_id="proposal-again")
+    _, orchestrator = _chain_context(tmp_path, project_root)
+
+    result = _inspect_artifact(orchestrator, artifact_id=artifact_id)
+    named = _inspect_artifact(orchestrator, artifact_id=artifact_id, operation_record_id=second)
+
+    detail = result.error_details[0]
+    assert result.ok is False and detail["message"].startswith("ARTIFACT_ID_AMBIGUOUS: 2 operations")
+    assert detail["field"] == "operation_record_id" and set(detail["choices"]) == {first, second}
+    assert named.ok is True
+    assert named.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == second
+
+
+
+@pytest.mark.parametrize("run_id, expected", [("run-a", "run-a:stat"), ("run-b", "run-b:stat"), ("", None)])
+def test_an_artifact_name_two_operations_declare_is_read_in_the_run_given(
+        tmp_path, project_root, run_id: str, expected: str | None) -> None:
+    """Live explore7 did_2x2 on 7ec8faae0: two operations declared diagnostics_did_1 and the read named its run.
+
+    The fixture keeps one artifact index per run, so the run-a record is chosen but its artifact is not indexed.
+    """
+    first, _ = _write_completed_workflow_result(project_root, artifact_id="run-a:stat")
+    second, _ = _write_completed_workflow_result(project_root, proposal_id="proposal-again", artifact_id="run-b:stat")
+    _, orchestrator = _chain_context(tmp_path, project_root)
+
+    result = _inspect_artifact(orchestrator, artifact_id="stat", **({"owner_run_id": run_id} if run_id else {}))
+
+    message = (result.error_details or [{}])[0].get("message", "")
+    if expected is None:
+        assert result.ok is False and message.startswith("ARTIFACT_ID_AMBIGUOUS")
+    elif run_id == "run-b":
+        assert result.ok is True and result.output["artifact_evidence"]["evidence_ref"]["operation_record_id"] == second
+    else:
+        assert result.ok is False and message.startswith("OPERATION_ARTIFACT_UNAVAILABLE") and first not in message
+
+
+@pytest.mark.parametrize("run_id, readable", [("run-a", True), ("run-c", False), ("", False)])
+def test_an_artifact_name_two_runs_of_one_operation_declare_is_read_in_the_run_given(
+        tmp_path, project_root, run_id: str, readable: bool) -> None:
+    """Live explore7 count_overdispersed on 7ec8faae0: checks_glm_1 of both fits, read with the fit's run_id."""
+    record_id, _ = _write_completed_workflow_result(project_root, artifact_id="run-a:checks",
+                                                    declared=["run-a:checks", "run-b:checks"])
+    _, orchestrator = _chain_context(tmp_path, project_root)
+
+    result = _inspect_artifact(orchestrator, artifact_id="checks", operation_record_id=record_id,
+                               **({"owner_run_id": run_id} if run_id else {}))
+
+    assert result.ok is readable, result.error_details
+    if not readable:
+        assert "OPERATION_ARTIFACT_NOT_DECLARED" in result.error_details[0]["message"]
+
+
+def _wrapped_chain_registry(provider):
+    registry = ToolRegistry()
+    for definition in provider.tool_definitions(chain_id="chain-a", session_id="chain-session"):
+        registry.register(definition)
+    return registry
+
+
+def _wrapped_project_registry(provider):
+    registry = _global_registry(provider)
+    return registry
+
+
+def _recording_method(monkeypatch, provider, method):
+    seen = []
+
+    def record(request):
+        seen.append(request)
+        return {"recorded": method}
+
+    monkeypatch.setattr(provider, method, record)
+    return seen
+
+
+@pytest.mark.parametrize("tool_id,request_type", [
+    ("inspect_node_context", "InspectNodeContextRequest"),
+    ("inspect_diagnostics", "InspectDiagnosticsRequest"),
+    ("inspect_design_advisories", "InspectResultSummaryRequest"),
+    ("inspect_statistical_evidence", "InspectResultSummaryRequest"),
+    ("inspect_result_summary", "InspectResultSummaryRequest"),
+    ("inspect_time_series_summary", "InspectTimeSeriesSummaryRequest"),
+    ("inspect_repeated_measures_recipe", "InspectRepeatedMeasuresRecipeRequest"),
+    ("inspect_artifact_preview", "InspectArtifactPreviewRequest"),
+    ("inspect_data_schema", "InspectDataSchemaRequest"),
+])
+def test_reader_maps_only_its_node_address_and_refuses_another_session(tmp_path, monkeypatch, tool_id, request_type):
+    provider = ContextProvider(_project_run(tmp_path))
+    registry = _wrapped_chain_registry(provider)
+    seen = []
+
+    def record(request, **options):
+        seen.append((request, options))
+        return {"recorded": tool_id}
+
+    monkeypatch.setattr(provider, tool_id, record)
+    address = {"run_id": "run-a", "node_id": "model:ols_1", "active_head_run_id": "run-a"}
+    for call, extra in [("default", {}), ("named", {"request_id": "r-1"})]:
+        result = _context_call(registry, call, tool_id, {**address, **extra})
+        assert result.ok and result.output["recorded"] == tool_id
+        request, options = seen[-1]
+        assert type(request).__name__ == request_type
+        assert request.request_id == extra.get("request_id", tool_id.replace("_", "-"))
+        assert (request.owner_run_id, request.op_node_id, request.active_head_run_id) == ("run-a", "model:ols_1", "run-a")
+        assert options == ({"tabular": True} if tool_id == "inspect_data_schema" else {})
+    refused = _context_call(registry, "other", tool_id, address, session_id="other")
+    assert refused.ok is False and len(seen) == 2, "Check the registered session before calling the reader"
+
+
+def test_analysis_loop_context_rejects_a_malformed_packet_with_its_code(tmp_path: Path):
+    registry = _wrapped_chain_registry(ContextProvider(_project_run(tmp_path)))
+
+    result = _context_call(registry, "call-1", "inspect_analysis_loop_context",
+                           {"source_context": {}, "scope": "plan", "plan_diff": {"x": 1}})
+    empty = _context_call(registry, "call-2", "inspect_analysis_loop_context", {"source_context": {}, "scope": "plan"})
+
+    assert result.ok is True
+    assert result.output == {"status": "rejected", "error": {"code": "ANALYSIS_LOOP_PACKET_INVALID",
+                                                             "message": "analysis-loop packet payload is invalid"}}
+    assert empty.output["status"] == "not_available" and empty.output["registered_actions"]
+    refused = _context_call(registry, "call-3", "inspect_analysis_loop_context",
+                            {"source_context": {}, "scope": "plan"}, session_id="other")
+    assert refused.ok is False
+
+
+@pytest.mark.parametrize(("tool_id", "method", "arguments", "mapped"), [
+    ("inspect_project_model_coefficients", "inspect_project_model_coefficients",
+     {"run_ids": ["run-a"], "terms": ["x"]}, lambda r: r.run_ids == ("run-a",) and r.terms == ("x",)),
+    ("inspect_project_dataset_schema", "inspect_project_dataset_schema",
+     {"run_id": "run-a"}, lambda r: r.run_id == "run-a"),
+    ("inspect_project_numeric_summary", "inspect_project_numeric_summary",
+     {"run_id": "run-a", "columns": ["x", "y"]}, lambda r: r.run_id == "run-a" and r.columns == ("x", "y")),
+    ("inspect_project_coefficient_transforms", "inspect_project_coefficient_transforms",
+     {"transforms": [{"run_id": "run-a", "term": "t", "transform": "scale_0_01"}]},
+     lambda r: r.transforms == ({"run_id": "run-a", "term": "t", "transform": "scale_0_01"},)),
+    ("inspect_project_linear_interaction_effects", "inspect_project_linear_interaction_effects",
+     {"effects": [dict(run_id="run-a", focal_term="x", interaction_term="xz", moderator_column="z")]},
+     lambda r: r.effects == (dict(run_id="run-a", focal_term="x", interaction_term="xz", moderator_column="z"),)),
+    ("inspect_project_notebook_workflow_results", "inspect_project_notebook_workflow_results",
+     {"run_ids": ["run-a"]}, lambda r: r.run_ids == ("run-a",)),
+    ("inspect_project_model_figure_evidence", "inspect_project_model_figure_evidence",
+     {"figures": [{"run_id": "run-a", "artifact_id": "fig-1"}]},
+     lambda request: request.figures == ({"run_id": "run-a", "artifact_id": "fig-1"},)),
+    ("inspect_project_statistical_evidence", "inspect_project_statistical_evidence",
+     {"run_ids": ["run-a", "run-b"]},
+     lambda request: request.run_ids == ("run-a", "run-b")),
+])
+def test_project_evidence_readers_map_their_arguments_and_refuse_another_session(
+        tmp_path: Path, monkeypatch, tool_id, method, arguments, mapped):
+    provider = ContextProvider(_project_run(tmp_path))
+    seen = _recording_method(monkeypatch, provider, method)
+    registry = _wrapped_project_registry(provider)
+
+    result = _context_call(registry, "call-1", tool_id, arguments, session_id="main-session")
+
+    assert result.ok is True and result.output["recorded"] == method
+    assert mapped(seen[0])
+    refused = _context_call(registry, "call-2", tool_id, arguments, session_id="other")
+    assert refused.ok is False and len(seen) == 1
+
+
+def test_conversation_search_reads_the_project_sessions_and_refuses_another_session(project_root):
+    repository = JsonlSessionRepository(project_root / "workbench")
+    repository.create_session("earlier", chain_id="c", role="chain")
+    repository.append("earlier", "message", {"role": "user", "content": "Check residual autocorrelation"})
+    repository.append("earlier", "message", {"role": "assistant", "content": "Ljung-Box shows none."})
+    provider = ContextProvider(project_root)
+    registry = ToolRegistry()
+    for definition in provider.conversation_recall_tools(session_id="main-session", scope_requirements=()):
+        registry.register(definition)
+
+    result = _context_call(registry, "call-1", "search_project_conversations",
+                           {"query": "residual autocorrelation", "limit": 3}, session_id="main-session")
+
+    assert result.ok is True
+    assert [hit["session_id"] for hit in result.output["hits"]] == ["earlier"]
+    assert result.output["note"] == "A record of what was said, not verified results."
+    refused = _context_call(registry, "call-2", "search_project_conversations",
+                            {"query": "residual"}, session_id="other")
+    assert refused.ok is False
+
+
+def test_a_bare_node_hash_names_the_one_node_it_indexes(tmp_path):
+    """Live NVIDIA, 2026-12-19: the Agent passed the hash half of a forest key as node_id."""
+    import json as _json
+    from workbench.agent.context_tools_support.node_tools import _node_named_by_hash
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "node_index.json").write_text(_json.dumps({
+        "stage:cleaned": {"node_hash": "a" * 64}, "model:ols_1": {"node_hash": "b" * 64},
+        "var:x:cleaned": {"node_hash": "b" * 64}}))
+
+    assert _node_named_by_hash(run, "a" * 64) == "stage:cleaned"
+    assert _node_named_by_hash(run, "b" * 64) is None
+    assert _node_named_by_hash(run, "c" * 64) is None
+    assert _node_named_by_hash(run, "stage:cleaned") is None
+    assert _node_named_by_hash(tmp_path / "missing", "a" * 64) is None

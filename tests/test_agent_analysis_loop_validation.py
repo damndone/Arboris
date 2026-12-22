@@ -130,6 +130,15 @@ def _comparison() -> dict[str, Any]:
     }
 
 
+def test_validation_does_not_treat_missing_or_numeric_values_as_positive_evidence():
+    comparison = _comparison()
+    for side in ("source_fingerprints", "child_fingerprints"):
+        del comparison[side]["analysis_sample"]
+    assert _check(_build(comparison=comparison), "comparison.analysis_sample_fingerprint").status != "pass"
+    for value in (1, 1.0, "committed"):
+        assert _check(_build(execution={"child_terminal": value}), "execution.child_terminal").status != "pass"
+
+
 def _build(**kwargs: Any) -> ValidationPacket:
     source = _source()
     plan = _plan()

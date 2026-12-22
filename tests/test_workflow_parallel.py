@@ -8,6 +8,7 @@ from threading import Barrier, Event, get_ident
 import pandas as pd
 import pytest
 
+from tests.workflow_fixtures import dependent_step, model_branch, workflow_step
 from tests.test_data_column_cast import _source_project
 from workbench.agent import workflow_runtime
 from workbench.agent.context_compiler import read_workflow_artifact_index
@@ -19,12 +20,8 @@ from workbench.exploration_log import ExplorationLog
 
 
 def _explore(step_id, operation, column, depends_on=()):
-    return {
-        "step_id": step_id,
-        "operation_id": "statistical.explore",
-        "depends_on": list(depends_on),
-        "spec": {"operation": operation, "selected_columns": [column]},
-    }
+    return dependent_step(
+        step_id, "statistical.explore", list(depends_on), {"operation": operation, "selected_columns": [column]})
 
 
 def _workflow(tmp_path, *, frame=None, steps=None):
@@ -237,8 +234,13 @@ def test_larger_workflow_source_uses_serial_compute(tmp_path, monkeypatch):
 def test_legacy_invalid_optional_fields_fail_at_their_own_step(tmp_path, null_field):
     summary = _explore("summary", "summarize", "x")
     detail = _explore("detail", "summarize_detail", "y")
+    from workbench.contracts.common.errors import OperationValidationError
+
     detail["spec"][null_field] = None
-    project, draft = _workflow(tmp_path, steps=[summary, detail])
+    with pytest.raises(OperationValidationError, match=null_field):
+        _workflow(tmp_path / "new", steps=[summary, detail])
+    project, draft = _workflow(tmp_path, steps=[summary, _explore("detail", "summarize_detail", "y")])
+    draft.steps[1].spec[null_field] = None
     state = execute_workflow(project, draft)
 
     assert state.status == "failed"
@@ -251,15 +253,11 @@ def test_bounded_pair_releases_its_slot_before_dispatching_the_next_model(tmp_pa
     frame = pd.DataFrame(
         {"x": list(range(40)), "y": [2.7 + 3.5 * x + (x % 3) * 0.2 for x in range(40)]}
     )
-    model = {
-        "step_id": "fit",
-        "operation_id": "model.genesis",
-        "spec": {
+    model = workflow_step("fit", "model.genesis", {
             "model_family": "ols",
             "covariance": "unadjusted",
-            "branches": [{"branch_id": "main", "outcome": "y", "predictors": ["x"]}],
-        },
-    }
+            "branches": [model_branch("main", "y", ["x"])],
+        })
     steps = [
         _explore("summary", "summarize", "x"),
         _explore("detail", "summarize_detail", "y"),

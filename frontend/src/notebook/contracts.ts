@@ -1432,6 +1432,10 @@ export interface NotebookData {
   outcome?: ArtifactContractOutcome | null;
   /** Persisted results keyed by Option id; model-neutral and reload-safe. */
   executionResults?: Record<string, NotebookExecutionResult>;
+  /** For each stale Option id, the freshness dependencies that changed; null when not recorded. */
+  staleDependencies?: Record<string, string[] | null>;
+  /** The batch the server reports as current; null when it has none. */
+  currentBatchId?: string | null;
   materialization?: OptionMaterialization | null;
   selection: NotebookSelection | null;
 }
@@ -1458,6 +1462,3 @@ export interface NotebookReadyView {
 }
 
 export type NotebookView = NotebookLoadingView | NotebookErrorView | NotebookReadyView;
-
-/** Spec §6: an option batch is capped at three. */
-export const MAX_OPTIONS_PER_BATCH = 3;

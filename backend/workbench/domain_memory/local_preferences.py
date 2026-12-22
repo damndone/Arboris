@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from ..jsonl_store import replace_document
 from .scope import MemoryScope
 
 
@@ -212,31 +213,9 @@ class LocalMemoryPreferenceStore:
 
     def _write_locked(self, directory_fd: int, document: dict[str, Any]) -> None:
         encoded = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        temporary = f".{_PREFERENCES_FILE}.{os.getpid()}.tmp"
         try:
-            temp_fd = os.open(
-                temporary,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW,
-                0o600,
-                dir_fd=directory_fd,
-            )
-            try:
-                offset = 0
-                while offset < len(encoded):
-                    written = os.write(temp_fd, encoded[offset:])
-                    if written <= 0:
-                        raise OSError("preference document write made no progress")
-                    offset += written
-                os.fsync(temp_fd)
-            finally:
-                os.close(temp_fd)
-            os.replace(temporary, _PREFERENCES_FILE, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
-            os.fsync(directory_fd)
-        except OSError as error:
-            try:
-                os.unlink(temporary, dir_fd=directory_fd)
-            except OSError:
-                pass
+            replace_document(directory_fd, _PREFERENCES_FILE, encoded)
+        except (OSError, ValueError) as error:
             raise LocalMemoryPreferenceError("preference document could not be written") from error
 
     def _locked_directory(self):

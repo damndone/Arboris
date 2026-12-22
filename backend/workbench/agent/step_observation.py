@@ -39,7 +39,7 @@ async def observe_provider(source_factory, *, request, events, session_id, comma
     loop = asyncio.get_running_loop()
     started = loop.time()
     usage, usage_state = None, "unavailable"
-    first_public = provider_request_id = None
+    first_activity = first_public = first_text = provider_request_id = None
     outcome, retries, source = "interrupted", 0, None
     try:
         source = source_factory()
@@ -49,10 +49,15 @@ async def observe_provider(source_factory, *, request, events, session_id, comma
                     usage, usage_state = snapshot_usage(event.usage)
                 if event.provider_request_id:
                     provider_request_id = event.provider_request_id
-                public = ((event.type == "text_delta" and bool(event.delta))
-                          or (event.type in {"tool_call_start", "tool_call_delta"} and bool(event.tool_call)))
-                if first_public is None and public:
-                    first_public = loop.time() - started
+                if first_text is None:
+                    text = event.type == "text_delta" and event.delta
+                    tool = event.type in {"tool_call_start", "tool_call_delta"} and event.tool_call
+                    if first_activity is None and (event.type == "activity" or tool or text and text.strip()):
+                        first_activity = loop.time() - started
+                    if first_public is None and (tool or text):
+                        first_public = loop.time() - started
+                    if text and text.strip():
+                        first_text = loop.time() - started
                 if event.type == "done":
                     outcome = event.finish_reason or "stop"
                 elif event.type == "error":
@@ -85,10 +90,15 @@ async def observe_provider(source_factory, *, request, events, session_id, comma
             outcome = "error"
             raise
         finally:
+            receipt = request.progress.receipt
+            if receipt is not None:
+                usage, usage_state = snapshot_usage(receipt.get("usage"))
+                provider_request_id = receipt.get("provider_request_id")
             events.emit(session_id, "provider_step", {
                 "request_id": request.request_id, "provider_request_id": provider_request_id,
                 "provider_step": provider_step, "phase_episode_id": phase_episode_id, "model": model,
                 "elapsed_s": loop.time() - started, "first_public_s": first_public,
+                "first_activity_s": first_activity, "first_text_s": first_text,
                 "outcome": outcome, "retries": retries, "usage": usage, "usage_state": usage_state,
                 "usage_scope": "last_reported_snapshot", "cost": None, "cost_state": "pricing_unverified",
             }, command_id=command_id)

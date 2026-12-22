@@ -1,4 +1,4 @@
-"""HTTP seam for the v1.8.1 Agent Notebook lifecycle."""
+"""Notebook HTTP lifecycle with optional Agent planning."""
 
 from __future__ import annotations
 
@@ -10,35 +10,27 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from ..agent.context_compiler import (
+from ..notebook.context import (
     NotebookPlanningContextV1,
     attach_domain_memory_projection,
     freshness_dependency_fingerprint,
     generation_context_hash,
 )
-from ..agent.workflow_contracts import notebook_workflow_capability_ids
-from ..agent.notebook import NotebookService
-from ..agent.notebook.evidence import DataEvidencePackV1
-from ..agent.notebook.errors import NotebookOptionError
-from ..agent.notebook.proposal import OptionRevisionPins
-from ..agent.notebook.notes import list_notes, save_note
-from ..agent.model import CancellableOpenAICompatibleModelAdapter
-from ..agent.planning.agent import NotebookPlanningAgent
-from ..agent.planning.types import (
-    NotebookNoEligibleCapability,
-    NotebookPlanningContractError,
-    NotebookPlanningUnavailable,
-    PlanningRefusal,
-)
+from ..notebook.artifacts import notebook_workflow_capability_ids
+from ..notebook import NotebookService, current_batch_id
+from ..notebook.evidence import DataEvidencePackV1
+from ..notebook.errors import NotebookOptionError
+from ..notebook.proposal import OptionRevisionPins
+from ..repository.notebooks import list_notes, save_note
 from ..analysis_ledger import record_ui_action
 from ..egress import egress_project
-from ..llm.config import load_llm_config
-from ..agent.trace import (
+from ..notebook.trace import (
     TraceWriter,
     record_compiled_context,
     record_domain_memory_retrieval,
 )
 from ..api_errors import WorkbenchAPIError
+from ..repository.run_repository import require_project_root as _project_root
 from ..engine.capabilities import build_capabilities
 from .responses.notebook import (
     Dispatched,
@@ -57,11 +49,6 @@ from .responses.notebook import (
 )
 from .typed_routes import TypedAPIRoute
 
-from ..agent.planning.factory import (
-    _baseline_planning_evidence,
-    _no_eligible_capability_message,
-    _supports_rerun_model_options,
-)
 from .notebook_route_models import (
     NotebookCreateRequest,
     NotebookProjectionRequest,
@@ -70,6 +57,7 @@ from .notebook_route_models import (
     NotebookNoteRequest,
     ProposeOptionsRequest,
     RevalidateOptionRequest,
+    RevalidateStoredOptionRequest,
     ConfirmOptionRequest,
     DecisionRequest,
     ExecuteOptionRequest,
@@ -79,17 +67,12 @@ from .notebook_packets import (  # noqa: F401  (moved; re-exported)
     _draft,
     _materializations_packet,
     _execution_results_packet,
+    _stale_dependencies_packet,
 )
 
 router = APIRouter(route_class=TypedAPIRoute)
 
-NOTEBOOK_PROVIDER_TIMEOUT_S = 300.0
 
-# A local user can cancel a planning pass at any time. Do not impose a short
-# aggregate deadline across its bounded provider turns: a valid inspect →
-# correction → submit conversation can legitimately outlast it. Each provider
-# call still has the five-minute timeout above, and inspection/correction turn
-# limits remain owned by NotebookPlanningAgent.
 NOTEBOOK_PLANNING_DEADLINE_S: float | None = None
 _ACTIVE_PLANNING_ATTEMPTS: dict[
     tuple[str, str, str], asyncio.Task[Any]
@@ -103,18 +86,6 @@ _TRACE_VERSIONS = {
     "vocabulary_version": "notebook/1",
     "context_profile": "notebook-plan/v1",
 }
-
-
-def _project_root(raw: str) -> Path:
-    root = Path(raw).expanduser().resolve()
-    if not root.is_dir():
-        raise WorkbenchAPIError(
-            status_code=404,
-            code="PROJECT_NOT_FOUND",
-            message="Workbench project was not found.",
-            details={"project_root": str(root)},
-        )
-    return root
 
 
 def _service(request: Request, project_root: str) -> tuple[Path, NotebookService]:
@@ -223,38 +194,13 @@ def _record_planning_terminal_error(
         )
 
 
-def _planning_agent(root: Path, service: NotebookService, notebook_id: str,
-                    context: NotebookPlanningContextV1, trace: TraceWriter) -> NotebookPlanningAgent:
-    from ..agent.planning.factory import build_planner
-    # The same factory as Agent turns: a headless or offline runtime scope
-    # (replay, fake model) governs Notebook planning too, with its own config.
-    from ..agent.runtime_adapter import active_runtime, make_adapter, resolve_config
-    config = resolve_config(load_llm_config)
-    if not config.is_configured():
-        raise NotebookPlanningUnavailable(config.configuration_error_message())
-    notebook_config = (
-        config
-        if active_runtime() or config.timeout_s >= NOTEBOOK_PROVIDER_TIMEOUT_S
-        else replace(config, timeout_s=NOTEBOOK_PROVIDER_TIMEOUT_S)
+def _available_capabilities():
+    admitted_native = set(notebook_workflow_capability_ids())
+    return tuple(
+        str(entry["key"])
+        for entry in build_capabilities().get("model_types", [])
+        if isinstance(entry, dict) and entry.get("key") in admitted_native
     )
-    adapter = make_adapter(notebook_config, default_factory=CancellableOpenAICompatibleModelAdapter)
-
-    async def run_planning_phase(phase):
-        # The endpoint owns the project identity. The planning context is a
-        # bounded model packet and must never be used to infer a storage root.
-        from ..agent.core import AgentCore
-        from ..agent.events import AgentEventStream
-        from ..agent.session import JsonlSessionRepository
-
-        repository = JsonlSessionRepository(root / "workbench")
-        session_id = f"notebook_planning_{phase.episode_id}"
-        repository.create_session(session_id, chain_id=notebook_id, role="planning")
-        core = AgentCore(repository, AgentEventStream(repository.root), adapter, session_id=session_id)
-        return await core.run_phase(phase)
-
-    return build_planner(root, service, notebook_id, context, trace, adapter=adapter,
-                         phase_runner=run_planning_phase, provider_timeout_s=notebook_config.timeout_s,
-                         planning_timeout_s=NOTEBOOK_PLANNING_DEADLINE_S)
 
 
 def _request_error(exc: Exception) -> WorkbenchAPIError:
@@ -300,12 +246,6 @@ def ensure_notebook_projection_endpoint(
             message="Provide exactly one of from_run_id or dataset.",
         )
     try:
-        admitted_native = set(notebook_workflow_capability_ids())
-        available_capabilities = tuple(
-            str(entry["key"])
-            for entry in build_capabilities().get("model_types", [])
-            if isinstance(entry, dict) and entry.get("key") in admitted_native
-        )
         notebook = service.ensure_default_projection(
             from_run_id=body.from_run_id,
             dataset=(
@@ -315,7 +255,7 @@ def ensure_notebook_projection_endpoint(
             ),
             created_by=body.created_by,
             title=body.title,
-            available_capabilities=available_capabilities,
+            available_capabilities=_available_capabilities(),
         )
         return {
             **notebook.to_dict(),
@@ -339,17 +279,11 @@ def ensure_notebook_dataset_projection_from_run_endpoint(
 
     _root, service = _service(request, project_root)
     try:
-        admitted_native = set(notebook_workflow_capability_ids())
-        available_capabilities = tuple(
-            str(entry["key"])
-            for entry in build_capabilities().get("model_types", [])
-            if isinstance(entry, dict) and entry.get("key") in admitted_native
-        )
         notebook = service.ensure_dataset_projection_from_run(
             from_run_id=body.from_run_id,
             created_by=body.created_by,
             title=body.title,
-            available_capabilities=available_capabilities,
+            available_capabilities=_available_capabilities(),
         )
         return {
             **notebook.to_dict(),
@@ -477,7 +411,7 @@ def _planning_attempt_key(
 
 
 async def _run_planning_agent(
-    agent: NotebookPlanningAgent,
+    agent: Any,
     *,
     context: NotebookPlanningContextV1,
     initial_evidence: DataEvidencePackV1,
@@ -520,8 +454,12 @@ async def propose_options_endpoint(
     root, service = _service(request, project_root)
     trace: TraceWriter | None = None
     planning_started = False
+    planning = getattr(request.app.state, "notebook_planning", None)
     try:
         notebook = service.get_notebook(notebook_id)
+        if planning is None and not body.drafts:
+            raise WorkbenchAPIError(status_code=409, code="NOTEBOOK_PLANNING_UNAVAILABLE",
+                message="Notebook planning requires the optional Agent. Submit a reviewed draft or use manual analysis.")
         if notebook.user_focus.get("interaction_mode") == "action":
             if body.count not in {None, 1} or len(body.drafts) > 1:
                 raise ValueError(
@@ -543,8 +481,8 @@ async def propose_options_endpoint(
             attempt_key = None
             current_task = None
             try:
-                agent = _planning_agent(root, service, notebook_id, context, trace)
-                initial_evidence = _baseline_planning_evidence(
+                agent = planning.notebook_planner(root, service, notebook_id, context, trace)
+                initial_evidence = planning.baseline_planning_evidence(
                     service, notebook_id, context, trace
                 )
                 attempt_key = (
@@ -569,6 +507,10 @@ async def propose_options_endpoint(
                         context=context,
                         initial_evidence=initial_evidence,
                     )
+            except planning.NotebookPlanningUnavailable as exc:
+                _record_planning_terminal_error(trace, code=exc.code, fatal=True, detail="notebook planning failed")
+                status = 422 if isinstance(exc, planning.NotebookPlanningContractError) else 409
+                raise WorkbenchAPIError(status_code=status, code=exc.code, message=str(exc)) from exc
             except asyncio.CancelledError as exc:
                 _record_planning_terminal_error(
                     trace,
@@ -586,7 +528,7 @@ async def propose_options_endpoint(
                     with _ACTIVE_PLANNING_ATTEMPTS_LOCK:
                         if _ACTIVE_PLANNING_ATTEMPTS.get(attempt_key) is current_task:
                             _ACTIVE_PLANNING_ATTEMPTS.pop(attempt_key, None)
-            if isinstance(result, PlanningRefusal):
+            if isinstance(result, planning.PlanningRefusal):
                 _record_planning_terminal_error(
                     trace,
                     code="NOTEBOOK_PLAN_REFUSED",
@@ -599,11 +541,6 @@ async def propose_options_endpoint(
                     message=result.message,
                     details={"reason_code": result.reason_code},
                 )
-            # Each bounded inspection is persisted separately by the service.
-            # Persist the planner's final append-only view as well, because the
-            # recommendation decision may cite evidence from more than one
-            # inspection round and materialization must be able to replay that
-            # exact pack by hash.
             final_evidence = getattr(result, "evidence_pack", None)
             if isinstance(final_evidence, DataEvidencePackV1):
                 service.store.append_evidence_pack(notebook_id, final_evidence.to_dict())
@@ -612,9 +549,6 @@ async def propose_options_endpoint(
                 if isinstance(final_evidence, DataEvidencePackV1)
                 else initial_evidence
             )
-            # Inspection calls persist Evidence Packs. Recompile the context
-            # before pinning the v1.1 revision so evidence_pack_refs belong to
-            # the same freshness fingerprint that the Draft gate will observe.
             context, trace = _compile(
                 root,
                 service,
@@ -629,32 +563,7 @@ async def propose_options_endpoint(
                 evidence_pack=recommendation_evidence,
                 trace=trace,
             )
-        # The Notebook projection is the fold of every persisted option, not
-        # only the candidates returned by the latest planning pass.  This is
-        # especially important for explicit replans: unchanged/deferred
-        # siblings must remain visible while the replanned stable ids expose
-        # their new option revisions.
-        projected = service.list_options(notebook_id, context=context)
-        projected_revisions = [
-            replace(
-                item.current_revision,
-                lifecycle_status=item.lifecycle_status,
-                freshness_status=item.freshness_status
-                or item.current_revision.freshness_status,
-            )
-            for item in projected
-        ]
-        return {
-            "context": _context_packet(context),
-            "options": [revision.to_dict() for revision in projected_revisions],
-            "materializations": _materializations_packet(
-                service, notebook_id, projected_revisions
-            ),
-            "execution_results": _execution_results_packet(
-                service, notebook_id, projected_revisions
-            ),
-            "trace_id": trace.trace_id,
-        }
+        return _option_packet(service, notebook_id, context, trace)
     except NotebookOptionError as exc:
         if planning_started:
             _record_planning_terminal_error(
@@ -664,33 +573,6 @@ async def propose_options_endpoint(
                 detail="notebook planning failed",
             )
         raise _notebook_error(exc) from exc
-    except NotebookNoEligibleCapability as exc:
-        if planning_started:
-            _record_planning_terminal_error(
-                trace,
-                code=exc.code,
-                fatal=True,
-                detail="notebook planning failed",
-            )
-        raise WorkbenchAPIError(status_code=409, code=exc.code, message=str(exc)) from exc
-    except NotebookPlanningContractError as exc:
-        if planning_started:
-            _record_planning_terminal_error(
-                trace,
-                code=exc.code,
-                fatal=True,
-                detail="notebook planning failed",
-            )
-        raise WorkbenchAPIError(status_code=422, code=exc.code, message=str(exc)) from exc
-    except NotebookPlanningUnavailable as exc:
-        if planning_started:
-            _record_planning_terminal_error(
-                trace,
-                code=exc.code,
-                fatal=True,
-                detail="notebook planning failed",
-            )
-        raise WorkbenchAPIError(status_code=409, code=exc.code, message=str(exc)) from exc
     except (OSError, ValueError, KeyError) as exc:
         if planning_started:
             _record_planning_terminal_error(
@@ -700,6 +582,28 @@ async def propose_options_endpoint(
                 detail="notebook planning failed",
             )
         raise _request_error(exc) from exc
+
+
+def _option_packet(service, notebook_id, context, trace):
+    options = service.list_options(notebook_id, context=context)
+    revisions = [
+        replace(
+            item.current_revision,
+            lifecycle_status=item.lifecycle_status,
+            freshness_status=item.freshness_status
+            or item.current_revision.freshness_status,
+        )
+        for item in options
+    ]
+    return {
+        "context": _context_packet(context),
+        "options": [revision.to_dict() for revision in revisions],
+        "materializations": _materializations_packet(service, notebook_id, revisions),
+        "execution_results": _execution_results_packet(service, notebook_id, revisions),
+        "stale_dependencies": _stale_dependencies_packet(service, notebook_id, revisions, context),
+        "current_batch_id": current_batch_id(revisions),
+        "trace_id": trace.trace_id,
+    }
 
 
 @router.post("/notebooks/{notebook_id}/options")
@@ -728,23 +632,7 @@ def list_options_endpoint(
             focused_run_id=focused_run_id,
             request=request,
         )
-        options = service.list_options(notebook_id, context=context)
-        revisions = [
-            replace(
-                item.current_revision,
-                lifecycle_status=item.lifecycle_status,
-                freshness_status=item.freshness_status
-                or item.current_revision.freshness_status,
-            )
-            for item in options
-        ]
-        return {
-            "context": _context_packet(context),
-            "options": [revision.to_dict() for revision in revisions],
-            "materializations": _materializations_packet(service, notebook_id, revisions),
-            "execution_results": _execution_results_packet(service, notebook_id, revisions),
-            "trace_id": trace.trace_id,
-        }
+        return _option_packet(service, notebook_id, context, trace)
     except NotebookOptionError as exc:
         raise _notebook_error(exc) from exc
     except (OSError, ValueError, KeyError) as exc:
@@ -807,6 +695,38 @@ def revalidate_option_endpoint(
         raise _request_error(exc) from exc
 
 
+@router.post("/notebooks/{notebook_id}/options/{option_id}/revalidate-stored")
+def revalidate_stored_option_endpoint(
+    request: Request,
+    project_root: str,
+    notebook_id: str,
+    option_id: str,
+    body: RevalidateStoredOptionRequest,
+) -> OptionRevalidated:
+    """Revalidate the option as stored, for a person or the Agent who judges its reasoning still holds."""
+
+    root, service = _service(request, project_root)
+    try:
+        context, trace = _compile(root, service, notebook_id, request=request)
+        revision = service.revalidate_stored_option(
+            notebook_id,
+            option_id,
+            context=context,
+            option_revision=body.option_revision,
+            actor=body.actor,
+            trace=trace,
+        )
+        return {
+            "context": _context_packet(context),
+            "option": revision.to_dict(),
+            "trace_id": trace.trace_id,
+        }
+    except NotebookOptionError as exc:
+        raise _notebook_error(exc) from exc
+    except (OSError, ValueError, KeyError) as exc:
+        raise _request_error(exc) from exc
+
+
 @router.post("/notebooks/{notebook_id}/options/{option_id}/confirm")
 def confirm_option_endpoint(
     request: Request,
@@ -826,6 +746,8 @@ def confirm_option_endpoint(
             trace=trace,
         )
         return {**result, "trace_id": trace.trace_id}
+    except PermissionError as exc:
+        raise WorkbenchAPIError(status_code=403, code="OPERATION_PERMISSION_DENIED", message=str(exc)) from exc
     except NotebookOptionError as exc:
         raise _notebook_error(exc) from exc
     except (OSError, ValueError, KeyError) as exc:
@@ -917,10 +839,6 @@ def record_decision_endpoint(
             note_ref=body.note_ref,
             trace=trace,
         )
-        # The service needs the full OptionView to fold lifecycle state, but
-        # this public route is consumed by the frontend revision parser. Do
-        # not leak the internal view (revisions, execution history, and
-        # materialization details) as if it were a NotebookOptionRevision.
         return {**option.current_revision.to_dict(), "lifecycle_status": option.lifecycle_status}
     except NotebookOptionError as exc:
         raise _notebook_error(exc) from exc

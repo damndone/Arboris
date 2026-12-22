@@ -1,11 +1,9 @@
-import { apiUrl } from "./api";
+import { apiUrl, jsonInit } from "./api";
 import { readResponse } from "./api";
 import type { ResponseOf, Schema } from "./apiTypes";
 // ── v1.8 slice C: durable comparison nodes ──
 // A comparison is stored server-side and projected into the forest as a node
 // joining its two endpoints, so a conclusion survives a reload.
-
-export type CompareNodeEndpoint = Schema<"CompareEndpoint">;
 
 export type CompareNodeRecord = Schema<"CompareNodeView">;
 
@@ -16,14 +14,10 @@ export async function createCompareNode(
 ): Promise<CompareNodeRecord> {
   const response = await fetch(
     apiUrl(`/compare-nodes?project_root=${encodeURIComponent(projectRoot)}`),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        left: { run_id: left.runId, node_id: left.nodeId },
-        right: { run_id: right.runId, node_id: right.nodeId },
-      }),
-    },
+    jsonInit("POST", {
+      left: { run_id: left.runId, node_id: left.nodeId },
+      right: { run_id: right.runId, node_id: right.nodeId },
+    }),
   );
   return readResponse<CompareNodeRecord>(response);
 }

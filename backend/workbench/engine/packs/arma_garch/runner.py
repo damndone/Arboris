@@ -13,6 +13,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .. import ARMA_GARCH_RESULT_ID as MODEL_ID
+
 from workbench import __version__
 from workbench.artifacts import package_versions, register_artifact, sha256_file, write_json
 from workbench.contracts.model.arma_garch import (
@@ -59,9 +61,9 @@ from workbench.engine.packs.arma_garch.volatility import (
 )
 from workbench.graph_model import Stage, Trust
 from workbench.lineage.hashing import node_hash
+from workbench.native_io import column_records
 
 
-MODEL_ID = "arma_garch_1"
 
 _REQUIRED_LOGICAL_ARTIFACTS = {
     "ts.data_audit",
@@ -961,34 +963,21 @@ def _chart_payloads(
     comparison: Mapping[str, object],
     final_spec: Mapping[str, object],
 ) -> dict[str, object]:
-    series_rows = [
-        {
-            "row_id": str(row[ROW_ID_COLUMN]),
-            "time": _time_text(row[PARSED_TIME_COLUMN]),
-            "source_value": float(row[PARSED_VALUE_COLUMN]),
-            "transformed_value": float(row[TRANSFORMED_VALUE_COLUMN]),
-        }
-        for _, row in transformed.iterrows()
-    ]
+    series_rows = column_records({
+        **_chart_coordinates(transformed),
+        "source_value": transformed[PARSED_VALUE_COLUMN].to_numpy(dtype=float),
+        "transformed_value": transformed[TRANSFORMED_VALUE_COLUMN].to_numpy(dtype=float),
+    })
     estimation = split.estimation_view
-    conditional_rows: list[dict[str, object]] = []
-    if isinstance(conditional_series, Mapping):
-        volatility = conditional_series.get("volatility", [])
-        if isinstance(volatility, (list, tuple)):
-            conditional_rows = [
-                {
-                    "row_id": str(estimation.iloc[index][ROW_ID_COLUMN]),
-                    "time": _time_text(estimation.iloc[index][PARSED_TIME_COLUMN]),
-                    "conditional_volatility": value,
-                }
-                for index, value in enumerate(volatility)
-                if index < len(estimation)
-            ]
+    coordinates = _chart_coordinates(estimation)
+    conditional_rows = _estimation_series_rows(
+        coordinates, conditional_series, "volatility", "conditional_volatility", finite_only=False
+    )
     variance_rows = _estimation_series_rows(
-        estimation, conditional_series, "variance", "conditional_variance"
+        coordinates, conditional_series, "variance", "conditional_variance"
     )
     standardized_rows = _estimation_series_rows(
-        estimation, conditional_series, "standardized_residual", "standardized_residual"
+        coordinates, conditional_series, "standardized_residual", "standardized_residual"
     )
     squared_standardized_rows = [
         {
@@ -1003,7 +992,7 @@ def _chart_payloads(
         for row in _rows_of(mean_diagnostics.get("residual_series"))
         if isinstance(row.get("value"), (int, float))
     ]
-    in_sample_rows = _in_sample_interval_rows(estimation, conditional_series)
+    in_sample_rows = _in_sample_interval_rows(estimation, coordinates, conditional_series)
     rolling_rows = rolling.get("rows", [])
     if not isinstance(rolling_rows, list):
         rolling_rows = []
@@ -1273,42 +1262,43 @@ def _rows_of(value: object) -> list[dict[str, Any]]:
     return [dict(item) for item in value if isinstance(item, Mapping)]
 
 
+def _chart_coordinates(frame: pd.DataFrame) -> dict[str, np.ndarray]:
+    return {
+        "row_id": np.fromiter(map(str, frame[ROW_ID_COLUMN]), dtype=object, count=len(frame)),
+        "time": np.fromiter(map(_time_text, frame[PARSED_TIME_COLUMN]), dtype=object, count=len(frame)),
+    }
+
+
 def _estimation_series_rows(
-    estimation: Any,
+    coordinates: dict[str, np.ndarray],
     conditional_series: object,
     series_key: str,
     field_name: str,
+    *,
+    finite_only: bool = True,
 ) -> list[dict[str, object]]:
-    """Align one fitted conditional series to the declared estimation rows it came from.
-
-    The series are per-observation and carry no identity of their own, so a
-    chart that did not attach row ids and times could not be traced back to the
-    data. Anything longer than the estimation view is truncated rather than
-    silently paired with the wrong row.
-    """
-
+    """Truncate to declared estimation rows and keep row identities aligned across gaps."""
     if not isinstance(conditional_series, Mapping):
         return []
     values = conditional_series.get(series_key, [])
     if not isinstance(values, (list, tuple)):
         return []
-    rows: list[dict[str, object]] = []
-    for index, value in enumerate(values):
-        if index >= len(estimation):
-            break
-        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-            continue
-        rows.append(
-            {
-                "row_id": str(estimation.iloc[index][ROW_ID_COLUMN]),
-                "time": _time_text(estimation.iloc[index][PARSED_TIME_COLUMN]),
-                field_name: float(value),
-            }
-        )
-    return rows
+    count = min(len(values), len(coordinates["row_id"]))
+    fields = {key: column[:count] for key, column in coordinates.items()}
+    if not finite_only:
+        return column_records({**fields, field_name: values[:count]})
+    fields[field_name] = np.fromiter(
+        (float(values[i]) if isinstance(values[i], (int, float)) else np.nan for i in range(count)),
+        dtype=float, count=count,
+    )
+    keep = np.isfinite(fields[field_name])
+    if not keep.all():
+        fields = {key: column[keep] for key, column in fields.items()}
+    return column_records(fields)
+
 
 def _in_sample_interval_rows(
-    estimation: pd.DataFrame, conditional_series: object
+    estimation: pd.DataFrame, coordinates: dict[str, np.ndarray], conditional_series: object
 ) -> list[dict[str, object]]:
     """Full-history in-sample 95% bands for ARMA-only and ARMA-GARCH.
 
@@ -1336,6 +1326,7 @@ def _in_sample_interval_rows(
         return []
 
     rows: list[dict[str, object]] = []
+    observations = estimation[TRANSFORMED_VALUE_COLUMN].to_numpy(copy=False)
     for index, (mean_value, sd_value) in enumerate(zip(means, volatility)):
         if index >= len(estimation):
             break
@@ -1345,15 +1336,15 @@ def _in_sample_interval_rows(
         sd_float = float(sd_value)
         if not math.isfinite(mean_float) or not math.isfinite(sd_float) or sd_float <= 0.0:
             continue
-        observed = float(estimation.iloc[index][TRANSFORMED_VALUE_COLUMN])
+        observed = float(observations[index])
         if not math.isfinite(observed):
             continue
         garch_half = _IN_SAMPLE_Z * sd_float
         arma_half = _IN_SAMPLE_Z * constant_sd
         rows.append(
             {
-                "row_id": str(estimation.iloc[index][ROW_ID_COLUMN]),
-                "time": _time_text(estimation.iloc[index][PARSED_TIME_COLUMN]),
+                "row_id": coordinates["row_id"][index],
+                "time": coordinates["time"][index],
                 "observed": observed,
                 "conditional_mean": mean_float,
                 "conditional_volatility": sd_float,

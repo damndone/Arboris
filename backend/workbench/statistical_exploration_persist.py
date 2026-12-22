@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import json
+import os
+from functools import wraps
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 import pandas as pd
-from .artifacts import read_json, register_artifact, sha256_file, write_json, write_text_durable
+from .artifacts import json_output_bytes, read_json, register_artifact, sha256_file, write_json
+from .contracts.common.errors import WorkflowExecutionError
+from .data_v2 import threshold_flags
 from .graph_model import Edge, Graph, Node, NodeKind, Stage, Trust
 from .statistical_exploration_compute import (
     _apply_filters,
-    _derived_boolean_series,
     _scatter_columns,
+    exploration_input_frame,
 )
 from .statistical_exploration_spec import (
     ExplorationSpec,
+    exploration_fingerprint,
     SCHEMA_VERSION,
     StatisticalExplorationValidationError,
 )
@@ -27,14 +32,16 @@ def resolve_statistical_source(
     source_run_id: str,
     source_node_id: str,
     source_artifact_id: str,
-) -> tuple[dict[str, Any], pd.DataFrame]:
+    pin: bool = False,
+    kernels_only: bool = False,
+) -> tuple[dict[str, Any], pd.DataFrame | None]:
     """Resolve a dataset node through the existing data-operation binding."""
     from .data_operations.casts import _resolve_data_column_cast_source
 
     context, frame = _resolve_data_column_cast_source(
         project_root,
         source_run_id=source_run_id,
-        source_node_id=source_node_id,
+        source_node_id=source_node_id, pin=pin, kernels_only=kernels_only,
     )
     if context["source_artifact_id"] != source_artifact_id:
         raise StatisticalExplorationValidationError(
@@ -43,6 +50,30 @@ def resolve_statistical_source(
     return context, frame
 
 
+def _serialized_publication(function):
+    @wraps(function)
+    def publish(project_root, *, source_run_id, **kwargs):
+        from .artifact_index import locked_owner_index
+
+        root = Path(project_root).expanduser().resolve() / "runs" / source_run_id
+        if not source_run_id or Path(source_run_id).name != source_run_id or root.resolve() != root or not root.is_dir():
+            raise StatisticalExplorationValidationError("Invalid source run")
+        directory = root / "artifacts" / "statistical_exploration"
+        if directory.resolve() != directory:
+            raise StatisticalExplorationValidationError("Invalid exploration directory")
+        directory.mkdir(parents=True, exist_ok=True)
+        owner = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with locked_owner_index(owner):
+                return function(project_root, source_run_id=source_run_id, **kwargs)
+        except WorkflowExecutionError as error:
+            raise StatisticalExplorationValidationError(str(error)) from error
+        finally:
+            os.close(owner)
+    return publish
+
+
+@_serialized_publication
 def persist_exploration(
     project_root: Path | str,
     *,
@@ -54,6 +85,7 @@ def persist_exploration(
     result: dict[str, Any],
     fingerprint: str,
     source_frame: pd.DataFrame | None = None,
+    generation=None, include_digest=False,
 ) -> dict[str, Any]:
     """Write one idempotent result and transcript pair into the source run."""
     root = Path(project_root).expanduser().resolve()
@@ -62,18 +94,17 @@ def persist_exploration(
     transcript_rel = f"artifacts/statistical_exploration/{fingerprint}.txt"
     result_path = run_root / result_rel
     transcript_path = run_root / transcript_rel
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(
-        result_path,
-        {
-            "schema_version": SCHEMA_VERSION,
-            "fingerprint": fingerprint,
-            "source_artifact_id": source_artifact_id,
-            "source_sha256": source_sha256,
-            "spec": spec.to_dict(),
-            "result": result,
-        },
-    )
+    from .services.workflow_runtime_parts.artifacts import product_publication, publish_result, require_publication_source
+
+    if exploration_fingerprint(source_sha256, spec) != fingerprint:
+        raise StatisticalExplorationValidationError("Source or specification changed before publication")
+    if spec.operation in ("scatter", "derive_boolean") and source_frame is None:
+        raise StatisticalExplorationValidationError(f"{spec.operation} requires the resolved source frame")
+    request = spec.to_dict()
+    raw = json_output_bytes({
+        "schema_version": SCHEMA_VERSION, "fingerprint": fingerprint, "source_artifact_id": source_artifact_id,
+        "source_sha256": source_sha256, "spec": request, "result": result,
+    })
     artifact_id = f"statistical_exploration_{fingerprint[:24]}"
     transcript_artifact_id = f"statistical_exploration_transcript_{fingerprint[:24]}"
     transcript = "\n".join(
@@ -82,38 +113,24 @@ def persist_exploration(
             f"source_artifact_id: {source_artifact_id}",
             f"source_sha256: {source_sha256}",
             f"operation: {spec.operation}",
-            f"filters: {json.dumps(spec.to_dict()['filters'], ensure_ascii=False, sort_keys=True)}",
+            f"filters: {json.dumps(request['filters'], ensure_ascii=False, sort_keys=True)}",
             f"filtered_row_count: {result.get('filtered_row_count')}",
             f"result_artifact_id: {artifact_id}",
         ]
     ) + "\n"
-    write_text_durable(transcript_path, transcript)
-    _ensure_exploration_artifact(
-        run_root,
-        artifact_id=artifact_id,
-        path=result_path,
-        artifact_type="statistical_exploration",
-        step="statistical_exploration",
-        inputs=[source_artifact_id],
-    )
-    _ensure_exploration_artifact(
-        run_root,
-        artifact_id=transcript_artifact_id,
-        path=transcript_path,
-        artifact_type="transcript",
-        step="statistical_exploration",
-        inputs=[artifact_id],
-    )
-    exports = _persist_exploration_exports(
-        run_root,
-        artifact_id=artifact_id,
-        fingerprint=fingerprint,
-        spec=spec,
-        result=result,
-    )
+    with product_publication(run_root) as entries:
+        require_publication_source(run_root, entries, source_artifact_id, source_sha256, generation,
+                                   error=StatisticalExplorationValidationError)
+        digest = publish_result(run_root, entries, artifact_id, result_path, "statistical_exploration",
+                                "statistical_exploration", [source_artifact_id], raw)
+        publish_result(run_root, entries, transcript_artifact_id, transcript_path, "transcript",
+                       "statistical_exploration", [artifact_id], transcript.replace("\n", os.linesep).encode())
+    exports = _persist_exploration_exports(run_root, artifact_id=artifact_id, fingerprint=fingerprint,
+                                           spec=spec, result=result, entries=entries)
     record = {
         "artifact_id": artifact_id,
         "path": result_rel,
+        **({"sha256": digest} if include_digest else {}),
         "transcript_artifact_id": transcript_artifact_id,
         "transcript_path": transcript_rel,
         "fingerprint": fingerprint,
@@ -121,10 +138,6 @@ def persist_exploration(
         "exports": exports,
     }
     if spec.operation == "derive_boolean":
-        if source_frame is None:
-            raise StatisticalExplorationValidationError(
-                "derive_boolean requires the resolved source frame"
-            )
         record["derived"] = _persist_derived_boolean(
             run_root,
             source_run_id=source_run_id,
@@ -137,12 +150,8 @@ def persist_exploration(
             result=result,
         )
     if spec.operation == "scatter":
-        if source_frame is None:
-            raise StatisticalExplorationValidationError(
-                "scatter requires the resolved source frame"
-            )
         record["plot"] = _persist_statistical_scatter(
-            run_root,
+            run_root, entries,
             source_artifact_id=source_artifact_id,
             source_frame=source_frame,
             spec=spec,
@@ -159,6 +168,7 @@ def _persist_exploration_exports(
     fingerprint: str,
     spec: ExplorationSpec,
     result: dict[str, Any],
+    entries=None,
 ) -> list[dict[str, str]]:
     """Persist inspectable report files for one confirmed exploration.
 
@@ -168,84 +178,38 @@ def _persist_exploration_exports(
     """
     from .exports import export_pdf, export_xlsx
 
-    stem = f"statistical_exploration_{fingerprint[:24]}"
-    report = _exploration_report(spec, result)
-    inputs = [artifact_id]
-
-    html_rel = f"reports/{stem}.html"
-    html_path = run_root / html_rel
-    html_artifact_id = f"{stem}_html"
     from .reporting import render_html_report
-    if not _artifact_is_registered(run_root, html_artifact_id):
-        render_html_report(
-            report,
-            run_root,
-            filename=f"{stem}.html",
-            artifact_id=html_artifact_id,
-            inputs=inputs,
-        )
-    else:
-        _ensure_exploration_artifact(
-            run_root,
-            artifact_id=html_artifact_id,
-            path=html_path,
-            artifact_type="report",
-            step="statistical_exploration.export",
-            inputs=inputs,
-        )
 
-    pdf_rel = f"reports/{stem}.pdf"
-    pdf_path = run_root / pdf_rel
-    pdf_artifact_id = f"{stem}_pdf"
-    if not _artifact_is_registered(run_root, pdf_artifact_id):
-        export_pdf(
-            report,
-            run_root,
-            filename=f"{stem}.pdf",
-            artifact_id=pdf_artifact_id,
-            inputs=inputs,
-        )
-    else:
-        _ensure_exploration_artifact(
-            run_root,
-            artifact_id=pdf_artifact_id,
-            path=pdf_path,
-            artifact_type="report",
-            step="statistical_exploration.export",
-            inputs=inputs,
-        )
-
-    xlsx_rel = f"exports/{stem}.xlsx"
-    xlsx_path = run_root / xlsx_rel
-    xlsx_artifact_id = f"{stem}_xlsx"
-    if not _artifact_is_registered(run_root, xlsx_artifact_id):
-        export_xlsx(
-            _exploration_tables(result),
-            run_root,
-            filename=f"{stem}.xlsx",
-            artifact_id=xlsx_artifact_id,
-            inputs=inputs,
-        )
-    else:
-        _ensure_exploration_artifact(
-            run_root,
-            artifact_id=xlsx_artifact_id,
-            path=xlsx_path,
-            artifact_type="table_export",
-            step="statistical_exploration.export",
-            inputs=inputs,
-        )
-
-    return [
-        {"format": "html", "artifact_id": html_artifact_id, "path": html_rel},
-        {"format": "pdf", "artifact_id": pdf_artifact_id, "path": pdf_rel},
-        {"format": "xlsx", "artifact_id": xlsx_artifact_id, "path": xlsx_rel},
-    ]
+    if entries is None:
+        entries = read_json(run_root / "artifacts_index.json")["artifacts"]
+    stem = f"statistical_exploration_{fingerprint[:24]}"
+    report, outputs = None, []
+    for suffix, folder, writer, kind, step in (
+        ("html", "reports", render_html_report, "report", "reporting"),
+        ("pdf", "reports", export_pdf, "report", "export"),
+        ("xlsx", "exports", export_xlsx, "table_export", "export"),
+    ):
+        name, key = f"{stem}.{suffix}", f"{stem}_{suffix}"
+        relative = f"{folder}/{name}"
+        if not _verified_output(run_root, entries, key, relative, kind, step, artifact_id):
+            if suffix != "xlsx" and report is None:
+                report = _exploration_report(spec, result)
+            writer(_exploration_tables(result) if suffix == "xlsx" else report,
+                   run_root, filename=name, artifact_id=key, inputs=[artifact_id])
+        outputs.append({"format": suffix, "artifact_id": key, "path": relative})
+    return outputs
 
 
-def _artifact_is_registered(run_root: Path, artifact_id: str) -> bool:
-    index = read_json(run_root / "artifacts_index.json")
-    return any(item.get("artifact_id") == artifact_id for item in index.get("artifacts", []))
+def _verified_output(root, entries, key, relative, kind, step, source):
+    from .services.workflow_runtime_parts.artifacts import registered_product
+
+    path = root / relative
+    item = registered_product(root, entries, key, path, kind, step, [source])
+    if item and item.get("sha256") == sha256_file(path):
+        return True
+    if item or (kind != "figure" and path.exists()):
+        raise StatisticalExplorationValidationError(f"Unverified exploration artifact: {key}")
+    return False
 
 
 def _exploration_report(spec: ExplorationSpec, result: dict[str, Any]) -> dict[str, Any]:
@@ -385,28 +349,6 @@ def _exploration_tables(result: Mapping[str, Any]) -> dict[str, list[dict[str, A
     return tables
 
 
-def _ensure_exploration_artifact(
-    run_root: Path,
-    *,
-    artifact_id: str,
-    path: Path,
-    artifact_type: str,
-    step: str,
-    inputs: list[str],
-) -> None:
-    index_path = run_root / "artifacts_index.json"
-    index = read_json(index_path)
-    records = [item for item in index.get("artifacts", []) if item.get("artifact_id") == artifact_id]
-    digest = sha256_file(path)
-    if records:
-        if len(records) != 1 or records[0].get("sha256") != digest:
-            raise StatisticalExplorationValidationError(
-                "statistical exploration artifact binding is not deterministic"
-            )
-        return
-    register_artifact(run_root, artifact_id, path, artifact_type, step, inputs)
-
-
 def _persist_derived_boolean(
     run_root: Path,
     *,
@@ -424,21 +366,19 @@ def _persist_derived_boolean(
         _ensure_registered_artifact,
         _graph_store_for,
         _mark_downstream_invalidation,
-        _write_frame_artifact,
+        write_frame_artifact,
     )
     from .graph_model import BranchRef
 
-    filtered = _apply_filters(source_frame, spec.filters)
-    _filtered_derived, definition = _derived_boolean_series(filtered, spec)
+    definition = result["derived"]
     source_column = definition["source_column"]
     output_name = definition["output_name"]
-    output = pd.Series(pd.NA, index=source_frame.index, dtype="boolean")
-    source = source_frame[source_column]
-    if definition["comparison"] == "lte":
-        output.loc[source.notna()] = source.loc[source.notna()] <= definition["threshold"]
-    else:
-        output.loc[source.notna()] = source.loc[source.notna()] >= definition["threshold"]
-    output_frame = source_frame.copy()
+    output, _ = threshold_flags(
+        source_frame[source_column],
+        definition["threshold"],
+        at_least=definition["comparison"] == "gte",
+    )
+    output_frame = source_frame.copy(deep=False)
     output_frame[output_name] = output
 
     relative_dir = Path("derived") / "statistical_exploration" / fingerprint
@@ -446,7 +386,7 @@ def _persist_derived_boolean(
     recipe_rel = (relative_dir / "recipe.json").as_posix()
     artifact_path = run_root / artifact_rel
     recipe_path = run_root / recipe_rel
-    _write_frame_artifact(artifact_path, output_frame, "csv")
+    write_frame_artifact(artifact_path, output_frame, "csv")
     artifact_id = f"derived_data_{fingerprint[:24]}"
     recipe_artifact_id = f"derived_data_recipe_{fingerprint[:24]}"
     recipe = {
@@ -569,6 +509,7 @@ def _persist_derived_boolean(
 
 def _persist_statistical_scatter(
     run_root: Path,
+    entries,
     *,
     source_artifact_id: str,
     source_frame: pd.DataFrame,
@@ -578,25 +519,17 @@ def _persist_statistical_scatter(
 ) -> dict[str, Any]:
     from .visualization import write_statistical_scatter
 
-    filtered = _apply_filters(source_frame, spec.filters)
-    x_column, y_column = _scatter_columns(filtered, spec)
     artifact_id = f"statistical_scatter_{fingerprint[:24]}"
-    artifact_rel = f"figures/statistical_scatter_{fingerprint[:24]}.png"
+    artifact_rel = f"figures/{artifact_id}.png"
     artifact_path = run_root / artifact_rel
-    plotted_n = write_statistical_scatter(
-        filtered,
-        artifact_path,
-        x_column=x_column,
-        y_column=y_column,
-    )
-    _ensure_exploration_artifact(
-        run_root,
-        artifact_id=artifact_id,
-        path=artifact_path,
-        artifact_type="figure",
-        step="statistical_exploration",
-        inputs=[source_artifact_id],
-    )
+    x_column, y_column = _scatter_columns(source_frame, spec)
+    plotted_n = result["plot"]["plotted_row_count"]
+    if not _verified_output(run_root, entries, artifact_id, artifact_rel, "figure", "statistical_exploration",
+                            source_artifact_id):
+        filtered = _apply_filters(exploration_input_frame(source_frame, spec), spec.filters)
+        if write_statistical_scatter(filtered, artifact_path, x_column=x_column, y_column=y_column) != plotted_n:
+            raise StatisticalExplorationValidationError("Plot row count differs from the verified result")
+        register_artifact(run_root, artifact_id, artifact_path, "figure", "statistical_exploration", [source_artifact_id])
     return {
         "artifact_id": artifact_id,
         "path": artifact_rel,

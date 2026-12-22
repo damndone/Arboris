@@ -24,6 +24,7 @@ import {
   type EtsResult,
   type NotebookOptionRevision,
   type OptionExecution,
+  type OptionMaterialization,
 } from "../contracts";
 
 const FIXTURE_DIR = resolve(
@@ -49,6 +50,31 @@ type CanonicalWire = {
 export function readCanonicalFixture<N extends CanonicalFixtureName>(name: N): CanonicalWire[N] {
   const text = readFileSync(resolve(FIXTURE_DIR, `${name}.json`), "utf8");
   return JSON.parse(text) as CanonicalWire[N];
+}
+
+export function draftReceiptFixture(overrides: Partial<OptionMaterialization> = {}): OptionMaterialization {
+  return {
+    contract_version: "1.0",
+    materialization_id: "mat_genesis_01",
+    option_id: "opt_7f3a1c",
+    option_revision: 2,
+    proposal_id: "prop_51de90",
+    proposal_revision: 1,
+    freshness_dependency_fingerprint: "fresh1:premises",
+    generation_context_id: "ctx_1",
+    draft_id: "draft_genesis_01",
+    draft_hash: `sha256:${"d".repeat(64)}`,
+    draft_execution_mode: "genesis",
+    source_run_id: null,
+    source_model_node_id: null,
+    source_op_node_id: null,
+    source_node_hash: null,
+    source_forest_node_key: null,
+    source_context_fingerprint: null,
+    dataset_upload_sha256: `sha256:${"1".repeat(64)}`,
+    run_family_id: "family_1",
+    ...overrides,
+  };
 }
 
 export function canonicalOptionRevision(): NotebookOptionRevision {

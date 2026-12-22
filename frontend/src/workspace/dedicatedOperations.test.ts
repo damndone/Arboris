@@ -27,6 +27,17 @@ describe("opening a dedicated operation where the catalog says it lives", () => 
     expect(ctx.setView).toHaveBeenLastCalledWith("graph");
   });
 
+  test("a missing wizard or source keeps the current selection open", async () => {
+    const ctx = context();
+    delete ctx.openNewAnalysis;
+    expect(await openDedicated(op("new_analysis"), dataset, ctx)).toMatch(/not available/);
+    expect(ctx.focus).not.toHaveBeenCalled();
+    ctx.focus = () => { throw new Error("Selection expired"); };
+    expect(await openDedicated(op("table"), dataset, ctx)).toBe("Selection expired");
+    expect(ctx.setView).not.toHaveBeenCalled();
+    expect(ctx.closeAnalyze).not.toHaveBeenCalled();
+  });
+
   test("a branch needs a saved step and reports a failed proposal", async () => {
     const ctx = context();
     expect(await openDedicated(op("agent"), undefined, ctx)).toBe("Select a saved step before creating a branch.");

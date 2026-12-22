@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import math
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,7 @@ import pandas as pd
 from pandas.api.types import is_numeric_dtype
 
 from .artifacts import register_artifact, write_json
+from .data_v2 import all_finite, missing_count
 
 
 #: Pooling accepts at most this many imputations (combinators.multiple_imputation).
@@ -63,6 +65,31 @@ def _derive_mice_seed(base_seed: int, replicate_index: int) -> int:
     return int.from_bytes(hashlib.sha256(material).digest()[:4], "big")
 
 
+_MICE_LOCK = Lock()
+
+
+def draw_mice(frame: pd.DataFrame, seed: int, max_iter: int) -> pd.DataFrame:
+    """Statsmodels consumes the process-global NumPy stream throughout each draw."""
+    from statsmodels.imputation.mice import MICEData
+
+    with _MICE_LOCK:
+        state = np.random.get_state()
+        try:
+            np.random.seed(seed)
+            mice = MICEData(frame.copy(deep=True))
+            for _ in range(max_iter):
+                mice.update_all()
+            return mice.data
+        finally:
+            np.random.set_state(state)
+
+
+def _write_completion(frame: pd.DataFrame, completed: pd.DataFrame, path: Path) -> None:
+    output = frame.copy(deep=False)
+    output[completed.columns] = completed
+    output.to_parquet(path, index=False)
+
+
 def run_mice_imputation(
     frame: pd.DataFrame,
     run_root: Path,
@@ -97,6 +124,7 @@ def run_mice_imputation(
     selected_columns: list[str] = []
     imputed_columns: list[str] = []
     skipped_columns: list[dict[str, Any]] = []
+    missing_counts: dict[str, int] = {}
     seen: set[str] = set()
     for column in columns:
         if column in seen:
@@ -105,10 +133,11 @@ def run_mice_imputation(
         if column not in frame.columns:
             skipped_columns.append({"column": column, "reason": "not_found"})
             continue
+        missing_counts[column] = missing_count(frame[column])
         if not is_numeric_dtype(frame[column]):
             skipped_columns.append({"column": column, "reason": "non_numeric"})
             continue
-        missing_rate = float(frame[column].isna().mean())
+        missing_rate = missing_counts[column] / len(frame) if len(frame) else math.nan
         if missing_rate > max_missing_rate:
             skipped_columns.append(
                 {
@@ -144,9 +173,7 @@ def run_mice_imputation(
         "random_seed": random_seed,
         "max_missing_rate": max_missing_rate,
         "row_count": int(len(frame)),
-        "rows_imputed": int(frame[imputed_columns].isna().sum().sum())
-        if imputed_columns
-        else 0,
+        "rows_imputed": sum(missing_counts[column] for column in imputed_columns),
         "warnings": [],
     }
     decisions = {
@@ -159,7 +186,7 @@ def run_mice_imputation(
 
     unimputable = [
         item for item in skipped_columns
-        if item["column"] in frame.columns and bool(frame[item["column"]].isna().any())
+        if missing_counts.get(item["column"], 0)
     ]
     if m > 1 and unimputable:
         summary["status"] = "failed"
@@ -172,22 +199,16 @@ def run_mice_imputation(
             + ". Pooled estimates would silently leave those rows out."
         )
     elif imputed_columns and len(selected_columns) >= 2:
-        from statsmodels.imputation.mice import MICEData
-
-        mice_input = frame[selected_columns].copy()
+        mice_input = frame[selected_columns]
         completed_datasets: list[tuple[int, pd.DataFrame]] = []
         remaining_by_dataset: dict[int, list[str]] = {}
         for replicate_index in range(m):
             derived_seed = _derive_mice_seed(random_seed, replicate_index)
             summary["derived_seeds"].append(derived_seed)
-            imputed = frame.copy()
-            random_state = np.random.get_state()
+            imputed = mice_input.copy()
             try:
-                np.random.seed(derived_seed)
-                mice_data = MICEData(mice_input.copy(deep=True))
-                for _ in range(max_iter):
-                    mice_data.update_all()
-                imputed.loc[:, selected_columns] = mice_data.data[selected_columns]
+                drawn = draw_mice(mice_input, derived_seed, max_iter)
+                imputed.loc[:, selected_columns] = drawn[selected_columns]
             except Exception as exc:
                 summary["status"] = "failed"
                 summary["failure_reason"] = "MICE_COMPLETION_FAILED"
@@ -195,17 +216,24 @@ def run_mice_imputation(
                     f"MICE dataset {replicate_index + 1} failed closed: {type(exc).__name__}."
                 )
                 break
-            finally:
-                np.random.set_state(random_state)
 
             remaining_missing = [
-                column for column in imputed_columns if int(imputed[column].isna().sum()) > 0
+                column for column in imputed_columns if missing_count(imputed[column])
             ]
-            try:
-                finite_values = imputed.loc[:, selected_columns].to_numpy(dtype=float)
-            except (TypeError, ValueError):
-                finite_values = np.array([], dtype=float)
-            if remaining_missing or not np.isfinite(finite_values).all():
+            if all(imputed[column].dtype == np.dtype(float) for column in selected_columns):
+                finite = all(all_finite(imputed[column].to_numpy(copy=False)) for column in selected_columns)
+            else:
+                try:
+                    finite_values = imputed.to_numpy(dtype=float)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    summary["status"] = "failed"
+                    summary["failure_reason"] = "MICE_COMPLETION_FAILED"
+                    summary["warnings"].append(
+                        f"MICE dataset {replicate_index + 1} could not be checked for finite values ({type(exc).__name__})."
+                    )
+                    break
+                finite = all_finite(finite_values)
+            if remaining_missing or not finite:
                 remaining_by_dataset[replicate_index] = remaining_missing
                 break
             completed_datasets.append((derived_seed, imputed))
@@ -229,7 +257,7 @@ def run_mice_imputation(
         elif m == 1:
             derived_seed, imputed = completed_datasets[0]
             imputed_path = processed_dir / "imputed_dataset.parquet"
-            imputed.to_parquet(imputed_path, index=False)
+            _write_completion(frame, imputed, imputed_path)
             register_artifact(
                 run_root,
                 "imputed_dataset",
@@ -256,7 +284,7 @@ def run_mice_imputation(
                 artifact_id = f"imputed_dataset_{index:04d}"
                 relative_path = f"processed/{artifact_id}.parquet"
                 imputed_path = processed_dir / f"{artifact_id}.parquet"
-                imputed.to_parquet(imputed_path, index=False)
+                _write_completion(frame, imputed, imputed_path)
                 register_artifact(
                     run_root,
                     artifact_id,

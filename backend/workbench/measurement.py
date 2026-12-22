@@ -27,6 +27,8 @@ from typing import Any
 
 import pandas as pd
 
+from .data_v2 import bounded_distinct_count
+
 #: Declarable levels. The first three mirror SPSS's Measure column.
 MEASUREMENT_LEVELS = ("nominal", "ordinal", "scale", "count", "unspecified")
 UNSPECIFIED = "unspecified"
@@ -173,7 +175,7 @@ def build_advisory(
             continue
         # assess() never raises a column with more levels than a scale has; counting them
         # first spares sorting every distinct value of a continuous column (0.5 s at 1M rows).
-        if column in frame.columns and frame[column].nunique() > _MAX_SCALE_LEVELS:
+        if column in frame.columns and bounded_distinct_count(frame[column], limit=_MAX_SCALE_LEVELS + 1) > _MAX_SCALE_LEVELS:
             continue
         evidence = collect_evidence(
             frame, column, value_labels=value_labels, variable_labels=variable_labels

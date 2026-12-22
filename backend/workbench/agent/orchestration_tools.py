@@ -1,28 +1,27 @@
 """orchestration tools: methods over the existing shared state."""
 from __future__ import annotations
-import inspect
+import json
+import re
+from functools import partial
 from pathlib import Path
 from typing import Any
-from .chains import ChainHeadConflict
-from .context_tools import InspectNodeContextRequest
-from .operation_requests import OperationRequest
-from .operations import RERUN_OPERATIONS, is_rerun_operation
-from .proposals import ProposalConfirmationError, ProposalInvocation, ProposalRevision
-from .tools import ToolRegistry, ToolVisibleError
-from .toolsets import build_chain_tool_registry, plan_tool_view
+from .chains import ChainHeadConflict, ChainHeadUnavailable
+from .playbook_chains import expand_workflow_playbook
+from . import plan_binding
+from .operation_submissions import OperationSubmission, _AUTO_WORKFLOW_PLAN_REQUIRED
+from .operations import RERUN_OPERATIONS
+from .proposals import ProposalConfirmationError, ProposalRevision
+from .tools import ToolPermissionError, ToolRegistry, ToolVisibleError
+from .toolsets import build_chain_tool_registry
+from .plan_updates import update_analysis_plan
 from .operations import normalize_operation_target
 from .operation_handlers.proposal_arguments import _canonicalize_data_columns_cast_arguments, _canonicalize_workflow_arguments, _precheck_model_options, _clustered_analysis_loop_intent
 
-_AUTO_WORKFLOW_PLAN_REQUIRED = {
-    "executed": False,
-    "plan_required": True,
-    "guidance": (
-        "Auto within plan needs an approved plan before a workflow can run. "
-        "Call update_plan with the research question, criteria fixed before seeing results, and typed steps. "
-        "For exact parameter checks, first call run_operation with prepare_only: true and bind its proposal_ref "
-        "to a step. After plan approval, resume execution within the plan."
-    ),
-}
+def _opened_child_chain(record: dict[str, Any]) -> bool:
+    """The operation put its run on a child chain of its own, so the conversation's chain head did not move."""
+    execution = record.get("execution") or {}
+    bindings = execution.get("bindings") or {}
+    return any(isinstance(value, str) and value for value in (execution.get("child_chain_id"), bindings.get("child_chain_id")))
 
 
 class OrchestrationTools:
@@ -40,7 +39,6 @@ class OrchestrationTools:
         root = getattr(self.context_provider, "project_root", None)
         return Path(root) if root is not None else None
 
-
     def _canonicalize_data_columns_cast_arguments(
         self,
         arguments: dict[str, Any],
@@ -49,13 +47,12 @@ class OrchestrationTools:
             arguments, project_root=self.data_operation_project_root
         )
 
-
     def _canonicalize_workflow_arguments(
         self,
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
         return _canonicalize_workflow_arguments(
-            arguments, project_root=self.data_operation_project_root
+            expand_workflow_playbook(arguments), project_root=self.data_operation_project_root
         )
 
     def _auto_draft_classes(self, steps):
@@ -73,6 +70,26 @@ class OrchestrationTools:
                 classes.add(request.permission_class.value)
         return sorted(classes)
 
+    def _bind_model_references(self, arguments: dict[str, Any], *, session_id: str,
+                               chain_id: str | None) -> dict[str, Any]:
+        """Bind each model reference only one fit of this workflow or conversation can mean."""
+        from functools import cache
+        from .model_ref_binding import bind_model_references, earlier_model_branches, refuse_earlier_branch_readers
+
+        changes = arguments.get("changes")
+        steps = changes.get("steps") if isinstance(changes, dict) else None
+        root = self.data_operation_project_root
+        if not isinstance(steps, list) or root is None:
+            return arguments
+
+        @cache
+        def earlier():
+            return earlier_model_branches(root, chain_id=chain_id or self._session_chain(session_id), session_id=session_id)
+
+        refuse_earlier_branch_readers(steps, earlier)
+        bound = bind_model_references(steps, project_root=root, target_run_id=(arguments.get("target") or {}).get("run_id"),
+                                      earlier=earlier)
+        return {**arguments, "changes": {**changes, "steps": bound}}
 
     def _bind_workflow_preconditions(
         self, arguments: dict[str, Any], *, session_id: str, chain_id: str | None = None
@@ -87,10 +104,10 @@ class OrchestrationTools:
         as it already does for reruns.
         """
 
-        inspect = getattr(self.context_provider, "inspect_node_context", None)
+        inspect_node = getattr(self.context_provider, "inspect_node_context", None)
         target = dict(arguments.get("target") or {})
         preconditions = dict(arguments.get("preconditions") or {})
-        if inspect is None or not target.get("run_id") or not target.get("node_ref"):
+        if inspect_node is None or not target.get("run_id") or not target.get("node_ref"):
             return arguments
         from .context_tools import InspectNodeContextRequest
 
@@ -115,8 +132,8 @@ class OrchestrationTools:
                         f"head; target.run_id {head} is. The operation was not executed. Copy {head} exactly into "
                         "preconditions.active_head_run_id and propose again; target is unchanged."
                     ) from exc
-                read_arguments = {"owner_run_id": str(target["run_id"]),
-                    "op_node_id": str(target["node_ref"]), "active_head_run_id": head}
+                read_arguments = {"run_id": str(target["run_id"]),
+                    "node_id": str(target["node_ref"]), "active_head_run_id": head}
                 raise ToolVisibleError(
                     f"ACTIVE_HEAD_MISMATCH: current conversation head is {head}, not {active_head}. "
                     "The operation was not executed; target.run_id and target.node_ref remain unchanged. "
@@ -124,7 +141,7 @@ class OrchestrationTools:
                     + json.dumps(read_arguments, ensure_ascii=False)
                     + "; then re-propose only after checking that source and fresh preconditions."
                 ) from exc
-        snapshot = inspect(
+        snapshot = inspect_node(
             InspectNodeContextRequest(
                 request_id=f"propose:{target['run_id']}",
                 owner_run_id=str(target["run_id"]),
@@ -143,156 +160,38 @@ class OrchestrationTools:
         )
         return {**arguments, "preconditions": preconditions}
 
-
     def _prepare_analysis_loop_proposal_from_agent_arguments(
         self,
         *,
         chain_id: str,
         session_id: str,
         arguments: dict[str, Any],
+        cluster_variable: str,
+        review=None,
         metadata: dict[str, Any] | None = None,
     ) -> tuple[ProposalRevision, dict[str, Any]]:
-        """Create the typed OLS proposal from backend-resolved source facts.
+        """Use only the node context verified for this submission."""
+        from ..analysis_loop.lifecycle import propose_clustered_rerun
 
-        The generic ``model.rerun`` registry remains available for operations
-        outside v1.7.2.  A conventional-to-clustered OLS request, however,
-        must enter the Analysis Loop seam so its PlanDiff binding is present
-        before confirmation.  The unified operation tool preserves exact-result selection
-        before applying the common permission decision.
-        """
-
-        project_root = self.data_operation_project_root
-        if project_root is None:
-            raise ValueError("analysis_loop_project_root_unavailable")
-        provider = self.context_provider
-        inspect = getattr(provider, "inspect_node_context", None)
-        if inspect is None:
+        if self.data_operation_project_root is None or not callable(getattr(self.context_provider, "inspect_node_context", None)):
             raise ValueError("analysis_loop_context_provider_unavailable")
-
-        target = dict(arguments.get("target") or {})
-        source_run_id = str(
-            arguments.get("source_run_id") or target.get("run_id") or ""
-        )
-        source_node_ref = str(
-            arguments.get("source_node_ref") or target.get("node_ref") or ""
-        )
-        requested_active_head = str(
-            arguments.get("active_head_run_id")
-            or (arguments.get("preconditions") or {}).get("active_head_run_id")
-            or ""
-        )
-        cluster_variable = str(arguments.get("cluster_variable") or "")
-        if not source_run_id or not source_node_ref:
-            raise ValueError("analysis_loop_source_identity_required")
-        if not cluster_variable:
-            raise ValueError("analysis_loop_cluster_variable_required")
-
-        active_head_run_id = self._resolve_chain_head(
-            chain_id,
-            requested_active_head,
-        )
-        if not active_head_run_id:
-            raise ValueError("analysis_loop_active_head_required")
-
-        snapshot = inspect(
-            InspectNodeContextRequest(
-                request_id=f"analysis-loop-proposal:{source_run_id}:{source_node_ref}",
-                owner_run_id=source_run_id,
-                op_node_id=source_node_ref,
-                active_head_run_id=str(active_head_run_id),
-            )
-        )
-        if snapshot.get("active_head_run_id") != active_head_run_id:
-            raise ValueError("analysis_loop_active_head_context_mismatch")
-        context_fingerprint = str(snapshot.get("context_fingerprint") or "")
-        if not context_fingerprint:
-            raise ValueError("analysis_loop_context_fingerprint_missing")
-        command_context_fingerprint = (metadata or {}).get("context_fingerprint")
-        if (
-            command_context_fingerprint is not None
-            and context_fingerprint != command_context_fingerprint
-        ):
+        conditions = arguments["preconditions"]
+        fingerprint = conditions.get("context_fingerprint")
+        if not fingerprint or (metadata or {}).get("context_fingerprint") not in (None, fingerprint):
             raise ValueError("context_fingerprint_mismatch")
-
-        from ..analysis_loop.lifecycle import create_analysis_loop_proposal
-        from ..analysis_loop.resolver import resolve_analysis_loop_inputs
-        from ..analysis_loop.storage import PlanDiffStore
-        from ..services.rerun_service import saved_rerun_input_fingerprint
-
-        resolved = resolve_analysis_loop_inputs(
-            project_root,
-            run_id=source_run_id,
-            cluster_variable=cluster_variable,
+        proposal, plan, source = propose_clustered_rerun(
+            self, chain_id=chain_id, session_id=session_id, command_id=(metadata or {}).get("command_id"),
+            target=arguments["target"], preconditions=conditions, cluster_variable=cluster_variable, review=review,
         )
-        if resolved.source.run_id != source_run_id:
-            raise ValueError("analysis_loop_source_identity_mismatch")
-        try:
-            input_fingerprint = saved_rerun_input_fingerprint(project_root, source_run_id)
-        except FileNotFoundError:
-            # Registered result history can be inspected without legacy rerun inputs.
-            input_fingerprint = None
-        except (OSError, TypeError, ValueError) as exc:
-            raise ToolVisibleError("MODEL_RERUN_SOURCE_UNAVAILABLE: The saved inputs cannot be verified.") from exc
-
-        proposal = create_analysis_loop_proposal(
-            orchestrator=self,
-            chain_id=chain_id,
-            session_id=session_id,
-            command_id=(metadata or {}).get("command_id"),
-            plan_store=PlanDiffStore(self.repository.root, create=False),
-            source=resolved.source,
-            intent={
-                "action_id": "ols.use_clustered_covariance_v1",
-                "patch": {
-                    "covariance": "clustered",
-                    "cluster_variable": cluster_variable,
-                },
-            },
-            cluster_values=resolved.cluster_values,
-            model_row_ids=resolved.model_row_ids,
-            requested_result_id=target.get("result_id"),
-            source_context_fingerprint=context_fingerprint,
-            source_identity={
-                "run_id": source_run_id,
-                "node_ref": source_node_ref,
-                "node_hash": str(snapshot.get("node_hash") or ""),
-                "forest_node_key": str(snapshot.get("forest_node_key") or ""),
-            },
-            active_head_run_id=str(active_head_run_id),
-            owner_resolution=str(snapshot.get("owner_resolution") or ""),
-            rerun_input_fingerprint=input_fingerprint,
-        )
-        plan_store = PlanDiffStore(self.repository.root, create=False)
-        packet = plan_store.get_terminal_packet(
-            str(proposal.preconditions.get("plan_logical_key") or "")
-        )
-        if packet is None:
-            raise ValueError("analysis_loop_plan_missing")
-
-        source_facts = {
-            "run_id": resolved.source.run_id,
-            "status": resolved.source.status,
-            "model": resolved.source.model,
-            "covariance": resolved.source.covariance,
-            "contract_version": resolved.source.contract_version,
-            "result_ids": list(resolved.source.result_ids),
-            "primary_estimand": (
-                dict(resolved.source.primary_estimand)
-                if resolved.source.primary_estimand is not None
-                else None
-            ),
-            "analysis_row_count": len(resolved.source.analysis_row_ids),
+        facts = {
+            "run_id": source.run_id, "status": source.status, "model": source.model, "covariance": source.covariance,
+            "contract_version": source.contract_version, "result_ids": list(source.result_ids),
+            "primary_estimand": dict(source.primary_estimand) if source.primary_estimand is not None else None,
+            "analysis_row_count": len(source.analysis_row_ids),
         }
-        return proposal, {
-            "plan_diff": packet.plan_diff.to_dict(),
-            "analysis_loop": {
-                "status": "pending",
-                "action_id": "ols.use_clustered_covariance_v1",
-                "source": source_facts,
-                "plan_diff": packet.plan_diff.to_dict(),
-            },
-        }
-
+        return proposal, {"plan_diff": plan, "analysis_loop": {
+            "status": "pending", "action_id": "ols.use_clustered_covariance_v1", "source": facts, "plan_diff": plan,
+        }}
 
     def _canonicalize_proposal_arguments(
         self,
@@ -301,6 +200,7 @@ class OrchestrationTools:
         *,
         session_id: str,
         chain_id: str | None = None,
+        source=None,
     ) -> dict[str, Any]:
         """Re-derive canonical target/precondition facts from the backend.
 
@@ -313,16 +213,22 @@ class OrchestrationTools:
         confirmable proposal is executable. Without a context provider (pure
         contract tests) the arguments pass through unchanged.
         """
+        from .export_operations import EXPORT_OPERATIONS, bind_export
+        if operation_id in EXPORT_OPERATIONS:
+            return bind_export(self.data_operation_project_root, arguments)
         if operation_id == "data.columns.cast":
+            self._check_seen_head(arguments, session_id=session_id, chain_id=chain_id)
             return self._canonicalize_data_columns_cast_arguments(arguments)
         if operation_id == "operation.multi_step":
             return self._bind_workflow_preconditions(
-                self._canonicalize_workflow_arguments(arguments), session_id=session_id, chain_id=chain_id
+                self._bind_model_references(self._canonicalize_workflow_arguments(arguments),
+                                            session_id=session_id, chain_id=chain_id),
+                session_id=session_id, chain_id=chain_id,
             )
         if self.context_provider is None or operation_id not in {*RERUN_OPERATIONS, "graph.fork"}:
             return arguments
-        inspect = getattr(self.context_provider, "inspect_node_context", None)
-        if inspect is None:
+        inspect_node = getattr(self.context_provider, "inspect_node_context", None)
+        if inspect_node is None:
             return arguments
         from .context_tools import InspectNodeContextRequest
 
@@ -337,8 +243,8 @@ class OrchestrationTools:
                     str(preconditions.get("active_head_run_id")),
                 )
             except ChainHeadConflict as exc:
-                raise ValueError("active_head_run_id: " + str(exc)) from exc
-        snapshot = inspect(
+                raise ToolVisibleError("ACTIVE_HEAD_MISMATCH: preconditions.active_head_run_id: " + str(exc)) from exc
+        snapshot = inspect_node(
             InspectNodeContextRequest(
                 request_id=f"propose:{target.get('run_id')}",
                 owner_run_id=str(target.get("run_id")),
@@ -346,16 +252,18 @@ class OrchestrationTools:
                 active_head_run_id=str(preconditions.get("active_head_run_id")),
             )
         )
+        if snapshot.get("active_head_run_id") != preconditions.get("active_head_run_id"):
+            raise ToolVisibleError("ACTIVE_HEAD_MISMATCH: Inspect the current chain head before proposing an edit.")
         target["node_hash"] = snapshot["node_hash"]
         target["forest_node_key"] = snapshot["forest_node_key"]
         preconditions["context_version"] = snapshot["context_version"]
         preconditions["context_fingerprint"] = snapshot["context_fingerprint"]
         preconditions["owner_resolution"] = snapshot["owner_resolution"]
         preconditions["active_head_run_id"] = snapshot["active_head_run_id"]
-        if operation_id == "model.rerun":
+        if operation_id == "model.rerun" and source is None:
             self._precheck_model_options(
                 owner_run_id=str(target.get("run_id")),
-                changes=arguments.get("changes"),
+                changes=arguments.get("changes"), source=source,
             )
         if operation_id == "graph.fork":
             current_leaf = metadata.get("leaf_entry_id")
@@ -367,16 +275,29 @@ class OrchestrationTools:
             target["source_session_entry_id"] = current_leaf
         return {**arguments, "target": target, "preconditions": preconditions}
 
-
     def _precheck_model_options(
-        self, *, owner_run_id: str, changes: Any
+        self, *, owner_run_id: str, changes: Any, source=None
     ) -> None:
         _precheck_model_options(
             owner_run_id=owner_run_id,
             changes=changes,
-            context_provider=self.context_provider,
+            context_provider=self.context_provider, source=source,
         )
 
+    def _check_project_target(self, session_id, run_id):
+        if session_id != self.main_session_id or not getattr(self, "_main_focus", None):
+            return
+        active = self._main_focus.get("run_id")
+        if not run_id or run_id == active:
+            return
+        name = rf"(?<![A-Za-z0-9_.-]){re.escape(run_id)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"
+        if not re.search(name, self._latest_user_text(session_id)):
+            from ..refusals import refuse
+
+            raise refuse(ToolVisibleError,
+                f"ACTIVE_RUN_REQUIRED: current run is {active or 'not selected'}. "
+                f"Select {run_id} or explicitly name that run in your request before changing it.",
+                decide="Keep the active run or ask the user to select or explicitly name the other run.")
 
     def tool_registry(self, chain_id: str) -> ToolRegistry:
         """Return the allowlisted Workbench tools scoped to one chain."""
@@ -386,368 +307,376 @@ class OrchestrationTools:
             return existing
         session_id, _agent = self._chain(chain_id)
         context_tools = ()
-
-        if self.context_provider is not None:
-            context_tools = self.context_provider.tool_definitions(
-                chain_id=chain_id,
-                session_id=session_id,
-                operation_registry=self.operation_registry,
-            )
-
+        active = None
+        provider = self.context_provider
         if self.repository.get_metadata(session_id)["role"] == "main":
-            source_tools = {"list_project_datasets", "inspect_data_schema", "inspect_node_context", "inspect_operation_contract"}
-            context_tools = (*self.context_provider.global_tool_definitions(session_id=session_id),
-                             *(tool for tool in context_tools if tool.tool_id in source_tools))
+            from .context import latest_focus
+            from .context_tools_support.registration import at_project_focus
+            from .genesis_upload import tools_for
+
+            if provider is None:
+                raise ValueError("The main session requires a project context provider")
+            self._main_focus = latest_focus(self.repository, session_id)
+            active = (self._main_focus or {}).get("run_id")
+            context_tools = (
+                *tools_for(self, session_id),
+                *provider.global_tool_definitions(session_id=session_id, notebook_service=self.notebook_service),
+                *provider.tool_definitions(chain_id=chain_id, session_id=session_id,
+                                           operation_registry=self.operation_registry, scope="focused" if active else "project"),
+            )
+            if self._main_focus:
+                guard = partial(self._check_project_target, session_id)
+                context_tools = tuple(at_project_focus(tool, self._main_focus, guard, self.repository.root.parent)
+                                      for tool in context_tools)
+        elif provider is not None:
+            context_tools = provider.tool_definitions(chain_id=chain_id, session_id=session_id,
+                                                      operation_registry=self.operation_registry)
 
         async def run_operation(arguments: dict[str, Any], context) -> dict[str, Any]:
-            if context.session_id != session_id:
-                raise ValueError("tool session is outside the registered chain scope")
-            plan_only = arguments.get("prepare_only") is True
-            bound_proposal = None
-            if "proposal_ref" in arguments:
-                from .plans import PlanProposalRef
-                from .plan_preflight import PlanBindingError, resolve_proposal
+            from ..contracts.common.errors import OperationValidationError
+            from ..data_operations.source_cache import workflow_source_scope
+            from .workflow_contracts import workflow_compilation
 
-                ref = PlanProposalRef.from_dict(arguments["proposal_ref"])
-                try:
-                    bound_proposal = resolve_proposal(self.repository, session_id, ref)
-                except PlanBindingError as exc:
-                    raise ToolVisibleError(str(exc)) from exc
-                arguments = bound_proposal.to_dict()
-            referenced = "request_ref" in arguments
-            if referenced:
-                from .operation_request_refs import resolve_completion_request
-                arguments = resolve_completion_request(self, session_id=session_id, request_ref=arguments["request_ref"])
-                bound_target, bound_preconditions = dict(arguments["target"]), dict(arguments["preconditions"])
-            operation_id = str(arguments["operation_id"])
-            if bound_proposal is not None:
-                operation_chain = bound_proposal.chain_id
-            else:
-                if plan_only:
-                    run_id = arguments["target"]["run_id"]
-                    if Path(run_id).name != run_id or run_id.startswith(".") or "\\" in run_id:
-                        raise ToolVisibleError("Plan preparation needs a project run identifier.")
-                operation_chain = self._operation_chain(session_id, arguments["target"])
-                if plan_only:
-                    arguments = self._bind_plan_workflow_source(arguments, session_id, operation_chain)
-                else:
-                    arguments = self._canonicalize_proposal_arguments(
-                        operation_id, arguments, session_id=session_id, chain_id=operation_chain,
-                    )
-            if referenced and (arguments["target"] != bound_target or arguments["preconditions"] != bound_preconditions):
-                from .operation_request_refs import _fail
-                raise _fail("canonical source or preconditions changed")
-            metadata = context.metadata
-            allowed_operations = None
-            if "allowed_operations" in metadata:
-                allowed_operations = {
-                    str(item) for item in (metadata.get("allowed_operations") or [])
-                }
-                if operation_id not in allowed_operations:
-                    raise PermissionError("operation_not_allowed")
-            command_context_fingerprint = metadata.get("context_fingerprint")
-            if (
-                command_context_fingerprint is not None
-                and arguments["preconditions"].get("context_fingerprint")
-                != command_context_fingerprint
-            ):
-                raise ValueError("context_fingerprint_mismatch")
-            command_id = metadata.get("command_id")
-            if command_id is not None and not isinstance(command_id, str):
-                raise ValueError("invalid_command_id")
-            invocation = (ProposalInvocation(invocation_id=metadata["invocation_id"],
-                provider_step=metadata["provider_step"], tool_call_id=metadata["tool_call_id"])
-                if metadata.get("invocation_id") is not None else None)
-            denial = self._operation_policy_denial(arguments, allowed_operations=allowed_operations)
-            if denial is not None:
-                return denial
-            if bound_proposal is not None:
-                return await self._run_bound_plan_proposal(bound_proposal, session_id, invocation)
-            if plan_only:
-                from .plan_preflight import operation_ids
-                from .plans import PlanProposalRef
-
-                proposal = self.admit_operation_request(OperationRequest.from_arguments(arguments),
-                    chain_id=operation_chain, session_id=session_id, command_id=command_id,
-                    invocation=invocation, plan_only=True).proposal
-                return {"prepared": True, "proposal_ref": PlanProposalRef.of(proposal).to_dict(),
-                        "operation_ids": operation_ids(proposal),
-                        "guidance": "Bind proposal_ref to a plan step with update_plan. This request has not executed."}
-            cluster_variable = self._clustered_analysis_loop_intent(arguments)
-            if operation_id == "model.rerun" and cluster_variable is not None:
-                proposal, details = self._prepare_analysis_loop_proposal_from_agent_arguments(
-                    chain_id=operation_chain,
-                    session_id=session_id,
-                    arguments={
-                        **arguments,
-                        "source_run_id": arguments["target"]["run_id"],
-                        "source_node_ref": arguments["target"]["node_ref"],
-                        "active_head_run_id": arguments["preconditions"][
-                            "active_head_run_id"
-                        ],
-                        "cluster_variable": cluster_variable,
-                    },
-                    metadata=metadata,
-                )
-                outcome = await self._run_or_await_confirmation(proposal, session_id=session_id)
-                status = ("pending" if outcome.get("requires_confirmation") else
-                          "denied" if outcome.get("denied") else
-                          outcome.get("operation", {}).get("status", "failed"))
-                return {**outcome, **details, "analysis_loop": {**details["analysis_loop"], "status": status}}
-            if "result_id" in arguments["target"]:
-                raise ToolVisibleError("target.result_id is only supported for the clustered OLS Analysis Loop")
-            preconditions = dict(arguments["preconditions"])
-            if is_rerun_operation(operation_id):
-                preconditions.pop("rerun_input_fingerprint", None)
-                input_fingerprint = self._preflight_model_rerun_declarations(
-                    arguments, metadata_edit=operation_id == "metadata.edit"
-                )
-                if input_fingerprint is not None:
-                    preconditions["rerun_input_fingerprint"] = input_fingerprint
-            current_plan = None
-            if operation_id == "operation.multi_step":
-                if self.execution_mode == "auto":
-                    current_plan = self._current_plan(session_id)
-                    if current_plan is None or current_plan.status in {"draft", "needs_approval"}:
-                        return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
-                source_sha = self._preflight_workflow_columns(arguments)
-                if source_sha is not None:
-                    preconditions["source_artifact_fingerprint"] = source_sha
-                self._preflight_pack_steps(arguments)
-                self._preflight_claimed_exclusions(arguments, self._latest_user_text(session_id))
-            request = OperationRequest.from_arguments(
-                {**arguments, "operation_id": operation_id, "preconditions": preconditions})
-            if current_plan is not None:
-                report_recovery = self._auto_plan_report_recovery(request, plan=current_plan, session_id=session_id)
-                if report_recovery is not None:
-                    return report_recovery
-            receipt = self.admit_operation_request(
-                request,
-                chain_id=operation_chain,
-                session_id=session_id,
-                command_id=command_id,
-                invocation=invocation,
-            )
-            proposal = receipt.proposal
-            return await self._run_or_await_confirmation(proposal, session_id=session_id)
-
-        async def update_plan(arguments: dict[str, Any], context) -> dict[str, Any]:
-            from . import plans as plan_module
-            from .completion import source_receipt, validate_completion_evidence, CompletionEvidenceError
-            from .completion_targets import contract_targets
-            from .plan_preflight import PROJECT_OPERATION_DENIED, WORKFLOW_STEP_OPERATIONS_REQUIRED, check_plan
-            from .task_requirements import enforce
-            from dataclasses import replace
-
-            if context.session_id != session_id:
-                raise ValueError("tool session is outside the registered chain scope")
-            preflight = None
+            workflow = arguments.get("operation_id") == "operation.multi_step" or "intent" in arguments or "fit_ref" in arguments
             try:
-                completion = arguments.get("completion")
-                if completion is not None:
-                    root = getattr(self.context_provider, "project_root", self.repository.root.parent)
-                    given = completion["source"]
-                    receipt = source_receipt(root, {"run_id": given["run_id"], "artifact_id": given["artifact_id"]})
-                    if receipt is None and str(given["artifact_id"]).startswith("stage:"):
-                        # A dataset node names its registered payload exactly (the graph owns the
-                        # reference); "stage:cleaned" was refused and resent twice on 2026-11-08.
-                        from ..data_operations.casts import dataset_node_artifact_id
-                        resolved = dataset_node_artifact_id(root, given["run_id"], given["artifact_id"])
-                        receipt = source_receipt(root, {"run_id": given["run_id"], "artifact_id": resolved}) if resolved else None
-                        if receipt is not None:
-                            from .tools import tool_note
-                            tool_note(f"completion.source named the dataset node {given['artifact_id']}; it is bound "
-                                      f"to that node's registered dataset artifact_id {resolved}.")
-                    if receipt is None:
-                        raise plan_module.PlanError(
-                            f"completion source {given['run_id']}/{given['artifact_id']} is not a registered dataset; "
-                            "name the cleaned dataset (for example artifact_id cleaned_dataset) of a run in this chain")
-                    if given.get("sha256") not in (None, receipt["sha256"]):
-                        from .tools import tool_note
-                        wrong = sum(a != b for a, b in zip(str(given["sha256"]), receipt["sha256"]))
-                        tool_note(f"completion.source.sha256 is bound from the registered dataset; the value given "
-                                  f"differed in {wrong} of 64 characters and was not used.")
-                    completion = {**completion, "source": receipt}
-                    arguments = {**arguments, "completion": completion}
-                known_operations = self.known_plan_operations()
-                def revise(previous):
-                    nonlocal preflight
-                    if "steps" not in arguments and previous is not None:
-                        # Omitted steps are kept, as an omitted question or criteria are: an update
-                        # that sent only its completion was refused and resent whole (2026-11-08).
-                        steps = previous.steps
-                    elif "steps" not in arguments:
-                        raise plan_module.PlanError("steps are required for a new plan")
-                    else:
-                        steps = plan_module.parse_steps(arguments.get("steps"), known_operations,
-                            previous_steps=previous.steps if previous else ())
-                    if 'completion_evidence' in arguments:
-                        effective_completion = completion if completion is not None else previous.completion if previous else None
-                        root = getattr(self.context_provider, 'project_root', self.repository.root.parent)
-                        validate_completion_evidence(root, effective_completion, arguments['completion_evidence'])
-                    requirements = self._bind_task_requirements(session_id, previous)
-                    previous_targets = contract_targets(previous.completion) if previous and previous.completion else []
-                    for target in contract_targets(completion):
-                        if (requirements['status'] == 'verified' and target['estimand'] not in requirements['estimands']
-                                and target not in previous_targets):
-                            # A target is the person's requirement, not the Agent's choice: IV Auto
-                            # (2026-10-31) volunteered ATE on an IV question, which no producer can
-                            # certify, and spent all eight nudges on a requirement nobody had asked for.
-                            raise plan_module.PlanError(
-                                f"completion target {target['estimand']} was not requested by the person. Remove it and "
-                                "state in your answer which quantity the method identifies under which assumptions.")
-                    if completion is not None and requirements['status'] == 'verified':
-                        named = contract_targets(completion)
-                        requested = enforce({'scope': completion.get('scope', 'analysis'),
-                            **({'targets': named} if len(named) > 1 else {'target': named[0]} if named else {}),
-                            'status': 'requirements_met', 'missing': []}, requirements)
-                        if requested['missing']:
-                            raise plan_module.PlanError('Completion contract conflicts with the user request: '
-                                + ', '.join(requested['missing']) + '. Keep the server-bound task requirements; only a human plan revision can narrow them.')
-                    # A status update that leaves out the question or criteria keeps them:
-                    # reading the omission as "now empty" made each such update a change
-                    # of criteria needing approval again (paid fix2 round, panel, Auto).
-                    question = (str(arguments["question"]).strip()[:1000] if "question" in arguments
-                                else previous.question if previous is not None else "")
-                    criteria = ([str(c)[:300] for c in arguments.get("criteria") or ()][:12] if "criteria" in arguments
-                                else list(previous.criteria) if previous is not None else [])
-                    basis = previous
-                    if (previous is not None and previous.completion is not None and completion is not None
-                            and previous.completion.get('scope') == 'question'
-                            and completion.get('scope', 'analysis') == 'analysis'
-                            and requirements['status'] == 'verified' and requirements['scope'] == 'analysis'
-                            and {k: v for k, v in previous.completion.items() if k not in {'scope', 'playbooks'}}
-                                == {k: v for k, v in completion.items() if k not in {'scope', 'playbooks'}}):
-                        # A real user expanded the task. Draft the stronger contract;
-                        # preserve source/target and retire the old approval/evidence.
-                        basis = replace(previous, completion=completion, completion_evidence=None,
-                                        status='needs_approval' if previous.approved_version is not None else 'draft')
-                    allowed_classes = arguments.get("allowed_classes")
-                    if self.execution_mode == "auto" and (previous is None or previous.status == "draft"):
-                        # Show the classes the concrete steps need before the person approves the draft.
-                        allowed_classes = self._auto_draft_classes(steps)
-                    plan = plan_module.merge(
-                        basis,
-                        question=question,
-                        criteria=criteria,
-                        steps=steps,
-                        budget={k: int(v) for k, v in (arguments.get("budget") or {}).items()
-                                if k in {"steps", "wall_s", "inferential"} and str(v).isdigit()},
-                        allowed_classes=allowed_classes,
-                        completion=arguments.get("completion"),
-                        completion_evidence=arguments.get("completion_evidence"),
-                    )
-                    plan = replace(plan, task_requirements=requirements)
-                    if not plan.question:
-                        raise plan_module.PlanError("question is required")
-                    has_bound_steps = any(step.proposal_ref is not None for step in plan.steps)
-                    if self.execution_mode == "auto" or has_bound_steps:
-                        report = check_plan(self.data_operation_project_root or self.repository.root.parent,
-                                            self.repository, session_id, plan, registry=self.operation_registry)
-                        checks = [(step["step_id"], check) for step in report["steps"] for check in step["checks"]
-                                  if check["status"] == "blocked"]
-                        if self.execution_mode == "auto":
-                            if any(check["code"] == WORKFLOW_STEP_OPERATIONS_REQUIRED for _, check in checks):
-                                raise plan_module.PlanError(
-                                    "operation.multi_step wraps a workflow. Fill operation_ids with the actual "
-                                    "workflow step operation IDs from changes.steps. To bind exact parameters, "
-                                    "copy operation_ids and proposal_ref from run_operation with prepare_only. "
-                                    "Project rules apply to each step."
-                                )
-                            denied = [check["operation_id"] for _, check in checks
-                                      if check["code"] == PROJECT_OPERATION_DENIED]
-                            if denied:
-                                operations = ", ".join(dict.fromkeys(denied))
-                                raise plan_module.PlanError(
-                                    f"The current project rules deny the planned operations: {operations}. "
-                                    "Revise the plan around an allowed method only if it answers the question."
-                                )
-                        if has_bound_steps:
-                            preflight = {"status": report["status"], "blockers": [
-                                {"step_id": step_id, "message": check["message"]} for step_id, check in checks[:5]]}
-                    if (previous is not None and previous.approved_version is not None
-                            and plan.question != previous.question):
-                        from ..analysis_ledger import record_plan_event_once
+                with workflow_compilation(), workflow_source_scope(enabled=workflow and self.execution_mode != "auto"):
+                    output = await OperationSubmission(self, session_id, _agent, context).submit(arguments)
+                    if session_id == self.main_session_id and (run := context.metadata.get("operation_run_id")):
+                        from .context import result_runs
 
-                        project_root = getattr(self.context_provider, "project_root", None)
-                        if project_root is None:
-                            raise plan_module.PlanError("a project is required to record a question change")
-                        intent = record_plan_event_once(project_root, session_id=session_id, event_type="question_change",
-                                                        plan_snapshot=plan.to_dict())
-                        plan = plan_module.Plan.from_dict(intent["plan_snapshot"])
-                    return plan
-                plan = self.plan_store.update(session_id, revise)
-            except CompletionEvidenceError as exc:
-                return {'saved': False, 'error': str(exc), 'error_code': exc.code,
-                        'evidence_corrections': exc.corrections,
-                        'guidance': 'The rejected bindings were not saved. Copy exact registered completion_ref values; '
-                                    'keep existing results and recheck completion after correcting the plan.'}
-            except plan_module.PlanError as exc:
-                return {"saved": False, "error": str(exc),
-                        "guidance": "The rejected change was not applied. Follow the error; if it requires a "
-                                    "human revision, pause for takeover rather than retrying the same change."}
-            needs_person = (self.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}
-                            and (preflight is None or preflight["status"] != "blocked"))
-            reopened = plan.status == "needs_approval" and plan.approved_version is not None
-            return {
-                "saved": True,
-                **({"preflight": preflight} if preflight is not None else {}),
-                "plan": plan_tool_view(plan.to_dict()),
-                "update_hint": "For step updates, send plan.steps; plan.step_state is read-only audit evidence.",
-                **({"approval_reopened": (
-                    "The approved plan's question, criteria, budget or allowed kinds changed, so it needs the "
-                    "person's approval again, and the change is recorded. Question and criteria are fixed "
-                    "once approved: to record progress, send update_plan without them.")} if reopened else {}),
-                **({"requires_confirmation": True, "awaiting": "plan_approval"} if needs_person else {}),
-                "guidance": (
-                    "The plan contains a blocked parameter or source check. Correct the exact proposal and "
-                    "update its binding before requesting plan approval."
-                    if preflight and preflight["status"] == "blocked" else
-                    "The plan is shown to the person, who approves it before anything in it runs. End your turn "
-                    "with a short summary of the plan; you will be resumed after the approval."
-                    if needs_person else
-                    "The plan is shown to the person. Carry it out step by step; update it (statuses, new steps) "
-                    "as results come in."
-                ),
-            }
+                        runs = result_runs(output, run)
+                        scope = {"run_id": runs[0]} if len(runs) == 1 else {"run_ids": runs}
+                        return {**scope, **output}
+                    return output
+            except OperationValidationError as exc:
+                note = self._validation_followup(str(exc), arguments, session_id, context.metadata)
+                if note is None:
+                    raise
+                raise OperationValidationError(f"{exc} {note}") from exc
 
-
-        def plan_analysis(arguments, context):
-            from .planning.agent_phase import create_phase
-
-            if context.session_id != session_id:
-                raise ValueError("tool session is outside the registered chain scope")
-            core = self._chain(chain_id)[1]
-            phase = create_phase(core=core, orchestrator=self, chain_id=chain_id, arguments=arguments)
-            core.enter_phase(phase)
-            return {"phase_started":True, "episode_id":phase.episode_id}
-
-        def inspect_analysis_completion(arguments, context):
-            if context.session_id != session_id:
-                raise ValueError("tool session is outside the registered chain scope")
-            result = self._completion_check(session_id, suggest=True)
-            from .operation_request_refs import offer_completion_requests
-            result = offer_completion_requests(self, session_id=session_id, result=result, metadata=context.metadata)
-            if "source" in arguments:
-                from .completion import source_receipt
-                root = getattr(self.context_provider, "project_root", self.repository.root.parent)
-                source = {key: arguments["source"][key] for key in ("run_id", "artifact_id")}
-                result["source"] = source_receipt(root, source)
-                given = arguments["source"].get("sha256")
-                if given and isinstance(result["source"], dict) and result["source"].get("sha256") not in (None, given):
-                    from .tools import tool_note
-                    tool_note("source.sha256 differs from the verified dataset; use the sha256 returned here.")
-            return result
-
+        from .export_operations import proposal_tool
+        from .delegation import delegation_tool
+        from .step_lines import with_step_lines
+        plan = self._current_plan(session_id)
+        if plan is not None and plan.approved_version is not None and plan.status in {"approved", "completed"}:
+            context_tools = (*context_tools, delegation_tool(self, session_id, _agent, run_operation))
         return build_chain_tool_registry(
-            context_tools=context_tools,
+            read_guard=self._guard_tool_read,
+            context_tools=(proposal_tool(tool, run_operation, lambda: active or self._resolve_chain_head(chain_id, None))
+                           for tool in context_tools),
             proposal_tool_schema=lambda: self.operation_registry.proposal_tool_schema(),
-            update_plan=update_plan,
+            update_plan=partial(update_analysis_plan, self, session_id, chain_id, _agent),
             run_operation=run_operation,
-            plan_analysis=plan_analysis,
-            inspect_analysis_completion=inspect_analysis_completion,
-            normalize_target=lambda arguments: normalize_operation_target(self.operation_registry, arguments),
+            plan_analysis=partial(self._start_analysis_planning, session_id, chain_id),
+            revalidate_option=partial(self._revalidate_notebook_option, session_id, chain_id),
+            inspect_analysis_completion=partial(self._inspect_completion, session_id),
+            normalize_target=lambda arguments: self._run_target_recorded(self._without_completed_dependencies(
+                normalize_operation_target(self.operation_registry,
+                    plan_binding.normalize_legacy_selector(self.repository, session_id, with_step_lines(arguments))),
+                session_id=session_id, chain_id=chain_id)),
         )
+
+    def _guard_tool_read(self, name, arguments, context):
+        from .permission_config import permitted_reads, read_policies
+        from .prefetch_design import PROFILE_READERS
+        from .request_details import DETAIL_TOOL
+
+        required = (PROFILE_READERS if name == "inspect_operation_contract"
+                    and arguments.get("include_data_schema") is True else {name})
+        recall = name == DETAIL_TOOL and arguments.get("references")
+        references = set(context.metadata.get("request_tool_names", ())) if recall else set()
+        policies = read_policies(self.repository.root.parent, self.permission_rules)
+        allowed = permitted_reads(policies, required | references)
+        if missing := required - allowed:
+            from .permissions import Mode, Outcome, PermissionClass, Request, decide
+
+            denied = any(decide(Mode.ASK, Request(tool, PermissionClass.READ), policy).outcome == Outcome.DENY
+                         for tool in missing for policy in policies)
+            raise ToolPermissionError("Project permission required before reading " + ", ".join(sorted(missing)) + ".",
+                                      denied=denied)
+        if recall:
+            context.metadata["request_tool_names"] = sorted(references & allowed)
+        if context.metadata.get("discovery") or arguments.get("research_capability"):
+            context.metadata["read_policies"] = policies
+
+    def _start_analysis_planning(self, session_id, chain_id, arguments, context):
+        from .planning.agent_phase import create_phase
+
+        if context.session_id != session_id:
+            raise ValueError("tool session is outside the registered chain scope")
+        core = self._chain(chain_id)[1]
+        phase = create_phase(core=core, orchestrator=self, chain_id=chain_id, arguments=arguments)
+        core.enter_phase(phase)
+        return {"phase_started":True, "episode_id":phase.episode_id}
+
+    def _revalidate_notebook_option(self, session_id, chain_id, arguments, context):
+        from ..notebook import NotebookService
+        from .notebook.agent_bridge import revalidate_published_option
+
+        if context.session_id != session_id:
+            raise ValueError("tool session is outside the registered chain scope")
+        service = self.notebook_service or NotebookService(self.repository.root.parent)
+        return revalidate_published_option(service, self, session_id=session_id, proposal_id=arguments["proposal_id"],
+                                           model_id=self._chain(chain_id)[1].model_name)
+
+    def _inspect_completion(self, session_id, arguments, context):
+        if context.session_id != session_id:
+            raise ValueError("tool session is outside the registered chain scope")
+        result = self._completion_check(session_id, suggest=True)
+        from .operation_request_refs import offer_completion_requests
+        result = offer_completion_requests(self, session_id=session_id, result=result, metadata=context.metadata)
+        if "source" in arguments:
+            from .completion import source_receipt
+            root = getattr(self.context_provider, "project_root", self.repository.root.parent)
+            source = {key: arguments["source"][key] for key in ("run_id", "artifact_id")}
+            result["source"] = source_receipt(root, source)
+            given = arguments["source"].get("sha256")
+            if given and isinstance(result["source"], dict) and result["source"].get("sha256") not in (None, given):
+                from .tools import tool_note
+                tool_note("source.sha256 differs from the verified dataset; use the sha256 returned here.")
+        return result
+
+    def _without_completed_dependencies(self, arguments: dict[str, Any], *, session_id: str,
+                                        chain_id: str) -> dict[str, Any]:
+        from .validation_followups import (model_owner_from_dependencies, reading_completed_output,
+                                           without_completed_dependencies)
+
+        from functools import cache
+
+        from ..repository.operation_records import completed_steps
+        from .workflow_contracts import STEP_PRODUCES_DATASET
+
+        @cache
+        def finished():
+            completed: set[str] = set()
+            tables: dict[str, set[tuple[str, str]]] = {}
+            saved: dict[str, set[str]] = {}
+            unavailable: set[str] = set()
+            for record in self.operation_store.list_records():
+                if record.chain_id != chain_id or record.agent_session_id != session_id:
+                    continue
+                states = completed_steps(record)
+                if not states:
+                    continue
+                steps = (getattr(record, "changes", None) or {}).get("steps") or ()
+                declared = {step.get("step_id"): step.get("operation_id") for step in steps if isinstance(step, dict)}
+                run_id = (getattr(record, "target", None) or {}).get("run_id")
+                for step_id, state in states.items():
+                    if not isinstance(state, dict) or state.get("status") != "completed":
+                        continue
+                    completed.add(step_id)
+                    saved.setdefault(step_id, set()).update(
+                        item for item in state.get("artifact_ids") or () if isinstance(item, str))
+                    binding = state.get("produced_dataset")
+                    node = binding.get("node_ref") if isinstance(binding, dict) else None
+                    producer = declared.get(step_id) in STEP_PRODUCES_DATASET
+                    if ((producer or step_id not in declared) and isinstance(node, str) and node
+                            and isinstance(run_id, str) and run_id and binding.get("run_id", run_id) == run_id):
+                        tables.setdefault(step_id, set()).add((run_id, node))
+                    else:
+                        unavailable.add(step_id)
+                        if producer or binding is not None:
+                            tables.setdefault(step_id, set())
+            for step_id in unavailable.intersection(tables):
+                tables[step_id] = set()
+            return completed, tables, saved
+
+        def produced():
+            return finished()[1]
+
+        arguments = model_owner_from_dependencies(arguments, lambda: finished()[2])
+        return without_completed_dependencies(reading_completed_output(arguments, produced),
+                                              lambda: finished()[0], produced)
+
+    def _bind_server_known_fields(self, arguments, *, session_id: str, select_plan=None) -> dict[str, Any]:
+        """A full request gets the fields the Workbench already knows, so the Agent never copies them.
+
+        Review notes default to empty. Where the backend binds the node context, a workflow's target
+        defaults to the plan's analysis source, and active_head_run_id to the head this conversation
+        last saw. A chain head that has moved since then is refused as a stale view.
+        """
+        from .operation_definitions import SERVER_BOUND_CONTEXT
+
+        bound = {"evidence_refs": [], "expected_effect": [], "risks": [], **arguments}
+        if bound.get("operation_id") not in SERVER_BOUND_CONTEXT:
+            return bound
+        seen = None
+        if "target" not in bound and bound["operation_id"] == "operation.multi_step":
+            plan = select_plan() if select_plan else self._current_plan(session_id)
+            bound["target"], seen = self._default_workflow_target(session_id, plan)
+        preconditions = bound.get("preconditions", {})
+        if isinstance(preconditions, dict) and not preconditions.get("active_head_run_id"):
+            head = ((bound.get("target") or {}).get("run_id") if session_id == self.main_session_id
+                    and getattr(self, "_main_focus", None) else seen or self._head_seen(session_id))
+            if head:
+                bound["preconditions"] = {**preconditions, "active_head_run_id": head}
+            elif bound["operation_id"] != "operation.multi_step":
+                raise ToolVisibleError(f"{bound['operation_id']} needs the conversation head, and this conversation "
+                                       "has not seen it. Read the node with inspect_node_context, then resend.")
+        return bound
+
+    def _session_chain(self, session_id: str) -> str | None:
+        try:
+            chain_id = self.repository.get_metadata(session_id).get("chain_id")
+        except (KeyError, FileNotFoundError):
+            return None
+        return chain_id if isinstance(chain_id, str) and chain_id else None
+
+    def _head_seen(self, session_id: str) -> str | None:
+        """The chain head this conversation last saw, refused when the chain has moved since.
+
+        The view is the latest of: the head a node read or the first-turn prefetch showed, and the
+        run produced by this conversation's own operation on the same chain completed after it.
+        A run that went to a child chain the operation opened, such as a refit, leaves this
+        chain's head where it was and is not a view. Any other move, a return to an earlier
+        run of this conversation included, makes the view stale; None when the conversation has
+        seen no head.
+        """
+        from datetime import datetime
+
+        from .operation_outcome import produced_run
+        from .tool_batches import latest_disclosed_head
+
+        chain_id = self._session_chain(session_id)
+        disclosed, disclosed_at = latest_disclosed_head(self.repository, session_id)
+        after = datetime.fromisoformat(disclosed_at) if disclosed_at else None
+        own = []
+        for record in self.operation_store.list_records():
+            if (record.agent_session_id != session_id or record.status != "completed"
+                    or (chain_id and record.chain_id != chain_id)):
+                continue
+            completed = datetime.fromisoformat(record.updated_at)
+            produced = record.to_dict()
+            run = produced_run(produced)
+            if run and not _opened_child_chain(produced) and (after is None or completed > after):
+                own.append((completed, run))
+        view = max(own)[1] if own else disclosed
+        if not view or not chain_id:
+            return view
+        try:
+            current = self._resolve_chain_head(chain_id, None)
+        except ChainHeadUnavailable:
+            return view
+        if current and current != view:
+            raise ToolVisibleError(
+                f"ACTIVE_HEAD_MISMATCH: the conversation head is now {current}; this conversation last saw {view}, "
+                "and the head was not moved there by its own operation since. The operation was not executed. Read "
+                "the node again with inspect_node_context (active_head_run_id " + current + "), then resend.")
+        return view
+
+    def _check_seen_head(self, arguments: dict[str, Any], *, session_id: str, chain_id: str | None) -> None:
+        """An operation that canonicalizes its own head still runs only on the head its proposal was made on."""
+        chain_id = chain_id or self._session_chain(session_id)
+        seen = (arguments.get("preconditions") or {}).get("active_head_run_id")
+        if not chain_id:
+            return
+        if not isinstance(seen, str) or not seen:
+            raise ToolVisibleError(f"{arguments.get('operation_id')} needs the conversation head, and this call has "
+                                   "none. Read the node with inspect_node_context, then resend.")
+        try:
+            self._resolve_chain_head(chain_id, seen)
+        except ChainHeadConflict as exc:
+            raise ToolVisibleError("ACTIVE_HEAD_MISMATCH: preconditions.active_head_run_id: " + str(exc)
+                                   + " The operation was not executed. Read the node again, then resend.") from exc
+
+    def _default_workflow_target(self, session_id: str, plan) -> tuple[dict[str, str], str | None]:
+        """Pair the target with a conversation head only when that head supplied the target."""
+        source = (plan.completion or {}).get("source") if plan is not None else None
+        if isinstance(source, dict) and isinstance(source.get("run_id"), str) and isinstance(source.get("node_ref"), str):
+            from .tools import tool_note
+
+            tool_note(f"target was omitted: bound to the plan's analysis source, run {source['run_id']} "
+                      f"node {source['node_ref']}.")
+            return {"run_id": source["run_id"], "node_ref": source["node_ref"]}, None
+        target = self._head_dataset_target(session_id)
+        return target, target["run_id"]
+
+    def _head_dataset_target(self, session_id: str) -> dict[str, str]:
+        """Without a plan source, the one dataset the head's models were fitted on; otherwise its datasets to choose."""
+        from ..lineage.model_inputs import fitted_datasets
+        from ..refusals import refuse
+        from .tools import tool_note
+
+        named = "operation.multi_step needs target here: no plan names an analysis source"
+        head = self._head_seen(session_id)
+        root = self.data_operation_project_root
+        if not head or root is None:
+            raise refuse(ToolVisibleError, f"{named}, and this conversation has not read a run. Read the datasets "
+                         "with next_call and set target to the run_id and dataset node_ref the workflow reads.",
+                         next_call={"tool_id": "list_project_datasets", "arguments": {}})
+        fitted_on, datasets = fitted_datasets(root, head)
+        if len(fitted_on) == 1 or (not fitted_on and len(datasets) == 1):
+            node_ref = (fitted_on or datasets)[0]
+            reason = "the one dataset this head fitted its models on" if fitted_on else "the only dataset of this head"
+            tool_note(f"target was omitted: bound to node {node_ref} of run {head}, {reason}.")
+            return {"run_id": head, "node_ref": node_ref}
+        if not datasets:
+            raise refuse(ToolVisibleError, f"{named}, and run {head} has no dataset node. Read the datasets with "
+                         "next_call and set target to the run_id and dataset node_ref the workflow reads.",
+                         next_call={"tool_id": "list_project_datasets", "arguments": {}})
+        raise refuse(ToolVisibleError, f"{named}, and run {head} has more than one dataset the workflow could read. "
+                     "Choose target from choices.",
+                     field="target", choices=[{"run_id": head, "node_ref": node} for node in datasets])
+
+    def _run_target_recorded(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """An operation on a whole run (variable metadata) is recorded from the run's record node.
+
+        The Variable view never asks which node; the Agent named a data node and was refused 21 times in the
+        live audit. Any node of the run means the run, so the target becomes the node the view uses.
+        """
+        from ..services.rerun_service import run_record_node
+        from .tools import tool_note
+
+        target = arguments.get("target")
+        root = self.data_operation_project_root
+        try:
+            definition = self.operation_registry.require(str(arguments.get("operation_id")))
+        except Exception:
+            return arguments
+        if (not definition.targets_run or root is None or not isinstance(target, dict)
+                or not isinstance(target.get("run_id"), str) or not isinstance(target.get("node_ref"), str)):
+            return arguments
+        try:
+            node = run_record_node(root, target["run_id"])
+        except (FileNotFoundError, ValueError):
+            return arguments
+        if node is None or node == target["node_ref"]:
+            return arguments
+        tool_note(f"{definition.operation_id} applies to the whole run; recorded from {node}, as the Variable view "
+                  f"does (given {target['node_ref']}).")
+        return {**arguments, "target": {**target, "node_ref": node}}
+
+    def _validation_followup(self, message: str, arguments: dict[str, Any], session_id: str,
+                             metadata: dict[str, Any] | None = None) -> str | None:
+        """Add what this session's record shows about a refused workflow: the proposal an earlier step is in."""
+
+        from .validation_followups import (REPORT_OUTSIDE_WORKFLOW, earlier_column_note, earlier_step_note,
+                                           only_report_steps, unknown_step_ids)
+
+        if ((REPORT_OUTSIDE_WORKFLOW in message or unknown_step_ids(message)) and only_report_steps(arguments)
+                and (note := self._report_request_note(session_id, metadata or {})) is not None):
+            return note
+        if unknown_step_ids(message):
+            return earlier_step_note(message, self.proposal_store.latest_revisions_for_session(session_id),
+                                     self.proposal_store.latest_status)
+        if "references missing column(s)" in message:
+            return earlier_column_note(message, self.proposal_store.latest_revisions_for_session(session_id),
+                                       self.proposal_store.latest_status)
+        return None
+
+    def _report_request_note(self, session_id: str, metadata: dict[str, Any]) -> str | None:
+        """The server-bound report request over this conversation's verified results, when the plan offers exactly one."""
+        from .operation_request_refs import offer_completion_requests
+
+        result = offer_completion_requests(self, session_id=session_id,
+                                           result=self._completion_check(session_id, suggest=True), metadata=metadata)
+        reports = [item for item in result.get("operation_requests") or ()
+                   if isinstance(item, dict) and item.get("kind") == "report" and item.get("request_ref")]
+        if len(reports) != 1:
+            return None
+        return ("A report of results that already ran is a server-bound request here, with roles from the verified "
+                "results: send run_operation " + json.dumps({"request_ref": reports[0]["request_ref"]})
+                + " and no other field. Nothing ran; approval still applies.")
 
     def _bind_plan_workflow_source(self, arguments, session_id, chain_id):
         from .operation_handlers.proposal_arguments import _workflow_dataset_node
@@ -757,11 +686,12 @@ class OrchestrationTools:
         root = self.data_operation_project_root
         if root is None or arguments["operation_id"] != "operation.multi_step":
             raise ToolVisibleError("Plan preparation requires a project dataset workflow.")
-        if len(arguments["changes"]["steps"]) > MAX_STEPS:
+        if len(arguments["changes"].get("steps", ())) > MAX_STEPS:
             raise ToolVisibleError(f"A plan-bound workflow can contain at most {MAX_STEPS} workflow steps.")
         target = dict(arguments["target"])
         try:
-            target["node_ref"] = _workflow_dataset_node(root, target["run_id"], target["node_ref"])
+            if "steps" in arguments["changes"]:
+                target["node_ref"] = _workflow_dataset_node(root, target["run_id"], target["node_ref"])
             source = registered_workflow_source(root, target)
         except (KeyError, OSError, TypeError, ValueError) as exc:
             reason = str(exc) if isinstance(exc, PlanBindingError) else "Inspect the dataset and select a registered source."
@@ -774,32 +704,94 @@ class OrchestrationTools:
         bound = self._bind_workflow_preconditions({**arguments, "target": target}, session_id=session_id, chain_id=chain_id)
         return {**bound, "preconditions": {**bound["preconditions"], "source_artifact_fingerprint": source.sha256}}
 
-    async def _run_bound_plan_proposal(self, proposal, session_id, invocation):
+    def _check_prepared_request(self, session_id, proposal, *, step=None, completion=None, bounded=False):
+        """The review and activation paths share checks, never a previous check's authority."""
+        from .plan_preflight import check_step, operation_ids
+        from .plans import PlanProposalRef, PlanStep
+
+        if step is None:
+            step = PlanStep("prepared", "Prepared operation", tuple(operation_ids(proposal)),
+                            proposal_ref=PlanProposalRef.of(proposal))
+        root = self.data_operation_project_root or self.repository.root.parent
+        cache = {}
+        check = check_step(root, self.repository, session_id, step, registry=self.operation_registry,
+                           cache=cache, completion=completion)
+        if check["status"] != "blocked" and proposal.operation_id == "operation.multi_step":
+            from ..services.research_history import reviewed_frame
+
+            frame = reviewed_frame(root, cache, check.get("source"))
+            if frame is not None or not bounded:
+                self._preflight_claimed_exclusions(proposal.to_dict(), self._latest_user_text(session_id), frame=frame)
+        return check
+
+    def _preparation_review(self, session_id, proposal, *, step, completion):
+        """Show bounded validation results without activating the prepared revision."""
+        from ..contracts.common.errors import OperationValidationError
+
+        try:
+            check = self._check_prepared_request(session_id, proposal, step=step, completion=completion, bounded=True)
+        except OperationValidationError as exc:
+            from ..refusals import refusal_fix
+
+            check = {"status": "blocked", "checks": [{"status": "blocked", "message": str(exc), "fix": refusal_fix(exc)}]}
+        status = check["status"]
+        binding = {"plan_step_id": step.step_id} if step else {}
+        if status == "blocked":
+            blocked = next(item for item in check["checks"] if item["status"] == "blocked")
+            repair = ("Prepare a corrected request and revise this plan step with the new proposal_ref."
+                      if step else "Revise the typed request before submitting it for review.")
+            return {**binding, "preflight": {"status": status}, **blocked.get("fix", {}),
+                    "guidance": f"Blocked. Do not run this revision. {repair} {blocked['message']}"}
+        pending = sorted({item["code"] for item in check["checks"] if item["status"] == "deferred"})
+        guidance = (f"Run the prepared step with run_operation arguments {json.dumps(binding)} "
+                    "and no other field, under normal permissions." if step else
+                    "Prepared only. A proposal_id is not a plan_step_id. For review send the typed request "
+                    "without prepare_only. Deferred checks still apply.")
+        from ..services.operation_presentation import reviewed_effects
+
+        effects = reviewed_effects(check["checks"])
+        return {**binding, "preflight": {"status": status, "deferred": pending,
+                                         **({"effects": effects} if effects else {})}, "guidance": guidance}
+
+    async def _run_bound_plan_proposal(self, proposal, session_id, *, named_step=None, server_report=False):
         from .operation_requests import publish
-        from .plan_preflight import check_step
+        from .plan_preflight import operation_ids
         from .plans import PlanProposalRef
 
-        plan = self._current_plan(session_id)
+        plan = (self._current_plan(session_id) if named_step is not None
+                else plan_binding.bind_current(self.plan_store, proposal))
         ref = PlanProposalRef.of(proposal)
         step = next((item for item in (plan.steps if plan else ()) if item.proposal_ref == ref), None)
-        if step is None or step.status in {"done", "skipped", "failed"}:
-            raise ToolVisibleError("Bind the exact proposal to an open step of the current plan before running it.")
-        root = self.data_operation_project_root or self.repository.root.parent
-        check = check_step(root, self.repository, session_id, step, registry=self.operation_registry, cache={},
-                           completion=plan.completion)
+        if named_step is not None and (step is None or step.step_id != named_step):
+            raise ToolVisibleError("The selected plan step changed. Review the current plan before running it.")
+        if plan is None and self.execution_mode == "auto":
+            return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
+        if plan is not None and (step is None or step.status in {"done", "skipped", "failed"}):
+            return {"executed": False, "needs_plan_step": True, "operation_ids": operation_ids(proposal),
+                    "guidance": "Declare one open step for these operations or submit a new typed request for review."}
+        check = self._check_prepared_request(session_id, proposal, step=step, completion=plan.completion if plan else None)
         if check["status"] == "blocked":
-            reason = next(item["message"] for item in check["checks"] if item["status"] == "blocked")
-            raise ToolVisibleError(f"PLAN_PREFLIGHT_BLOCKED: {reason}")
-        if proposal.operation_id == "operation.multi_step":
-            self._preflight_claimed_exclusions(proposal.to_dict(), self._latest_user_text(session_id))
-            if self.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}:
-                return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
+            blocked = next(item for item in check["checks"] if item["status"] == "blocked")
+            error = ToolVisibleError(f"PLAN_PREFLIGHT_BLOCKED: {blocked['message']}")
+            error.refusal_fix = blocked.get("fix", {})
+            raise error
+        if (proposal.operation_id == "operation.multi_step" and self.execution_mode == "auto"
+                and not plan_binding.can_present_workflow(plan)):
+            return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
         try:
-            active = self.proposal_store.activate_plan_proposal(proposal)
+            with self.plan_store.locked(session_id) as current:
+                if current != plan:
+                    if self.execution_mode == "auto":
+                        return dict(_AUTO_WORKFLOW_PLAN_REQUIRED)
+                    from ..refusals import refuse
+                    raise refuse(ToolVisibleError, "The selected plan changed.",
+                                 decide="Review the new plan and select the intended step again.")
+                with plan_binding.locked_preparation(self.repository, session_id, ref):
+                    active = self.proposal_store.activate_plan_proposal(proposal)
         except ProposalConfirmationError as exc:
             raise ToolVisibleError(str(exc)) from exc
         if proposal.status == "plan_prepared":
-            publish(active, repository=self.repository, events=self.events, invocation=invocation)
+            publish(active, repository=self.repository, events=self.events, activation=True)
         return await self._run_or_await_confirmation(active, session_id=session_id, checked_plan=plan,
-                                                     bound_preflight_ready=check["status"] == "ready")
+                                                     bound_preflight_ready=check["status"] == "ready", server_report=server_report)
 

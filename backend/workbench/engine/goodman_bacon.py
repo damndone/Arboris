@@ -8,24 +8,12 @@ coefficient (the correctness anchor, exercised by the identity tests).
 """
 from __future__ import annotations
 
+from bisect import bisect_left
+
 import numpy as np
 import pandas as pd
 
-
-def _two_by_two_did(panel: pd.DataFrame, y, time, treat_group, ctrl_group,
-                    pre_periods, post_periods) -> float:
-    """Standard 2x2 DiD: (treat_post - treat_pre) - (ctrl_post - ctrl_pre)."""
-    cohorts = panel["_grp"]
-    times = panel[time]
-    cohort_mask = cohorts == treat_group
-    post = times.isin(post_periods)
-    treated_post = panel.loc[cohort_mask & post, y].mean()
-    pre = times.isin(pre_periods)
-    treated_change = treated_post - panel.loc[cohort_mask & pre, y].mean()
-    cohort_mask = cohorts == ctrl_group
-    return treated_change - (
-        panel.loc[cohort_mask & post, y].mean() - panel.loc[cohort_mask & pre, y].mean()
-    )
+from ..data_v2 import stable_groups
 
 
 def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: str,
@@ -58,19 +46,35 @@ def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: s
 
     times = sorted(observed_times)
     n_periods = len(times)
-    groups = sorted(g for g in df["_grp"].unique())
+    positions = dict(stable_groups(df["_grp"].array))
+    groups = sorted(positions)
     treated_groups = [g for g in groups if np.isfinite(g)]
     never = np.inf in groups
 
     n_total = df[entity].nunique()
     # Group sample shares n_k (fraction of units in timing group k).
-    share = {g: df.loc[df["_grp"] == g, entity].nunique() / n_total for g in groups}
+    share = {g: df[entity].iloc[positions[g]].nunique() / n_total for g in groups}
     # Fraction of time each treated group spends treated, Dbar_k, on the common
     # balanced time grid.
-    Dbar = {}
-    for k in treated_groups:
-        post = sum(1 for t in times if t >= k)
-        Dbar[k] = post / n_periods
+    cuts = {k: bisect_left(times, k) for k in treated_groups}
+    Dbar = {k: (n_periods - cut) / n_periods for k, cut in cuts.items()}
+    periods = pd.Index(times).get_indexer(df[time])
+
+    def contrast(treated, control, start, split, stop):
+        def change(group):
+            rows = positions[group]
+            dates = periods[rows]
+            post = rows[(dates >= split) & (dates < stop)]
+            pre = rows[(dates >= start) & (dates < split)]
+            return df[y].iloc[post].mean() - df[y].iloc[pre].mean()
+
+        estimate = change(treated) - change(control)
+        if np.isnan(estimate):
+            raise ValueError(
+                "DID_BACON_EMPTY_CELL: a 2x2 comparison had an empty cell; "
+                "cannot decompose."
+            )
+        return estimate
 
     components: list[dict] = []
     weights_raw: list[tuple[str, float, float]] = []  # (type, weight_raw, estimate)
@@ -80,16 +84,9 @@ def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: s
     if never:
         n_U = share[np.inf]
         for k in treated_groups:
-            pre = [t for t in times if t < k]
-            post = [t for t in times if t >= k]
-            if not pre or not post:
+            if not 0 < cuts[k] < n_periods:
                 continue
-            est = _two_by_two_did(df, y, time, k, np.inf, pre, post)
-            if np.isnan(est):
-                raise ValueError(
-                    "DID_BACON_EMPTY_CELL: a 2x2 comparison had an empty cell; "
-                    "cannot decompose."
-                )
+            est = contrast(k, np.inf, 0, cuts[k], n_periods)
             n_k = share[k]
             denom = n_k + n_U
             n_kU = n_k / denom
@@ -105,15 +102,8 @@ def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: s
 
             # 2a. earlier-vs-later ("good"): k treated, l as not-yet-treated control,
             #     window = periods before l's treatment.
-            pre_k = [t for t in times if t < k]
-            mid = [t for t in times if k <= t < l]
-            if pre_k and mid and Dl < 1.0:
-                est = _two_by_two_did(df, y, time, k, l, pre_k, mid)
-                if np.isnan(est):
-                    raise ValueError(
-                        "DID_BACON_EMPTY_CELL: a 2x2 comparison had an empty cell; "
-                        "cannot decompose."
-                    )
+            if 0 < cuts[k] < cuts[l] and Dl < 1.0:
+                est = contrast(k, l, 0, cuts[k], cuts[l])
                 # Bacon weight:
                 #   ((n_k + n_l)(1 - Dbar_l))^2 * n_kl(1-n_kl)
                 #     * ((Dbar_k - Dbar_l)/(1 - Dbar_l)) * ((1 - Dbar_k)/(1 - Dbar_l))
@@ -123,15 +113,8 @@ def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: s
 
             # 2b. later-vs-earlier ("forbidden"): l treated, k as already-treated
             #     control, window = periods from k's treatment onward.
-            mid2 = [t for t in times if k <= t < l]
-            post_l = [t for t in times if t >= l]
-            if mid2 and post_l and Dk > 0.0:
-                est = _two_by_two_did(df, y, time, l, k, mid2, post_l)
-                if np.isnan(est):
-                    raise ValueError(
-                        "DID_BACON_EMPTY_CELL: a 2x2 comparison had an empty cell; "
-                        "cannot decompose."
-                    )
+            if cuts[k] < cuts[l] < n_periods and Dk > 0.0:
+                est = contrast(l, k, cuts[k], cuts[l], n_periods)
                 # Bacon weight:
                 #   ((n_k + n_l) Dbar_k)^2 * n_kl(1-n_kl)
                 #     * (Dbar_l/Dbar_k) * ((Dbar_k - Dbar_l)/Dbar_k)

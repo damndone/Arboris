@@ -145,6 +145,38 @@ def test_field_value_stale_rejected():
         )
 
 
+@pytest.mark.parametrize("entry", ["manual", "draft", "rerun"])
+@pytest.mark.parametrize("kind,options,valid,invalid", [
+    ("select", [1, 2], 1, True),
+    ("select", [{"value": "robust"}], "robust", ["robust"]),
+    ("columns", ["income"], ["income"], [["income"]]),
+    ("multiselect", [0, 1], [0], [False]),
+    ("object", ["quantiles"], {"quantiles": [0.5]}, {"unknown": True}),
+    ("json", ["quantiles"], {"quantiles": [0.5]}, {"unknown": True}),
+])
+def test_equal_control_options_for_edits_drafts_and_reruns(entry, kind, options, valid, invalid):
+    from workbench.lineage.op_contract import OperationContract, OpOverrideError, validate_overrides
+    from workbench.lineage.pipeline_drafts import DraftValidationFailure, apply_model_params, schema_hash
+
+    key = "model_options" if kind in {"json", "object"} else "field"
+    schema = [{"key": key, "kind": kind, "options": options}]
+    model = {"editable_schema": schema, "editable_schema_hash": schema_hash(schema)}
+    contract = OperationContract("fixture", "schema:v1", schema)
+
+    def submit(value):
+        if entry == "rerun":
+            return validate_overrides(contract, {key: value})
+        if entry == "draft":
+            return apply_model_params(model, {key: value})
+        patch = _patch(changes=[{"field_id": key, "old_value": None, "new_value": value}])
+        return validate_manual_patch(patch=patch, current_values={key: None},
+                                     editable_schema=schema, editable_schema_version=contract.schema_id)
+
+    submit(valid)
+    with pytest.raises((DraftValidationFailure, ManualPatchValidationError, OpOverrideError)):
+        submit(invalid)
+
+
 def test_object_normalization_sorts_keys():
     assert normalize_for_compare({"b": 2, "a": 1}) == normalize_for_compare(
         {"a": 1, "b": 2}

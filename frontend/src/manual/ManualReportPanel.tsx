@@ -4,9 +4,11 @@
 // revises, and exports carry that saved version with its evidence.
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ReportSourceEditor } from "../report/ReportSourceEditor";
 import { AnalysisDisclosure } from "../report/AnalysisDisclosure";
 import { EvidenceToggle, ReportSources } from "../report/ReportSources";
-import { reportDraft, reportExportUrl, reportHistory, saveReport, type Draft, type Report } from "./manualApi";
+import { reportDraft, reportExportUrl, type Draft, type Report } from "./manualApi";
+import { saveWrittenReport, useWrittenReports } from "../report/reportHistory";
 import { ReportReadingView, factLabel, factValue, markersIn } from "./ReportEvidence";
 import "./manual.css";
 
@@ -22,7 +24,7 @@ const message = (reason: unknown) => (reason instanceof Error ? reason.message :
 
 export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string; runId: string }) {
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [history, setHistory] = useState<Report[]>([]);
+  const { reports: history = [], error: historyError } = useWrittenReports(projectRoot, runId);
   const [current, setCurrent] = useState<Report | null>(null);
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
@@ -67,12 +69,8 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
     let live = true;
     setBusy(true);
     setError("");
-    Promise.all([reportDraft(projectRoot, runId), reportHistory(projectRoot, runId)])
-      .then(([first, past]) => {
-        if (!live) return;
-        startFrom(first);
-        setHistory(past.reports);
-      })
+    reportDraft(projectRoot, runId)
+      .then((first) => { if (live) startFrom(first); })
       .catch((reason) => live && setError(message(reason)))
       .finally(() => live && setBusy(false));
     return () => {
@@ -99,7 +97,7 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
     setBusy(true);
     setError("");
     try {
-      const result = await saveReport(projectRoot, runId, {
+      const result = await saveWrittenReport(projectRoot, runId, {
         id: saveId.current,
         title,
         text,
@@ -109,7 +107,6 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
         ...(current ? { parent_report_id: current.id } : {}),
       });
       open(result.record);
-      setHistory((old) => [result.record, ...old.filter((report) => report.id !== result.record.id)]);
     } catch (reason) {
       setError(message(reason));
     } finally {
@@ -132,6 +129,7 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
   return (
     <section className="manual-panel mr" aria-label="Manual report">
       {error && <p role="alert">{error}</p>}
+      {historyError && <p role="alert">Report history unavailable: {historyError}</p>}
       <div className="report-document-layout">
         <fieldset className="report-document mr-doc" disabled={busy || !draft}>
           <legend className="ws-visually-hidden">Report</legend>
@@ -152,7 +150,7 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
               <button type="button" aria-pressed={!reading} onClick={() => setReading(false)} title="Write and change the text">Edit text</button>
             </div>
             <span className="mr-status" role="status">
-              {busy ? "Working…" : saved && current ? `Saved · version ${current.revision_number} · author: user` : current ? `Editing version ${current.revision_number}` : "Not saved yet"}
+              {busy ? "Working…" : saved && current ? `Saved · revision ${current.revision_number} · author: user` : current ? `Editing revision ${current.revision_number}` : "Not saved yet"}
             </span>
             <span className="mr-spacer" />
             <EvidenceToggle className="mr-button mr-evidence" open={evidenceOpen} controls={evidenceId} onToggle={() => setEvidenceOpen(!evidenceOpen)} />
@@ -212,7 +210,8 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
 
           {saved && current && (
             <section aria-label="Saved manual report" className="mr-saved">
-              <span>Download version {current.revision_number}:</span>
+              <ReportSourceEditor key={current.id} root={projectRoot} run={runId} kind="manual" id={current.id} />
+              <span>Download revision {current.revision_number}:</span>
               {EXPORTS.map(({ format, label }) => (
                 <a key={format} className="mr-button" href={reportExportUrl(projectRoot, runId, current.id, format)} download>{label}</a>
               ))}

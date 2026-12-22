@@ -1,3 +1,4 @@
+import { InfoHint } from "../theme/InfoHint";
 import { useEffect, useState } from "react";
 
 export const V186_MODEL_TYPES = [
@@ -137,7 +138,7 @@ export function V186ModelControls(props: {
   if (modelType === "ordinal_logit") {
     return (
       <div className="ios-group" aria-label="Ordinal logit settings">
-        <p className="ios-hint">Ordered categorical outcome. The model_options JSON sent to the backend is editable directly.</p>
+        <div className="ios-group-label">Ordinal logit options<InfoHint label="About ordinal logit options">Ordered categorical outcome. The model_options JSON sent to the backend is editable directly.</InfoHint></div>
         <JsonOptionsEditor
           label="ordinal model options"
           options={options}
@@ -150,7 +151,7 @@ export function V186ModelControls(props: {
   if (modelType === "multinomial_logit") {
     return (
       <div className="ios-group" aria-label="Multinomial logit settings">
-        <p className="ios-hint">Unordered categorical outcome. The model_options JSON sent to the backend is editable directly.</p>
+        <div className="ios-group-label">Multinomial logit options<InfoHint label="About multinomial logit options">Unordered categorical outcome. The model_options JSON sent to the backend is editable directly.</InfoHint></div>
         <JsonOptionsEditor
           label="multinomial model options"
           options={options}
@@ -163,7 +164,7 @@ export function V186ModelControls(props: {
   if (modelType === "survival_cox") {
     return (
       <div className="ios-group" aria-label="Survival Cox settings">
-        <p className="ios-hint">duration uses y; event must be a 0/1 event column; group is optional.</p>
+        <div className="ios-group-label">Survival options<InfoHint label="About survival options">Duration uses y; event must be a 0/1 event column; group is optional.</InfoHint></div>
         <ColumnSelect
           label="survival event column"
           value={textOption(options, "event_column")}
@@ -203,7 +204,7 @@ export function V186ModelControls(props: {
     : "0.25, 0.5, 0.75";
   return (
     <div className="ios-group" aria-label="Quantile regression settings">
-      <p className="ios-hint">Quantiles are comma-separated; every value must lie strictly between 0 and 1.</p>
+      <div className="ios-group-label">Quantile options<InfoHint label="About quantile options">Quantiles are comma-separated; every value must lie strictly between 0 and 1.</InfoHint></div>
       <label className="ios-field">
         <span>quantiles</span>
         <input

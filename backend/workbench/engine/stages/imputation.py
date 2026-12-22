@@ -5,7 +5,7 @@ import pandas as pd
 from ...artifacts import register_artifact, write_json
 from ...imputation import run_mice_imputation
 from ..context import DataHandle, ModelingContext, RunEnv
-from ..imputation_registry import ImputationMethod, register_imputation_method
+from ..imputation_registry import ImputationMethod, imputation_settings, register_imputation_method
 
 
 register_imputation_method(ImputationMethod(
@@ -47,9 +47,7 @@ class ImputationStage:
         normalized_x = ctx.artifacts["_normalized_x"]
         run_root = env.run_root
         request = ctx.artifacts.get("_imputation_request")
-        method = request.get("method") if isinstance(request, dict) else config.imputation_method
-
-        m = request.get("m", config.imputation_m) if isinstance(request, dict) else config.imputation_m
+        method, m = imputation_settings(request, config.imputation_method, config.imputation_m)
 
         imputation_summary: dict | None = None
         # A malformed m is left to run_mice_imputation, which names what is wrong.
@@ -88,39 +86,7 @@ class ImputationStage:
                 max_missing_rate=config.max_missing_rate,
             )
             if imputation_summary.get("status") == "completed":
-                records = imputation_summary.get("dataset_artifacts") or []
-                handles: list[DataHandle] = []
-                for record in records:
-                    if not isinstance(record, dict):
-                        raise ValueError("MICE_DATASET_RECORD_INVALID")
-                    artifact_id = record.get("artifact_id")
-                    relative_path = record.get("path")
-                    if (
-                        not isinstance(artifact_id, str)
-                        or not artifact_id
-                        or not isinstance(relative_path, str)
-                        or not relative_path
-                    ):
-                        raise ValueError("MICE_DATASET_RECORD_INVALID")
-                    dataset_path = run_root / relative_path
-                    if run_root.resolve() not in dataset_path.resolve().parents:
-                        raise ValueError("MICE_DATASET_PATH_OUTSIDE_RUN")
-                    imputed = pd.read_parquet(dataset_path)
-                    handles.append(
-                        DataHandle.of(
-                            imputed,
-                            artifact_id=artifact_id,
-                            provenance=("cleaned_dataset",),
-                        )
-                    )
-                if not handles:
-                    raise ValueError("MICE_DATASET_HANDLES_MISSING")
-                ctx.artifacts["_imputation_handles"] = handles
-                ctx.artifacts["_imputation_dataset_ids"] = [
-                    handle.artifact_id for handle in handles
-                ]
-                if len(handles) == 1:
-                    ctx = ctx.with_data(handles[0])
+                ctx = bind_imputation_datasets(ctx, run_root, imputation_summary)
             imputation_summary = {
                 **imputation_summary,
                 "input_artifact": "cleaned_dataset",
@@ -156,18 +122,7 @@ class ImputationStage:
             )
 
         ctx.artifacts["_imputation_summary"] = imputation_summary
-        # Stash the modeling-handle id list for downstream stages
-        # (Diagnostics needs it for lineage ``inputs=`` references).
-        # After this stage ctx.data.artifact_id is either "cleaned_dataset"
-        # (baseline path) or "imputed_dataset" (MICE completed); the list
-        # must reflect whichever handle the model is fit on.
-        if ctx.artifacts.get("_imputation_handles"):
-            ctx.artifacts["_model_input_ids"] = [
-                handle.artifact_id
-                for handle in ctx.artifacts["_imputation_handles"]
-            ]
-        else:
-            ctx.artifacts["_model_input_ids"] = [ctx.data.artifact_id]
+        ctx.artifacts["_model_input_ids"] = list(ctx.artifacts.get("_imputation_dataset_ids") or [ctx.data.artifact_id])
 
         if (
             imputation_summary
@@ -193,6 +148,44 @@ class ImputationStage:
             )
 
         return ctx
+
+
+def bind_imputation_datasets(ctx, run_root, summary):
+    """Bind the same validated dataset handles for fresh and restored imputations."""
+    records = summary.get("dataset_artifacts") or []
+    handles: list[DataHandle] = []
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("MICE_DATASET_RECORD_INVALID")
+        artifact_id = record.get("artifact_id")
+        relative_path = record.get("path")
+        if (
+            not isinstance(artifact_id, str)
+            or not artifact_id
+            or not isinstance(relative_path, str)
+            or not relative_path
+        ):
+            raise ValueError("MICE_DATASET_RECORD_INVALID")
+        dataset_path = run_root / relative_path
+        if run_root.resolve() not in dataset_path.resolve().parents:
+            raise ValueError("MICE_DATASET_PATH_OUTSIDE_RUN")
+        imputed = pd.read_parquet(dataset_path)
+        handles.append(
+            DataHandle.of(
+                imputed,
+                artifact_id=artifact_id,
+                provenance=("cleaned_dataset",),
+            )
+        )
+    if not handles:
+        raise ValueError("MICE_DATASET_HANDLES_MISSING")
+    ctx.artifacts["_imputation_handles"] = handles
+    ctx.artifacts["_imputation_dataset_ids"] = [
+        handle.artifact_id for handle in handles
+    ]
+    if len(handles) == 1:
+        ctx = ctx.with_data(handles[0])
+    return ctx
 
 
 def _block(ctx: ModelingContext, env: RunEnv, code: str, message: str, evidence: dict) -> ModelingContext:

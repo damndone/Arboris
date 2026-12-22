@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "base": "3ba614c7bd3ed436bd1d4290dec0bf7afe7536ce",
+  "seed": 472901,
+  "rounds": [
+    "arboris-ui-02e908162-20261221-chain",
+    "arboris-ui-098a33934-20261222-chain",
+    "arboris-ui-02e908162-20261221-unified"
+  ],
+  "history": "First 16 by setup index, all answers, each arm. All historical sources are regression only. Count distinct numbers in a reply. Do not convert legacy warnings into contradictions.",
+  "coverage": "40 distinct primary computations, 5 independent population draws per structure, 6 base variants per parent plus counterfactuals. Split by structure before rendering. Stratify by origin, task, difficulty, error and medium. Local synthetic internal holdout only.",
+  "split": [
+    24,
+    8,
+    8
+  ],
+  "status": [
+    "VERIFIED",
+    "CONTRADICTED",
+    "INSUFFICIENT_EVIDENCE"
+  ],
+  "baseline": "Compare visible alerts vs silence at the same anchor. No alert does not imply verification. Unlocated alerts cannot earn a detection. No formal baseline three-state rate.",
+  "thresholds": {
+    "min_holdout_parents": 40,
+    "min_holdout_families": 8,
+    "min_verified": 0.95,
+    "min_localized": 0.95,
+    "min_pairs": 0.95,
+    "min_coverage": 0.98,
+    "min_insufficient": 0.95,
+    "max_false_endorsement": 0,
+    "max_false_contradiction": 0,
+    "max_wrong_delivery": 0,
+    "max_damage": 0,
+    "max_omission_pass": 0,
+    "require_fixed_claims": 7,
+    "require_answer_correct": 16,
+    "require_rounding_repair": true,
+    "regression_allowance": 0
+  },
+  "units": "Parent cluster for pairing. Report counts and denominators. No blind generalization or panel claim. No edits after holdout.",
+  "budget": "Offline zero model calls. UI Review 29 x 2 under separate admission, 240 requests per arm, 60/task, 1800 s/task. No continuation over unexplained usage. Local Chinese question via scripted adapter within 10 s functional budget. Performance certification requires idle-host release pairs."
+}

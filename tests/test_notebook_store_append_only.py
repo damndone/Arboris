@@ -153,6 +153,191 @@ def test_append_jsonl_atomic_serializes_writers_across_processes(tmp_path: Path)
     assert [record["worker"] for record in records] == ["seed", "child"]
 
 
+def _repeat_batch(project, notebook_id, context, gate):
+    service = NotebookService(project)
+    gate.wait(timeout=20)
+    result, = service.propose_batch(notebook_id, context=context, drafts=[_draft("once", "robust", "repeat")])
+    assert result.option_revision == 1
+
+
+def test_concurrent_retries_publish_one_complete_option(tmp_path):
+    project = make_project(tmp_path)
+    service = NotebookService(project)
+    nb = service.create_notebook(title="Parallel", created_by="ui").notebook_id
+    context = service.compile_context(nb)
+    mp = multiprocessing.get_context("spawn")
+    gate = mp.Barrier(2)
+    children = [mp.Process(target=_repeat_batch, args=(project, nb, context, gate)) for _ in range(2)]
+    try:
+        for child in children:
+            child.start()
+        for child in children:
+            child.join(timeout=30)
+            assert child.exitcode == 0
+    finally:
+        for child in children:
+            if child.is_alive():
+                child.terminate()
+                child.join(timeout=5)
+    records = _option_log(project, nb, "repeat").read_text().splitlines()
+    assert [json.loads(row)["record_type"] for row in records] == ["option", "revision", "lifecycle"]
+
+
+@pytest.mark.parametrize("anonymous,prior", [(False, False), (True, False), (False, True)])
+def test_interrupted_cohort_retry_only_publishes_missing_options(tmp_path, monkeypatch, anonymous, prior):
+    from workbench.agent.notebook.errors import OptionRevisionStale
+    from contextlib import contextmanager
+    from workbench.agent.notebook import store
+
+    project = make_project(tmp_path)
+    service = NotebookService(project)
+    nb = service.create_notebook(title="Recovery", created_by="ui").notebook_id
+    context = service.compile_context(nb)
+    drafts = [_draft("p1", "robust", "first"), replace(_draft("p2", "classical", "second"), rank=2)]
+    if anonymous:
+        drafts = [replace(draft, option_id=None) for draft in drafts]
+    options = {"batch_id": None if anonymous else "retry"}
+    visible = []
+    if prior:
+        from workbench.contracts.agent.notebook_option import RecommendationDecision
+
+        old = replace(_draft("p3", "clustered", "previous"), rank=3)
+        service.propose_batch(nb, context=context, drafts=[drafts[0], old])
+        service.record_decision(nb, old.option_id, decision="rejected", actor="user")
+        context = service.compile_context(nb)
+        visible.append(old.option_id)
+        drafts.append(old)
+        decision = RecommendationDecision(
+            recommendation_decision_id="rec_retry", batch_id="retry",
+            generation_context_hash=generation_context_hash(context),
+            freshness_dependency_fingerprint=freshness_dependency_fingerprint(context),
+            evidence_pack_hashes=(), comparison_protocol_refs=(), reason_refs=(),
+            candidate_option_ids=tuple(d.option_id for d in drafts), outcome="recommended",
+            recommended_option_id=drafts[0].option_id)
+        options.update(recommendation_decision=decision, revalidate_existing=True)
+        drafts = [replace(d, recommendation_decision_id="rec_retry", recommendation_status=decision.outcome)
+                  for d in drafts]
+    publish = store.jsonl_writer
+    destinations = []
+
+    @contextmanager
+    def interrupt(path, **kwargs):
+        with publish(path, **kwargs) as write:
+            if path.parent.name == "options":
+                destinations.append(path)
+                if len(destinations) == 2:
+                    raise OSError("interrupted")
+            yield write
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "jsonl_writer", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            service.propose_batch(nb, context=context, drafts=drafts, **options)
+    first_path, second_path = destinations
+    first = first_path.read_bytes()
+    assert not second_path.exists()
+    restarted = NotebookService(project)
+    assert [o.option_id for o in restarted.list_options(nb)] == visible
+    with pytest.raises(OptionRevisionStale):
+        restarted.option_view(nb, first_path.stem)
+    if not anonymous:
+        changed = drafts.copy()
+        changed[1] = replace(drafts[1], assumptions=("different premises",))
+        with pytest.raises(OptionRevisionStale):
+            restarted.propose_batch(nb, context=context, drafts=changed, **options)
+        assert not second_path.exists()
+    restored = restarted.compile_context(nb)
+    assert generation_context_hash(restored) == generation_context_hash(context)
+    results = restarted.propose_batch(nb, context=restored, drafts=drafts, **options)
+    assert [row.option_revision for row in results] == ([2, 1, 1] if prior else [1, 1])
+    assert results[0].batch_id == results[1].batch_id
+    if prior:
+        assert restarted.option_view(nb, "previous").lifecycle_status == "rejected"
+    assert first_path.read_bytes() == first
+    assert second_path.exists()
+    assert sorted(row.current_revision.option_id for row in restarted.list_options(nb)) == sorted(
+        row.option_id for row in results)
+
+
+@pytest.mark.parametrize("damage", ["torn", "duplicate_key", "body", "legacy", "swapped_id"])
+def test_option_journal_verifies_the_recorded_proposal_and_legacy_hash(tmp_path, damage):
+    from workbench.agent.notebook.errors import OptionRevisionStale
+    from workbench.canonical import sha256_canonical
+
+    project = make_project(tmp_path)
+    service = NotebookService(project)
+    nb = service.create_notebook(title="History", created_by="ui").notebook_id
+    args = dict(context=service.compile_context(nb), drafts=[_draft("p", "robust", "reviewed")])
+    revision, = service.propose_batch(nb, **args)
+    path = _option_log(project, nb, "reviewed")
+    data = path.read_text()
+    if damage == "torn":
+        data += '{"record_type":'
+    elif damage == "duplicate_key":
+        data = data.replace('"record_type": "revision"', '"record_type": "option", "record_type": "revision"')
+    elif damage == "swapped_id":
+        data = data.replace('"proposal_id": "p"', '"proposal_id": "other"')
+    elif damage == "body":
+        data = data.replace('"covariance": "robust"', '"covariance": "classical"')
+    else:
+        record = json.loads(data.splitlines()[1])
+        typed = record["typed_proposal"]
+        value = {key: typed[key] for key in ("operation_id", "operation_version", "target", "preconditions", "changes")}
+        data = data.replace(record["canonical_proposal_hash"], "prop1:" + sha256_canonical(value))
+    assert data != path.read_text()
+    path.write_text(data)
+    if damage == "legacy":
+        assert service.propose_batch(nb, **args) == (revision,)
+    else:
+        with pytest.raises(OptionRevisionStale):
+            service.propose_batch(nb, **args)
+    assert data == path.read_text()
+
+
+def test_confirmation_cannot_put_the_next_revision_in_execution(tmp_path):
+    from workbench.agent.notebook.errors import OptionNotRevalidatable
+
+    project = make_project(tmp_path)
+    service = NotebookService(project)
+    nb = service.create_notebook(title="Race", created_by="ui").notebook_id
+    context = service.compile_context(nb)
+    service.propose_batch(nb, context=context, drafts=[_draft("p1", "robust", "choice")])
+    observed = []
+
+    class ConcurrentReplan:
+        def emit(self, name, payload):
+            if name == "option.lifecycle.changed" and payload["to_status"] == "selected":
+                other = NotebookService(project)
+                observed.append(other.option_view(nb, "choice").lifecycle_status)
+                try:
+                    other.revalidate_option(nb, "choice", context=context, draft=_draft("p2", "classical", "choice"))
+                except OptionNotRevalidatable:
+                    pass
+
+    execution = service.confirm(nb, "choice", context=context, option_revision=1, proposal_id="p1",
+                                proposal_revision=1, trace=ConcurrentReplan())
+    view = service.option_view(nb, "choice")
+    assert view.current_revision.option_revision == execution.option_revision == 1
+    assert observed == ["executing"]
+    assert view.last_execution["execution"] == execution.to_dict()
+
+
+def test_concurrent_revalidation_cannot_retarget_a_selection(tmp_path):
+    from workbench.agent.notebook.errors import OptionRevisionStale
+
+    project = make_project(tmp_path)
+    service = NotebookService(project)
+    nb = service.create_notebook(title="Choice", created_by="ui").notebook_id
+    context = service.compile_context(nb)
+    service.propose_batch(nb, context=context, drafts=[_draft("p1", "robust", "choice")])
+    before = service.option_view(nb, "choice")
+    other = NotebookService(project)
+    other.revalidate_option(nb, "choice", context=context, draft=_draft("p2", "classical", "choice"))
+    with pytest.raises(OptionRevisionStale):
+        service._transition(nb, before, to_status="selected", actor="user", reason="reviewed", trace=None)
+    assert service.option_view(nb, "choice").lifecycle_status == "proposed"
+
+
 def test_server_decisions_survive_store_restart_without_duplicate_records(tmp_path: Path) -> None:
     project = make_project(tmp_path)
     service = NotebookService(project)
@@ -455,6 +640,14 @@ def test_first_persisted_trace_adopts_richest_legacy_notebook_trace(tmp_path: Pa
 
     assert trace_id == legacy.trace_id
     assert NotebookStore(project).get_notebook(notebook.notebook_id).trace_id == trace_id
+
+
+def test_published_option_contracts_keep_legacy_writers():
+    from workbench.contracts.agent import notebook_option as contracts
+
+    assert all(hasattr(contracts, key) for key in contracts.__all__), "Restore every published notebook option import"
+    assert contracts.LegacyNotebookOptionRevision is contracts.NotebookOptionRevision
+    assert contracts.LegacyOptionExecution is contracts.OptionExecution
 
 
 def test_the_published_vocabulary_matches_the_packs_required_artifacts() -> None:

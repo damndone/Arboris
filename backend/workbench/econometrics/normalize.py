@@ -35,14 +35,6 @@ def _json_safe_float(value: Any) -> float | None:
     return float(value)
 
 
-def _json_safe_sequence(values: Any) -> list[float | None]:
-    try:
-        iterable = list(values)
-    except TypeError:
-        return []
-    return [_json_safe_float(value) for value in iterable]
-
-
 # A diagnostic plot of the first 500 rows of a 4110-row model is not the
 # model's diagnostic plot.  The preview stays bounded for compact surfaces, and
 # the full vector is emitted alongside it so plotting describes the analysis
@@ -123,6 +115,7 @@ def _incidence_rate_ratios(
     ci_lower: dict[str, float],
     ci_upper: dict[str, float],
     pvalues: dict[str, float] | None = None,
+    *, unit_irr: bool = False,
 ) -> dict[str, dict[str, float | None]]:
     import math
 
@@ -133,7 +126,7 @@ def _incidence_rate_ratios(
             entry: dict[str, float | None] = {}
             p_val = _json_safe_float(pvalues.get(term)) if pvalues is not None else None
             coef_abs = abs(float(coef))
-            if p_val is not None and p_val < 0.05:
+            if not unit_irr and p_val is not None and p_val < 0.05:
                 if coef_abs < 1e-5:
                     irr_per_10k = math.exp(10000 * float(coef))
                     pct_change = (irr_per_10k - 1) * 100
@@ -203,7 +196,8 @@ def _is_count_model(fitted: Any, model_id: str) -> bool:
     )
 
 
-def normalize_statsmodels_result(fitted: Any, model_id: str) -> dict[str, Any]:
+def normalize_statsmodels_result(fitted: Any, model_id: str, *, unit_irr: bool = False) -> dict[str, Any]:
+    """Set unit_irr for a count ratio and interval per one predictor unit."""
     params = _labelled_values(fitted, "params")
     bse = _labelled_values(fitted, "bse")
     pvalues = _labelled_values(fitted, "pvalues")
@@ -262,7 +256,7 @@ def normalize_statsmodels_result(fitted: Any, model_id: str) -> dict[str, Any]:
 
     if has_pr2 or is_count_model:
         if is_count_model:
-            count_irr = _incidence_rate_ratios(fitted, params, ci_lower, ci_upper, pvalues=pvalues)
+            count_irr = _incidence_rate_ratios(fitted, params, ci_lower, ci_upper, pvalues=pvalues, unit_irr=unit_irr)
             if count_irr:
                 result["irr"] = count_irr
                 for term, irr_data in count_irr.items():

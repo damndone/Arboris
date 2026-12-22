@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 
 from ..data_operations.casts import _resolve_data_column_cast_source
+from ..data_v2 import observed_distinct_counts, ordered_page
 from ..egress import EgressPolicyError, load_policy, suggested_sensitivity
 from ..graph_model import NodeKind
 from ..graph_store import GraphStore
@@ -93,13 +94,18 @@ def dataset_page(
     if offset < 0 or not 1 <= limit <= MAX_PAGE_ROWS:
         raise ValueError(f"offset must be >= 0 and limit between 1 and {MAX_PAGE_ROWS}")
     context, frame = load_dataset(project_root, run_id, node_id)
-    view = frame
-    if sort_by is not None:
+    if sort_by is None:
+        page = frame.iloc[offset : offset + limit]
+    else:
         if sort_by not in frame.columns:
             raise ValueError(f"cannot sort by unknown column {sort_by!r}")
         # A view-only order: the dataset itself is not changed.
-        view = frame.sort_values(sort_by, ascending=not descending, kind="mergesort", na_position="last")
-    page = view.iloc[offset : offset + limit]
+        if sort_by in frame.index.names or frame.columns.nlevels > 1 or not frame.columns.is_unique:
+            view = frame.sort_values(sort_by, ascending=not descending, kind="mergesort", na_position="last")
+            page = view.iloc[offset : offset + limit]
+        else:
+            positions = ordered_page(frame[sort_by], offset=offset, limit=limit, descending=descending)
+            page = frame.iloc[positions]
     return {
         "run_id": run_id,
         "node_id": node_id,
@@ -141,15 +147,16 @@ def dataset_variables(project_root: Path | str, run_id: str, node_id: str) -> di
         series = frame[column]
         kind = _kind(series)
         codes = missing_codes.get(name) or []
-        coded = int(code_mask(series, codes).sum()) if codes else 0
+        declared = code_mask(series, codes) if codes else None
+        present, distinct = observed_distinct_counts(series)
         entry: dict[str, Any] = {
             "position": position + 1,
             "name": name,
             "type": kind,
             "dtype": str(series.dtype),
-            "missing": int(series.isna().sum()),
-            "declared_missing_matches": coded,
-            "unique": int(series.nunique(dropna=True)),
+            "missing": len(series) - present,
+            "declared_missing_matches": int(declared.sum()) if declared is not None else 0,
+            "unique": distinct,
             "variable_label": variable_labels.get(name),
             "value_labels": value_labels.get(name) or {},
             "measurement_level": levels.get(name),
@@ -160,7 +167,7 @@ def dataset_variables(project_root: Path | str, run_id: str, node_id: str) -> di
             entry["sensitivity"] = policy.column_level(name)
             entry["sensitivity_source"] = "project" if name in policy.columns else "suggested"
             entry["sensitivity_suggested"] = suggested_sensitivity(name)
-        valid = series[~code_mask(series, codes)] if codes else series
+        valid = series[~declared] if declared is not None else series
         if kind == "numeric":
             numbers = valid.dropna()
             entry["min"] = json_cell(numbers.min()) if len(numbers) else None

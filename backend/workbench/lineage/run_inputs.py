@@ -97,6 +97,39 @@ def write_run_inputs(
     write_json(run_root / RUN_INPUTS_FILENAME, payload)
 
 
+def fit_contract_fields(result, options):
+    """Project the registered fit's actual terms and covariance for both publication and recovery."""
+    fingerprint_fields = (
+        "dataset_snapshot_fingerprint",
+        "analysis_sample_fingerprint",
+        "point_estimation_fingerprint",
+        "coefficient_schema_fingerprint",
+        "inference_config_fingerprint",
+    )
+    return {
+        "executed_payload": {
+            "model_type": result["model"], "covariance": result.get("covariance_wire"),
+            "entity_col": result.get("entity_col"), "y": result.get("y_column"), "x": result.get("x_columns", []),
+            **{key: options[key] for key in ("model_options", "model_options_binding") if isinstance(options.get(key), dict)},
+        },
+        "contract_metadata": {
+            "contract_version": result.get("contract_version"),
+            "model": result.get("model"),
+            "model_type": result.get("model_type"),
+            "covariance": result.get("covariance_wire"),
+            "entity_col": result.get("entity_col"),
+            "stable_result_ids": result.get("stable_result_ids", []),
+            "candidate_result_ids": result.get("candidate_result_ids", []),
+            "primary_estimand": result.get("primary_estimand"),
+            "fingerprints": {
+                field: result.get(field)
+                for field in fingerprint_fields
+            },
+            "covariance_evidence": result.get("covariance_evidence", {}),
+        },
+    }
+
+
 def update_run_inputs_metadata(run_root: Path, **metadata: Any) -> dict[str, Any]:
     """Add terminal contract evidence without changing immutable executable inputs."""
     payload = read_run_inputs(run_root)

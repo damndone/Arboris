@@ -133,7 +133,7 @@ def test_non_numeric_time_raises_structured_error():
                           time="year", y="y", cohort="first_treat")
 
 
-def test_numeric_coercible_string_time_still_works():
+def test_numeric_coercible_string_time_still_works(monkeypatch):
     rows = []
     for ent, cohort in [("A", "2020"), ("B", "2020"), ("C", "0")]:
         for yr in ("2018", "2019", "2020", "2021"):
@@ -141,6 +141,20 @@ def test_numeric_coercible_string_time_still_works():
     # must not raise; coercible string years are valid periods
     validate_did_spec(pd.DataFrame(rows), mode="cohort", entity="id",
                       time="year", y="y", cohort="first_treat")
+    observed = []
+    convert = pd.to_numeric
+
+    def count_time(column, *args, **kwargs):
+        if getattr(column, "name", None) == "year":
+            observed.append(column.name)
+        return convert(column, *args, **kwargs)
+
+    monkeypatch.setattr(pd, "to_numeric", count_time)
+    result = normalize_did_input(pd.DataFrame(rows), mode="cohort", entity="id",
+                                 time="year", y="y", cohort="first_treat")
+    assert observed == ["year"], "Reuse validated periods for comparison and event times"
+    assert result.frame["_did_event_time"].iloc[:4].tolist() == [-2., -1., 0., 1.]
+    assert result.frame["_did_event_time"].iloc[-4:].isna().all()
 
 
 # --- Fix 4: duplicate (entity, time) rows ------------------------------------

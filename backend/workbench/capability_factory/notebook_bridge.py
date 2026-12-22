@@ -342,7 +342,7 @@ class AuthorizedCapabilityExecutionGateway:
         draft: Mapping[str, Any],
         context: Any,
     ) -> NotebookExecutionDispatch:
-        from .custom_dispatcher import CustomCapabilityDispatcher
+        from .custom_dispatcher import CustomCapabilityDispatcher, require_containment_request
         from .execution_receipt import CapabilityDispatchReceipt
 
         if not isinstance(authorization, OptionExecutionAuthorization):
@@ -359,6 +359,8 @@ class AuthorizedCapabilityExecutionGateway:
             raise _receipt_error(
                 "experimental_confirm_and_execute is required for model.custom execution"
             )
+        if (notebook_id, option_id) != (authorization.notebook_id, authorization.option_id):
+            raise _receipt_error("execution belongs to another notebook or option")
         binding = self.binding_factory(
             notebook_id=notebook_id,
             option_id=option_id,
@@ -416,8 +418,8 @@ class AuthorizedCapabilityExecutionGateway:
 
         if not isinstance(request, ContainmentRequest):
             raise _receipt_error("execution binding request factory returned an invalid request")
-        if request.attempt_id != binding.attempt_id:
-            raise _receipt_error("execution binding request attempt does not match reservation")
+        require_containment_request(request, binding.policy, attempt_id=binding.attempt_id,
+                                    intent_digest=binding.intent.content_digest, bundle_ref=binding.intent.bundle_ref)
         reserved = binding.coordinator.reserve(
             authorization=authorization,
             intent=binding.intent,

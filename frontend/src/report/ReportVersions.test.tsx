@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ReportVersionPicker, restoreWritten, SavedVersionBody, useReportVersions } from "./ReportVersions";
 
@@ -21,6 +21,17 @@ describe("report versions", () => {
     mocks.reportHistory.mockResolvedValue({ reports: [written("mrpt_b", "2026-11-03T00:00:00Z", "agent"), written("mrpt_a", "2026-11-01T00:00:00Z", "user")] });
     mocks.fetchRunArtifacts.mockResolvedValue({ groups: [{ artifact_type: "report", items: [{ artifact_id: "report_html" }, { artifact_id: "workflow_report_x_html" }] }] });
     mocks.saveReport.mockReset();
+  });
+
+  it("discards a late version list even after switching back to the same run", async () => {
+    let resolve!: (value: unknown) => void;
+    mocks.reportHistory.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    const { result, rerender } = renderHook((root) => useReportVersions(root, "run", []), { initialProps: "/a" });
+    rerender("/b");
+    rerender("/a");
+    await waitFor(() => expect(result.current.versions).toHaveLength(3));
+    await act(async () => resolve({ reports: [written("old", "t", "user")] }));
+    expect(result.current.versions[0].key).toBe("written:mrpt_b");
   });
 
   it("lists every author's versions, newest first and numbered in the order they were made", async () => {

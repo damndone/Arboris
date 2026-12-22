@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+from ..services.operation_presentation import RESULT_READS, result_runs
+
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from itertools import islice
 from typing import Any
 
-from .compaction import SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start
+from ..egress import SUMMARY_SCOPE
+from .compaction import (
+    SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start, model_custom_content,
+    conversation_message,
+)
+from .delivery_gap import with_delivery_gap
+from .prefetch_design import PREFETCH_NAMES
 from .session import JsonlSessionRepository, SessionTreeEntry
 
 
@@ -34,9 +43,209 @@ class ContextSnapshot:
     messages: list[dict[str, Any]]
     fingerprint: str
     source_entry_ids: list[str]
+    confirmed_fits: dict[str, dict[str, Any]] = field(default_factory=dict)
+    local_operation_results: frozenset[str] = frozenset()
+    continuing_completed_result: bool = False
+    inline_results: bool = False
+    review_result_id: str | None = None
+    recovery_followup: bool = False
 
 
-_CONTEXT_PAYLOAD_TYPES = frozenset({"message", "custom_message", "compaction"})
+def _reader_scope(facts):
+    """Choose reader publication only. The operation status and any unmet delivery remain unchanged."""
+    if not isinstance(facts, dict) or facts.get("status") != "completed" or facts.get("error"):
+        return None
+    delivery = facts.get("delivery")
+    results = facts.get("results")
+    partial = isinstance(delivery, dict) and delivery.get("status") == "partial"
+    if delivery is not None and not partial and (
+            not isinstance(delivery, dict) or delivery.get("status") != "requirements_met" or delivery.get("missing")):
+        return None
+    if results:
+        from .validation_followups import dataset_source
+        from .request_details import registered_workflow_models
+        from .workflow_contracts import STEP_PRODUCES_DATASET
+
+        if not isinstance(results, list):
+            return None
+        scope = None
+        for step in results:
+            if not isinstance(step, dict) or step.get("status") != "completed" or step.get("error"):
+                return None
+            if isinstance(step.get("artifacts"), list) and step["artifacts"]:
+                scope = scope or "inline"
+                for artifact in step["artifacts"]:
+                    if (not isinstance(artifact, dict) or artifact.get("available") is False or not artifact.get("result")
+                            or not isinstance(artifact.get("evidence_ref"), dict) or not artifact.get("artifact_id")
+                            or artifact["evidence_ref"].get("artifact_id") != artifact["artifact_id"]):
+                        scope = "readers"
+                continue
+            if step.get("artifacts") == [] and "model_estimates" in step:
+                if not registered_workflow_models(step):
+                    return None
+                scope = scope or "inline"
+                continue
+            entries = step.get("artifacts_without_result_view")
+            if (step.get("artifacts") != [] or not isinstance(entries, list) or not entries
+                    or not isinstance(step.get("operation_id"), str) or step["operation_id"] not in STEP_PRODUCES_DATASET):
+                return None
+            handoff = step.get("input_for_next_step")
+            if (len(results) == 1 and isinstance(handoff, dict) and isinstance(step.get("step_id"), str)
+                    and step["step_id"] and handoff.get("spec.source") == dataset_source(step["step_id"])):
+                return "inline"
+        return None if partial else scope
+    if partial:
+        return None
+    estimates = facts.get("model_estimates")
+    models = estimates.get("models") if isinstance(estimates, dict) else None
+    if isinstance(models, list) and models and all(isinstance(model, dict) and model.get("evidence_ref") for model in models):
+        return "readers"
+    return None
+
+
+CONTEXT_PAYLOAD_TYPES = frozenset({"message", "custom_message", "compaction"})
+
+
+def _recovery_followup(projected, session_id):
+    """Resume discovery after a stopped local step without reviving its forms or approvals."""
+    tail = (e for e in reversed(projected) if e.entry_type in CONTEXT_PAYLOAD_TYPES)
+    recent = list(islice(tail, 4))
+    if len(recent) != 4 or any(e.session_id != session_id or e.entry_type != "message" for e in recent):
+        return False
+    question, stop, reply, call = (e.payload for e in recent)
+    command = stop.get("command_id")
+    if (not command or stop.get("error") != "analysis_recovery_limit" or stop.get("stop_reason") != "error"
+            or question.get("role") != "user" or not isinstance(question.get("content"), str) or not question["content"]
+            or reply.get("role") != "tool" or not call.get("discovery")
+            or call.get("command_id") != command or reply.get("command_id") != command):
+        return False
+    from ..canonical import sha256_canonical
+    from .recovery import same_analysis_request
+
+    prior = next((e.payload.get("content") for e in tail if e.session_id == session_id
+                  and e.entry_type == "message" and e.payload.get("role") == "user"), None)
+    return bool(prior and same_analysis_request(question["content"], (sha256_canonical(prior),)))
+
+
+def _review_result_id(projected, ids, result, command_id, messages):
+    """Keep one bounded local receipt through its own server-requested revision."""
+    if len(ids) < 4 or ids[-4] != result.entry_id:
+        return None
+    from .core_parts.finish import ANSWER_CHECKS
+    from ..services.operation_presentation import RESULT_VIEW_CHARS
+    from .protocol import CONTINUATION_NOTE
+
+    tail = list(islice((e for e in reversed(projected) if e.entry_type in CONTEXT_PAYLOAD_TYPES), 4))
+    content = messages[-4].get("content") or ""
+    if ([e.entry_id for e in reversed(tail)] != ids[-4:] or any(e.session_id != result.session_id for e in tail)
+            or (result.payload["metadata"].get("delivery") or {}).get("status") == "partial"
+            or len(content) > RESULT_VIEW_CHARS):
+        return None
+    feedback, draft, continuation, _ = tail
+    note, answer, check = continuation.payload, draft.payload, feedback.payload
+    name = check.get("name")
+    if (continuation.entry_type == "custom_message" and note.get("message_type") == "agent_continuation"
+            and note.get("model_role") == "user" and note.get("name") == "workbench_continuation"
+            and note.get("content") == CONTINUATION_NOTE
+            and draft.entry_type == "message" and answer.get("role") == "assistant" and not answer.get("tool_calls")
+            and answer.get("stop_reason") == "revised" and answer.get("command_id") == command_id
+            and feedback.entry_type == "custom_message" and check.get("model_role") == "user"
+            and name in ANSWER_CHECKS and name == check.get("message_type") and isinstance(answer.get(name), dict)
+            and check.get("metadata") == {**answer[name], "command_id": command_id}):
+        return result.entry_id
+    return None
+
+
+def latest_focus(repository, session_id):
+    from .session import EntryRef
+
+    for entry in reversed(repository.get_branch(session_id, payload_entry_types=frozenset())):
+        if entry.entry_type == "custom_message":
+            payload = repository.get_entry(EntryRef(entry.session_id, entry.entry_id)).payload
+            if payload.get("name") == "workbench_agent_focus":
+                return payload["metadata"]["focus"]
+    return None
+
+
+def latest_workbench_context(branch):
+    for entry in reversed(branch):
+        if entry.entry_type == "custom_message" and entry.payload.get("name") == "workbench_context":
+            return entry.payload if entry.payload.get("audience", "model") == "model" else {}
+    return {}
+
+
+def _ordered_context(branch, chronological_state=False):
+    project = any(entry.entry_type in CONTEXT_PAYLOAD_TYPES and
+                  entry.payload.get("name") == "workbench_global_agent_protocol" for entry in branch)
+    return _project(branch, chronological_state=chronological_state or project), project
+
+
+def _summary_message(payload):
+    summary = payload.get("summary")
+    if isinstance(summary, str):
+        verified = payload.get("verified", True) is not False
+        return {
+            "role": "system",
+            "content": (
+                "Summary of the earlier part of this conversation (the messages it replaces "
+                "are still on record; inspect results again by id when you need detail):\n"
+                + summary
+                if verified
+                else "Summary of the earlier part of this conversation. Some numbers in it could "
+                "not be matched to the conversation, so do not cite numbers from it: inspect "
+                "them again by id.\n" + summary
+            ),
+            "name": SUMMARY_NAME if verified else UNVERIFIED_SUMMARY_NAME,
+            SUMMARY_SCOPE: payload.get(SUMMARY_SCOPE),
+        }
+
+
+def _context_entries(projected, session_id, project, include_failed=False):
+    """Index tool receipts before rendering the proposal records that precede them."""
+    shown_proposals: dict[str, dict[str, Any]] = {}
+    user_command = None
+    for entry in projected:
+        if entry.entry_type == "message" and entry.payload.get("role") == "user":
+            user_command = entry.payload.get("command_id")
+        content = entry.payload.get("content")
+        if (entry.entry_type == "message" and entry.payload.get("role") == "tool"
+                and isinstance(content, str) and '"proposal_id"' in content):
+            _note_tool_proposal(content, shown_proposals)
+    for entry in projected:
+        if entry.entry_type not in CONTEXT_PAYLOAD_TYPES:
+            continue
+        payload = dict(entry.payload)
+        if entry.entry_type == "message":
+            if not isinstance(payload.get("role"), str) or not isinstance(payload.get("content"), str):
+                continue
+            message = conversation_message(payload, include_failed=include_failed)
+            if message is not None:
+                yield entry, with_delivery_gap(message, payload)
+        elif entry.entry_type == "compaction":
+            if (message := _summary_message(payload)) is not None:
+                yield entry, message
+        elif payload.get("audience", "model") == "model":
+            if payload.get("name") in PREFETCH_NAMES:
+                command = (payload.get("metadata") or {}).get("request_command")
+                if entry.session_id != session_id or (command and command != user_command):
+                    continue
+            content = model_custom_content(payload, project_result=project and entry.session_id == session_id)
+            if not isinstance(content, str):
+                continue
+            role = ("user" if payload.get("model_role") == "user"
+                    and payload.get("name") != "workbench_operation_result" else "system")
+            content = _proposal_record_content(payload, content, shown_proposals)
+            if isinstance(payload.get("attachment"), dict) and payload["attachment"].get("kind") == "image":
+                yield entry, {"role": role, "content": content, "name": payload.get("name"),
+                              "attachment_image": payload["attachment"]}
+            else:
+                yield entry, {"role": role, "content": content, "name": payload.get("name", "workbench")}
+
+
+def messages_for_usage(branch, session_id):
+    """Use the request renderer on the transcript branch without computing an unused request digest."""
+    projected, project = _ordered_context(branch)
+    return (message for _, message in _context_entries(projected, session_id, project))
 
 
 class ContextBuilder:
@@ -52,76 +261,31 @@ class ContextBuilder:
         leaf_entry_id: str | None = None,
         workbench_context: dict[str, Any] | None = None,
         include_failed_assistant_messages: bool = False,
+        chronological_state: bool = False,
+        review_command_id: str | None = None,
     ) -> ContextSnapshot:
+        confirmed_fits = {}
+        local_operation_results = set()
+        last_result = None
         messages: list[dict[str, Any]] = []
         source_entry_ids: list[str] = []
-        shown_proposals: dict[str, dict[str, Any]] = {}
         branch = self.repository.get_branch(session_id, leaf_entry_id=leaf_entry_id,
-                                            payload_entry_types=_CONTEXT_PAYLOAD_TYPES)
-        projected = _project(branch)
-        # A proposal's audit record is stored before the run_operation result that
-        # carries the same proposal, and sent after it; note those results first, or
-        # every record goes out in full (about 1.7 KB per proposal, 2026-10-23).
-        for entry in projected:
-            content = entry.payload.get("content")
-            if (entry.entry_type == "message" and entry.payload.get("role") == "tool"
-                    and isinstance(content, str) and '"proposal_id"' in content):
-                _note_tool_proposal(content, shown_proposals)
-        for entry in projected:
-            payload = dict(entry.payload)
-            if entry.entry_type == "message":
-                role = payload.get("role")
-                content = payload.get("content")
-                if not isinstance(role, str) or not isinstance(content, str):
-                    continue
-                if (
-                    role == "assistant"
-                    and payload.get("stop_reason") in {"aborted", "error"}
-                    and not include_failed_assistant_messages
-                ):
-                    continue
-                messages.append({
-                    key: value
-                    for key, value in payload.items()
-                    if key not in {"stop_reason", "command_id"}
-                })
-                source_entry_ids.append(entry.entry_id)
-            elif entry.entry_type == "custom_message":
-                if payload.get("audience", "model") != "model":
-                    continue
-                content = payload.get("content")
-                if isinstance(content, str):
-                    # A server message that asks the model to act now (e.g. the
-                    # numeric check's rewrite request) opens a new turn as a user
-                    # message: providers with private reasoning refuse a second
-                    # answer inside a turn that already used tools.
-                    role = "user" if payload.get("model_role") == "user" else "system"
-                    content = _proposal_record_content(payload, content, shown_proposals)
-                    if isinstance(payload.get("attachment"), dict) and payload["attachment"].get("kind") == "image":
-                        messages.append({"role": role, "content": content, "name": payload.get("name"),
-                                         "attachment_image": payload["attachment"]})
-                        source_entry_ids.append(entry.entry_id)
-                        continue
-                    messages.append({"role": role, "content": content, "name": payload.get("name", "workbench")})
-                    source_entry_ids.append(entry.entry_id)
-            elif entry.entry_type == "compaction":
-                summary = payload.get("summary")
-                if isinstance(summary, str):
-                    verified = payload.get("verified", True) is not False
-                    messages.append({
-                        "role": "system",
-                        "content": (
-                            "Summary of the earlier part of this conversation (the messages it replaces "
-                            "are still on record; inspect results again by id when you need detail):\n"
-                            + summary
-                            if verified
-                            else "Summary of the earlier part of this conversation. Some numbers in it could "
-                            "not be matched to the conversation, so do not cite numbers from it: inspect "
-                            "them again by id.\n" + summary
-                        ),
-                        "name": SUMMARY_NAME if verified else UNVERIFIED_SUMMARY_NAME,
-                    })
-                    source_entry_ids.append(entry.entry_id)
+                                            payload_entry_types=CONTEXT_PAYLOAD_TYPES)
+        projected, project = _ordered_context(branch, chronological_state)
+        for entry, message in _context_entries(projected, session_id, project, include_failed_assistant_messages):
+            messages.append(message)
+            source_entry_ids.append(entry.entry_id)
+            if entry.entry_type != "custom_message":
+                continue
+            payload = entry.payload
+            if (entry.session_id == session_id and payload.get("message_type") == "agent_operation_result"
+                    and payload.get("name") == "workbench_operation_result"):
+                local_operation_results.add(entry.entry_id)
+                last_result = entry
+                from .request_details import confirmed_fit_preview
+                preview = confirmed_fit_preview(payload.get("metadata"))
+                if preview:
+                    confirmed_fits[entry.entry_id] = preview
 
         if workbench_context:
             messages.append(
@@ -133,7 +297,18 @@ class ContextBuilder:
             )
         serialized = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-        return ContextSnapshot(messages=messages, fingerprint=fingerprint, source_entry_ids=source_entry_ids)
+        scope = _reader_scope(last_result.payload.get("metadata")) if last_result is not None else None
+        review = (_review_result_id(projected, source_entry_ids, last_result, review_command_id, messages)
+                  if review_command_id and scope and not workbench_context else None)
+        completed = (scope is not None and len(source_entry_ids) >= 2
+                     and source_entry_ids[-2] == last_result.entry_id
+                     and messages[-1].get("name") == "workbench_continuation")
+        return ContextSnapshot(messages=messages, fingerprint=fingerprint, source_entry_ids=source_entry_ids,
+                               local_operation_results=frozenset(local_operation_results), confirmed_fits=confirmed_fits,
+                               continuing_completed_result=completed or review is not None,
+                               inline_results=scope == "inline", review_result_id=review,
+                               recovery_followup=bool(messages and messages[-1].get("role") == "user"
+                                                      and _recovery_followup(projected, session_id)))
 
 
 def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str, Any]]) -> ContextSnapshot:
@@ -142,7 +317,6 @@ def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str,
     This is a model view, not an execution reference or a mutation of the WAL.
     Scientific evidence, errors, approval records and other tool results stay full.
     """
-    from copy import deepcopy
     from .protocol import _reference_step_spec, step_reference
 
     calls = set()
@@ -208,19 +382,19 @@ def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str,
             if name in references and (name not in published or not isinstance(spec, dict)
                                       or _reference_step_spec(spec) != published[name]):
                 return message
-        projected = deepcopy(result)
-        compact = projected["output"]["contract"]
-        compact["editable_schema"] = {"published_in": f"run_operation.{operation_id}.changes",
-                                       "schema_sha256": digest(editable)}
-        for name, spec in compact["step_vocabulary"]["step_operations"].items():
+        contract["editable_schema"] = {
+            "published_in": f"run_operation.{operation_id}.changes",
+            "schema_sha256": digest(editable),
+        }
+        for name, spec in specs.items():
             if name not in published:
                 continue
             equal = [key for key, value in spec.items() if key in published[name] and published[name][key] == value]
             retained = {key: value for key, value in spec.items() if key not in equal}
             retained["same_as_published"] = {"name": "workbench_agent_protocol:" + name,
                                             "schema_sha256": digest(published[name]), "unchanged_fields": equal}
-            compact["step_vocabulary"]["step_operations"][name] = retained
-        content = json.dumps(projected, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            specs[name] = retained
+        content = json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False)
         return {**message, "content": content} if len(content.encode()) < len(message["content"].encode()) else message
 
     candidate_ids = {id(message) for message in candidates}
@@ -228,8 +402,8 @@ def project_published_contracts(snapshot: ContextSnapshot, tools: list[dict[str,
     if messages == snapshot.messages:
         return snapshot
     serialized = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return ContextSnapshot(messages=messages, fingerprint=hashlib.sha256(serialized.encode()).hexdigest(),
-                           source_entry_ids=list(snapshot.source_entry_ids))
+    return replace(snapshot, messages=messages, fingerprint=hashlib.sha256(serialized.encode()).hexdigest(),
+                   source_entry_ids=list(snapshot.source_entry_ids))
 
 
 # Proposal audit messages repeat the proposal the model already received in its
@@ -275,11 +449,19 @@ _STANDING_ORDER = {name: index for index,name in enumerate([
 ])}
 
 
-def _project(branch: list[SessionTreeEntry]) -> list[SessionTreeEntry]:
+def _project(branch: list[SessionTreeEntry], *, chronological_state: bool = False) -> list[SessionTreeEntry]:
     """Latest standing layers lead a stable prefix; dialogue keeps its order."""
     latest = {str(entry.payload.get("name")):entry for entry in branch if is_standing(entry)}
     head = sorted(latest.values(),key=lambda entry:_STANDING_ORDER[str(entry.payload["name"])])
     found = latest_compaction(branch)
     start = live_start(branch) if found is not None else 0
     tail = [entry for entry in branch[start:] if entry.entry_type != "compaction" and not is_standing(entry)]
+    if chronological_state:
+        volatile = {"workbench_context", "workbench_agent_focus", "workbench_project_recall"}
+        head = [entry for entry in head if entry.payload["name"] not in volatile]
+        carried = {entry.payload["name"]: entry for entry in islice(branch, start)
+                   if is_standing(entry) and entry.payload.get("name") in volatile}
+        head.extend(carried.values())
+        tail = [entry for entry in branch[start:] if entry.entry_type != "compaction"
+                and (not is_standing(entry) or entry.payload.get("name") in volatile)]
     return [*head,*([found[1]] if found is not None else []),*tail]

@@ -1,0 +1,184 @@
+{
+ "handoff_id": "2026-12-12-v192-focused-contracts",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-focused-contracts.md",
+ "integration_branch": "codex/v192-agent-files",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "Q1",
+   "lane": "Q1",
+   "priority": "P0",
+   "title": "Check current read rights at dispatch and preserve actual offers across expansion and restart",
+   "allowed_paths": [
+    "backend/workbench/agent/initial_plan_facts.py",
+    "backend/workbench/agent/permission_config.py",
+    "backend/workbench/agent/orchestration_tools.py",
+    "backend/workbench/agent/tools.py",
+    "backend/workbench/agent/toolsets.py",
+    "backend/workbench/agent/context_tools_support/registration.py",
+    "backend/workbench/agent/core_parts/finish.py",
+    "backend/workbench/agent/core_parts/turn_loop.py",
+    "backend/workbench/agent/tool_batches.py",
+    "backend/workbench/agent/progressive.py",
+    "backend/workbench/agent/request_details.py",
+    "tests/test_progressive_disclosure.py",
+    "tests/test_research_preparation.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check ced4f65c HEAD -- backend/workbench/agent/initial_plan_facts.py backend/workbench/agent/permission_config.py backend/workbench/agent/orchestration_tools.py backend/workbench/agent/tools.py backend/workbench/agent/toolsets.py backend/workbench/agent/context_tools_support/registration.py backend/workbench/agent/core_parts/finish.py backend/workbench/agent/core_parts/turn_loop.py backend/workbench/agent/tool_batches.py backend/workbench/agent/progressive.py backend/workbench/agent/request_details.py tests/test_progressive_disclosure.py tests/test_research_preparation.py && test -s tests/test_progressive_disclosure.py"
+    }
+   ]
+  },
+  {
+   "id": "Q2",
+   "lane": "Q2",
+   "priority": "P0",
+   "title": "Separate lineage identity from presentation and return only the validated node",
+   "allowed_paths": [
+    "backend/workbench/lineage/headset.py",
+    "backend/workbench/lineage/node_write_validation.py",
+    "backend/workbench/graph_store.py",
+    "backend/workbench/agent/context_tools_support/node_tools.py",
+    "tests/test_node_write_validation.py",
+    "tests/test_research_preparation.py",
+    "tests/test_graph_headset.py"
+   ],
+   "depends_on": [
+    "Q1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check ced4f65c HEAD -- backend/workbench/lineage/headset.py backend/workbench/lineage/node_write_validation.py backend/workbench/graph_store.py backend/workbench/agent/context_tools_support/node_tools.py tests/test_node_write_validation.py tests/test_research_preparation.py tests/test_graph_headset.py && test -s tests/test_node_write_validation.py"
+    }
+   ]
+  },
+  {
+   "id": "Q3",
+   "lane": "Q3",
+   "priority": "P0",
+   "title": "Use live workflow declarations and remove repeat indexes only after a complete scoped contract",
+   "allowed_paths": [
+    "backend/workbench/agent/progressive.py",
+    "backend/workbench/agent/protocol.py",
+    "backend/workbench/agent/request_projection.py",
+    "backend/workbench/agent/workflow_contract_parts/registry.py",
+    "backend/workbench/agent/workflow_contracts.py",
+    "backend/workbench/agent/core_parts/turn_loop.py",
+    "backend/workbench/agent/context_tools_support/registration.py",
+    "backend/workbench/research_actions.py",
+    "tests/test_progressive_disclosure.py",
+    "tests/test_agent_protocol_inline_signatures.py",
+    "scripts/lint_rules.py",
+    "tests/test_lint_rules.py"
+   ],
+   "depends_on": [
+    "Q2"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check ced4f65c HEAD -- backend/workbench/agent/progressive.py backend/workbench/agent/protocol.py backend/workbench/agent/request_projection.py backend/workbench/agent/workflow_contract_parts/registry.py backend/workbench/agent/workflow_contracts.py backend/workbench/agent/core_parts/turn_loop.py backend/workbench/agent/context_tools_support/registration.py backend/workbench/research_actions.py tests/test_progressive_disclosure.py tests/test_agent_protocol_inline_signatures.py scripts/lint_rules.py tests/test_lint_rules.py && test -s tests/test_progressive_disclosure.py"
+    }
+   ]
+  },
+  {
+   "id": "Q4",
+   "lane": "Q4",
+   "priority": "P0",
+   "title": "Record the architectural review, offline comparisons, replay, storage and open gates",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-focused-contracts.md",
+    "docs/superpowers/plans/2026-12-12-v192-focused-contracts.md"
+   ],
+   "depends_on": [
+    "Q3"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check ced4f65c HEAD -- docs/superpowers/evaluations/2026-12-12-v192-focused-contracts.md docs/superpowers/plans/2026-12-12-v192-focused-contracts.md && test -s docs/superpowers/evaluations/2026-12-12-v192-focused-contracts.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Q1": {
+   "status": "done",
+   "commits": [
+    "a5a5c3e4"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_preparation.py",
+     "reason": "Refuse newly revoked and original denied reads before loading a node."
+    },
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Verify recovery cannot dispatch a tool absent from an expanded offer."
+    }
+   ]
+  },
+  "Q2": {
+   "status": "done",
+   "commits": [
+    "68c1dbc6",
+    "542026c0"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_node_write_validation.py",
+     "reason": "Check exact identity across shared, changed, parent-scoped and legacy members without presentation reads."
+    },
+    {
+     "path": "tests/test_research_preparation.py",
+     "reason": "Validate returned node and two independent owner snapshots."
+    }
+   ]
+  },
+  "Q3": {
+   "status": "done",
+   "commits": [
+    "1ca94c3a"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_progressive_disclosure.py",
+     "reason": "Require complete executable declarations after inspection, enforce reduced bytes, and check explicit recovery, registry updates, and real proposal preflight."
+    }
+   ]
+  },
+  "Q4": {
+   "status": "done",
+   "commits": [
+    "8714c4a8"
+   ]
+  }
+ },
+ "baseline": "ced4f65c54fea14e493f235207d964eb4d417c08"
+}

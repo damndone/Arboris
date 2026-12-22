@@ -23,6 +23,8 @@ const ONE_MILLION = 1_000_000;
 const CAPS = [64_000, 128_000, 256_000, 512_000, 768_000];
 /** The server summarizes here unless a limit is chosen (WORKING_BUDGET_TOKENS). */
 const DEFAULT_BUDGET = 200_000;
+/** The window the server assumes for a model that declares none (ASSUMED_WINDOW_TOKENS). */
+export const ASSUMED_WINDOW = 128_000;
 
 function tokens(value: number): string {
   return value >= ONE_MILLION ? `${+(value / ONE_MILLION).toFixed(1)}M` : `${Math.round(value / 1000)}K`;
@@ -36,7 +38,11 @@ export function modelWindow(model: AgentModelOption): number | null {
 /** Lowest to highest: the usual caps, the default working budget, and the model's whole window. */
 export function limitOptions(model: AgentModelOption): { value: string; label: string }[] {
   const window = modelWindow(model);
-  if (window === null) return [];
+  if (window === null) {
+    return [...CAPS.filter((cap) => cap < ASSUMED_WINDOW).map((cap) => ({ value: String(cap), label: tokens(cap) })),
+      { value: "auto", label: `Assumed ${tokens(ASSUMED_WINDOW)}` },
+      ...CAPS.filter((cap) => cap > ASSUMED_WINDOW).map((cap) => ({ value: String(cap), label: tokens(cap) }))];
+  }
   if (window <= DEFAULT_BUDGET) {
     return [...CAPS.filter((cap) => cap < window).map((cap) => ({ value: String(cap), label: tokens(cap) })),
       { value: "auto", label: `Full ${tokens(window)}` }];

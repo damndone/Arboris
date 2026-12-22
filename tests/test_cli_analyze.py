@@ -39,6 +39,59 @@ def test_list_and_describe_read_the_catalog():
     assert options["missing_policy"]["enum"] == ["complete_case_v1", "reject"]
 
 
+def test_analyze_works_without_importing_the_agent_or_http_routes(tmp_path):
+    import subprocess
+    import sys
+
+    commands = r"""
+import json, sys
+sys.modules["workbench.agent"] = None
+from typer.testing import CliRunner
+from workbench.cli import app
+
+def call(*args, refuse=False):
+    result = CliRunner().invoke(app, ["analyze", *args], env={"COLUMNS": "400"})
+    if refuse:
+        assert result.exit_code and "its own entry" in result.output, result.exception
+        return
+    if result.exception:
+        raise AssertionError(result.output) from result.exception
+    return json.loads(result.stdout)
+
+run = json.load(sys.stdin)
+call("run", "data.import", *run[2:], refuse=True)
+assert any(i["id"] == run[1] and i["runs_here"] for i in call("list", "--json"))
+assert call("describe", run[1])["spec_schema"]["properties"]["options"]
+preview = call(*run)
+words = call(*run[:-1], 'input_mode=typed column_bindings.x=x column_bindings.y=y options={}')
+assert words == preview and preview["status"] == "awaiting_confirmation"
+args = ["confirm", run[2], "--request-id", preview["request_id"], "--preview-id", preview["preview_id"],
+        "--fingerprint", preview["fingerprint"]]
+done = call(*args)
+assert done["status"] == "completed" and done["steps"][0]["artifact_refs"] and call(*args) == done
+upload = call(*run[:3], "--file", sys.argv[1], *run[-2:])
+assert upload["status"] == "awaiting_confirmation" and upload["target"]["upload_sha256"]
+assert not any(k.startswith(("workbench.agent.", "workbench.http.", "workbench.llm.")) for k in sys.modules)
+"""
+    args = spearman_args(*target(tmp_path))[1:]
+    csv = tmp_path / "raw.csv"
+    csv.write_text("x,y\n1,3\n2,8\n3,5\n4,9\n5,7\n6,4\n")
+    subprocess.run([sys.executable, "-B", "-c", commands, csv], text=True, input=json.dumps(args, default=str), check=True)
+
+
+def test_analyze_requires_one_unambiguous_source_before_storing_a_file(tmp_path):
+    root, *_ = target(tmp_path)
+    invalid = tmp_path / "file.txt"
+    invalid.write_text("x,y\n")
+    store = root / "data" / "uploads"
+    before = set(store.iterdir()) if store.exists() else set()
+    args = ("analyze", "run", "statistical.explore", root)
+    for flags in (("--file", invalid), ("--file", invalid, "--run", "other"), ("--upload", "aa"),
+                  ("--filename", "a.csv"), ("--file", invalid, "--filename", "a.csv")):
+        assert invoke(*args, *flags).exit_code
+    assert set(store.glob("*")) == before, "refuse unsupported or mixed sources before storing bytes"
+
+
 def test_run_previews_and_confirm_executes_the_pinned_plan(tmp_path):
     root, run_id, node, artifact = target(tmp_path)
     preview = invoke(*spearman_args(root, run_id, node, artifact))
@@ -151,3 +204,15 @@ def test_new_request_executes_verified_native_fixture_and_completed_replays(fail
     assert saved["result"]["forecast"]["steps"] == 1
     for replay in (invoke(*retry_args), confirm(root, plan)):
         assert replay.exit_code == 0 and replay.stdout == done.stdout and not replay.stderr
+
+
+def test_spec_words_are_typed_like_json(tmp_path):
+    root, run_id, node, artifact = target(tmp_path)
+    as_json = spearman_args(root, run_id, node, artifact)
+    as_words = [*as_json[:-1], "input_mode=typed column_bindings.x=x column_bindings.y=y"]
+    first, second = invoke(*as_json), invoke(*as_words)
+    assert first.exit_code == 0 and second.exit_code == 0, (first.output, second.output)
+    assert json.loads(first.stdout)["status"] == json.loads(second.stdout)["status"]
+    refused = invoke(*as_json[:-1], "input_mode")
+    assert refused.exit_code != 0 and "describe nonparametric.spearman" in refused.output
+

@@ -183,13 +183,18 @@ def test_notebook_run_family_id_is_immutable_after_creation(tmp_path: Path) -> N
 # ----------------------------------------------------------------------
 
 
-def test_a_batch_of_three_options_records_ranks_one_two_three(tmp_path: Path) -> None:
+def _option_context(tmp_path):
     project = make_project(tmp_path)
     service = NotebookService(project)
     notebook = service.create_notebook(title="n", created_by="u")
     context = make_context(
         project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
     )
+    return project, service, notebook, context
+
+
+def test_a_batch_of_three_options_records_ranks_one_two_three(tmp_path: Path) -> None:
+    _project, service, notebook, context = _option_context(tmp_path)
 
     revisions = service.propose_batch(
         notebook.notebook_id,
@@ -215,12 +220,7 @@ def test_a_batch_of_three_options_records_ranks_one_two_three(tmp_path: Path) ->
 
 
 def test_four_options_are_refused_before_anything_is_written(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    _project, service, notebook, context = _option_context(tmp_path)
 
     with pytest.raises(OptionBatchInvalid) as excinfo:
         service.propose_batch(
@@ -239,12 +239,7 @@ def test_four_options_are_refused_before_anything_is_written(tmp_path: Path) -> 
 
 
 def test_two_rank_one_options_are_refused(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    _project, service, notebook, context = _option_context(tmp_path)
 
     with pytest.raises(OptionBatchInvalid) as excinfo:
         service.propose_batch(
@@ -262,12 +257,7 @@ def test_two_rank_one_options_are_refused(tmp_path: Path) -> None:
 
 def test_two_options_with_the_same_canonical_proposal_are_refused(tmp_path: Path) -> None:
     """Different proposal_id, identical content: that is one option, not two."""
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    _project, service, notebook, context = _option_context(tmp_path)
 
     with pytest.raises(OptionBatchInvalid) as excinfo:
         service.propose_batch(
@@ -289,12 +279,7 @@ def test_two_options_with_the_same_canonical_proposal_are_refused(tmp_path: Path
 
 
 def test_an_option_failing_the_operation_validator_is_never_stored(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    _project, service, notebook, context = _option_context(tmp_path)
     broken = model_rerun_proposal("p1")
     broken["target"].pop("node_hash")
 
@@ -324,12 +309,7 @@ def test_an_option_failing_the_operation_validator_is_never_stored(tmp_path: Pat
 
 
 def test_lifecycle_transitions_are_appended_never_overwritten(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    _project, service, notebook, context = _option_context(tmp_path)
     (option,) = service.propose_batch(
         notebook.notebook_id, context=context, drafts=[_draft(1, covariance="robust")]
     )
@@ -356,12 +336,7 @@ def test_lifecycle_transitions_are_appended_never_overwritten(tmp_path: Path) ->
 
 
 def test_rejected_is_terminal(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    _project, service, notebook, context = _option_context(tmp_path)
     (option,) = service.propose_batch(
         notebook.notebook_id, context=context, drafts=[_draft(1, covariance="robust")]
     )
@@ -383,12 +358,7 @@ def test_rejected_is_terminal(tmp_path: Path) -> None:
 def test_revalidation_creates_a_new_revision_and_keeps_the_old_one_verbatim(
     tmp_path: Path,
 ) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    project, service, notebook, context = _option_context(tmp_path)
     (first,) = service.propose_batch(
         notebook.notebook_id, context=context, drafts=[_draft(1, covariance="robust")]
     )
@@ -422,12 +392,7 @@ def test_revalidation_creates_a_new_revision_and_keeps_the_old_one_verbatim(
 def test_explicit_agent_replan_revalidates_existing_option_ids_append_only(
     tmp_path: Path,
 ) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    _project, service, notebook, context = _option_context(tmp_path)
     evidence = EvidenceRef(
         evidence_id="evidence:profile",
         result_hash="sha256:profile",
@@ -506,12 +471,7 @@ def test_explicit_agent_replan_revalidates_existing_option_ids_append_only(
 def test_explicit_agent_replan_preserves_materialized_terminal_option(
     tmp_path: Path,
 ) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    _project, service, notebook, context = _option_context(tmp_path)
     first_decision = RecommendationDecision(
         recommendation_decision_id="rec_terminal_1",
         batch_id="batch_terminal_1",
@@ -595,12 +555,7 @@ def test_explicit_agent_replan_preserves_materialized_terminal_option(
 
 
 def test_reading_the_same_context_twice_does_not_bump_the_revision(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    service = NotebookService(project)
-    notebook = service.create_notebook(title="n", created_by="u")
-    context = make_context(
-        project, notebook_id=notebook.notebook_id, run_family_id=notebook.run_family_id
-    )
+    _project, service, notebook, context = _option_context(tmp_path)
     (option,) = service.propose_batch(
         notebook.notebook_id, context=context, drafts=[_draft(1, covariance="robust")]
     )

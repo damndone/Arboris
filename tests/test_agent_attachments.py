@@ -171,3 +171,105 @@ def test_an_image_goes_only_to_a_model_that_reads_images_and_the_session_keeps_a
     assert "does not read images" in blind["content"] and "attachment_image" not in blind
     shown = [item for item in _messages(repository, "s") if item["role"] == "user"][0]
     assert shown["attachments"][0]["name"] == "plot.png"
+
+
+@pytest.mark.parametrize("change", ["body", "metadata", "digest", "size", "declared", "repeated", "path", "record", "role"])
+def test_send_only_the_image_bound_to_the_user_message(tmp_path, change):
+    import json
+
+    record = attachments.store(tmp_path, "plot.png", PNG)
+    image = tmp_path / "workbench/agent-attachments" / record["attachment_id"]
+    metadata = image.with_suffix(".json")
+    outgoing = {"role": "user", "name": "workbench_attachment", "content": "Plot", "attachment_image": record}
+    if change == "body":
+        image.write_bytes(PNG[:-1] + b"y")
+    elif change == "metadata":
+        metadata.write_text("null")
+    elif change == "repeated":
+        metadata.write_text('{"kind":"text",' + metadata.read_text()[1:])
+    elif change in {"digest", "size"}:
+        field, replacement = ("sha256", "0" * 64) if change == "digest" else ("bytes", len(PNG) + 1)
+        metadata.write_text(json.dumps({**record, field: replacement}))
+    elif change == "path":
+        copy = image.rename(tmp_path / "copied")
+        image.symlink_to(copy)
+    elif change == "declared":
+        record["media_type"] = "image/jpeg"
+    elif change == "record":
+        record["sha256"] = "1" * 64
+    else:
+        outgoing["role"] = "system"
+    sent, = attachments.expand_images([outgoing], tmp_path, supports_vision=True)
+    assert "attachment_image" not in sent
+    assert isinstance(sent["content"], str) and "no longer available" in sent["content"]
+    if change not in {"declared", "record", "role"}:
+        with pytest.raises(attachments.AttachmentError):
+            attachments.load(tmp_path, record["attachment_id"])
+
+
+def test_neither_read_nor_publish_through_a_linked_attachment_directory(tmp_path):
+    record = attachments.store(tmp_path, "plot.png", PNG)
+    directory = tmp_path / "workbench/agent-attachments"
+    other = directory.rename(tmp_path / "other")
+    directory.symlink_to(other, target_is_directory=True)
+    before = {p.name: p.read_bytes() for p in other.iterdir()}
+    with pytest.raises(attachments.AttachmentError):
+        attachments.store(tmp_path, "another.png", PNG + b"extra")
+    with pytest.raises(attachments.AttachmentError):
+        attachments.load(tmp_path, record["attachment_id"])
+    assert {p.name: p.read_bytes() for p in other.iterdir()} == before
+
+
+def test_read_text_from_one_checked_source_and_ignore_unverified_legacy_extraction(tmp_path, monkeypatch):
+    record = attachments.store(tmp_path, "notes.txt", b"real\r\ntext")
+    directory = tmp_path / "workbench/agent-attachments"
+    key = record["attachment_id"]
+    (directory / f"{key}.txt").write_text("unverified")
+    assert attachments.text_of(tmp_path, key) == "real\ntext"
+    calls = []
+    original = attachments.load
+
+    def read(root, ref):
+        calls.append(ref)
+        return original(root, ref)
+
+    monkeypatch.setattr(attachments, "load", read)
+    message = attachments.message_payload(tmp_path, key)
+    assert calls == [key]
+    assert "real\ntext" in message["content"] and "unverified" not in message["content"]
+
+
+def test_workbench_reads_the_uploaded_attachment_and_template_without_agent(tmp_path):
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-B", "-c", """
+import sys
+sys.modules['workbench.agent'] = None
+from workbench.services.instruction_draft import draft
+from workbench.services.attachments import store, text_of
+from pathlib import Path
+root = Path(sys.argv[1])
+assert draft(root).startswith('# Project instructions')
+assert text_of(root, store(root, 'notes.txt', b'text')['attachment_id']) == 'text'
+""", str(tmp_path)], check=True)
+
+
+def test_wire_checks_the_original_user_image_on_every_request(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from tests.test_egress import LOCAL, _send
+    from workbench.egress import egress_project
+
+    record = attachments.store(tmp_path, "original.png", PNG)
+    message = {"role": "user", "name": "workbench_attachment", "content": "Plot", "attachment_image": record}
+    attachments.store(tmp_path, "another.png", PNG)
+    config = replace(LOCAL, supports_vision=True)
+    with egress_project(tmp_path):
+        original = _send(monkeypatch, [message], config)["messages"][0]
+        image = tmp_path / "workbench/agent-attachments" / record["attachment_id"]
+        image.write_bytes(PNG + b"changed")
+        retry = _send(monkeypatch, [message, dict(message, attachment_image={})], config)["messages"]
+    assert original["content"][1]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(PNG).decode()
+    assert len(retry) == 2 and all("no longer available" in item["content"] for item in retry)
+    assert "attachment_image" not in str([original, *retry]) and "image_url" not in str(retry)
+    assert message["attachment_image"] == record

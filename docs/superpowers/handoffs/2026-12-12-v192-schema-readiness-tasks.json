@@ -1,0 +1,86 @@
+{
+ "handoff_id": "2026-12-12-v192-schema-readiness",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/plans/2026-12-12-v192-schema-readiness.md",
+ "integration_branch": "codex/v192-agent-reliability",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "W1",
+   "lane": "W1",
+   "priority": "P0",
+   "title": "Preserve method limitations under bounded wide schema projections after egress",
+   "allowed_paths": [
+    "backend/workbench/research_actions.py",
+    "tests/test_research_actions.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s tests/test_research_actions.py && git diff --check f5f04125 HEAD -- backend/workbench/research_actions.py tests/test_research_actions.py"
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "lane": "W2",
+   "priority": "P0",
+   "title": "Verify the payload actually delivered to a replayed workflow and separate unknown coverage",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-schema-readiness.md"
+   ],
+   "depends_on": [
+    "W1"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-schema-readiness.md && git diff --check f5f04125 HEAD"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "W1": {
+   "status": "done",
+   "commits": [
+    "8a392703"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_research_actions.py",
+     "reason": "Extend the real provider-boundary tests with complete, unknown and restricted wide schema counts under the existing size limit. Preserve existing assertions."
+    }
+   ]
+  },
+  "W2": {
+   "status": "done",
+   "commits": [
+    "7ae62912"
+   ]
+  }
+ },
+ "baseline": "f5f04125c7a8743025ca9094c2f81a8fff96cd06"
+}

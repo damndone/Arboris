@@ -11,13 +11,17 @@ import asyncio
 import json
 import os
 import re
+import ssl
+from io import StringIO
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 import httpx
 
+from ..canonical import load_request_json
 from ..egress import EgressPolicyError, guard_outgoing_messages
+from .gemini import GeminiToolContinuation, collect_signature
 from .config import LLMConfig
 from .provider_store import REASONING_EFFORTS, default_efforts, takes_reasoning_effort
 
@@ -28,6 +32,47 @@ _client_factory: Callable[[LLMConfig], httpx.Client] = lambda config: httpx.Clie
 _async_client_factory: Callable[[LLMConfig], httpx.AsyncClient] = (
     lambda config: httpx.AsyncClient(timeout=config.timeout_s)
 )
+
+_product_async_client_factory = _async_client_factory
+
+
+CONNECT_RETRY_DELAYS = (1.0, 3.0)
+
+
+class ConnectionTrace:
+    """Accept only a complete, direct TCP/TLS failure tied to this exact exception."""
+
+    def __init__(self):
+        self.events = []
+        self.failure = None
+
+    async def __call__(self, name, info):
+        if len(self.events) < 5:
+            self.events.append(name)
+            self.failure = info.get("exception")
+
+    def failed_phase(self, exc):
+        if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) or self.failure is None:
+            return None
+        if exc is not self.failure and exc.__cause__ is not self.failure:
+            return None
+        if self.events == ["connection.connect_tcp.started", "connection.connect_tcp.failed"]:
+            return "connect_tcp"
+        if self.events == ["connection.connect_tcp.started", "connection.connect_tcp.complete",
+                           "connection.start_tls.started", "connection.start_tls.failed"]:
+            return "start_tls"
+        return None
+
+    def retryable(self, exc):
+        if not self.failed_phase(exc):
+            return False
+        for _ in range(8):
+            if isinstance(exc, ssl.SSLCertVerificationError):
+                return False
+            exc = exc.__cause__ or exc.__context__
+            if exc is None:
+                return True
+        return False
 
 
 class LLMRequestBudgetExceeded(RuntimeError):
@@ -87,6 +132,10 @@ class LLMUpstreamError(Exception):
         # The provider said the request is longer than the model accepts; the
         # Agent compacts its conversation and tries once more.
         self.context_overflow = context_overflow
+
+    @property
+    def transport_failure(self) -> bool:
+        return isinstance(self.__cause__, (httpx.TransportError, TimeoutError))
 
 
 # How OpenAI-compatible providers word a request that exceeds the model's
@@ -317,12 +366,26 @@ async def async_chat_completion(
     return _normalize_chat_completion_response(response, config)
 
 
+def metered_output_limit(remaining_s: float | None) -> int:
+    """Plan bounded output in 16-second blocks at 32 tokens/s. Only the provider can report actual usage."""
+    if remaining_s is None:
+        return 16384
+    seconds = min(1024, max(0, remaining_s))
+    return max(1, 32 * (int(seconds) // 16 * 16 if seconds >= 16 else int(seconds)))
+
+
+def _valid_stream_usage(usage: Any) -> bool:
+    return isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0
+                                           for k in ("prompt_tokens", "completion_tokens"))
+
+
 async def async_stream_chat_completion(
     messages: list[dict[str, Any]],
     config: LLMConfig,
     *,
     tools: list[dict[str, Any]] | None = None,
     model_config: Mapping[str, Any] | None = None,
+    tool_continuation: GeminiToolContinuation | None = None,
     check_request_budget: Callable[[], None] | None = None,
     on_request_start: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -336,23 +399,32 @@ async def async_stream_chat_completion(
 
     if not config.is_configured():
         raise LLMNotConfiguredError(config.configuration_error_message())
-    request_payload = _chat_request_payload(
-        messages,
-        config,
-        tools,
-        model_config=model_config,
-        stream=True,
-    )
+    client_factory = _async_client_factory
+    if tool_continuation is not None:
+        if tool_continuation.config is not config or client_factory is not _product_async_client_factory:
+            tool_continuation.clear()
+            tool_continuation = None
+        else:
+            messages = tool_continuation.project(messages)
+    remaining_signature_bytes = (tool_continuation.max_signature_bytes - tool_continuation.signature_bytes
+                                 if tool_continuation is not None else 0)
+    from ..research_actions import bind_visible_columns, column_scope
+
+    with column_scope() as visible:
+        request_payload = _chat_request_payload(messages, config, tools, model_config=model_config, stream=True)
     tool_fragments: dict[int, dict[str, Any]] = {}
     model = config.model
     finish_reason: str | None = None
-    nvidia_tail = is_nvidia_ultra(config)
+    metered = config.requires_stream_usage
     completed_usage: dict[str, Any] | None = None
+    incomplete_receipt = False
     provider_request_id: str | None = None
     tail_deadline: float | None = None
     tail_lines = 0
+    response = None
+    trace = ConnectionTrace()
     try:
-        async with _async_client_factory(config) as client:
+        async with client_factory(config) as client:
             client.event_hooks["request"].append(_agent_request_hook)
             if check_request_budget is not None:
                 check_request_budget()
@@ -368,7 +440,8 @@ async def async_stream_chat_completion(
                 extensions={
                     "workbench_check_request_budget": check_request_budget,
                     "workbench_request_start": on_request_start,
-                } if check_request_budget is not None or on_request_start is not None else None,
+                    "trace": trace,
+                },
             ) as response:
                 if response.status_code < 200 or response.status_code >= 300:
                     body = await response.aread() if response.status_code in {400, 413, 422} else b""
@@ -378,6 +451,8 @@ async def async_stream_chat_completion(
                         upstream_status=response.status_code,
                         context_overflow=is_context_overflow(response.status_code, body),
                     )
+                from ..agent.prefetch_design import acknowledge_design_delivery
+                acknowledge_design_delivery(request_payload["messages"])
                 lines = response.aiter_lines()
                 while True:
                     try:
@@ -386,7 +461,7 @@ async def async_stream_chat_completion(
                         else:
                             tail_lines += 1
                             if tail_lines > 256:
-                                raise LLMUpstreamError("NVIDIA completion usage tail exceeded its line bound")
+                                raise LLMUpstreamError("Provider usage trailer exceeded its line bound")
                             remaining = tail_deadline - asyncio.get_running_loop().time()
                             line = await asyncio.wait_for(anext(lines), timeout=max(0, remaining))
                     except StopAsyncIteration:
@@ -397,35 +472,40 @@ async def async_stream_chat_completion(
                         continue
                     raw_data = line[5:].strip()
                     if raw_data == "[DONE]":
-                        if nvidia_tail:
-                            break
-                        if finish_reason is not None:
-                            return
                         break
                     try:
-                        payload = json.loads(raw_data)
-                        if not isinstance(payload, dict):
+                        payload = load_request_json(raw_data)
+                        if not isinstance(payload, dict) or "error" in payload:
                             raise TypeError
-                        if nvidia_tail:
-                            if finish_reason is not None and isinstance(payload.get("usage"), dict):
-                                completed_usage = payload["usage"]
-                            if isinstance(payload.get("id"), str) and payload["id"]:
-                                provider_request_id = payload["id"]
-                            if payload.get("choices") == [] and isinstance(payload.get("usage"), dict):
-                                continue
+                        if isinstance(payload.get("id"), str) and payload["id"]:
+                            provider_request_id = payload["id"]
+                        usage = payload.get("usage")
+                        incomplete_receipt = False
+                        if metered and payload.get("choices") == [] and isinstance(usage, dict):
+                            incomplete_receipt = _valid_stream_usage(usage)
+                            if finish_reason is not None:
+                                if completed_usage is not None and completed_usage != usage:
+                                    raise LLMUpstreamError("Conflicting final token usage")
+                                completed_usage = usage
+                            continue
+                        if finish_reason is not None:
+                            raise LLMUpstreamError("Unexpected data after stream completion")
                         choice = payload["choices"][0]
                         if not isinstance(choice, dict):
                             raise TypeError
                         delta = choice.get("delta") or {}
                         if not isinstance(delta, dict):
                             raise TypeError
-                    except (ValueError, LookupError, TypeError) as exc:
+                    except (ValueError, LookupError, TypeError, RecursionError) as exc:
                         raise LLMUpstreamError(
                             "LLM provider returned an unexpected streaming response shape"
                         ) from exc
                     candidate_model = payload.get("model")
                     if isinstance(candidate_model, str) and candidate_model:
                         model = candidate_model
+                        if tool_continuation is not None and model != config.model:
+                            tool_continuation.clear()
+                            tool_continuation = None
                     content = delta.get("content")
                     if isinstance(content, str) and content:
                         yield {"type": "text_delta", "delta": content}
@@ -445,7 +525,7 @@ async def async_stream_chat_completion(
                         )
                     meaningful_tool_progress = False
                     for raw_tool_call in raw_tool_calls:
-                        if nvidia_tail and isinstance(raw_tool_call, dict):
+                        if metered and isinstance(raw_tool_call, dict):
                             index = raw_tool_call.get("index")
                             previous = tool_fragments.get(index, {}) if type(index) is int else {}
                             function = raw_tool_call.get("function") or {}
@@ -456,65 +536,51 @@ async def async_stream_chat_completion(
                                     or bool(raw_tool_call.get("id")) and raw_tool_call.get("id") != previous.get("tool_call_id")
                                     or bool(function.get("name")) and function.get("name") != previous.get("tool_id")
                                 )
-                        _merge_stream_tool_call(tool_fragments, raw_tool_call)
-                    if raw_tool_calls and (nvidia_tail or any(
-                        _is_json_argument_prefix(str(fragment.get("arguments", "")))
+                        if tool_continuation is None:
+                            _merge_stream_tool_call(tool_fragments, raw_tool_call)
+                        else:
+                            remaining_signature_bytes -= _merge_stream_tool_call(
+                                tool_fragments, raw_tool_call, signature_budget=remaining_signature_bytes)
+                    if raw_tool_calls and (metered or any(
+                        _is_json_argument_prefix(fragment["arguments"].getvalue())
                         for fragment in tool_fragments.values()
                     )):
-                        # Public fragments prevent replay, including Ultra's
-                        # whitespace or malformed JSON prefixes. Only new ids
-                        # or non-whitespace arguments advance its idle clock;
-                        # tool assembly still requires validated JSON at finish.
+                        name = next((part.get("tool_id") for part in reversed(tool_fragments.values())
+                                     if part.get("tool_id")), None)
                         yield {"type": "provider_activity", "public": True,
-                               **({"meaningful": meaningful_tool_progress} if nvidia_tail else {})}
-                    candidate_finish_reason = choice.get("finish_reason")
-                    if candidate_finish_reason is not None:
-                        if not isinstance(candidate_finish_reason, str) or not candidate_finish_reason:
-                            raise LLMUpstreamError(
-                                "LLM provider returned an unexpected streaming response shape"
-                            )
-                        finish_reason = candidate_finish_reason
-                        if nvidia_tail:
-                            if isinstance(payload.get("usage"), dict):
-                                completed_usage = payload["usage"]
-                            if tail_deadline is None:
-                                tail_deadline = asyncio.get_running_loop().time() + config.timeout_s
-                            continue
-                        for tool_call in _complete_stream_tool_calls(tool_fragments):
-                            yield {"type": "tool_call", "tool_call": tool_call}
-                        yield {
-                            "type": "done",
-                            "finish_reason": finish_reason,
-                            "model": model,
-                            **({"usage": payload["usage"]} if isinstance(payload.get("usage"), dict) else {}),
-                            **({"provider_request_id": payload["id"]}
-                               if isinstance(payload.get("id"), str) and payload["id"] else {}),
-                        }
-                        return
+                               **({"tool_id": name} if name else {}),
+                               **({"meaningful": meaningful_tool_progress} if metered else {})}
+                    finish_reason = choice.get("finish_reason")
+                    if finish_reason is not None:
+                        if not isinstance(finish_reason, str) or not finish_reason:
+                            raise LLMUpstreamError("Invalid streaming finish reason")
+                        completed_usage = usage if isinstance(usage, dict) else None
+                        if not metered:
+                            break
+                        tail_deadline = asyncio.get_running_loop().time() + config.timeout_s
     except LLMUpstreamError:
         raise
     except (httpx.HTTPError, ValueError, TimeoutError) as exc:
         raise LLMUpstreamError(
-            f"LLM provider request failed: {type(exc).__name__}"
+            f"LLM provider request failed: {type(exc).__name__}",
+            retryable=response is None and trace.retryable(exc),
         ) from exc
-    if nvidia_tail and finish_reason is not None:
-        if completed_usage is None or any(type(completed_usage.get(field)) is not int or completed_usage[field] < 0
-                for field in ("prompt_tokens", "completion_tokens")):
-            raise LLMUpstreamError("NVIDIA completion ended without valid token usage")
-        # NVIDIA reports usage after finish_reason. Close the HTTP response and
-        # client before exposing tools/done: the Agent closes this generator at done.
-        # A real output-limit finish owns the failure: even parseable fragments
-        # are incomplete execution intent. Preserve its usage and length status
-        # for the Core, rather than misclassifying partial JSON as a retryable
-        # tool-argument correction and dropping the provider's final accounting.
-        if finish_reason != "length":
-            for tool_call in _complete_stream_tool_calls(tool_fragments):
-                yield {"type": "tool_call", "tool_call": tool_call}
-        yield {"type": "done", "finish_reason": finish_reason, "model": model,
-            "usage": completed_usage,
-            **({"provider_request_id": provider_request_id} if provider_request_id else {})}
-        return
-    raise LLMUpstreamError("LLM provider ended the stream without a completion")
+    if finish_reason is None:
+        raise LLMUpstreamError("LLM provider ended the stream without a completion", retryable=incomplete_receipt)
+    if metered and not _valid_stream_usage(completed_usage):
+        raise LLMUpstreamError("Stream ended without valid token usage")
+    calls = [] if metered and finish_reason == "length" else _complete_stream_tool_calls(tool_fragments)
+    if calls and visible:
+        bind_visible_columns(calls, visible)
+    if tool_continuation is not None:
+        if calls and finish_reason == "stop":
+            finish_reason = "tool_calls"
+        tool_continuation.remember(calls, tool_fragments if finish_reason == "tool_calls" else {})
+    for call in calls:
+        yield {"type": "tool_call", "tool_call": call}
+    yield {"type": "done", "finish_reason": finish_reason, "model": model,
+           **({"usage": completed_usage} if completed_usage is not None else {}),
+           **({"provider_request_id": provider_request_id} if provider_request_id else {})}
 
 
 def _chat_request_payload(
@@ -537,8 +603,21 @@ def _chat_request_payload(
     except EgressPolicyError as exc:
         # A broken policy blocks the call; it never falls back to sending more.
         raise LLMUpstreamError(f"Data-sharing policy is invalid: {exc}") from exc
-    if any(message.get("attachment_image") for message in guarded):
-        from ..agent.attachments import expand_images
+    offered_tools = {tool.get("function", {}).get("name") for tool in tools or ()}
+    if any(message.get("name") in {"workbench_data_prefetch", "workbench_initial_plan"} for message in guarded):
+        from ..agent.prefetch_design import project_guarded_prefetch
+        guarded = [project_guarded_prefetch(message, offered_tools=offered_tools) for message in guarded]
+        if "inspect_operation_contract" in offered_tools:
+            from ..agent.refusal_workflow import project_contract_retry
+            guarded = project_contract_retry(guarded, tools)
+    if guarded and guarded[-1].get("name") in {"workbench_fit_contract", "workbench_source_address"}:
+        from ..agent.prefetch_design import bind_visible_contract
+        guarded = bind_visible_contract(guarded, offered_tools)
+    if guarded and guarded[-1].get("role") == "tool" and "update_plan" in offered_tools:
+        from ..agent.prefetch_design import project_inspected_plan
+        guarded = project_inspected_plan(guarded, offered_tools)
+    if any("attachment_image" in message for message in guarded):
+        from ..services.attachments import expand_images
         from ..egress import current_project
         project = current_project()
         guarded = expand_images(guarded, project, supports_vision=bool(config.supports_vision) and project is not None)
@@ -547,12 +626,12 @@ def _chat_request_payload(
         "messages": guarded,
         "stream": stream,
     }
-    if stream and is_nvidia_ultra(config):
-        # Request accounting under the OpenAI-compatible contract. Ultra's live
-        # support remains unverified; a rejection must not retry without this field.
+    if stream and config.requires_stream_usage:
         payload["stream_options"] = {"include_usage": True}
     if tools:
         payload["tools"] = tools
+        if is_nvidia_ultra(config):
+            payload["parallel_tool_calls"] = True
     if model_config:
         # Only server-owned, provider-neutral request controls cross this
         # boundary. The planner never forwards arbitrary model parameters.
@@ -576,6 +655,13 @@ def _chat_request_payload(
         # (documented default 16384). These are Workbench's bounded defaults;
         # a caller's explicit limit stays authoritative, including validation.
         payload.setdefault("max_tokens", 8192 if payload.get("reasoning_effort") == "none" else 32768)
+    if stream and config.requires_stream_usage:
+        limit = (model_config or {}).get("metered_output_limit")
+        if type(limit) is int and limit > 0:
+            requested = payload.get("max_tokens", limit)
+            if type(requested) is int and requested > 0:
+                payload["max_tokens"] = min(limit, requested)
+        payload.setdefault("max_tokens", metered_output_limit(None))
     return payload
 
 
@@ -601,31 +687,35 @@ def agent_reasoning_effort(config: LLMConfig | None = None) -> str:
 def _merge_stream_tool_call(
     fragments: dict[int, dict[str, Any]],
     raw_tool_call: Any,
-) -> None:
+    *,
+    signature_budget: int | None = None,
+) -> int:
     if not isinstance(raw_tool_call, dict):
         raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
     index = raw_tool_call.get("index")
     if isinstance(index, bool) or not isinstance(index, int) or index < 0:
         raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
-    fragment = fragments.setdefault(index, {"arguments": ""})
-    tool_call_id = raw_tool_call.get("id")
-    if tool_call_id is not None:
-        if not isinstance(tool_call_id, str) or not tool_call_id:
-            raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
-        fragment["tool_call_id"] = tool_call_id
+    if index not in fragments:
+        fragments[index] = {"arguments": StringIO()}
+    fragment = fragments[index]
+    size = collect_signature(fragment, raw_tool_call, signature_budget) if signature_budget is not None else 0
     function = raw_tool_call.get("function") or {}
     if not isinstance(function, dict):
         raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
-    tool_id = function.get("name")
-    if tool_id is not None:
-        if not isinstance(tool_id, str) or not tool_id:
-            raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
-        fragment["tool_id"] = tool_id
+    for key, value in (("tool_call_id", raw_tool_call.get("id")), ("tool_id", function.get("name"))):
+        if value is not None:
+            if (signature_budget is not None and not function and key == "tool_call_id"
+                    and key in fragment and value != fragment[key] and isinstance(value, str) and value):
+                continue
+            if not isinstance(value, str) or not value or fragment.get(key, value) != value:
+                raise LLMUpstreamError("LLM provider returned an inconsistent tool identity")
+            fragment[key] = value
     arguments = function.get("arguments")
     if arguments is not None:
         if not isinstance(arguments, str):
             raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
-        fragment["arguments"] = f"{fragment.get('arguments', '')}{arguments}"
+        fragment["arguments"].write(arguments)
+    return size
 
 
 def _is_json_argument_prefix(raw_arguments: str) -> bool:
@@ -640,40 +730,33 @@ def _is_json_argument_prefix(raw_arguments: str) -> bool:
         if "Unterminated string" in exc.msg:
             return True
         return exc.pos >= len(trimmed)
+    except (RecursionError, ValueError):
+        return False
     return isinstance(parsed, dict)
 
 
-def _complete_stream_tool_calls(
-    fragments: dict[int, dict[str, Any]],
-) -> list[dict[str, Any]]:
-    completed: list[dict[str, Any]] = []
-    for _, fragment in sorted(fragments.items()):
-        tool_call_id = fragment.get("tool_call_id")
-        tool_id = fragment.get("tool_id")
-        raw_arguments = fragment.get("arguments", "{}")
-        if not isinstance(tool_call_id, str) or not tool_call_id:
-            raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
-        if not isinstance(tool_id, str) or not tool_id:
-            raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
-        if not isinstance(raw_arguments, str):
-            raise LLMUpstreamError("LLM provider returned an unexpected streaming response shape")
-        try:
-            arguments = json.loads(raw_arguments or "{}")
-        except ValueError as exc:
-            raise LLMToolCallArgumentsError(
-                "LLM provider returned invalid tool-call arguments"
-            ) from exc
+def _complete_stream_tool_calls(fragments):
+    return _verified_calls((item.get("tool_call_id"), item.get("tool_id"), item["arguments"].getvalue() or "{}")
+                           for _, item in sorted(fragments.items()))
+
+
+def _verified_calls(calls):
+    """Validate every identity and argument before the first call becomes executable."""
+    completed = []
+    seen = set()
+    for call_id, name, arguments in calls:
+        if (not isinstance(call_id, str) or not call_id or call_id in seen
+                or not isinstance(name, str) or not name):
+            raise LLMUpstreamError("LLM provider returned an invalid or repeated tool identity")
+        seen.add(call_id)
+        if isinstance(arguments, str):
+            try:
+                arguments = load_request_json(arguments)
+            except (ValueError, RecursionError) as exc:
+                raise LLMToolCallArgumentsError("LLM provider returned invalid tool-call arguments") from exc
         if not isinstance(arguments, dict):
-            raise LLMToolCallArgumentsError(
-                "LLM provider returned non-object tool-call arguments"
-            )
-        completed.append(
-            {
-                "tool_call_id": tool_call_id,
-                "tool_id": tool_id,
-                "arguments": arguments,
-            }
-        )
+            raise LLMToolCallArgumentsError("LLM provider returned non-object tool-call arguments")
+        completed.append({"tool_call_id": call_id, "tool_id": name, "arguments": arguments})
     return completed
 
 
@@ -688,7 +771,7 @@ def _normalize_chat_completion_response(
             upstream_status=response.status_code,
         )
     try:
-        payload = response.json()
+        payload = load_request_json(response.content)
         message = payload["choices"][0]["message"]
         if not isinstance(message, dict):
             raise TypeError
@@ -698,34 +781,14 @@ def _normalize_chat_completion_response(
         raw_tool_calls = message.get("tool_calls") or []
         if not isinstance(raw_tool_calls, list):
             raise TypeError
-        tool_calls: list[dict[str, Any]] = []
-        for raw_tool_call in raw_tool_calls:
-            if not isinstance(raw_tool_call, dict):
+        calls = []
+        for raw in raw_tool_calls:
+            if not isinstance(raw, dict) or not isinstance(raw.get("function"), dict):
                 raise TypeError
-            function = raw_tool_call.get("function")
-            if not isinstance(function, dict):
-                raise TypeError
-            tool_call_id = raw_tool_call.get("id")
-            tool_id = function.get("name")
-            raw_arguments = function.get("arguments", "{}")
-            if not isinstance(tool_call_id, str) or not tool_call_id:
-                raise TypeError
-            if not isinstance(tool_id, str) or not tool_id:
-                raise TypeError
-            if isinstance(raw_arguments, str):
-                arguments = json.loads(raw_arguments)
-            else:
-                arguments = raw_arguments
-            if not isinstance(arguments, dict):
-                raise TypeError
-            tool_calls.append(
-                {
-                    "tool_call_id": tool_call_id,
-                    "tool_id": tool_id,
-                    "arguments": arguments,
-                }
-            )
-    except (ValueError, LookupError, TypeError) as exc:
+            function = raw["function"]
+            calls.append((raw.get("id"), function.get("name"), function.get("arguments", {})))
+        tool_calls = _verified_calls(calls)
+    except (ValueError, LookupError, TypeError, RecursionError) as exc:
         raise LLMUpstreamError(
             "LLM provider returned an unexpected response shape"
         ) from exc

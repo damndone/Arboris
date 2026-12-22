@@ -1,0 +1,120 @@
+{
+ "handoff_id": "2026-12-12-v192-named-source",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-named-source.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "G1",
+   "title": "Bind a statistical question naming a selected import to its complete permitted schema and source address",
+   "priority": "P0",
+   "lane": "G1",
+   "allowed_paths": [
+    "backend/workbench/agent/initial_plan_facts.py",
+    "backend/workbench/agent/prefetch_field_evidence.py",
+    "backend/workbench/agent/request_question_text.py",
+    "tests/test_v192_agent_prefetch.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9461affa HEAD -- backend/workbench/agent && test -s tests/test_v192_agent_prefetch.py"
+    }
+   ]
+  },
+  {
+   "id": "G2",
+   "title": "Share native sample masks, group offsets and validated class codes for time series and multivariate operations",
+   "priority": "P0",
+   "lane": "G2",
+   "allowed_paths": [
+    "backend/workbench/engine/packs/multivariate/common.py",
+    "backend/workbench/engine/packs/multivariate/correspondence.py",
+    "backend/workbench/engine/packs/multivariate/discriminant.py",
+    "backend/workbench/engine/packs/multivariate/manova.py",
+    "backend/workbench/engine/packs/time_series/input.py",
+    "tests/test_v192_data_native_multivariate_inputs.py",
+    "tests/test_v192_data_native_sample_selection.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 9461affa HEAD -- backend/workbench/engine/packs && test -s tests/test_v192_data_native_multivariate_inputs.py"
+    }
+   ]
+  },
+  {
+   "id": "G3",
+   "title": "Record evidence for request scope and retained samples",
+   "priority": "P0",
+   "lane": "G3",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-named-source.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-named-source.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "G1": {
+   "status": "done",
+   "commits": [
+    "447a6446"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_prefetch.py",
+     "reason": "Add named selection, denial, ambiguous sources and no row access cases on the real outbound message builder."
+    }
+   ]
+  },
+  "G2": {
+   "status": "done",
+   "commits": [
+    "0a3e0047"
+   ],
+   "test_changes": [
+    {
+     "path": "tests/test_v192_data_native_sample_selection.py",
+     "reason": "Preserve input-order row membership and dtype across sorted, missing and duplicate-index time series."
+    }
+   ]
+  },
+  "G3": {
+   "status": "done",
+   "commits": [
+    "896ba547"
+   ]
+  }
+ },
+ "baseline": "9461affababb5f730f4f8d65e8a94141372f7728"
+}

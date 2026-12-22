@@ -1,13 +1,13 @@
 """F4 format failures get schema-valid examples without rewriting requests."""
-import asyncio
 import copy
 import json
 
 import pytest
 
 from jsonschema import Draft202012Validator
+from tests.operation_request_fixtures import call_tool, tool_definition
 from workbench.agent.operations import OperationRegistry
-from workbench.agent.tools import ToolDefinition, ToolRegistry
+from workbench.agent.tools import ToolRegistry
 
 
 def request():
@@ -23,9 +23,8 @@ def execute(arguments):
     schema = OperationRegistry().proposal_tool_schema()
     calls = []
     registry = ToolRegistry()
-    registry.register(ToolDefinition(tool_id='run_operation',version='v1',input_schema=schema,
-        side_effect='proposal',handler=lambda args,ctx:calls.append(args)))
-    result = asyncio.run(registry.execute({'tool_call_id':'bad','tool_id':'run_operation','arguments':arguments},session_id='s'))
+    registry.register(tool_definition('run_operation', 'proposal', schema, lambda args,ctx:calls.append(args)))
+    result = call_tool(registry, 'bad', 'run_operation', arguments, session_id='s')
     assert calls == []
     return result, schema
 
@@ -62,9 +61,9 @@ def test_json_text_changes_with_one_meaning_are_decoded_with_a_note_and_nothing_
     saved = copy.deepcopy(arguments)
     calls = []
     registry = ToolRegistry()
-    registry.register(ToolDefinition(tool_id='run_operation',version='v1',input_schema=OperationRegistry().proposal_tool_schema(),
-        side_effect='proposal',handler=lambda args,ctx:calls.append(args) or {'saved':True}))
-    result = asyncio.run(registry.execute({'tool_call_id':'text','tool_id':'run_operation','arguments':arguments},session_id='s'))
+    registry.register(tool_definition('run_operation', 'proposal', OperationRegistry().proposal_tool_schema(),
+        lambda args,ctx:calls.append(args) or {'saved':True}))
+    result = call_tool(registry, 'text', 'run_operation', arguments, session_id='s')
     assert result.ok and calls == [{**saved, 'changes': intended}]
     assert 'JSON text' in result.output['workbench_notes'][0]
     assert arguments == saved

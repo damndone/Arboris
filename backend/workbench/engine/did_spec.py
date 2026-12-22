@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from ..data_v2 import all_finite, all_zero_one, binary_paths, bounded_distinct_count, duplicate_count, group_variation
+
 # Sentinel values that mark a never-treated unit in a user-supplied cohort column.
 _NEVER_SENTINELS = {0, "0", "", "never", "Never", "NA", "NaN", "inf"}
 
@@ -67,6 +69,11 @@ def validate_did_spec(
     status: str | None = None,
 ) -> dict:
     """Refuse an unusable specification; returns the cohort of each entity, so callers need not rebuild it."""
+    cohorts, _, _, _ = _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status)
+    return cohorts
+
+
+def _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status):
     if mode not in {"cohort", "two_by_two", "status"}:
         raise DIDSpecError(f"DID_BAD_MODE: unknown mode '{mode}'.")
     for label, col in (("entity", entity), ("time", time)):
@@ -89,70 +96,132 @@ def validate_did_spec(
     # not-yet-treated) must use a numeric series so a string time column raises a
     # structured DID_ error instead of a raw TypeError.
     t_numeric = pd.to_numeric(frame[time], errors="coerce")
-    if t_numeric.notna().sum() == 0:
+    periods = bounded_distinct_count(t_numeric, limit=2)
+    if periods == 0:
         raise DIDSpecError(
             "DID_TIME_NOT_NUMERIC: the time column could not be interpreted as "
             "numeric periods."
         )
-    if t_numeric.nunique(dropna=True) < 2:
+    if periods < 2:
         raise DIDSpecError(
             "DID_TOO_FEW_PERIODS: DID requires at least 2 distinct time periods."
         )
-    if frame.duplicated(subset=[entity, time]).any():
+    if duplicate_count(frame, [entity, time], stop_at_first=True):
         raise DIDSpecError(
             "DID_DUPLICATE_OBS: duplicate (entity, time) observations found; the "
             "panel must have one row per unit-period."
         )
     # Build the cohort series for the comparison-group check (cheap; reused logic).
-    cohort_by_entity = _cohort_series(frame, mode=mode, entity=entity, time=time,
+    cohort_by_entity = _cohort_series(frame, mode=mode, entity=entity, time=time, t_numeric=t_numeric,
                                       cohort=cohort, treat=treat, post=post, status=status)
-    treated = {e for e, c in cohort_by_entity.items() if not pd.isna(c)}
-    if not treated:
+    dates = np.fromiter(cohort_by_entity.values(), dtype=float, count=len(cohort_by_entity))
+    never = int(np.count_nonzero(np.isnan(dates)))
+    if never == len(dates):
         raise DIDSpecError("DID_NO_TREATED_UNITS: no treated unit found.")
-    never = {e for e, c in cohort_by_entity.items() if pd.isna(c)}
-    t_min = t_numeric.min()
-    not_yet = {e for e, c in cohort_by_entity.items()
-               if not pd.isna(c) and c > t_min}
-    if not never and not not_yet:
+    if not (never or float(dates.max()) > t_numeric.min()):
         raise DIDSpecError(
             "DID_NO_COMPARISON_GROUP: need at least one never-treated or "
             "not-yet-treated unit to form a comparison group."
         )
-    return cohort_by_entity
+    return cohort_by_entity, t_numeric, dates, never
 
 
-def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status) -> dict:
+def _indicator(column: pd.Series) -> np.ndarray:
+    numeric = pd.to_numeric(column, errors="coerce")
+    if pd.api.types.is_complex_dtype(numeric):
+        raise DIDSpecError(f"DID_INVALID_INDICATOR: '{column.name}' requires real 0 or 1 values.")
+    values = numeric.to_numpy(dtype=float, na_value=np.nan)
+    if not all_zero_one(values):
+        row = int(np.argmax((values != 0) & (values != 1))) + 1
+        raise DIDSpecError(
+            f"DID_INVALID_INDICATOR: '{column.name}' requires 0 or 1 in every row. Check input row {row}."
+        )
+    return values
+
+
+def _common_adoption(entities: pd.Series, periods: pd.Series, group: pd.Series, post: pd.Series) -> dict:
+    if (entities.hasnans or pd.api.types.is_complex_dtype(periods)
+            or not all_finite(periods.to_numpy(dtype=float, na_value=np.nan))):
+        raise DIDSpecError(
+            f"DID_INVALID_PANEL: check missing '{entities.name}' or non-finite '{periods.name}' before assigning exposure."
+        )
+    after = _indicator(post) == 1
+    if not after.any():
+        raise DIDSpecError(f"DID_NO_POST_PERIOD: '{post.name}' needs at least one post-treatment period.")
+    if after.all():
+        raise DIDSpecError(f"DID_NO_PRE_PERIOD: '{post.name}' needs at least one pre-treatment period.")
+    first_post = float(periods[after].min())
+    conflict = (periods >= first_post).to_numpy() != after
+    if conflict.any():
+        raise DIDSpecError(
+            f"DID_INCONSISTENT_POST: '{post.name}' conflicts at input row {conflict.argmax() + 1}. "
+            "All units must switch from 0 to 1 at the same date. Check the period binding or specify staggered adoption."
+        )
+    treated = pd.Series(_indicator(group), index=entities.index, copy=False)
+    profile = group_variation(entities, treated, sort=True)
+    if profile is None:
+        bounds = treated.groupby(entities, observed=True).agg(["min", "max"])
+        assignment = bounds["min"]
+        changed = (assignment != bounds["max"]).to_numpy()
+    else:
+        levels, positions, _, variation = profile
+        assignment = pd.Series(treated.to_numpy()[positions], index=levels, copy=False)
+        changed = variation[0]
+    if changed.any():
+        unit = assignment.index[changed.argmax()]
+        start = entities.eq(unit).argmax() + 1
+        raise DIDSpecError(
+            f"DID_INCONSISTENT_GROUP: '{group.name}' varies for the unit first seen at input row {start}. "
+            "Bind a fixed group indicator or use status mode for time-varying absorbing treatment."
+        )
+    if assignment.all():
+        raise DIDSpecError(f"DID_NO_COMPARISON_GROUP: '{group.name}' needs a control unit for common adoption.")
+    return pd.Series(np.where(assignment, first_post, np.nan), index=assignment.index).to_dict()
+
+
+def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status, t_numeric=None) -> dict:
     """Return {entity_value: cohort_period or NaN}. Pure helper shared by
     validate + normalize."""
     # One pass per column instead of one pandas group per entity: a 100,000-unit panel
     # spent 18 s here. Entities in sorted order, as groupby gives them; the first bad one is named.
-    t_numeric = pd.to_numeric(frame[time], errors="coerce")
     entities = frame[entity]
     if mode == "cohort":
-        distinct = frame.groupby(entity)[cohort].nunique(dropna=False)
-        bad = distinct[distinct > 1]
+        profile = group_variation(entities, frame[cohort], sort=True)
+        if profile is None:
+            distinct = frame.groupby(entity)[cohort].nunique(dropna=False)
+            bad = distinct.index[distinct > 1]
+        else:
+            levels, positions, _, changed = profile
+            bad = levels[changed[0]]
         if len(bad):
             raise DIDSpecError(
-                f"DID_INCONSISTENT_COHORT: entity '{bad.index[0]}' has more than one "
+                f"DID_INCONSISTENT_COHORT: entity '{bad[0]}' has more than one "
                 f"first-treatment value."
             )
+        if profile is not None:
+            return dict(zip(levels, map(_coerce_cohort_value, frame[cohort].iloc[positions]), strict=True))
         first = frame.loc[entities.notna(), [entity, cohort]].drop_duplicates(entity).set_index(entity)[cohort]
         return {ent: _coerce_cohort_value(value) for ent, value in first.reindex(distinct.index).items()}
+    if t_numeric is None:
+        t_numeric = pd.to_numeric(frame[time], errors="coerce")
     if mode == "two_by_two":
-        treated_periods = t_numeric[frame[post].astype(float) == 1]
-        first_post = treated_periods.min() if treated_periods.notna().any() else np.nan
-        treated = (frame[treat].astype(float) == 1).groupby(entities).any()
-        return {ent: float(first_post) if is_treated else np.nan for ent, is_treated in treated.items()}
+        return _common_adoption(entities, t_numeric, frame[treat], frame[post])
     if mode == "status":
-        rows = pd.DataFrame({"entity": entities, "time": t_numeric, "status": frame[status].astype(float)})
-        rows = rows.sort_values(["entity", "time"], kind="stable", na_position="last")
-        turned_off = (rows.groupby("entity")["status"].diff() < 0).groupby(rows["entity"]).any()
+        states = frame[status].astype(float)
+        paths = binary_paths(entities, frame[time], states)
+        if paths is not None:
+            turned_off = paths["turned_off"].astype(bool)
+            first_on = paths["first_on"]
+        else:
+            rows = pd.DataFrame({"entity": entities, "time": t_numeric, "status": states})
+            rows = rows.sort_values(["entity", "time"], kind="stable", na_position="last")
+            turned_off = (rows.groupby("entity")["status"].diff() < 0).groupby(rows["entity"]).any()
+            first_on = rows["time"].where(rows["status"] == 1).groupby(rows["entity"]).min()
         if turned_off.any():
             raise DIDSpecError(
                 f"DID_NON_ABSORBING: treatment for unit '{turned_off[turned_off].index[0]}' turns off after "
                 f"turning on; status mode requires absorbing treatment."
             )
-        first_on = rows["time"].where(rows["status"] == 1).groupby(rows["entity"]).min()
         return {ent: float(value) for ent, value in first_on.items()}
     return {}
 
@@ -162,21 +231,19 @@ def normalize_did_input(
     cohort: str | None = None, treat: str | None = None, post: str | None = None,
     status: str | None = None,
 ) -> NormalizedDID:
-    cohort_by_entity = validate_did_spec(frame, mode=mode, entity=entity, time=time, y=y,
-                                         cohort=cohort, treat=treat, post=post, status=status)
+    cohort_by_entity, t, dates, never = _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status)
+    summary = {
+        "entity": entity, "time": time, "cohort": "_did_cohort",
+        "n_treated_units": len(dates) - never,
+        "n_never_treated": never,
+        "staggered": bounded_distinct_count(pd.Series(dates, copy=False), limit=2) > 1,
+        "mode": mode,
+    }
+    del dates
     out = frame.copy()
     out["_did_cohort"] = out[entity].map(cohort_by_entity).astype(float)
-    t = pd.to_numeric(out[time], errors="coerce")
+    del cohort_by_entity
     out["_did_D"] = ((t >= out["_did_cohort"]) & out["_did_cohort"].notna()).astype(int)
     out["_did_event_time"] = (t - out["_did_cohort"])
     out.loc[out["_did_cohort"].isna(), "_did_event_time"] = np.nan
-
-    treated_cohorts = {c for c in cohort_by_entity.values() if not pd.isna(c)}
-    summary = {
-        "entity": entity, "time": time, "cohort": "_did_cohort",
-        "n_treated_units": sum(1 for c in cohort_by_entity.values() if not pd.isna(c)),
-        "n_never_treated": sum(1 for c in cohort_by_entity.values() if pd.isna(c)),
-        "staggered": len(treated_cohorts) > 1,
-        "mode": mode,
-    }
     return NormalizedDID(frame=out, entity=entity, time=time, y=y, summary=summary)

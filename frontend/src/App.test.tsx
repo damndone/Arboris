@@ -1,3 +1,8 @@
+import {
+  clickButton, expectButton, expectNoText, expectTestId,
+  expectText, findButton, findByTestId, getButton,
+} from "./fixtures/testControls";
+import { jsonResponse, reportGroupResponse, runResponse } from "./apiFixtures";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
@@ -24,17 +29,6 @@ vi.mock("./capabilities/useCapabilities", () => ({
 
 import App from "./App";
 import type { RunSummary } from "./api";
-
-type FetchInit = { status?: number; ok?: boolean };
-
-function jsonResponse(body: unknown, init: FetchInit = {}): Response {
-  const status = init.status ?? 200;
-  return {
-    ok: init.ok ?? (status >= 200 && status < 300),
-    status,
-    json: () => Promise.resolve(body)
-  } as unknown as Response;
-}
 
 function makeRun(id: string, overrides: Partial<RunSummary> = {}): RunSummary {
   return {
@@ -92,29 +86,13 @@ function fullRunDetail(
   runId: string,
   status: string,
 ): Record<string, unknown> {
-  return {
-    run_id: runId,
-    status,
-    mode: "auto",
-    started_at: "2026-05-01T00:00:00+00:00",
-    y: "y",
-    x: ["x1", "x2"],
-    lineage: [],
-    artifact_counts: {},
-  errors: { issues: [] },
-  model_results: [],
-  };
+  return runResponse(runId, { status, x: ["x1", "x2"], model_results: [] });
 }
 test("clicking a history row loads run detail with errors", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-1",
+    jsonResponse(runResponse("run-1", {
       status: "blocked",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
-      y: "y",
-      x: ["x"],
       lineage: [{ source: "/tmp/demo/data.csv", artifact_id: "raw_data.csv" }],
       artifact_counts: { metadata: 2, profile: 1 },
       errors: {
@@ -127,7 +105,7 @@ test("clicking a history row loads run detail with errors", async () => {
           },
         ],
       },
-    })
+    }))
   );
 
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
@@ -141,21 +119,16 @@ test("clicking a history row loads run detail with errors", async () => {
   // (instead of inline-rendering RunResultView below the list), so
   // the "Run history" heading is no longer on screen after the click.
   expect(screen.queryByRole("heading", { name: /run history/i })).not.toBeInTheDocument();
-  expect(screen.getByText("Bad column")).toBeInTheDocument();
-  expect(screen.getByText("DATA_QUALITY")).toBeInTheDocument();
+  expectText("Bad column");
+  expectText("DATA_QUALITY");
 });
 
 test("run detail renders info issues as system notes instead of errors", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-1",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
+    jsonResponse(runResponse("run-1", {
       y: "binary_success_y",
       x: ["x7_region_code"],
-      lineage: [],
       artifact_counts: { report: 1 },
       errors: {
         issues: [
@@ -167,29 +140,24 @@ test("run detail renders info issues as system notes instead of errors", async (
           },
         ],
       },
-    })
+    }))
   );
 
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
 
   await waitFor(() => {
-    expect(screen.getByText("CATEGORICAL_CANDIDATE")).toBeInTheDocument();
+    expectText("CATEGORICAL_CANDIDATE");
   });
-  expect(screen.queryByText("Issues")).not.toBeInTheDocument();
-  expect(screen.getByText("System notes")).toBeInTheDocument();
+  expectNoText("Issues");
+  expectText("System notes");
 });
 
 test("run detail normalizes stale categorical candidate when model dummy-coded it", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-1",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
+    jsonResponse(runResponse("run-1", {
       y: "continuous_score_y",
       x: ["x7_region_code"],
-      lineage: [],
       artifact_counts: { report: 1 },
       errors: {
         issues: [
@@ -210,29 +178,24 @@ test("run detail normalizes stale categorical candidate when model dummy-coded i
           },
         },
       ],
-    })
+    }))
   );
 
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
 
   await waitFor(() => {
-    expect(screen.getByText("CATEGORICAL_AUTO_DUMMY_CODED")).toBeInTheDocument();
+    expectText("CATEGORICAL_AUTO_DUMMY_CODED");
   });
-  expect(screen.queryByText("CATEGORICAL_CANDIDATE")).not.toBeInTheDocument();
-  expect(screen.queryByText(/Consider one-hot encoding/)).not.toBeInTheDocument();
+  expectNoText("CATEGORICAL_CANDIDATE");
+  expectNoText(/Consider one-hot encoding/);
 });
 
 test("run detail renders warning issues separately from blockers", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-1",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
+    jsonResponse(runResponse("run-1", {
       y: "count_events_y",
       x: ["x8_treatment", "x10_interaction_proxy"],
-      lineage: [],
       artifact_counts: { report: 1 },
       errors: {
         issues: [
@@ -244,58 +207,33 @@ test("run detail renders warning issues separately from blockers", async () => {
           },
         ],
       },
-    })
+    }))
   );
 
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
 
   await waitFor(() => {
-    expect(screen.getByText("TREATMENT_PROXY_CORRELATION")).toBeInTheDocument();
+    expectText("TREATMENT_PROXY_CORRELATION");
   });
-  expect(screen.queryByText("Issues")).not.toBeInTheDocument();
-  expect(screen.getByText("Warnings")).toBeInTheDocument();
+  expectNoText("Issues");
+  expectText("Warnings");
 });
 
 test("run detail shows artifact list with download links", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-1",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
-      y: "y",
-      x: ["x"],
-      lineage: [],
-      artifact_counts: { report: 1 },
-      errors: { issues: [] },
-    })
+    jsonResponse(runResponse("run-1", { artifact_counts: { report: 1 } }))
   );
   fetchMock.mockResolvedValueOnce(jsonResponse({ figures: 0 })); // POST /figures draws deferred figures
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      groups: [
-        {
-          artifact_type: "report",
-          items: [
-            {
-              artifact_id: "report_html",
-              path: "reports/report.html",
-              artifact_type: "report",
-              step: "reporting",
-              sha256: "deadbeef",
-            },
-          ],
-        },
-      ],
-    })
+    jsonResponse(reportGroupResponse())
   );
 
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
 
   await waitFor(() => screen.getByRole("heading", { name: /artifacts/i }));
 
-  const downloadLink = screen.getByRole("link", { name: /report_html/i });
+  const downloadLink = await screen.findByRole("link", { name: /report_html/i });
   expect(downloadLink).toHaveAttribute(
     "href",
     "/api/runs/run-1/artifacts/report_html?project_root=%2Ftmp%2Fdemo",
@@ -305,41 +243,16 @@ test("run detail shows artifact list with download links", async () => {
 test("view report toggles iframe with report URL", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-1",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
-      y: "y",
-      x: ["x"],
-      lineage: [],
-      artifact_counts: { report: 1 },
-      errors: { issues: [] },
-    })
+    jsonResponse(runResponse("run-1", { artifact_counts: { report: 1 } }))
   );
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      groups: [
-        {
-          artifact_type: "report",
-          items: [
-            {
-              artifact_id: "report_html",
-              path: "reports/report.html",
-              artifact_type: "report",
-              step: "reporting",
-              sha256: "deadbeef",
-            },
-          ],
-        },
-      ],
-    })
+    jsonResponse(reportGroupResponse())
   );
 
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
 
-  await waitFor(() => screen.getByRole("button", { name: /view report/i }));
-  fireEvent.click(screen.getByRole("button", { name: /view report/i }));
+  await waitFor(() => getButton(/view report/i));
+  clickButton(/view report/i);
 
   const iframe = screen.getByTitle("Run report") as HTMLIFrameElement;
   expect(iframe.src).toContain(
@@ -350,41 +263,16 @@ test("view report toggles iframe with report URL", async () => {
 test("report iframe has sandbox attribute restricting scripts", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-1",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
-      y: "y",
-      x: ["x"],
-      lineage: [],
-      artifact_counts: { report: 1 },
-      errors: { issues: [] },
-    })
+    jsonResponse(runResponse("run-1", { artifact_counts: { report: 1 } }))
   );
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      groups: [
-        {
-          artifact_type: "report",
-          items: [
-            {
-              artifact_id: "report_html",
-              path: "reports/report.html",
-              artifact_type: "report",
-              step: "reporting",
-              sha256: "deadbeef",
-            },
-          ],
-        },
-      ],
-    })
+    jsonResponse(reportGroupResponse())
   );
 
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
 
-  await waitFor(() => screen.getByRole("button", { name: /view report/i }));
-  fireEvent.click(screen.getByRole("button", { name: /view report/i }));
+  await waitFor(() => getButton(/view report/i));
+  clickButton(/view report/i);
 
   const iframe = screen.getByTitle("Run report") as HTMLIFrameElement;
   expect(iframe.getAttribute("sandbox")).toBe("allow-same-origin");
@@ -394,17 +282,7 @@ test("artifact fetch error shows retry button; retry succeeds", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
 
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-1",
-      status: "completed",
-      mode: "auto",
-      started_at: null,
-      y: null,
-      x: null,
-      lineage: [],
-      artifact_counts: {},
-      errors: { issues: [] },
-    })
+    jsonResponse(runResponse("run-1", { started_at: null, y: null, x: null }))
   );
 
   fetchMock.mockRejectedValueOnce(new Error("Network failure"));
@@ -412,9 +290,9 @@ test("artifact fetch error shows retry button; retry succeeds", async () => {
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
 
   await waitFor(() => {
-    expect(screen.getByText(/failed to load artifacts/i)).toBeInTheDocument();
+    expectText(/failed to load artifacts/i);
   });
-  const retryButton = screen.getByRole("button", { name: /retry/i });
+  const retryButton = getButton(/retry/i);
   expect(retryButton).toBeInTheDocument();
 
   fetchMock.mockResolvedValueOnce(jsonResponse({ figures: 0 })); // POST /figures draws deferred figures
@@ -440,7 +318,7 @@ test("artifact fetch error shows retry button; retry succeeds", async () => {
   fireEvent.click(retryButton);
 
   await waitFor(() => {
-    expect(screen.getByText("report_html")).toBeInTheDocument();
+    expectText("report_html");
   });
 });
 
@@ -453,23 +331,15 @@ test("/runs deep link redirects into the project graph home (F8)", async () => {
   renderAt("/runs?project_root=/tmp");
 
   await waitFor(() => {
-    expect(screen.getByTestId("project-graph-route")).toBeInTheDocument();
+    expectTestId("project-graph-route");
   });
 });
 
 test("direct URL access to run detail keeps shareable result route", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-direct",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
-      y: "y",
-      x: ["x"],
-      lineage: [],
+    jsonResponse(runResponse("run-direct", {
       artifact_counts: { report: 1 },
-      errors: { issues: [] },
       model_results: [
         {
           model_id: "ols_1",
@@ -478,7 +348,7 @@ test("direct URL access to run detail keeps shareable result route", async () =>
           },
         },
       ],
-    }),
+    })),
   );
   fetchMock.mockResolvedValueOnce(jsonResponse({ groups: [] }));
 
@@ -487,7 +357,7 @@ test("direct URL access to run detail keeps shareable result route", async () =>
   await waitFor(() => {
     expect(screen.getByRole("heading", { name: /run detail/i })).toBeInTheDocument();
   });
-  expect(screen.getByText("run-direct")).toBeInTheDocument();
+  expectText("run-direct");
   expect(document.body).toHaveTextContent("ols_1");
   expect(document.body).toHaveTextContent("x");
 });
@@ -495,16 +365,8 @@ test("direct URL access to run detail keeps shareable result route", async () =>
 test("run detail coefficient table uses p-value display text when available", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-direct",
-      status: "completed",
-      mode: "auto",
-      started_at: "2026-05-01T00:00:00+00:00",
-      y: "y",
-      x: ["x"],
-      lineage: [],
+    jsonResponse(runResponse("run-direct", {
       artifact_counts: { report: 1 },
-      errors: { issues: [] },
       model_results: [
         {
           model_id: "ols_1",
@@ -518,7 +380,7 @@ test("run detail coefficient table uses p-value display text when available", as
           },
         },
       ],
-    }),
+    })),
   );
   fetchMock.mockResolvedValueOnce(jsonResponse({ groups: [] }));
 
@@ -527,7 +389,7 @@ test("run detail coefficient table uses p-value display text when available", as
   await waitFor(() => {
     expect(screen.getByRole("heading", { name: /coefficients/i })).toBeInTheDocument();
   });
-  expect(screen.getByText("< 0.001")).toBeInTheDocument();
+  expectText("< 0.001");
   expect(document.body).not.toHaveTextContent("0.0000");
 });
 
@@ -536,7 +398,7 @@ test("/runs route with missing project_root falls back to the launcher", async (
 
   await waitFor(() => {
     // launcher-specific affordance (the shell h1 also matches /workbench/i)
-    expect(screen.getByRole("button", { name: "New project" })).toBeInTheDocument();
+    expectButton("New project");
   });
 });
 
@@ -551,18 +413,11 @@ test("running run progress includes statistical tests step", async () => {
   fetchMock.mockResolvedValueOnce({
     ok: true,
     status: 200,
-    json: () => Promise.resolve({
-      run_id: "running-1",
+    json: () => Promise.resolve(runResponse("running-1", {
       status: "running",
-      mode: "auto",
       started_at: "2026-05-04T00:00:00+00:00",
-      y: "y",
-      x: ["x"],
-      lineage: [],
-      artifact_counts: {},
-      errors: { issues: [] },
       model_results: [],
-    }),
+    })),
   } as Response);
 
   renderAt("/runs/running-1?project_root=/tmp/demo&tab=overview");
@@ -570,7 +425,7 @@ test("running run progress includes statistical tests step", async () => {
   await waitFor(() => {
     expect(screen.getByLabelText("run progress")).toBeInTheDocument();
   });
-  expect(screen.getByText("Statistical tests")).toBeInTheDocument();
+  expectText("Statistical tests");
 });
 
 // --- V1.3.1 Trust Preview regression tests ---
@@ -605,27 +460,22 @@ test("report is disabled when artifact manifest is missing in preview", async ()
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
 
   await waitFor(() => {
-    expect(screen.getByText("Report")).toBeInTheDocument();
+    expectText("Report");
   });
   // Missing manifest → report button disabled, warning shown
-  const button = screen.getByRole("button", { name: /report/i });
+  const button = getButton(/report/i);
   expect(button).toBeDisabled();
-  expect(screen.getByText(/artifact manifest is incomplete/)).toBeInTheDocument();
+  expectText(/artifact manifest is incomplete/);
 });
 
 test("run detail coefficient risk shows reference level column", async () => {
   const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
   fetchMock.mockResolvedValueOnce(
-    jsonResponse({
-      run_id: "run-1",
-      status: "completed",
-      mode: "auto",
+    jsonResponse(runResponse("run-1", {
       started_at: "2026-05-11T00:00:00+00:00",
       y: "wage",
       x: ["region_code"],
-      lineage: [],
       artifact_counts: { report: 1 },
-      errors: { issues: [] },
       diagnostic_summary_preview: {
         available: true,
         preview_contract_version: "1.0",
@@ -681,20 +531,20 @@ test("run detail coefficient risk shows reference level column", async () => {
         interpretation_restrictions: [],
         recommended_actions: [],
       },
-    })
+    }))
   );
 
   renderAt("/runs/run-1?project_root=/tmp/demo&tab=overview");
 
   await waitFor(() => {
-    expect(screen.getByText("Coefficient risk")).toBeInTheDocument();
+    expectText("Coefficient risk");
   });
   // Reference column header and value visible
-  expect(screen.getByText("Reference")).toBeInTheDocument();
+  expectText("Reference");
   // reference_level "1" visible in the term row
-  expect(screen.getByText("1")).toBeInTheDocument();
+  expectText("1");
   // display_term shows "region_code = 2"
-  expect(screen.getByText("region_code = 2")).toBeInTheDocument();
+  expectText("region_code = 2");
 });
 
 // V1.5.0.1 HF2: dark editorial chrome is scoped to ?tab=lineage,
@@ -714,18 +564,7 @@ function stubRunDetailAndArtifacts(runId: string) {
     }
     if (url.includes(`/runs/${runId}`)) {
       return Promise.resolve(
-        jsonResponse({
-          run_id: runId,
-          status: "completed",
-          mode: "auto",
-          started_at: "2026-05-01T00:00:00+00:00",
-          y: "y",
-          x: ["x"],
-          lineage: [],
-          artifact_counts: {},
-          errors: { issues: [] },
-          model_results: [],
-        }),
+        jsonResponse(runResponse(runId, { model_results: [] })),
       );
     }
     return Promise.resolve(jsonResponse({ runs: [] }));
@@ -783,7 +622,7 @@ test("HF2: /runs/:id?tab=lineage DOES apply lineage dark shell", async () => {
   stubRunDetailAndArtifacts("run-hf2");
   renderAt("/runs/run-hf2?project_root=/tmp/demo&tab=lineage");
   await waitFor(() => {
-    expect(screen.getByTestId("project-graph-route")).toBeInTheDocument();
+    expectTestId("project-graph-route");
   });
   const shell = document.querySelector(".workbench-shell");
   expect(shell).not.toBeNull();
@@ -795,7 +634,7 @@ test("HF2: /runs/:id?tab=lineage DOES apply lineage dark shell", async () => {
 test("/ renders the launcher, not the submit form", async () => {
   renderAt("/");
 
-  expect(await screen.findByRole("button", { name: "New project" })).toBeInTheDocument();
+  expect(await findButton("New project")).toBeInTheDocument();
   expect(screen.queryByLabelText("parent folder")).not.toBeInTheDocument();
 });
 
@@ -807,7 +646,7 @@ test("/submit redirects into the project graph instead of mounting the abandoned
   renderAt("/submit?project_root=/tmp/demo");
 
   await waitFor(() => {
-    expect(screen.getByTestId("project-graph-route")).toBeInTheDocument();
+    expectTestId("project-graph-route");
   });
   expect(screen.queryByLabelText("data file")).not.toBeInTheDocument();
 });
@@ -819,7 +658,7 @@ test("/runs/:id redirects into the graph home and forwards focus", async () => {
   renderAt("/runs/run-abc?project_root=/tmp/p1");
 
   await waitFor(() => {
-    expect(screen.getByTestId("project-graph-route")).toBeInTheDocument();
+    expectTestId("project-graph-route");
   });
   // focus propagates: the workbench fetches the focused run's graph
   await waitFor(() => {
@@ -838,7 +677,7 @@ test("/p/:slug/graph treats ?focus= as a NODE key, never a run id (C1)", async (
   renderAt(`/p/${rootToSlug("/tmp/p1")}/graph?focus=abc123::node_7`);
 
   await waitFor(() => {
-    expect(screen.getByTestId("project-graph-route")).toBeInTheDocument();
+    expectTestId("project-graph-route");
   });
   await waitFor(() => {
     const urls = fetchMock.mock.calls.map((c) => String(c[0]));
@@ -855,7 +694,7 @@ test("/runs/:id redirect forwards the run id as ?run= and keeps other params (I2
   renderAt("/runs/run-abc?project_root=/tmp/p1&view=table");
 
   await waitFor(() => {
-    expect(screen.getByTestId("project-graph-route")).toBeInTheDocument();
+    expectTestId("project-graph-route");
   });
   await waitFor(() => {
     const urls = fetchMock.mock.calls.map((c) => String(c[0]));
@@ -866,13 +705,13 @@ test("/runs/:id redirect forwards the run id as ?run= and keeps other params (I2
 test("/runs/:id without project_root falls back to the launcher", async () => {
   renderAt("/runs/run-abc");
 
-  expect(await screen.findByRole("button", { name: "New project" })).toBeInTheDocument();
+  expect(await findButton("New project")).toBeInTheDocument();
 });
 
 test("/p/:slug/graph with a malformed slug falls back to the launcher (F5)", async () => {
   renderAt("/p/!!!not-base64!!!/graph");
 
-  expect(await screen.findByRole("button", { name: "New project" })).toBeInTheDocument();
+  expect(await findButton("New project")).toBeInTheDocument();
 });
 
 test("/p/:slug/graph on a zero-run project shows the empty canvas with the genesis CTA (T11)", async () => {
@@ -895,12 +734,10 @@ test("/p/:slug/graph on a zero-run project shows the empty canvas with the genes
   renderAt(`/p/${rootToSlug("/tmp/p1")}/graph`);
 
   await waitFor(() => {
-    expect(screen.getByTestId("project-graph-route")).toBeInTheDocument();
+    expectTestId("project-graph-route");
   });
-  expect(await screen.findByTestId("genesis-cta")).toBeInTheDocument();
-  expect(
-    screen.getByText("Start with your data"),
-  ).toBeInTheDocument();
+  expect(await findByTestId("genesis-cta")).toBeInTheDocument();
+  expectText("Start with your data");
 });
 
 test("project Home activates the Home tab instead of Workbench", async () => {
@@ -926,7 +763,7 @@ test("project Home activates the Home tab instead of Workbench", async () => {
     "workbench-shell--lineage",
   );
   await waitFor(() => {
-    expect(screen.getByTestId("project-graph-route")).toBeInTheDocument();
+    expectTestId("project-graph-route");
   });
 });
 
@@ -953,12 +790,12 @@ test("project navigation keeps Settings beside the theme control and opens Setti
   const { rootToSlug } = await import("./workbench/projectSlug");
   renderAt(`/p/${rootToSlug("/tmp/p1")}/graph`);
 
-  const settings = await screen.findByRole("button", { name: "Settings" });
+  const settings = await findButton("Settings");
   const theme = screen.getByRole("radiogroup", { name: "Theme" });
   expect(theme.nextElementSibling).toBe(settings);
 
   fireEvent.click(settings);
-  expect(await screen.findByTestId("llm-provider-manager")).toBeInTheDocument();
+  expect(await findByTestId("llm-provider-manager")).toBeInTheDocument();
 });
 
 test("an unconfigured project opens the new workspace with the import action", async () => {
@@ -968,7 +805,7 @@ test("an unconfigured project opens the new workspace with the import action", a
   }));
   const { rootToSlug } = await import("./workbench/projectSlug");
   renderAt(`/p/${rootToSlug("/tmp/default-workspace")}/graph`);
-  expect(await screen.findByTestId("workspace-project-start")).toBeInTheDocument();
-  expect(screen.getByTestId("genesis-cta")).toBeInTheDocument();
+  expect(await findByTestId("workspace-project-start")).toBeInTheDocument();
+  expectTestId("genesis-cta");
   expect(screen.queryByRole("tab", {name: "Workbench"})).not.toBeInTheDocument();
 });

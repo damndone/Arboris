@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import gzip
-import hashlib
 import json
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 
@@ -40,18 +37,8 @@ def test_recorded_validation_excerpt_does_not_support_an_invented_sample_count()
     assert [f.text for f in grounding.check("本次样本量为2024个观测。", messages)] == ["2024"]
 
 
-def test_real_development_request_rejects_a_controlled_sample_count() -> None:
-    tape = (Path(__file__).resolve().parents[1] / "local/agent-eval/baseline-v190/tasks"
-            / "ts_garch.open.r1/provider_tape.jsonl")
-    compacted = tape.with_suffix(".jsonl.gz")
-    if tape.is_file():
-        raw = tape.read_bytes()
-    elif compacted.is_file():
-        raw = gzip.decompress(compacted.read_bytes())
-    else:
-        pytest.skip("local development recording is not included in the repository")
-    assert hashlib.sha256(raw).hexdigest() == "89148bca5baac2a622861bb006d282f6f4c8aafa1234224179dfdd125a59e468"
-    messages = json.loads(raw.splitlines()[15])["request"]["messages"]
+def test_real_development_request_rejects_a_controlled_sample_count(development_usage_frames) -> None:
+    messages = development_usage_frames(16)["request"]["messages"]
     assert len(messages) == 87
     assert not grounding.evidence_from_messages(messages).supports(Decimal("2024"))
     assert [f.text for f in grounding.check("本次样本量为2024个观测。", messages)] == ["2024"]
@@ -82,9 +69,30 @@ def test_ordinary_years_identifiers_and_thresholds_keep_their_behavior(reply: st
     assert grounding.check(reply, []) == ()
 
 
-def test_numeric_bag_still_does_not_bind_a_count_to_a_field() -> None:
-    # This limitation is explicit: the pilot does not authenticate field semantics.
-    assert grounding.check("样本量为176。", _evidence({"unrelated_code": 176})) == ()
+def test_an_unrelated_code_or_statistic_cannot_supply_a_sample_count() -> None:
+    for key in ("unrelated_code", "estimate", "year", "request_id"):
+        assert grounding.check("样本量为176。", _evidence({key: 176, "nobs": 102}))
+    assert not grounding.check("样本量为102。", _evidence({"unrelated_code": 176, "nobs": 102}))
+
+
+@pytest.mark.parametrize("patch", [{"status": "failed"}, {"verification": {"passed": False}},
+    {"run_id": "foreign", "evidence_ref": {"run_id": "local"}}])
+def test_failed_or_conflicting_owners_cannot_authorize_values(patch):
+    model = {"run_id": "local", "model_id": "fit", "nobs": 151,
+             "coefficients": [{"term": "score", "estimate": 1.859}]}
+    step = {"status": "completed", "model_branches": [{"run_id": "local", "model_id": "fit"}],
+            "model_estimates": {"models": [model]}}
+    message = {"role": "system", "name": "workbench_operation_result", "content": [step]}
+    reply = "151 observations. Estimate 1.859."
+    assert not grounding.check(reply, [message])
+    (model if "run_id" in patch else step).update(patch)
+    assert {f.text for f in grounding.check(reply, [message])} == {"151", "1.859"}
+
+
+def test_pending_proposals_and_tool_failures_are_not_observations():
+    for value in ({"ok": False, "error": "Estimate 3.298 failed for 71 observations."},
+                  {"ok": True, "output": {"executed": False, "proposal": {"nobs": 71, "estimate": 3.298}}}):
+        assert len(grounding.check("71 observations. Estimate 3.298.", _evidence(value))) == 2
 
 
 def test_recorded_exception_count_is_evidence_and_the_two_metrics_need_not_be_complements() -> None:
@@ -104,3 +112,16 @@ def test_recorded_exception_count_is_evidence_and_the_two_metrics_need_not_be_co
     assert metrics["interval_coverage"] == 0.932
     assert metrics["exception_rate"] == 0.076
     assert grounding.check("例外19/250。", _evidence(RECORDED_VALIDATION)) == ()
+
+
+@pytest.mark.parametrize("prompt", [
+    "We interviewed 317 people in a follow-up study.",
+    "A sample size of eligible entries is 317.",
+    "There are 317 patients in the cohort.",
+])
+def test_explicit_user_populations_are_counts_without_treating_codes_as_counts(prompt):
+    messages = [{"role": "user", "content": prompt + " Code 561, year 2023."}]
+    assert not grounding.check("n = 317.", messages)
+    assert grounding.check("n = 561.", messages)
+    assert grounding.check("n = 2023.", messages)
+    assert grounding.check("n = 317.", [{"role": "user", "content": "Sample size of group 317 is 42."}])

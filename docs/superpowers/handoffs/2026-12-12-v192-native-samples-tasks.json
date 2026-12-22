@@ -1,0 +1,174 @@
+{
+ "handoff_id": "2026-12-12-v192-native-samples",
+ "worktree": ".worktrees/v192-agent-reads",
+ "readme": "docs/superpowers/evaluations/2026-12-12-v192-native-samples.md",
+ "integration_branch": "v192-agent-reads",
+ "lane_branch_pattern": "codex/v192-eff-*",
+ "max_concurrent_lanes": 3,
+ "forbidden_paths": [
+  "scripts/lint_baselines/comments.json",
+  "scripts/rules_sync.py",
+  "scripts/agent_eval/round_registry.py",
+  "scripts/agent_eval/retest_panels.py",
+  "scripts/agent_eval/budget.py",
+  "scripts/agent_eval_grade.py",
+  "scripts/handoff_check.py",
+  "tests/test_handoff_check.py",
+  "docs/superpowers/objectives/*",
+  "evaluations/*"
+ ],
+ "always_allowed": [
+  ".agent/devlines/v1-9-2/*",
+  "docs/superpowers/decisions.md"
+ ],
+ "evidence_only_paths": [
+  "docs/*",
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "M1",
+   "title": "Integrate native value labels, masks and ordered ranks while preserving existing numerical policy",
+   "priority": "P0",
+   "lane": "M1",
+   "allowed_paths": [
+    "backend/workbench/data_operations/common.py",
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/predictive_research/feature_recipe.py",
+    "backend/workbench/statistical_exploration_compute.py",
+    "backend/workbench/statistical_test_pairs.py",
+    "backend/workbench/statistical_test_proportions.py",
+    "backend/workbench/user_missing.py",
+    "native/data_core/src/frequencies.rs",
+    "native/data_core/src/lib.rs",
+    "tests/test_v192_data_native_categorical.py",
+    "tests/test_v192_data_native_intervals.py",
+    "tests/test_v192_data_native_observed_rows.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 7e336119 HEAD -- backend native tests"
+    }
+   ]
+  },
+  {
+   "id": "M2",
+   "title": "Integrate bounded native group sizing and first-appearance plot selections",
+   "priority": "P0",
+   "lane": "M2",
+   "allowed_paths": [
+    "backend/workbench/data_v2/__init__.py",
+    "backend/workbench/data_v2/bitmaps.py",
+    "backend/workbench/design_precheck.py",
+    "backend/workbench/router.py",
+    "backend/workbench/visualization.py",
+    "native/data_core/src/frequencies.rs",
+    "native/data_core/src/lib.rs",
+    "tests/test_v192_data_native_categorical.py",
+    "tests/test_v192_data_native_group_shape.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 7e336119 HEAD -- backend native tests"
+    }
+   ]
+  },
+  {
+   "id": "M3",
+   "title": "Align chart inputs, Agent evidence and cluster rows using the verified C++ decoder",
+   "priority": "P0",
+   "lane": "M3",
+   "allowed_paths": [
+    "backend/workbench/agent/context_tools_support/figures.py",
+    "backend/workbench/analysis_loop/resolver.py",
+    "backend/workbench/native_canonical.py",
+    "backend/workbench/visualization.py",
+    "native/canonical_numbers/canonical_numbers.cpp",
+    "tests/test_v192_data_native_row_ids.py",
+    "tests/test_visualization.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 7e336119 HEAD -- backend native tests"
+    }
+   ]
+  },
+  {
+   "id": "M4",
+   "title": "Share native prediction inputs and persist verifiable split evidence without repeated expansion",
+   "priority": "P0",
+   "lane": "M4",
+   "allowed_paths": [
+    "backend/workbench/prediction.py",
+    "backend/workbench/predictive_research/consumer_projection.py",
+    "backend/workbench/predictive_research/persistence.py",
+    "backend/workbench/predictive_research/prediction_protocol.py",
+    "backend/workbench/predictive_research/split_kernel.py",
+    "tests/test_v192_data_native_prediction.py"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "git diff --check 7e336119 HEAD -- backend native tests"
+    }
+   ]
+  },
+  {
+   "id": "M5",
+   "title": "Review identities, numerical equality, evidence and outstanding gates",
+   "priority": "P0",
+   "lane": "M5",
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-12-v192-native-samples.md"
+   ],
+   "depends_on": [],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "test -s docs/superpowers/evaluations/2026-12-12-v192-native-samples.md"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "M1": {
+   "status": "done",
+   "commits": [
+    "dc439398"
+   ]
+  },
+  "M2": {
+   "status": "done",
+   "commits": [
+    "5d081975"
+   ]
+  },
+  "M3": {
+   "status": "done",
+   "commits": [
+    "6ad22fe0"
+   ]
+  },
+  "M4": {
+   "status": "done",
+   "commits": [
+    "35762fa3"
+   ]
+  },
+  "M5": {
+   "status": "done",
+   "commits": [
+    "3a39bf0a"
+   ]
+  }
+ },
+ "baseline": "7e3361191f560f72cd0411ce41d9b0cfba9909fd"
+}

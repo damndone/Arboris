@@ -1,15 +1,5 @@
-// v1.9.0 — the Agent in three presentations: docked in the right column,
-// floating over the workspace, or folded to a bubble. One conversation stays
-// mounted through all three.
-//
-// Motion: between bubble and window the card itself morphs (left, top, width,
-// height and radius ease on the spring) while the conversation keeps its final
-// size and is revealed from the bubble's corner, so nothing reflows mid-flight.
-// A released bubble travels where it was thrown and rests on the nearer side
-// edge; a released window settles with a little momentum. Docking hands over to
-// the column's own spring. Reduced motion turns all of it into plain cuts.
-
 import {
+  lazy,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -26,6 +16,7 @@ import {
   MARGIN,
   clamp,
   defaultBubble,
+  panelHeight,
   keepInside,
   projectRelease,
   restBubble,
@@ -34,13 +25,14 @@ import {
   type Point,
 } from "./agentWindowGeometry";
 import { AgentRailIcon, ChevronIcon, DockIcon, FloatIcon, GripIcon, MinimizeIcon } from "./icons";
-import { ConversationMenu } from "./agent/ConversationMenu";
+import { OptionalAgent } from "../workbench/lazyViews";
 import { useAgentSurfaceOptional } from "../workbench/agent/AgentSurfaceContext";
 import "./agentWindow.css";
 
 export type { AgentMode };
 
-const FULL_HEIGHT = 540;
+const ConversationMenu = lazy(() => import("./agent/ConversationMenu").then(m => ({ default: m.ConversationMenu })));
+
 const COMPACT_HEIGHT = 232;
 const KEY_STEP = 24;
 /** A dropped window keeps a fraction of the throw; the bubble keeps all of it. */
@@ -73,14 +65,11 @@ function capture(event: PointerEvent<HTMLElement>, on: boolean) {
     if (on) event.currentTarget.setPointerCapture?.(event.pointerId);
     else event.currentTarget.releasePointerCapture?.(event.pointerId);
   } catch {
-    // ignore
   }
 }
 
 function useShellBounds(shellRef: RefObject<HTMLDivElement>): Bounds {
   const [bounds, setBounds] = useState<Bounds>({ width: 1024, height: 700, top: 96 });
-  // The shell's ref is attached after this component's layout effects, so
-  // measure after commit.
   useEffect(() => {
     const shell = shellRef.current;
     if (!shell) return;
@@ -109,6 +98,7 @@ function useShellBounds(shellRef: RefObject<HTMLDivElement>): Bounds {
 export function AgentWindow({
   mode,
   setMode,
+  canDock = true,
   width,
   maxWidth,
   setWidth,
@@ -117,6 +107,7 @@ export function AgentWindow({
 }: {
   mode: AgentMode;
   setMode: (mode: AgentMode) => void;
+  canDock?: boolean;
   width: number;
   maxWidth: number;
   setWidth: (width: number) => void;
@@ -124,14 +115,12 @@ export function AgentWindow({
   children: ReactNode;
 }) {
   const bounds = useShellBounds(shellRef);
-  // With an Agent behind the window, its title is the conversation picker.
   const conversations = Boolean(useAgentSurfaceOptional()?.openConversation);
   const [bubbleAt, setBubbleAt] = useState<Point | null>(null);
   const [windowAt, setWindowAt] = useState<Point | null>(null);
   const [compact, setCompact] = useState(false);
   const [moving, setMoving] = useState(false);
   const gesture = useRef<Gesture | null>(null);
-  // A drag ends with a click on the same element; that click is not a tap.
   const dragEndedAt = useRef(-Infinity);
   const asideRef = useRef<HTMLElement>(null);
   const bubbleRef = useRef<HTMLButtonElement>(null);
@@ -141,13 +130,12 @@ export function AgentWindow({
   const maximumWidth = Math.min(maxWidth, bounds.width - 2 * MARGIN);
   const minimumWidth = Math.min(MIN_AGENT_WIDTH, maximumWidth);
   const panelWidth = Math.min(width, Math.max(180, bounds.width - 2 * MARGIN));
-  const fullHeight = Math.min(FULL_HEIGHT, Math.max(120, (bounds.height - bounds.top - 2 * MARGIN) * 0.82));
+  const fullHeight = panelHeight(bounds, canDock);
   const windowSize = { width: panelWidth, height: compact ? Math.min(COMPACT_HEIGHT, fullHeight) : fullHeight };
   const bubble = keepInside(bubbleAt ?? defaultBubble(bounds), { width: BUBBLE, height: BUBBLE }, bounds);
   const win = keepInside(windowAt ?? windowFromBubble(bubble, windowSize, bounds), windowSize, bounds);
   const docked = mode === "docked";
   const floating = mode === "floating";
-  // The conversation is revealed from the corner the bubble sits in.
   const corner = {
     x: bubble.x + BUBBLE / 2 >= bounds.width / 2 ? "right" : "left",
     y: bubble.y + BUBBLE / 2 >= (bounds.top + bounds.height) / 2 ? "bottom" : "top",
@@ -161,16 +149,13 @@ export function AgentWindow({
     setMode(next);
   };
 
-  // Hand-offs the CSS transition cannot carry: into and out of the column.
   useLayoutEffect(() => {
     const el = asideRef.current;
     const before = previous.current;
     previous.current = { mode, rect: el?.getBoundingClientRect() ?? null };
     if (!el || before.mode === mode) return;
-    // Focus that was in the Agent follows it to the control that now stands for it.
     const active = document.activeElement;
     if (active === document.body || el.contains(active)) {
-      // Opened from the bubble, the Agent is opened to be asked something.
       const input = before.mode === "bubble" ? el.querySelector<HTMLElement>("textarea:not([disabled])") : null;
       (input ?? (mode === "bubble" ? bubbleRef : focusRef).current)?.focus();
     }
@@ -223,7 +208,6 @@ export function AgentWindow({
     if (g.kind === "move" && g.moved) {
       const released = { x: g.start.x + event.clientX - g.origin.x, y: g.start.y + event.clientY - g.origin.y };
       const v = velocity(g.samples);
-      // Released in the same render as `moving` clears, so the spring carries it.
       if (mode === "bubble") setBubbleAt(restBubble(projectRelease(released, v), bounds));
       else setWindowAt(keepInside(projectRelease(released, { x: v.x * WINDOW_MOMENTUM, y: v.y * WINDOW_MOMENTUM }), windowSize, bounds));
     }
@@ -253,7 +237,6 @@ export function AgentWindow({
   const toggleHistory = () => {
     const next = !compact;
     const nextHeight = next ? Math.min(COMPACT_HEIGHT, fullHeight) : fullHeight;
-    // A window in the lower half keeps its bottom edge where it is.
     if (win.y + windowSize.height / 2 > (bounds.top + bounds.height) / 2) setWindowAt({ x: win.x, y: win.y + windowSize.height - nextHeight });
     setCompact(next);
   };
@@ -298,7 +281,7 @@ export function AgentWindow({
               <GripIcon />
             </button>
           )}
-          {conversations ? <ConversationMenu /> : <span className="ws-agent__title">Agent</span>}
+          {conversations ? <OptionalAgent><ConversationMenu /></OptionalAgent> : <span className="ws-agent__title">Agent</span>}
           {floating && (
             <button
               type="button"
@@ -311,7 +294,7 @@ export function AgentWindow({
               <ChevronIcon direction={compact ? "down" : "up"} />
             </button>
           )}
-          <button
+          {canDock && <button
             ref={docked ? focusRef : undefined}
             type="button"
             className="ws-icon-button"
@@ -320,7 +303,7 @@ export function AgentWindow({
             onClick={() => changeMode(docked ? "floating" : "docked")}
           >
             {docked ? <FloatIcon /> : <DockIcon />}
-          </button>
+          </button>}
           <button type="button" className="ws-icon-button" aria-label="Fold the Agent" title="Fold to a bubble (⌘.)" onClick={() => changeMode("bubble")}>
             <MinimizeIcon />
           </button>

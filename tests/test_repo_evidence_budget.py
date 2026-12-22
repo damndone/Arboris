@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.repo_evidence_budget import BUDGET, FROZEN_EVALUATION_ROOTS, NoReleaseBaseline, check
+from scripts.repo_evidence_budget import BUDGET, FROZEN_EVALUATION_ROOTS, NoReleaseBaseline, check, main
 
 REPO = Path(__file__).resolve().parents[1]
 KIB = 1024
@@ -160,6 +160,23 @@ def test_too_many_added_files_fail(repo):
     assert any("tests/fixtures/many" in item for item in violations)
 
 
+def test_new_files_not_yet_staged_are_named_so_a_pre_commit_run_is_not_mistaken_for_a_pass(repo, capsys):
+    root, git = repo
+    _write(root, "evaluations/v0/staged.json", KIB)
+    git("add", "-A")
+    _write(root, "evaluations/v0/forgotten.json", KIB)
+    (root / ".gitignore").write_text("local/\n")
+    _write(root, "local/raw.json", KIB)
+    report = check(root)
+    assert report.violations == []
+    assert report.unstaged == [".gitignore", "evaluations/v0/forgotten.json"]
+    assert main(["--repo", str(root)]) == 0
+    err = capsys.readouterr().err
+    assert "2 new files are not staged and were not counted" in err
+    assert "git add them and run this check again" in err
+    assert "local/raw.json" not in err
+
+
 def test_frozen_evaluation_roots_accept_edits_but_not_new_files(repo):
     root, git = repo
     (root / "tests" / "eval_v1811" / "review.py").write_text("x = 2\n")
@@ -195,3 +212,24 @@ def test_frozen_roots_are_the_v1810_and_v1811_evaluation_trees():
 def test_this_version_is_within_budget():
     report = check(REPO)
     assert report.violations == [], "\n".join([f"since {report.base}:"] + report.violations)
+
+
+def test_a_version_entry_can_raise_the_added_files_limit_for_its_baseline_only(repo):
+    root, git = repo
+    for index in range(BUDGET["added_files"] + 1):
+        path = root / "tests" / "fixtures" / "many" / f"{index:05d}.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(index))
+    (root / "scripts").mkdir()
+    allowlist = root / "scripts" / "repo_evidence_allowlist.json"
+    raised = {"net_growth_bytes": BUDGET["net_growth_bytes"], "added_files": BUDGET["added_files"] + 5, "reason": "approved"}
+    allowlist.write_text(json.dumps({"versions": {"v0.1.0": raised}}))
+    git("add", "-A")
+    assert not any("files added" in item for item in check(root).violations)
+    allowlist.write_text(json.dumps({"versions": {"v0.0.9": raised}}))
+    git("add", "-A")
+    assert any(item.startswith(f"{BUDGET['added_files'] + 2} files added") and f"limit {BUDGET['added_files']})" in item
+               for item in check(root).violations)
+    allowlist.write_text(json.dumps({"versions": {"v0.1.0": {**raised, "added_files": "many"}}}))
+    git("add", "-A")
+    assert any("needs a reason and an integer added_files" in item for item in check(root).violations)

@@ -6,6 +6,8 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import pytest
+
 from workbench.agent import numeric_grounding
 from workbench.agent.compaction import (
     CompactionPolicy,
@@ -164,6 +166,62 @@ def test_a_provider_overflow_is_compacted_and_retried_once(tmp_path):
     branch = repository.get_branch("s")
     assert branch[-1].payload["content"] == "answer"
     assert any(entry.entry_type == "compaction" and entry.payload["trigger"] == "overflow" for entry in branch)
+
+
+@pytest.mark.parametrize("overflow", [False, True])
+def test_abort_during_summary_prevents_compaction_retry_and_another_send(tmp_path, overflow):
+    core, adapter, repo = agent(tmp_path, (["!overflow"] if overflow else []) + ["bad 435032", "retry", "answer"],
+                                window=1_000_000 if overflow else 4000)
+    exchange(repo, "q1 " + "long " * 4000, "a1")
+    stream = adapter.stream
+    steps = []
+
+    async def stop(request):
+        async for event in stream(request):
+            if event.delta == "bad 435032":
+                steps.append(core._steps_used)
+                await core.abort()
+                assert request.abort_event.is_set()
+            yield event
+
+    adapter.stream = stop
+    run(core.prompt("q2"))
+    assert len(adapter.requests) == 1 + int(overflow), "Honor stop before summary retries and the next provider send"
+    assert steps == [int(overflow)] and repo.get_branch("s")[-1].payload["error"] == "agent_aborted"
+    assert sum(e.event_type == "aborted" for e in core.events.replay("s")) == 1
+    assert not any(item.entry_type == "compaction" for item in repo.get_branch("s"))
+
+
+def test_overflow_on_last_step_keeps_the_provider_error_without_a_summary_request(tmp_path):
+    core, adapter, repository = agent(tmp_path, ["!overflow", "do not request this"], window=1_000_000)
+    exchange(repository, "q1", "a1")
+    run(core.prompt("q2", budget={"max_steps": 1}))
+    branch = repository.get_branch("s")
+    assert len(adapter.requests) == 1, "Check the remaining step budget before overflow recovery"
+    assert "context_overflow" in branch[-1].payload["error"]
+    assert not any(item.entry_type == "compaction" for item in branch)
+
+
+def test_summary_and_plan_marker_lookup_skip_unrelated_checkpoint_payloads(tmp_path, monkeypatch):
+    from workbench.agent import session as storage
+
+    core, adapter, repo = agent(tmp_path, ["summary"], window=1_000_000)
+    exchange(repo, "q1", "a1")
+    repo.append("s", "turn_state", {"history": "x" * 50000})
+    repo.append_once("s", "custom_message", {"content": "initial"}, key="command", stage="initial_plan_context")
+    exchange(repo, "q2", "a2")
+    read, seen = storage._entry_at, []
+
+    def observe(index, position):
+        seen.append(index.meta[position][0])
+        return read(index, position)
+
+    monkeypatch.setattr(storage, "_entry_at", observe)
+    assert core._initial_plan_context_recorded("command")
+    assert not core._initial_plan_context_recorded("other")
+    assert not seen
+    assert run(core.compact("manual", tokens_before=200))
+    assert "turn_state" not in seen
 
 
 def test_chinese_text_is_not_underestimated():

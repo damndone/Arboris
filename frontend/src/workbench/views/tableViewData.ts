@@ -127,15 +127,6 @@ export function normalizeSignificanceLevels(value: unknown): SignificanceLevels 
   return normalized;
 }
 
-export function normalizeVariableLabels(value: unknown): Readonly<Record<string, string>> {
-  if (!isRecord(value)) return EMPTY_VARIABLE_LABELS;
-  const labels: Record<string, string> = {};
-  for (const [column, label] of Object.entries(value)) {
-    if (column.trim() && typeof label === "string" && label.trim()) labels[column] = label;
-  }
-  return labels;
-}
-
 export function normalizeTableOne(value: unknown): TableOneRow[] {
   const rows = Array.isArray(value)
     ? value

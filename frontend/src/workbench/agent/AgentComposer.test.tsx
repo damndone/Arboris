@@ -1,3 +1,4 @@
+import { getButton, clickButton, clickByTestId, getByTestId, queryByTestId } from "../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -6,7 +7,7 @@ import {
   AgentSurfaceContext,
   type AgentSurfaceContextValue,
 } from "./AgentSurfaceContext";
-import { agentCapabilitiesFixture, llmModelFixture, operationCapabilityFixture } from "../../apiFixtures";
+import { modelFields, agentCapabilitiesFixture, llmModelFixture, operationCapabilityFixture } from "../../apiFixtures";
 
 function value(overrides: Partial<AgentSurfaceContextValue> = {}): AgentSurfaceContextValue {
   return {
@@ -23,8 +24,8 @@ function value(overrides: Partial<AgentSurfaceContextValue> = {}): AgentSurfaceC
     contextPercent: 6.4,
     model: "deepseek-v4-flash",
     modelOptions: [
-      llmModelFixture({ display_name: "DeepSeek V4 Flash", request_model: "deepseek-v4-flash", context_window_tokens: 32_000, supports_1m: false }),
-      llmModelFixture({ display_name: "DeepSeek Chat", request_model: "deepseek-chat", context_window_tokens: 64_000, supports_1m: false }),
+      llmModelFixture(modelFields("DeepSeek V4 Flash", "deepseek-v4-flash", 32_000)),
+      llmModelFixture(modelFields("DeepSeek Chat", "deepseek-chat", 64_000)),
     ],
     setModel: vi.fn(),
     sessionStatus: "idle",
@@ -61,7 +62,7 @@ describe("AgentComposer", () => {
     render(<AgentSurfaceContext.Provider value={value({ sessionStatus: "running", lastEventType })}>
       <AgentComposer variant="compact" />
     </AgentSurfaceContext.Provider>);
-    expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent(expected);
+    expect(getButton("View Agent activity")).toHaveTextContent(expected);
   });
 
   it("names unfinished parallel tools in the compact activity after another receipt arrives", () => {
@@ -73,7 +74,7 @@ describe("AgentComposer", () => {
     })}>
       <AgentComposer variant="compact" />
     </AgentSurfaceContext.Provider>);
-    const activity = screen.getByRole("button", { name: "View Agent activity" });
+    const activity = getButton("View Agent activity");
     expect(activity).toHaveTextContent("Reading data schema");
     expect(activity).toHaveTextContent("Reading data schema");
     expect(activity).toHaveTextContent("Reading the result summary");
@@ -86,16 +87,16 @@ describe("AgentComposer", () => {
     })}>
       <AgentComposer variant="compact" />
     </AgentSurfaceContext.Provider>);
-    expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveAttribute("title", expect.stringContaining(toolId.replace("inspect_", "").replace(/_/g, " ")));
+    expect(getButton("View Agent activity")).toHaveAttribute("title", expect.stringContaining(toolId.replace("inspect_", "").replace(/_/g, " ")));
   });
 
   it("does not invent elapsed time for externally started compact activity", () => {
     render(<AgentSurfaceContext.Provider value={value({ sessionStatus: "running", lastEventType: "message_start" })}>
       <AgentComposer variant="compact" />
     </AgentSurfaceContext.Provider>);
-    expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent("time unavailable");
-    expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent("Waiting for the model");
-    expect(screen.getByRole("button", { name: "View Agent activity" })).not.toHaveTextContent("0s");
+    expect(getButton("View Agent activity")).toHaveTextContent("time unavailable");
+    expect(getButton("View Agent activity")).toHaveTextContent("Waiting for the model");
+    expect(getButton("View Agent activity")).not.toHaveTextContent("0s");
   });
 
   it("does not render an idle-only session label", () => {
@@ -114,13 +115,13 @@ describe("AgentComposer", () => {
       </AgentSurfaceContext.Provider>,
     );
 
-    const compactComposer = screen.getByTestId("agent-compact-composer");
+    const compactComposer = getByTestId("agent-compact-composer");
     const input = screen.getByRole("textbox", { name: "Ask Agent" });
     expect(compactComposer).toContainElement(input);
-    expect(compactComposer).toContainElement(screen.getByTestId("agent-context-ring"));
+    expect(compactComposer).toContainElement(getByTestId("agent-context-ring"));
     expect(screen.getByRole("listbox", { name: "Agent model" })).toBeInTheDocument();
     expect(compactComposer).not.toContainElement(
-      screen.getByRole("button", { name: "Expand Agent panel" }),
+      getButton("Expand Agent panel"),
     );
 
     fireEvent.change(input, { target: { value: "compare the active models" } });
@@ -134,7 +135,7 @@ describe("AgentComposer", () => {
     expect(context.setModel).toHaveBeenCalledWith("deepseek-chat");
     expect(onExpand).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Expand Agent panel" }));
+    clickButton("Expand Agent panel");
 
     expect(onExpand).toHaveBeenCalledTimes(1);
   });
@@ -153,9 +154,9 @@ describe("AgentComposer", () => {
       </AgentSurfaceContext.Provider>,
     );
 
-    const activity = screen.getByRole("button", { name: "View Agent activity" });
+    const activity = getButton("View Agent activity");
     expect(activity).toHaveTextContent(/working/i);
-        expect(screen.getByTestId("agent-compact-composer")).not.toContainElement(activity);
+        expect(getByTestId("agent-compact-composer")).not.toContainElement(activity);
 
     fireEvent.click(activity);
 
@@ -171,7 +172,7 @@ describe("AgentComposer", () => {
       </AgentSurfaceContext.Provider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Send to Agent" }));
+    clickButton("Send to Agent");
     expect(initialContext.sendPrompt).toHaveBeenCalledWith("summarize the active model");
     expect(onExpand).not.toHaveBeenCalled();
 
@@ -185,7 +186,7 @@ describe("AgentComposer", () => {
         <AgentComposer variant="compact" onExpand={onExpand} />
       </AgentSurfaceContext.Provider>,
     );
-    expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent(/working/i);
+    expect(getButton("View Agent activity")).toHaveTextContent(/working/i);
 
     rendered.rerender(
       <AgentSurfaceContext.Provider value={value({ prompt: "" })}>
@@ -194,22 +195,22 @@ describe("AgentComposer", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent(/processed/i);
+      expect(getButton("View Agent activity")).toHaveTextContent(/processed/i);
     });
     rendered.rerender(
       <AgentSurfaceContext.Provider value={value({ sessionStatus: "running" })}>
         <AgentComposer variant="compact" onExpand={onExpand} />
       </AgentSurfaceContext.Provider>,
     );
-    expect(screen.getByRole("button", { name: "View Agent activity" })).toHaveTextContent("time unavailable");
+    expect(getButton("View Agent activity")).toHaveTextContent("time unavailable");
     expect(onExpand).not.toHaveBeenCalled();
   });
 
   it("renders the bounded context ring and synchronized model selector", () => {
     mount(value());
 
-    expect(screen.getByTestId("agent-composer")).toBeInTheDocument();
-    expect(screen.getByTestId("agent-context-ring")).toHaveAccessibleName(
+    expect(getByTestId("agent-composer")).toBeInTheDocument();
+    expect(getByTestId("agent-context-ring")).toHaveAccessibleName(
       /29,952 tokens remaining out of 32,000/i,
     );
     expect(screen.getByRole("listbox", { name: "Agent model" })).toHaveValue(
@@ -230,9 +231,9 @@ describe("AgentComposer", () => {
         },
       }),
     }));
-    fireEvent.click(screen.getByTestId("agent-capability-trigger"));
-    expect(screen.getByTestId("agent-capability-advisory")).toHaveTextContent("Compare results");
-    expect(screen.getByTestId("agent-capability-unsupported")).toHaveTextContent("Arbitrary file operations");
+    clickByTestId("agent-capability-trigger");
+    expect(getByTestId("agent-capability-advisory")).toHaveTextContent("Compare results");
+    expect(getByTestId("agent-capability-unsupported")).toHaveTextContent("Arbitrary file operations");
   });
 
   it("turns an executable capability example into an editable prompt", () => {
@@ -254,23 +255,23 @@ describe("AgentComposer", () => {
     });
     mount(context);
 
-    fireEvent.click(screen.getByTestId("agent-capability-trigger"));
-    fireEvent.click(screen.getByTestId("agent-capability-use-graph.fork"));
+    clickByTestId("agent-capability-trigger");
+    clickByTestId("agent-capability-use-graph.fork");
 
     expect(context.setPrompt).toHaveBeenCalledWith(
       "Create a new branch from the current node.",
     );
     expect(context.sendPrompt).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("agent-capability-popover")).not.toBeInTheDocument();
+    expect(queryByTestId("agent-capability-popover")).not.toBeInTheDocument();
   });
 
   it("styles the bar with theme-token classes instead of hardcoded dark surfaces", () => {
     mount(value());
 
-    const bar = screen.getByTestId("agent-composer");
+    const bar = getByTestId("agent-composer");
     expect(bar.className).toContain("wb-agent-composer");
     // The ring and model selector live INSIDE the bar (integrated, not floating).
-    expect(bar).toContainElement(screen.getByTestId("agent-context-ring"));
+    expect(bar).toContainElement(getByTestId("agent-context-ring"));
     expect(bar).toContainElement(screen.getByRole("listbox", { name: "Agent model" }));
     // No inline hardcoded dark fallback surface left on the container.
     expect(bar.getAttribute("style") ?? "").not.toMatch(/#202124/);
@@ -298,7 +299,7 @@ describe("AgentComposer", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Thinking");
     expect(screen.getByRole("alert")).toHaveTextContent("LLM upstream is unavailable");
     expect(screen.queryByRole("button", { name: "Send to Agent" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Stop Agent" })).toBeEnabled();
+    expect(getButton("Stop Agent")).toBeEnabled();
   });
 
   it("offers an explicit stop control while a provider turn is running", () => {
@@ -308,16 +309,18 @@ describe("AgentComposer", () => {
       abortTurn,
     } as AgentSurfaceContextValue);
 
-    const stop = screen.getByRole("button", { name: "Stop Agent" });
+    const stop = getButton("Stop Agent");
     expect(stop).toBeEnabled();
+    stop.focus();
     fireEvent.click(stop);
+    expect(screen.getByRole("textbox", { name: "Ask Agent" })).toHaveFocus();
     expect(abortTurn).toHaveBeenCalledTimes(1);
   });
 
   it("renders a hollow ring whose progress arc uses a round linecap and does not resize", () => {
     mount(value());
 
-    const ring = screen.getByTestId("agent-context-ring");
+    const ring = getByTestId("agent-context-ring");
     const progress = ring.querySelector(".wb-context-ring-progress") as SVGCircleElement;
     // Hollow ring, not a filled pie: the arc is a stroked circle with no fill.
     expect(progress).toHaveAttribute("fill", "none");
@@ -331,16 +334,16 @@ describe("AgentComposer", () => {
     mount(value());
 
     // No always-on summary text beside the ring anymore.
-    expect(screen.queryByTestId("agent-context-summary")).not.toBeInTheDocument();
+    expect(queryByTestId("agent-context-summary")).not.toBeInTheDocument();
 
-    const ring = screen.getByTestId("agent-context-ring");
-    expect(screen.queryByTestId("agent-context-tooltip")).not.toBeInTheDocument();
+    const ring = getByTestId("agent-context-ring");
+    expect(queryByTestId("agent-context-tooltip")).not.toBeInTheDocument();
 
     fireEvent.mouseEnter(ring);
-    const tooltip = screen.getByTestId("agent-context-tooltip");
+    const tooltip = getByTestId("agent-context-tooltip");
     expect(tooltip).toHaveTextContent("2K / 32K");
 
     fireEvent.mouseLeave(ring);
-    expect(screen.queryByTestId("agent-context-tooltip")).not.toBeInTheDocument();
+    expect(queryByTestId("agent-context-tooltip")).not.toBeInTheDocument();
   });
 });

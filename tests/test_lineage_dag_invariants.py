@@ -1,6 +1,6 @@
 import io
 import json
-import time
+from tests.operation_request_fixtures import RunRequests
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -10,7 +10,6 @@ from workbench.projects import create_project
 
 client = TestClient(app)
 
-_TERMINAL = {"completed", "failed", "cancelled", "interrupted", "partial", "blocked"}
 
 
 def _csv() -> bytes:
@@ -18,12 +17,7 @@ def _csv() -> bytes:
     return ("y,x\n" + rows + "\n").encode()
 
 
-def _wait_terminal(project_root: Path, run_id: str) -> None:
-    for _ in range(100):
-        b = client.get(f"/runs/{run_id}", params={"project_root": str(project_root)}).json()
-        if b.get("status") in _TERMINAL:
-            return
-        time.sleep(0.1)
+_wait_terminal = RunRequests(client).wait
 
 
 def _terminal(project_root: Path) -> str:

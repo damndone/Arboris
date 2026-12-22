@@ -60,7 +60,13 @@ def test_lmm_declares_a_model_family_contract():
     assert set(contract.model_options_required_fields) >= {"subject_id", "time", "group"}
 
 
-def test_an_agent_can_compose_a_plan_that_starts_an_lmm():
+@pytest.mark.parametrize("predictors", [["week"], []])
+def test_an_agent_can_compose_a_plan_that_starts_an_lmm(predictors):
+    """Group, time and their interaction are the model's own terms, so further controls may be none.
+
+    Live explore7 cluster_rct on 99e0f8691: predictors [] was refused as missing and the structural columns
+    were refused as duplicates, so no declaration of the design was accepted.
+    """
     from workbench.agent.workflow import compile_workflow
 
     plan = [
@@ -74,7 +80,7 @@ def test_an_agent_can_compose_a_plan_that_starts_an_lmm():
                     "fit_method": "reml", "random_slope": True,
                 },
                 "branches": [
-                    {"branch_id": "b1", "outcome": "score", "predictors": ["week"]}
+                    {"branch_id": "b1", "outcome": "score", "predictors": predictors}
                 ],
             },
         }
@@ -155,6 +161,20 @@ def test_an_agent_started_lmm_meets_the_same_containment_gate_as_the_form(tmp_pa
             model_type=params["model_type"], model_options=params["model_options"],
         )
     assert excinfo.value.code == "LMM_FROZEN_CONTAINMENT_REQUIRED"
+
+
+def test_lmm_preflight_uses_the_fitting_sample_without_starting_a_fit(tmp_path):
+    from workbench.agent.plan_model_inputs import check_model_inputs
+    from workbench.agent.plan_preflight import check_direct_inputs
+    from workbench.contracts.common.errors import OperationValidationError
+
+    frame, _, _ = _repeated_measures_project(tmp_path, "lmm_roles")
+    spec = dict(model_family="linear_mixed_effects", model_options=_agent_model_params()["model_options"],
+                branches=[dict(branch_id="b1", outcome="score", predictors=[])])
+    assert check_model_inputs(frame, spec)
+    spec["model_options"]["group"] = "subject"
+    with pytest.raises(OperationValidationError, match="LMM_GROUP_NOT_BINARY"):
+        check_direct_inputs(frame, [dict(step_id="fit", operation_id="model.genesis", spec=spec)])
 
 
 def test_the_parameters_an_agent_composes_satisfy_the_lmm_options_contract():

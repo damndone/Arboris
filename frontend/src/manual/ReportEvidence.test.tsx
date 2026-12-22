@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { ReportReadingView, factValue } from "./ReportEvidence";
 import type { Draft } from "./manualApi";
@@ -47,7 +47,12 @@ it("reads a drafted report: headings, lists and values filled from the evidence"
   expect(screen.getByRole("heading", { name: "ols" })).toBeVisible();
   const [first, second] = screen.getAllByRole("listitem");
   expect(first).toHaveTextContent("x: 2,564 (p < 0.001)");
-  expect(screen.getByText("2,564")).toHaveAttribute("title", expect.stringContaining("exact value 2564.322"));
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.mouseEnter(screen.getByText("2,564"));
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Exact value 2564.322");
+  expect(screen.getByText("2,564")).toHaveAccessibleDescription(expect.stringContaining("Exact value 2564.322"));
+  fireEvent.mouseLeave(screen.getByText("2,564"));
+  expect(screen.queryByRole("tooltip")).toBeNull();
   expect(second).toHaveTextContent("gone: value unavailable");
   expect(screen.queryByText(/\[\[v:/)).toBeNull();
 });
@@ -60,4 +65,15 @@ it("a marker may name its fact by a unique prefix, never an ambiguous one", asyn
   expect(resolveFact("f_abcdef1234a", byId)).toBe(a);
   expect(resolveFact("f_abcdef12", byId)).toBeUndefined();
   expect(resolveFact("f_abc", byId)).toBeUndefined();
+});
+
+it("renders journal result tables with source-bound values and keeps surrounding prose", () => {
+  const text = ["Before", "| Term | p-value |", "| --- | ---: |", "| a\\|b | [[v:f_x]] |", "After | a sentence"].join("\n");
+  render(<ReportReadingView text={text} facts={[fact]} />);
+  expect(screen.getByRole("columnheader", { name: "p-value" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "a|b" })).toBeVisible();
+  fireEvent.focus(screen.getByRole("button", { name: "< 0.001" }));
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Exact value 0");
+  expect(screen.getByText("Before")).toBeVisible();
+  expect(screen.getByText("After | a sentence")).toBeVisible();
 });

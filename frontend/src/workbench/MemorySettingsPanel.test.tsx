@@ -15,7 +15,7 @@ import {
   updateGlobalMemorySettings,
   updateProjectMemorySetting,
 } from "../notebook/domainMemoryApi";
-import { candidateRejectedFixture, memoryReviewedFixture } from "../apiFixtures";
+import { lessonFixture, candidateRejectedFixture, memoryReviewedFixture } from "../apiFixtures";
 
 vi.mock("../notebook/domainMemoryApi", () => ({
   archiveMemoryLibraryEntries: vi.fn(),
@@ -116,14 +116,7 @@ describe("MemorySettingsPanel", () => {
   it("shows a pending project candidate and refreshes the server-owned queue after an explicit rejection", async () => {
     vi.mocked(listDomainMemoryCandidates)
       .mockResolvedValueOnce({
-        candidates: [{
-          candidate_id: "candidate-1",
-          revision: 2,
-          status: "needs_review",
-          memory_kind: "workflow_lesson",
-          compact_lesson: "Inspect the registered assumption.",
-          source_summary_refs: ["binding-1"],
-        }],
+        candidates: [lessonFixture("candidate-1", 2, "Inspect the registered assumption.")],
         memory_authority: "server_owned",
       })
       .mockResolvedValue({ candidates: [], memory_authority: "server_owned" });
@@ -141,16 +134,23 @@ describe("MemorySettingsPanel", () => {
     expect(await screen.findByText("No pending memory candidates.")).toBeInTheDocument();
   });
 
+  it("finishes a recorded approval without creating another grant", async () => {
+    vi.mocked(listDomainMemoryCandidates).mockResolvedValueOnce({
+      candidates: [lessonFixture("incomplete", 3, "Finish the existing review.", "approved")],
+      memory_authority: "server_owned",
+    }).mockResolvedValue({ candidates: [], memory_authority: "server_owned" });
+    vi.mocked(reviewDomainMemoryCandidate).mockResolvedValue(memoryReviewedFixture());
+    render(<MemorySettingsPanel projectRoot="/project-a" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Finish approval" }));
+    expect(reviewDomainMemoryCandidate).toHaveBeenCalledWith(
+      "/project-a", "incomplete", { decision: "approved", expected_revision: 3, actor_id: "local-user" },
+    );
+    expect(await screen.findByText("No pending memory candidates.")).toBeInTheDocument();
+  });
+
   it("sends an explicit approval timestamp and review schedule for a candidate", async () => {
     vi.mocked(listDomainMemoryCandidates).mockResolvedValueOnce({
-      candidates: [{
-        candidate_id: "candidate-approval",
-        revision: 3,
-        status: "needs_review",
-        memory_kind: "workflow_lesson",
-        compact_lesson: "Only an explicit review may publish this memory.",
-        source_summary_refs: ["binding-1"],
-      }],
+      candidates: [lessonFixture("candidate-approval", 3, "Only an explicit review may publish this memory.")],
       memory_authority: "server_owned",
     }).mockResolvedValue({ candidates: [], memory_authority: "server_owned" });
     vi.mocked(reviewDomainMemoryCandidate).mockResolvedValue(memoryReviewedFixture());
@@ -186,14 +186,7 @@ describe("MemorySettingsPanel", () => {
     "keeps a candidate visible and shows the fail-closed review error for %s",
     async (failureCode) => {
       vi.mocked(listDomainMemoryCandidates).mockResolvedValueOnce({
-        candidates: [{
-          candidate_id: "candidate-failure",
-          revision: 1,
-          status: "needs_review",
-          memory_kind: "workflow_lesson",
-          compact_lesson: "Keep the review decision explicit.",
-          source_summary_refs: ["binding-1"],
-        }],
+        candidates: [lessonFixture("candidate-failure", 1, "Keep the review decision explicit.")],
         memory_authority: "server_owned",
       });
       vi.mocked(reviewDomainMemoryCandidate).mockRejectedValueOnce(new Error(failureCode));
@@ -256,14 +249,7 @@ describe("MemorySettingsPanel", () => {
       memory_authority: "server_owned",
     }));
     vi.mocked(listDomainMemoryCandidates).mockImplementation(async (projectRoot) => ({
-      candidates: projectRoot === "/project-a" ? [{
-        candidate_id: "candidate-slow-review",
-        revision: 1,
-        status: "needs_review",
-        memory_kind: "workflow_lesson",
-        compact_lesson: "Do not refresh a project that is no longer open.",
-        source_summary_refs: ["binding-1"],
-      }] : [],
+      candidates: projectRoot === "/project-a" ? [lessonFixture("candidate-slow-review", 1, "Do not refresh a project that is no longer open.")] : [],
       memory_authority: "server_owned",
     }));
     vi.mocked(reviewDomainMemoryCandidate).mockReturnValueOnce(reviewResult);
@@ -305,14 +291,7 @@ describe("MemorySettingsPanel", () => {
       memory_authority: "server_owned",
     }));
     vi.mocked(listDomainMemoryCandidates).mockImplementation(async (projectRoot) => ({
-      candidates: projectRoot === "/project-a" ? [{
-        candidate_id: "candidate-failed-review",
-        revision: 1,
-        status: "needs_review",
-        memory_kind: "workflow_lesson",
-        compact_lesson: "A stale review failure must not reach the new project.",
-        source_summary_refs: ["binding-1"],
-      }] : [],
+      candidates: projectRoot === "/project-a" ? [lessonFixture("candidate-failed-review", 1, "A stale review failure must not reach the new project.")] : [],
       memory_authority: "server_owned",
     }));
     vi.mocked(reviewDomainMemoryCandidate).mockReturnValueOnce(reviewResult);
@@ -359,14 +338,7 @@ describe("MemorySettingsPanel", () => {
     }));
     vi.mocked(listDomainMemoryCandidates).mockImplementation((projectRoot) => (
       projectRoot === "/project-a" ? Promise.resolve({
-        candidates: [{
-          candidate_id: "candidate-former-project",
-          revision: 1,
-          status: "needs_review",
-          memory_kind: "workflow_lesson",
-          compact_lesson: "This candidate belongs only to project A.",
-          source_summary_refs: ["binding-1"],
-        }],
+        candidates: [lessonFixture("candidate-former-project", 1, "This candidate belongs only to project A.")],
         memory_authority: "server_owned" as const,
       }) : currentCandidates
     ));

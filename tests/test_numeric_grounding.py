@@ -192,28 +192,10 @@ def _agent(tmp_path: Path, replies: list[object]) -> tuple[AgentCore, ScriptedAd
 INSPECT = {"tool_call_id": "call-1", "tool_id": "inspect_result", "arguments": {}}
 
 
-def test_a_draft_with_a_wrong_number_is_withdrawn_and_rewritten(tmp_path: Path) -> None:
-    agent, adapter, repository, events = _agent(tmp_path, [INSPECT, "p 值为 0.099。", "p 值为 0.098。"])
-
-    reply = asyncio.run(agent.prompt("男女工资有差别吗"))
-
-    assert reply == "p 值为 0.098。"
-    assistant = [e.payload for e in repository.get_branch("s") if e.payload.get("role") == "assistant"]
-    assert assistant[-2]["stop_reason"] == "revised"
-    assert assistant[-2]["numeric_check"]["unverified"][0]["text"] == "0.099"
-    assert assistant[-1]["stop_reason"] == "stop" and "numeric_check" not in assistant[-1]
-    correction = adapter.requests[-1].messages[-1]
-    assert correction["name"] == grounding.CHECK_MESSAGE_NAME and "0.099" in correction["content"]
-    # A new user turn: DeepSeek's thinking mode refuses a second answer inside
-    # a turn that used tools unless its private reasoning is sent back.
-    assert correction["role"] == "user"
-    # Never shown as something the user said.
-    assert [e.payload["content"] for e in repository.get_branch("s") if e.payload.get("role") == "user"] == ["男女工资有差别吗"]
-    assert "numeric_check" in [event.event_type for event in events.replay("s")]
-
-
-def test_a_rewrite_that_still_fails_is_shown_with_a_warning(tmp_path: Path) -> None:
-    agent, adapter, repository, _events = _agent(tmp_path, [INSPECT, "两组差 1.100。", "两组差 1.100。"])
+def test_a_draft_with_a_wrong_number_is_shown_with_a_warning_and_not_sent_back(tmp_path: Path) -> None:
+    """User decision 2026-12-11: over 13 recorded panels the numeric check withdrew 119 drafts, 84 of them already
+    right, and changed one graded answer; the person now sees the draft with the unverified numbers marked."""
+    agent, adapter, repository, _events = _agent(tmp_path, [INSPECT, "两组差 1.100。"])
 
     reply = asyncio.run(agent.prompt("差多少"))
 
@@ -221,7 +203,9 @@ def test_a_rewrite_that_still_fails_is_shown_with_a_warning(tmp_path: Path) -> N
     assert "Workbench 数字核对" in reply and "1.100" in reply.split("\n\n")[-1]
     final = repository.get_branch("s")[-1].payload
     assert final["numeric_check"]["unverified"][0]["text"] == "1.100"
-    assert len(adapter.requests) == 3  # one inspection, one draft, one rewrite: never a loop
+    assert len(adapter.requests) == 2
+    assert not any(e.payload.get("stop_reason") == "revised" for e in repository.get_branch("s"))
+    assert [e.payload["content"] for e in repository.get_branch("s") if e.payload.get("role") == "user"] == ["差多少"]
 
 
 def test_a_correct_reply_is_not_touched(tmp_path: Path) -> None:
@@ -326,3 +310,167 @@ def test_a_number_beside_punctuation_is_still_evidence():
     evidence = grounding.evidence_from_messages(messages)
     assert evidence.supports(grounding.Decimal("2760")) and evidence.supports(grounding.Decimal("0.25"))
     assert not grounding.check("The total is 2760 dollars.", messages)
+
+
+@pytest.mark.parametrize("reply", ["95% CI: 16.1%–18.3%", "95% CI: 16.1% – 18.3%", "区间 16.1%-18.3%",
+                                   "CI 0.1607–0.1834", "CI 0.1607 – 0.1834"])
+def test_a_dash_after_a_number_is_a_range_not_a_minus_sign(reply: str) -> None:
+    evidence = _tool({"estimate": 0.1721, "lower": 0.16066, "upper": 0.18343})
+    assert grounding.check(reply, [evidence]) == ()
+
+
+def test_a_dash_that_opens_a_number_is_still_its_sign() -> None:
+    evidence = _tool({"lower": 0.16066, "upper": 0.18343})
+    assert [f.text for f in grounding.check("区间 [−0.1607, 0.1834]", [evidence])] == ["−0.1607"]
+    assert [f.text for f in grounding.check("差为 -0.1834。", [evidence])] == ["-0.1834"]
+
+
+def test_a_dropped_minus_sign_is_named_in_the_warning() -> None:
+    """collinear.open.1 (2026-12-07): -3.709 was written as 3.71."""
+
+    evidence = _tool({"price": -3.7091644783360636, "price_with_tax": -3.636238798910445})
+    (finding,) = grounding.check("价格系数为 3.71。", [evidence])
+    assert "the result is negative, so write it with its minus sign" in grounding.unverified_note([finding], "en")
+
+
+def _published_result(operation, kind, result):
+    ref = {"artifact_id": "a", "operation_record_id": "rec", "sha256": "f" * 64}
+    step = {"operation_id": operation, "status": "completed", "artifacts": [
+        {"artifact_type": kind, "artifact_id": "a", "evidence_ref": ref, "result": result}]}
+    return {"role": "system", "name": "workbench_operation_result", "content": [step]}
+
+
+def test_threshold_is_not_an_observed_p_value():
+    assert not grounding.check("Below the conventional 0.05 significance level.", [RESULT])
+    assert grounding.check("The p-value was 0.05.", [RESULT])
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+def test_support_explicit_frequency_math_only_from_one_complete_table(grouped):
+    def group(counts):
+        return {"filtered_row_count": sum(counts),
+                "variables": {"area": {"truncated": False, "missing": 0}},
+                "frequencies": [{"variable": "area", "value": str(i), "count": n} for i, n in enumerate(counts)]}
+    table = {"operation": "tabulate", "filtered_row_count": 2000}
+    if grouped:
+        table["groups"] = [dict(group((320, 702)), value="a"), dict(group((520, 458)), value="b")]
+    else:
+        table.update(group((320, 702, 520, 458)))
+    receipt = _published_result("statistical.explore", "statistical_exploration", table)
+    reply = "(320 + 702) / 2,000 = 1,022 / 2,000 = 0.511 ≈ 0.51"
+    assert not grounding.check(reply, [receipt])
+    assert not grounding.check("320 / 2,000 = 0.16\nAnswer: 0.16", [receipt])
+    assert not grounding.check("320 / 2,000 = 0.16\n0.16", [receipt])
+    for wrong in ("320 / 2,000 = 0.17", "(320 + 320) / 2,000 = 0.32",
+                  "320 / 1000 = 0.32", reply + "\nUnrelated p = 0.511"):
+        assert grounding.check(wrong, [receipt])
+    assert grounding.check(reply, [receipt, {"role": "user", "content": "new topic"}])
+    receipt["content"][0]["status"] = "failed"
+    assert grounding.check(reply, [receipt])
+
+
+def test_paired_interval_requires_named_reverse_order_and_both_exchanged_bounds():
+    row = {"difference": "score_before minus score_after", "means": {"score_before": 7.1, "score_after": 8.33},
+           "effect_size": {"effect_size_name": "mean_paired_difference", "value": -1.23},
+           "confidence_interval": {"estimate": -1.23, "lower": -1.65, "upper": -0.81, "level": 0.95,
+                                   "of": "mean paired difference (first minus second)"}}
+    receipt = _published_result("test.evidence", "workflow_capability_result", {"results": [row]})
+    text = "Paired mean difference (after − before): +1.23\n95% CI: [+0.81, +1.65]"
+    assert not grounding.check(text, [receipt])
+    for wrong in (text.replace("after − before", "before − after"), text.replace("+1.65", "+1.66"),
+                  text.replace("95%", "90%"), text + "\nAnother coefficient: +1.23"):
+        assert grounding.check(wrong, [receipt])
+
+
+def test_paired_reversal_in_prose_requires_both_orders_and_a_matching_confidence_level():
+    row = {"difference": "cost_early minus cost_late", "means": {"cost_early": 7.1, "cost_late": 8.33},
+           "effect_size": {"effect_size_name": "mean_paired_difference", "value": -1.23},
+           "confidence_interval": {"estimate": -1.23, "lower": -1.65, "upper": -0.81, "level": 0.95,
+                                   "of": "mean paired difference (first minus second)"}}
+    receipt = _published_result("test.evidence", "workflow_capability_result", {"results": [row]})
+    text = ("Paired means (cost_early − cost_late) were −1.23, with a 95% CI of [−1.65, −0.81]. "
+            "Equivalently, a late-minus-early CI of [0.81, 1.65] excludes zero.")
+    assert not grounding.check(text, [receipt])
+    for wrong in (text.replace("late-minus-early", "early-minus-late"), text.replace("1.65]", "1.66]"),
+                  text.replace("95%", "90%"), text.replace("0.81, 1.65", "1.65, 0.81"),
+                  text.replace("cost_early", "risk_early"), text + " Another effect: 0.81."):
+        assert grounding.check(wrong, [receipt]), "Only verify the interval attached to the same paired difference"
+
+
+def test_verify_separate_sum_fraction_and_rounding_with_one_complete_table():
+    counts = (720, 555, 725)
+    table = {"operation": "tabulate", "filtered_row_count": sum(counts),
+             "variables": {"area": {"truncated": False, "missing": 0}},
+             "frequencies": [{"variable": "area", "value": str(i), "count": n} for i, n in enumerate(counts)]}
+    receipt = _published_result("statistical.explore", "statistical_exploration", table)
+    reply = ("720 + 555 = 1,275 visits\n\nProbability = 1,275 / 2,000 = 0.6375 (= 63.75% exactly).\n\n"
+             "Rounded to the nearest hundredth: 0.64\n\nFINAL ANSWER: 0.64")
+    assert not grounding.check(reply, [receipt])
+    expanded = reply.replace(" (= 63.75% exactly)", "").replace("0.64\n", "0.64 (about 64%; exact 63.75%)\n")
+    assert not grounding.check(expanded, [receipt])
+    for wrong in (expanded.replace("63.75%", "63.8%"), expanded.replace("64%", "63%"),
+                  expanded.replace("exact", "tax"), reply.replace("720 + 555", "720 + 720"), reply.replace("1,275", "1,274"),
+                  reply.replace("63.75%", "63.76%"), reply.replace("0.64", "0.63"),
+                  reply.replace("2,000", "2,500"), reply + "\nUnrelated coefficient = 0.64",
+                  "Different estimate: 0.64\n" + reply):
+        assert grounding.check(wrong, [receipt])
+    table["variables"]["area"]["truncated"] = True
+    assert grounding.check(reply, [receipt])
+
+
+def test_verify_partitions_without_counting_a_repeated_group_key_as_an_observation():
+    def group(key, left, right):
+        n = left + right
+        return {"value": key, "filtered_row_count": n,
+                "region": {"distinct": 1, "truncated": False, "missing": 0},
+                "result": {"distinct": 2, "truncated": False, "missing": 0},
+                "frequencies": [
+                    {"variable": "region", "value": key, "count": n},
+                    {"variable": "result", "value": "left", "count": left},
+                    {"variable": "result", "value": "right", "count": right}]}
+    table = {"operation": "tabulate", "group_by": "region", "filtered_row_count": 2000,
+             "groups": [group("a", 702, 320), group("b", 520, 458)]}
+    receipt = _published_result("statistical.explore", "statistical_exploration", table)
+    text = "Probability = 702 / 2,000 = **0.351**\n\nRounded: **0.351**\n\nFINAL ANSWER: 0.351"
+    assert not grounding.check(text, [receipt])
+    assert grounding.check("(1022 + 702) / 2,000 = 0.862", [receipt])
+    for patch in ({"count": 1000}, {"value": "b"}, {"variable": "other"}):
+        table["groups"][0]["frequencies"][0] = {"variable": "region", "value": "a", "count": 1022, **patch}
+        assert grounding.check(text, [receipt])
+
+
+def test_scale_is_part_of_the_claim_and_arithmetic_cannot_create_percentage_operands():
+    evidence = _tool({"rate": 0.03691})
+    assert not grounding.check("Rate = 3.691%.", [evidence])
+    assert grounding.check("Estimate = 3.691.", [evidence])
+    calc = _tool(grounding.calculate([{"expression": "3.691 + 2"}]), name="calculate")
+    assert grounding.check("Result = 5.691.", [evidence, calc])
+
+
+def test_derived_rates_need_the_same_verified_calculation_and_supplied_counts():
+    user = {"role": "user", "content": "Group A had 13 of 43 and group B had 23 of 76."}
+    calc = _tool(grounding.calculate([{"expression": "(13/43) - (23/76)"}]), name="calculate")
+    assert not grounding.check("13 / 43 = 0.30233 and 23 / 76 = 30.263%.", [user, calc])
+    assert grounding.check("13 / 43 = 0.30233.", [calc])
+    assert grounding.check("13 / 76 = 0.30233.", [user, calc])
+    assert grounding.check("Coefficient = 0.30233.", [user, calc])
+    later = {"role": "user", "content": "There were 43 sessions."}
+    assert grounding.check("13 / 43 = 0.30233.", [user, later, calc])
+    assert grounding.check("13 / 43 = 0.30233.", [user, calc, later])
+    altered = json.loads(calc["content"])["output"]
+    altered["results"][0]["value"] = "8.74"
+    assert grounding.check("13 / 43 = 0.30233.", [user, _tool(altered, name="calculate")])
+
+
+def test_verified_table_share_and_percent_are_bound_to_one_cell_and_population():
+    table = {"operation": "tabulate", "filtered_row_count": 400,
+             "variables": {"zone": {"truncated": False, "missing": 0}},
+             "frequencies": [{"variable": "zone", "value": str(i), "count": n}
+                             for i, n in enumerate((25, 375))]}
+    msg = _published_result("statistical.explore", "statistical_exploration", table)
+    reply = "25 / 400 = **0.0625** (i.e., 6.25%)"
+    assert not grounding.check(reply, [msg])
+    assert grounding.check(reply.replace("6.25%", "6.26%"), [msg])
+    assert grounding.check(reply.replace("400", "360"), [msg])
+    table["frequency_weight"] = "people"
+    assert grounding.check(reply, [msg])

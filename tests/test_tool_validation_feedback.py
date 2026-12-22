@@ -7,14 +7,13 @@ because the reason never came back.
 
 from __future__ import annotations
 
-import asyncio
 import json
 
+from tests.operation_request_fixtures import execute_tool, tool_definition
 from workbench.agent.operations import OperationRegistry
 from workbench.agent.tools import (
     MAX_VALIDATION_ERRORS,
     MAX_VALIDATION_MESSAGE_CHARS,
-    ToolDefinition,
     ToolRegistry,
     validation_details,
 )
@@ -26,13 +25,7 @@ def _registry(schema: dict) -> ToolRegistry:
 
     registry = ToolRegistry()
     registry.register(
-        ToolDefinition(
-            tool_id="t",
-            version="v1",
-            input_schema=schema,
-            side_effect="none",
-            handler=handler,
-        )
+        tool_definition("t", "none", schema, handler)
     )
     return registry
 
@@ -168,18 +161,17 @@ def test_feedback_is_bounded_in_count_and_size() -> None:
     assert details[0]["message"].endswith("… [truncated]")
 
     many = {"type": "object", "required": [f"f{i}" for i in range(12)]}
-    assert len(validation_details(many, {})) == MAX_VALIDATION_ERRORS
+    [missing] = validation_details(many, {})
+    assert missing["missing_fields"] == [f"f{i}" for i in range(12)]
+    wide = {"type": "object", "properties": {f"f{i}": {"type": "integer"} for i in range(12)}}
+    assert len(validation_details(wide, {f"f{i}": "x" for i in range(12)})) == MAX_VALIDATION_ERRORS
 
 
 def test_the_details_reach_the_model_in_the_tool_payload() -> None:
     registry = _registry(_PLAIN_SCHEMA)
 
-    result = asyncio.run(
-        registry.execute(
-            {"tool_id": "t", "tool_call_id": "c1", "arguments": {"owner_run_id": 5}},
-            session_id="s1",
-        )
-    )
+    result = execute_tool(registry, {"tool_id": "t", "tool_call_id": "c1", "arguments": {"owner_run_id": 5}},
+        session_id="s1")
 
     assert result.ok is False
     # The stable code stays — existing consumers key on it.
@@ -193,16 +185,11 @@ def test_the_details_reach_the_model_in_the_tool_payload() -> None:
 def test_a_successful_call_keeps_its_existing_payload_shape() -> None:
     registry = _registry(_PLAIN_SCHEMA)
 
-    result = asyncio.run(
-        registry.execute(
-            {
-                "tool_id": "t",
-                "tool_call_id": "c1",
-                "arguments": {"owner_run_id": "r", "op_node_id": "n"},
-            },
-            session_id="s1",
-        )
-    )
+    result = execute_tool(registry, {
+        "tool_id": "t",
+        "tool_call_id": "c1",
+        "arguments": {"owner_run_id": "r", "op_node_id": "n"},
+    }, session_id="s1")
 
     assert result.ok is True
     assert result.to_payload() == {"ok": True, "output": {"ok": True}, "error": None}
@@ -216,18 +203,10 @@ def test_a_handler_failure_carries_no_validation_details() -> None:
 
     registry = ToolRegistry()
     registry.register(
-        ToolDefinition(
-            tool_id="t",
-            version="v1",
-            input_schema={"type": "object"},
-            side_effect="none",
-            handler=handler,
-        )
+        tool_definition("t", "none", {"type": "object"}, handler)
     )
 
-    result = asyncio.run(
-        registry.execute({"tool_id": "t", "tool_call_id": "c", "arguments": {}}, session_id="s")
-    )
+    result = execute_tool(registry, {"tool_id": "t", "tool_call_id": "c", "arguments": {}}, session_id="s")
 
     assert result.ok is False
     assert result.error == "RuntimeError"

@@ -1,8 +1,24 @@
-// v1.9.0 — views that are not on screen when a project opens load on first
-// use, so opening a project parses the graph and home only. Each lazy view
-// keeps its own export name; the fallback is announced and holds the space.
+import { Component, lazy, Suspense, type ReactNode } from "react";
+import type { LlmProviderManagerProps } from "../llm/LlmProviderManager";
 
-import { lazy, Suspense, type ReactNode } from "react";
+const Settings = lazy(() => import("../llm/LlmProviderManager").then(m => ({ default: m.LlmProviderManager })));
+
+export function LlmProviderManager(props: LlmProviderManagerProps) {
+  return <LazyView><Settings {...props} /></LazyView>;
+}
+
+export class OptionalAgent extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) return <span role="status">Agent unavailable</span>;
+    return <Suspense fallback={null}>{this.props.children}</Suspense>;
+  }
+}
 
 export const DataView = lazy(() => import("../dataView/DataView").then((m) => ({ default: m.DataView })));
 export const TableView = lazy(() => import("./views/TableView").then((m) => ({ default: m.TableView })));

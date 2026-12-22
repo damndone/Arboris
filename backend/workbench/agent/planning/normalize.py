@@ -10,17 +10,13 @@ from ..context_compiler import (
     NotebookPlanningContextV1,
     freshness_dependency_fingerprint,
 )
-from ..notebook.evidence import DataEvidencePackV1, INSPECTIONS, InspectionRequest
-from ..notebook.proposal import TypedProposal
-from ..notebook.store import ProjectionSource, dataset_workflow_source_pin
+from ...notebook.evidence import COMPARISON_INSPECTIONS, DataEvidencePackV1, INSPECTION_IDS, InspectionRequest
+from ...notebook.proposal import TypedProposal
+from ...lineage.workflow_source import workflow_source_pin
 from ..workflow_contracts import workflow_step_vocabulary
 
 from .types import NotebookPlanningContractError, AgentOptionSubmission, PlanningRefusal
 from .provider_contract import NOTEBOOK_TOOLS
-
-_BASELINE_INSPECTION_IDS = frozenset(
-    {"profile.v1", "quality.v1", "time_index.v1", "sample.v1"}
-)
 
 
 def _interaction_mode(context: NotebookPlanningContextV1) -> str:
@@ -35,7 +31,7 @@ def _interaction_mode(context: NotebookPlanningContextV1) -> str:
 def _has_complete_baseline_evidence(evidence: DataEvidencePackV1) -> bool:
     """Whether the server-prepared source evidence is sufficient for submission."""
 
-    return _BASELINE_INSPECTION_IDS.issubset(
+    return COMPARISON_INSPECTIONS.issubset(
         {
             record.inspection_id
             for record in evidence.records
@@ -195,7 +191,7 @@ def _inspection_requests(value: Any) -> tuple[InspectionRequest, ...]:
         if set(item) - allowed or not {"inspection_id", "target_ref", "arguments"}.issubset(item):
             raise NotebookPlanningContractError("inspection request fields are invalid")
         inspection_id = _strict_string(item["inspection_id"], "inspection_id")
-        if inspection_id not in INSPECTIONS and inspection_id != "forecast_rolling_origin.v1":
+        if inspection_id not in INSPECTION_IDS:
             raise NotebookPlanningContractError(f"unknown inspection id: {inspection_id}")
         target_ref = _strict_string(item["target_ref"], "inspection target_ref")
         arguments = dict(_strict_mapping(item["arguments"], "inspection arguments"))
@@ -242,11 +238,6 @@ def _submission(value: Any) -> AgentOptionSubmission:
     except NotebookPlanningContractError:
         raise
     except (KeyError, TypeError, ValueError) as error:
-        # Provider-owned nested packets use the shared contract constructors,
-        # which intentionally raise their own ValueError subclasses. Normalize
-        # those failures at this boundary so the bounded correction loop can
-        # reject the call without leaking a raw parser exception or persisting a
-        # partially parsed option.
         raise NotebookPlanningContractError(
             "option submission typed fields are invalid"
         ) from error
@@ -285,15 +276,7 @@ def _canonicalize_provider_option_batch(
     raw_options = value.get("options")
     if not isinstance(raw_options, list):
         return value
-    completed_refs = [
-        {
-            "evidence_id": record.evidence_id,
-            "result_hash": record.result_hash,
-            "source_refs": list(record.source_refs),
-        }
-        for record in evidence.records
-        if record.status == "completed"
-    ]
+    completed_refs = evidence.completed_refs()
     normalized: list[Any] = []
     for index, raw in enumerate(raw_options, start=1):
         if not isinstance(raw, Mapping):
@@ -380,15 +363,7 @@ def _evidence_citation_policy(
     evidence: DataEvidencePackV1,
 ) -> dict[str, list[dict[str, Any]]]:
     return {
-        "completed_evidence_refs": [
-            {
-                "evidence_id": record.evidence_id,
-                "result_hash": record.result_hash,
-                "source_refs": list(record.source_refs),
-            }
-            for record in evidence.records
-            if record.status == "completed"
-        ],
+        "completed_evidence_refs": evidence.completed_refs(),
         "non_citable_evidence": [
             {
                 "evidence_id": record.evidence_id,
@@ -417,14 +392,6 @@ def _append_evidence_pack(
 
     if current.records and incoming.source_id and current.source_id != incoming.source_id:
         raise NotebookPlanningContractError("inspection evidence changed source")
-    # A bounded correction may repeat the same inspection with a corrected
-    # target (for example ``dataset:active`` -> ``run:active``).  The
-    # failed record is useful in the trace, but it must not remain in the
-    # planner's final evidence view beside the successful replacement:
-    # RecommendationValidator treats any failed record as incomplete and
-    # would therefore suppress an otherwise evidence-backed recommendation.
-    # Keep the latest record per inspection id in the planning view while
-    # the individual immutable packs and trace retain the full history.
     records_by_id: dict[str, Any] = {record.evidence_id: record for record in current.records}
     records_by_inspection: dict[str, Any] = {
         record.inspection_id: record for record in current.records
@@ -447,16 +414,13 @@ def _append_evidence_pack(
 
 
 def _execution_pins(context: NotebookPlanningContextV1) -> dict[str, Any]:
-    model_context_fingerprints = {
-        str(item["node_id"]): str(item["context_fingerprint"])
-        for item in context.bounded_lineage
-        if item.get("kind") == "model" and item.get("context_fingerprint")
-    }
+    model_context_fingerprints = {}
     rerun_target_pins: list[dict[str, Any]] = []
     for item in context.bounded_lineage:
         if item.get("kind") != "model" or not item.get("context_fingerprint"):
             continue
-        node_id = item.get("node_id")
+        node_id = item["node_id"]
+        model_context_fingerprints[str(node_id)] = str(item["context_fingerprint"])
         node_hash = item.get("node_hash")
         forest_node_key = item.get("forest_node_key")
         if not all(isinstance(value, str) and value for value in (node_id, node_hash, forest_node_key)):
@@ -483,10 +447,6 @@ def _execution_pins(context: NotebookPlanningContextV1) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "rerun_preconditions": {
             "context_version": "node-operation-context/v1",
-            # The materializer and node-write validator consume this exact
-            # top-level pin. Keep the per-node map as an explanatory
-            # projection, but never make it a substitute for the registry's
-            # required scalar fingerprint.
             "context_fingerprint": first_context_fingerprint,
             "active_head_run_id": context.active_head_run_id,
             "owner_resolution": "single_candidate",
@@ -499,47 +459,8 @@ def _execution_pins(context: NotebookPlanningContextV1) -> dict[str, Any]:
             "owner_resolution": "single_candidate",
         },
     }
-    # A composed workflow begins at the immutable raw-stage artifact, not
-    # at a fitted model.  It is published only when the compiler has a
-    # complete server-owned source identity; a model must never guess an
-    # artifact path or substitute a model node as the source table.
-    raw_sources = [
-        item
-        for item in context.bounded_lineage
-        if item.get("kind") == "dataset_stage"
-        and item.get("stage") == "source"
-        and all(
-            isinstance(item.get(field), str) and item[field]
-            for field in ("node_id", "workflow_artifact_id", "context_fingerprint")
-        )
-    ]
-    if context.active_head_run_id and len(raw_sources) == 1:
-        source = raw_sources[0]
-        payload["workflow_source"] = {
-            "target": {
-                "run_id": context.active_head_run_id,
-                "node_ref": source["node_id"],
-                "artifact_id": source["workflow_artifact_id"],
-            },
-            "preconditions": {
-                "context_version": "node-operation-context/v1",
-                "context_fingerprint": source["context_fingerprint"],
-                "active_head_run_id": context.active_head_run_id,
-                "owner_resolution": "single_candidate",
-            },
-        }
-    elif isinstance(context.projection_source, Mapping):
-        # A fresh dataset Notebook deliberately has no active result head.
-        # It may still have a server-resolved raw source inherited from the
-        # Run the user chose in the UI.  Decode the strict persisted shape
-        # rather than trusting an ad-hoc context field from an Agent.
-        try:
-            source = ProjectionSource.from_dict(context.projection_source)
-            dataset_pin = dataset_workflow_source_pin(source)
-        except (TypeError, ValueError):
-            dataset_pin = None
-        if dataset_pin is not None:
-            payload["workflow_source"] = dataset_pin
+    if source := workflow_source_pin(context):
+        payload["workflow_source"] = source
     return payload
 
 
@@ -596,67 +517,26 @@ def _typed_operation_contracts(
     return contracts
 
 
-def _canonicalize_server_owned_pins(
-    context: NotebookPlanningContextV1,
-    submission: AgentOptionSubmission,
-) -> AgentOptionSubmission:
-    """Replace provider-guessed source pins with the current server pins.
-
-    A Notebook is already bound to one dataset (or one active run).  The
-    provider therefore does not get to choose a different upload by
-    spelling a different hash, nor does it get to reconstruct the context
-    preconditions from prose.  Those fields are envelope data owned by the
-    server.  Canonicalizing them once here removes a whole class of
-    correction turns while preserving the fail-closed validation of all
-    user/model fields.
-    """
-
-    proposal = submission.proposal
+def _canonicalize_server_owned_pins(context, submission, pins=None):
+    """Only a dataset projection owns a unique upload by construction."""
     source = context.projection_source
-    if not isinstance(source, Mapping):
+    if not isinstance(source, Mapping) or source.get("kind") != "dataset":
         return submission
-
-    expected_target: Mapping[str, Any] | None = None
-    expected_preconditions: Mapping[str, Any] | None = None
-    operation_id = proposal.operation_id
-
-    if source.get("kind") == "dataset":
-        upload_sha256 = source.get("upload_sha256")
-        if not isinstance(upload_sha256, str) or not upload_sha256:
-            return submission
-        if operation_id in {"model.genesis", "model.custom"}:
-            # Both native Genesis and an experimental custom capability are
-            # dataset-rooted when the Notebook projection is a dataset. The
-            # upload pin is server-owned in both cases; requiring the
-            # provider to spell it first made custom proposals fail one
-            # correction turn before this canonicalizer could help.
-            expected_target = {"dataset_source_id": upload_sha256}
-            expected_preconditions = _execution_pins(context)[
-                "genesis_preconditions"
-            ]
-        elif operation_id == "operation.multi_step":
-            workflow_source = _execution_pins(context).get(
-                "workflow_source"
-            )
-            if isinstance(workflow_source, Mapping):
-                expected_target = workflow_source["target"]
-                expected_preconditions = workflow_source["preconditions"]
-
-    if expected_target is None or expected_preconditions is None:
+    digest = source.get("upload_sha256")
+    if not isinstance(digest, str) or not digest:
         return submission
-    if (
-        proposal.target == dict(expected_target)
-        and proposal.preconditions == dict(expected_preconditions)
-    ):
+    pins = _execution_pins(context) if pins is None else pins
+    proposal = submission.proposal
+    if proposal.operation_id in {"model.genesis", "model.custom"}:
+        target = {"dataset_source_id": digest}
+        preconditions = pins["genesis_preconditions"]
+    elif proposal.operation_id == "operation.multi_step" and (workflow := pins.get("workflow_source")):
+        target, preconditions = workflow["target"], workflow["preconditions"]
+    else:
         return submission
-    return replace(
-        submission,
-        proposal=replace(
-            proposal,
-            target=dict(expected_target),
-            preconditions=dict(expected_preconditions),
-        ),
-    )
+    if proposal.target == target and proposal.preconditions == preconditions:
+        return submission
+    return replace(submission, proposal=replace(proposal, target=dict(target), preconditions=dict(preconditions)))
 
 
 def _canonicalize_provider_capability_id(
@@ -743,8 +623,6 @@ def _hoist_shared_family_fields(step: Any) -> Any:
                 return step
             continue
         first = values[0]
-        # Only identical strings or lists of strings are candidates. The
-        # registry still checks field types, source columns and model roles.
         if not isinstance(first, str) and not (
             isinstance(first, list) and all(isinstance(item, str) for item in first)
         ):
@@ -771,61 +649,25 @@ def _strip_unsupported_model_options(
     submission: AgentOptionSubmission,
     catalog: Mapping[str, Mapping[str, Any]],
 ) -> AgentOptionSubmission:
-    """Apply an explicit server policy that a family has no option envelope.
-
-    The provider-facing catalog is advisory input to an untrusted model. A
-    model can still copy an OLS ``model_options`` object into a family that
-    explicitly publishes ``supported: false``. Removing that envelope at
-    the typed-planning boundary is safe canonicalization: the selected
-    family has declared that it cannot consume those fields, and retaining
-    them would only force a bounded retry (or fail after the user waits).
-    Families with no explicit policy are left unchanged so a missing
-    catalog entry never silently weakens a newly registered contract.
-    """
-
+    """Strip unrelated option envelopes only where the declaration excludes those controls."""
     if submission.proposal.operation_id != "model.genesis":
         return submission
-    declaration = catalog.get(submission.capability_id)
-    policy = declaration.get("notebook_model_options_policy") if declaration else None
-    model_params = submission.proposal.changes.get("model_params")
-    model_type = model_params.get("model_type") if isinstance(model_params, Mapping) else None
-    # The capability id is an admission label; the nested model_type owns
-    # the actual option contract.  Providers occasionally keep the former
-    # label from an earlier candidate while changing the latter.  Resolve
-    # the policy by the actual family as well, so an OLS covariance cannot
-    # leak into logit/GLM/DID merely because the wrapper label was stale.
-    if isinstance(model_type, str):
-        model_declaration = catalog.get(model_type)
-        model_policy = (
-            model_declaration.get("notebook_model_options_policy")
-            if model_declaration
-            else None
-        )
-        if isinstance(model_policy, Mapping):
-            policy = model_policy
+    changes = submission.proposal.changes
+    params = changes.get("model_params")
+    model_type = params.get("model_type") if isinstance(params, Mapping) else None
+    declaration = catalog.get(model_type) if isinstance(model_type, str) else None
+    policy = (declaration or {}).get("notebook_model_options_policy")
+    if not isinstance(policy, Mapping):
+        policy = (catalog.get(submission.capability_id) or {}).get("notebook_model_options_policy")
     if not isinstance(policy, Mapping) or policy.get("supported") is not False:
         return submission
-
-    changes = dict(submission.proposal.changes)
-    changed = False
-    if "model_options" in changes:
-        changes.pop("model_options", None)
-        changed = True
-    model_params = changes.get("model_params")
-    if isinstance(model_params, Mapping) and "model_options" in model_params:
-        normalized_params = dict(model_params)
-        normalized_params.pop("model_options", None)
-        changes["model_params"] = normalized_params
-        changed = True
-    model_params = changes.get("model_params")
-    if isinstance(model_params, Mapping) and "covariance" in model_params:
-        normalized_params = dict(model_params)
-        normalized_params.pop("covariance", None)
-        changes["model_params"] = normalized_params
-        changed = True
-    if not changed:
+    forbidden = policy.get("forbidden_fields", ("covariance", "model_options"))
+    if "covariance" not in forbidden or "model_options" not in forbidden:
         return submission
-    return replace(
-        submission,
-        proposal=replace(submission.proposal, changes=changes),
-    )
+    normalized = dict(changes)
+    normalized.pop("model_options", None)
+    if isinstance(params, Mapping):
+        normalized["model_params"] = {k: v for k, v in params.items() if k not in ("covariance", "model_options")}
+    if normalized == changes:
+        return submission
+    return replace(submission, proposal=replace(submission.proposal, changes=normalized))

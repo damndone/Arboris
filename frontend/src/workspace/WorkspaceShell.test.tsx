@@ -1,6 +1,7 @@
+import { getButton, clickButton, clickByTestId, getByTestId, queryByTestId } from "../fixtures/testControls";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { WorkspaceShell, type LayoutControls } from "./WorkspaceShell";
 import type { ViewMode } from "../workbench/state/urlSchema";
 
@@ -22,6 +23,9 @@ function Topbar({ controls }: { controls: LayoutControls }) {
       <button type="button" aria-pressed={controls.layout === "lineage"} onClick={() => controls.setLayout("lineage")}>
         Lineage first
       </button>
+      {controls.mapFoldable && <button type="button" onClick={controls.toggleMap}>
+        {controls.mapHidden ? "Show the map" : "Hide the map"}
+      </button>}
     </div>
   );
 }
@@ -41,7 +45,7 @@ function renderShell(view: ViewMode = "graph", projectRoot = "/p") {
   );
 }
 
-const shell = () => screen.getByTestId("workspace-shell");
+const shell = () => getByTestId("workspace-shell");
 
 // jsdom has no PointerEvent; a MouseEvent with a pointer id carries the gesture.
 if (typeof window.PointerEvent === "undefined") {
@@ -58,24 +62,61 @@ if (typeof window.PointerEvent === "undefined") {
 describe("WorkspaceShell", () => {
   beforeEach(() => localStorage.clear());
 
+  test("switching on optional chat preserves the manual workspace", () => {
+    const show = (online: boolean) => <WorkspaceShell projectRoot="/p" view="graph" topbar={() => null}
+      stageOpen map={() => null} stage={<Counter testId="manual" />} agent={online ? <Counter testId="chat" /> : null} bottom={null} />;
+    const page = render(show(false));
+    expect(screen.queryByRole("complementary", { name: "Agent" })).toBeNull();
+    fireEvent.keyDown(window, { key: ".", metaKey: true });
+    expect(screen.queryByRole("button", { name: "Show the Agent" })).toBeNull();
+    const manual = getByTestId("manual");
+    fireEvent.click(manual);
+    page.rerender(show(true));
+    expect(getByTestId("manual")).toBe(manual);
+    expect(manual).toHaveTextContent("1");
+    expect(getByTestId("chat")).toBeVisible();
+    page.rerender(show(false));
+    expect(getByTestId("manual")).toBe(manual);
+    expect(queryByTestId("chat")).toBeNull();
+  });
+
+  test("keeps the same Agent panel across project home and document views", () => {
+    const show = (view: ViewMode) => <WorkspaceShell projectRoot="/p" view={view} topbar={() => null}
+      stageOpen map={() => null} stage={<Counter testId="manual" />} agent={<Counter testId="chat" />} bottom={null} />;
+    const page = render(show("graph"));
+    const chat = getByTestId("chat");
+    fireEvent.click(chat);
+    for (const view of ["home", "data", "table", "report", "plans", "graph"] as const) {
+      page.rerender(show(view));
+      expect(getByTestId("chat")).toBe(chat);
+      expect(chat).toBeVisible();
+      expect(chat).toHaveTextContent("1");
+      if (view === "home") {
+        expect(screen.getByRole("main", { name: "Project home" })).toBeVisible();
+        expect(screen.queryByRole("navigation", { name: "Map" })).toBeNull();
+        expect(screen.queryByRole("region", { name: "Bottom panel" })).toBeNull();
+      }
+    }
+  });
+
   test("lays out the five regions as landmarks", () => {
     renderShell();
     expect(screen.getByRole("banner")).toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "Map" })).toContainElement(screen.getByTestId("map-state"));
-    expect(screen.getByRole("main", { name: "Stage" })).toContainElement(screen.getByTestId("stage-state"));
-    expect(screen.getByRole("complementary", { name: "Agent" })).toContainElement(screen.getByTestId("agent-state"));
+    expect(screen.getByRole("navigation", { name: "Map" })).toContainElement(getByTestId("map-state"));
+    expect(screen.getByRole("main", { name: "Stage" })).toContainElement(getByTestId("stage-state"));
+    expect(screen.getByRole("complementary", { name: "Agent" })).toContainElement(getByTestId("agent-state"));
     expect(screen.getByRole("region", { name: "Bottom panel" })).toHaveTextContent("bottom");
     expect(shell()).toHaveAttribute("data-layout", "results");
   });
 
   test("switching layouts keeps every region mounted and remembers the choice per project", () => {
     renderShell();
-    fireEvent.click(screen.getByTestId("map-state"));
-    fireEvent.click(screen.getByTestId("agent-state"));
-    fireEvent.click(screen.getByRole("button", { name: "Lineage first" }));
+    clickByTestId("map-state");
+    clickByTestId("agent-state");
+    clickButton("Lineage first");
     expect(shell()).toHaveAttribute("data-layout", "lineage");
-    expect(screen.getByTestId("map-state")).toHaveTextContent("1");
-    expect(screen.getByTestId("agent-state")).toHaveTextContent("1");
+    expect(getByTestId("map-state")).toHaveTextContent("1");
+    expect(getByTestId("agent-state")).toHaveTextContent("1");
     expect(localStorage.getItem("workbench:layout:/p")).toBe("lineage");
   });
 
@@ -92,36 +133,36 @@ describe("WorkspaceShell", () => {
 
   test("⌘. folds the Agent into a floating bubble without losing its state", () => {
     renderShell();
-    fireEvent.click(screen.getByTestId("agent-state"));
+    clickByTestId("agent-state");
     fireEvent.keyDown(window, { key: ".", metaKey: true });
     expect(shell()).toHaveAttribute("data-agent", "folded");
-    expect(screen.getByTestId("agent-state")).not.toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Show the Agent" }));
+    expect(getByTestId("agent-state")).not.toBeVisible();
+    clickButton("Show the Agent");
     expect(shell()).toHaveAttribute("data-agent", "open");
-    expect(screen.getByTestId("agent-state")).toHaveTextContent("1");
+    expect(getByTestId("agent-state")).toHaveTextContent("1");
   });
 
 
   test("bubble and floating modes release the grid column and keep conversation state", () => {
     renderShell();
-    fireEvent.click(screen.getByTestId("agent-state"));
-    fireEvent.click(screen.getByRole("button", { name: "Fold the Agent" }));
+    clickByTestId("agent-state");
+    clickButton("Fold the Agent");
     expect(shell().style.getPropertyValue("--ws-agent")).toBe("0px");
-    fireEvent.click(screen.getByRole("button", { name: "Show the Agent" }));
+    clickButton("Show the Agent");
     expect(screen.getByRole("complementary", { name: "Agent" })).toHaveAttribute("data-mode", "floating");
     expect(shell().style.getPropertyValue("--ws-agent")).toBe("0px");
-    fireEvent.click(screen.getByRole("button", { name: "Collapse conversation history" }));
+    clickButton("Collapse conversation history");
     expect(screen.getByRole("complementary", { name: "Agent" })).toHaveAttribute("data-compact", "true");
-    fireEvent.click(screen.getByRole("button", { name: "Dock the Agent" }));
+    clickButton("Dock the Agent");
     expect(shell().style.getPropertyValue("--ws-agent")).toBe("440px");
-    expect(screen.getByTestId("agent-state")).toHaveTextContent("1");
+    expect(getByTestId("agent-state")).toHaveTextContent("1");
     expect(screen.getByRole("complementary", { name: "Agent" })).toHaveAttribute("data-compact", "false");
   });
   test("width is adjustable in both docked and floating modes", () => {
     renderShell();
     fireEvent.keyDown(screen.getByRole("separator", { name: "Agent width" }), { key: "ArrowLeft" });
     expect(shell().style.getPropertyValue("--ws-agent")).toBe("460px");
-    fireEvent.click(screen.getByRole("button", { name: "Float the Agent" }));
+    clickButton("Float the Agent");
     fireEvent.keyDown(screen.getByRole("separator", { name: "Agent width" }), { key: "ArrowRight" });
     expect(screen.getByRole("separator", { name: "Agent width" })).toHaveAttribute("aria-valuenow", "440");
     for (let i = 0; i < 40; i++) fireEvent.keyDown(screen.getByRole("separator", { name: "Agent width" }), { key: "ArrowRight" });
@@ -129,6 +170,40 @@ describe("WorkspaceShell", () => {
     fireEvent.doubleClick(screen.getByRole("separator", { name: "Agent width" }));
     expect(screen.getByRole("separator", { name: "Agent width" })).toHaveAttribute("aria-valuenow", "440");
   });
+  test("reserve the stage on narrow screens without resetting the conversation or desktop preferences", () => {
+    const previous = window.innerWidth;
+    const observer = globalThis.ResizeObserver;
+    vi.stubGlobal("ResizeObserver", undefined);
+    const resize = (width: number) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+      fireEvent(window, new Event("resize"));
+    };
+    try {
+      localStorage.setItem("workbench:agent-mode", "docked");
+      resize(1280);
+      renderShell();
+      clickByTestId("agent-state");
+      resize(390);
+      expect(shell().style.getPropertyValue("--ws-agent")).toBe("0px");
+      expect(shell().style.getPropertyValue("--ws-map")).toBe("0px");
+      expect(screen.queryByRole("separator", { name: /map width/i })).toBeNull();
+      clickButton("Show the map");
+      expect(screen.getByRole("navigation", { name: "Map" })).toBeVisible();
+      clickButton("Show the Agent");
+      expect(getByTestId("agent-state")).toHaveTextContent("1");
+      expect(screen.queryByRole("button", { name: "Dock the Agent" })).toBeNull();
+      clickButton("Fold the Agent");
+      resize(1280);
+      expect(shell().style.getPropertyValue("--ws-agent")).toBe("440px");
+      expect(shell().style.getPropertyValue("--ws-map")).toBe("240px");
+      expect(getByTestId("agent-state")).toHaveTextContent("1");
+      expect(localStorage.getItem("workbench:agent-mode")).toBe("docked");
+    } finally {
+      resize(previous);
+      vi.stubGlobal("ResizeObserver", observer);
+    }
+  });
+
   test("docked resizing reserves space for the map and results", () => {
     const previous = window.innerWidth;
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 900 });
@@ -144,7 +219,7 @@ describe("WorkspaceShell", () => {
   test("bubble moves with the keyboard without opening and stays in bounds", () => {
     localStorage.setItem("workbench:agent-open", "false");
     renderShell();
-    const bubble = screen.getByRole("button", { name: "Show the Agent" });
+    const bubble = getButton("Show the Agent");
     for (let i = 0; i < 80; i++) fireEvent.keyDown(bubble, { key: "ArrowLeft" });
     expect(screen.getByRole("complementary", { name: "Agent" }).style.left).toBe("12px");
     expect(shell()).toHaveAttribute("data-agent", "folded");
@@ -183,7 +258,7 @@ describe("WorkspaceShell", () => {
     expect(agent()).toHaveAttribute("data-mode", "bubble");
     fireEvent.keyDown(window, { key: ".", metaKey: true });
     expect(agent()).toHaveAttribute("data-mode", "docked");
-    fireEvent.click(screen.getByRole("button", { name: "Float the Agent" }));
+    clickButton("Float the Agent");
     unmount();
     renderShell();
     expect(agent()).toHaveAttribute("data-mode", "floating");
@@ -197,7 +272,7 @@ describe("WorkspaceShell", () => {
     try {
       localStorage.setItem("workbench:agent-mode", "bubble");
       renderShell();
-      const bubble = screen.getByRole("button", { name: "Show the Agent" });
+      const bubble = getButton("Show the Agent");
       const agent = screen.getByRole("complementary", { name: "Agent" });
       fireEvent.pointerDown(bubble, { button: 0, pointerId: 1, clientX: 1476, clientY: 900 });
       fireEvent.pointerMove(bubble, { pointerId: 1, clientX: 600, clientY: 500 });
@@ -215,7 +290,7 @@ describe("WorkspaceShell", () => {
     localStorage.setItem("workbench:layout:/p", "lineage");
     const { rerender } = renderShell("data");
     expect(shell()).toHaveAttribute("data-layout", "results");
-    expect(screen.getByRole("button", { name: "Lineage first" })).toHaveAttribute("aria-pressed", "true");
+    expect(getButton("Lineage first")).toHaveAttribute("aria-pressed", "true");
     rerender(
       <WorkspaceShell
         projectRoot="/p"
@@ -251,7 +326,7 @@ describe("WorkspaceShell", () => {
       />,
     );
     expect(shell()).toHaveAttribute("data-stage", "closed");
-    expect(screen.getByTestId("presentation")).toHaveTextContent("graph");
+    expect(getByTestId("presentation")).toHaveTextContent("graph");
     expect(screen.queryByRole("separator", { name: /map width/i })).not.toBeInTheDocument();
   });
 
@@ -268,6 +343,10 @@ describe("WorkspaceShell", () => {
         bottom={<div>bottom</div>}
       />,
     );
-    expect(screen.getByTestId("presentation")).toHaveTextContent("tree");
+    expect(getByTestId("presentation")).toHaveTextContent("tree");
+    clickButton("Hide the map");
+    expect(getByTestId("presentation")).toHaveTextContent("none");
+    clickButton("Show the map");
+    expect(getByTestId("presentation")).toHaveTextContent("tree");
   });
 });

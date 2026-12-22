@@ -24,6 +24,23 @@ def _update(runtime, arguments):
     return result
 
 
+def test_a_receipt_cannot_jump_from_a_reserved_step_to_an_unbound_duplicate():
+    from dataclasses import replace
+    from workbench.agent import plans
+
+    ref = plans.PlanProposalRef("proposal", 2, "a" * 64)
+    steps = plans.parse_steps([dict(STEPS[0], proposal_ref=ref.to_dict()), dict(STEPS[0], step_id="repeat")],
+                              {"statistical.explore"})
+    plan = plans.merge(None, question=QUESTION, criteria=[], steps=steps, budget=None, allowed_classes=None)
+    stale = replace(ref, revision=1, fingerprint="b" * 64)
+    operation = ["statistical.explore"]
+    assert plans.mark_covered(plan, operation, "completed", proposal_ref=stale) == plan
+    done = plans.mark_covered(plan, operation, "completed", proposal_ref=ref)
+    assert [s.status for s in done.steps] == ["done", "pending"]
+    assert plans.mark_covered(done, operation, "completed", proposal_ref=ref) == done
+    assert plans.mark_executed(done, operation, "completed", proposal_ref=ref) == done
+
+
 def test_the_schema_no_longer_requires_steps():
     assert Draft202012Validator(_UPDATE_PLAN_SCHEMA).is_valid({"question": QUESTION})
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,33 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import lint_rules  # noqa: E402
+
+
+def test_handoff_identifiers_must_fit_the_commit_subject_parser(tmp_path):
+    ledger = tmp_path / "docs/superpowers/handoffs/wave-tasks.json"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text(json.dumps({"tasks": [{"id": name} for name in ["A27", "AA1", "1A", "X2"]]}))
+    rule = next(rule for rule in lint_rules.RULES if rule.rule_id == "handoff-task-id")
+    problems = list(rule.check(tmp_path))
+    assert len(problems) == 2 and all("A27" in problem.message for problem in problems), (
+        "Use one uppercase letter followed by digits before freezing a task ledger")
+
+
+def test_candidate_lint_checks_git_trailers_only_in_the_incoming_range(tmp_path):
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "user.name=Test Author", "-c",
+            "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *args],
+            cwd=tmp_path, text=True).strip()
+
+    git("init", "--quiet")
+    git("commit", "--allow-empty", "-qm", "Baseline without a trailer")
+    base = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "Subject mentions Co-Authored-By without a trailer")
+    missing = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "Signed lane work", "-m",
+        "Co-Authored-By: Second Author <second@example.invalid>")
+    assert lint_rules.unattributed_lane_commits(tmp_path, base, "HEAD") == [missing]
+    assert lint_rules.unattributed_lane_commits(tmp_path, missing, "HEAD") == []
 
 
 def test_the_repository_has_no_lint_violations():
@@ -162,6 +190,18 @@ def test_private_cross_package_import_only_allows_the_frozen_occurrence(tmp_path
     assert "export a public name from workbench.repository.run_repository" in violation.message
 
 
+def test_progressive_registration_cannot_grow_the_first_request_unconditionally(tmp_path):
+    path = tmp_path / "backend/workbench/agent/progressive.py"
+    path.parent.mkdir(parents=True)
+    rule = next(r for r in lint_rules.RULES if r.rule_id == "bounded-discovery-tools")
+    source = (lint_rules.ROOT / path.relative_to(tmp_path)).read_text()
+    path.write_text(source)
+    assert list(rule.check(tmp_path)) == []
+    path.write_text(source.replace("STARTER = ", "STARTER = {'another_export'} | "))
+    [violation] = rule.check(tmp_path)
+    assert "inspect_request_details" in violation.message
+
+
 def test_agents_md_pin_flags_a_policy_edit(tmp_path):
     target = tmp_path / "AGENTS.md"
     target.write_bytes((lint_rules.ROOT / "AGENTS.md").read_bytes())
@@ -204,6 +244,123 @@ def test_new_performance_project_roots_must_use_the_retention_owner(tmp_path):
     ]
     assert all("perf_evidence.create_active_project" in item.message
                and "perf_evidence.finalize_active" in item.message for item in violations)
+
+
+def test_release_loop_evidence_rejects_unmeasured_success():
+    pending = {stage: {"status": "pending", "reason": "awaiting measurement"}
+               for stage in ("recovery", "replay", "agent", "resources", "coordination")}
+    assert list(lint_rules.loop_evidence_errors(pending)) == []
+    for stage in pending:
+        incomplete = {**pending, stage: {"status": "verified", "evidence": "report"}}
+        assert list(lint_rules.loop_evidence_errors(incomplete)) == [
+            f"{stage}: claim does not satisfy the release objective"]
+
+
+def test_paired_agent_claim_requires_observed_requests_and_elapsed_times():
+    pending = {stage: {"status": "pending", "reason": "awaiting measurement"}
+               for stage in ("recovery", "replay", "resources", "coordination")}
+    measured = {"status": "verified", "evidence": "paired-report", "measurement": "paired_live",
+                "ask_positions": 5, "median_preplan_requests": 2, "early_completions": 0,
+                "approval_errors": 0, "accuracy_delta": 0, "paired_correct": [[True, True]] * 5,
+                "paired_requests": [[4, 2]] * 5, "paired_elapsed_seconds": [[30, 20]] * 5}
+    assert list(lint_rules.loop_evidence_errors({**pending, "agent": measured})) == []
+    for key in ("paired_requests", "paired_elapsed_seconds"):
+        for missing in (None, [], {}):
+            claim = {**measured, key: missing}
+            assert list(lint_rules.loop_evidence_errors({**pending, "agent": claim})) == [
+                "agent: claim does not satisfy the release objective"]
+
+
+def test_paired_live_claim_requires_two_measurements_for_every_position():
+    stages = {k: {"status": "pending", "reason": "awaiting measurement"}
+              for k in ("recovery", "replay", "resources", "coordination")}
+    names = ["a", "b", "c", "d", "e"]
+    row = dict(status="verified", evidence="report", measurement="paired_live", ask_positions=5,
+               median_preplan_requests=2, early_completions=0, approval_errors=0, accuracy_delta=0,
+               paired_requests={k: [4, 2] for k in names}, paired_correct={k: [False, False] for k in names},
+               paired_elapsed_seconds={k: [30.5, 20] for k in reversed(names)})
+    def errors(**changes):
+        return list(lint_rules.loop_evidence_errors({**stages, "agent": {**row, **changes}}))
+    assert not errors()
+    assert errors(paired_elapsed_seconds={"x": [30, 20], **{k: [30, 20] for k in names[1:]}})
+    for values in ([[4, 2]], [[1]] * 5, [[True, 2]] * 5, [[-1, 2]] * 5, [[1.5, 2]] * 5):
+        assert errors(paired_requests=values, paired_elapsed_seconds=[[30, 20]] * 5)
+    assert errors(paired_elapsed_seconds={k: [30, float("nan")] for k in names})
+
+
+def test_compaction_lint_rejects_conditional_and_late_journal(tmp_path):
+    source = tmp_path / "scripts/agent_eval/compact_rounds.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "def replace_verified():\n"
+        "    if approved:\n"
+        "        note(journal, status='verified_before_replace')\n"
+        "    os.replace(stage, path)\n"
+        "def compact_tape():\n"
+        "    path.unlink()\n"
+        "    note(journal, status='verified_before_replace')\n"
+        "def stage():\n"
+        "    with tempfile.TemporaryDirectory() as folder:\n"
+        "        pass\n"
+    )
+    errors = list(lint_rules.compaction_guards_precede_mutation(tmp_path))
+    assert sorted(error.line for error in errors) == [4, 6, 9]
+
+
+def test_resource_loop_requires_observed_counters_and_quiet_host():
+    pending = {stage: {"status": "pending", "reason": "waiting for measurements"}
+               for stage in ("recovery", "replay", "agent", "coordination")}
+    row = {"status": "verified", "evidence": {"path": "result.json"}, "baseline_samples": 5,
+           "alternating_pairs": 5, "noise_ratio": 0.01, "elapsed_ratio": 1.0, "rss_ratio": 1.0,
+           "run_bytes_ratio": 1.0, "engine": "linearmodels", "build": "build digest",
+           "input_sha256": "a" * 64, "swap": 0, "quiet_host": True, "undecided_reruns": 0,
+           "allocation_peak": 1024, "written_bytes": 512,
+           "bootstrap_ci": {"seconds": [0.9, 1.01], "rss_bytes": [1, 1.03], "run_bytes": [1, 1]}}
+    assert not list(lint_rules.loop_evidence_errors({**pending, "resources": row}))
+    for changes in ({"allocation_peak": None}, {"written_bytes": -1}, {"quiet_host": "false"},
+                    {"swap": None}, {"input_sha256": "unknown"}, {"bootstrap_ci": {}},
+                    {"bootstrap_ci": {**row["bootstrap_ci"], "rss_bytes": [1.1, 0.9]}}):
+        assert list(lint_rules.loop_evidence_errors({**pending, "resources": {**row, **changes}}))
+
+
+def test_recovery_claim_requires_measured_count_and_confirmed_unknown_handling():
+    pending = {stage: {"status": "pending", "reason": "awaiting measurement"}
+               for stage in ("replay", "agent", "resources", "coordination")}
+    row = dict(status="verified", evidence="drill.json",
+               interruptions=["before_send", "after_send", "after_receipt"],
+               duplicate_completed_requests=0, unknown_accounted=True, unknown_stops_admission=True)
+    assert not list(lint_rules.loop_evidence_errors({**pending, "recovery": row}))
+    for change in ({"duplicate_completed_requests": False}, {"duplicate_completed_requests": 0.0},
+                   {"unknown_accounted": "false"}, {"unknown_stops_admission": "false"}):
+        assert list(lint_rules.loop_evidence_errors({**pending, "recovery": {**row, **change}}))
+
+
+def test_verified_paired_accuracy_uses_the_graded_result_of_each_arm():
+    stages = {key: {"status": "pending", "reason": "awaiting measurement"}
+              for key in ("recovery", "replay", "resources", "coordination")}
+    row = dict(status="verified", evidence="paired-report", measurement="paired_live", ask_positions=5,
+               median_preplan_requests=2, early_completions=0, approval_errors=0,
+               paired_requests=[[10, 5]] * 5, paired_elapsed_seconds=[[30, 20]] * 5, accuracy_delta=0.2)
+    outcomes = [[False, True], [True, True], [True, False], [False, True], [False, False]]
+    def errors(**changes):
+        return list(lint_rules.loop_evidence_errors({**stages, "agent": {**row, **changes}}))
+    assert not errors(paired_correct=outcomes)
+    assert errors()
+    assert errors(paired_correct=[[None, None]] * 5)
+    assert errors(paired_correct=[*outcomes[:-1], [None, False]])
+    assert errors(paired_correct=[[True, False]] * 5, accuracy_delta=0)
+    assert errors(paired_correct=outcomes, accuracy_delta=0)
+
+
+def test_agent_decisions_cannot_dispatch_on_a_benchmark_position(tmp_path):
+    path = tmp_path / "backend/workbench/agent/select_method.py"
+    path.parent.mkdir(parents=True)
+    path.write_text('"""The original replay was QRData.368."""\n'
+                    'def method(study):\n'
+                    '    if study.position == "qrdata.368.r1": return "ols"\n'
+                    '    return study.registered_design\n')
+    violations = list(lint_rules.agent_code_ignores_evaluation_positions(tmp_path))
+    assert [(v.path, v.line) for v in violations] == [("backend/workbench/agent/select_method.py", 3)]
 
 
 @pytest.mark.parametrize("name, source, expected", [
@@ -311,3 +468,221 @@ def test_the_evaluation_column_list_names_only_frozen_scenario_columns():
     from agent_eval.dgps import SCENARIOS
     columns = {column for scenario in SCENARIOS.values() for column in scenario.frame(1).columns}
     assert lint_rules._EVALUATION_COLUMNS <= columns
+
+
+def test_an_agent_cut_that_never_measures_what_it_cut_is_found():
+    import ast
+
+    from lint_rules import _unstated_cuts
+
+    unstated = ast.parse("def f(names):\n    return ', '.join(names[:20])\n")
+    stated = ast.parse("def f(names):\n    return names[:20], max(0, len(names) - 20)\n")
+    text = ast.parse("def f(error):\n    return str(error)[:300]\n")
+    assert list(_unstated_cuts(unstated)) == [2]
+    assert list(_unstated_cuts(stated)) == [] and list(_unstated_cuts(text)) == []
+
+
+def test_head_and_listed_say_how_many_were_left_out():
+    from workbench.agent.bounds import head, listed
+
+    assert head(range(5), 3) == ([0, 1, 2], 2) and head([1], 3) == ([1], 0)
+    assert listed(["a", "b", "c"], 2) == "a, b and 1 more" and listed(["a"], 2) == "a"
+
+
+def test_a_call_of_an_import_the_function_rebinds_is_found():
+    import ast
+
+    from lint_rules import _calls_of_rebound_imports
+
+    rebound = ast.parse("from bounds import head\ndef f(facts):\n    head = facts['head']\n    return head([1], 1)\n")
+    renamed = ast.parse("from bounds import head\ndef f(facts):\n    run = facts['head']\n    return head([run], 1)\n")
+    argument = ast.parse("import inspect\ndef f(inspect):\n    return inspect()\n")
+    assert list(_calls_of_rebound_imports(rebound)) == [(4, "head")]
+    assert list(_calls_of_rebound_imports(renamed)) == []
+    assert list(_calls_of_rebound_imports(argument)) == [(3, "inspect")]
+
+
+def test_replay_retention_runs_after_exit_even_if_the_worker_failed(tmp_path):
+    path = tmp_path / "scripts/agent_eval/replay_round.py"
+    path.parent.mkdir(parents=True)
+    worker = "def _replay_one(folder):\n    with log():\n        exit_code = subprocess.run(cmd).returncode\n"
+    share = "replay_retention.share_closed_inputs(folder, inputs)"
+    compact = "    compact_rounds.compact(folder, set())\n"
+    for body in (compact, compact + "    " + share, f"    if not exit_code: {share}\n" + compact):
+        path.write_text(worker + body)
+        [error] = lint_rules.replay_input_retention(tmp_path)
+        assert "share_closed_inputs" in error.message
+    path.write_text(worker + "    " + share + "\n" + compact)
+    assert not list(lint_rules.replay_input_retention(tmp_path))
+
+
+def test_completion_does_not_expand_numeric_samples_into_lists(tmp_path):
+    path = tmp_path / "backend/workbench/agent/completion_rows.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("rows = frame.dropna().to_numpy(dtype=float).tolist()\n")
+    [error] = lint_rules.sample_buffer_retention(tmp_path)
+    assert "native comparison" in error.message
+    path.write_text("rows = frame.dropna().to_numpy(dtype=float)\n")
+    assert not list(lint_rules.sample_buffer_retention(tmp_path))
+
+
+def test_verified_uploads_and_replay_seeds_are_passed_as_files(tmp_path):
+    for relative, expression in (
+        ("backend/workbench/services/rerun_service.py", "verify_upload(root, sha)"),
+        ("backend/workbench/orchestrator/__init__.py", "input_files[0]"),
+        ("scripts/agent_eval_run.py", "dataset"),
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"payload = {expression}.read_bytes()\n")
+        [error] = lint_rules.sample_buffer_retention(tmp_path)
+        assert "registered_upload" in error.message
+        path.write_text(f"payload = {expression}\nmanifest = small_manifest.read_bytes()\n")
+    assert not list(lint_rules.sample_buffer_retention(tmp_path))
+
+
+def test_evaluation_imports_keep_renamed_consumers_and_detect_retired_symbols(tmp_path):
+    driver = tmp_path / "scripts/agent_eval"
+    owner = tmp_path / "backend/workbench"
+    driver.mkdir(parents=True)
+    owner.mkdir(parents=True)
+    (owner / "store.py").write_text("from reader import existing\n")
+    (driver / "offline.py").write_text("from workbench.store import existing as read, _retired\n")
+    issue, = lint_rules.evaluation_imports_resolve(tmp_path)
+    assert issue.rule == "evaluation-imports" and "restore workbench.store._retired" in issue.message
+
+
+@pytest.mark.parametrize("owner", ("agent/p7_pack_adapters", "services/pack_adapters"))
+def test_adapter_imports_follow_real_uses_and_keep_public_exports(tmp_path, owner):
+    adapters = tmp_path / "backend/workbench" / owner
+    adapters.mkdir(parents=True)
+    (adapters / "__init__.py").write_text("from .runner import execute\n")
+    (adapters / "runner.py").write_text(
+        "from __future__ import annotations\n"
+        "from contracts import Outcome as Unused, Spec as Input\n"
+        "import helper as public\n"
+        "__all__ = ['public']\n"
+        "def execute(data: Input): return data\n"
+    )
+    issue, = lint_rules.adapter_imports_are_used(tmp_path)
+    assert issue.rule == "unused-adapter-import" and issue.line == 2
+    assert "remove the unused import Unused" in issue.message
+
+
+def test_private_facade_imports_and_duplicate_async_orchestration_are_visible(tmp_path):
+    agent = tmp_path / "backend/workbench/agent"
+    adapters = agent / "p7_pack_adapters"
+    adapters.mkdir(parents=True)
+    (adapters / "__init__.py").write_text("from .runner import execute, _unused, __all__\n")
+    issue, = lint_rules.adapter_imports_are_used(tmp_path)
+    assert "_unused" in issue.message
+    (agent / "orchestration_tools.py").write_text("class Runner:\n" + "".join(
+        f"    async def {name}(self):\n        state = await self.read()\n        return state\n"
+        for name in ("first", "second")))
+    assert len(list(lint_rules.duplicate_operation_bodies(tmp_path))) == 1
+
+
+def test_data_operations_share_implementations_and_research_adapters_use_imports(tmp_path):
+    base = tmp_path / "backend/workbench"
+    operations = base / "data_operations"
+    operations.mkdir(parents=True)
+    (base / "research_tools.py").write_text("import unused\n")
+    assert len(list(lint_rules.adapter_imports_are_used(tmp_path))) == 1
+    cast = operations / "convert.py"
+    common = "def one(spec):\n    key = spec.identity()\n    return key.value\n"
+    cast.write_text(common + common.replace("one", "many"))
+    issue, = lint_rules.duplicate_operation_bodies(tmp_path)
+    assert "one and many" in issue.message
+    cast.write_text(common + "def many(spec): return one(spec)\n")
+    assert not list(lint_rules.duplicate_operation_bodies(tmp_path))
+    for name in ("services/operation_catalog.py", "services/workflow_runtime.py", "contracts/workflow/validation.py",
+                 "agent/plan_updates.py", "agent/operation_submissions.py"):
+        other = base / name
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text(common.replace("one", "duplicate"))
+        issue, = lint_rules.duplicate_operation_bodies(tmp_path)
+        assert "Share" in issue.message, "Scan both sides after relocating an operation."
+        other.write_text("def many(spec): return one(spec)\n")
+    assert not list(lint_rules.duplicate_operation_bodies(tmp_path))
+
+
+def test_provider_reports_must_stream_tapes(tmp_path):
+    report = tmp_path / "scripts/agent_eval/prefix_stability.py"
+    report.parent.mkdir(parents=True)
+    for expression in ("path.read_text()", "gzip.open(path).read()", "stream.readlines()", "path.read_bytes()"):
+        report.write_text(expression)
+        error, = lint_rules.provider_reports_stream(tmp_path)
+        assert "iterate" in error.message
+    report.write_text("for line in stream: json.loads(line)")
+    assert not list(lint_rules.provider_reports_stream(tmp_path))
+    (report.parent / "recorder.py").write_text("gzip.decompress(compacted.read_bytes())")
+    issue, = lint_rules.provider_reports_stream(tmp_path)
+    assert "iterate" in issue.message
+    worker = tmp_path / "scripts/perf_agent_turn_replay.py"
+    worker.write_text("dataset.write_bytes(source.read_bytes())\nleft = len(tape.queue)\n")
+    assert len(list(lint_rules.provider_reports_stream(tmp_path))) == 3
+
+
+def test_a_protocol_literal_outside_its_owner_names_the_producer(tmp_path):
+    from lint_rules import protocol_literals_have_one_owner
+
+    (tmp_path / "backend/workbench").mkdir(parents=True)
+    (tmp_path / "backend/workbench/egress.py").write_text('PROTOCOL = "initial-plan-facts/v1"\n')
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_fixture.py").write_text(
+        'def test_shape():\n    """Builds an initial-plan-facts/v1 message."""\n'
+        '    return {"context": {"protocol_version": "initial-plan-facts/v1"}}\n')
+    [violation] = protocol_literals_have_one_owner(tmp_path)
+    assert (violation.path, violation.line) == ("tests/test_fixture.py", 3)
+    assert "facts_message" in violation.message and "INITIAL_PLAN_FACTS_PROTOCOL" in violation.message
+
+
+
+@pytest.mark.parametrize("module", [
+    "agent/reader.py", "contracts/workflow/graph.py", "services/workflow_requests.py",
+    "postestimation/workflow_steps.py",
+])
+def test_a_new_text_only_refusal_beyond_the_baseline_names_refuse(tmp_path, module):
+    from lint_rules import _REFUSAL_BASELINE, agent_refusals_offer_an_action
+
+    reader = tmp_path / "backend/workbench" / module
+    reader.parent.mkdir(parents=True)
+    reader.write_text(
+        "def read(x):\n"
+        "    if x:\n        raise ToolVisibleError('old reason')\n"
+        "    raise refuse(ToolVisibleError, 'new reason', field='f', choices=['a'])\n")
+    (tmp_path / _REFUSAL_BASELINE).parent.mkdir(parents=True)
+    (tmp_path / _REFUSAL_BASELINE).write_text(json.dumps({reader.relative_to(tmp_path).as_posix(): 1}))
+    assert list(agent_refusals_offer_an_action(tmp_path)) == []
+    reader.write_text("def read():\n    raise OperationValidationError('another reason')\n"
+                                     "def other():\n    raise ToolVisibleError('reason')\n")
+    [violation] = agent_refusals_offer_an_action(tmp_path)
+    assert (violation.line, "refuse(" in violation.message) == (4, True)
+    reader.write_text("def read():\n    return 1\n")
+    [stale] = agent_refusals_offer_an_action(tmp_path)
+    assert "--tighten-refusal-baseline" in stale.message
+
+
+def test_a_new_comparison_with_a_declared_family_name_beyond_the_baseline_asks_for_a_property(tmp_path):
+    from lint_rules import _FAMILY_BASELINE, agent_code_does_not_branch_on_family_names
+
+    contracts = tmp_path / "backend/workbench/contracts/model"
+    contracts.mkdir(parents=True)
+    (contracts / "family.py").write_text("LOGIT = ModelFamilyContract(family='logit')\n"
+                                         "IV = ModelFamilyContract(family='iv_2sls')\n")
+    agent = tmp_path / "backend/workbench/agent"
+    agent.mkdir(parents=True)
+    (agent / "reader.py").write_text("def read(model):\n    return model['model_type'] == 'logit'\n")
+    (tmp_path / _FAMILY_BASELINE).parent.mkdir(parents=True)
+    (tmp_path / _FAMILY_BASELINE).write_text('{"backend/workbench/agent/reader.py": 1}')
+    assert list(agent_code_does_not_branch_on_family_names(tmp_path)) == []
+    (agent / "reader.py").write_text(
+        "def read(model, diagnostics):\n"
+        "    weak = diagnostics.get('iv_2sls', {})\n"
+        "    if model['model_type'] in {'logit', 'probit'}:\n        return weak\n"
+        "    return model['model_type'] != 'iv_2sls'\n")
+    [violation] = agent_code_does_not_branch_on_family_names(tmp_path)
+    assert (violation.line, "ModelFamilyContract" in violation.message) == (5, True)
+    (agent / "reader.py").write_text("def read(model):\n    return model['serves_probability']\n")
+    [stale] = agent_code_does_not_branch_on_family_names(tmp_path)
+    assert "--tighten-family-baseline" in stale.message

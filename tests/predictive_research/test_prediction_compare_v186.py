@@ -6,25 +6,33 @@ import pytest
 
 from workbench.artifacts import sha256_file, write_json
 from workbench.lineage.compare_nodes import CompareNodeError
+from workbench.predictive_research.split_kernel import build_split_plan
 from workbench.services.compare_node_service import create_compare_node
 
 
 PREDICTION_NODE = "model:prediction_ridge_1"
 
 
-def _typed_packets(*, split_hash: str, model_id: str) -> dict[str, dict[str, object]]:
+def _split_payload(holdout: float) -> dict[str, object]:
+    split = build_split_plan(row_refs=[f"row-{index}" for index in range(10)], strategy="random",
+                             final_holdout_fraction=holdout, cv_folds=3, shuffle=True, random_seed=7)
+    return {**split.to_dict(), "content_hash": split.content_hash}
+
+
+def _typed_packets(*, split: dict[str, object], model_id: str) -> dict[str, dict[str, object]]:
+    split_hash = split["content_hash"]
     return {
         "prediction_sample_spec": {
             "payload_schema": "workbench.prediction.sample-spec",
             "schema_version": 1,
             "sample_spec_hash": "sha256:" + "a" * 64,
             "structure": {"kind": "iid"},
+            "split_plan_ref": split_hash,
         },
         "prediction_split_plan": {
             "payload_schema": "workbench.prediction.split-plan",
             "schema_version": 1,
-            "content_hash": split_hash,
-            "effective_parameters": {"final_holdout_fraction": 0.2, "cv_folds": 3},
+            **split,
         },
         "prediction_packet": {
             "payload_schema": "workbench.prediction.prediction-packet",
@@ -51,7 +59,7 @@ def _typed_packets(*, split_hash: str, model_id: str) -> dict[str, dict[str, obj
     }
 
 
-def _write_typed_run(runs_dir: Path, run_id: str, *, split_hash: str) -> None:
+def _write_typed_run(runs_dir: Path, run_id: str, *, holdout: float = 0.2) -> str:
     run_root = runs_dir / run_id
     (run_root / "artifacts" / "prediction").mkdir(parents=True)
     write_json(
@@ -66,7 +74,8 @@ def _write_typed_run(runs_dir: Path, run_id: str, *, split_hash: str) -> None:
         run_root / "graph.json",
         {"schema_version": 3, "run_id": run_id, "nodes": {}, "edges": {}, "branches": {}},
     )
-    packets = _typed_packets(split_hash=split_hash, model_id="prediction_ridge_1")
+    split = _split_payload(holdout)
+    packets = _typed_packets(split=split, model_id="prediction_ridge_1")
     artifact_types = {
         "prediction_sample_spec": "prediction_sample_spec",
         "prediction_split_plan": "prediction_split_plan",
@@ -91,6 +100,7 @@ def _write_typed_run(runs_dir: Path, run_id: str, *, split_hash: str) -> None:
             }
         )
     write_json(run_root / "artifacts_index.json", {"schema_version": 1, "artifacts": records})
+    return split["content_hash"]
 
 
 def _write_legacy_run(runs_dir: Path, run_id: str) -> None:
@@ -139,9 +149,8 @@ def _endpoints(runs_dir: Path, left: str, right: str) -> dict[str, str]:
 def test_compare_accepts_typed_runs_only_when_split_plan_matches(tmp_path: Path) -> None:
     runs_dir = tmp_path / "runs"
     runs_dir.mkdir()
-    split_hash = "sha256:" + "b" * 64
-    _write_typed_run(runs_dir, "run-a", split_hash=split_hash)
-    _write_typed_run(runs_dir, "run-b", split_hash=split_hash)
+    split_hash = _write_typed_run(runs_dir, "run-a")
+    assert _write_typed_run(runs_dir, "run-b") == split_hash
 
     record = create_compare_node(runs_dir, **_endpoints(runs_dir, "run-a", "run-b"))
 
@@ -154,7 +163,7 @@ def test_compare_rejects_legacy_against_typed_prediction(tmp_path: Path) -> None
     runs_dir = tmp_path / "runs"
     runs_dir.mkdir()
     _write_legacy_run(runs_dir, "legacy")
-    _write_typed_run(runs_dir, "typed", split_hash="sha256:" + "b" * 64)
+    _write_typed_run(runs_dir, "typed")
 
     with pytest.raises(CompareNodeError) as error:
         create_compare_node(runs_dir, **_endpoints(runs_dir, "legacy", "typed"))
@@ -179,8 +188,7 @@ def test_compare_keeps_legacy_pair_readable_without_scientific_comparability(
 def test_compare_rejects_typed_runs_with_different_split_plans(tmp_path: Path) -> None:
     runs_dir = tmp_path / "runs"
     runs_dir.mkdir()
-    _write_typed_run(runs_dir, "run-a", split_hash="sha256:" + "b" * 64)
-    _write_typed_run(runs_dir, "run-b", split_hash="sha256:" + "c" * 64)
+    assert _write_typed_run(runs_dir, "run-a", holdout=0.2) != _write_typed_run(runs_dir, "run-b", holdout=0.3)
 
     with pytest.raises(CompareNodeError) as error:
         create_compare_node(runs_dir, **_endpoints(runs_dir, "run-a", "run-b"))

@@ -1,3 +1,4 @@
+import { expectNoText, expectText } from "../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
@@ -40,39 +41,39 @@ const artifacts: ArmaGarchArtifacts = {
 describe("ArmaGarchResultCard", () => {
   it("renders an answer-first overview with honest forecast limitations", () => {
     render(<ArmaGarchResultCard artifacts={artifacts} />);
-    expect(screen.getByText("Selected ARMA(1,0)-GARCH(1,1).")).toBeInTheDocument();
-    expect(screen.getByText(/Joint likelihood/i)).toBeInTheDocument();
-    expect(screen.getByText(/Next observation time is unknown/i)).toBeInTheDocument();
-    expect(screen.getByText(/plug-in conditional/i)).toBeInTheDocument();
+    expectText("Selected ARMA(1,0)-GARCH(1,1).");
+    expectText(/Joint likelihood/i);
+    expectText(/Next observation time is unknown/i);
+    expectText(/plug-in conditional/i);
   });
 
   it("filters failed mean candidates without hiding the failure code", () => {
     render(<ArmaGarchResultCard artifacts={artifacts} />);
     fireEvent.click(screen.getByRole("tab", { name: "Mean Model Selection" }));
-    expect(screen.getByText("arma-p1-q0-c")).toBeInTheDocument();
-    expect(screen.getByText("arma-p2-q0-c")).toBeInTheDocument();
+    expectText("arma-p1-q0-c");
+    expectText("arma-p2-q0-c");
     fireEvent.change(screen.getByLabelText("mean candidate status"), {
       target: { value: "failed" },
     });
-    expect(screen.queryByText("arma-p1-q0-c")).not.toBeInTheDocument();
-    expect(screen.getByText("ARMA_NOT_CONVERGED")).toBeInTheDocument();
+    expectNoText("arma-p1-q0-c");
+    expectText("ARMA_NOT_CONVERGED");
   });
 
   it("shows locked ARMA-only comparison metrics", () => {
     render(<ArmaGarchResultCard artifacts={artifacts} />);
     fireEvent.click(screen.getByRole("tab", { name: "ARMA vs ARMA-GARCH" }));
-    expect(screen.getByText(/20 common successful origins/i)).toBeInTheDocument();
-    expect(screen.getByText("1.2000")).toBeInTheDocument();
-    expect(screen.getByText("1.4000")).toBeInTheDocument();
+    expectText(/20 common successful origins/i);
+    expectText("1.2000");
+    expectText("1.4000");
   });
 
   it("does not invent semantics or locked comparison claims when artifacts are absent", () => {
     render(<ArmaGarchResultCard artifacts={{ report: { answer: "Partial result" } }} />);
-    expect(screen.getByText(/Estimation semantics unavailable/)).toBeInTheDocument();
-    expect(screen.getByText(/Next-forecast artifact is unavailable/)).toBeInTheDocument();
-    expect(screen.queryByText(/Intervals are/)).not.toBeInTheDocument();
+    expectText(/Estimation semantics unavailable/);
+    expectText(/Next-forecast artifact is unavailable/);
+    expectNoText(/Intervals are/);
     fireEvent.click(screen.getByRole("tab", { name: "ARMA vs ARMA-GARCH" }));
-    expect(screen.getByText(/comparison artifact is unavailable/)).toBeInTheDocument();
-    expect(screen.queryByText(/origins; transform, split/)).not.toBeInTheDocument();
+    expectText(/comparison artifact is unavailable/);
+    expectNoText(/origins; transform, split/);
   });
 });
