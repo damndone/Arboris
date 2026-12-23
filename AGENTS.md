@@ -36,6 +36,11 @@ not copy these rules into user-level or system-level instruction files.
 
 ## 2. Versions, worktrees and parallel work
 
+- Keep every development worktree, including feature, fix, parallel, QA and
+  integration worktrees, under `.worktrees/<name>` in the primary project
+  checkout. Verify the path and branch with `git worktree list --porcelain`
+  before starting. If a tool created a new checkout elsewhere, relocate it
+  with `git worktree move` and verify it before doing any work.
 - One version, one worktree: `.worktrees/workbench-vX.Y.Z`, created from
   `origin/main` before any document or code for it. Small fixes fold into the
   current version; there are no separate patch versions.
@@ -57,9 +62,14 @@ not copy these rules into user-level or system-level instruction files.
 - Parallel lanes each get their own worktree from the same locked base; two
   writers never change the same file at once; feature branches never merge
   straight into `main`.
-- Work handed to Codex goes through a JSON task ledger in
-  `docs/superpowers/handoffs/` with allowed paths and "done when" checks, and
-  ends with the output of `scripts/handoff_check.py check <ledger>`.
+- Keep handoff documents, task ledgers, contracts, check scripts, fixtures
+  and reproduction instructions in the repository. Use relative paths and
+  Git to locate checkouts. Another agent must be able to resume from the
+  project alone, without a private agent directory, chat or absolute path
+  tied to one machine. Keep raw evidence in the checkout's `local/` (§10).
+- Agent handoffs use a JSON task ledger in `docs/superpowers/handoffs/`
+  with allowed paths and "done when" checks [lint `project-handoff-paths`].
+  End with the output of `scripts/handoff_check.py check <ledger>`.
 - Worktrees share the main checkout's dependencies
   (`scripts/link-shared-deps.sh`); never run `npm install` or `pip install -e`
   in a worktree [gate preflight, check_dev_env.py].

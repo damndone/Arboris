@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cache
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import source_comments
 
@@ -1026,7 +1026,7 @@ def protocol_literals_have_one_owner(root: Path) -> Iterator[Violation]:
                             f"message or fixture with {owner[2]} rather than writing its shape by hand")
 
 
-_AGENTS_MD_SHA256 = "a270055f12c2fee0f5eaaa2238ef4a60defd8bee26bd37979debef3af297acef"
+_AGENTS_MD_SHA256 = "e7434507b3e6006dab21af8c5a87bdbf09dff229a9c6c7d7a57a33a903c40756"
 
 
 def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
@@ -1234,8 +1234,12 @@ def bounded_discovery_tools(root: Path) -> Iterator[Violation]:
             return
 
 
+def _handoff_ledgers(root: Path) -> list[Path]:
+    return sorted((root / "docs/superpowers/handoffs").glob("*-tasks.json"))
+
+
 def handoff_task_ids(root: Path) -> Iterator[Violation]:
-    for path in sorted((root / "docs/superpowers/handoffs").glob("*-tasks.json")):
+    for path in _handoff_ledgers(root):
         for task in json.loads(path.read_bytes())["tasks"]:
             name = task.get("id")
             if not isinstance(name, str) or not re.fullmatch(r"[A-Z]\d+", name):
@@ -1244,7 +1248,50 @@ def handoff_task_ids(root: Path) -> Iterator[Violation]:
                                 "and digits, e.g. A27, so handoff_check recognizes the commit subject.")
 
 
+def _project_path(root: Path, value: object) -> Path | None:
+    if not isinstance(value, str) or not value or value.startswith("~") or PureWindowsPath(value).anchor:
+        return None
+    relative = Path(value)
+    if ".." in relative.parts or "\\" in value:
+        return None
+    try:
+        target = (root / relative).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return target if target.is_relative_to(root) else None
+
+
+def project_handoff_paths(root: Path) -> Iterator[Violation]:
+    """Check declared locations without requiring peer worktrees to exist on this machine."""
+    root = root.resolve()
+    for ledger in _handoff_ledgers(root):
+        name = _relative(ledger, root)
+        if ledger.is_symlink():
+            yield Violation("project-handoff-paths", name, 1, "Keep the task ledger itself in the repository.")
+            continue
+        data = json.loads(ledger.read_bytes())
+        if "worktree" in data:
+            target = _project_path(root, data["worktree"])
+            if target is None or root / ".worktrees" not in target.parents or target != root / data["worktree"]:
+                yield Violation("project-handoff-paths", name, 1,
+                                "Declare worktree as .worktrees/<name> relative to the primary checkout.")
+        paths = {key: data[key] for key in ("readme", "contract_lock", "reference_handoff") if key in data}
+        resources = data.get("handoff_resources", {})
+        if isinstance(resources, dict):
+            paths.update({f"handoff_resources.{key}": value for key, value in resources.items()})
+        else:
+            yield Violation("project-handoff-paths", name, 1, "Map handoff_resources to repository-relative files.")
+        for field, value in paths.items():
+            path = _project_path(root, value)
+            if path is None or not path.is_file():
+                yield Violation("project-handoff-paths", name, 1,
+                                f"Use a repository-relative path to an existing project file for {field}.")
+
+
 RULES: tuple[Rule, ...] = (
+    Rule("project-handoff-paths",
+         "2026-12-16: a learning handoff depended on one agent's private worktree and check script",
+         project_handoff_paths),
     Rule("handoff-task-id", "2026-12-12: double-letter task names failed handoff checks after registration",
          handoff_task_ids),
     Rule("bounded-discovery-tools",
