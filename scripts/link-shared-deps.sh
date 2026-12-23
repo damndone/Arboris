@@ -15,11 +15,12 @@
 #     (cd "$REPO_ROOT/frontend" && npm install)
 set -euo pipefail
 
-REPO_ROOT="/Users/jiayuanren/项目规划"
+COMMON_DIR="$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)"
+REPO_ROOT="$(dirname "$COMMON_DIR")"
 WT="${1:?用法: link-shared-deps.sh <worktree路径>}"
 
 # 规范成绝对路径
-WT="$(cd "$WT" && pwd)"
+WT="$(cd "$WT" && pwd -P)"
 
 if [ ! -d "$REPO_ROOT/.venv" ]; then
   echo "错误: 主仓库缺少 .venv ($REPO_ROOT/.venv)。先在主仓库装一次依赖。" >&2
@@ -40,9 +41,11 @@ for p in "$WT/.venv" "$WT/frontend/node_modules"; do
 done
 
 # -s 符号链接  -f 覆盖旧链接  -n 不要链接进已存在目录内部
-ln -sfn "$REPO_ROOT/.venv" "$WT/.venv"
 mkdir -p "$WT/frontend"
-ln -sfn "$REPO_ROOT/frontend/node_modules" "$WT/frontend/node_modules"
+for dep in .venv frontend/node_modules; do
+  target="$(python3 -c 'import os, sys; print(os.path.relpath(*sys.argv[1:]))' "$REPO_ROOT/$dep" "$(dirname "$WT/$dep")")"
+  ln -sfn "$target" "$WT/$dep"
+done
 
 echo "已链接共享依赖到 $WT :"
 echo "  .venv                 -> $REPO_ROOT/.venv"
