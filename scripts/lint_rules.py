@@ -1026,7 +1026,7 @@ def protocol_literals_have_one_owner(root: Path) -> Iterator[Violation]:
                             f"message or fixture with {owner[2]} rather than writing its shape by hand")
 
 
-_AGENTS_MD_SHA256 = "31e0d615c8889684796028d992ed07f7671327881c395306b622d60d0da60687"
+_AGENTS_MD_SHA256 = "e7434507b3e6006dab21af8c5a87bdbf09dff229a9c6c7d7a57a33a903c40756"
 
 
 def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
