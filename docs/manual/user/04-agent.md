@@ -27,8 +27,15 @@ It answers in the language you write in.
 
 ## Modes and the analysis plan
 
-**Ask every step** is the default. **Auto within approved plan** lets the
-Agent execute covered operations after you approve the displayed plan version.
+The mode menu in the composer has three choices:
+
+- **Review every step** — every step waits for your OK.
+- **Run read-only analyses** — analyses that change nothing run at once;
+  changes wait for your OK.
+- **Auto within approved plan** — the Agent executes covered operations after
+  you approve the displayed plan version.
+
+A change of mode applies from the next turn.
 Project deny rules and the safety floor still apply. Raw-data changes,
 external actions and high-risk operations require their own approval.
 
@@ -60,8 +67,9 @@ budget. Notebook planning phases do not yet support this recovery path.
 
 ## What runs at once and what waits for you
 
-The table describes the default Ask mode; an approved Auto plan can authorize
-covered operations within its permission and budget limits.
+The table describes **Run read-only analyses**. In **Review every step** the
+analyses that would run at once wait for your OK too. An approved Auto plan can
+authorize covered operations within its permission and budget limits.
 
 | The request | What happens |
 |---|---|
@@ -107,17 +115,16 @@ therefore not allowed to do either:
   percentages, ratios and odds ratios are computed there, never in the model's
   head. You see these calculations in the reply's **Reasoning** section.
 - Numbers are written as a statistician would — about four significant digits
-  (33,762; t = 8.03; p < 0.001) — and before a reply is shown, Arboris checks
-  every one against the results, including that it is rounded correctly:
+  (33,762; t = 8.03; p < 0.001) — and Arboris checks each one against the
+  results, including that it is rounded correctly:
   0.098491 may be written 0.098 or 0.0985, never 0.099; 33,761.8 may be 33,762
   or 34,000, never 33,700. Scientific notation (1.98×10⁻³⁸, 1.98e-38) is read
   as one number and checked the same way. Whole numbers below 1,000 and years
   are not checked (they are mostly counts and codes in prose).
-- A reply that fails is withdrawn and the Agent writes it again. The withdrawn
-  draft stays under **Reasoning**, marked *Draft withdrawn by the numeric
-  check*, so you can see what happened.
-- If the rewrite still contains a number no result supports, the reply is shown
-  with a warning that names it. Numbers are never silently changed.
+- A reply with a number no result supports is shown with a warning that names
+  the number and the closest result values. Numbers are never silently changed.
+- The check can miss a wrong number or flag a right one. Check important
+  conclusions against the result tables.
 
 Significance levels written as thresholds — *p < 0.05*, *well below 0.05*, *the
 5% level* — are not results and are not checked.

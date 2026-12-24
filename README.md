@@ -15,7 +15,6 @@ AI Agent, every step traceable back to the data, and every capability available 
 [![Website](https://img.shields.io/badge/Website-arboris--ai.pages.dev-1f2328?style=for-the-badge)](https://arboris-ai.pages.dev/)
 [![中文官网](https://img.shields.io/badge/%E4%B8%AD%E6%96%87%E5%AE%98%E7%BD%91-zh-1f2328?style=for-the-badge)](https://arboris-ai.pages.dev/zh/)
 [![Manual](https://img.shields.io/badge/Manual-docs%2Fmanual-1f2328?style=for-the-badge)](docs/manual/README.md)
-[![Releases](https://img.shields.io/badge/Releases-v1.9.2.1-1f2328?style=for-the-badge)](https://github.com/damndone/Arboris/releases)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp">
@@ -24,7 +23,7 @@ AI Agent, every step traceable back to the data, and every capability available 
 </picture>
 
 <sub>The <b>Analysis</b> view after the Quick start below: each step of the project, connected from data to result — one import, one OLS run from the GUI and one IV/2SLS run from the CLI,
-on the bundled <code>examples/datasets/iv_returns_to_schooling.csv</code>. Captured from a real local run of <code>main</code>, no AI provider configured.</sub>
+on the bundled <code>examples/datasets/iv_returns_to_schooling.csv</code> (simulated data). Captured from a local run of v1.9.2.1.</sub>
 
 </div>
 
@@ -33,7 +32,7 @@ on the bundled <code>examples/datasets/iv_returns_to_schooling.csv</code>. Captu
 ## What is Arboris?
 
 Arboris is a general-purpose statistical data analysis tool that runs on your own computer. Open a
-CSV, `.xlsx`, `.sav` or `.dta` file, then work in three equivalent ways:
+CSV, Excel, SPSS or Stata file, then work in three equivalent ways:
 
 - **By hand** — menus, a data editor and result tables, designed to be easy to start with.
 - **Step by step in the Analysis view** — every import, cleaning step, model and report appears as a
@@ -45,15 +44,15 @@ No capability is Agent-only. Without an AI provider, everything except the Agent
 
 | | |
 |---|---|
-| **Numbers you can trust** | The model never computes statistics. Every number in a reply is checked against the results before you see it. |
+| **Numbers you can trust** | The model never computes statistics. A number in a reply that matches no result is flagged, with the closest result beside it. |
 | **Every step recorded** | Changes add nodes; nothing is overwritten. Reports cite the source of each number. |
 | **No significance chasing** | Dropping observations or switching specifications *to reach* significance is refused and logged. |
-| **Your data stays local** | The only network call is to the AI provider you configure. By default it sees names, labels and summaries, not rows. |
+| **Your data stays local** | Requests go only to the AI provider you configure and, with your approval each time, to external tools you connect. By default the provider sees names, labels, summaries and results, not rows. |
 
 ## Features
 
-**Data** — read and write `.sav`/`.zsav`, `.dta`, `.xlsx`, `.csv`, `.parquet`, keeping labels,
-missing-value codes and measurement levels. Filter, recode, merge, append, reshape, aggregate,
+**Data** — read and write `.sav`/`.zsav`, `.dta`, `.xlsx` and `.csv`. SPSS and Stata files keep their
+labels and the metadata each format carries. Filter, recode, merge, append, reshape, aggregate,
 deduplicate; each step is a node.
 
 **Descriptives and tests** — `summarize`, frequencies, correlations, t-tests, ANOVA with post-hoc
@@ -75,10 +74,10 @@ de Chaisemartin–D'Haultfœuille, Honest-DiD sensitivity, matching, synthetic c
 PCA, factor analysis, clustering, survival curves, meta-analysis, ROC, spatial statistics, lasso,
 ridge and random forests.
 
-**Reports** — drafted from a run's evidence, every number cited, exported to HTML, Word or LaTeX.
+**Reports** — drafted from a run's evidence, every number cited, exported to HTML, Word, LaTeX or PDF.
 Every analysis exports as a reproducible script.
 
-**Agent** — a visible, editable plan before anything runs. Three modes: *Review every step*,
+**Agent** — a visible, editable plan. Three modes: *Review every step*,
 *Run read-only analyses* or *Auto within approved plan*. Editing raw data, export and sending data
 out are approved one at a time in every mode. Steer, interrupt or rewind at any point; turns survive a restart.
 
@@ -87,7 +86,7 @@ The full list, generated from the code: [capability reference](docs/manual/refer
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tables-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/tables-light.webp">
-  <img alt="Arboris Tables view: IV/2SLS and OLS estimates side by side, each estimate citing its stored source, above the coefficient table and Table 1" src="docs/assets/readme/tables-light.webp" width="100%">
+  <img alt="Arboris Tables view: OLS and IV/2SLS estimates of the same coefficients side by side, each citing its source run, above the coefficient table and Table 1" src="docs/assets/readme/tables-light.webp" width="100%">
 </picture>
 
 <sub>Tables view of the same project: saved estimates compared side by side, each with its source.</sub>
@@ -95,13 +94,16 @@ The full list, generated from the code: [capability reference](docs/manual/refer
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agent-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/agent-light.webp">
-  <img alt="Arboris Agent panel: an answer in Chinese comparing the OLS and IV estimates of educ, a notice that the number check withdrew an earlier draft, and the weak-instrument test result" src="docs/assets/readme/agent-light.webp" width="100%">
+  <img alt="Arboris Agent panel: the summary of a weak-instrument test, a numeric check listing four numbers that match no result, and the approved step" src="docs/assets/readme/agent-light.webp" width="100%">
 </picture>
 
-<sub>A real Agent turn on the same project, asked in Chinese to compare <code>educ</code> across the OLS and IV runs and to check
-instrument strength. In <i>Review every step</i> mode the Agent proposed the weak-instrument test, which ran after approval
-(partial F = 103.39). The number check withdrew a first draft that cited numbers matching no result, and the Agent rewrote it.
-Model: <code>nvidia/nemotron-3-ultra-550b-a55b</code> on NVIDIA's free API; 13 steps, about 6 minutes.</sub>
+<sub>A real Agent conversation on the same project: compare <code>educ</code> across the OLS and IV runs, then check instrument
+strength. In <i>Review every step</i> mode the Agent proposed the first-stage and weak-instrument tests, which ran after approval
+(partial F = 103.39). It then divided coefficients by standard errors itself; the numeric check flagged those four t-ratios because no
+result contains them. Model: <code>nvidia/nemotron-3.5-super-vl-120b-a12b</code> on NVIDIA's free API.</sub>
+
+The numeric check can miss a wrong number or flag a right one. Check important conclusions against the result tables.
+
 
 ## Quick start
 
@@ -113,7 +115,7 @@ Model: <code>nvidia/nemotron-3-ultra-550b-a55b</code> on NVIDIA's free API; 13 s
 | Node.js | 20.19 or newer (22.13+, 24) | the web interface |
 | Rust and Cargo | 1.89 or newer | the local journal and MCP runtime on macOS or Linux |
 | C++ compiler | any recent | optional numerical cores |
-| macOS | — | `run-local-contained.sh`, which runs a macOS sandbox check |
+| macOS | — | the default launcher, which runs a macOS sandbox check |
 
 These steps were checked on macOS (Apple silicon) with Python 3.14 and Node.js 24.
 
@@ -138,26 +140,26 @@ without them:
 
 ### 2. Start
 
-In two terminals, from the repository root:
+From the repository root:
 
 ```bash
-./scripts/run-local-contained.sh
+.venv/bin/python scripts/run_local_demo.py
 ```
 
-```bash
-cd frontend && npm run dev
-```
+It starts the backend and the web interface together. Open the address printed after **Arboris ready**
+(**http://127.0.0.1:5173** by default); Ctrl+C stops both. The backend answers only this computer.
 
-Open **http://127.0.0.1:5173**. The backend listens on `127.0.0.1:8000` and answers only this computer.
+To run them in two terminals instead, use `./scripts/run-local-contained.sh` and
+`cd frontend && npm run dev`.
 
 Not on macOS? Start the backend with
-`.venv/bin/uvicorn workbench.api:app --host 127.0.0.1 --port 8000` instead (untested off macOS).
+`.venv/bin/uvicorn workbench.api:app --host 127.0.0.1 --port 8000` and the web interface with
+`cd frontend && npm run dev` (untested off macOS).
 In that profile sandboxed code execution and linear mixed models are refused; everything else runs.
 
 ### 3. Your first analysis (in the GUI)
 
-1. **New project** — enter a *parent folder* (an absolute path) and a *project name*, then
-   **Create project**.
+1. **New project** — enter a *Name* and a *Location* (an absolute path), then **Create project**.
 2. **Import data** — choose `examples/datasets/iv_returns_to_schooling.csv` from the repository
    (300 rows, simulated), then **Save table**.
 3. **Model** — *Model type* **OLS (linear)**, *Dependent variable* `wage`, *Regressors* `educ, age`,
@@ -234,7 +236,8 @@ python3 scripts/lint_rules.py                   # project lint rules
 bash scripts/gate.sh --full                     # the full release gate
 ```
 
-Rules for contributors and coding agents are in [`AGENTS.md`](AGENTS.md).
+Start with [CONTRIBUTING.md](CONTRIBUTING.md); the full project rules, for people and coding agents, are in
+[`AGENTS.md`](AGENTS.md). Report security problems as described in [SECURITY.md](SECURITY.md).
 
 | Path | Contents |
 |---|---|

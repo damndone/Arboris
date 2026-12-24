@@ -1,0 +1,42 @@
+name: Bug report
+description: Something does not work, or a number is wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you saw and what you expected. 可以用中文填写。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Use simulated or public data. Do not attach private data or API keys.
+    validations:
+      required: true
+  - type: input
+    id: reference
+    attributes:
+      label: Reference value
+      description: For a wrong number, the expected value and the software and version it comes from
+  - type: input
+    id: version
+    attributes:
+      label: Arboris version or commit
+      placeholder: v1.9.2.1
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: System
+      placeholder: macOS 15, Python 3.14, Node.js 24
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      render: text

@@ -27,9 +27,9 @@ A project is a folder: your imported data, every run, and the project's
 records (the Agent's conversations, the analysis ledger, the data-sharing
 policy) live inside it. Nothing is stored anywhere else.
 
-**Home → New project** asks for a *Parent folder* (an absolute path the
-backend can reach, e.g. `/Users/you/research`) and a *Project name*; the
-project is created as a folder inside it and opens straight into the import
+**Home → New project** asks for a *Name* and a *Location* (an absolute path the
+backend can reach, e.g. `/Users/you/research`); the project is created as a
+folder inside that location and opens straight into the import
 step. **Home** lists recent projects. Opening Arboris again takes you back to
 the last one. If a project folder has been moved or deleted, you get *Run not
 found* with **Back to Home**, which shows the project as stale with a
@@ -93,13 +93,15 @@ missing codes are treated as missing and reported per variable.
 
 | Tab | What it shows |
 |---|---|
-| **Graph** | The lineage graph: every stage of every run as a node. Click a node for its details and the actions on it. |
-| **Data** | The SPSS-style Data View and Variable View of any dataset node, with transforms, export and AI sharing settings. See [Working with data](02-data.md). |
-| **Table** | Results: coefficients, Table 1, statistical evidence, figures, saved explorations, data export. |
-| **Report** | The report writer, the analysis path, and exports (HTML, Word, LaTeX). |
-| **Notebook** | Plan an analysis in words; Arboris proposes evidence-backed options. |
+| **Home** | Recent projects, a new project, and a box to ask the Agent. |
+| **Data** | The Data View and Variable View of a dataset, with transforms, export and AI sharing settings. See [Working with data](02-data.md). |
+| **Analysis** | The lineage graph: every stage of every run as a node. Click a node for its details and the actions on it. |
+| **Tables** | Coefficients, Table 1, saved models side by side, statistical evidence and table export. |
+| **Report** | The report writer, the analysis path, and exports (HTML, Word, LaTeX, PDF). |
+| **Compare** | Plan an analysis in words; Arboris proposes evidence-backed options and nothing runs until you confirm. |
 
-At the bottom: **Agent**, **Logs** and **AI activity**. At the top right:
+The **Agent** is the panel on the right. At the bottom: **Timeline**, **Runs**,
+**Logs** and **Activity**. At the top right:
 **New analysis** (a new chain on the graph, starting from a data file) and
 **Add step** (continue from the selected node: a cleaning step, a test, a
 model or a post-estimation). To change a step and run it again, click its node

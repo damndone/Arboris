@@ -15,7 +15,6 @@
 [![中文官网](https://img.shields.io/badge/%E4%B8%AD%E6%96%87%E5%AE%98%E7%BD%91-arboris--ai.pages.dev%2Fzh-1f2328?style=for-the-badge)](https://arboris-ai.pages.dev/zh/)
 [![Website](https://img.shields.io/badge/Website-English-1f2328?style=for-the-badge)](https://arboris-ai.pages.dev/)
 [![使用手册](https://img.shields.io/badge/%E4%BD%BF%E7%94%A8%E6%89%8B%E5%86%8C-docs%2Fmanual-1f2328?style=for-the-badge)](docs/manual/README.md)
-[![Releases](https://img.shields.io/badge/Releases-v1.9.2.1-1f2328?style=for-the-badge)](https://github.com/damndone/Arboris/releases)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp">
@@ -24,7 +23,7 @@
 </picture>
 
 <sub>按下面“快速上手”操作后的 <b>Analysis</b> 视图：项目里的每一步从数据连到结果——一次导入、一次在界面里跑的 OLS、一次在命令行里跑的 IV/2SLS，
-数据是仓库自带的 <code>examples/datasets/iv_returns_to_schooling.csv</code>。截图来自本地真实运行的 <code>main</code>，未配置 AI 服务商。产品界面为英文。</sub>
+数据是仓库自带的 <code>examples/datasets/iv_returns_to_schooling.csv</code>（模拟数据）。截图来自 v1.9.2.1 的本地真实运行。产品界面为英文。</sub>
 
 </div>
 
@@ -32,7 +31,7 @@
 
 ## Arboris 是什么？
 
-Arboris 是在你自己电脑上运行的通用统计数据分析工具。打开 CSV、`.xlsx`、`.sav` 或 `.dta` 文件后，有三种等价的用法：
+Arboris 是在你自己电脑上运行的通用统计数据分析工具。打开 CSV、Excel、SPSS 或 Stata 文件后，有三种等价的用法：
 
 - **手动**：菜单、数据编辑器和结果表，设计得容易上手。
 - **在 Analysis 视图里一步步看**：每次导入、清洗、建模和报告都连成一步步的流程，能看到每个结果从哪来，
@@ -43,14 +42,14 @@ Arboris 是在你自己电脑上运行的通用统计数据分析工具。打开
 
 | | |
 |---|---|
-| **数字可信** | 模型从不自己算统计量。回复里的每个数字在你看到之前都要和结果核对。 |
+| **数字可信** | 模型不负责计算统计量。回复里与任何结果都对不上的数字会被标出，并列出最接近的结果。 |
 | **每步留痕** | 修改只会新增节点，不覆盖任何东西。报告里每个数字都注明来源。 |
 | **不追显著性** | 为了“显著”而删观测、换设定会被拒绝，并记入分析台账。 |
-| **数据留在本地** | 唯一的网络请求发往你配置的 AI 服务商。默认只发变量名、标签和摘要，不发数据行。 |
+| **数据留在本地** | 网络请求只发往你配置的 AI 服务商，以及经你逐次批准的外部工具。默认只向服务商发送变量名、标签、摘要和结果，不发数据行。 |
 
 ## 功能
 
-**数据**：读写 `.sav`/`.zsav`、`.dta`、`.xlsx`、`.csv`、`.parquet`，保留变量标签、值标签、缺失值代码和测量级别。
+**数据**：读写 `.sav`/`.zsav`、`.dta`、`.xlsx` 和 `.csv`。SPSS 和 Stata 文件保留标签及各格式自带的元数据。
 筛选、重编码、合并、追加、长宽转换、汇总、去重，每一步都是一个节点。
 
 **描述统计与检验**：`summarize`、频数表、相关、t 检验、带事后比较的方差分析、卡方、Fisher 精确检验、
@@ -68,9 +67,9 @@ de Chaisemartin–D'Haultfœuille，加 Honest-DiD 敏感性分析、匹配、�
 **时间序列及其他**：ARIMA/SARIMA、ETS、ARMA–GARCH、VAR/VECM、单位根与协整检验、主成分、因子分析、
 聚类、生存曲线、元分析、ROC、空间统计、lasso、岭回归和随机森林。
 
-**报告**：根据一次运行的证据起草，每个数字都有引用，导出 HTML、Word 或 LaTeX。每个分析都能导出为可复现的脚本。
+**报告**：根据一次运行的证据起草，每个数字都有引用，导出 HTML、Word、LaTeX 或 PDF。每个分析都能导出为可复现的脚本。
 
-**Agent**：任何操作之前先给出可见、可编辑的计划。三种模式：*Review every step*（每步都问）、
+**Agent**：计划可见、可编辑。三种模式：*Review every step*（每步都问）、
 *Run read-only analyses*（只读分析直接跑）和 *Auto within approved plan*（批准的计划内自动执行）。
 改原始数据、导出、外发数据在任何模式下都要逐次批准。
 随时插话纠正、中断或回退；服务重启后回合继续。
@@ -80,7 +79,7 @@ de Chaisemartin–D'Haultfœuille，加 Honest-DiD 敏感性分析、匹配、�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tables-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/tables-light.webp">
-  <img alt="Arboris 的 Tables 视图：IV/2SLS 与 OLS 估计并排，每个估计都注明存储来源，下方是系数表和 Table 1" src="docs/assets/readme/tables-light.webp" width="100%">
+  <img alt="Arboris 的 Tables 视图：OLS 与 IV/2SLS 对同一组系数的估计并排，每个估计都注明来源运行，下方是系数表和 Table 1" src="docs/assets/readme/tables-light.webp" width="100%">
 </picture>
 
 <sub>同一项目的 Tables 视图：已保存的估计并排比较，每个数字都带来源。</sub>
@@ -88,13 +87,16 @@ de Chaisemartin–D'Haultfœuille，加 Honest-DiD 敏感性分析、匹配、�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agent-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/agent-light.webp">
-  <img alt="Arboris 的 Agent 面板：用中文比较 OLS 与 IV 中 educ 系数的回答、数字核对撤回早先草稿的提示，以及弱工具变量检验结果" src="docs/assets/readme/agent-light.webp" width="100%">
+  <img alt="Arboris 的 Agent 面板：弱工具变量检验的总结、数字核对列出的 4 个对不上结果的数字，以及已批准的步骤" src="docs/assets/readme/agent-light.webp" width="100%">
 </picture>
 
-<sub>同一项目上一次真实的 Agent 回合：用中文提问，比较 OLS 与 IV 两次运行里的 <code>educ</code> 并检查工具变量强度。
-在 <i>Review every step</i> 模式下，Agent 提议做弱工具变量检验，批准后运行（partial F = 103.39）。
-数字核对撤回了一版引用了不对应任何结果的数字的草稿，Agent 随后重写。
-模型：NVIDIA 免费 API 上的 <code>nvidia/nemotron-3-ultra-550b-a55b</code>；13 步，约 6 分钟。</sub>
+<sub>同一项目上一次真实的 Agent 对话：先比较 OLS 与 IV 两次运行里的 <code>educ</code>，再检查工具变量强度。
+在 <i>Review every step</i> 模式下，Agent 提议做第一阶段和弱工具变量检验，批准后运行（partial F = 103.39）。
+随后它自己用系数除以标准误得到 4 个 t 值，结果里没有这些数，数字核对把它们标了出来。
+模型：NVIDIA 免费 API 上的 <code>nvidia/nemotron-3.5-super-vl-120b-a12b</code>。</sub>
+
+数字核对可能漏报或误报，重要结论请对照结果表。
+
 
 ## 快速上手
 
@@ -106,7 +108,7 @@ de Chaisemartin–D'Haultfœuille，加 Honest-DiD 敏感性分析、匹配、�
 | Node.js | 20.19 或更新（22.13+、24） | 网页界面 |
 | Rust 和 Cargo | 1.89 或更新 | macOS 或 Linux 上的本地日志与 MCP 运行时 |
 | C++ 编译器 | 较新版本即可 | 可选的数值核心 |
-| macOS | — | `run-local-contained.sh`，它会做一次 macOS 沙箱检查 |
+| macOS | — | 默认启动脚本，它会做一次 macOS 沙箱检查 |
 
 以下步骤在 macOS（Apple 芯片）、Python 3.14、Node.js 24 上核对过。
 
@@ -130,24 +132,24 @@ cargo fetch --locked --manifest-path native/research/Cargo.toml
 
 ### 2. 启动
 
-在仓库根目录开两个终端：
+在仓库根目录运行：
 
 ```bash
-./scripts/run-local-contained.sh
+.venv/bin/python scripts/run_local_demo.py
 ```
 
-```bash
-cd frontend && npm run dev
-```
+它会同时启动后端和网页界面。打开 **Arboris ready** 后面给出的地址（默认 **http://127.0.0.1:5173**），
+按 Ctrl+C 一起停止。后端只响应本机。
 
-打开 **http://127.0.0.1:5173**。后端监听 `127.0.0.1:8000`，只响应本机。
+也可以在两个终端里分别运行 `./scripts/run-local-contained.sh` 和 `cd frontend && npm run dev`。
 
-不是 macOS？改用 `.venv/bin/uvicorn workbench.api:app --host 127.0.0.1 --port 8000` 启动后端（未在 macOS 以外测试）。
+不是 macOS？用 `.venv/bin/uvicorn workbench.api:app --host 127.0.0.1 --port 8000` 启动后端，
+用 `cd frontend && npm run dev` 启动界面（未在 macOS 以外测试）。
 这种方式下沙箱代码执行和线性混合模型会被拒绝，其余功能照常。
 
 ### 3. 第一个分析（在界面里）
 
-1. **New project**：填 *parent folder*（绝对路径）和 *project name*，点 **Create project**。
+1. **New project**：填 *Name*（项目名）和 *Location*（绝对路径），点 **Create project**。
 2. **Import data**：选仓库里的 `examples/datasets/iv_returns_to_schooling.csv`（300 行模拟数据），点 **Save table**。
 3. **Model**：*Model type* 选 **OLS (linear)**，*Dependent variable* 选 `wage`，*Regressors* 填 `educ, age`，点 **Save model**。
 4. **Run → Validate and run**。运行出现在 Analysis 视图里；打开 **Tables** 看系数（稳健 HC1 标准误下 `educ` ≈ 1.043）。
@@ -214,7 +216,8 @@ python3 scripts/lint_rules.py                   # 项目 lint 规则
 bash scripts/gate.sh --full                     # 完整发版 gate
 ```
 
-贡献者和编程 Agent 的规则见 [`AGENTS.md`](AGENTS.md)。
+参与贡献先看 [CONTRIBUTING.md](CONTRIBUTING.md)（英文），完整的项目规则见 [`AGENTS.md`](AGENTS.md)。
+安全问题按 [SECURITY.md](SECURITY.md) 报告。
 
 | 路径 | 内容 |
 |---|---|
