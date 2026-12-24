@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tests.test_agent_context_tools import IdleAdapter, _context_call, _write_project_run
@@ -104,3 +105,18 @@ def test_cross_run_writes_need_the_exact_user_named_run(tmp_path):
         else:
             assert call.ok and call.output["proposal"]["target"]["run_id"] == fixture.run_id
             assert call.output["run_id"] == fixture.run_id
+
+
+@pytest.mark.parametrize("selected_again", [False, True])
+def test_a_change_follows_the_run_selected_after_the_conversation_began(tmp_path, selected_again):
+    fixture = _Fixture(tmp_path)
+    for run in ("other", fixture.run_id)[:1 + selected_again]:
+        _refresh_focus(fixture.repository, "main-session",
+                       AgentFocus(kind="project", id=str(tmp_path), run_id=run, label="Project"))
+    registry = _main(fixture)
+    fixture.repository.append("main-session", "message", {"role": "user", "content": "Recode it."})
+    call = _context_call(registry, "change", "run_operation", _request(fixture, [_recode()]), session_id="main-session")
+    if selected_again:
+        assert call.ok and call.output["proposal"]["target"]["run_id"] == fixture.run_id
+    else:
+        assert not call.ok and "ACTIVE_RUN_REQUIRED" in str(call.error_details)
