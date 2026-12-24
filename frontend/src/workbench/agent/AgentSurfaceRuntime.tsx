@@ -477,18 +477,20 @@ export function AgentSurfaceProvider({
   const linkedNode = linkedTarget && forest?.forest.nodes.find(node =>
     node.opNodeId === linkedTarget.node_ref && node.runs.includes(String(linkedTarget.run_id)),
   );
-  const scopeLabel = unified && loadedChain ? "Saved chain conversation"
-    : genesisDraft ? "Uploaded draft · awaiting first fit" : linkedSessionId && !unified
-    ? linkedNode ? linkedNode.title : "Linked Agent session"
+  const focusLabel = genesisDraft ? "Uploaded draft · awaiting first fit"
     : isGlobalScope && resolvedFocus.focus.kind === "project"
     ? `Global Agent · ${forest?.forest.familyRunCount ?? 0} runs · ${forest?.forest.familyCount ?? 0} families`
     : resolvedFocus.label;
+  const scopeLabel = unified && loadedChain ? "Saved chain conversation"
+    : !genesisDraft && linkedSessionId && loadedChain
+    ? linkedNode ? linkedNode.title : "Linked Agent session"
+    : focusLabel;
 
   const focusPicker = useMemo(() => {
     const { options, choose } = conversationFocus;
     if (options.length < 2 || genesisDraft || (unified && loadedChain)) return undefined;
     const focus = resolvedFocus.focus;
-    const current = linkedSessionId && !unified ? "" : options.find(option =>
+    const current = linkedSessionId && loadedChain ? "" : options.find(option =>
       option.focus.kind === focus.kind && option.focus.id === (resolvedFocus.nodeKey && focus.kind === "node" ? resolvedFocus.nodeKey : focus.id)
     )?.key ?? "";
     const disabled = !unified && (isSubmitting || confirmationBusyId !== null || planBusy
@@ -759,7 +761,7 @@ export function AgentSurfaceProvider({
           : unified && resolvedFocus.focus.kind === "node" ? resolvedFocus.nodeKey ?? resolvedFocus.focus.id
           : resolvedFocus.focus.id,
         ...(!genesisDraft && resolvedFocus.runId ? {run_id: resolvedFocus.runId} : {}),
-        label: scopeLabel,
+        label: focusLabel,
       };
       if (!activeSessionId) {
         const role: AgentRole = isGlobalScope ? "main" : "chain";
@@ -793,7 +795,7 @@ export function AgentSurfaceProvider({
         executionPolicy,
         executionMode,
         (attachments ?? []).map((item) => item.attachment_id),
-        ...(unified && isGlobalScope ? [focus] : []),
+        focus,
       );
       if (!isCurrent(requestScope, activeSessionId) || activeTurnControllerRef.current !== controller || controller.signal.aborted) return;
       sessionRevision.current += 1;
@@ -822,7 +824,7 @@ export function AgentSurfaceProvider({
         setActiveTurnStartedAt(null);
       }
     }
-  }, [contextPacket, isCurrent, feed, presentSession, executionPolicy, executionMode, sessionStatus, durableTurns, forest, isGlobalScope, isSubmitting, linkedSessionId, projectRoot, prompt, refreshNavigation, resolvedFocus, runId, scopeLabel, scopeRunId, sessionId, sessionScope, storageKey, unified, genesisDraft, loadedChain]);
+  }, [contextPacket, isCurrent, feed, presentSession, executionPolicy, executionMode, sessionStatus, durableTurns, forest, isGlobalScope, isSubmitting, linkedSessionId, projectRoot, prompt, refreshNavigation, resolvedFocus, runId, focusLabel, scopeRunId, sessionId, sessionScope, storageKey, unified, genesisDraft, loadedChain]);
 
   const abortTurn = useCallback(async () => {
     const controller = activeTurnControllerRef.current;

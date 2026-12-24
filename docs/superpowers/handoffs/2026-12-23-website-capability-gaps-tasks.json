@@ -1,0 +1,154 @@
+{
+  "handoff_id": "2026-12-23-website-capability-gaps",
+  "branch": "codex/website-capability-gaps",
+  "worktree": ".worktrees/website-capability-gaps",
+  "worktree_relative_to": "primary_git_worktree",
+  "base_commit": "46c1b5b72cf5e52f03ace6145de159e8a5e3aa22",
+  "readme": "docs/superpowers/handoffs/2026-12-23-website-capability-gaps.md",
+  "owner": "Codex",
+  "rules": [
+    "Start with W01. Tasks that share a file run one after another.",
+    "Not authorized: push, merge, tag, dependency installation, paid API calls, looser permissions, tolerances or thresholds, deletion of evidence, or edits to AGENTS.md.",
+    "Write a failing test before each fix. Fill only progress in this file and put the task id in each commit subject.",
+    "End with the output of scripts/handoff_check.py check on this ledger."
+  ],
+  "always_allowed": [
+    ".agent/devlines/*",
+    "scripts/lint_baselines/*"
+  ],
+  "evidence_only_paths": [
+    ".agent/devlines/*"
+  ],
+  "forbidden_paths": [
+    "AGENTS.md",
+    "local/STORAGE_BUDGET.json",
+    "scripts/handoff_check.py",
+    "scripts/gate.sh",
+    "evaluations/*",
+    "scripts/agent_eval/*"
+  ],
+  "tasks": [
+    {
+      "id": "W01",
+      "priority": "P0",
+      "title": "Run every capability the website lists",
+      "depends_on": [],
+      "acceptance": [
+        "One table row per listed item: the entry point used, the data, the result, and pass or fail. Use the GUI first, then the CLI where the GUI has no entry.",
+        "Every failure becomes a task proposal with its smallest reproduction. Do not fix it in this task.",
+        "Use simulated data from the repository and no model calls."
+      ],
+      "allowed_paths": [
+        "docs/superpowers/evaluations/2026-12-23-website-capability-walkthrough.md"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "test -s docs/superpowers/evaluations/2026-12-23-website-capability-walkthrough.md"
+        }
+      ]
+    },
+    {
+      "id": "W02",
+      "priority": "P0",
+      "title": "Offer HC0, HC2 and HC3 for OLS",
+      "depends_on": [],
+      "acceptance": [
+        "The model form, model.rerun and the Agent's operation contract accept them. HC1 stays the default and its numbers do not change by a bit.",
+        "HC2 and HC3 match statsmodels and R sandwich within the existing tolerance. Leverage of 1 is refused with the observation named.",
+        "Tables, reports and script export name the estimator that was used."
+      ],
+      "allowed_paths": [
+        "backend/workbench/econometrics/*",
+        "backend/workbench/contracts/model/*",
+        "backend/workbench/inference/*",
+        "backend/workbench/model_options.py",
+        "backend/workbench/script_export/*",
+        "frontend/src/lineage/decisions/*",
+        "frontend/src/generated/*",
+        "docs/manual/*",
+        "tests/test_ols_hc_choice.py",
+        "tests/fixtures/ols_hc/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_ols_hc_choice.py"
+        }
+      ]
+    },
+    {
+      "id": "W03",
+      "priority": "P1",
+      "title": "Export reports as PDF",
+      "depends_on": [],
+      "acceptance": [
+        "The PDF choice downloads a file that starts with %PDF, with figures, citations and the analysis path.",
+        "Use what the project already has. A new dependency needs the user's approval first.",
+        "Where a PDF cannot be made, say why and offer the print-ready HTML."
+      ],
+      "allowed_paths": [
+        "backend/workbench/report_export.py",
+        "backend/workbench/report_tex_preview.py",
+        "backend/workbench/report_source_editor.py",
+        "backend/workbench/http/*",
+        "frontend/src/report/*",
+        "frontend/src/manual/ManualReportPanel.tsx",
+        "frontend/src/generated/*",
+        "tests/test_report_pdf_export.py"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_report_pdf_export.py"
+        }
+      ]
+    },
+    {
+      "id": "W04",
+      "priority": "P2",
+      "title": "Import Parquet files",
+      "depends_on": [],
+      "acceptance": [
+        "The import dialog and the CLI accept .parquet with column types and missing values kept, through read_table.",
+        "A nested column is refused by name. A corrupt file gives a readable error."
+      ],
+      "allowed_paths": [
+        "backend/workbench/tabular_io.py",
+        "backend/workbench/ingestion.py",
+        "backend/workbench/upload_preview.py",
+        "frontend/src/*",
+        "docs/manual/user/*",
+        "tests/test_parquet_import.py"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_parquet_import.py"
+        }
+      ]
+    },
+    {
+      "id": "W05",
+      "priority": "P2",
+      "title": "Keep the Agent button off STAGES and table words whole",
+      "depends_on": [],
+      "acceptance": [
+        "With the Agent panel collapsed, STAGES can be clicked at 1280, 1440 and 1920 px.",
+        "In a narrow Agent panel, table headers such as p-value stay on one line and the table scrolls.",
+        "Check feat/v192-ui-manual-flow first. If it already fixes one, cite that commit instead."
+      ],
+      "allowed_paths": [
+        "frontend/src/workbench/*",
+        "frontend/src/workspace/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "cd frontend && npx vitest run src/workbench src/workspace"
+        }
+      ]
+    }
+  ],
+  "progress": {}
+}

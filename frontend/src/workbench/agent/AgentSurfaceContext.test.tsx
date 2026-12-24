@@ -599,7 +599,7 @@ describe("AgentSurfaceProvider", () => {
     expect(mocks.setAgentFocus).toHaveBeenCalledWith({kind:"node",id:"node-source",runId:"run-source"});
     await waitFor(()=>expect(mocks.getAgentPlan).toHaveBeenCalledWith("/proj","restored"));
     sendPrompt("Revised request");
-    await waitFor(()=>expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj","restored","Revised request",expect.any(AbortSignal),expect.anything(),"proposal_only","ask", []));
+    await waitFor(()=>expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj","restored","Revised request",expect.any(AbortSignal),expect.anything(),"proposal_only","ask", [], expect.objectContaining({ run_id: "run-a" })));
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
   });
 
@@ -761,7 +761,7 @@ describe("AgentSurfaceProvider", () => {
     mount();
     fireEvent.change(modeSelect(), {target:{value:"auto"}});
     sendPrompt("First request");
-    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj","agent_chain_new","First request",expect.any(AbortSignal),undefined,"auto_read_only","auto", []));
+    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj","agent_chain_new","First request",expect.any(AbortSignal),undefined,"auto_read_only","auto", [], expect.objectContaining({ run_id: "run-a" })));
     fireEvent.change(askInput(), {target:{value:"Next request"}});
     fireEvent.keyDown(askInput(), {key:"Enter"});
     expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1);
@@ -778,7 +778,7 @@ describe("AgentSurfaceProvider", () => {
     await waitFor(() => expect(modeSelect()).toHaveValue("auto"));
     expect(mocks.sendAgentTurn).not.toHaveBeenCalled();
     sendPrompt("Continue the plan");
-    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj", "saved", "Continue the plan", expect.any(AbortSignal), undefined, "auto_read_only", "auto", []));
+    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj", "saved", "Continue the plan", expect.any(AbortSignal), undefined, "auto_read_only", "auto", [], expect.objectContaining({ run_id: "run-a" })));
   });
 
   it("an explicit Review selection replaces Auto and a refused turn is shown as a failure", async () => {
@@ -794,7 +794,7 @@ describe("AgentSurfaceProvider", () => {
     clickButton("Review next turn");
     expect(modeSelect()).toHaveValue("ask");
     sendPrompt("Review this operation");
-    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj", "agent_chain_new", "Review this operation", expect.any(AbortSignal), undefined, "proposal_only", "ask", []));
+    await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledWith("/proj", "agent_chain_new", "Review this operation", expect.any(AbortSignal), undefined, "proposal_only", "ask", [], expect.objectContaining({ run_id: "run-a" })));
     expect(await findByTestId("agent-turn-error")).toHaveTextContent("(Turn was refused)");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(queryByTestId("agent-message-assistant")).not.toBeInTheDocument();
@@ -1240,6 +1240,54 @@ describe("AgentSurfaceProvider", () => {
     })));
   });
 
+  describe("a later request follows the run selected now", () => {
+    const model = (run: string) => ({ id: `hash-${run}`, nodeKey: `hash-${run}`, opNodeId: "model:ols_1", nodeHash: `hash-${run}`,
+      raw: null, stage: "model", kind: "model", title: `Model ${run}`, parentStageId: null, trust: "ok", decisions: [], runs: [run] });
+    const head = (run: string) => ({ runId: run, headNodeHash: `hash-${run}`, fromNode: null, rerunOf: null, rerunReason: null,
+      status: "completed", createdAt: "2026-12-23T00:00:00Z" });
+    const forest = { schemaVersion: 4, legacy: false, nodes: [model("run-a"), model("run-b")], edges: [],
+      heads: [head("run-a"), head("run-b")], familyCount: 2, familyRunCount: 2 };
+    const activate = (run: string) => { mocks.forest.current = { forest, activeRunId: run, setActiveRunId: vi.fn() }; };
+    const sentFocus = (call: number) => mocks.sendAgentTurn.mock.calls[call][8];
+
+    it.each([
+      ["the version alone", null, "project", "/proj"],
+      ["a node of that version", "hash-run-b", "node", "hash-run-b"],
+    ])("in an existing conversation, after selecting %s", async (_name, selectedKey, kind, id) => {
+      const main = { ...session("saved"), role: "main" as const };
+      mocks.getAgentSession.mockResolvedValue(main);
+      mocks.sendAgentTurn.mockResolvedValue({ session: main, status: "idle" });
+      activate("run-a");
+      const Label = () => <output data-testid="scope-label">{useAgentSurface().scopeLabel}</output>;
+      const view = render(savedPanel(<Label />));
+      await waitFor(() => expect(mocks.getAgentSession).toHaveBeenCalled());
+      await act(async () => sendPrompt("Compare the models"));
+      await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1));
+      expect(sentFocus(0)).toMatchObject({ kind: "project", run_id: "run-a" });
+      activate("run-b");
+      mocks.workbenchState.selectedKey = selectedKey;
+      await act(async () => view.rerender(savedPanel(<Label />)));
+      await act(async () => sendPrompt("Refit this one"));
+      await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(2));
+      expect(mocks.sendAgentTurn.mock.calls[1][1]).toBe("saved");
+      expect(sentFocus(1)).toMatchObject({ kind, id, run_id: "run-b" });
+      expect(getByTestId("scope-label")).toHaveTextContent(sentFocus(1).label);
+      expect(sentFocus(1).label).not.toBe("Linked Agent session");
+      expect(mocks.createAgentSession).not.toHaveBeenCalled();
+    });
+
+    it("in a new conversation, with the focus it was created with", async () => {
+      mocks.createAgentSession.mockResolvedValue({ ...session("new"), role: "main" });
+      activate("run-b");
+      mount();
+      await findAskInput();
+      await act(async () => sendPrompt("Refit this one"));
+      await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(1));
+      expect(sentFocus(0)).toMatchObject({ kind: "project", run_id: "run-b" });
+      expect(sentFocus(0)).toEqual(mocks.createAgentSession.mock.calls[0][1].focus);
+    });
+  });
+
   it("keeps an unsent message when the view, and with it the Agent's scope, changes", async () => {
     mocks.workbenchState.agentFocus = null;
     const tree = () => runPanel("run-a");
@@ -1395,6 +1443,7 @@ describe("AgentSurfaceProvider", () => {
       "proposal_only",
       "ask",
       [],
+      expect.objectContaining({ run_id: "run-a" }),
     ));
   });
 
