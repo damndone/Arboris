@@ -38,13 +38,13 @@ CSV, Excel, SPSS or Stata file, then work in three equivalent ways:
 - **Step by step in the Analysis view** — every import, cleaning step, model and report appears as a
   connected step, so you can see where each result came from, inspect it, rerun it or branch from it.
 - **With the Agent** — ask in Chinese or English. The model plans and explains; a deterministic engine
-  computes every number.
+  computes the statistics.
 
 No capability is Agent-only. Without an AI provider, everything except the Agent and AI-written text works.
 
 | | |
 |---|---|
-| **Numbers you can trust** | The model never computes statistics. A number in a reply that matches no result is flagged, with the closest result beside it. |
+| **Numbers you can trust** | Statistics come from the engine, not the model. A number in a reply that matches no result is flagged, with the closest result beside it. |
 | **Every step recorded** | Changes add nodes; nothing is overwritten. Reports cite the source of each number. |
 | **No significance chasing** | Dropping observations or switching specifications *to reach* significance is refused and logged. |
 | **Your data stays local** | Requests go only to the AI provider you configure and, with your approval each time, to external tools you connect. By default the provider sees names, labels, summaries and results, not rows. |
