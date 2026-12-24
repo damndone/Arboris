@@ -28,6 +28,11 @@ grouped *Summarize detail*, which the panel does not offer.
 
 ## Tests
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/methods-dark.webp">
+  <img alt="Add step panel with 173 operations grouped by purpose" src="../../assets/readme/methods-light.webp" width="100%">
+</picture>
+
 Every run computes a standard set of tests on its variables and shows them in
 the Table view under *Statistical evidence*: Welch t-tests, ANOVA, chi-square
 and Fisher exact tests, Pearson, Spearman and Kendall correlations,
@@ -44,6 +49,11 @@ power analysis to spatial statistics, is in the
 [capability reference](../reference/capabilities.md).
 
 ## Models
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/model-dark.webp">
+  <img alt="OLS result with clustered standard errors" src="../../assets/readme/model-light.webp" width="100%">
+</picture>
 
 The first model is set up when you import data. After that:
 
@@ -98,6 +108,11 @@ interpretation needs a study-design argument for parallel trends.
 
 ## Results
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/compare-dark.webp">
+  <img alt="Saved estimates from two runs side by side" src="../../assets/readme/compare-light.webp" width="100%">
+</picture>
+
 The **Table** view shows, for the selected run:
 
 - **Coefficients** — each term by its variable label, with estimate, standard
@@ -129,6 +144,11 @@ Views: *Horizontal*, *Vertical*, *Fit*, *Fullscreen*; **Runs → View all** list
 every run of the project.
 
 ## Reports
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/report-dark.webp">
+  <img alt="Report draft with linked numbers" src="../../assets/readme/report-light.webp" width="100%">
+</picture>
 
 The **Report** tab drafts a report from a run's evidence. **New** starts one;
 type what the report should cover in the box at the top, and choose which

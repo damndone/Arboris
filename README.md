@@ -4,8 +4,9 @@
 
 # Arboris
 
-**A local-first, general-purpose tool for statistical data analysis: easy to start with, a built-in
-AI Agent, every step traceable back to the data, and every capability available by hand in the GUI.**
+**Research, made clear.**
+
+Statistics on your computer. Every number traceable.
 
 [![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
@@ -17,93 +18,135 @@ AI Agent, every step traceable back to the data, and every capability available 
 [![Manual](https://img.shields.io/badge/Manual-docs%2Fmanual-1f2328?style=for-the-badge)](docs/manual/README.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/graph-light.webp">
-  <img alt="Arboris Analysis view: a CSV import, cleaned data, an OLS model and an IV/2SLS model, each with its result" src="docs/assets/readme/graph-light.webp" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/map-dark.webp">
+  <img alt="Arboris Analysis view: one 3,200-row panel branching into six models, each linked to its result" src="docs/assets/readme/map-light.webp" width="100%">
 </picture>
 
-<sub>The <b>Analysis</b> view after the Quick start below: each step of the project, connected from data to result — one import, one OLS run from the GUI and one IV/2SLS run from the CLI,
-on the bundled <code>examples/datasets/iv_returns_to_schooling.csv</code> (simulated data). Captured from a local run of v1.9.2.1.</sub>
+<sub>One dataset, six models, one map. Real runs of v1.9.2.1 on simulated data.</sub>
 
 </div>
 
----
-
 ## What is Arboris?
 
-Arboris is a general-purpose statistical data analysis tool that runs on your own computer. Open a
-CSV, Excel, SPSS or Stata file, then work in three equivalent ways:
-
-- **By hand** — menus, a data editor and result tables, designed to be easy to start with.
-- **Step by step in the Analysis view** — every import, cleaning step, model and report appears as a
-  connected step, so you can see where each result came from, inspect it, rerun it or branch from it.
-- **With the Agent** — ask in Chinese or English. The model plans and explains; a deterministic engine
-  computes the statistics.
-
-No capability is Agent-only. Without an AI provider, everything except the Agent and AI-written text works.
+A general-purpose statistics tool that runs on your own computer. Open a CSV, Excel, SPSS or Stata
+file, then work by hand, step by step on the map, or by asking the Agent in English or Chinese.
+All three use the same engine, and no capability is Agent-only.
 
 | | |
 |---|---|
-| **Numbers you can trust** | Statistics come from the engine, not the model. A number in a reply that matches no result is flagged, with the closest result beside it. |
-| **Every step recorded** | Changes add nodes; nothing is overwritten. Reports cite the source of each number. |
+| **Numbers you can trust** | The engine computes the statistics, not the model. A number in a reply that matches no result is flagged. |
+| **Every step recorded** | Changes add steps; nothing is overwritten. Reports cite the source of each number. |
 | **No significance chasing** | Dropping observations or switching specifications *to reach* significance is refused and logged. |
-| **Your data stays local** | Requests go only to the AI provider you configure and, with your approval each time, to external tools you connect. By default the provider sees names, labels, summaries and results, not rows. |
+| **Your data stays local** | Requests go only to the AI provider you configure and to external tools you approve. By default the provider sees names, labels, summaries and results, not rows. |
+
+## See it
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<b>Agent: three estimates, one answer</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agent-dark.webp">
+  <img alt="Agent panel comparing the training effect from OLS, fixed effects and Callaway–Sant'Anna in one table" src="docs/assets/readme/agent-light.webp" width="100%">
+</picture>
+</td>
+<td width="50%" valign="top">
+<b>Add step: 173 operations, one search away</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/methods-dark.webp">
+  <img alt="Add step panel with 173 operations grouped by purpose" src="docs/assets/readme/methods-light.webp" width="100%">
+</picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<b>Data: preview the change, keep the original</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/data-dark.webp">
+  <img alt="Data view computing a new variable, with a preview before it is applied" src="docs/assets/readme/data-light.webp" width="100%">
+</picture>
+</td>
+<td width="50%" valign="top">
+<b>Model: estimates, intervals and checks</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/model-dark.webp">
+  <img alt="OLS result with clustered standard errors, a coefficient table and an interval plot" src="docs/assets/readme/model-light.webp" width="100%">
+</picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<b>Charts: diagnostics already drawn</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/charts-dark.webp">
+  <img alt="Residual, Q-Q and coefficient plots of the same run" src="docs/assets/readme/charts-light.webp" width="100%">
+</picture>
+</td>
+<td width="50%" valign="top">
+<b>Compare: models side by side</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/compare-dark.webp">
+  <img alt="OLS and panel fixed-effects estimates side by side, each citing its source run" src="docs/assets/readme/compare-light.webp" width="100%">
+</picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<b>Report: every number links to its result</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/report-dark.webp">
+  <img alt="Report draft whose coefficients and intervals link to the saved result" src="docs/assets/readme/report-light.webp" width="100%">
+</picture>
+</td>
+<td width="50%" valign="top">
+<b>Time series: ARMA–GARCH with rolling validation</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/timeseries-dark.webp">
+  <img alt="ARMA–GARCH result with the selected orders and the status of each check" src="docs/assets/readme/timeseries-light.webp" width="100%">
+</picture>
+</td>
+</tr>
+</table>
+
+<details>
+<summary>Reproduce these screens</summary>
+
+The panel is [`examples/datasets/wage_panel.dta`](examples/datasets/wage_panel.dta): 400 simulated workers
+over 2016–2023. After the [install](#quick-start):
+
+```bash
+.venv/bin/workbench create ~/arboris-projects training
+P=~/arboris-projects/training; D=examples/datasets/wage_panel.dta
+.venv/bin/workbench run $P $D log_wage --model-type ols --x educ --x exper --x female --x trained --covariance clustered --entity-col worker_id
+.venv/bin/workbench run $P $D log_wage --model-type panel_ols --x hours --x trained --entity-col worker_id --time-col year --covariance clustered
+.venv/bin/workbench run $P $D log_wage --model-type iv_2sls --x exper --x female --iv-endog educ --iv-instruments near_college
+.venv/bin/workbench run $P $D log_wage --model-type cs_did --entity-col worker_id --time-col year --did-cohort-col first_trained --cs-control-group never --honest-did
+.venv/bin/workbench run $P $D promoted --model-type logit --x educ --x exper --x female --x trained
+.venv/bin/workbench run $P $D sick_days --model-type negative_binomial --x educ --x female --x trained
+```
+
+The time-series screen uses the bundled VIX series with its blank dates removed. The Agent conversation is
+real, on NVIDIA's free API with `nvidia/nemotron-3.5-super-vl-120b-a12b`; another run may word it differently.
+
+</details>
 
 ## Features
 
-**Data** — read and write `.sav`/`.zsav`, `.dta`, `.xlsx` and `.csv`. SPSS and Stata files keep their
-labels and the metadata each format carries. Filter, recode, merge, append, reshape, aggregate,
-deduplicate; each step is a node.
-
-**Descriptives and tests** — `summarize`, frequencies, correlations, t-tests, ANOVA with post-hoc
-tests, chi-square, Fisher, nonparametric tests, effect sizes, power, bootstrap and permutation,
-multiple-comparison adjustment.
-
-**Models** — OLS, logit, probit, Poisson, negative binomial, GLMs, ordinal and multinomial logit,
-quantile, zero-inflated and hurdle, panel fixed/random effects, mixed effects, IV/2SLS and GMM, Cox,
-ANOVA/ANCOVA/MANOVA. Robust, clustered, Newey–West and survey-design standard errors; weights; multiple
-imputation.
-
-**Post-estimation** — Wald and LR tests, `lincom`, `nlcom`, marginal effects, collinearity,
-separation and weak-instrument checks.
-
-**Causal inference** — DiD from TWFE and event studies to Callaway–Sant'Anna, Sun–Abraham and
-de Chaisemartin–D'Haultfœuille, Honest-DiD sensitivity, matching, synthetic control.
-
-**Time series and more** — ARIMA/SARIMA, ETS, ARMA–GARCH, VAR/VECM, unit-root and cointegration tests,
-PCA, factor analysis, clustering, survival curves, meta-analysis, ROC, spatial statistics, lasso,
-ridge and random forests.
-
-**Reports** — drafted from a run's evidence, every number cited, exported to HTML, Word, LaTeX or PDF.
-Every analysis exports as a reproducible script.
-
-**Agent** — a visible, editable plan. Three modes: *Review every step*,
-*Run read-only analyses* or *Auto within approved plan*. Editing raw data, export and sending data
-out are approved one at a time in every mode. Steer, interrupt or rewind at any point; turns survive a restart.
+| | |
+|---|---|
+| **Data** | Read and write `.sav`/`.zsav`, `.dta`, `.xlsx` and `.csv` with labels and metadata. Filter, recode, compute, merge, append, reshape, aggregate, deduplicate, fill missing values. |
+| **Descriptives and tests** | Summaries, frequencies, correlations, t-tests, ANOVA with post-hoc tests, chi-square, Fisher, nonparametric tests, reliability, effect sizes, power, bootstrap, permutation, multiple-comparison adjustment. |
+| **Models** | OLS, logit, probit, Poisson, negative binomial, GLM, ordinal, multinomial, quantile, zero-inflated, hurdle, panel fixed and random effects, mixed effects, IV/2SLS, GMM, Cox, ANOVA/ANCOVA/MANOVA. |
+| **Inference** | Robust, clustered, Newey–West and survey-design standard errors; weights; multiple imputation; Wald and LR tests, `lincom`, `nlcom`, marginal effects; collinearity, separation and weak-instrument checks. |
+| **Causal** | DiD from TWFE and event studies to Callaway–Sant'Anna, Sun–Abraham and de Chaisemartin–D'Haultfœuille, Honest-DiD, matching, synthetic control. |
+| **Time series** | ARIMA/SARIMA, ETS, ARMA–GARCH, VAR/VECM, unit-root and cointegration tests. |
+| **Multivariate and prediction** | PCA, factor analysis, clustering, survival curves, meta-analysis, ROC, spatial statistics, lasso, ridge, random forests. |
+| **Reports** | Drafted from a run's evidence with every number cited; HTML, Word, LaTeX or a print-ready page for PDF. Every analysis exports as a script. |
+| **Agent** | A visible, editable plan and three modes: *Review every step*, *Run read-only analyses*, *Auto within approved plan*. Editing raw data, export and sending data out always need your approval. |
 
 The full list, generated from the code: [capability reference](docs/manual/reference/capabilities.md).
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tables-dark.webp">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/tables-light.webp">
-  <img alt="Arboris Tables view: OLS and IV/2SLS estimates of the same coefficients side by side, each citing its source run, above the coefficient table and Table 1" src="docs/assets/readme/tables-light.webp" width="100%">
-</picture>
-
-<sub>Tables view of the same project: saved estimates compared side by side, each with its source.</sub>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agent-dark.webp">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/agent-light.webp">
-  <img alt="Arboris Agent panel: the summary of a weak-instrument test, a numeric check listing four numbers that match no result, and the approved step" src="docs/assets/readme/agent-light.webp" width="100%">
-</picture>
-
-<sub>A real Agent conversation on the same project: compare <code>educ</code> across the OLS and IV runs, then check instrument
-strength. In <i>Review every step</i> mode the Agent proposed the first-stage and weak-instrument tests, which ran after approval
-(partial F = 103.39). It then divided coefficients by standard errors itself; the numeric check flagged those four t-ratios because no
-result contains them. Model: <code>nvidia/nemotron-3.5-super-vl-120b-a12b</code> on NVIDIA's free API.</sub>
-
-The numeric check can miss a wrong number or flag a right one. Check important conclusions against the result tables.
-
+The Agent's numeric check can miss a wrong number or flag a right one; check important conclusions against the
+result tables.
 
 ## Quick start
 

@@ -91,6 +91,11 @@ missing codes are treated as missing and reported per variable.
 
 ## The workbench
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/map-dark.webp">
+  <img alt="Analysis view with one dataset and six models" src="../../assets/readme/map-light.webp" width="100%">
+</picture>
+
 | Tab | What it shows |
 |---|---|
 | **Home** | Recent projects, a new project, and a box to ask the Agent. |

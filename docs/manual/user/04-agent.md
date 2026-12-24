@@ -11,6 +11,11 @@ what is allowed, does the computation, and checks the answer.
 
 ## What to ask
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/agent-dark.webp">
+  <img alt="Agent panel answering a question about three saved estimates" src="../../assets/readme/agent-light.webp" width="100%">
+</picture>
+
 - *Describe the variables, including missing values.*
 - *Is there a significant wage difference between men and women?*
 - *What are the mean wages by region? How much lower is the lowest than the highest, in percent?*

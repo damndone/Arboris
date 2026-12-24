@@ -4,8 +4,9 @@
 
 # Arboris
 
-**本地优先的通用统计数据分析工具：上手容易，原生带 AI Agent，
-每个结果都能追溯到数据，所有能力都能在图形界面里手动完成。**
+**让研究，清晰发生。**
+
+在你的电脑上做统计，每个数字都能追溯。
 
 [![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
@@ -17,86 +18,132 @@
 [![使用手册](https://img.shields.io/badge/%E4%BD%BF%E7%94%A8%E6%89%8B%E5%86%8C-docs%2Fmanual-1f2328?style=for-the-badge)](docs/manual/README.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/graph-light.webp">
-  <img alt="Arboris 的 Analysis 视图：一次 CSV 导入、清洗后的数据、一个 OLS 模型和一个 IV/2SLS 模型，各自连着结果" src="docs/assets/readme/graph-light.webp" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/map-dark.webp">
+  <img alt="Arboris 的 Analysis 视图：一份 3,200 行的面板数据分出六个模型，各自连到结果" src="docs/assets/readme/map-light.webp" width="100%">
 </picture>
 
-<sub>按下面“快速上手”操作后的 <b>Analysis</b> 视图：项目里的每一步从数据连到结果——一次导入、一次在界面里跑的 OLS、一次在命令行里跑的 IV/2SLS，
-数据是仓库自带的 <code>examples/datasets/iv_returns_to_schooling.csv</code>（模拟数据）。截图来自 v1.9.2.1 的本地真实运行。产品界面为英文。</sub>
+<sub>一份数据，六个模型，一张图。v1.9.2.1 在模拟数据上的真实运行；产品界面为英文。</sub>
 
 </div>
 
----
-
 ## Arboris 是什么？
 
-Arboris 是在你自己电脑上运行的通用统计数据分析工具。打开 CSV、Excel、SPSS 或 Stata 文件后，有三种等价的用法：
-
-- **手动**：菜单、数据编辑器和结果表，设计得容易上手。
-- **在 Analysis 视图里一步步看**：每次导入、清洗、建模和报告都连成一步步的流程，能看到每个结果从哪来，
-  也可以查看、重跑，或者从某一步分出新的分析。
-- **和 Agent 对话**：用中文或英文提问。模型负责规划和解释，统计量由确定性的引擎计算。
-
-没有哪项能力只有 Agent 能用。不配置 AI 服务商时，除了 Agent 和 AI 撰写的文字，其余功能都能用。
+在你自己电脑上运行的通用统计分析工具。打开 CSV、Excel、SPSS 或 Stata 文件，可以手动做，可以在图上一步步做，也可以用中文或英文交给 Agent。三种方式用同一个引擎，没有哪项能力只有 Agent 能用。
 
 | | |
 |---|---|
-| **数字可信** | 模型不负责计算统计量。回复里与任何结果都对不上的数字会被标出，并列出最接近的结果。 |
-| **每步留痕** | 修改只会新增节点，不覆盖任何东西。报告里每个数字都注明来源。 |
+| **数字可信** | 统计量由引擎计算，不由模型计算。回复里与任何结果都对不上的数字会被标出。 |
+| **每步留痕** | 修改只会新增步骤，不覆盖任何东西。报告里每个数字都注明来源。 |
 | **不追显著性** | 为了“显著”而删观测、换设定会被拒绝，并记入分析台账。 |
-| **数据留在本地** | 网络请求只发往你配置的 AI 服务商，以及经你逐次批准的外部工具。默认只向服务商发送变量名、标签、摘要和结果，不发数据行。 |
+| **数据留在本地** | 网络请求只发往你配置的 AI 服务商和经你批准的外部工具。默认只发送变量名、标签、摘要和结果，不发数据行。 |
+
+## 看看界面
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<b>Agent：三种估计，一次讲清</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agent-dark.webp">
+  <img alt="Agent 面板把 OLS、固定效应和 Callaway–Sant'Anna 的培训效应列成一张表" src="docs/assets/readme/agent-light.webp" width="100%">
+</picture>
+</td>
+<td width="50%" valign="top">
+<b>Add step：173 项操作，一搜就到</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/methods-dark.webp">
+  <img alt="Add step 面板，173 项操作按用途分类" src="docs/assets/readme/methods-light.webp" width="100%">
+</picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<b>数据：先预览改动，原数据不变</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/data-dark.webp">
+  <img alt="数据视图计算新变量，应用前先预览" src="docs/assets/readme/data-light.webp" width="100%">
+</picture>
+</td>
+<td width="50%" valign="top">
+<b>模型：系数、区间、诊断在一页</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/model-dark.webp">
+  <img alt="OLS 结果：聚类标准误、系数表和区间图" src="docs/assets/readme/model-light.webp" width="100%">
+</picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<b>图表：诊断图自动画好</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/charts-dark.webp">
+  <img alt="同一次运行的残差图、Q-Q 图和系数图" src="docs/assets/readme/charts-light.webp" width="100%">
+</picture>
+</td>
+<td width="50%" valign="top">
+<b>对照：模型并排</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/compare-dark.webp">
+  <img alt="OLS 与面板固定效应的估计并排，每个估计注明来源运行" src="docs/assets/readme/compare-light.webp" width="100%">
+</picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<b>报告：正文里的数字都连着结果</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/report-dark.webp">
+  <img alt="报告草稿，系数和区间链接到保存的结果" src="docs/assets/readme/report-light.webp" width="100%">
+</picture>
+</td>
+<td width="50%" valign="top">
+<b>时间序列：ARMA–GARCH 与滚动验证</b>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/timeseries-dark.webp">
+  <img alt="ARMA–GARCH 结果：选出的阶数和各项检查状态" src="docs/assets/readme/timeseries-light.webp" width="100%">
+</picture>
+</td>
+</tr>
+</table>
+
+<details>
+<summary>自己重跑这些画面</summary>
+
+面板数据是 [`examples/datasets/wage_panel.dta`](examples/datasets/wage_panel.dta)：400 名模拟工人，2016–2023 年。
+按[快速上手](#快速上手)安装后运行：
+
+```bash
+.venv/bin/workbench create ~/arboris-projects training
+P=~/arboris-projects/training; D=examples/datasets/wage_panel.dta
+.venv/bin/workbench run $P $D log_wage --model-type ols --x educ --x exper --x female --x trained --covariance clustered --entity-col worker_id
+.venv/bin/workbench run $P $D log_wage --model-type panel_ols --x hours --x trained --entity-col worker_id --time-col year --covariance clustered
+.venv/bin/workbench run $P $D log_wage --model-type iv_2sls --x exper --x female --iv-endog educ --iv-instruments near_college
+.venv/bin/workbench run $P $D log_wage --model-type cs_did --entity-col worker_id --time-col year --did-cohort-col first_trained --cs-control-group never --honest-did
+.venv/bin/workbench run $P $D promoted --model-type logit --x educ --x exper --x female --x trained
+.venv/bin/workbench run $P $D sick_days --model-type negative_binomial --x educ --x female --x trained
+```
+
+时间序列画面用的是仓库自带的 VIX 序列，去掉了没有数值的日期。Agent 对话是真实的，模型为 NVIDIA 免费 API 上的
+`nvidia/nemotron-3.5-super-vl-120b-a12b`；重跑时措辞可能不同。
+
+</details>
 
 ## 功能
 
-**数据**：读写 `.sav`/`.zsav`、`.dta`、`.xlsx` 和 `.csv`。SPSS 和 Stata 文件保留标签及各格式自带的元数据。
-筛选、重编码、合并、追加、长宽转换、汇总、去重，每一步都是一个节点。
-
-**描述统计与检验**：`summarize`、频数表、相关、t 检验、带事后比较的方差分析、卡方、Fisher 精确检验、
-非参数检验、效应量、功效分析、bootstrap 与置换检验、多重比较校正。
-
-**模型**：OLS、logit、probit、Poisson、负二项、GLM、有序与多项 logit、分位数回归、零膨胀与 hurdle、
-面板固定/随机效应、混合效应、IV/2SLS 与 GMM、Cox、ANOVA/ANCOVA/MANOVA。
-稳健、聚类、Newey–West 和抽样设计标准误；权重；多重插补。
-
-**后估计**：Wald 与似然比检验、`lincom`、`nlcom`、边际效应、共线性、完全分离和弱工具变量检查。
-
-**因果推断**：DiD，从 TWFE 和事件研究到 Callaway–Sant'Anna、Sun–Abraham、
-de Chaisemartin–D'Haultfœuille，加 Honest-DiD 敏感性分析、匹配、合成控制。
-
-**时间序列及其他**：ARIMA/SARIMA、ETS、ARMA–GARCH、VAR/VECM、单位根与协整检验、主成分、因子分析、
-聚类、生存曲线、元分析、ROC、空间统计、lasso、岭回归和随机森林。
-
-**报告**：根据一次运行的证据起草，每个数字都有引用，导出 HTML、Word、LaTeX 或 PDF。每个分析都能导出为可复现的脚本。
-
-**Agent**：计划可见、可编辑。三种模式：*Review every step*（每步都问）、
-*Run read-only analyses*（只读分析直接跑）和 *Auto within approved plan*（批准的计划内自动执行）。
-改原始数据、导出、外发数据在任何模式下都要逐次批准。
-随时插话纠正、中断或回退；服务重启后回合继续。
+| | |
+|---|---|
+| **数据** | 读写 `.sav`/`.zsav`、`.dta`、`.xlsx` 和 `.csv`，保留标签和元数据。筛选、重编码、计算、合并、追加、长宽转换、汇总、去重、填补缺失。 |
+| **描述与检验** | 摘要、频数表、相关、t 检验、带事后比较的方差分析、卡方、Fisher 精确检验、非参数检验、信度、效应量、功效分析、bootstrap、置换检验、多重比较校正。 |
+| **模型** | OLS、logit、probit、Poisson、负二项、GLM、有序与多项 logit、分位数回归、零膨胀与 hurdle、面板固定/随机效应、混合效应、IV/2SLS、GMM、Cox、ANOVA/ANCOVA/MANOVA。 |
+| **推断** | 稳健、聚类、Newey–West 和抽样设计标准误；权重；多重插补；Wald 与似然比检验、`lincom`、`nlcom`、边际效应；共线性、完全分离和弱工具变量检查。 |
+| **因果** | DiD，从 TWFE 和事件研究到 Callaway–Sant'Anna、Sun–Abraham、de Chaisemartin–D'Haultfœuille，加 Honest-DiD、匹配、合成控制。 |
+| **时间序列** | ARIMA/SARIMA、ETS、ARMA–GARCH、VAR/VECM、单位根与协整检验。 |
+| **多元与预测** | 主成分、因子分析、聚类、生存曲线、元分析、ROC、空间统计、lasso、岭回归、随机森林。 |
+| **报告** | 根据一次运行的证据起草，每个数字都有引用；导出 HTML、Word、LaTeX，或用于打印成 PDF 的页面。每个分析都能导出为脚本。 |
+| **Agent** | 计划可见、可编辑，三种模式：*Review every step*（每步都问）、*Run read-only analyses*（只读分析直接跑）、*Auto within approved plan*（批准的计划内自动执行）。改原始数据、导出、外发数据始终要你批准。 |
 
 由代码生成的完整清单：[能力参考](docs/manual/reference/capabilities.md)（英文）。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tables-dark.webp">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/tables-light.webp">
-  <img alt="Arboris 的 Tables 视图：OLS 与 IV/2SLS 对同一组系数的估计并排，每个估计都注明来源运行，下方是系数表和 Table 1" src="docs/assets/readme/tables-light.webp" width="100%">
-</picture>
-
-<sub>同一项目的 Tables 视图：已保存的估计并排比较，每个数字都带来源。</sub>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agent-dark.webp">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/agent-light.webp">
-  <img alt="Arboris 的 Agent 面板：弱工具变量检验的总结、数字核对列出的 4 个对不上结果的数字，以及已批准的步骤" src="docs/assets/readme/agent-light.webp" width="100%">
-</picture>
-
-<sub>同一项目上一次真实的 Agent 对话：先比较 OLS 与 IV 两次运行里的 <code>educ</code>，再检查工具变量强度。
-在 <i>Review every step</i> 模式下，Agent 提议做第一阶段和弱工具变量检验，批准后运行（partial F = 103.39）。
-随后它自己用系数除以标准误得到 4 个 t 值，结果里没有这些数，数字核对把它们标了出来。
-模型：NVIDIA 免费 API 上的 <code>nvidia/nemotron-3.5-super-vl-120b-a12b</code>。</sub>
-
-数字核对可能漏报或误报，重要结论请对照结果表。
-
+Agent 的数字核对可能漏报或误报，重要结论请对照结果表。
 
 ## 快速上手
 
