@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: User manual
+    url: https://github.com/damndone/Arboris/blob/main/docs/manual/README.md
+    about: Getting started, data, analysis and the Agent
+  - name: Report a vulnerability
+    url: https://github.com/damndone/Arboris/security/advisories/new
+    about: Report security problems privately

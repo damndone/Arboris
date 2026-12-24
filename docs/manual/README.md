@@ -1,9 +1,8 @@
 # Arboris manual
 
-Arboris is a local statistics workbench: SPSS- and
-Stata-style data management and analysis, a lineage graph that records every
-step, and an AI Agent that runs analyses from plain language — under rules it
-cannot talk its way around.
+Arboris is a local-first, general-purpose tool for statistical data analysis:
+data management and analysis by hand, a lineage graph that records every step,
+and an optional AI Agent that runs the same operations from plain language.
 
 ## For people doing analysis
 
@@ -15,6 +14,8 @@ cannot talk its way around.
 | [The Agent](user/04-agent.md) | What to ask, what runs at once and what waits for you, how numbers are checked |
 | [Trust and records](user/05-trust.md) | The analysis ledger, disclosure in reports, data sharing with AI providers, accuracy evidence |
 | [Coming from Stata or SPSS](user/06-stata-spss.md) | Commands and menus mapped to Arboris |
+| [Research previews over MCP](user/07-mcp.md) | Connecting a trusted local MCP host to preview a design |
+| [Agent extensions](agent-extensions.md) | Skills and external tools the Agent can use |
 
 ## For people extending Arboris
 
@@ -23,6 +24,7 @@ cannot talk its way around.
 | [Architecture](developer/01-architecture.md) | How a run, the graph, the Agent and the safety layers fit together |
 | [Extending](developer/02-extending.md) | Adding a data operation, a model or test, an Agent tool, a UI action |
 | [Testing and release](developer/03-testing.md) | Test suites, reference-software oracles, live Agent evaluation, gates |
+| [Instruction audit](developer/04-instruction-audit.md) | How the instructions sent to the model are checked |
 
 ## Reference (generated from the code)
 

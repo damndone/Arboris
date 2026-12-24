@@ -1,0 +1,77 @@
+{
+  "handoff_id": "2026-12-24-example-data-gaps",
+  "branch": "codex/example-data-gaps",
+  "worktree": ".worktrees/example-data-gaps",
+  "worktree_relative_to": "primary_git_worktree",
+  "base_commit": "0da13f2ac3d3cf9e00026a47581a02ac09301be9",
+  "readme": "docs/superpowers/handoffs/2026-12-24-example-data-gaps.md",
+  "owner": "Codex",
+  "rules": [
+    "W06 and W07 are independent.",
+    "Not authorized: push, merge, tag, dependency installation, paid API calls, looser permissions, tolerances or thresholds, deletion of evidence, or edits to AGENTS.md.",
+    "Write a failing test before each fix. Fill only progress in this file and put the task id in each commit subject.",
+    "End with the output of scripts/handoff_check.py check on this ledger."
+  ],
+  "always_allowed": [
+    ".agent/devlines/*",
+    "scripts/lint_baselines/*"
+  ],
+  "evidence_only_paths": [
+    ".agent/devlines/*"
+  ],
+  "forbidden_paths": [
+    "AGENTS.md",
+    "local/STORAGE_BUDGET.json",
+    "scripts/handoff_check.py",
+    "scripts/gate.sh",
+    "evaluations/*",
+    "scripts/agent_eval/*"
+  ],
+  "tasks": [
+    {
+      "id": "W06",
+      "priority": "P1",
+      "title": "Cluster by whole-number ids from SPSS files",
+      "depends_on": [],
+      "acceptance": [
+        "OLS clustered by a numeric id from a .sav file runs, and matches the same data read from .dta exactly.",
+        "An id column with fractional or non-finite values is still refused, with a message that names the column."
+      ],
+      "allowed_paths": [
+        "backend/workbench/econometrics/ols_contract.py",
+        "backend/workbench/tabular_io.py",
+        "backend/workbench/ingestion.py",
+        "tests/test_sav_cluster_ids.py"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_sav_cluster_ids.py"
+        }
+      ]
+    },
+    {
+      "id": "W07",
+      "priority": "P2",
+      "title": "Run ARMA-GARCH on the bundled VIX example",
+      "depends_on": [],
+      "acceptance": [
+        "The refusal for blank values names the number of blank rows and offers dropping them as an explicit choice that is recorded.",
+        "With that choice, examples/datasets/VIXCLS.csv runs from the GUI and the CLI. Nothing is dropped silently."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/user/*",
+        "tests/test_arma_garch_blank_values.py"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_arma_garch_blank_values.py"
+        }
+      ]
+    }
+  ],
+  "progress": {}
+}

@@ -1,0 +1,16 @@
+name: Feature request
+description: A method, data operation or improvement you need
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do
+      description: The research question or task, and how you do it today. 可以用中文填写。
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: References
+      description: For a statistical method, the paper and existing implementations

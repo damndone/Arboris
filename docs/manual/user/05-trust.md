@@ -86,7 +86,7 @@ sent, so the Agent can refer to it.
 
 ## How the numbers are checked
 
-The Agent's numbers are checked against the results before you see them; see
+The Agent's numbers are checked against the results, and mismatches are flagged; see
 [The Agent](04-agent.md#how-numbers-are-checked).
 
 The statistics themselves are tested against the software your readers trust:

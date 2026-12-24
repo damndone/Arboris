@@ -39,6 +39,11 @@ declare them here (or ask the Agent: *treat 999 in hours as missing*).
 
 ## Transforms
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/data-dark.webp">
+  <img alt="Data view with the Transform panel previewing a new variable" src="../../assets/readme/data-light.webp" width="100%">
+</picture>
+
 **Transform…** in the Data tab covers the everyday operations:
 
 | Operation | What it does |
