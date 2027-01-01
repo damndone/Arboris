@@ -25,6 +25,7 @@ from .coefficients import (
 )
 from .iv_diagnostics import iv_coefficient_inference, selected_iv_diagnostics
 from .figures import (
+    MODEL_VECTOR_FIGURES,
     _bounded_model_figure_numeric_source,
 )
 from .requests import (
@@ -145,7 +146,7 @@ class ModelToolsMixin:
         self,
         request: InspectProjectModelFigureEvidenceRequest,
     ) -> dict[str, Any]:
-        """Return one bounded numeric projection per requested model figure."""
+        """Return the numbers each requested figure was drawn from, bounded."""
 
         evidence: list[dict[str, Any]] = []
         for item in request.figures:
@@ -177,22 +178,6 @@ class ModelToolsMixin:
                 raise ToolVisibleError(
                     "PROJECT_MODEL_FIGURE_EVIDENCE_UNAVAILABLE: requested artifact is not a persisted figure."
                 )
-            models = read_model_results(run_root, include_sample_rows=True)
-            if len(models) != 1 or not isinstance(models[0].get("model_id"), str):
-                raise ToolVisibleError(
-                    "PROJECT_MODEL_FIGURE_EVIDENCE_UNAVAILABLE: the figure does not resolve to exactly one persisted model."
-                )
-            model_id = str(models[0]["model_id"])
-            numeric_source = _bounded_model_figure_numeric_source(
-                run_root,
-                node_id=f"model:{model_id}",
-                artifact_id=artifact_id,
-                models=models,
-            )
-            if numeric_source is None:
-                raise ToolVisibleError(
-                    "PROJECT_MODEL_FIGURE_EVIDENCE_UNAVAILABLE: the figure has no bounded numeric evidence."
-                )
             try:
                 from ...figure_context import resolve_figure_ai_context
 
@@ -203,21 +188,31 @@ class ModelToolsMixin:
                 raise ToolVisibleError(
                     "PROJECT_MODEL_FIGURE_EVIDENCE_UNAVAILABLE: figure metadata is unavailable."
                 ) from exc
-            figure = packet.get("figure") if isinstance(packet, dict) else None
-            evidence.append(
-                {
-                    "run_id": run_id,
-                    "model_id": model_id,
-                    "artifact_id": artifact_id,
-                    "chart_type": figure.get("chart_type") if isinstance(figure, dict) else None,
-                    "numeric_source": numeric_source,
-                    "evidence_ref": {
-                        "run_id": run_id,
-                        "model_id": model_id,
-                        "artifact_id": artifact_id,
-                    },
-                }
-            )
+            entry = {"run_id": run_id, "artifact_id": artifact_id, "chart_type": packet["figure"]["chart_type"]}
+            if artifact_id.startswith(MODEL_VECTOR_FIGURES):
+                models = read_model_results(run_root, include_sample_rows=True)
+                if len(models) != 1 or not isinstance(models[0].get("model_id"), str):
+                    raise ToolVisibleError(
+                        "PROJECT_MODEL_FIGURE_EVIDENCE_UNAVAILABLE: the figure does not resolve to exactly one persisted model."
+                    )
+                entry["model_id"] = str(models[0]["model_id"])
+                numeric_source = _bounded_model_figure_numeric_source(
+                    run_root, node_id=f"model:{entry['model_id']}", artifact_id=artifact_id, models=models,
+                )
+            else:
+                source = packet["source"]
+                numeric_source = json.loads(source["preview_json"]) if source else None
+                if source and source["preview_truncated"]:
+                    entry["numeric_source_incomplete"] = True
+            if numeric_source is None:
+                raise ToolVisibleError(
+                    "PROJECT_MODEL_FIGURE_EVIDENCE_UNAVAILABLE: the figure has no bounded numeric evidence."
+                )
+            evidence.append({
+                **entry,
+                "numeric_source": numeric_source,
+                "evidence_ref": {key: entry[key] for key in ("run_id", "model_id", "artifact_id") if key in entry},
+            })
         return {
             "figures": evidence,
             "omitted_sections": ["raw_rows", "raw_model_results", "image_pixels", "figure_paths"],

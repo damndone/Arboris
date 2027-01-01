@@ -19,7 +19,7 @@ from workbench.contracts.model.replicate_combine import (
     ReplicatePlan,
 )
 from workbench.survey import EstimatorSpec, SurveyDesign
-from workbench.survey.replicates import build_replicates
+from workbench.survey.replicates import BOOTSTRAP_REPLICATES, build_replicates
 
 from .errors import ReplicateCombineError, ReplicateExecutionError
 from .runner import ReplicateRegistry, execute_and_combine
@@ -58,7 +58,7 @@ def _expected_replicate_count(design: SurveyDesign, replicate_type: str) -> int:
     if replicate_type == "jackknife":
         return int(sum(int(value) for value in design.psu_counts()))
     if replicate_type == "bootstrap":
-        return 500
+        return BOOTSTRAP_REPLICATES
     if replicate_type == "brr":
         if design.hadamard_matrix is not None:
             return len(design.hadamard_matrix)
@@ -165,6 +165,7 @@ class SurveyReplicateStrategy(ReplicateStrategy):
         self.replicate_weights = replicate_weights
         self.scales = scales
         self.estimator = estimator
+        self.undefined_under = estimator.undefined(frame) if estimator.undefined is not None else None
         self.terms = tuple(terms)
 
     def generate(
@@ -183,10 +184,11 @@ class SurveyReplicateStrategy(ReplicateStrategy):
             raise ReplicateExecutionError(
                 "REPLICATE_STRATEGY_FAILED", "survey replicate index is outside the prepared weight set"
             )
+        weights = self.replicate_weights[:, replicate_index]
+        if self.undefined_under is not None and self.undefined_under(weights):
+            raise ReplicateExecutionError("REPLICATE_STRATEGY_FAILED", "a coefficient has no unique value in this replicate")
         try:
-            point_raw = self.estimator.refit(
-                self.frame, self.replicate_weights[:, replicate_index]
-            )
+            point_raw = self.estimator.refit(self.frame, weights)
             terms, point = _normalize_terms(point_raw)
         except SurveyPackAdapterError as exc:
             raise ReplicateExecutionError("REPLICATE_STRATEGY_FAILED", "survey estimate is invalid") from exc

@@ -5,6 +5,8 @@ use std::slice;
 
 mod fee_comparison;
 mod min_variance;
+#[path = "../../shared/partials.rs"]
+mod partials;
 mod risk;
 mod tail;
 mod walk_forward;

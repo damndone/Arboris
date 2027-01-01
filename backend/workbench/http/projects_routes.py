@@ -94,7 +94,7 @@ async def preview_upload(
 ) -> StatisticalUploadPreview:
     """Preview the first rows of an upload as the run will import them.
 
-    CSV and Excel are read by the import's own reader in a child process the
+    CSV, Excel, Parquet and SQLite are read by the import's own reader in a child process the
     server stops after a time limit; SPSS/Stata also return their labels. The
     total row count is the whole file's.
     """
@@ -105,7 +105,7 @@ async def preview_upload(
     from ..tabular_io import (
         StatisticalFileError,
         read_statistical_labels,
-        read_table,
+        read_upload,
         statistical_format,
         statistical_row_count,
     )
@@ -119,7 +119,7 @@ async def preview_upload(
         raise WorkbenchAPIError(
             status_code=422,
             code="UPLOAD_PREVIEW_UNSUPPORTED",
-            message="Preview reads .csv, .xlsx, .xls, .sav, .zsav and .dta files.",
+            message="Preview reads CSV, Excel, Parquet, SQLite, SPSS and Stata files.",
             details={"filename": filename},
         )
     config = load_config(Path(project_root) / "config.yml")
@@ -143,8 +143,8 @@ async def preview_upload(
                 raise WorkbenchAPIError(status_code=422, code="UPLOAD_PREVIEW_UNREADABLE", message=str(exc),
                                         details={"filename": filename}) from exc
         try:
-            header = read_table(path, nrows=0)
-            frame = read_table(path, nrows=PREVIEW_ROW_LIMIT)
+            header = read_upload(path, nrows=0)
+            frame = read_upload(path, nrows=PREVIEW_ROW_LIMIT)
             labels = read_statistical_labels(path, fmt)
             total_rows = statistical_row_count(path, fmt) or len(frame)
         except StatisticalFileError as exc:
@@ -156,6 +156,7 @@ async def preview_upload(
             ) from exc
     return {
         "columns": [str(column) for column in header.columns],
+        **upload_preview.preview_columns(frame, labels.get("user_missing_values")),
         "rows": upload_preview.json_rows(frame),
         "total_rows": total_rows,
         "labels": labels,

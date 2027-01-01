@@ -561,13 +561,6 @@ def test_every_registered_p7_operation_completes_through_its_adapter() -> None:
     from workbench.services.pack_registry import p7_pack_registry, pack_result_status
 
     cases = _cases()
-    known_failure = "glm.hurdle_negative_binomial"
-    failed = p7_pack_registry.get(known_failure)
-    rejected = failed.execute(*cases[known_failure])
-    failed.validate_result(rejected)
-    state, details = pack_result_status(rejected)
-    assert (state, details["reason_code"]) == ("failed", "GLM_NONCONVERGENCE")
-    cases[known_failure] = _hurdle_negative_binomial_success_case()
     operation_ids = set(p7_pack_registry.operation_ids())
     assert {key for key in cases if ":" not in key} == operation_ids
     failures: list[str] = []

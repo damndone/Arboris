@@ -10,6 +10,9 @@ from typing import Any
 
 @dataclass(frozen=True)
 class RecoveryAction:
+    """`source_covariance` is the covariance the action was registered for; the family's
+    `source_eligible_covariances` names every one it accepts."""
+
     action_id: str
     operation_id: str
     allowed_model: str

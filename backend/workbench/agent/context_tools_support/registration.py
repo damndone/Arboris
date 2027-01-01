@@ -43,7 +43,7 @@ from .requests import (
     InspectTimeSeriesSummaryRequest,
     ListProjectDatasetsRequest,
     SHOW_ROWS_MAX_LIMIT,
-    _run_local_node_id,
+    run_local_node_id,
 )
 
 
@@ -256,11 +256,12 @@ class _ChainReaders:
             spec["normalize"] = lambda args: _workflow_step_contract_request(args, self.registry)
 
     def node_address(self, arguments, name, request, **fields):
+        owner, node, head = self.provider._read_target(self.chain_id, self.session_id, arguments)
         return request(
             request_id=str(arguments.get("request_id") or name.replace("_", "-")),
-            owner_run_id=self.provider._tool_run_id(arguments),
-            op_node_id=self.provider._tool_node_id(arguments),
-            active_head_run_id=self.provider._tool_read_head(self.chain_id, self.session_id, arguments),
+            owner_run_id=owner,
+            op_node_id=node,
+            active_head_run_id=head,
             **fields,
         )
 
@@ -319,15 +320,14 @@ class _ChainReaders:
         return self.chain_id
 
     def inspect_completed_operations(self, arguments, context) -> dict[str, Any]:
-        owner = self.provider._tool_run_id(arguments)
-        head = self.provider._tool_read_head(self.chain_id, self.session_id, arguments)
+        owner, node, head = self.provider._read_target(self.chain_id, self.session_id, arguments)
         return self.provider.inspect_completed_operations(
             InspectCompletedOperationsRequest(
                 request_id=str(
                     arguments.get("request_id") or "inspect-completed-operations"
                 ),
                 owner_run_id=owner,
-                op_node_id=self.provider._tool_node_id(arguments),
+                op_node_id=node,
                 active_head_run_id=head,
             ),
             chain_id=self.receipt_chain(owner, context),
@@ -546,7 +546,7 @@ class RegistrationMixin:
             from ...services.dataset_view import dataset_page
 
             run_id = str(arguments.get("run_id") or "")
-            node_id = _run_local_node_id(str(arguments.get("node_id") or ""))
+            node_id = run_local_node_id(str(arguments.get("node_id") or ""))
             self._project_run_root(run_id)
             offset = int(arguments.get("offset") or 0)
             limit = int(arguments.get("limit") or 20)

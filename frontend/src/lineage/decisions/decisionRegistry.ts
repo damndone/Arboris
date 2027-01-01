@@ -1,5 +1,10 @@
 import type { DecisionPoint } from "../types";
 
+/** A default decision records the generic type; a chosen one records the covariance itself. */
+function chosenStandardErrors(params: Record<string, unknown>): boolean {
+  return params.se_type !== undefined && params.se_type !== "robust";
+}
+
 export interface DPDisplay {
   title: string;
   displaySelected: (selected: unknown) => string;
@@ -32,12 +37,14 @@ export const DP_REGISTRY: Record<string, DPDisplay> = {
   ols_default_robust_se: {
     title: "Standard errors",
     displaySelected: (s) => String(s),
-    displayAlternatives: () => ["non-robust", "clustered", "HC0", "HC2", "HC3"],
-    whyShort: () => "System default",
-    whyLong: () =>
-      "HC1 robust standard errors are applied by default to every OLS regression.",
+    displayAlternatives: (p) => ["Unadjusted", "Clustered", "HC1", "HC3"].filter((name) => name !== p.variant),
+    whyShort: (p) => chosenStandardErrors(p) ? "Chosen for this analysis" : "System default",
+    whyLong: (p) =>
+      chosenStandardErrors(p) ? `${p.variant} standard errors were chosen for this analysis.`
+        : p.variant === "HC3" ? "New OLS analyses use HC3 robust standard errors unless another covariance is chosen."
+          : "HC1 robust standard errors were the default when this analysis was set up.",
     confirmPrompt:
-      "Confirm HC1 is appropriate; revisit if heteroskedasticity is uncertain or you have grouped errors.",
+      "Confirm robust standard errors are appropriate; revisit if you have grouped errors.",
   },
   categorical_auto_dummy: {
     title: "Categorical encoding",

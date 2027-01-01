@@ -212,7 +212,7 @@ def ab_protocol(lane, tmp_path, monkeypatch):
     monkeypatch.setattr(lane, 'baseline_source_state', lambda _: {'git_status':''})
     import subprocess
     monkeypatch.setattr(subprocess, 'check_output', lambda cmd, cwd=None, text=False:
-        b'' if cmd[1] == 'diff' else 'baseline' if cwd == baseline or cmd[-1] == 'v1.9.1^{commit}' else 'candidate')
+        b'' if cmd[1] == 'diff' else 'baseline' if cwd == baseline or cmd[-1] == f'{lane.PREVIOUS_RELEASE}^{{commit}}' else 'candidate')
     out = tmp_path/'campaign'
     return lane, out, ['--ab', '--baseline-repo', str(baseline), '--out', str(out),
                        '--inputs', str(tmp_path/'inputs'), '--cases', 'ols']
@@ -520,3 +520,80 @@ def test_missing_required_or_registered_advanced_evidence_does_not_pass(
     failures = lane.evaluate_ab_case(case, calibration, records)["failed"]
     assert "invalid_statistical_tests_signature" in failures
     assert "invalid_inference_kernel" not in failures
+
+
+def test_compare_the_shipped_release_and_the_beta_with_separate_archives(lane):
+    from perf_evidence import PREVIOUS_RELEASE, CANDIDATE_RELEASE
+    from perf_v192_resource_window import PREVIOUS_RELEASE as window_release
+
+    assert (lane.PREVIOUS_RELEASE, lane.CANDIDATE_RELEASE) == ('v1.9.2.1', 'v1.9.2.2'), (
+        'Pin measurement to the shipped tag and give the candidate its own evidence directory.'
+    )
+    assert window_release == PREVIOUS_RELEASE == lane.PREVIOUS_RELEASE
+    assert CANDIDATE_RELEASE == lane.CANDIDATE_RELEASE
+
+
+@pytest.fixture
+def native_verifier(tmp_path):
+    package = tmp_path / 'backend' / 'workbench'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text('')
+    return package / 'native_build.py'
+
+
+def test_each_revision_verifies_its_own_native_manifests(lane, tmp_path, native_verifier):
+    from evidence_identity import native_receipts
+
+    native_verifier.write_text(
+        "MODULES = {'old': ('native-old',)}\n"
+        "def variants(path): return ('one', 'two')\n"
+        "def verify_build(module, out, *, variant):\n"
+        "    return {'build_identity_sha256': 'e'*64, 'variant': variant, 'abi_version': 2}\n"
+    )
+    expected = {f'old:{key}': {'build_identity_sha256': 'e'*64, 'variant': key, 'abi_version': 2}
+                for key in ('one', 'two')}
+    assert lane.build_identity(tmp_path)['variants'] == expected, (
+        'Use each pinned revision’s verifier and keep the entire manifest for every variant.'
+    )
+    assert native_receipts(sys.executable, tmp_path) == {name: {'build_identity_sha256': 'e'*64} for name in expected}
+    stale = "    if variant == 'two': raise ValueError('stale')\n    return"
+    native_verifier.write_text(native_verifier.read_text().replace('    return', stale))
+    with pytest.raises(ValueError, match='old:two'):
+        lane.build_identity(tmp_path)
+
+
+@pytest.mark.parametrize('invalid', ['{}', "{'build_identity_sha256': 'missing'}"])
+def test_reject_incomplete_build_evidence_before_measurement(lane, tmp_path, native_verifier, invalid):
+    native_verifier.write_text(
+        "MODULES = {'module': ('native-output',)}\n"
+        "def variants(path): return ('default',)\n"
+        f"def verify_build(module, out, *, variant): return {invalid}\n"
+    )
+    with pytest.raises(ValueError, match='module:default'):
+        lane.build_identity(tmp_path)
+
+
+@pytest.mark.parametrize('registry, variants, reason', [
+    ('{}', '()', 'no native'),
+    ("{'mod': ('out',)}", '()', 'unique native variants'),
+    ("{'mod': ('out',)}", "('one', 'one')", 'unique native variants'),
+])
+def test_no_declared_native_variants_cannot_certify_a_modern_checkout(
+        lane, tmp_path, native_verifier, registry, variants, reason):
+    native_verifier.write_text(
+        f"MODULES = {registry}\n"
+        f"def variants(path): return {variants}\n"
+        "def verify_build(*args, **kwargs): raise AssertionError\n"
+    )
+    with pytest.raises(ValueError, match=reason):
+        lane.build_identity(tmp_path)
+
+
+def test_native_verifier_cannot_come_from_a_different_checkout(lane, tmp_path, native_verifier):
+    outside = tmp_path / 'another_checkout.py'
+    native_verifier.symlink_to(outside)
+    for present in (False, True):
+        if present:
+            outside.write_text("raise AssertionError('Do not execute a foreign verifier')\n")
+        with pytest.raises(ValueError, match='verifier'):
+            lane.build_identity(tmp_path)

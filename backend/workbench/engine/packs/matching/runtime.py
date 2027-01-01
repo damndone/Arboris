@@ -13,6 +13,7 @@ import statsmodels.api as sm
 from statsmodels.discrete.discrete_model import Logit
 
 from workbench.contracts.model.matching import MatchingInput, make_matching_result
+from workbench.contracts.model.term_names import require_unique_terms
 from workbench.engine.packs.p7_common import make_p7_scope
 from workbench.data_v2 import all_finite, all_zero_one, ordered_page
 from workbench.native_kernels import standardized_norm_bounds
@@ -104,6 +105,7 @@ def _validate_frame(frame: Any, request: MatchingInput, *, require_outcome: bool
 def _fit_propensity(matrix, treatment, request: MatchingInput) -> tuple[np.ndarray, list[str]]:
     design = sm.add_constant(matrix, has_constant="add")
     names = ["const", *request.covariate_columns]
+    require_unique_terms(names, error=lambda message: MatchingPackError("MATCHING_PROPENSITY_FAILURE", message))
     policy = dict(request.propensity_policy)
     try:
         with warnings.catch_warnings():

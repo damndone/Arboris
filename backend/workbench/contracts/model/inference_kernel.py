@@ -118,6 +118,70 @@ def _square_covariance(vcov: Any, size: int) -> np.ndarray:
     return matrix
 
 
+def keep_linear_basis(kernel, index, shifts, outcome, params, matrix):
+    """Only the intercept and its cross-covariances change when translating an additive design."""
+    from .result_versions import fit_policy
+
+    if fit_policy() < 7 or "coef_vcov" not in kernel["interfaces"]:
+        return
+    cov = np.asarray(matrix, dtype=float)
+    kernel["fit_policy_version"] = fit_policy()
+    kernel["linear_basis"] = {
+        "intercept": kernel["param_names"][index],
+        "offsets": {name: str(n) for name, n in zip(kernel["param_names"], shifts, strict=True) if n},
+        "response": str(outcome), "estimate": float(np.asarray(params)[index]),
+        "row": cov[index].tolist(), "column": cov[:, index].tolist(),
+    }
+    validate_inference_kernel(kernel)
+
+
+def centered_parameters(kernel):
+    """Recover and cross-check the fitted coordinates before evaluating a contrast."""
+    from ...econometrics.fit_support import linear_covariance, linear_parameters
+
+    def number(text):
+        if not isinstance(text, str) or len(text) > 32:
+            raise ValueError
+        value = int(text) if text.lstrip("-").isdigit() else float(text)
+        if str(value) != text or not math.isfinite(value):
+            raise ValueError
+        return value
+
+    names = kernel["param_names"]
+    try:
+        basis = kernel["linear_basis"]
+        if (kernel.get("fit_policy_version", 1) < 7 or names != kernel["vcov_param_names"]
+                or not isinstance(basis, dict)
+                or set(basis) != {"intercept", "offsets", "response", "estimate", "row", "column"}):
+            raise ValueError
+        intercept = basis["intercept"]
+        index = names.index(intercept)
+        raw = basis["offsets"]
+        if not isinstance(raw, dict) or not set(raw) <= set(names) - {intercept}:
+            raise ValueError
+        offsets = {name: number(v) for name, v in raw.items()}
+        response = number(basis["response"])
+        row, column = basis["row"], basis["column"]
+        if (not isinstance(row, list) or not isinstance(column, list)
+                or len(row) != len(names) or len(column) != len(names) or row[index] != column[index]
+                or any(type(x) not in (int,float) or not math.isfinite(x) for x in (*row,*column,basis["estimate"]))):
+            raise ValueError
+        beta = list(kernel["params"])
+        beta[index] = basis["estimate"]
+        matrix = np.array(kernel["vcov"], dtype=float)
+        matrix[index] = row
+        matrix[:,index] = column
+        _square_covariance(matrix, len(names))
+        check, transform = linear_parameters(beta, [offsets.get(name, 0) for name in names], response, index)
+        if (not np.array_equal(check, kernel["params"])
+                or not np.array_equal(linear_covariance(transform, matrix, offsets), kernel["vcov"])):
+            raise ValueError
+        return intercept, offsets, response, beta, matrix
+    except (KeyError, ValueError, TypeError, ArithmeticError, IndexError) as error:
+        raise InferenceKernelError(f"Cannot verify centered inference for {', '.join(names)}. "
+                                   "Refit the model or subtract common origins explicitly.") from error
+
+
 def build_inference_kernel(
     *,
     model_id: str,
@@ -259,7 +323,21 @@ def validate_inference_kernel(kernel: Any) -> None:
     """Check a persisted kernel before anyone computes with it."""
     if not isinstance(kernel, Mapping):
         raise InferenceKernelError("inference kernel must be an object")
-    if set(kernel) != _FIELDS:
+    if "likelihood_definition" in kernel:
+        from .result_envelope_registry import declaration_for
+
+        owner = declaration_for(kernel.get("model_type"))
+        definition = kernel["likelihood_definition"]
+        if (not owner or not owner.likelihood_definition_fields or not isinstance(definition, Mapping)
+                or set(definition) != set(owner.likelihood_definition_fields)):
+            raise InferenceKernelError("The recorded likelihood must match the declared definition.")
+    if "fit_policy_version" in kernel:
+        from .result_versions import CURRENT_FIT_POLICY
+
+        policy = kernel["fit_policy_version"]
+        if type(policy) is not int or not 7 <= policy <= CURRENT_FIT_POLICY or not kernel.get("interfaces"):
+            raise InferenceKernelError("The recorded postestimation policy is unavailable. Check the source model.")
+    if set(kernel) - {"likelihood_definition", "fit_policy_version", "linear_basis"} != _FIELDS:
         raise InferenceKernelError(
             f"inference kernel fields differ: missing {sorted(_FIELDS - set(kernel))}, "
             f"unexpected {sorted(set(kernel) - _FIELDS)}"
@@ -298,6 +376,8 @@ def validate_inference_kernel(kernel: Any) -> None:
             raise InferenceKernelError("reference_distribution must be 't' or 'z'")
     elif kernel["vcov"] is not None:
         raise InferenceKernelError("vcov is present but coef_vcov is not offered")
+    if "linear_basis" in kernel:
+        centered_parameters(kernel)
     if "loglik" in interfaces and _finite_or_none(kernel["loglik"]) is None:
         raise InferenceKernelError("loglik is offered but not finite")
 
@@ -442,7 +522,7 @@ def kernel_from_fitted(
         df_method = "residual"
     n_clusters = int(inference_df) + 1 if clustered and inference_df is not None else None
     try:
-        return build_inference_kernel(
+        kernel = build_inference_kernel(
             model_id=model_id,
             model_type=model_type,
             param_names=names,
@@ -458,6 +538,9 @@ def kernel_from_fitted(
             estimation_sample_fingerprint=estimation_sample_fingerprint or _fitted_rows_fingerprint(fitted),
             unavailable=reasons,
         )
+        if param_positions is None and getattr(fitted, "contrast_basis", None) is not None:
+            keep_linear_basis(kernel, *fitted.contrast_basis)
+        return kernel
     except (InferenceKernelError, TypeError, ValueError) as error:
         # A separated logit or a perfectly collinear design can leave a
         # covariance that is not usable. The fit itself still stands, so the
@@ -483,8 +566,19 @@ def declared_weights(primary: Mapping[str, Any]) -> str:
 
 
 def _with_declared_weights(kernel: Mapping[str, Any], primary: Mapping[str, Any]) -> dict[str, Any]:
+    from .result_envelope_registry import declaration_for
+
     out = dict(kernel)
     out["weights"] = declared_weights(primary)
+    if out["interfaces"] and primary.get("fit_policy_version", 1) >= 7:
+        out["fit_policy_version"] = primary["fit_policy_version"]
+    if primary.get("criteria_unavailable") and "loglik" in out["interfaces"]:
+        out["loglik"] = None
+        out["interfaces"] = [key for key in out["interfaces"] if key != "loglik"]
+        out["unavailable"] = {**out["unavailable"], "loglik": primary["criteria_unavailable"]}
+    owner = declaration_for(kernel["model_type"])
+    if owner and owner.kernel_likelihood_since and primary.get("fit_policy_version", 0) >= owner.kernel_likelihood_since:
+        out["likelihood_definition"] = {key: primary[key] for key in owner.likelihood_definition_fields}
     validate_inference_kernel(out)
     return out
 

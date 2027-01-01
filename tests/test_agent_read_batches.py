@@ -98,7 +98,10 @@ async def test_abort_parallel_reads_settles_all_intents_without_another_model_ca
     adapter = Adapter()
     core, store, repo = setup(tmp_path,adapter,runtime=runtime)
     task = asyncio.create_task(core.prompt('Read.',budget={'max_steps':3,'timeout_s':5}))
-    await asyncio.wait_for(ready.wait(), .5)
+    both_started = asyncio.create_task(ready.wait())
+    await asyncio.wait({both_started, task}, return_when=asyncio.FIRST_COMPLETED)
+    both_started.cancel()
+    assert ready.is_set()
     await core.abort()
     await task
     assert len(adapter.requests) == 1

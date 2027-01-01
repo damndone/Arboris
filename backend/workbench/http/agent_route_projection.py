@@ -27,6 +27,9 @@ def _seconds_between(start: Any, end: str) -> float | None:
 _TRANSCRIPT_PAYLOAD_TYPES = CONTEXT_PAYLOAD_TYPES | {"tool_intent", "chart_appearance"}
 
 
+_SENT_BACK_BY = {"plan_save": "plan_check", "numeric_hold": "number_check"}
+
+
 def _messages(repository: JsonlSessionRepository, session_id: str, *, branch=None) -> list[dict[str, Any]]:
     from ..agent.completion_saved_report import published_report
     result: list[dict[str, Any]] = []
@@ -51,7 +54,8 @@ def _messages(repository: JsonlSessionRepository, session_id: str, *, branch=Non
             if last_candidate and last_candidate[:3] == (
                 entry.session_id, entry.payload.get("command_id"), entry.payload.get("candidate_entry_id")
             ):
-                last_candidate[3]["stop_reason"] = "revised"
+                last_candidate[3].update(stop_reason="revised", withdrawn_by=_SENT_BACK_BY.get(
+                    entry.payload.get("recovery_scope"), "delivery_check"))
                 last_candidate[3].pop("saved_report", None)
             continue
         if entry.entry_type == "tool_intent" and isinstance(entry.payload.get("tool_call"), dict):
@@ -120,9 +124,14 @@ def _messages(repository: JsonlSessionRepository, session_id: str, *, branch=Non
                 message[check] = entry.payload[check]
         if entry.payload.get("stop_reason") == "revised":
             from ..agent.core_parts.finish import ANSWER_CHECKS
-            message["withdrawn_by"] = next((name for name in ANSWER_CHECKS
-                                            if isinstance(entry.payload.get(name), dict)), "number_check")
+            recorded = {"review": entry.payload.get("review_revision"),
+                        **{name: isinstance(entry.payload.get(name), dict) for name in ANSWER_CHECKS},
+                        "number_check": "numeric_check" in message}
+            if reason := next((name for name, found in recorded.items() if found), None):
+                message["withdrawn_by"] = reason
         if role == "assistant":
+            if undone := entry.payload.get("undone_operations"):
+                message["undone_operations"] = [{key: item.get(key) for key in ("title", "state", "reason")} for item in undone]
             from ..agent.completion import claims_completion, verification_view
             if view := verification_view(entry.payload.get("completion_check"), claimed=claims_completion(content),
                                          evidence_changed=bool(entry.payload.get("evidence_changed"))):

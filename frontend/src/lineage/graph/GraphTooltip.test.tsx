@@ -55,6 +55,11 @@ describe("GraphTooltip (T8.4)", () => {
     expectText(/click to inspect/i);
   });
 
+  it("shows a stored kind in words", () => {
+    render(<GraphTooltip node={vn({ kind: "dataset_stage" })} x={0} y={0} />);
+    expectText("dataset stage");
+  });
+
   it("omits runtime row when runtimeMs is undefined (V1.5.0 forward-compat)", () => {
     render(<GraphTooltip node={vn()} x={0} y={0} />);
     expect(screen.queryByText("runtime")).toBeNull();

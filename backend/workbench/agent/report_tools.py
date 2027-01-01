@@ -2,22 +2,20 @@
 
 A saved version is a new immutable record: the report's evidence, the run and every earlier
 version stay as they are. Prose may only show values through markers bound to the run's facts,
-including a fitted model's sample size. Other numbers must already be in this conversation.
+including a fitted model's sample size. Other numbers must be supported by the selected evidence.
 """
 from __future__ import annotations
 
 import json
 import re
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
-from ..services.manual_report_text import report_sample_size_labels
+from ..services.manual_report_text import report_model_rows, report_sample_size_labels
 from . import numeric_grounding
 from .bounds import head, listed
-from .session import JsonlSessionRepository
 from .tools import ToolDefinition, ToolVisibleError
 from ..api_errors import WorkbenchAPIError
 
@@ -175,21 +173,12 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
             raise ToolVisibleError("REPORT_SESSION_MISMATCH: use the current session's tools.")
         store = _report_store()
         run_root = store.resolve(str(project_root), arguments["run_id"])
-        repository = JsonlSessionRepository(Path(project_root) / "workbench")
-        message_types = frozenset({"message", "custom_message"})
-        messages = [entry.payload for entry in repository.get_branch(session_id, payload_entry_types=message_types)
-                    if entry.entry_type in message_types]
         prose = _MARKER.sub("", arguments["text"])
         if "[v:" in prose:
             raise ToolVisibleError("REPORT_MARKER_MALFORMED: a value marker has two brackets on each side, [[v:<fact id>]]. "
                                    "Nothing was saved.")
         count_text, table_integers = _table_evidence(arguments["text"])
-        findings = numeric_grounding.check(prose, messages)
-        unverified = [finding.text for finding in findings if finding.kind != "group_comparison"]
         problems = []
-        if unverified:
-            problems.append("REPORT_NUMBER_UNVERIFIED: these numbers are in no result of this conversation: "
-                            + listed(unverified, 12) + ". Read them first, or write them as [[v:<fact id>]].")
         try:
             draft = store.manual.build_manual_report_draft(run_root)
             written = store.manual.list_manual_reports(run_root)
@@ -202,6 +191,14 @@ def report_save_tool(project_root, *, session_id: str) -> ToolDefinition:
                 chosen, evidence = selection(intent, draft, written, store.list_ai_reports(run_root))
                 parent = chosen if chosen and "source_fingerprint" in chosen else None
                 validate_text(arguments["text"], evidence)
+            models = report_model_rows(evidence["facts"], run_root.name)
+            messages = [{"role": "system", "content": {"models": models}}]
+            findings = numeric_grounding.check(prose, messages)
+            unverified = [f"{f.text} ({f.reason})" if f.reason else f.text
+                          for f in findings if f.kind != "group_comparison"]
+            if unverified:
+                problems.append("REPORT_NUMBER_UNVERIFIED: check these statements against the selected results. "
+                                + listed(unverified, 12) + ". Review the source rows in read_reports and use [[v:<fact id>]] for values.")
             if count_text or unverified:
                 from ..services.manual_report_text import agent_sample_size_error, model_sample_size_bases
                 bases = model_sample_size_bases(draft["facts"], run_root.name)

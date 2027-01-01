@@ -11,6 +11,8 @@ from typing import Literal
 from urllib.parse import urlparse
 
 from .provider_store import (
+    ApiFormat,
+    DEFAULT_API_FORMAT,
     DataLocation,
     ProviderRecord,
     ProviderStoreError,
@@ -84,10 +86,16 @@ class LLMConfig:
     reasoning_efforts: tuple[str, ...] | None = None
     reasoning_effort: str | None = None
     stream_usage: bool = False
+    supports_named_tool_choice: bool | None = None
+    api_format: ApiFormat = DEFAULT_API_FORMAT
+
+    @property
+    def messages_api(self) -> bool:
+        return self.api_format == "anthropic-messages"
 
     @property
     def requires_stream_usage(self) -> bool:
-        return self.stream_usage or self.base_url.rstrip("/") == "https://integrate.api.nvidia.com/v1"
+        return self.messages_api or self.stream_usage or self.base_url.rstrip("/") == "https://integrate.api.nvidia.com/v1"
 
     def is_configured(self) -> bool:
         return all(value.strip() for value in (self.base_url, self.api_key, self.model))
@@ -212,6 +220,7 @@ def _config_from_provider(provider: ProviderRecord, *, source: ConfigSource) -> 
         provider_id=provider.id,
         provider_name=provider.name,
         data_location=provider.data_location,
+        api_format=provider.api_format,
         source=source,
         # The window the Agent works within: the model's, capped by the person's limit.
         context_window_tokens=(
@@ -224,4 +233,5 @@ def _config_from_provider(provider: ProviderRecord, *, source: ConfigSource) -> 
         ),
         reasoning_efforts=model_record.reasoning_efforts if model_record is not None else None,
         reasoning_effort=model_record.reasoning_effort if model_record is not None else None,
+        supports_named_tool_choice=model_record.supports_named_tool_choice if model_record else None,
     )

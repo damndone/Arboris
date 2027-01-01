@@ -1,4 +1,5 @@
 import type { ArtifactItem } from "../../api";
+import { ResultSection, useFirst } from "./ResultSection";
 
 type ExplorationPayload = {
   item: ArtifactItem;
@@ -145,27 +146,40 @@ function rowsOf(result: Record<string, unknown>): Array<Record<string, TableCell
   return [];
 }
 
+const COLUMN_LABELS: Record<string, string> = {
+  variable: "Variable", group: "Group", rows: "Rows", value: "Value", label: "Label",
+  freq: "Frequency", frequency: "Frequency", count: "Count", percent: "Percent", cum: "Cumulative %", cumulative_percent: "Cumulative %",
+};
+
+function cellText(column: string, value: TableCell): string {
+  if (typeof value !== "number") return String(value ?? "—");
+  return /percent|^cum/.test(column) ? value.toFixed(2) : String(shown(value));
+}
+
 function ExplorationResultTable({ payload }: { payload: ExplorationPayload }) {
   const result = resultOf(payload.payload);
   const rows = rowsOf(result);
   const columns = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
   const groupCount = Array.isArray(result.groups) ? result.groups.length : 0;
+  const { shown: shownRows, more } = useFirst(rows, 20);
+  const numeric = (column: string) => rows.some((row) => typeof row[column] === "number");
   const sourceRows = typeof result.source_row_count === "number" ? result.source_row_count : null;
   const filteredRows = typeof result.filtered_row_count === "number" ? result.filtered_row_count : null;
 
+  const facts = [
+    sourceRows !== null && `${sourceRows} source rows`,
+    filteredRows !== null && `${filteredRows} rows after filters`,
+    groupCount > 0 && `${groupCount} groups`,
+    usesStataPercentiles(result) && "percentiles as Stata's summarize, detail",
+    Array.isArray(result.non_numeric_columns) && result.non_numeric_columns.length > 0
+      && `not summarised (not numeric): ${result.non_numeric_columns.join(", ")}`,
+  ].filter(Boolean).join(" · ");
+
   return (
-    <div data-testid={`statistical-exploration-table-${payload.item.artifact_id}`} style={{ marginBottom: 20 }}>
-      <div style={{ fontSize: 13, fontWeight: 600, color: "var(--label)", marginBottom: 4 }}>
-        {OPERATION_TITLES[String(result.operation)] ?? String(result.operation ?? "Statistical exploration")}
-      </div>
-      <div style={{ fontSize: 11, color: "var(--label-tertiary)", marginBottom: 8 }}>
-        {sourceRows !== null ? `${sourceRows} source rows` : null}
-        {filteredRows !== null ? ` · ${filteredRows} rows after filters` : null}
-        {groupCount > 0 ? ` · ${groupCount} groups` : null}
-        {usesStataPercentiles(result) ? " · percentiles as Stata's summarize, detail" : null}
-        {Array.isArray(result.non_numeric_columns) && result.non_numeric_columns.length > 0
-          ? ` · not summarised (not numeric): ${result.non_numeric_columns.join(", ")}`
-          : null}
+    <div className="rs-part" data-testid={`statistical-exploration-table-${payload.item.artifact_id}`}>
+      <div className="rs-part__head">
+        <strong>{OPERATION_TITLES[String(result.operation)] ?? String(result.operation ?? "Statistical exploration")}</strong>
+        {facts && <span>{facts}</span>}
       </div>
       {rows.length > 0 ? (
         <div
@@ -174,34 +188,34 @@ function ExplorationResultTable({ payload }: { payload: ExplorationPayload }) {
           tabIndex={0}
           aria-label="Statistical exploration table scroll region"
         >
-          <table className="wb-result-table" style={{ borderCollapse: "collapse", fontSize: 12 }}>
+          <table className="rs-table">
             <thead>
-              <tr style={{ textAlign: "left", color: "var(--label-secondary)" }}>
-                {columns.map((column) => <th key={column} style={{ padding: "4px 8px", whiteSpace: "nowrap" }}>{column}</th>)}
+              <tr>
+                {columns.map((column) => <th key={column} className={numeric(column) ? undefined : "rs-text"}>{COLUMN_LABELS[column] ?? column}</th>)}
               </tr>
             </thead>
             <tbody>
-              {rows.map((row, index) => (
-                <tr key={index} style={{ borderTop: "1px solid var(--separator)" }}>
-                  {columns.map((column) => <td key={column} style={{ padding: "4px 8px", whiteSpace: "nowrap" }}>{String(row[column] ?? "—")}</td>)}
+              {shownRows.map((row, index) => (
+                <tr key={index}>
+                  {columns.map((column) => <td key={column} className={numeric(column) ? undefined : "rs-text"}>{cellText(column, row[column])}</td>)}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       ) : (
-        <div style={{ color: "var(--label-tertiary)", fontSize: 12 }}>Result is available as the downloadable artifact.</div>
+        <div className="rs-empty">Open this result from Raw files below.</div>
       )}
+      {more}
     </div>
   );
 }
 
-export function StatisticalExplorationTable({ explorations }: { explorations: ExplorationPayload[] }) {
+export function StatisticalExplorationTable({ explorations, id }: { explorations: ExplorationPayload[]; id?: string }) {
   if (explorations.length === 0) return null;
   return (
-    <section data-testid="table-view-statistical-exploration">
-      <h3 style={{ fontSize: 14, margin: "0 0 8px", color: "var(--label)" }}>Statistical exploration</h3>
+    <ResultSection id={id} testId="table-view-statistical-exploration" title="Statistical exploration">
       {explorations.map((exploration) => <ExplorationResultTable key={exploration.item.artifact_id} payload={exploration} />)}
-    </section>
+    </ResultSection>
   );
 }

@@ -1,0 +1,68 @@
+.regression__table {
+  min-width: 100%;
+  border-collapse: collapse;
+  color: var(--label);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.regression__table :is(th, td) {
+  padding: 5px var(--space-3);
+  border-top: var(--hairline) solid var(--separator-faint);
+  font-weight: 400;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.regression__table :is(tbody th, tfoot th, thead tr:first-child th:first-child) {
+  padding-left: var(--space-4);
+  text-align: left;
+}
+
+.regression__table tbody th {
+  font-weight: 500;
+}
+
+.regression__table thead th {
+  background: var(--table-head-fill);
+  color: var(--table-head-label);
+  font-weight: 600;
+}
+
+.regression__table thead tr:first-child th {
+  border-top: 0;
+}
+
+.regression__table .regression__model {
+  max-width: 280px;
+  border-left: var(--hairline) solid var(--border);
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+}
+
+.regression__table .regression__fit {
+  text-align: center;
+}
+
+.regression__note {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border-top: var(--hairline) solid var(--separator-faint);
+  color: var(--label-secondary);
+  font-size: var(--text-small);
+}
+
+.regression__table th.regression__target {
+  width: 16rem;
+  min-width: 12rem;
+  max-width: 16rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.regression__origins {
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}

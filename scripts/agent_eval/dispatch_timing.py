@@ -66,9 +66,13 @@ def summarize_dispatch(folder, tapes, rows, *, task_times=None):
         for row in rows(path):
             counts["attempts"] += 1
             submitted = row["at"]
-            sent = starts.pop((row["budget_reservation"], row["request_sha256"]), {}).get("at")
+            registration = starts.pop((row["budget_reservation"], row["request_sha256"]), {})
+            registered = registration.get("at")
+            sent = registration.get("transport_entered_at", registered)
             end = submitted + row["elapsed_s"]
-            if sent is None or not submitted <= sent <= end or retry_end is not None and submitted < retry_end:
+            if (registered is None or sent is None or not submitted <= registered <= sent <= end
+                    or "transport_entered_at" in registration and row.get("transport_entered_at") != sent
+                    or retry_end is not None and submitted < retry_end):
                 raise ValueError(f"Missing or inconsistent dispatch registration in {task}")
             totals["registration_wait"] += sent - submitted
             client, ordinal = row.get("client_request_id"), row.get("client_attempt")

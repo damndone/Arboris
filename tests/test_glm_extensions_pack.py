@@ -130,7 +130,7 @@ def test_beta_extension_rejects_boundaries_and_keeps_zero_probability_not_applic
 def test_hurdle_positive_count_inference_is_labeled_and_matches_base_r(
     tmp_path: Path,
 ) -> None:
-    """Approximate inference must be explicit and numerically anchored outside Python."""
+    """The method of the standard errors must be stated and numerically anchored outside Python."""
 
     y, X = _hurdle_data(negative_binomial=False)
     packet = fit_hurdle_poisson(y, X, predictor_columns=["x"])
@@ -138,14 +138,11 @@ def test_hurdle_positive_count_inference_is_labeled_and_matches_base_r(
     inference = result["inference"]["positive_count"]
 
     assert inference == {
-        "standard_error_method": "bfgs_inverse_hessian_approximation",
-        "p_value_method": "normal_wald_approximation",
-        "p_value_status": "approximate",
+        "standard_error_method": "observed_information",
+        "p_value_method": "normal_wald",
+        "p_value_status": "asymptotic",
     }
-    assert any(
-        "approximate" in limitation.lower()
-        for limitation in result["scope"]["limitations"]
-    )
+    assert result["method_version"] == 2
 
     source = tmp_path / "hurdle.csv"
     pd.DataFrame({"y": y, "x": X["x"]}).to_csv(source, index=False)

@@ -23,7 +23,11 @@ OLS_MODEL_OPTIONS_CONTRACT = ModelOptionsContract(
     producer_version=OLS_MODEL_OPTIONS_PRODUCER_VERSION,
     input_contract_version=OLS_MODEL_OPTIONS_CONTRACT_VERSION,
 )
-OLS_COVARIANCE_VALUES = ("robust", "clustered", "unadjusted", "hac")
+OLS_COVARIANCE_VALUES = ("robust", "hc3", "clustered", "unadjusted", "hac")
+OLS_NEW_ANALYSIS_COVARIANCE = "hc3"
+OLS_COVARIANCE_ESTIMATORS = {
+    "robust": "HC1", "hc3": "HC3", "clustered": "cluster", "unadjusted": "nonrobust", "hac": "HAC",
+}
 #: The HAC (Newey-West) fields: the column that orders the observations in
 #: time, and the lag truncation. Both belong to `covariance: "hac"` only.
 OLS_HAC_FIELDS = ("time_order", "hac_lags")
@@ -212,6 +216,7 @@ def effective_ols_covariance(
 __all__ = [
     "HAC_DEFAULT_LAG_RULE",
     "MAX_HAC_LAGS",
+    "OLS_COVARIANCE_ESTIMATORS",
     "OLS_COVARIANCE_VALUES",
     "OLS_HAC_FIELDS",
     "OLS_MODEL_ID",
@@ -219,6 +224,7 @@ __all__ = [
     "OLS_MODEL_OPTIONS_CONTRACT_VERSION",
     "OLS_MODEL_OPTIONS_PRODUCER_VERSION",
     "OLS_MODEL_TYPE",
+    "OLS_NEW_ANALYSIS_COVARIANCE",
     "OLSModelOptionsError",
     "effective_ols_covariance",
     "hac_default_lags",

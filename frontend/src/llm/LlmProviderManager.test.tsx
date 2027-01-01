@@ -17,6 +17,7 @@ import {
   listDomainMemoryLibrary,
 } from "../notebook/domainMemoryApi";
 import type { LlmProvider, LlmProvidersResponse } from "./llmTypes";
+import { ThemeProvider } from "../theme";
 import { modelFields, llmModelFixture } from "../apiFixtures";
 import * as agentApi from "../workbench/agent/agentApi";
 
@@ -78,6 +79,11 @@ const providers: LlmProvider[] = [
   },
 ];
 
+const chooseMore = (provider: string, action: string) => {
+  clickButton(`More actions for ${provider}`);
+  fireEvent.click(screen.getByRole("menuitem", { name: action }));
+};
+
 const response = (active_provider_id: string | null = "deepseek"): LlmProvidersResponse => ({
   active_provider_id,
   providers,
@@ -90,10 +96,10 @@ describe("LlmProviderManager", () => {
       models: providers[0].models.map((model, index) => index === 0
         ? { ...model, context_window_tokens: 256000 } : model),
     });
-    render(<LlmProviderManager onBack={vi.fn()} />);
-    const card = await screen.findByRole("group", { name: "Mapped models for DeepSeek" });
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
+    const card = await screen.findByRole("group", { name: "Models of DeepSeek" });
     expect(detectLlmProviderModels).not.toHaveBeenCalled();
-    clickByTestId("llm-provider-detect-models-deepseek");
+    chooseMore("DeepSeek", "Detect capabilities");
     expect(await screen.findByText("DeepSeek model capabilities checked")).toBeVisible();
     expect(detectLlmProviderModels).toHaveBeenCalledWith("deepseek");
     expect(within(card).getByRole("button", { name: "Use model DeepSeek Chat" }))
@@ -128,7 +134,7 @@ describe("LlmProviderManager", () => {
   });
 
   it("renders provider status rows in a full-height manager dialog", async () => {
-    render(<LlmProviderManager onBack={vi.fn()} />);
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
 
     const manager = await findByTestId("llm-provider-manager");
     expect(manager).toHaveAttribute("role", "dialog");
@@ -138,33 +144,38 @@ describe("LlmProviderManager", () => {
       maxHeight: "100%",
       overflowY: "auto",
     });
-    expect(manager).toHaveTextContent("Settings");
+    expect(manager).toHaveTextContent("LLM providers");
     expect(getByTestId("llm-provider-list")).toBeInTheDocument();
     expect(getByTestId("llm-provider-active-deepseek")).toHaveTextContent("Active");
-    expect(screen.getByText("API key configured")).toBeInTheDocument();
-    expect(screen.getByText("API key missing")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Model for DeepSeek" })).toHaveValue("deepseek-chat");
+    expect(queryByTestId("llm-provider-active-openai")).toBeNull();
+    expect(screen.getAllByText("API key missing")).toHaveLength(1);
+    expect(getButton("Use model DeepSeek Chat")).toHaveAttribute("aria-pressed", "true");
+    expect(getButton("Use model gpt-4o")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(/https:\/\/api\.deepseek\.com/)).toBeInTheDocument();
-    expect(screen.getAllByText(/Not tested/)).not.toHaveLength(0);
     expect(getButton(/add provider/i)).toBeInTheDocument();
   });
 
-  it("keeps memory management in the same Settings surface", async () => {
-    render(<LlmProviderManager projectRoot="/project-a" onBack={vi.fn()} />);
-    await findByTestId("llm-provider-manager");
+  it("lists the sections side by side and opens each one behind its entry", async () => {
+    const onBack = vi.fn();
+    render(<ThemeProvider initial="light"><LlmProviderManager projectRoot="/project-a" onBack={onBack} /></ThemeProvider>);
+    expect(await findButton(/^LLM providers\s*DeepSeek$/)).toBeInTheDocument();
+    expect(getButton(/^Appearance\s*Light$/)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "This project" })).toHaveTextContent("Memory");
+    expect(screen.queryByRole("button", { name: "Reload DeepSeek" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add provider" })).toBeNull();
 
-    const providersSection = getButton("LLM providers");
-    const memorySection = getButton("Memory");
-    expect(providersSection).toHaveAttribute("aria-pressed", "true");
-    expect(memorySection).toHaveAttribute("aria-pressed", "false");
+    clickButton(/^LLM providers/);
+    expect(getButton("Reload DeepSeek")).toBeInTheDocument();
+    expect(getButton("Add provider")).toBeInTheDocument();
+    clickButton("Back to Settings");
 
     clickButton("Memory");
-
     expect(await findByTestId("memory-settings-panel")).toBeInTheDocument();
     expect(queryByTestId("llm-provider-list")).not.toBeInTheDocument();
-    expect(providersSection).toHaveAttribute("aria-pressed", "false");
-    expect(memorySection).toHaveAttribute("aria-pressed", "true");
-    expect(memorySection).toHaveStyle({ background: "var(--tint-fill)", color: "var(--on-tint)" });
+    clickButton("Back to Settings");
+    expect(onBack).not.toHaveBeenCalled();
+    clickButton("Back");
+    expect(onBack).toHaveBeenCalledOnce();
   });
 
   it("edits the selected project's Agent permissions and saves all rule groups", async () => {
@@ -177,9 +188,10 @@ describe("LlmProviderManager", () => {
     vi.mocked(agentApi.saveProjectAgentPermissions).mockImplementation(async (_root, body) => ({
       revision: "revision-b", rules: body.rules,
     }));
-    const { rerender } = render(<LlmProviderManager onBack={vi.fn()} />);
+    const settings = (projectRoot?: string) => <ThemeProvider><LlmProviderManager projectRoot={projectRoot} onBack={vi.fn()} /></ThemeProvider>;
+    const { rerender } = render(settings());
     expect(screen.queryByRole("button", { name: "Agent permissions" })).not.toBeInTheDocument();
-    rerender(<LlmProviderManager projectRoot="/project-a" onBack={vi.fn()} />);
+    rerender(settings("/project-a"));
     clickButton("Agent permissions");
     const addDeny = await findButton("Add deny rule");
     const save = getButton("Save rules");
@@ -198,7 +210,7 @@ describe("LlmProviderManager", () => {
       },
     });
     expect(save).toBeDisabled();
-    rerender(<LlmProviderManager projectRoot="/project-b" onBack={vi.fn()} />);
+    rerender(settings("/project-b"));
     await findButton("Add deny rule");
     expect(agentApi.getProjectAgentPermissions).toHaveBeenLastCalledWith("/project-b");
     expect(screen.queryByLabelText("Deny rule 1 operation ID")).not.toBeInTheDocument();
@@ -209,8 +221,7 @@ describe("LlmProviderManager", () => {
       revision: "revision-a", rules: { allow: [], ask: [], deny: [{ class: "derive" }] },
     });
     vi.mocked(agentApi.saveProjectAgentPermissions).mockRejectedValue(new Error("The project rules changed."));
-    render(<LlmProviderManager projectRoot="/project-a" onBack={vi.fn()} />);
-    clickButton("Agent permissions");
+    render(<LlmProviderManager projectRoot="/project-a" openAt="permissions" onBack={vi.fn()} />);
     fireEvent.click(await findButton("Remove deny rule 1"));
     clickButton("Save rules");
     expect(await screen.findByRole("alert")).toHaveTextContent("The project rules changed.");
@@ -220,7 +231,7 @@ describe("LlmProviderManager", () => {
 
   it("backs out and opens the editor for add and edit", async () => {
     const onBack = vi.fn();
-    render(<LlmProviderManager onBack={onBack} />);
+    render(<LlmProviderManager openAt="providers" onBack={onBack} />);
     await findByTestId("llm-provider-manager");
 
     clickButton(/back/i);
@@ -239,7 +250,7 @@ describe("LlmProviderManager", () => {
     vi.mocked(fetchLlmProviders)
       .mockResolvedValueOnce(response())
       .mockResolvedValueOnce(response("openai"));
-    render(<LlmProviderManager onBack={vi.fn()} />);
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
     await findByTestId("llm-provider-manager");
 
     clickByTestId("llm-provider-activate-openai");
@@ -270,20 +281,18 @@ describe("LlmProviderManager", () => {
     vi.mocked(fetchLlmProviders)
       .mockResolvedValueOnce({ active_provider_id: nvidia.id, providers: [nvidia] })
       .mockResolvedValueOnce({ active_provider_id: nvidia.id, providers: [updated] });
-    render(<LlmProviderManager onBack={vi.fn()} />);
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
     await screen.findByText(nvidia.name);
 
-    clickButton("Reload providers");
+    clickButton(`Reload ${nvidia.name}`);
 
     await screen.findByText(updated.name);
     expect(fetchLlmProviders).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(nvidia.name)).not.toBeInTheDocument();
-    const selector = screen.getByRole("combobox", { name: "Model for NVIDIA NIM" });
-    expect(selector).toHaveValue(nvidia.model);
-    expect(within(selector).getAllByRole("option")).toHaveLength(4);
     const modelList = getByTestId("llm-provider-models-nvidia");
+    expect(within(modelList).getAllByRole("button")).toHaveLength(4);
+    expect(within(modelList).getByRole("button", { pressed: true })).toHaveAccessibleName("Use model Nemotron 3 Ultra");
     for (const model of updated.models) {
-      expect(within(selector).getByRole("option", { name: model.display_name })).toHaveValue(model.request_model);
       expect(within(modelList).getByRole("button", { name: `Use model ${model.display_name}` }))
         .toHaveAttribute("title", expect.stringContaining(model.request_model));
     }
@@ -294,18 +303,31 @@ describe("LlmProviderManager", () => {
     expect(updateLlmProvider).not.toHaveBeenCalled();
   });
 
+  it("says how a connection test went on the card it belongs to", async () => {
+    vi.mocked(probeLlmProvider).mockResolvedValueOnce(providers[0]).mockRejectedValueOnce(new Error("refused"));
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
+    const deepseek = within(await screen.findByRole("article", { name: "DeepSeek provider" }));
+    const openai = within(screen.getByRole("article", { name: "OpenAI provider" }));
+    fireEvent.click(deepseek.getByRole("button", { name: "Test connection" }));
+    expect(await deepseek.findByText("Reachable")).toBeInTheDocument();
+    expect(openai.queryByText("Reachable")).toBeNull();
+    fireEvent.click(openai.getByRole("button", { name: "Test connection" }));
+    expect(await openai.findByText("Connection failed")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("refused");
+  });
+
   it("deletes only after confirmation and refreshes after deletion", async () => {
     const confirm = vi.spyOn(window, "confirm");
     confirm.mockReturnValueOnce(false);
-    render(<LlmProviderManager onBack={vi.fn()} />);
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
     await findByTestId("llm-provider-manager");
 
-    clickByTestId("llm-provider-delete-openai");
+    chooseMore("OpenAI", "Delete");
     expect(confirm).toHaveBeenCalled();
     expect(deleteLlmProvider).not.toHaveBeenCalled();
 
     confirm.mockReturnValueOnce(true);
-    clickByTestId("llm-provider-delete-openai");
+    chooseMore("OpenAI", "Delete");
     await waitFor(() => expect(deleteLlmProvider).toHaveBeenCalledWith("openai"));
     await waitFor(() => expect(fetchLlmProviders).toHaveBeenCalledTimes(2));
     confirm.mockRestore();
@@ -313,32 +335,42 @@ describe("LlmProviderManager", () => {
 
   it("shows API errors in the status region", async () => {
     vi.mocked(activateLlmProvider).mockRejectedValueOnce(new Error("activation failed"));
-    render(<LlmProviderManager onBack={vi.fn()} />);
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
     await findByTestId("llm-provider-manager");
 
     clickByTestId("llm-provider-activate-openai");
     expect(await screen.findByRole("alert")).toHaveTextContent("activation failed");
   });
 
+  it("offers another try when the list cannot be read, and no reload without a provider", async () => {
+    vi.mocked(fetchLlmProviders)
+      .mockRejectedValueOnce(new Error("store unavailable"))
+      .mockResolvedValueOnce({ active_provider_id: null, providers: [] });
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("store unavailable");
+    clickButton("Try again");
+    expect(await screen.findByText("No providers configured.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Reload/ })).toBeNull();
+  });
+
   it("refreshes and persists the provider model mapping from the manager", async () => {
-    render(<LlmProviderManager onBack={vi.fn()} />);
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
     await findByTestId("llm-provider-manager");
 
-    clickByTestId("llm-provider-refresh-models-deepseek");
+    chooseMore("DeepSeek", "Refresh models");
 
     await waitFor(() => expect(refreshLlmProviderModels).toHaveBeenCalledWith("deepseek"));
     expect(await findByTestId("llm-provider-models-deepseek")).toHaveTextContent("DeepSeek V4 Pro");
     expect(getByTestId("llm-provider-manager-status")).toHaveTextContent("models refreshed");
   });
 
-  it("switches the active provider model directly and exposes Configure", async () => {
-    render(<LlmProviderManager onBack={vi.fn()} />);
+  it("switches the active provider model directly", async () => {
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
     await findByTestId("llm-provider-manager");
 
-    expect(getByTestId("llm-provider-configure-deepseek")).toBeInTheDocument();
-    fireEvent.change(screen.getByRole("combobox", { name: "Model for DeepSeek" }), {
-      target: { value: "deepseek-v4-pro" },
-    });
+    clickButton("Use model DeepSeek Chat");
+    expect(updateLlmProvider).not.toHaveBeenCalled();
+    clickButton("Use model DeepSeek V4 Pro");
 
     await waitFor(() => expect(updateLlmProvider).toHaveBeenCalledWith("deepseek", {
       model: "deepseek-v4-pro",
@@ -352,7 +384,7 @@ describe("LlmProviderManager", () => {
     const models = Array.from({ length: 18 }, (_, index) => llmModelFixture(modelFields(`Nemotron variant ${index + 1}`, `nvidia/variant-${index + 1}`, 1_048_576, true)));
     vi.mocked(fetchLlmProviders).mockResolvedValue({ active_provider_id: "deepseek", providers: [{ ...providers[0], models, model: models[0].request_model }] });
     vi.mocked(updateLlmProvider).mockResolvedValue({ ...providers[0], models, model: models[17].request_model });
-    render(<LlmProviderManager onBack={vi.fn()} />);
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
     const list = await findByTestId("llm-provider-models-deepseek");
     expect(within(list).getAllByRole("button")).toHaveLength(18);
     expect(within(list).getByRole("button", { name: "Use model Nemotron variant 18" }))
@@ -369,10 +401,10 @@ describe("LlmProviderManager", () => {
 
   it("opens a fresh create editor for copy without carrying the API key", async () => {
     vi.mocked(createLlmProvider).mockResolvedValue({ ...providers[0], id: "deepseek-copy", name: "DeepSeek Copy", key_present: false });
-    render(<LlmProviderManager onBack={vi.fn()} />);
+    render(<LlmProviderManager openAt="providers" onBack={vi.fn()} />);
     await findByTestId("llm-provider-manager");
 
-    clickByTestId("llm-provider-copy-deepseek");
+    chooseMore("DeepSeek", "Copy");
 
     expect(screen.getByText("Add provider")).toBeInTheDocument();
     expect(screen.getByLabelText(/provider id/i)).toHaveValue("deepseek-copy");

@@ -20,6 +20,7 @@ from ..project_creation import (
     ProjectRequestError,
     validate_project_request,
 )
+from .model import valid_token_usage
 
 LAUNCHER_SCOPE = "launcher"
 CREATE_PROJECT_TOOL = "create_project"
@@ -67,17 +68,38 @@ class LauncherProposal:
 class LauncherReply:
     reply: str
     proposal: LauncherProposal | None
+    usage_by_call: tuple[dict[str, int] | None, ...] = ()
+    usage_status: str = "unavailable"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "scope": LAUNCHER_SCOPE,
             "reply": self.reply,
+            **self.usage_fields(),
             "proposal": self.proposal.to_dict() if self.proposal is not None else None,
         }
 
+    def usage_fields(self):
+        usage = None
+        if self.usage_status == "reported" and self.usage_by_call and all(self.usage_by_call):
+            usage = {key: sum(item[key] for item in self.usage_by_call)
+                     for key in ("prompt_tokens", "completion_tokens")}
+            usage["total_tokens"] = sum(usage.values())
+        return {"usage_by_call": list(self.usage_by_call), "usage_status": self.usage_status, "usage": usage}
+
 
 def default_parent() -> Path:
-    return Path.home() / DEFAULT_PARENT_NAME
+    for name in (DEFAULT_PARENT_NAME, "Arboris Projects", "Arboris Data"):
+        candidate = Path.home() / name
+        try:
+            resolved = candidate.resolve()
+            if not candidate.is_symlink() and not any(
+                    (folder / ".git").exists() or (folder / ".git").is_symlink()
+                    for folder in (resolved, *resolved.parents)):
+                return candidate
+        except (OSError, RuntimeError):
+            continue
+    raise ProjectRequestError("Select a project folder outside a source checkout.", {"field": "parent"})
 
 
 def launcher_tools() -> list[dict[str, Any]]:
@@ -125,12 +147,23 @@ async def run_launcher_turn(
     messages.extend({"role": item["role"], "content": item["content"]} for item in history)
     tools = launcher_tools()
     last_refusal: dict[str, Any] = {}
+    counts = []
+    status = "reported"
     for _ in range(MAX_MODEL_CALLS):
         result = await chat(messages, config, tools=tools)
+        usage = result.get("usage")
+        if valid_token_usage(usage) and ("total_tokens" not in usage or (
+                type(usage["total_tokens"]) is int
+                and usage["total_tokens"] == usage["prompt_tokens"] + usage["completion_tokens"])):
+            counts.append({key: usage[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                           if key in usage})
+        else:
+            counts.append(None)
+            status = "invalid" if usage is not None or status == "invalid" else "unavailable"
         text = result.get("text") or ""
         calls = result.get("tool_calls") or []
         if not calls:
-            return LauncherReply(reply=text, proposal=None)
+            return LauncherReply(text, None, tuple(counts), status)
         messages.append({"role": "assistant", "content": text, "tool_calls": [_wire_call(call) for call in calls]})
         proposal: LauncherProposal | None = None
         for call in calls:
@@ -140,10 +173,11 @@ async def run_launcher_turn(
                 last_refusal = outcome
             messages.append({"role": "tool", "tool_call_id": call["tool_call_id"], "content": json.dumps(outcome)})
         if proposal is not None:
-            return LauncherReply(reply=text, proposal=proposal)
+            return LauncherReply(text, proposal, tuple(counts), status)
     raise LauncherTurnError(
         last_refusal.get("message") or "The Agent did not propose a project.",
-        {"scope": LAUNCHER_SCOPE, "model_calls": MAX_MODEL_CALLS, **last_refusal.get("details", {})},
+        {"scope": LAUNCHER_SCOPE, "model_calls": MAX_MODEL_CALLS, **last_refusal.get("details", {}),
+         **LauncherReply("", None, tuple(counts), status).usage_fields()},
     )
 
 

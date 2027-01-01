@@ -1,0 +1,98 @@
+{
+ "handoff_id": "2026-12-25-v192-parquet-sqlite",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "f4318a0ad54a0b6cd4d92fef13c1b654aca7c082",
+ "readme": "docs/superpowers/evaluations/2026-12-25-v192-parquet-sqlite.md",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "rules": [
+  "The user asked on 2026-12-25 for Parquet and SQLite files to be imported and previewed.",
+  "An uploaded Parquet file and a snapshot the Workbench wrote stay distinguishable. The checks on an internal snapshot do not change.",
+  "CSV, Excel, SPSS and Stata imports and every saved run keep their bytes and their results.",
+  "A column or a file that cannot be read exactly is refused by name. Nothing is dropped silently."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-25-v192-parquet-sqlite.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "tasks": [
+  {
+   "id": "F01",
+   "priority": "P1",
+   "title": "Import and preview Parquet and SQLite files",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "README.md",
+    "README.zh-CN.md",
+    "docs/superpowers/evaluations/2026-12-25-v192-parquet-sqlite.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A person chooses a .parquet, .pq, .sqlite, .sqlite3 or .db file wherever a CSV can be chosen, sees its first rows, picks a table of a database, runs a model on it and browses the same rows in the Data panel. The CLI and the Agent read the same file the same way.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_parquet_sqlite_import.py tests/test_manual_offline_journey.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "F01": {
+   "status": "done",
+   "commits": [
+    "aa40ab15717872704fec8ed3dc87d2ded43d35b9"
+   ],
+   "notes": "One reader serves the wizard, Data panel, comparison page, CLI, Agent and reruns. Checked in the real interface with synthetic data. The shared cleaning rule still turns number-like text and unnamed date columns into numbers before a model, as for every other format; changing it needs the user (BACKLOG R-CLEAN-DATES).",
+   "test_changes": [
+    {
+     "path": "tests/test_manual_offline_journey.py",
+     "reason": "The old line said the upload reader refuses every .parquet file, which the request reverses. It now checks that a snapshot without its source record is refused and that nothing is stored."
+    },
+    {
+     "path": "tests/test_notebook_source_materialization.py",
+     "reason": "A CSV renamed to .parquet is still refused. The message now says the file could not be read, not that the type is unsupported."
+    },
+    {
+     "path": "frontend/src/lineage/drafts/GenesisWizard.test.tsx",
+     "reason": "Tests for the new formats and the table choice are added. No existing assertion changes."
+    },
+    {
+     "path": "frontend/src/notebook/ComparePlansView.notebook.test.tsx",
+     "reason": "A test for choosing a table is added. No existing assertion changes."
+    }
+   ]
+  }
+ }
+}

@@ -93,6 +93,7 @@ class FinishMixin:
             content = "\n\n".join(
                 part for part in (narration, summary) if part
             ) or "proposal is ready for confirmation"
+            undone = self._undone_operations()
             summary_writer = self.repository.append_once if self.turn_journal else self.repository.append
             summary_entry = summary_writer(
                 self.session_id,
@@ -103,6 +104,7 @@ class FinishMixin:
                     "stop_reason": "proposal_ready",
                     "command_id": command_id,
                     **({"analysis_completion": analysis_completion} if analysis_completion else {}),
+                    **({"undone_operations": undone} if undone else {}),
                 },
                 **({"key": command_id, "stage": f"proposal_summary:{self._steps_used}"}
                    if self.turn_journal else {}),
@@ -190,12 +192,13 @@ class FinishMixin:
                     context_fingerprint=context_fingerprint, tool_context=tool_context)
         if not completion_checked and payload["stop_reason"] == "stop" and not payload.get("tool_calls"):
             payload, entry = self._recheck_completion(payload, entry)
-        from ..recovery import continue_completion_recovery, prepare_completion_recovery, prepare_numeric_hold_recovery
+        from ..recovery import continue_completion_recovery, prepare_completion_recovery, prepare_numeric_hold_recovery, prepare_plan_save_recovery
         from ..completion_status import report_only
         unbound_report = (self.completion_reports_enabled and report_only(payload.get("completion_check") or {})
                           and (payload.get("analysis_completion") or {}).get("status") == "out_of_scope")
         if (not unbound_report and not payload.get("completion_report_attempted")
                 and (prepare_completion_recovery(self, payload, entry)
+                     or prepare_plan_save_recovery(self, payload, entry)
                      or prepare_numeric_hold_recovery(self, payload, entry))):
             return await continue_completion_recovery(self, payload, entry, request_id=request_id,
                 context_fingerprint=context_fingerprint, tool_context=tool_context)

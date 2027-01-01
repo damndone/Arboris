@@ -314,8 +314,12 @@ def create_genesis_draft(
     notebook_provenance: Mapping[str, str] | None = None,
     draft_id: str | None = None,
     persist: bool = True,
+    transpose: bool = False,
 ) -> StoredDraft:
-    """Create one parentless, upload-bound genesis Draft without executing it."""
+    """Create one parentless, upload-bound genesis Draft without executing it.
+
+    One declared worksheet is the one to read. A workbook that offers several leaves the choice open.
+    """
 
     root = Path(project_root)
     resolved_draft_id = _resolved_draft_id(draft_id)
@@ -365,7 +369,7 @@ def create_genesis_draft(
                 {
                     "node_id": "table_1",
                     "node_type": "table",
-                    "params": {"sheet_name": None, "transpose": False},
+                    "params": {"sheet_name": sheet_names[0] if len(sheet_names) == 1 else None, "transpose": transpose},
                     "columns": list(safe_columns),
                     "status": "pending",
                 },

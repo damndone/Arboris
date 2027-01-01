@@ -212,6 +212,7 @@ def test_survey_design_params_reach_ctx_artifacts(tmp_path):
 # 3. ZERO BEHAVIOR — the load-bearing constraint of this block
 # --------------------------------------------------------------------------
 
+@patch("workbench.contracts.model.result_versions.CURRENT_FIT_POLICY", 1)
 def test_survey_design_params_do_not_change_any_result(tmp_path):
     """Declaring survey design fields must not move a single number in block 1.
 

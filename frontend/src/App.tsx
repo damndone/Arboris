@@ -84,6 +84,12 @@ function SubmitRedirect() {
   );
 }
 
+function ProjectAddressRedirect() {
+  const { slug } = useParams();
+  const { search } = useLocation();
+  return <Navigate replace to={`/p/${slug}/graph${search}`} />;
+}
+
 function ProjectGraphRoute() {
   const { slug } = useParams();
 
@@ -327,6 +333,8 @@ export default function App() {
           <Route path="runs" element={<LegacyRunsListRedirect />} />
           <Route path="runs/:runId" element={<LegacyRunRoute />} />
           <Route path="pipeline-drafts/:draftId" element={<DraftGraphRoute />} />
+          <Route path="p/:slug/*" element={<ProjectAddressRedirect />} />
+          <Route path="*" element={<Navigate replace to="/" />} />
         </Route>
       </Routes>
     </ThemeProvider>

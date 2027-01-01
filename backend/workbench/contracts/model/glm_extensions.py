@@ -27,6 +27,19 @@ GLM_EXTENSION_REASON_CODES = {
     "GLM_NONCONVERGENCE",
     "GLM_NUMERICAL_FAILURE",
 }
+HURDLE_INFERENCE = {
+    1: {
+        "standard_error_method": "bfgs_inverse_hessian_approximation",
+        "p_value_method": "normal_wald_approximation",
+        "p_value_status": "approximate",
+    },
+    2: {
+        "standard_error_method": "observed_information",
+        "p_value_method": "normal_wald",
+        "p_value_status": "asymptotic",
+    },
+}
+"""How a hurdle result says its positive-count standard errors were made, by method version. A saved result keeps its own."""
 _INPUT_FIELDS = {
     "operation_id", "predictor_columns", "zero_predictor_columns",
     "positive_predictor_columns", "precision_predictor_columns", "matrix_semantics",
@@ -131,7 +144,8 @@ class GLMExtensionRequest:
         _choice(self.matrix_semantics, "rows_are_observations_columns_are_predictors_v1", "matrix_semantics")
         _choice(self.missing_policy, "reject_nonfinite_v1", "missing_policy")
         _choice(self.offset_policy, "none_v1", "offset_policy")
-        _choice(self.optimizer, "bfgs", "optimizer")
+        if self.optimizer != "newton" or not self.operation_id.startswith("glm.hurdle_"):
+            _choice(self.optimizer, "bfgs", "optimizer")
         if type(self.intercept) is not bool:
             raise ContractError("intercept must be boolean")
         if type(self.maxiter) is not int or self.maxiter < 1 or self.maxiter > 10_000:
@@ -202,14 +216,10 @@ def _status_reason(status: Any, reason: Any) -> None:
 def _validate_hurdle_inference(result: Mapping[str, Any]) -> None:
     inference = result.get("inference")
     positive = inference.get("positive_count") if isinstance(inference, Mapping) else None
-    expected = {
-        "standard_error_method": "bfgs_inverse_hessian_approximation",
-        "p_value_method": "normal_wald_approximation",
-        "p_value_status": "approximate",
-    }
-    if not isinstance(positive, Mapping) or dict(positive) != expected:
+    expected = HURDLE_INFERENCE.get(result.get("method_version", 1))
+    if expected is None or not isinstance(positive, Mapping) or dict(positive) != expected:
         raise ContractError(
-            "hurdle positive-count inference metadata must declare its approximation"
+            "hurdle positive-count inference metadata must declare the method of its version"
         )
 
 
@@ -248,4 +258,4 @@ class GLMExtensionResultEnvelope:
         return cls(operation_id=value["operation_id"], result=value["result"])
 
 
-__all__ = ["GLM_EXTENSION_CONTRACT", "GLM_EXTENSION_CONTRACT_VERSION", "GLM_EXTENSION_OPERATION_IDS", "GLM_EXTENSION_REASON_CODES", "GLMExtensionRequest", "GLMExtensionResultEnvelope"]
+__all__ = ["GLM_EXTENSION_CONTRACT", "GLM_EXTENSION_CONTRACT_VERSION", "GLM_EXTENSION_OPERATION_IDS", "GLM_EXTENSION_REASON_CODES", "HURDLE_INFERENCE", "GLMExtensionRequest", "GLMExtensionResultEnvelope"]

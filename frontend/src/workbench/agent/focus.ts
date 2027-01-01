@@ -10,6 +10,7 @@
  */
 
 import type { ForestViewModel, HeadSetNode as ForestNode } from "../../lineage/api/graphViewTypes";
+import { ownerRunOf, runLabel, shortRunId } from "../../lineage/runRail/runFormat";
 
 export type FocusKind = "project" | "dataset" | "node" | "plan" | "report";
 
@@ -43,20 +44,6 @@ export interface ResolvedFocus {
 
 type FocusProvider = (focus: FocusRef, env: FocusEnv) => ResolvedFocus | null;
 
-function shortRun(runId: string): string {
-  return (runId.split("_").pop() ?? runId).slice(0, 8);
-}
-
-/** The run that owns a node: the active run when it contains the node, else
- * the head (latest) run among the node's runs. */
-export function ownerRunOf(node: ForestNode, forest: ForestViewModel, activeRunId: string): string | null {
-  const runs = node.runs ?? [];
-  if (runs.length === 0) return null;
-  if (runs.includes(activeRunId)) return activeRunId;
-  const head = forest.heads.find((item) => runs.includes(item.runId));
-  return head?.runId ?? runs[runs.length - 1];
-}
-
 const projectProvider: FocusProvider = (focus, env) => ({
   focus,
   role: env.forest ? "main" : "chain",
@@ -65,7 +52,7 @@ const projectProvider: FocusProvider = (focus, env) => ({
   ownerIsNotActive: false,
   label: env.forest
     ? `Project · ${env.forest.heads.length} runs`
-    : `Run · ${shortRun(env.activeRunId)}`,
+    : `Run ${shortRunId(env.activeRunId)}`,
 });
 
 /** A run's head model node: what a run (not a node) focus acts on. */
@@ -86,7 +73,7 @@ const nodeProvider: FocusProvider = (focus, env) => {
   if (!node) return null;
   const owner = focus.runId && node.runs.includes(focus.runId)
     ? focus.runId
-    : ownerRunOf(node, env.forest, env.activeRunId);
+    : ownerRunOf(node.runs, env.forest.heads, env.activeRunId);
   if (!owner) return null;
   const ownerIsNotActive = owner !== env.activeRunId;
   return {
@@ -95,7 +82,7 @@ const nodeProvider: FocusProvider = (focus, env) => {
     runId: owner,
     nodeKey: node.nodeKey,
     ownerIsNotActive,
-    label: ownerIsNotActive ? `Run ${shortRun(owner)} · ${node.title}` : `Current chain · ${node.title}`,
+    label: `${runLabel(owner, env.forest.heads)} · ${node.title}`,
   };
 };
 
@@ -121,7 +108,7 @@ const reportProvider: FocusProvider = (focus, env) => ({
   runId: focus.id || env.activeRunId,
   nodeKey: null,
   ownerIsNotActive: (focus.id || env.activeRunId) !== env.activeRunId,
-  label: `Report · run ${shortRun(focus.id || env.activeRunId)}`,
+  label: `Report · ${runLabel(focus.id || env.activeRunId, env.forest?.heads ?? [])}`,
 });
 
 const planProvider: FocusProvider = (focus, env) => ({
@@ -172,7 +159,7 @@ export function resolveFocus(focus: FocusRef, env: FocusEnv): ResolvedFocus {
       || env.forest.nodes.some((node) => (node.runs ?? []).includes(focus.runId!))));
     const runId = known ? focus.runId! : env.activeRunId;
     return { focus, role: "chain", runId, nodeKey: null,
-             ownerIsNotActive: runId !== env.activeRunId, label: `Run · ${shortRun(runId)}` };
+             ownerIsNotActive: runId !== env.activeRunId, label: runLabel(runId, env.forest?.heads ?? []) };
   }
   return projectProvider({ kind: "project", id: env.projectRoot }, env)!;
 }

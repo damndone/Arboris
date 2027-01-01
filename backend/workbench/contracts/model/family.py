@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 from ..common.errors import OperationValidationError
 from .execution_profile import ols_request_covariance, panel_request_covariance
 from .linear_mixed_effects import LMM_FIT_METHODS, LMM_INPUT_FIELDS, LmmModelInput
-from .ols import OLS_COVARIANCE_VALUES, PANEL_COVARIANCE_VALUES
+from .ols import OLS_COVARIANCE_VALUES, OLS_NEW_ANALYSIS_COVARIANCE, PANEL_COVARIANCE_VALUES
 from .result_versions import ResultVersions, poisson_versions_after_fit
 from .result_shapes import ResultShapeError, is_registered, register_result_shape
 
@@ -32,7 +32,7 @@ from .result_shapes import ResultShapeError, is_registered, register_result_shap
 # tuples instead of maintaining another list of accepted strings.
 WORKFLOW_SPLIT_KINDS = ("iid", "grouped", "temporal", "panel")
 _IV_COLUMN_LISTS = ("iv_endog", "iv_instruments")
-_UNCLUSTERED = tuple(value for value in OLS_COVARIANCE_VALUES if value != "clustered")
+_IV_COVARIANCE_VALUES = ("robust", "unadjusted", "hac")
 _DID_MODE_COLUMNS = {
     "cohort": ("did_cohort_col",),
     "two_by_two": ("did_treat_col", "did_post_col"),
@@ -66,23 +66,28 @@ class ModelFamilyContract:
     missing_required_fields_message: str | None = None
     forbidden_spec_fields_message: str | None = None
     cluster_requires_entity: bool = False
+    cluster_field: str | None = None
     allows_categorical_terms: bool = True
     allows_polynomial_terms: bool = True
     requires_nonempty_predictors: bool = True
     allows_covariance: bool = True
     genesis_covariances: tuple[str, ...] = OLS_COVARIANCE_VALUES
+    run_covariance_aliases: tuple[str, ...] = ()
     fixed_effect_fields: tuple[str, ...] = ()
     serves_outcome_types: tuple[str, ...] = ()
     #: v1.8.11. The covariance a branch gets when it names none. Panel and DID
     #: fits cluster by entity, as Stata's xtreg, fe vce(robust); the others keep
-    #: the conventional default.
+    #: the conventional default (a new analysis: `new_analysis_covariance`).
     default_covariance: str = "unadjusted"
+    new_analysis_covariance: str = ""
     allows_weights: tuple[str, ...] = ()
     #: v1.8.7. Which statsmodels GLM link this family's fit corresponds to, if
     #: any. Declaring it is the whole cost of joining the design-variance engine
     #: -- the shared adapter does the rest, and neither the engine nor the
     #: adapter ever asks which family it is holding.
     survey_glm_family: str | None = None
+    survey_glm_link: str | None = None
+    exposure_result: str | None = None
     #: Request metadata and covariance resolution, shared by direct and UI runs.
     request_contract_version: str | None = None
     source_eligible_covariances: tuple[str, ...] = ()
@@ -90,6 +95,7 @@ class ModelFamilyContract:
     supported_split_kinds: tuple[str, ...] = ()
     requires_branch_figures: bool = False
     context_spec_fields: tuple[str, ...] = ()
+    run_fields: tuple[str, ...] = ()
     column_spec_fields: tuple[str, ...] = ()
     required_column_lists: tuple[str, ...] = ()
     column_variants: tuple[str, tuple[tuple[str, tuple[str, ...]], ...]] | None = None
@@ -108,14 +114,30 @@ class ModelFamilyContract:
     #: one (``<artifact>.<part>``). Empty means the primary expected artifact
     #: as a ``model_result``.
     published_artifacts: tuple[tuple[str, str], ...] = ()
+    genesis_engines: tuple[str, ...] = ()
+    opt_in_v2_covariances: tuple[str, ...] = ()
     v2_resolver_default_covariance: str | None = None
+    projected_covariance: str | None = None
     v2_result_versions: Callable[[ResultVersions, Mapping[str, Any], str | None, Mapping[str, Any] | None],
                                  ResultVersions] | None = None
     clustered_rerun: bool = False
+    method_versions: tuple[int, ...] = (1,)
+    method_toggle: str | None = None
+    legacy_method_notice: str = ""
+    uses_controls: bool = True
+    discloses_unused_controls: bool = False
 
     @property
     def supports_clustering(self) -> bool:
         return self.allows_covariance and (self.clustered_rerun or "clustered" in self.genesis_covariances)
+
+    def default_method(self, form: Mapping[str, Any]) -> int:
+        """A revision of an optional calculation does not change the estimator used without it."""
+        from ...run_request import optional_bool
+
+        if self.method_toggle and not optional_bool(form.get(self.method_toggle)):
+            return 1
+        return self.method_versions[-1]
 
     @property
     def published_artifact_types(self) -> dict[str, str]:
@@ -124,6 +146,12 @@ class ModelFamilyContract:
         return {self.expected_artifacts[0]: "model_result"}
 
     def __post_init__(self) -> None:
+        if (not self.method_versions or self.method_versions[0] != 1
+                or any(type(v) is not int for v in self.method_versions)
+                or tuple(sorted(set(self.method_versions))) != self.method_versions):
+            raise ValueError("Method versions must increase from version 1.")
+        if self.method_toggle is not None and self.method_toggle not in self.run_fields:
+            raise ValueError("A method toggle must be a declared run field.")
         if self.required_spec_field_mode not in {"all", "any"}:
             raise ValueError("ModelFamilyContract required_spec_field_mode is invalid")
         # The shape must be declared, not drawn from a fixed list.  A closed
@@ -181,8 +209,11 @@ def _build_ols_model_params(
     spec: Mapping[str, Any], branch: Mapping[str, Any], predictors: list[str], covariance: str
 ) -> dict[str, Any]:
     from .ols import OLS_HAC_FIELDS
+    from ...run_request import has_sampling_design
 
     options = spec.get("model_options") or {}
+    if has_sampling_design(spec) and not (spec.get("covariance") or branch.get("covariance") or options):
+        return {"model_type": "ols", "y": branch["outcome"], "x": list(predictors)}
     hac = {key: options[key] for key in OLS_HAC_FIELDS if key in options} if covariance == "hac" else {}
     cluster = {"entity_col": options["cluster"]} if covariance == "clustered" and options.get("cluster") else {}
     return {
@@ -601,9 +632,14 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         family="ols",
         serves_outcome_types=("continuous",),
         request_contract_version="ols_result_contract_v1",
-        source_eligible_covariances=("unadjusted",),
+        source_eligible_covariances=("unadjusted", "hc3"),
+        new_analysis_covariance=OLS_NEW_ANALYSIS_COVARIANCE,
         request_covariance=ols_request_covariance,
+        genesis_engines=("reference", "v1", "v2"),
+        opt_in_v2_covariances=("robust",),
+        projected_covariance="HC1",
         survey_glm_family="gaussian",
+        survey_glm_link="identity",
         required_spec_fields=(),
         required_spec_field_mode="all",
         forbidden_spec_fields=("entity_col", "time_col"),
@@ -624,6 +660,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         family="logit",
         serves_outcome_types=("binary",),
         survey_glm_family="binomial",
+        survey_glm_link="logit",
         allows_weights=("sampling",),
         required_spec_fields=(),
         required_spec_field_mode="all",
@@ -639,6 +676,7 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         family="probit",
         serves_outcome_types=("binary",),
         survey_glm_family="binomial",
+        survey_glm_link="probit",
         allows_weights=("sampling",),
         required_spec_fields=(),
         required_spec_field_mode="all",
@@ -655,7 +693,10 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
         serves_outcome_types=("count",),
         v2_resolver_default_covariance="unspecified",
         v2_result_versions=poisson_versions_after_fit,
+        projected_covariance="HC0",
         survey_glm_family="poisson",
+        survey_glm_link="log",
+        exposure_result="poisson_rate",
         allows_weights=("sampling",),
         required_spec_fields=(),
         required_spec_field_mode="all",
@@ -762,8 +803,10 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "iv_2sls": ModelFamilyContract(
         family="iv_2sls",
+        genesis_engines=("reference", "fast"),
         serves_outcome_types=("continuous",),
-        genesis_covariances=_UNCLUSTERED,
+        genesis_covariances=_IV_COVARIANCE_VALUES,
+        run_covariance_aliases=("kernel",),
         v2_resolver_default_covariance="robust",
         required_spec_fields=(),
         required_spec_field_mode="all",
@@ -826,6 +869,11 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "cs_did": ModelFamilyContract(
         family="cs_did",
+        run_fields=("honest_did", "cs_control_group", "cs_est_method", "cs_base_period", "cs_anticipation"),
+        cluster_field="cs_cluster_var",
+        method_versions=(1, 2),
+        method_toggle="honest_did",
+        legacy_method_notice="If you requested sensitivity intervals, rerun with method version 2 to check for gaps and a common reference period.",
         serves_outcome_types=("continuous",),
         required_spec_fields=("entity_col", "time_col", "cohort_col"),
         required_spec_field_mode="all",
@@ -846,6 +894,12 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "sa_did": ModelFamilyContract(
         family="sa_did",
+        run_fields=("honest_did",),
+        discloses_unused_controls=True,
+        cluster_field="cs_cluster_var",
+        method_versions=(1, 2),
+        legacy_method_notice="Method version 1 left never-treated units out, so its effects can have the wrong size or sign. Rerun with version 2.",
+        uses_controls=False,
         serves_outcome_types=("continuous",),
         required_spec_fields=("entity_col", "time_col", "cohort_col"),
         required_spec_field_mode="all",
@@ -866,6 +920,10 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "dcdh": ModelFamilyContract(
         family="dcdh",
+        method_versions=(1, 2),
+        legacy_method_notice="Method version 1 could change switchers between periods or truncate time labels. Check cohort counts in a new analysis.",
+        uses_controls=False,
+        cluster_field="cs_cluster_var",
         serves_outcome_types=("continuous",),
         required_spec_fields=("entity_col", "time_col", "treatment_path_col"),
         required_spec_field_mode="all",
@@ -886,6 +944,9 @@ MODEL_FAMILY_CONTRACTS: dict[str, ModelFamilyContract] = {
     ),
     "ordinal_logit": ModelFamilyContract(
         family="ordinal_logit",
+        method_versions=(1, 2),
+        legacy_method_notice=("Method version 1 shows each cut point after the first as the log of its distance from the one before. "
+                              "Rerun with version 2 for the cut points. The other results do not change."),
         serves_outcome_types=("ordinal",),
         published_artifacts=(("ordinal_logit_1", "model_result"), ("diagnostics_ordinal_logit_1", "diagnostic_result")),
         required_spec_fields=(),

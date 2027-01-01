@@ -1,0 +1,227 @@
+{
+ "handoff_id": "2026-12-24-v192-rust-covariance-and-order",
+ "branch": "feat/v192-rust-migration",
+ "worktree": ".worktrees/v192-rust-migration",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "7e01bd7657fb0ca67a3ef4d7e93232bb57dea1e2",
+ "release_baseline_commit": "ead324060d9b338fd3357672d01e8f399a3115c3",
+ "integration_base_commit": "7e01bd7657fb0ca67a3ef4d7e93232bb57dea1e2",
+ "contract_lock_commit": "7e01bd7657fb0ca67a3ef4d7e93232bb57dea1e2",
+ "branch_start_commit": "7e01bd7657fb0ca67a3ef4d7e93232bb57dea1e2",
+ "contract_baseline_note": "The user delegated the choice of the contract baseline to this lane on 2026-12-24, and the v1.9.2 mainline recommended this commit. The v1.9.2 line has no contract-lock manifest.",
+ "readme": "docs/superpowers/roadmap/2026-12-13-rust-migration-roadmap.md",
+ "owner": "Claude Code, Rust migration lane. One writer. No push, pull request, merge, tag, release, dependency installation, paid API, live model call or default engine switch.",
+ "always_allowed": [
+  "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/gate.sh",
+  "scripts/handoff_check.py",
+  "backend/workbench/agent/*",
+  "backend/workbench/http/*",
+  "backend/workbench/repository/*",
+  "backend/workbench/contracts/*",
+  "backend/workbench/services/*",
+  "backend/workbench/lineage/*",
+  "backend/workbench/engine/*",
+  "frontend/*",
+  "docs/superpowers/handoffs/2026-12-24-v192-integration-stability-tasks.json",
+  "tests/test_honest_did_adversarial.py",
+  "tests/test_honest_did_sd_adversarial.py",
+  "backend/workbench/native_build.py",
+  "backend/workbench/native_research.py",
+  "backend/workbench/postestimation/*",
+  "backend/workbench/predictive_research/*",
+  "backend/workbench/orchestrator/*"
+ ],
+ "evidence_only_paths": [
+  "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+ ],
+ "tasks": [
+  {
+   "id": "R602",
+   "priority": "P0",
+   "title": "Settle undetermined DirectLiNGAM orders in the full sample and in resamples",
+   "depends_on": [],
+   "contract": "Input: complete finite rows by 2 to 20 columns, resample indices, level. Output: full-sample status, and per draw one of determined, undetermined or degenerate, with counts that add up to every draw.",
+   "acceptance": [
+    "The v1 order stays byte-identical.",
+    "An undetermined full sample gives no estimated direction.",
+    "Undetermined draws stay in the denominator, support no direction and are never counted as no direct edge.",
+    "Determined, undetermined and degenerate draws are counted separately and add up to every draw.",
+    "Row order, column order, units, near ties, collinearity and thread counts."
+   ],
+   "numerical_reference": "python-lingam 1.8.2, R lm.fit, 70-digit mpmath.",
+   "performance_budget": "Elapsed time, peak RSS and run-directory bytes at most 1.05 times the baseline by the AGENTS section 9 rule; recorded as not measured until scripts/perf_host.py passes.",
+   "known_blockers": [
+    "The product entry stays on order version 1 until the mainline accepts a version field for test.causal_direction."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check, restart the backend.",
+   "allowed_paths": [
+    "native/causal_graph/*",
+    "backend/workbench/native_causal_graph.py",
+    "backend/workbench/statistical_test_causal_direction.py",
+    "tests/test_native_lingam_resampling.py",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_native_lingam_resampling.py tests/test_statistical_causal_direction.py"
+    }
+   ]
+  },
+  {
+   "id": "R608",
+   "priority": "P0",
+   "title": "Compute HC0 and HC1 from the QR projection under a new covariance version",
+   "depends_on": [],
+   "contract": "covariance_version 1 is the default and replays released bits. Version 2 squares each row's influence from the QR projection. OLS HC1, Poisson HC0 and the IV first-stage HC0 accept it.",
+   "acceptance": [
+    "Version 1 stays bit-identical.",
+    "Version 2 agrees with exact or 60-digit references on ill-conditioned designs.",
+    "No product path uses version 2 until the mainline records a version for it.",
+    "Extra memory of the IV and Poisson projections is measured before admission."
+   ],
+   "numerical_reference": "Exact rational arithmetic, 60-digit mpmath, archived R and Stata HC references.",
+   "performance_budget": "Elapsed time, peak RSS and run-directory bytes at most 1.05 times the baseline by the AGENTS section 9 rule; recorded as not measured until scripts/perf_host.py passes.",
+   "known_blockers": [
+    "contracts/model/result_versions.py, services/iv_first_stage.py and the report and script labels belong to the mainline.",
+    "Performance waits for scripts/perf_host.py."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check, restart the backend.",
+   "allowed_paths": [
+    "native/estimation/*",
+    "native/inference/*",
+    "backend/workbench/estimation_v2/_native.py",
+    "backend/workbench/estimation_v2/iv.py",
+    "backend/workbench/estimation_v2/linear.py",
+    "backend/workbench/estimation_v2/poisson_product.py",
+    "backend/workbench/inference/__init__.py",
+    "backend/workbench/inference/sandwich.py",
+    "tests/test_native_covariance_versions.py",
+    "tests/test_native_ols_chain.py",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_native_covariance_versions.py tests/test_native_ols_chain.py tests/test_v192_estimation_linear.py tests/test_v192_estimation_poisson.py tests/test_v192_estimation_iv_first_stages.py tests/test_v192_inference_native.py tests/test_v192_inference_sandwich_reference.py"
+    }
+   ]
+  },
+  {
+   "id": "R605",
+   "priority": "P0",
+   "title": "Share numerical helpers only where the bits agree",
+   "depends_on": [],
+   "contract": "No interface change.",
+   "acceptance": [
+    "Each merge records callers and byte comparison, including signed zero and NaN.",
+    "Different summation orders stay separate."
+   ],
+   "numerical_reference": "Byte comparison with the previous build.",
+   "performance_budget": "Elapsed time, peak RSS and run-directory bytes at most 1.05 times the baseline by the AGENTS section 9 rule; recorded as not measured until scripts/perf_host.py passes.",
+   "known_blockers": [
+    "native_build.py lists shared sources for two modules only; a third user needs that list changed."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check, restart the backend.",
+   "allowed_paths": [
+    "native/shared/*",
+    "native/estimation/*",
+    "native/inference/*",
+    "native/stats_core/*",
+    "native/kernels/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    }
+   ]
+  },
+  {
+   "id": "R607",
+   "priority": "P0",
+   "title": "Keep numerical kernels free of Agent, HTTP and network",
+   "depends_on": [],
+   "contract": "Kernels import and compute in a process without the agent, llm and http packages, FastAPI or sockets.",
+   "acceptance": [
+    "estimation_v2, inference, stats_v2, data_v2, native_causal_graph and native_kernels import and compute."
+   ],
+   "numerical_reference": "None.",
+   "performance_budget": "Elapsed time, peak RSS and run-directory bytes at most 1.05 times the baseline by the AGENTS section 9 rule; recorded as not measured until scripts/perf_host.py passes.",
+   "known_blockers": [
+    "estimation_v2.finite_change reaches fastapi through api_errors.py; the mainline owns that file."
+   ],
+   "rollback": "Test only.",
+   "allowed_paths": [
+    "tests/test_native_kernel_isolation.py",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_native_kernel_isolation.py"
+    }
+   ]
+  }
+ ],
+ "continues": "docs/superpowers/handoffs/2026-12-24-v192-rust-migration-tasks.json",
+ "user_decisions": [
+  {
+   "date": "2026-12-24",
+   "task": "R608",
+   "decision": "New analyses use the accurate robust covariance with a version label. Saved results and reruns on the old version stay bit-identical."
+  },
+  {
+   "date": "2026-12-24",
+   "task": "R602",
+   "decision": "An undetermined full-sample order gives no direction. Undetermined resamples stay in the denominator and support no direction. Degenerate resamples are reported separately."
+  }
+ ],
+ "progress": {
+  "R602": {
+   "status": "in_progress",
+   "commits": [
+    "d0a5eb810",
+    "4cc913776",
+   "123fdbedf"
+   ],
+   "note": "The kernel and method version 2 are done and self-tested. Selecting, storing and displaying the version belongs to the mainline. The user decided on 2026-12-24 to include version 2 in v1.9.2, and the mainline reports that the user approved the merge of the first two commits.",
+   "test_changes": [
+    {
+     "path": "tests/test_native_lingam_resampling.py",
+     "reason": "One assertion became stricter: the conclusion must now start with the undetermined order instead of only containing it."
+    }
+   ]
+  },
+  "R605": {
+   "status": "done",
+   "commits": [
+    "11b366b17"
+   ],
+   "note": "Static review found no merge in the first-round paths; the native build check passes."
+  },
+  "R607": {
+   "status": "in_progress",
+   "note": "Kernels pass. estimation_v2.finite_change still reaches fastapi through api_errors.py, which the mainline owns. The isolation test landed under the earlier ledger."
+  },
+  "R608": {
+   "status": "in_progress",
+   "commits": [
+    "cc33d8c41"
+   ],
+   "note": "Implemented and self-tested. The version selection in estimation_v2/__init__.py is commit 3dc84453a, marked outside-handoff because this ledger does not list that file. Performance and memory are not measured. Commit 3b0b3209a also updated the earlier ledger's progress under this task id; the check reports it and history is left as it is.",
+   "test_changes": [
+    {
+     "path": "tests/test_native_ols_chain.py",
+     "reason": "Only the text of the expected-failure reason changed: the user approved the fix, so it now says version 1 keeps its released bits."
+    }
+   ]
+  }
+ }
+}

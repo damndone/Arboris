@@ -1,142 +1,88 @@
-// frontend/src/workbench/panels/LogsPanel.tsx
-//
-// V1.5.2 P4 — live Logs panel for the workbench bottom panel.
-//
-// Subscribes to /runs/<runId>/events via the existing `connectRunEvents`
-// SSE helper while mounted. For an in-progress run, events stream as the
-// orchestrator emits them; for a completed run, the server replays the
-// durable workflow_log.jsonl and closes the stream. This keeps Logs useful
-// when the panel is opened after the in-memory event window has expired.
-
-import { useEffect, useRef, useState } from "react";
-import {
-  connectRunEvents,
-  type RunProgressCallbacks,
-} from "../../api";
+import { useEffect, useMemo, useState } from "react";
+import { connectRunEvents, type RunProgressEvent } from "../../api";
+import { statusClass } from "../../lineage/runRail/runFormat";
 import type { BottomPanelContext } from "../registry/bottomPanelRegistry";
+import { clockText, durationText, logAsText, summarizeRunLog, type LogStep } from "./runLog";
+import "./logs.css";
 
-interface LogEntry {
-  ts: string;
-  kind:
-    | "step_start"
-    | "step_complete"
-    | "step_blocked"
-    | "terminal"
-    | "info";
-  step?: string;
-  message: string;
+/** What each step of a run did and how long it took: live while it runs, replayed from the saved log afterwards. */
+export function LogsPanel(props: BottomPanelContext & { title?: string }) {
+  return <RunLogs key={JSON.stringify([props.projectRoot, props.runId])} {...props} />;
 }
 
-export function LogsPanel(props: BottomPanelContext) {
-  return <RunLogs key={JSON.stringify([props.projectRoot, props.runId])} {...props}/>;
+type Connection = "open" | "lost" | "unsupported";
+
+const STATE_NAMES: Record<LogStep["state"], string> = { running: "Running", done: "Done", blocked: "Stopped here" };
+
+function stepSpan(step: LogStep): number | null {
+  return step.startedAt !== null && step.endedAt !== null ? step.endedAt - step.startedAt : null;
 }
 
-function RunLogs({ runId, projectRoot }: BottomPanelContext) {
-  const [entries, setEntries] = useState<LogEntry[]>([]);
-  const [closed, setClosed] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
+function RunLogs({ runId, projectRoot, title }: BottomPanelContext & { title?: string }) {
+  const [events, setEvents] = useState<RunProgressEvent[]>([]);
+  const [connection, setConnection] = useState<Connection>("open");
+  const [raw, setRaw] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    if (!projectRoot) {
-      setEntries([
-        {
-          ts: new Date().toISOString(),
-          kind: "info",
-          message: "No project_root — logs subscription skipped.",
-        },
-      ]);
-      return undefined;
-    }
+    if (!projectRoot) return undefined;
     if (typeof EventSource === "undefined") {
-      setEntries([
-        {
-          ts: new Date().toISOString(),
-          kind: "info",
-          message: "Live logs need EventSource (browser only).",
-        },
-      ]);
+      setConnection("unsupported");
       return undefined;
     }
-    const append = (kind: LogEntry["kind"], message: string, step?: string) =>
-      setEntries(prev => [...prev, { ts: new Date().toISOString(), kind, message, step }]);
-    const callbacks: RunProgressCallbacks = {
-      onStepStart: (step, msg) => append("step_start", msg, step),
-      onStepComplete: (step, msg) => append("step_complete", msg, step),
-      onStepBlocked: (step, msg) => append("step_blocked", msg, step),
-      onTerminal: (status, msg) => {
-        append("terminal", `${status}: ${msg}`);
-        setClosed(true);
-      },
-      onError: () => setClosed(true),
-    };
-    return connectRunEvents(projectRoot, runId, callbacks);
+    return connectRunEvents(projectRoot, runId, {
+      onProgress: (event) => setEvents((current) => [...current, event]),
+      onError: () => setConnection("lost"),
+    });
   }, [projectRoot, runId]);
 
-  // Auto-scroll to the bottom when new entries arrive.
-  useEffect(() => {
-    const el = containerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [entries]);
+  const log = useMemo(() => summarizeRunLog(events), [events]);
+  const longest = Math.max(1, ...log.steps.map((step) => stepSpan(step) ?? 0));
+  const status = log.terminal?.status ?? (events.length > 0 ? "running" : null);
+
+  if (events.length === 0) {
+    return (
+      <p className="run-log__note" role="status" data-testid="bottom-panel-logs">
+        {connection === "unsupported" ? "This browser cannot stream the run log."
+          : connection === "lost" ? "No log was saved for this run."
+            : "Waiting for events…"}
+      </p>
+    );
+  }
+  const total = log.startedAt !== null && log.endedAt !== null ? durationText(log.endedAt - log.startedAt) : null;
+  const copy = () => {
+    void navigator.clipboard?.writeText(logAsText(events)).then(() => setCopied(true), () => setCopied(false));
+  };
 
   return (
-    <div
-      ref={containerRef}
-      data-testid="bottom-panel-logs"
-      style={{
-        flex: 1,
-        overflow: "auto",
-        padding: "8px 12px",
-        fontFamily: "var(--font-mono, monospace)",
-        fontSize: 12,
-        color: "var(--label-secondary)",
-      }}
-    >
-      {entries.length === 0 && !closed && (
-        <div style={{ color: "var(--label-tertiary)" }}>
-          Waiting for events…
-        </div>
+    <section className="run-log" data-testid="bottom-panel-logs" aria-label="Run log">
+      <header className="run-log__head">
+        {title && <span className="run-log__title">{title}</span>}
+        {status && <span className={statusClass(status)}>{status}</span>}
+        <span>{[clockText(log.startedAt), total, `${log.steps.length} step${log.steps.length === 1 ? "" : "s"}`].filter(Boolean).join(" · ")}</span>
+        {log.terminal && status !== "completed" && <strong>{log.terminal.message}</strong>}
+        {connection === "lost" && !log.terminal && <span role="alert">Connection lost. What follows may be missing.</span>}
+        <span className="run-log__space" />
+        <button type="button" className="run-log__action" aria-pressed={raw} onClick={() => setRaw(!raw)}>Raw events</button>
+        <button type="button" className="run-log__action" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+      </header>
+      {raw ? <pre className="run-log__raw">{logAsText(events)}</pre> : (
+        <ol className="run-log__steps">
+          {log.steps.map((step) => {
+            const span = stepSpan(step);
+            return (
+              <li key={step.key} data-state={step.state} data-testid={`log-step-${step.state}`}>
+                <time>{clockText(step.startedAt)}</time>
+                <span className="run-log__mark" role="img" aria-label={STATE_NAMES[step.state]} />
+                <span className="run-log__label">{step.label}</span>
+                <span className="run-log__message">{step.message}</span>
+                <meter className="run-log__bar" min={0} max={longest} value={span ?? 0} aria-hidden="true" />
+                <span className="run-log__time">{span === null ? "" : durationText(span)}</span>
+              </li>
+            );
+          })}
+        </ol>
       )}
-      {entries.map((e, i) => (
-        <div
-          key={i}
-          data-testid={`log-entry-${e.kind}`}
-          style={{
-            display: "flex",
-            gap: 8,
-            padding: "2px 0",
-            color:
-              e.kind === "terminal"
-                ? "var(--label)"
-                : e.kind === "step_blocked"
-                  ? "var(--review)"
-                  : "var(--label-secondary)",
-          }}
-        >
-          <span style={{ color: "var(--label-tertiary)" }}>
-            {e.ts.slice(11, 19)}
-          </span>
-          <span style={{ minWidth: 110, color: "var(--label-tertiary)" }}>
-            {e.kind}
-          </span>
-          {e.step && (
-            <span style={{ minWidth: 90, color: "var(--tint)" }}>
-              {e.step}
-            </span>
-          )}
-          <span style={{ flex: 1 }}>{e.message}</span>
-        </div>
-      ))}
-      {closed && entries.length > 0 && (
-        <div
-          style={{
-            marginTop: 8,
-            color: "var(--label-tertiary)",
-            fontStyle: "italic",
-          }}
-        >
-          Stream closed.
-        </div>
-      )}
-    </div>
+    </section>
   );
 }

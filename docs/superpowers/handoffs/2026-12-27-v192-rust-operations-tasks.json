@@ -1,0 +1,516 @@
+{
+ "handoff_id": "2026-12-27-v192-rust-operations",
+ "branch": "feat/v192-rust-migration",
+ "worktree": ".worktrees/v192-rust-migration",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "1feb9a6942a8993fd430cee350809051db9ecf36",
+ "integration_base_commit": "1feb9a6942a8993fd430cee350809051db9ecf36",
+ "contract_lock_commit": "1feb9a6942a8993fd430cee350809051db9ecf36",
+ "branch_start_commit": "1feb9a6942a8993fd430cee350809051db9ecf36",
+ "readme": "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md",
+ "owner": "Claude Code, Rust migration lane. One writer. Local commits only. No push, pull request, merge, tag, release, dependency installation, paid API, live model call or default engine switch.",
+ "order_reason": "One run on 1,000,000 synthetic rows and 6 columns, the least of three timings of each present operation, on a busy host, used only to choose the order. Milliseconds: sort 127 to 198, long to wide 111, merge 45 to 59, group 16 to 27, dedupe 14 to 23, filter 5 to 11, lag, recode and fill 5 to 24, wide to long 6. Writing the result as CSV took 1141 and reading it 201, more than every operation, so the writer decides most of what a user waits for. The filter comes after dedupe because its numeric kernels exist already.",
+ "rules": [
+  "No kernel is connected to a product entry and no default changes.",
+  "The present pandas path stays as it is. A difference from it is intended, listed and tested, or it is a defect.",
+  "A kernel returns row positions where it can, so the table's own types, categories and time zones are kept by one gather.",
+  "A result that cannot hold a value exactly is never rounded in silence."
+ ],
+ "always_allowed": [
+  "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/*",
+  ".agent/*",
+  "frontend/*",
+  "evaluations/*",
+  "backend/workbench/agent/*",
+  "backend/workbench/http/*",
+  "backend/workbench/services/*",
+  "backend/workbench/contracts/*",
+  "backend/workbench/engine/*",
+  "backend/workbench/lineage/*",
+  "backend/workbench/repository/*",
+  "backend/workbench/orchestrator/*",
+  "backend/workbench/postestimation/*",
+  "backend/workbench/data_operations/*",
+  "backend/workbench/data_operation_*.py",
+  "backend/workbench/api_errors.py",
+  "backend/workbench/native_build.py"
+ ],
+ "evidence_only_paths": [
+  "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+ ],
+ "tasks": [
+  {
+   "id": "R701",
+   "priority": "P0",
+   "title": "Finish R607: finite_change computes without the web framework",
+   "depends_on": [],
+   "contract": "No product change. backend/workbench/api_errors.py already defers its FastAPI import on the mainline, so no change to that file is requested.",
+   "acceptance": [
+    "estimation_v2.finite_change computes with the Agent, HTTP layer, FastAPI and network blocked, and gives the same bits as without the block."
+   ],
+   "numerical_reference": "None.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [],
+   "rollback": "Test only.",
+   "allowed_paths": [
+    "tests/test_native_kernel_isolation.py",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_native_kernel_isolation.py"
+    }
+   ]
+  },
+  {
+   "id": "R702",
+   "priority": "P0",
+   "title": "Finish R605: review the factorizations left unreviewed and record the decision",
+   "depends_on": [],
+   "contract": "No interface change. A helper is shared only where the bits agree.",
+   "acceptance": [
+    "The factorizations in estimation, engine and time_series are compared by rule, and by bits where the rules could agree.",
+    "The build check passes on every module."
+   ],
+   "numerical_reference": "Byte comparison.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [
+    "native_build.py lists the shared sources and belongs to the mainline."
+   ],
+   "rollback": "Documentation, or revert the task's commit and rebuild.",
+   "allowed_paths": [
+    "native/shared/*",
+    "native/estimation/*",
+    "native/engine/*",
+    "native/time_series/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py"
+    }
+   ]
+  },
+  {
+   "id": "R711",
+   "priority": "P0",
+   "title": "Stable multi-key sort",
+   "depends_on": [],
+   "contract": "Input: key columns, a direction for each key, missing first or last. Output: row positions in stable order.",
+   "acceptance": [
+    "Equal to the present pandas path on random tables with ties, missing values, duplicate keys, signed zeros, wide integers, text, categories, time zones and no rows.",
+    "Every intended difference is stated in the report and held by a test. A column type the kernel does not cover is refused by name."
+   ],
+   "numerical_reference": "SQLite ORDER BY, R data.table.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [
+    "Connecting the kernel to backend/workbench/data_operations is the mainline's change and needs the user's approval."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check. No product entry calls it.",
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "tests/test_v192_data_operations_*",
+    "tests/fixtures/v192_data_operations/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_data_operations_sort.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "R712",
+   "priority": "P0",
+   "title": "Reshape in both directions",
+   "depends_on": [
+    "R711"
+   ],
+   "contract": "Input: index keys, a column key and values, or identifier and value columns. Output: the reshaped table with present labels and order.",
+   "acceptance": [
+    "Equal to the present pandas path on random tables with ties, missing values, duplicate keys, signed zeros, wide integers, text, categories, time zones and no rows.",
+    "Every intended difference is stated in the report and held by a test. A column type the kernel does not cover is refused by name."
+   ],
+   "numerical_reference": "R data.table dcast and melt.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [
+    "Connecting the kernel to backend/workbench/data_operations is the mainline's change and needs the user's approval."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check. No product entry calls it.",
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "tests/test_v192_data_operations_*",
+    "tests/fixtures/v192_data_operations/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_data_operations_reshape.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "R713",
+   "priority": "P0",
+   "title": "Many-to-one merge",
+   "depends_on": [
+    "R711"
+   ],
+   "contract": "Input: two tables, shared keys, how. Output: left and right row positions, -1 where a side has no row, and the merged table.",
+   "acceptance": [
+    "Equal to the present pandas path on random tables with ties, missing values, duplicate keys, signed zeros, wide integers, text, categories, time zones and no rows.",
+    "Every intended difference is stated in the report and held by a test. A column type the kernel does not cover is refused by name."
+   ],
+   "numerical_reference": "SQLite joins, R data.table joins for missing keys.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [
+    "Connecting the kernel to backend/workbench/data_operations is the mainline's change and needs the user's approval."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check. No product entry calls it.",
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "tests/test_v192_data_operations_*",
+    "tests/fixtures/v192_data_operations/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_data_operations_merge.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "R714",
+   "priority": "P0",
+   "title": "Grouped aggregation",
+   "depends_on": [
+    "R711"
+   ],
+   "contract": "Input: group keys and sum, mean, median, min, max, count or std of a column. Output: one row per group in order of first appearance.",
+   "acceptance": [
+    "Equal to the present pandas path on random tables with ties, missing values, duplicate keys, signed zeros, wide integers, text, categories, time zones and no rows.",
+    "Every intended difference is stated in the report and held by a test. A column type the kernel does not cover is refused by name."
+   ],
+   "numerical_reference": "Exact rational arithmetic, SQLite, R.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [
+    "Connecting the kernel to backend/workbench/data_operations is the mainline's change and needs the user's approval."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check. No product entry calls it.",
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "tests/test_v192_data_operations_*",
+    "tests/fixtures/v192_data_operations/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_data_operations_group.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "R715",
+   "priority": "P0",
+   "title": "Dedupe",
+   "depends_on": [
+    "R711"
+   ],
+   "contract": "Input: key columns, keep first or last. Output: kept row positions.",
+   "acceptance": [
+    "Equal to the present pandas path on random tables with ties, missing values, duplicate keys, signed zeros, wide integers, text, categories, time zones and no rows.",
+    "Every intended difference is stated in the report and held by a test. A column type the kernel does not cover is refused by name."
+   ],
+   "numerical_reference": "SQLite, R data.table unique.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [
+    "Connecting the kernel to backend/workbench/data_operations is the mainline's change and needs the user's approval."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check. No product entry calls it.",
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "tests/test_v192_data_operations_*",
+    "tests/fixtures/v192_data_operations/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_data_operations_dedupe.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "R716",
+   "priority": "P0",
+   "title": "Row filter",
+   "depends_on": [
+    "R711"
+   ],
+   "contract": "Input: conditions joined by and. Output: kept row positions.",
+   "acceptance": [
+    "Equal to the present pandas path on random tables with ties, missing values, duplicate keys, signed zeros, wide integers, text, categories, time zones and no rows.",
+    "Every intended difference is stated in the report and held by a test. A column type the kernel does not cover is refused by name."
+   ],
+   "numerical_reference": "SQLite WHERE, exact integer comparison.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [
+    "Connecting the kernel to backend/workbench/data_operations is the mainline's change and needs the user's approval."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check. No product entry calls it.",
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "tests/test_v192_data_operations_*",
+    "tests/fixtures/v192_data_operations/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_data_operations_filter.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "R717",
+   "priority": "P0",
+   "title": "Transforms: lag and difference, missing-value fill, recode",
+   "depends_on": [
+    "R714"
+   ],
+   "contract": "Input: a column and declared parameters. Output: a new column.",
+   "acceptance": [
+    "Equal to the present pandas path on random tables with ties, missing values, duplicate keys, signed zeros, wide integers, text, categories, time zones and no rows.",
+    "Every intended difference is stated in the report and held by a test. A column type the kernel does not cover is refused by name."
+   ],
+   "numerical_reference": "Exact rational arithmetic, R data.table shift.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [
+    "Connecting the kernel to backend/workbench/data_operations is the mainline's change and needs the user's approval."
+   ],
+   "rollback": "Revert the task's commit, rebuild with scripts/build_native.py, verify with --check. No product entry calls it.",
+   "allowed_paths": [
+    "native/data_core/*",
+    "backend/workbench/data_v2/*",
+    "tests/test_v192_data_operations_*",
+    "tests/fixtures/v192_data_operations/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_data_operations_transform.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "R721",
+   "priority": "P2",
+   "title": "Open parts of R01 and R03 that need no idle host",
+   "depends_on": [
+    "R717"
+   ],
+   "contract": "The gaps are listed first, then closed one at a time without a product connection.",
+   "acceptance": [
+    "Each gap closed has a present-path comparison and an external reference.",
+    "Gaps left open are listed."
+   ],
+   "numerical_reference": "R, exact rational arithmetic.",
+   "performance_budget": "Not measured. scripts/perf_host.py does not pass on this host, so no speed claim is made.",
+   "known_blockers": [],
+   "rollback": "Revert the task's commit and rebuild.",
+   "allowed_paths": [
+    "native/data_core/*",
+    "native/stats_core/*",
+    "backend/workbench/data_v2/*",
+    "backend/workbench/stats_v2/*",
+    "tests/test_v192_data_*",
+    "tests/test_v192_stats_*",
+    "tests/fixtures/v192_data_operations/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/build_native.py --check"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/check_native_dependencies.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "R701": {
+   "status": "done",
+   "commits": [
+    "7a57442f271ed3555dcf637e6066fb4ee1216adc"
+   ]
+  },
+  "R702": {
+   "status": "done",
+   "commits": [
+    "9570ea1baeeb2da7d43886c502894ae610b12372"
+   ]
+  },
+  "R711": {
+   "status": "done",
+   "commits": [
+    "3015b320759132e7c93c6e6fe928b6072b02782f"
+   ]
+  },
+  "R712": {
+   "status": "done",
+   "commits": [
+    "4dff3f56d5f8760b5bf9da8164494198662c58f5"
+   ]
+  },
+  "R713": {
+   "status": "done",
+   "commits": [
+    "69c389766396380284ac6cb6565ee3a356ddd7d8"
+   ]
+  },
+  "R714": {
+   "status": "done",
+   "commits": [
+    "f5e9609b90cdb040e0882f3e8312366ba2f74bcf"
+   ]
+  },
+  "R715": {
+   "status": "done",
+   "commits": [
+    "e787b8295c9183b22794f460f3dfb0e9a84a4c42"
+   ]
+  },
+  "R716": {
+   "status": "done",
+   "commits": [
+    "3317d3a1d7078d943639acafbaeef6dad2f51093"
+   ]
+  },
+  "R717": {
+   "status": "done",
+   "commits": [
+    "6b9c84f4151c62aa34a182a702f0c535d07238da"
+   ]
+  },
+  "R721": {
+   "status": "done",
+   "commits": [
+    "2ebb1a201ff3d64f5c922f6ba9d9911d79046b7c",
+    "a0b1b66b26f223591f58171cc4f802302b03e10d"
+   ]
+  }
+ }
+}

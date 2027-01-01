@@ -106,7 +106,9 @@ def workflow_failure_message(state: WorkflowExecutionState) -> str:
     ]
     if not failures:
         return "workflow did not complete"
-    return "workflow did not complete; failed steps: " + "; ".join(failures)
+    completed = [key for key, item in state.steps.items() if item.status == "completed"]
+    prefix = f"completed steps: {', '.join(completed)}; " if completed else ""
+    return "workflow did not complete; " + prefix + "failed steps: " + "; ".join(failures)
 
 
 def compile_registered_workflow(project_root, *, workflow_id, target, preconditions, composed_steps):

@@ -1,0 +1,29 @@
+{
+  "handoff_id": "2026-12-31-v192-storage",
+  "tasks": [
+    {
+      "id": "Z6",
+      "priority": "P0",
+      "title": "Deduplicate an exact retrospective before Y67",
+      "goal": "Keep every byte recoverable and all limits unchanged.",
+      "allowed_paths": [
+        ".agent/devlines/v1-9-2/*",
+        "backend/workbench/development_control/retrospective.py",
+        "scripts/devline_control.py",
+        "tests/test_v192_devline_snapshot.py"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_devline_snapshot.py"
+        }
+      ]
+    }
+  ],
+  "progress": {
+    "Z6": {
+      "status": "done",
+      "notes": "3 initial failures. All 68 targeted checks passed. The verified 736-event prefix restores the exact 508810 bytes, SHA-256 0672852a15db7ca5336ab6728f7b84fcd1094691e60d78f4816460e1d46e765c. The full 811-event history matched before appending. Original bytes and verification journal in local/v192-safeguards-20261231/retained."
+    }
+  }
+}

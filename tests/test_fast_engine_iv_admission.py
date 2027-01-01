@@ -25,7 +25,7 @@ def test_shared_declaration_and_manual_schema_publish_the_same_optional_experime
     declaration = model_genesis_parameters()
     assert "estimation_engine" in declaration["fields"]
     assert declaration["field_types"]["estimation_engine"] == "string"
-    assert declaration["field_enums"]["estimation_engine"] == ("reference", "fast")
+    assert declaration["field_enums"]["estimation_engine"] == ("reference", "fast", "v1", "v2")
     assert "experimental" in declaration["fields"]["estimation_engine"].lower()
     assert "resource acceptance pending" in declaration["fields"]["estimation_engine"].lower()
     assert "estimation_engine" not in declaration["required"]
@@ -292,3 +292,19 @@ def test_a_changed_engine_requires_a_new_proposal_fingerprint_and_one_bound_appr
     assert approvals.issue(confirmed) == first_approval
     assert first_approval["fingerprint"] == changed.fingerprint
     assert len(list((tmp_path / "operation-approvals").glob("*.jsonl"))) == 1
+
+
+def test_native_linear_choice_needs_robust_numeric_branches_at_preview():
+    case = {"model_family": "ols", "estimation_engine": "v2", "covariance": "robust",
+            "branches": [{"branch_id": "base", "outcome": "y", "predictors": ["x"]}]}
+    validate_model_genesis_spec(case)
+    _, controls = genesis_model_editor_schema(case["model_family"], ("x", "y"))
+    assert next(c for c in controls if c["key"] == "estimation_engine")["options"] == ["reference", "v1", "v2"]
+    assert genesis_run_params(case) == {"estimation_engine": "v2"}
+    for conflict in ({"covariance": "unadjusted"}, {"categorical": ["kind"]}):
+        other = dict(case["branches"][0], branch_id="other", **conflict)
+        with pytest.raises(OperationValidationError, match="ESTIMATION_ENGINE_NOT_COVERED"):
+            validate_model_genesis_spec(dict(case, branches=case["branches"] + [other]))
+    for key in ("by_group", "multiple_imputations", "analysis_weight"):
+        with pytest.raises(OperationValidationError, match="ESTIMATION_ENGINE_NOT_COVERED"):
+            validate_model_genesis_spec({**case, key: 3 if key == "multiple_imputations" else "g"})

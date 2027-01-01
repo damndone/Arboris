@@ -6,10 +6,12 @@ import math
 from typing import Any, Mapping
 import numpy as np
 import pandas as pd
+from .data_operations.common import condition_value, exact_integer_total
 from .data_v2 import (
     all_nonnegative_integers, borrow_design_columns, complete_case_count, complete_cases, missing_count,
-    numeric_membership, numeric_ordered_page, threshold_flags, weighted_frequencies,
+    check_order, numeric_membership, numeric_ordered_page, threshold_flags, value_membership, weighted_frequencies,
 )
+from .profiling import centered, correlation_matrix, integer_summary, original_level, spans_integer_precision, summary_mean
 from .statistical_exploration_spec import (
     ExplorationSpec,
     FilterSpec,
@@ -60,6 +62,7 @@ def exploration_input_frame(frame: pd.DataFrame, spec: ExplorationSpec) -> pd.Da
 def _execute_selection(frame: pd.DataFrame, spec: ExplorationSpec, mask: pd.Series | None) -> dict[str, Any]:
     base = {
         "schema_version": SCHEMA_VERSION,
+        **spec.numerical_fields,
         "operation": spec.operation,
         "filters": [item.to_dict() for item in spec.filters],
         "source_row_count": int(len(frame)),
@@ -100,7 +103,7 @@ def _execute_selection(frame: pd.DataFrame, spec: ExplorationSpec, mask: pd.Seri
         numeric, skipped = _split_numeric(filtered, spec.selected_columns)
         return {
             **base,
-            "variables": _summary_variables(filtered, tuple(numeric)),
+            "variables": _summary_variables(filtered, tuple(numeric), spec.numerical_version),
             **({"non_numeric_columns": skipped} if skipped else {}),
         }
 
@@ -109,7 +112,7 @@ def _execute_selection(frame: pd.DataFrame, spec: ExplorationSpec, mask: pd.Seri
         return {
             **base,
             "quantile_method": STATA_QUANTILE_METHOD,
-            "variables": _detail_variables(filtered, tuple(numeric), spec.options),
+            "variables": _detail_variables(filtered, tuple(numeric), spec.options, spec.numerical_version),
             **({"non_numeric_columns": skipped} if skipped else {}),
         }
 
@@ -302,8 +305,12 @@ def _filter_mask(frame: pd.DataFrame, filters: tuple[FilterSpec, ...], initial: 
         column = _require_column(frame, item.column)
         series = frame[column]
         _validate_filter_value(series, item)
+        try:
+            value = condition_value(series, item.value, exact=item.predicate_version >= 2)
+        except ValueError as exc:
+            raise StatisticalExplorationValidationError(str(exc)) from exc
         if item.operator in {"eq", "neq", "in", "not_in"}:
-            targets = item.value if item.operator in {"in", "not_in"} else [item.value]
+            targets = value if item.operator in {"in", "not_in"} else [value]
             matched = numeric_membership(series, targets, exclude=item.operator in {"neq", "not_in"},
                                          report_absent=False)
             if matched is not None:
@@ -311,27 +318,27 @@ def _filter_mask(frame: pd.DataFrame, filters: tuple[FilterSpec, ...], initial: 
                 del matched
                 continue
         try:
+            if item.operator in {"lt", "lte", "gt", "gte", "between"}:
+                check_order(series, value if item.operator == "between" else [value])
             if item.operator == "eq":
-                current = series.eq(item.value)
+                current = series.eq(value)
             elif item.operator == "neq":
-                current = series.ne(item.value)
+                current = series.ne(value)
             elif item.operator == "lt":
-                current = series.lt(item.value)
+                current = series.lt(value)
             elif item.operator == "lte":
-                current = series.le(item.value)
+                current = series.le(value)
             elif item.operator == "gt":
-                current = series.gt(item.value)
+                current = series.gt(value)
             elif item.operator == "gte":
-                current = series.ge(item.value)
+                current = series.ge(value)
             elif item.operator == "between":
-                current = series.ge(item.value[0]) & series.le(item.value[1])
-            elif item.operator == "in":
-                current = series.isin(item.value)
+                current = series.ge(value[0]) & series.le(value[1])
             else:
-                current = series.notna() & ~series.isin(item.value)
+                current = value_membership(series, value, exclude=item.operator == "not_in")[0]
         except (TypeError, ValueError) as exc:
             raise StatisticalExplorationValidationError(
-                f"filter value is incompatible with column: {item.column}"
+                f"filter value is incompatible with column {item.column}: {exc}"
             ) from exc
         mask &= series.notna() & current.fillna(False)
     return mask
@@ -362,16 +369,20 @@ def _safe_number(value: Any) -> int | float | None:
     return float(converted)
 
 
-def _summary_variables(frame: pd.DataFrame, selected: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+def _summary_variables(frame: pd.DataFrame, selected: tuple[str, ...], version=2) -> dict[str, dict[str, Any]]:
     columns = _numeric_columns(frame, selected)
-    return {column: _summary_of_complete(frame[column].dropna()) for column in columns}
+    return {column: _summary_of_complete(frame[column].dropna(), version) for column in columns}
 
 
-def _summary_of_complete(series: pd.Series) -> dict[str, Any]:
+def _summary_of_complete(series: pd.Series, version=2, stable=None) -> dict[str, Any]:
+    if stable is None:
+        if version >= 2 and spans_integer_precision(series):
+            return integer_summary(series)
+        stable = centered(series)[0] if version >= 2 else series
     return {
         "obs": int(series.size),
-        "mean": _safe_number(series.mean()),
-        "std_dev": _safe_number(series.std(ddof=1)),
+        "mean": summary_mean(series) if version >= 2 else _safe_number(series.mean()),
+        "std_dev": _safe_number(stable.std(ddof=1)),
         "min": _safe_number(series.min()),
         "max": _safe_number(series.max()),
     }
@@ -438,38 +449,85 @@ def _percentile_of_sorted(values: np.ndarray | list[float], percentile: float) -
     return _rank_value(values, *_percentile_ranks(len(values), percentile))
 
 
+def _rank_level(value, origin):
+    return original_level(_safe_number(value), origin)
+
+
+def _integer_order(source, percentiles, *, engine="v1", extremes=0):
+    n = len(source)
+    if engine == "v2":
+        from .stats_v2 import type2_percentiles
+
+        positions = type2_percentiles(np.arange(n, dtype=float), percentiles)
+        pairs = [(math.floor(i), math.ceil(i)) for i in positions]
+    else:
+        pairs = [_percentile_ranks(n, p) for p in percentiles]
+    ends = min(extremes, n)
+    ranks = sorted({i for pair in pairs for i in pair} | set(range(ends)) | set(range(n-ends, n)))
+    values = np.partition(source.to_numpy(dtype=source.dtype.kind + "8"), ranks)
+    result = []
+    for lo, hi in pairs:
+        whole, half = divmod(int(values[lo])+int(values[hi]), 2)
+        result.append(original_level(half/2, whole))
+    return result, values[:ends].tolist(), values[n-ends:].tolist()
+
+
+def _rank_levels(source, origin, percentiles, computed):
+    levels = [_rank_level(value, origin) for value in computed]
+    if isinstance(origin, int):
+        indices = [i for i, value in enumerate(computed) if value is not None and abs(value) >= 2**52]
+        if indices:
+            exact, _, _ = _integer_order(source, [percentiles[i] for i in indices])
+            for i, value in zip(indices, exact):
+                levels[i] = value
+    return levels
+
+
 def _detail_variables(
     frame: pd.DataFrame,
     selected: tuple[str, ...],
     options: Mapping[str, Any] | None = None,
+    numerical_version: int = 2,
 ) -> dict[str, dict[str, Any]]:
     columns = _numeric_columns(frame, selected)
     percentiles = REPORTED_PERCENTILES
     details: dict[str, dict[str, Any]] = {}
     for column in columns:
         complete = frame[column].dropna()
-        summary = _summary_of_complete(complete)
-        series = complete.astype(float)
         version = (options or {}).get("percentile_engine_version", "v1")
+        if numerical_version >= 2 and spans_integer_precision(complete):
+            levels, smallest, largest = _integer_order(complete, percentiles, engine=version, extremes=4)
+            details[column] = {
+                **integer_summary(complete, detail=True), "smallest": smallest, "largest": largest,
+                "quantile_method": STATA_QUANTILE_METHOD,
+                "percentiles": {f"p{p}": value for p, value in zip(percentiles, levels)},
+                **({"percentile_engine_version": version} if version == "v2" else {}),
+            }
+            continue
+        stable, origin = centered(complete) if numerical_version >= 2 else (complete, None)
+        summary = _summary_of_complete(complete, numerical_version, stable)
+        series = stable.astype(float)
         ordered = None
         if version == "v2":
             from .stats_v2 import type2_percentiles
-            computed = type2_percentiles(complete, percentiles) if len(complete) else [None] * len(percentiles)
-            percentile_values = {f"p{p}": _safe_number(value) for p, value in zip(percentiles, computed)}
+            computed = type2_percentiles(stable, percentiles) if len(complete) else [None] * len(percentiles)
         else:
             ordered = _sorted_floats(series)
-            percentile_values = {
-                f"p{percentile}": _safe_number(_percentile_of_sorted(ordered, percentile))
-                for percentile in percentiles
-            }
+            computed = [_percentile_of_sorted(ordered, percentile) for percentile in percentiles]
+        levels = _rank_levels(complete, origin, percentiles, computed)
+        percentile_values = {f"p{p}": value for p, value in zip(percentiles, levels)}
         smallest = series.nsmallest(4).tolist() if ordered is None or 0.0 in ordered[:4] else list(ordered[:4])
         largest = series.nlargest(4).sort_values().tolist() if ordered is None or 0.0 in ordered[-4:] else list(ordered[-4:])
         del ordered
+        moments = _stata_moments(series)
+        if numerical_version >= 2 and len(complete):
+            moments["sum"] = (exact_integer_total(complete) if complete.dtype.kind in "iu"
+                              else _safe_number(complete.sum()))
         details[column] = {
             **summary,
-            **_stata_moments(series),
-            "smallest": [_safe_number(value) for value in smallest],
-            "largest": [_safe_number(value) for value in largest],
+            **moments,
+            "smallest": [_rank_level(value, origin) for value in smallest],
+            "largest": [_rank_level(value, origin) for value in largest],
             "quantile_method": STATA_QUANTILE_METHOD,
             "percentiles": percentile_values,
             **({"percentile_engine_version": version} if version == "v2" else {}),
@@ -491,7 +549,7 @@ def _stata_moments(series: pd.Series) -> dict[str, Any]:
     m2 = float((deviations**2).mean())
     return {
         "variance": _safe_number(series.var(ddof=1)) if n > 1 else None,
-        "sum": _safe_number(series.sum()),
+        "sum": _safe_number(exact_integer_total(series) if pd.api.types.is_integer_dtype(series) else series.sum()),
         "skewness": _safe_number(float((deviations**3).mean()) / m2**1.5) if m2 > 0 else None,
         "kurtosis": _safe_number(float((deviations**4).mean()) / m2**2) if m2 > 0 else None,
     }
@@ -518,6 +576,8 @@ def _summarize_groups(
             raise StatisticalExplorationValidationError(refusal.message) from refusal
         base_spec = ExplorationSpec(
             operation=spec.operation,
+            numerical_version=spec.numerical_version,
+            predicate_version=spec.predicate_version,
             selected_columns=spec.selected_columns,
             filters=spec.filters,
             options={key: item for key, item in spec.options.items() if key not in {"group_by", "group_values"}},
@@ -544,11 +604,13 @@ def _summarize_groups(
         )
     groups: list[dict[str, Any]] = []
     for value in group_values:
-        group_filter = FilterSpec(column=group_by, operator="eq", value=value)
+        group_filter = FilterSpec(column=group_by, operator="eq", value=value, predicate_version=spec.predicate_version)
         group_spec = ExplorationSpec(
             # Each group runs the operation that was actually asked for. Pinning
             # this to "summarize" silently downgraded a grouped summarize_detail.
             operation=spec.operation,
+            numerical_version=spec.numerical_version,
+            predicate_version=spec.predicate_version,
             selected_columns=spec.selected_columns,
             filters=(*spec.filters, group_filter),
             options={key: item for key, item in spec.options.items() if key not in {"group_by", "group_values"}},
@@ -574,7 +636,7 @@ def _correlation_result(
 ) -> dict[str, Any]:
     columns = _numeric_columns(frame, selected)
     complete = complete_cases(frame, columns)
-    matrix = complete.corr().to_numpy().tolist()
+    matrix = correlation_matrix(complete, correct=base.get("numerical_version", 1) >= 2, strict=True).to_numpy().tolist()
     safe_matrix = [[_safe_number(value) for value in row] for row in matrix]
     correlation_n = int(len(complete))
     # The matrix stays authoritative, but a nested array carries no names: a
@@ -611,12 +673,16 @@ def _derived_boolean_series(
             f"derive_boolean source column must be numeric: {source_column}"
         )
     source = frame[source_column]
-    threshold_value = _stata_percentile(source, percentile)
-    if threshold_value is None:
-        raise StatisticalExplorationValidationError(
-            f"derive_boolean source column has no nonmissing values: {source_column}"
-        )
-    threshold = float(threshold_value)
+    if spec.numerical_version >= 2 and spans_integer_precision(source):
+        (threshold,), _, _ = _integer_order(source.dropna(), [percentile])
+    else:
+        stable, origin = centered(source) if spec.numerical_version >= 2 else (source, None)
+        threshold_value = _stata_percentile(stable, percentile)
+        if threshold_value is None:
+            raise StatisticalExplorationValidationError(
+                f"derive_boolean source column has no nonmissing values: {source_column}"
+            )
+        threshold, = _rank_levels(source.dropna() if isinstance(origin, int) else source, origin, [percentile], [threshold_value])
     derived, counts = threshold_flags(source, threshold, at_least=comparison == "gte")
     definition = {
         "source_column": source_column,

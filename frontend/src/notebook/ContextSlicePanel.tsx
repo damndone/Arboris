@@ -1,3 +1,5 @@
+import { InfoHint } from "../theme/InfoHint";
+import { humanize } from "../workbench/views/tableViewData";
 import type { NotebookContextSlice } from "./contracts";
 
 /**
@@ -18,6 +20,10 @@ function shortHash(value: string): string {
   return `${value.slice(0, separator + 1)}${value.slice(separator + 1, separator + 9)}…`;
 }
 
+function eventName(eventType: string): string {
+  return humanize(eventType.replace(/\/v\d+$/, "").replace(/\./g, " "));
+}
+
 export interface ContextSlicePanelProps {
   slice: NotebookContextSlice;
   resultBlind?: boolean;
@@ -32,96 +38,106 @@ export function ContextSlicePanel({ slice, resultBlind = false }: ContextSlicePa
     0,
   );
 
+  const sections = [...new Set([
+    ...slice.omissions.map((entry) => entry.section),
+    ...budget.sections.map((entry) => entry.section),
+  ])];
+
   return (
     <section className="nb-context-slice" data-testid="context-slice-panel">
       <details className="nb-context-details" data-testid="context-evidence-details">
         <summary data-testid="context-evidence-summary">
-          <span>
-            <span className="nb-label">Evidence and audit details</span>
-            <span>{` · ${slice.trace.length} recorded events · ${omittedCount} omitted items`}</span>
-          </span>
-          <span className="nb-context-summary-action">Show full evidence</span>
+          <span>What the planner saw</span>
+          <span>{`${slice.trace.length} recorded event${slice.trace.length === 1 ? "" : "s"} · ${omittedCount} omitted item${omittedCount === 1 ? "" : "s"}`}</span>
         </summary>
 
         <div className="nb-context-details-body">
-          <header className="nb-context-header">
-            <span className="nb-label">{resultBlind ? "Compiled source context" : "What the agent saw"}</span>
-            <span data-testid="context-slice-identity">
-              {`${slice.context_id} · ${slice.context_profile}`}
-            </span>
-          </header>
-          {resultBlind ? <p>New comparisons receive a separate projection that withholds fitted results, post-fit diagnostics, paired sample values and unclassified memory lessons. These source counts describe the evidence before that projection; historical options keep their original trace.</p> : null}
-
-          <div className="nb-context-hashes">
-            <div data-testid="context-slice-generation-hash">
-              {`generation_context_hash ${shortHash(slice.generation_context_hash)}`}
-            </div>
-            <div data-testid="context-slice-freshness-hash">
-              {`freshness_dependency_fingerprint ${shortHash(
-                slice.freshness_dependency_fingerprint,
-              )}`}
-            </div>
-            <p className="nb-context-hash-note">
-              Two fingerprints, kept apart on purpose: the first records what was compiled,
-              only the second gates execution.
-            </p>
-          </div>
-
-          <div className="nb-context-omissions">
-            <span className="nb-label">Omitted from the compiled context</span>
-            <ul>
-              {slice.omissions.map((omission) => {
-                const omitted = omission.available_count - omission.included_count;
-                return (
-                  <li
-                    key={omission.section}
-                    data-testid={`context-omission-${omission.section}`}
-                    data-section={omission.section}
-                  >
-                    <span>
-                      {`${omission.section}: ${omission.included_count} of ${omission.available_count} included, ${omitted} omitted (${omission.reason})`}
-                    </span>
-                    {omission.omitted_by_type.length > 0 ? (
-                      <ul className="nb-context-omitted-types">
-                        {omission.omitted_by_type.map((entry) => (
-                          <li key={entry.artifact_type}>
-                            {`${entry.count} ${entry.artifact_type} omitted`}
-                          </li>
-                        ))}
-                      </ul>
+          <div className="nb-table-scroll">
+            <table className="nb-context-table" data-testid="context-budget-report">
+              <thead>
+                <tr>
+                  <th scope="col">
+                    Section{" "}
+                    {resultBlind ? (
+                      <InfoHint label="About these counts">
+                        They describe the evidence before fitted results, post-fit diagnostics, paired sample
+                        values and unclassified memory lessons are withheld from a new comparison.
+                      </InfoHint>
                     ) : null}
-                  </li>
-                );
-              })}
-            </ul>
+                  </th>
+                  <th scope="col">Included</th>
+                  <th scope="col">Left out</th>
+                  <th scope="col">{`Size used (${budgetUnit})`}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sections.map((name) => {
+                  const omission = slice.omissions.find((entry) => entry.section === name);
+                  const used = budget.sections.find((entry) => entry.section === name);
+                  return (
+                    <tr key={name} data-section={name} data-testid={omission ? `context-omission-${name}` : undefined}>
+                      <th scope="row" title={name}>
+                        {humanize(name)}
+                        {omission ? <small title={omission.reason}>{humanize(omission.reason)}</small> : null}
+                      </th>
+                      <td>{omission ? `${omission.included_count} of ${omission.available_count}` : "All"}</td>
+                      <td>
+                        {omission ? omission.available_count - omission.included_count : 0}
+                        {omission?.omitted_by_type.map((entry) => (
+                          <small key={entry.artifact_type} title={entry.artifact_type}>
+                            {`${entry.count} ${humanize(entry.artifact_type).toLowerCase()}`}
+                          </small>
+                        ))}
+                      </td>
+                      <td>{used ? `${used.used_bytes.toLocaleString("en-US")} / ${used.budget_bytes.toLocaleString("en-US")}` : "\u2013"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row">Total</th>
+                  <td />
+                  <td>{omittedCount}</td>
+                  <td>{`${budget.total_used_bytes.toLocaleString("en-US")} / ${budget.total_budget_bytes.toLocaleString("en-US")}`}</td>
+                </tr>
+              </tfoot>
+            </table>
           </div>
 
-          <div className="nb-context-type-counts" data-testid="context-type-counts">
-            <span className="nb-label">Artifact type counts (kept in full)</span>
-            <ul>
-              {slice.artifact_type_counts.map((entry) => (
-                <li key={entry.artifact_type}>{`${entry.artifact_type} ${entry.count}`}</li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="nb-context-budget" data-testid="context-budget-report">
-            <span className="nb-label">Budget report</span>
-            <ul>
-              {budget.sections.map((section) => (
-                <li key={section.section}>
-                  {`${section.section} ${section.used_bytes} / ${section.budget_bytes} ${budgetUnit}`}
+          <details className="nb-context-fold">
+            <summary>Decision chain <span>{slice.trace.length}</span></summary>
+            <ol className="nb-context-trace">
+              {slice.trace.map((event) => (
+                <li key={event.event_id} data-testid={`trace-event-${event.event_id}`} data-event-type={event.event_type}>
+                  <span title={`${event.event_type} · ${event.occurred_at}`}>{`${event.sequence}. ${eventName(event.event_type)}`}</span>
+                  <small title={event.summary}>{event.summary}</small>
                 </li>
               ))}
-              <li className="nb-context-budget-total">
-                {`total ${budget.total_used_bytes} / ${budget.total_budget_bytes} ${budgetUnit}`}
-              </li>
-            </ul>
-          </div>
+            </ol>
+          </details>
 
-          <div className="nb-context-manifest" data-testid="context-source-manifest">
-            <span className="nb-label">Source objects</span>
-            <ul>
+          <details className="nb-context-fold" data-testid="context-type-counts">
+            <summary>Saved results by type <span>{slice.artifact_type_counts.length}</span></summary>
+            <ul className="nb-context-counts">
+              {slice.artifact_type_counts.map((entry) => (
+                <li key={entry.artifact_type} title={entry.artifact_type}>
+                  <span>{humanize(entry.artifact_type)}</span> <b>{entry.count}</b>
+                </li>
+              ))}
+            </ul>
+          </details>
+
+          <details className="nb-context-fold" data-testid="context-source-manifest">
+            <summary>Sources and identifiers <span>{slice.source_manifest.length}</span></summary>
+            <ul className="nb-context-sources">
+              <li data-testid="context-slice-identity">{`${slice.context_id} · ${slice.context_profile}`}</li>
+              <li data-testid="context-slice-generation-hash" title={slice.generation_context_hash}>
+                {`Content fingerprint ${shortHash(slice.generation_context_hash)}`}
+              </li>
+              <li data-testid="context-slice-freshness-hash" title={slice.freshness_dependency_fingerprint}>
+                {`Freshness fingerprint ${shortHash(slice.freshness_dependency_fingerprint)} · checked before a run`}
+              </li>
               {slice.source_manifest.map((entry) => (
                 <li key={entry.source_ref}>
                   {`${entry.source_ref} · rev ${entry.revision} · ${entry.selection_reason}${
@@ -130,29 +146,7 @@ export function ContextSlicePanel({ slice, resultBlind = false }: ContextSlicePa
                 </li>
               ))}
             </ul>
-          </div>
-
-          <div className="nb-context-trace">
-            <span className="nb-label">Decision chain</span>
-            <ol>
-              {slice.trace.map((event) => (
-                <li
-                  key={event.event_id}
-                  data-testid={`trace-event-${event.event_id}`}
-                  data-event-type={event.event_type}
-                >
-                  <span className="nb-trace-line">
-                    {`#${event.sequence} ${event.event_type} · ${event.summary}`}
-                  </span>
-                  <span className="nb-trace-time">{` · ${event.occurred_at}`}</span>
-                </li>
-              ))}
-            </ol>
-            <p className="nb-context-trace-note">
-              A recorded decision is evidence of what happened, not a judgement about what
-              should have happened.
-            </p>
-          </div>
+          </details>
         </div>
       </details>
     </section>

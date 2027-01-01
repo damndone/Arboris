@@ -29,51 +29,38 @@ kernel native/causal_graph; this module classifies columns, resamples rows and s
 
 from __future__ import annotations
 
-from itertools import combinations
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .contracts.common.field_semantics import CONFIDENCE, level_schema
 from .data_v2 import bounded_distinct_count
-from .native_causal_graph import NeighbourhoodTooLarge, g_square, pc_stable, pc_stable_resamples
-from .statistical_test_requests import TestParameter
-from .statistical_test_values import StatisticalTestContractError, finite_or_none
+from .native_causal_graph import (RESAMPLE_BATCH, NeighbourhoodTooLarge, g_square, graph_support, pc_stable,
+                                  pc_stable_resamples)
+from .statistical_test_requests import graph_parameters, graph_settings
+from .statistical_test_values import StatisticalTestContractError, finite_or_none, graph_pairs, most_supported
 
 MIN_ROWS = 30
 MIN_COLUMNS = 2
 MAX_COLUMNS = 100
 MAX_LEVELS = 10
-DEFAULT_REPLICATIONS = 100
 DEFAULT_SEED = 20000101
 NEIGHBOUR_LIMIT = 16
 MAX_UNFOCUSED_COLUMNS = 20
-RESAMPLE_BATCH = 16
 
 DISCRETE_CAUSAL_GRAPH_SUMMARY = (
     f"PC causal graph of {MIN_COLUMNS} to {MAX_COLUMNS} discrete columns ({MIN_COLUMNS} to {MAX_LEVELS} values, "
     f"{MIN_ROWS} complete rows): a pair's direct edge and causal relation."
 )
 
-DISCRETE_CAUSAL_GRAPH_PARAMETERS = {
-    "focus": TestParameter(
-        "The two columns asked about; only their pair is reported. The graph is estimated over every analysis "
-        "column, so list every measured variable that could be a common cause or a collider there.",
-        "list", {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "minLength": 1}},
-        column_role="columns"),
-    "bootstrap_replications": TestParameter(
-        f"Bootstrap resamples for how often each outcome recurs, default {DEFAULT_REPLICATIONS}.",
-        "number", {"type": "integer", "minimum": 50, "maximum": 1000}),
-    "seed": TestParameter(
-        f"Bootstrap seed, default {DEFAULT_SEED}; the same seed and data give the same result.",
-        "number", {"type": "integer", "minimum": 0}),
-    "confidence_level": TestParameter(
-        "Level of the conditional independence tests (independence when p is at least 1 minus it) and for "
-        "calling an outcome determined (bootstrap share at least it), default 0.95.", "number",
-        {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, **level_schema(CONFIDENCE)}),
-}
+DISCRETE_CAUSAL_GRAPH_PARAMETERS = graph_parameters(
+    seed=DEFAULT_SEED,
+    focus="The two columns asked about; only their pair is reported. The graph is estimated over every analysis "
+          "column, so list every measured variable that could be a common cause or a collider there.",
+    confidence="Level of the conditional independence tests (independence when p is at least 1 minus it) and for "
+               "calling an outcome determined (bootstrap share at least it)",
+)
 
 ASSUMPTIONS = [
     "The variables follow a directed acyclic graph and every conditional independence in the data comes from "
@@ -109,16 +96,6 @@ def _names(items: list[str]) -> str:
     return ", ".join(shown) + (f" and {len(items) - len(shown)} more" if len(items) > len(shown) else "")
 
 
-def _focus(focus: Any, columns: list[str]) -> list[tuple[str, str]]:
-    if focus is None:
-        return list(combinations(columns, 2))
-    if not isinstance(focus, list) or len(focus) != 2 or focus[0] == focus[1] or any(
-            column not in columns for column in focus):
-        raise StatisticalTestContractError(
-            f"discrete_causal_graph focus names two different analysis columns; got {focus!r}")
-    return [(str(focus[0]), str(focus[1]))]
-
-
 def check_columns(frame: pd.DataFrame, columns: list[str], focus: Any = None) -> list[str]:
     """Refuse what the test cannot take, naming the columns; return the constant columns, which have no edge."""
     if not MIN_COLUMNS <= len(columns) <= MAX_COLUMNS:
@@ -133,9 +110,11 @@ def check_columns(frame: pd.DataFrame, columns: list[str], focus: Any = None) ->
         problems.append(f"no observed values: {_names(empty)}")
     if problems:
         raise StatisticalTestContractError("discrete_causal_graph needs discrete columns. " + ". ".join(problems))
-    pairs = _focus(focus, columns)
-    blocked = sorted({name for pair in pairs for name in pair if name in constant})
-    if focus is not None and blocked:
+    blocked = []
+    if focus is not None:
+        pair, = graph_pairs("discrete_causal_graph", focus, columns)
+        blocked = sorted(name for name in pair if name in constant)
+    if blocked:
         raise StatisticalTestContractError(
             f"discrete_causal_graph cannot relate a constant column: {_names(blocked)} has one value in every "
             "row, so these data cannot show it causing or being caused by any variable")
@@ -166,14 +145,14 @@ def _sample(frame: pd.DataFrame, columns: list[str], focus: Any):
     if dropped:
         constant = check_columns(rows, columns, focus)
     varying = [column for column in columns if column not in constant]
-    codes = np.empty((len(rows), len(varying)), dtype=np.uint8)
+    codes = np.empty((len(rows), len(varying)), dtype=np.uint8, order="F")
     levels, values = [], {}
     for index, column in enumerate(varying):
         code, uniques = pd.factorize(rows[column], sort=True)
         codes[:, index] = code
         levels.append(len(uniques))
         values[column] = [_label(item) for item in uniques]
-    return codes, levels, varying, constant, dropped, values, _focus(focus, columns)
+    return codes, levels, varying, constant, dropped, values, graph_pairs("discrete_causal_graph", focus, varying)
 
 
 def check_frame(frame: pd.DataFrame, options: dict[str, Any]) -> str | None:
@@ -182,51 +161,12 @@ def check_frame(frame: pd.DataFrame, options: dict[str, Any]) -> str | None:
     return None
 
 
-def _edge(pdag: np.ndarray, a: int, b: int, first: str, second: str) -> str:
-    forward, backward = pdag[a, b], pdag[b, a]
-    if forward == 0 and backward == 0:
-        return "no direct edge"
-    if forward == 2:
-        return f"{first} <-> {second} (conflicting orientations)"
-    if forward == 1 and backward == 0:
-        return f"{first} -> {second}"
-    if forward == 0 and backward == 1:
-        return f"{second} -> {first}"
-    return f"{first} - {second} (direction not identified)"
-
-
-def _reach(step: np.ndarray) -> np.ndarray:
-    """reach[i, j]: a path of the given steps runs from i to j."""
-    reach = step.copy()
-    for middle in range(len(reach)):
-        reach |= reach[:, [middle]] & reach[[middle], :]
-    return reach
-
-
-def _reaches(pdag: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    definite = (pdag == 1) & (pdag.T == 0)
-    return _reach(definite), _reach(pdag != 0)
-
-
-def _relation(definite, possible, a: int, b: int, first: str, second: str) -> str:
-    forward, backward = bool(definite[a, b]), bool(definite[b, a])
-    if forward != backward:
-        return f"{first} causes {second}" if forward else f"{second} causes {first}"
-    if not possible[a, b] and not possible[b, a]:
-        return "neither causes the other"
-    return "not identified"
-
-
 def _outcomes(first: str, second: str) -> tuple[list[str], list[str]]:
     edges = [f"{first} -> {second}", f"{second} -> {first}", f"{first} - {second} (direction not identified)",
              f"{first} <-> {second} (conflicting orientations)", "no direct edge"]
     relations = [f"{first} causes {second}", f"{second} causes {first}", "neither causes the other",
                  "not identified"]
     return edges, relations
-
-
-def _most_supported(shares: dict[str, float], estimate: str) -> str:
-    return max(shares, key=lambda outcome: (shares[outcome], outcome == estimate))
 
 
 def _g_test(codes, levels, x: int, y: int, given: list[int]) -> dict[str, Any]:
@@ -244,12 +184,20 @@ def _graph(codes, levels, alpha):
         return exc
 
 
+def _resample_graphs(codes, levels, alpha, replications, seed):
+    count = len(codes)
+    rng = np.random.default_rng(seed)
+    for start in range(0, replications, RESAMPLE_BATCH):
+        batch = min(RESAMPLE_BATCH, replications - start)
+        indices = np.stack([rng.integers(0, count, count) for _ in range(batch)])
+        pdags, status = pc_stable_resamples(codes, levels, indices, alpha=alpha, neighbour_limit=NEIGHBOUR_LIMIT)
+        yield pdags[status == 0] if status.any() else pdags
+
+
 def discrete_causal_graphs(frame: pd.DataFrame, columns: list[str], options: dict[str, Any]) -> list[dict[str, Any]]:
+    replications, seed, level = graph_settings(DISCRETE_CAUSAL_GRAPH_PARAMETERS, options)
     codes, levels, varying, constant, dropped, values, pairs = _sample(frame, columns, options.get("focus"))
     count = len(codes)
-    replications = int(options.get("bootstrap_replications") or DEFAULT_REPLICATIONS)
-    seed = int(options["seed"]) if options.get("seed") is not None else DEFAULT_SEED
-    level = float(options.get("confidence_level") or 0.95)
     alpha = 1 - level
     graph = _graph(codes, levels, alpha)
     if isinstance(graph, NeighbourhoodTooLarge):
@@ -257,24 +205,10 @@ def discrete_causal_graphs(frame: pd.DataFrame, columns: list[str], options: dic
             f"discrete_causal_graph cannot check every separating set: {varying[graph.node]} has {graph.degree} "
             f"neighbours in the skeleton, more than {NEIGHBOUR_LIMIT}. Name fewer columns around it or raise the "
             "confidence level so that fewer edges remain")
-    definite, possible = _reaches(graph.pdag)
     index = {column: position for position, column in enumerate(varying)}
-    focus = [(first, second) for first, second in pairs if first in index and second in index]
-    edge_counts = {pair: dict.fromkeys(_outcomes(*pair)[0], 0) for pair in focus}
-    relation_counts = {pair: dict.fromkeys(_outcomes(*pair)[1], 0) for pair in focus}
-    rng = np.random.default_rng(seed)
-    completed = 0
-    for start in range(0, replications, RESAMPLE_BATCH):
-        batch = min(RESAMPLE_BATCH, replications - start)
-        indices = np.stack([rng.integers(0, count, count) for _ in range(batch)])
-        pdags, status = pc_stable_resamples(codes, levels, indices, alpha=alpha, neighbour_limit=NEIGHBOUR_LIMIT)
-        for pdag in pdags[status == 0]:
-            sure, maybe = _reaches(pdag)
-            for first, second in focus:
-                a, b = index[first], index[second]
-                edge_counts[(first, second)][_edge(pdag, a, b, first, second)] += 1
-                relation_counts[(first, second)][_relation(sure, maybe, a, b, first, second)] += 1
-            completed += 1
+    indices = [(index[first], index[second]) for first, second in pairs]
+    estimate, votes, completed = graph_support(
+        graph.pdag, indices, _resample_graphs(codes, levels, alpha, replications, seed))
     if completed < 0.9 * replications:
         raise StatisticalTestContractError(
             f"discrete_causal_graph cannot bootstrap the graph: {replications - completed} of {replications} "
@@ -287,27 +221,29 @@ def discrete_causal_graphs(frame: pd.DataFrame, columns: list[str], options: dic
                      "tests": graph.tests, "tests_below_ten_rows_per_df": graph.tests_below_min_rows,
                      "max_conditioning_size": graph.max_order, "constant_columns_without_edges": constant}
     results = []
-    for first, second in focus:
-        a, b = index[first], index[second]
-        edge = _edge(graph.pdag, a, b, first, second)
-        relation = _relation(definite, possible, a, b, first, second)
-        edge_share = {key: value / completed for key, value in edge_counts[(first, second)].items()}
-        relation_share = {key: value / completed for key, value in relation_counts[(first, second)].items()}
+    for row, (first, second) in enumerate(pairs):
+        a, b = indices[row]
+        labels, relations = _outcomes(first, second)
+        forward, reverse, undirected, conflict, absent = estimate[row, :5]
+        edge = labels[estimate[row, :5].argmax()]
+        relation = relations[estimate[row, 5:].argmax()]
+        edge_share = {key: int(value) / completed for key, value in zip(labels, votes[row, :5], strict=True)}
+        relation_share = {key: int(value) / completed for key, value in zip(relations, votes[row, 5:], strict=True)}
         separating = [varying[k] for k in range(len(varying))
                       if graph.sepsets[a, b, k] or graph.sepsets[b, a, k]]
         given = [index[name] for name in separating]
         marginal = _g_test(codes, levels, a, b, [])
-        separated = _g_test(codes, levels, a, b, given) if edge == "no direct edge" else None
-        edge_supported = _most_supported(edge_share, edge)
-        relation_supported = _most_supported(relation_share, relation)
+        separated = _g_test(codes, levels, a, b, given) if absent else None
+        edge_supported = most_supported(edge_share, edge)
+        relation_supported = most_supported(relation_share, relation)
         determined = edge_share[edge] >= level
-        if edge == "no direct edge":
+        if absent:
             detail = (f"no direct edge between {first} and {second}: they are independent given "
                       f"{', '.join(separating) if separating else 'nothing'}")
-        elif "not identified" in edge:
+        elif undirected:
             detail = (f"{first} and {second} are adjacent, but the conditional independences fit either direction "
                       "equally: no collider or rule orients this edge")
-        elif "conflicting" in edge:
+        elif conflict:
             detail = f"{first} and {second} are adjacent; colliders orient the edge both ways, so it is not oriented"
         else:
             detail = f"{edge} is a direct edge relative to the analysis columns"
@@ -328,9 +264,9 @@ def discrete_causal_graphs(frame: pd.DataFrame, columns: list[str], options: dic
             "statistic": marginal["g_square"],
             "p_value": marginal["p_value"],
             "effect": {
-                "direct_edge": None if edge == "no direct edge" else edge,
+                "direct_edge": None if absent else edge,
                 "conclusion": conclusion,
-                "direction_determined": determined and "->" in edge and "<->" not in edge,
+                "direction_determined": determined and bool(forward or reverse),
                 "most_supported_edge": edge_supported,
                 "most_supported_edge_determined": edge_share[edge_supported] >= level,
                 "causal_relation": relation_supported,
@@ -340,7 +276,7 @@ def discrete_causal_graphs(frame: pd.DataFrame, columns: list[str], options: dic
                 "bootstrap_share": {key: finite_or_none(value) for key, value in edge_share.items()},
                 "bootstrap": {"replications": completed, "seed": seed, "resample_rows": count,
                               "method": "nonparametric bootstrap"},
-                "separating_set": separating if edge == "no direct edge" else None,
+                "separating_set": separating if absent else None,
                 "separating_test": separated,
                 "marginal_test": marginal,
                 "confidence_level": level,

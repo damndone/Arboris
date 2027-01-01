@@ -9,15 +9,16 @@ import {
   type FeatureRecipeRequest,
 } from "../lineage/dataOperations";
 import type { DatasetVariable } from "./dataViewApi";
-import { parseRecodeRules } from "./recodeRules";
+import { columnValue } from "../exactIntegers";
+import { hasLongLabels, parseRecodeRules } from "./recodeRules";
 import { ToolSheet } from "./ToolSheet";
 
 type Operation = "filter" | "keep" | "recode" | "compute" | "rename" | "dedupe" | "fill";
 
-const OPERATIONS: { id: Operation; label: string; hint: string }[] = [
+const OPERATIONS: { id: Operation; label: string; shortLabel?: string; hint: string }[] = [
   { id: "filter", label: "Select rows", hint: "Keep the rows where every condition holds." },
   { id: "keep", label: "Keep variables", hint: "Keep only the variables you tick." },
-  { id: "recode", label: "Recode into new variable", hint: "Map values and ranges to new codes, one rule per line; the first match wins." },
+  { id: "recode", label: "Recode into new variable", shortLabel: "Recode", hint: "Map values and ranges to new codes, one rule per line; the first match wins." },
   { id: "compute", label: "Compute new variable", hint: "A sum, difference, product, ratio or natural log of numeric variables." },
   { id: "rename", label: "Rename variable", hint: "Give one variable a new name." },
   { id: "dedupe", label: "Remove duplicate rows", hint: "Rows equal on the ticked variables count as duplicates; the first is kept." },
@@ -32,6 +33,7 @@ const FILTER_OPS = [
 type Condition = { column: string; op: string; value: string; high: string };
 
 type Preview = {
+  operationVersion?: string;
   impact?: Record<string, number>;
   rowsBefore: number;
   rowsAfter: number;
@@ -44,11 +46,6 @@ type Preview = {
 type Built =
   | { kind: "transform"; request: DataTransformRequest }
   | { kind: "recipe"; request: FeatureRecipeRequest };
-
-function literal(text: string, numeric: boolean): number | string {
-  const trimmed = text.trim();
-  return numeric && trimmed !== "" && !Number.isNaN(Number(trimmed)) ? Number(trimmed) : trimmed;
-}
 
 /** Guided data operations; each confirmed operation becomes a child dataset. */
 export function TransformPanel({
@@ -68,6 +65,7 @@ export function TransformPanel({
   onCreated: (childNodeId: string) => void;
   onClose?: () => void;
 }) {
+  const literal = (text: string, name: string) => columnValue(text, name, variables.find((v) => v.name === name)!.type);
   const names = variables.map((variable) => variable.name);
   const numeric = new Set(variables.filter((variable) => variable.type === "numeric").map((variable) => variable.name));
   const first = names[0] ?? "";
@@ -78,6 +76,7 @@ export function TransformPanel({
   const [second, setSecond] = useState(names[1] ?? first);
   const [output, setOutput] = useState("");
   const [rulesText, setRulesText] = useState("");
+  const [integerLabels, setIntegerLabels] = useState(false);
   const [computeOp, setComputeOp] = useState("add");
   const [fillStrategy, setFillStrategy] = useState("mean");
   const [groupBy, setGroupBy] = useState<string[]>([]);
@@ -106,15 +105,14 @@ export function TransformPanel({
     switch (operation) {
       case "filter": {
         const filters = conditions.map((condition) => {
-          const isNumber = numeric.has(condition.column);
           if (condition.op === "is_missing" || condition.op === "not_missing") {
             return { column: condition.column, op: condition.op };
           }
           if (condition.op === "between") {
-            return { column: condition.column, op: "between", value: [literal(condition.value, isNumber), literal(condition.high, isNumber)] };
+            return { column: condition.column, op: "between", value: [literal(condition.value, condition.column), literal(condition.high, condition.column)] };
           }
           if (condition.value.trim() === "") throw new Error(`give a value for ${condition.column}`);
-          return { column: condition.column, op: condition.op, value: literal(condition.value, isNumber) };
+          return { column: condition.column, op: condition.op, value: literal(condition.value, condition.column) };
         });
         return transform("subset", { columns: names, filters });
       }
@@ -123,7 +121,7 @@ export function TransformPanel({
         return transform("subset", { columns: names.filter((name) => keep.includes(name)) });
       case "recode":
         if (!output.trim()) throw new Error("name the new variable");
-        return transform("recode", { column, output: output.trim(), rules: parseRecodeRules(rulesText) });
+        return transform("recode", { column, output: output.trim(), rules: parseRecodeRules(rulesText, integerLabels) });
       case "rename":
         if (!output.trim()) throw new Error("give the new name");
         return transform("rename", { mapping: { [column]: output.trim() } });
@@ -131,7 +129,7 @@ export function TransformPanel({
         return transform("dedupe", { columns: names.filter((name) => keep.includes(name)), keep: "first" });
       case "fill": {
         const strategy: Record<string, unknown> = { column, strategy: fillStrategy };
-        if (fillStrategy === "constant") strategy.value = literal(fillValue, numeric.has(column));
+        if (fillStrategy === "constant") strategy.value = literal(fillValue, column);
         return transform("fill_missing", {
           strategies: [strategy],
           ...(groupedFill && groupBy.length ? { group_by: groupBy } : {}),
@@ -167,6 +165,7 @@ export function TransformPanel({
         const { preview: result } = await previewDataTransform(projectRoot, next.request);
         if (requested !== revision.current) return;
         setPreview({
+          operationVersion: result.operation_version,
           impact: result.impact,
           rowsBefore: result.row_count_before, rowsAfter: result.row_count_after,
           outputColumns: result.output_columns, invalidates: result.downstream_invalidation,
@@ -362,7 +361,11 @@ export function TransformPanel({
           <textarea
             aria-label="Recode rules"
             value={rulesText}
-            onChange={(event) => { setRulesText(event.target.value); reset(); }}
+            onChange={(event) => {
+              setRulesText(event.target.value);
+              if (!hasLongLabels(event.target.value)) setIntegerLabels(false);
+              reset();
+            }}
             placeholder={"18..29 = 1\n30..49 = 2\n50..120 = 3\nelse = missing"}
             rows={4}
             cols={32}
@@ -370,6 +373,18 @@ export function TransformPanel({
         </label>
       )}
 
+      {operation === "recode" && hasLongLabels(rulesText) && (
+        <label className="dv-field">
+          Long labels
+          <select value={integerLabels ? "integer" : "text"} onChange={(event) => {
+            setIntegerLabels(event.target.value === "integer");
+            reset();
+          }}>
+            <option value="text">Text codes</option>
+            <option value="integer">Exact integers</option>
+          </select>
+        </label>
+      )}
       <div className="dv-actions">
         <button type="button" className="dv-button" disabled={busy} onClick={() => void runPreview()}>
           {busy && !preview ? "Previewing…" : "Preview"}
@@ -387,6 +402,7 @@ export function TransformPanel({
           ) : (
             <p className="dv-result">
               Rows {preview.rowsBefore.toLocaleString("en")} → {preview.rowsAfter.toLocaleString("en")} · {preview.outputColumns.length} variables
+              {preview.operationVersion && ` · ${current.shortLabel ?? current.label} ${preview.operationVersion}`}
               {Object.entries(preview.impact ?? {}).map(([key, value]) => (
                 <span key={key}> · {key.replace(/_/g, " ")} {value.toLocaleString("en")}</span>
               ))}

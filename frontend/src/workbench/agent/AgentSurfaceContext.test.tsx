@@ -1747,7 +1747,7 @@ describe("AgentSurfaceProvider", () => {
     });
     clickButton("Send to Agent");
 
-    expect(await screen.findByText("Current chain · New OLS")).toBeInTheDocument();
+    expect(await screen.findByText("Run run-new · New OLS")).toBeInTheDocument();
 
     await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledWith(
       "/proj",
@@ -2200,6 +2200,81 @@ describe("AgentSurfaceProvider", () => {
     }
   });
 
+  it("reloads the lineage graph when an operation is new or changes state, however it was started", async () => {
+    const refetch = vi.fn();
+    const operation = (id: string, state: string) => ({ kind: "operation", id, label: `model.genesis · ${state}`,
+      relation: "audit", available: true, href: { view: "agent", operation_record_id: id } });
+    const projection = (...links: unknown[]) => mocks.getAgentSessionProjection.mockResolvedValue({
+      projection: { links, hierarchy: null, warnings: [] } });
+    rememberPendingProposal();
+    mocks.forest.current = { activeRunId: "run-a", setActiveRunId: vi.fn(), refetch,
+      forest: { nodes: [], edges: [], heads: [], runs: [], warnings: [], familyRunCount: 0, familyCount: 0 } };
+    mocks.confirmAgentProposal.mockResolvedValue({ proposal: { ...pendingProposal, status: "confirmed" },
+      operation: { record_id: "approved", operation_id: "model.rerun", status: "completed" } });
+    projection(operation("earlier", "completed"));
+    mocks.continueAgentTurn.mockResolvedValue({ session: session("agent_chain_saved"), status: "idle" });
+    mocks.sendAgentTurn.mockResolvedValue({ session: session("agent_chain_saved"), status: "idle" });
+    render(<MemoryRouter initialEntries={["/?agent_session=agent_chain_saved"]}>
+      <AgentSurfaceProvider projectRoot="/proj" runId="run-a"><AgentPanel projectRoot="/proj" runId="run-a" /></AgentSurfaceProvider>
+    </MemoryRouter>);
+    const confirm = await findButton("Confirm proposal proposal-1");
+    await waitFor(() => expect(mocks.getAgentSessionProjection).toHaveBeenCalled());
+    expect(refetch).not.toHaveBeenCalled();
+
+    projection(operation("earlier", "completed"), operation("approved", "completed"));
+    fireEvent.click(confirm);
+    await waitForContinuation();
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+
+    const ask = async (text: string, turns: number) => {
+      sendPrompt(text);
+      await waitFor(() => expect(mocks.sendAgentTurn).toHaveBeenCalledTimes(turns));
+      await act(async () => {});
+    };
+    await ask("explain it", 1);
+    expect(refetch).toHaveBeenCalledTimes(1);
+
+    projection(operation("earlier", "completed"), operation("approved", "completed"), operation("automatic", "running"));
+    await ask("start another", 2);
+    expect(refetch).toHaveBeenCalledTimes(2);
+
+    projection(operation("earlier", "completed"), operation("approved", "completed"), operation("automatic", "completed"));
+    await ask("go on", 3);
+    expect(refetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["the whole project", null, "main"],
+    ["one step", "key", "chain"],
+  ])("keeps the conversation about %s when its own work adds a run, also after a reload", async (_name, selectedKey, role) => {
+    const forestWith = (...runs: string[]) => ({ activeRunId: "run-a", setActiveRunId: vi.fn(), refetch: vi.fn(), forest: {
+      schemaVersion: 4, legacy: false, edges: [], familyCount: 1, familyRunCount: runs.length,
+      nodes: [{ nodeKey: "key", nodeHash: "h", opNodeId: "stage:cleaned", title: "Imported data", kind: "dataset", stage: "cleaned", runs }],
+      heads: runs.map(run => ({ runId: run, headNodeHash: run, status: "completed", createdAt: "2026-12-25T00:00:00Z", rerunOf: null })),
+    } });
+    mocks.workbenchState.selectedKey = selectedKey;
+    mocks.forest.current = forestWith("run-a");
+    const talk = { ...session("talk", [alreadySaved("The fit is done.")]), role: role as "main" | "chain" };
+    mocks.createAgentSession.mockResolvedValue(talk);
+    mocks.getAgentSession.mockResolvedValue(talk);
+    mocks.sendAgentTurn.mockResolvedValue({ session: talk, status: "idle" });
+    const view = mount();
+    await act(async () => sendPrompt("Fit it"));
+    expect(await screen.findByText("The fit is done.")).toBeInTheDocument();
+
+    mocks.forest.current = forestWith("run-a", "run-b");
+    await act(async () => { view.rerender(runPanel("run-a")); });
+    expect(screen.getByText("The fit is done.")).toBeInTheDocument();
+    await act(async () => sendPrompt("And the next one"));
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
+    expect(mocks.sendAgentTurn.mock.lastCall?.[1]).toBe("talk");
+
+    view.unmount();
+    mount();
+    expect(await screen.findByText("The fit is done.")).toBeInTheDocument();
+    expect(mocks.getAgentSession).toHaveBeenCalledWith("/proj", "talk");
+  });
+
   it("does not continue after the user stops a pending confirmation", async () => {
     rememberPendingProposal();
     let finish!: (value: unknown) => void;
@@ -2329,7 +2404,7 @@ describe("AgentSurfaceProvider", () => {
       operation:{record_id:id,operation_id:"model.rerun",status:id==="proposal-1"?"completed":"failed"}}));
     mount();
     fireEvent.click(await findButton("Run selected proposals"));
-    await screen.findByText("Operation proposal-2 failed. Remaining proposals were not run.");
+    await screen.findByText("Remaining proposals were not run.");
     expect(mocks.confirmAgentProposal).toHaveBeenCalledTimes(2);
     expect(mocks.continueAgentTurn).not.toHaveBeenCalled();
     expectContent("agent-proposal-proposal-1", "Approved");
@@ -2392,7 +2467,7 @@ describe("AgentSurfaceProvider", () => {
     await confirmPendingProposal();
     await waitFor(() => expect(mocks.confirmAgentProposal).toHaveBeenCalledWith("/proj", "agent_linked", "proposal-1",
       {revision: 1, fingerprint: "fingerprint-1", active_head_run_id: "run-source"}));
-    expectText("Linked Agent session");
+    expectText("Run run-a");
   });
 
   it("declines a visible proposal through the scoped Agent API", async () => {

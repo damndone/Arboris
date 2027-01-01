@@ -254,12 +254,6 @@ def operation_title(operation_id: str) -> str | None:
     return entry.title if entry else None
 
 
-def model_label(family: str) -> str:
-    from ..engine.capabilities import MODEL_UI_META
-
-    return str(MODEL_UI_META.get(family, {}).get("label", family.replace("_", " ")))
-
-
 def describe_impact(counts):
     """Describe only aggregate counts. Include neither row examples nor group labels."""
     def number(field, label):
@@ -277,9 +271,41 @@ def describe_impact(counts):
             f"{counts['missing_cells_after']} still missing, {number('rows_removed', 'row')} removed.")
 
 
+def named_alternatives(operations):
+    return f" Alternatives: {', '.join(operations)}." if operations else ""
+
+
 def reviewed_effects(checks):
     return [f"{item['workflow_step_id']} · {item['message']}" for item in checks
             if item.get("impact") or item.get("code") == "METHOD_NOT_APPLICABLE"]
+
+
+def foreseen_refusals(checks):
+    """The steps a preview already knows will give no estimate, as the outcome each would record."""
+    return {item["workflow_step_id"]: {
+        "state": "not_applicable", "alternatives": list(item["alternatives"]),
+        "reason": item["message"].removesuffix(named_alternatives(item["alternatives"])),
+    } for item in checks if item.get("code") == "METHOD_NOT_APPLICABLE"}
+
+
+def reviewed_refusal(reason, steps):
+    """A refusal under its step's public name, when one step owns it; only the machine identifiers go."""
+    from ..engine.capabilities import model_label
+
+    for number, step in enumerate(steps, 1):
+        identity, operation_id = f"workflow step {step.get('step_id')} ", str(step.get("operation_id"))
+        spec = step.get("spec")
+        family = spec.get("model_family") if isinstance(spec, Mapping) else None
+        located = reason.startswith(identity)
+        words = reason.removeprefix(identity).removeprefix(f"({operation_id}) ").removeprefix("blocked: ")
+        if not located and not words.startswith(f"{operation_id} "):
+            continue
+        words = words.removeprefix(f"{operation_id} ")
+        named = isinstance(family, str) and words.startswith(f"{family} ")
+        name = model_label(family) if named else present(operation_id, "")["name"]
+        position = f"Step {number} · " if located and len(steps) > 1 else ""
+        return {"reader_message": f"{position}{name}: {words.removeprefix(f'{family} ') if named else words}"}
+    return {}
 
 
 def review_step(operation_id, spec, summary):
@@ -293,6 +319,8 @@ def review_step(operation_id, spec, summary):
             return info["name"], declaration.sentence(spec)
     family = spec.get("model_family")
     if family and spec.get("branches"):
+        from ..engine.capabilities import model_label
+
         label = model_label(family)
         outcomes = list(dict.fromkeys(str(b["outcome"]) for b in spec["branches"] if b.get("outcome")))
         if outcomes:

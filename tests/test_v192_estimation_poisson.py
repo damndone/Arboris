@@ -178,7 +178,11 @@ def test_counts_only_at_boundary_have_no_finite_slope(x):
 
 
 @pytest.mark.parametrize("covariance", ["unadjusted", "robust"])
-def test_public_poisson_small_slope_irr_is_per_unit(tmp_path, covariance):
+@pytest.mark.parametrize("policy", [4, 5])
+def test_public_poisson_small_slope_irr_is_per_unit(tmp_path, covariance, monkeypatch, policy):
+    from workbench.contracts.model import result_versions
+
+    monkeypatch.setattr(result_versions, "CURRENT_FIT_POLICY", policy)
     source = tmp_path / "counts.csv"
     source.write_text("x,y\n" + "0,0\n0,2\n100,1\n100,3\n" * 25)
     project = create_project(tmp_path, "unit-ratio")
@@ -193,5 +197,8 @@ def test_public_poisson_small_slope_irr_is_per_unit(tmp_path, covariance):
         "irr_ci_lower": round(math.exp(coefficient["ci_lower"]), 4),
         "irr_ci_upper": round(math.exp(coefficient["ci_upper"]), 4),
     }
+    if policy >= 5:
+        expected = {"irr": math.exp(coefficient["estimate"]), "irr_ci_lower": math.exp(coefficient["ci_lower"]),
+                    "irr_ci_upper": math.exp(coefficient["ci_upper"]), "ratio_unit": 1}
     assert model["irr"]["x"] == expected
     assert {key: coefficient[key] for key in expected} == expected

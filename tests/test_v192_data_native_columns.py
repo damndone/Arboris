@@ -142,9 +142,9 @@ def test_streamed_and_materialized_columns_keep_first_seen_strata_and_replicate_
     rng = np.random.default_rng(20260805)
     for sample in (next(boot), next(boot)):
         expected = np.zeros(4)
-        for rows in ([0, 2], [1, 3]):
-            counts = np.bincount(rng.choice(2, size=1, replace=True), minlength=2)
-            expected[rows] = design.weights[rows] * (1. + np.sqrt(2.) * (counts * 2 - 1.))
+        for rows in ([1, 3], [0, 2]):
+            counts = np.bincount(rng.integers(2, size=1), minlength=2)
+            expected[rows] = design.weights[rows] * (counts * 2.)
         assert sample.tobytes() == expected.tobytes()
 
 

@@ -55,6 +55,38 @@ it("offers resume only on an approved receipt and reuses its identity", async ()
   expect(vi.mocked(api.execute).mock.calls[2][1]).toEqual({ mode: "confirm", request_id, preview_id, fingerprint });
 });
 
+it("says in English which kind of answer a required field needs and clears it once answered", async () => {
+  vi.mocked(api.catalog).mockResolvedValue({ operations: [{ ...operation, spec_schema: { type: "object",
+    properties: { method: { type: "string", enum: ["one", "two"] }, name: { type: "string" } }, required: ["method", "name"] } }] } as never);
+  operations();
+  await add();
+  clickButton("Preview analysis");
+  const method = screen.getByLabelText<HTMLSelectElement>("Step 1.method");
+  const name = screen.getByLabelText<HTMLInputElement>("Step 1.name");
+  expect(method.validationMessage).toBe("Choose an option.");
+  expect(name.validationMessage).toBe("Fill in this field.");
+  expect(api.execute).not.toHaveBeenCalled();
+  changeField("Step 1.method", '"one"');
+  changeField("Step 1.name", "x");
+  clickButton("Preview analysis");
+  await waitFor(() => expect(api.execute).toHaveBeenCalledOnce());
+});
+
+it("keeps the step's form in place while the source is read again after a run", async () => {
+  vi.mocked(api.execute).mockResolvedValueOnce(preview as never).mockResolvedValueOnce({ ...preview, status: "completed" } as never);
+  operations();
+  await add();
+  clickButton("Preview analysis");
+  const confirm = await findButton("Confirm analysis");
+  vi.mocked(api.catalog).mockReturnValue(new Promise(() => {}));
+  const reads = vi.mocked(api.catalog).mock.calls.length;
+  fireEvent.click(confirm);
+  await screen.findByRole("heading", { name: "Completed" });
+  await waitFor(() => expect(vi.mocked(api.catalog).mock.calls.length).toBeGreaterThan(reads));
+  expect(screen.getByRole("article", { name: "Step 1: Example" })).toBeInTheDocument();
+  expect(getButton("Preview analysis")).toBeDisabled();
+});
+
 it("confirms only frozen tokens and invalidates confirmation on structure changes",async()=>{
   operations();
   await add();
@@ -102,7 +134,7 @@ it("publishes a saved revision only to readers of the same project and run", asy
     <Count root="/test" run="run" /><Count root="/other" run="run" /><Count root="/test" run="other" /></>);
   await screen.findByDisplayValue("Evidence report");
   clickButton("Save manual report");
-  await screen.findByText("Saved · revision 1 · author: user");
+  await screen.findByText("Saved · revision 1");
   expect(getByTestId("/testrun")).toHaveTextContent("1");
   expect(getByTestId("/otherrun")).toHaveTextContent("0");
   expect(getByTestId("/testother")).toHaveTextContent("0");
@@ -116,7 +148,7 @@ it("saves immutable evidence references and creates a linked report revision", a
   clickButton("Edit text");
   changeField("Report text", "My interpretation");
   clickButton("Save manual report");
-  await screen.findByText("Saved · revision 1 · author: user");
+  await screen.findByText("Saved · revision 1");
   clickButton("Evidence");
   const evidenceList = screen.getByText(/Computed evidence/).closest("details")!;
   expect(screen.queryByRole("checkbox")).toBeNull();
@@ -129,7 +161,7 @@ it("saves immutable evidence references and creates a linked report revision", a
   expect(screen.getByRole("link", { name: "Export DOCX" })).toHaveAttribute("href", expect.stringContaining("format=docx"));
   changeField("Report text", "Revised interpretation");
   clickButton("Save report revision");
-  await screen.findByText("Saved · revision 2 · author: user");
+  await screen.findByText("Saved · revision 2");
   expect(vi.mocked(api.saveReport).mock.calls[1][2]).toMatchObject({ parent_report_id: first.id, text: "Revised interpretation" });
 });
 it("keeps typed union values consistent after deleting an earlier rule",async()=>{
@@ -216,6 +248,19 @@ it("binds an inline model test to its owner rather than the first dataset", asyn
   await waitFor(()=>expect(screen.getByLabelText("Analysis target")).toHaveValue("1"));
   await waitFor(()=>expect(api.catalog).toHaveBeenLastCalledWith("/test",{kind:"model_node",run_id:"source",node_id:"model:ols_1"}));
   expect(dataApi.fetchDatasetPage).not.toHaveBeenCalled();
+});
+
+it("offers the columns of the table a model was estimated on", async () => {
+  vi.mocked(api.catalog).mockResolvedValue({ model_columns: ["wage", "education"], operations: [{ ...operation, spec_schema: {
+    type: "object", required: ["design"], properties: { design: { type: "array", minItems: 1, items: { type: "string" } } } } }] } as never);
+  operations({
+    models: [{runId:"source",nodeId:"model:ols_1",label:"OLS"}],
+    initialTarget: {kind:"model_node",run_id:"source",node_id:"model:ols_1"},
+  });
+  fireEvent.click(await findButton(/^Example$/));
+  clickButton("education");
+  clickButton("Preview analysis");
+  await waitFor(() => expect(vi.mocked(api.execute).mock.calls[0][1]).toMatchObject({ steps: [{ spec: { design: ["education"] } }] }));
 });
 
 it("reopens a saved analysis as an editable preview on its original dataset", async () => {
@@ -387,4 +432,28 @@ it("groups operations by the catalog's own words and says why one cannot run", a
   changeField("Find an operation", "restrictions");
   expect(getButton("Wald test")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Rename columns" })).toBeNull();
+});
+
+it("opens the declared step on the exact target without previewing or executing", async () => {
+  operations({ initialOperation: operation.id, initialTarget: {
+    kind: "dataset_node", run_id: "run", node_id: "data", artifact_id: "input.csv",
+  } });
+  await screen.findByLabelText("Step 1.options new field name");
+  expect(api.execute).not.toHaveBeenCalled();
+  clickButton("Preview analysis");
+  await findButton("Confirm analysis");
+  expect(vi.mocked(api.execute).mock.calls[0][1]).toMatchObject({
+    mode: "preview", target: { run_id: "run", node_id: "data", artifact_id: "input.csv" },
+    steps: [{ operation_id: operation.id }],
+  });
+});
+
+it("respects unavailable operations even when opened by a shortcut", async () => {
+  vi.mocked(api.catalog).mockResolvedValue({ operations: [{
+    ...operation, availability: { status: "unavailable", message: "Unavailable here" },
+  }] } as never);
+  operations({ initialOperation: operation.id });
+  await screen.findByText("Unavailable here");
+  expect(screen.queryByLabelText("Step 1.options new field name")).toBeNull();
+  expect(api.execute).not.toHaveBeenCalled();
 });

@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ..data_v2 import all_zero_one, binary_paths, bounded_distinct_count, duplicate_count
+from ..contracts.model.result_versions import fit_policy
+from ..data_v2 import all_zero_one, binary_paths, bounded_distinct_count, duplicate_count, panel_values
 
 
 class DCDHSpecError(ValueError):
@@ -30,9 +31,36 @@ class TreatmentPathPanel:
     treatment: str
     excluded_units: list = field(default_factory=list)   # baseline=1 (with reason)
     summary: dict = field(default_factory=dict)
+    method_version: int = 1
 
 
-def normalize_treatment_path(frame, *, entity, time, y, treatment) -> TreatmentPathPanel:
+def period_step(labels, name):
+    if labels.dtype.kind in "iu":
+        positions = labels.to_numpy(dtype=np.uint64)
+        if labels.dtype.kind == "i":
+            positions = positions ^ np.uint64(1 << 63)
+        spacing = np.diff(positions)
+        step = int(spacing[0])
+        regular = (spacing == step).all()
+    else:
+        periods = labels.to_numpy(dtype=float)
+        step = (periods[-1] - periods[0]) / (len(periods) - 1)
+        spacing = np.diff(periods)
+        error = np.maximum(np.abs(np.spacing(periods[1:])), np.abs(np.spacing(periods[:-1])))
+        exact = (periods == np.rint(periods)).all() or (error * 2 >= step).any()
+        regular = np.isfinite(step) and (np.abs(spacing - step) <= (0 if exact else error * 2)).all()
+    if not regular:
+        raise DCDHSpecError(
+            f"DCDH_IRREGULAR_TIME: {name} has uneven intervals. Restore missing periods or use a consecutive "
+            "wave index if effects are defined by observation order.")
+    return step
+
+
+def normalize_treatment_path(frame, *, entity, time, y, treatment, method_version=None) -> TreatmentPathPanel:
+    if method_version is None:
+        method_version = 2 if fit_policy() >= 6 else 1
+    if type(method_version) is not int or method_version not in (1, 2):
+        raise DCDHSpecError("DCDH_METHOD_VERSION: Select a supported analysis version.")
     for label, col in (("entity", entity), ("time", time), ("outcome", y),
                        ("treatment", treatment)):
         if not col:
@@ -41,19 +69,31 @@ def normalize_treatment_path(frame, *, entity, time, y, treatment) -> TreatmentP
             raise DCDHSpecError(f"DCDH_COLUMN_NOT_FOUND: {label} column '{col}' not in data.")
 
     t = pd.to_numeric(frame[time], errors="coerce")
+    if method_version == 2 and frame[time].dtype.kind in "OUS" and t.dtype.kind not in "iu":
+        t = panel_values(frame[time])
     if bounded_distinct_count(t, limit=2) < 2:
         raise DCDHSpecError("DCDH_TOO_FEW_PERIODS: need >=2 time periods.")
-    d = pd.to_numeric(frame[treatment], errors="coerce")
+    if method_version == 2:
+        if frame[entity].isna().any():
+            raise DCDHSpecError(f"DCDH_ENTITY_MISSING: Fill the missing {entity} identifiers first.")
+        if t.isna().any() or not np.isfinite(t).all():
+            at = int((t.isna() | ~np.isfinite(t)).argmax())
+            raise DCDHSpecError(f"DCDH_TIME_INVALID: {time} at row {at+1} needs a finite period or a wave index.")
+        wave, periods = pd.factorize(t, sort=True)
+        frame = frame.assign(**{time: wave})
+    d = panel_values(frame[treatment]) if method_version == 2 else pd.to_numeric(frame[treatment], errors="coerce")
     # Missing/non-numeric treatment must fail loud — a NaN here would otherwise
     # crash `.astype(int)` with an opaque IntCastingNaNError. Do NOT silently drop.
     if d.isna().any():
-        raise DCDHSpecError("DCDH_TREATMENT_NA: treatment column has missing/"
+        if method_version == 2:
+            raise DCDHSpecError(f"DCDH_TREATMENT_NA: {treatment} at input row {d.isna().argmax()+1} needs an exact 0 or 1.")
+        raise DCDHSpecError(f"DCDH_TREATMENT_NA: {treatment} has missing/"
                             "non-numeric values; every (unit, period) needs a 0/1 status.")
     if not all_zero_one(d.to_numpy(copy=False)):
-        raise DCDHSpecError("DCDH_NON_BINARY_TREATMENT: treatment must be 0/1 "
+        raise DCDHSpecError(f"DCDH_NON_BINARY_TREATMENT: {treatment} must be 0/1 "
                             "(continuous intensity is deferred).")
     if duplicate_count(frame, [entity, time], stop_at_first=True):
-        raise DCDHSpecError("DCDH_DUPLICATE_OBS: duplicate (entity, time) rows.")
+        raise DCDHSpecError(f"DCDH_DUPLICATE_OBS: Resolve duplicate ({entity}, {time}) rows.")
     out = frame.copy()
     out["_dcdh_D"] = d.astype(int)
 
@@ -80,14 +120,20 @@ def normalize_treatment_path(frame, *, entity, time, y, treatment) -> TreatmentP
 
     # event_time only for eligible first-up switchers; NaN otherwise.
     is_elig = out[entity].isin(eligible)
-    ev = t - out["_dcdh_first_switch"]
+    if method_version == 2:
+        ev = wave - out["_dcdh_first_switch"]
+        labels = pd.Series(periods, dtype={"i": "Int64", "u": "UInt64"}.get(t.dtype.kind))
+        out["_dcdh_first_switch"] = out["_dcdh_first_switch"].map(labels)
+        out[time] = t
+    else:
+        ev = t - out["_dcdh_first_switch"]
     out["_dcdh_event_time"] = np.where(is_elig, ev, np.nan)
 
     excluded_units = sorted(baseline.index[baseline == 1], key=str)
     summary = {"entity": entity, "time": time, "treatment": treatment,
                "n_eligible_switchers": len(eligible),
                "n_excluded_baseline1": len(excluded_units)}
-    return TreatmentPathPanel(frame=out, entity=entity, time=time, y=y,
+    return TreatmentPathPanel(frame=out, entity=entity, time=time, y=y, method_version=method_version,
                               treatment=treatment, excluded_units=excluded_units,
                               summary=summary)
 

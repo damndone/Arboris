@@ -8,8 +8,9 @@ from ..lineage.hashing import node_hash
 
 
 def model_node_hashes(stage_hashes: dict[str, str], versions: Mapping[str, ResultVersions]) -> dict[str, str]:
-    methods = {model: [selection.used, selection.policy] for model, selection in versions.items()
-               if (selection.used, selection.policy) != (V1, LEGACY_POLICY)}
+    methods = {model: [selection.used, selection.policy] + ([selection.method_version] if selection.method_version else [])
+               for model, selection in versions.items()
+               if selection.method_version or (selection.used, selection.policy) != (V1, LEGACY_POLICY)}
     if not methods:
         return stage_hashes
     hashes = dict(stage_hashes)

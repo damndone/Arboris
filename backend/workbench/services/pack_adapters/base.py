@@ -9,7 +9,9 @@ from typing import Final, TypeAlias
 import numpy as np
 import pandas as pd
 
+from ...contracts.model.result_versions import recorded_fit_policy
 from ...data_v2 import all_finite
+from ...statistical_test_values import require_real_values
 from ...research_contracts import P7PackAdapterError, require_pack_columns as _require_columns
 
 
@@ -306,10 +308,12 @@ def validate_finite_roles(
 ) -> None:
     """Check the scalar inputs read by the executor with _values, one column at a time."""
     source = _frame(frame)
-    _, bindings, _ = _request_parts(request)
+    _, bindings, options = _request_parts(request)
     _require_columns(source, bindings)
     names = bindings if roles is None else roles
     for column in dict.fromkeys(_binding(bindings, role) for role in names):
+        if recorded_fit_policy(options) >= 7:
+            require_real_values(source[column], column, P7PackAdapterError)
         _values(source, column)
 
 

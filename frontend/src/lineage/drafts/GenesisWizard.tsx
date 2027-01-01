@@ -6,6 +6,7 @@ import {
   getPipelineDraft,
   listPipelineDrafts,
   patchDraftNode,
+  patchPipelineDraftParams,
   previewFile,
   uploadDataset,
   validatePipelineDraft,
@@ -17,6 +18,8 @@ import {
   type PipelineDraftResponse,
   type PipelineDraftV1,
 } from "../../api";
+import { DATA_FILE_ACCEPT, hasTypedColumns, tableLabel } from "../../dataFiles";
+import { execute, type Outcome } from "../../manual/manualApi";
 import { useCapabilities } from "../../capabilities/useCapabilities";
 import { InfoHint } from "../../theme/InfoHint";
 import { ModelTypeSelect } from "../../runForm/ModelTypeSelect";
@@ -29,6 +32,7 @@ import {
   SurveyDesignControls,
   emptySurveyDesign,
   hasSurveyDesign,
+  savedSurveyDesign,
   surveyDesignApplies,
   type SurveyDesignValue,
 } from "../../runForm/SurveyDesignControls";
@@ -41,7 +45,7 @@ import {
 import { PredictionControls } from "../../runForm/PredictionControls";
 import { FocalSelect } from "../../runForm/FocalSelect";
 import { IVControls, type IVRoleValue } from "../../runForm/IVControls";
-import { DIDControls, type DIDRoleValue } from "../../runForm/DIDControls";
+import { DIDControls, didRolesComplete, type DIDRoleValue } from "../../runForm/DIDControls";
 import { CSControls, type CSValue } from "../../runForm/CSControls";
 import { DCDHControls, type DCDHValue } from "../../runForm/DCDHControls";
 import { ColumnRolePicker } from "../../runForm/ColumnRolePicker";
@@ -79,13 +83,20 @@ type BusyState =
   | "execute"
   | null;
 
+function revealAlert(alert: HTMLDivElement | null) {
+  alert?.scrollIntoView?.({ block: "nearest" });
+}
+
 export interface GenesisWizardProps {
   projectRoot: string;
+  onDataReady?: (runId: string) => void;
   onDraftUpdated?: (response: PipelineDraftResponse) => void;
   onDraftValidated?: (draftId: string, validation: DraftValidationResult) => void;
   onDraftExecuting?: (draftId: string) => void;
   onDraftFailed?: (draftId: string) => void;
   onDraftExecuted?: (result: DraftExecutionResult, draftId: string) => void;
+  /** Why the run started from this form produced no model. */
+  runFailure?: string | null;
 }
 
 function parseColumns(value: string): string[] {
@@ -155,6 +166,20 @@ function capabilityEntry(capabilities: Capabilities | null | undefined, modelTyp
   return capabilities?.model_types?.find((entry) => entry.key === modelType);
 }
 
+function predictorsAreRequired(
+  capabilities: Capabilities | null | undefined,
+  modelType: string,
+): boolean {
+  return capabilityEntry(capabilities, modelType)?.params?.find((param) => param.key === "x")?.required !== false;
+}
+
+function takesSuggestedPredictors(
+  capabilities: Capabilities | null | undefined,
+  modelType: string,
+): boolean {
+  return !capabilityEntry(capabilities, modelType)?.requires?.some((role) => role.startsWith("treatment_"));
+}
+
 function capabilityUsesObjectOnlyInput(
   capabilities: Capabilities | null | undefined,
   modelType: string,
@@ -179,11 +204,13 @@ function hasSpecializedModelOptionsEditor(modelType: string): boolean {
 
 export function GenesisWizard({
   projectRoot,
+  onDataReady,
   onDraftUpdated,
   onDraftValidated,
   onDraftExecuting,
   onDraftFailed,
   onDraftExecuted,
+  runFailure = null,
 }: GenesisWizardProps) {
   const { data: capabilities } = useCapabilities();
   const [busy, setBusy] = useState<BusyState>(null);
@@ -194,6 +221,7 @@ export function GenesisWizard({
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [draft, setDraft] = useState<PipelineDraftV1 | null>(null);
   const [draftHash, setDraftHash] = useState("");
+  const [review, setReview] = useState<Outcome | null>(null);
   const [sheetName, setSheetName] = useState("");
   const [transpose, setTranspose] = useState(false);
   const [tableConfigured, setTableConfigured] = useState(false);
@@ -220,6 +248,7 @@ export function GenesisWizard({
   );
   const [v186ModelOptionsByType, setV186ModelOptionsByType] =
     useState<V186ModelOptionsByType>({});
+  const [invalidOptions, setInvalidOptions] = useState(false);
   const [armaGarchPreflight, setArmaGarchPreflight] =
     useState<ArmaGarchTransformPreflight | null>(null);
   const [armaGarchPreflightError, setArmaGarchPreflightError] =
@@ -266,18 +295,13 @@ export function GenesisWizard({
   const [samplingWeight, setSamplingWeight] = useState("");
   const [surveyDesign, setSurveyDesign] = useState<SurveyDesignValue>(emptySurveyDesign);
   const [anovaOptions, setAnovaOptions] = useState<AnovaOptionsValue>(emptyAnovaOptions);
-  const [weightParamsPresent, setWeightParamsPresent] = useState({
-    frequency: false,
-    analysis: false,
-    sampling: false,
-  });
   const [y, setY] = useState("");
   const [x, setX] = useState("");
   const [focal, setFocal] = useState<string[]>([]);
   const [validation, setValidation] = useState<DraftValidationResult | null>(null);
 
   const estimationEngineControl = capabilities?.model_types
-    ?.find((entry) => entry.key === "iv_2sls")?.params
+    ?.find((entry) => entry.key === modelType)?.params
     ?.find((control) => control.key === "estimation_engine");
   const estimationEngineOptions = estimationEngineControl?.options ?? [];
 
@@ -293,13 +317,29 @@ export function GenesisWizard({
   );
   const familyParams = capabilityEntry(capabilities, modelType)?.params;
   const clusterField = familyParams?.find(param => param.role === "cluster");
-  const activeCovariance = covariance || covarianceDefault(capabilities, modelType);
+  const designAvailable = surveyDesignApplies(capabilities?.survey_design, modelType);
+  const designSelected = hasSurveyDesign(surveyDesign) && designAvailable;
+  const hiddenDesign = !designAvailable && hasSurveyDesign(surveyDesign);
+  const varianceConflict = designSelected && Boolean(covariance);
+  const activeCovariance = designSelected ? "" : covariance || (estimationEngine === "v2" ? "robust" : covarianceDefault(capabilities, modelType));
   // Auto selects a family at execution; concrete families own their controls.
   const supportsCovariance = modelType === "auto" || familyParams === undefined ||
     familyParams.some((param) => param.key === "covariance");
+  const needsPredictors = predictorsAreRequired(capabilities, modelType);
+  const usesDidRoles = modelType === "did" || modelType === "cs_did" || modelType === "sa_did";
   const isRecipeModel =
     capabilityUsesObjectOnlyInput(capabilities, modelType) ||
-    schemaUsesObjectOnlyInput(serverModelControls);
+    (findNode(draft, "model")?.model_type === modelType && schemaUsesObjectOnlyInput(serverModelControls));
+  const weights = {
+    frequency_weight: frequencyWeight,
+    analysis_weight: analysisWeight,
+    sampling_weight: samplingWeight,
+  };
+  const excludedSettings = isRecipeModel ? Object.entries({
+    ...weights,
+    imputation: imputationMethod,
+    prediction_model_type: predictionEnabled && (predictionModelType || "enabled"),
+  }).filter(([, value]) => value) : [];
   const usesGenericRecipeEditor =
     isRecipeModel && !hasSpecializedModelOptionsEditor(modelType);
 
@@ -332,14 +372,16 @@ export function GenesisWizard({
     setSheetName(nextPreview.selectedSheet);
     if (overwriteModel) {
       setY(nextPreview.suggestedY ?? "");
-      setX(nextPreview.suggestedX.join(", "));
+      setX(takesSuggestedPredictors(capabilities, modelType) ? nextPreview.suggestedX.join(", ") : "");
       setFocal([]);
     }
   }
 
-  function adoptDraft(response: PipelineDraftResponse, notify = true) {
+  function adoptDraft(response: PipelineDraftResponse, part: "all" | "table" | "schema" = "all") {
+    setReview(null);
     setDraft(response.draft);
     setDraftHash(response.draft_hash);
+    onDraftUpdated?.(response);
     const source = findNode(response.draft, "input.upload");
     const table = findNode(response.draft, "table");
     const model = findNode(response.draft, "model");
@@ -348,6 +390,14 @@ export function GenesisWizard({
     const nextServerControls = serverControls(model);
     if (nextServerControls.length > 0) setServerModelControls(nextServerControls);
     if (model?.schema_id) setServerModelSchemaId(model.schema_id);
+    setSheetName(
+      (current) =>
+        firstString(tableParams.sheet_name) || current || source?.sheet_names[0] || "",
+    );
+    setTranspose(Boolean(tableParams.transpose));
+    setTableConfigured(table?.status === "configured");
+    setModelConfigured(part === "all" && model?.status === "configured");
+    if (part === "table") return;
     const savedModelOptions = modelParams.model_options;
     if (
       savedModelOptions &&
@@ -356,13 +406,7 @@ export function GenesisWizard({
     ) {
       setServerModelOptions(savedModelOptions as Record<string, unknown>);
     }
-    setSheetName(
-      (current) =>
-        firstString(tableParams.sheet_name) || current || source?.sheet_names[0] || "",
-    );
-    setTranspose(Boolean(tableParams.transpose));
-    setTableConfigured(table?.status === "configured");
-    setModelConfigured(model?.status === "configured");
+    if (part === "schema") return;
     const savedType = firstString(modelParams.model_type) || model?.model_type || "";
     setModelType((current) => savedType || current);
     const nextY = firstString(modelParams.y);
@@ -375,9 +419,6 @@ export function GenesisWizard({
     // state, not just y/x/focal. Otherwise resuming a structural draft
     // (IV/DID/CS/SA/dCDH/panel/prediction) and pressing "Save model" rebuilds
     // params from pristine role state and silently strips the saved roles.
-    // Convention (matches the y/x guards above): restore only what is present;
-    // never reset absent fields, because adoptDraft also runs after table-only
-    // patches while the user is still mid-edit.
     const savedCovariance = firstString(modelParams.covariance);
     setEstimationEngine(firstString(modelParams.estimation_engine) || "reference");
     if (savedCovariance) setCovariance(savedCovariance);
@@ -521,15 +562,13 @@ export function GenesisWizard({
     setFrequencyWeight(firstString(modelParams.frequency_weight));
     setAnalysisWeight(firstString(modelParams.analysis_weight));
     setSamplingWeight(firstString(modelParams.sampling_weight));
-    setWeightParamsPresent({
-      frequency: Object.prototype.hasOwnProperty.call(modelParams, "frequency_weight"),
-      analysis: Object.prototype.hasOwnProperty.call(modelParams, "analysis_weight"),
-      sampling: Object.prototype.hasOwnProperty.call(modelParams, "sampling_weight"),
-    });
-    if (notify) onDraftUpdated?.(response);
+    if (Object.keys(modelParams).some(key => key.startsWith("survey_"))) {
+      setSurveyDesign(savedSurveyDesign(modelParams));
+    }
   }
 
   async function handleFileChange(nextFile: File | null) {
+    setInvalidOptions(false);
     setFile(nextFile);
     setPreview(null);
     setDraft(null);
@@ -538,7 +577,7 @@ export function GenesisWizard({
     setModelConfigured(false);
     setValidation(null);
     setError(null);
-    setWeightParamsPresent({ frequency: false, analysis: false, sampling: false });
+    setSurveyDesign(emptySurveyDesign());
     if (!nextFile) return;
     setBusy("file");
     try {
@@ -636,6 +675,40 @@ export function GenesisWizard({
     transpose,
   ]);
 
+  const source = findNode(draft, "input.upload");
+  const savedTable = findNode(draft, "table");
+  const tableSaved = savedTable?.status === "configured" && Boolean(savedTable.columns?.length) &&
+    !savedTable.params.transpose && (savedTable.params.sheet_name ?? "") === sheetName;
+
+  async function openData() {
+    if (!onDataReady || !source || transpose || busy) return;
+    const columns = tableSaved ? savedTable.columns : await saveTable();
+    if (!columns?.length) return;
+    setBusy("table");
+    setError(null);
+    try {
+      const { filename, sha256 } = source.upload;
+      const response = await execute(projectRoot, review ? {
+        mode: "confirm", request_id: review.request_id, preview_id: review.preview_id, fingerprint: review.fingerprint,
+      } : {
+        mode: "preview", request_id: crypto.randomUUID(),
+        target: { kind: "upload", filename, upload_sha256: sha256, sheet_names: sheetName ? [sheetName] : [] },
+        steps: [{ step_id: "missing", operation_id: "statistical.explore",
+          spec: { operation: "misstable", selected_columns: columns } }],
+      });
+      if (response.target.upload_sha256 !== sha256 || response.target.filename !== filename ||
+          (response.target.sheet_name ?? "") !== sheetName) throw new Error("The uploaded table has changed. Review it again.");
+      if (!review && response.status === "awaiting_confirmation") return setReview(response);
+      if (review && response.status === "completed" && response.target.run_id === review.target.run_id &&
+          typeof response.target.run_id === "string") return onDataReady(response.target.run_id);
+      throw new Error(String(response.error?.message ?? "Could not open the saved table."));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function saveTable() {
     if (!draft) return;
     setBusy("table");
@@ -658,7 +731,8 @@ export function GenesisWizard({
         columns,
       });
       setValidation(null);
-      adoptDraft(response);
+      adoptDraft(response, "table");
+      return findNode(response.draft, "table")?.columns;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the table configuration");
     } finally {
@@ -673,7 +747,6 @@ export function GenesisWizard({
     const isSaDid = modelType === "sa_did";
     const isDcdh = modelType === "dcdh";
     const usesCsParams = isCsDid || isSaDid;
-    const usesDidRoles = isDID || isCsDid || isSaDid;
     const didRoleCols = usesDidRoles
       ? [
           didRole.entity,
@@ -748,6 +821,8 @@ export function GenesisWizard({
     if (!isRecipeModel && isIV) {
       if (ivRole.endog.length > 0) params.iv_endog = ivRole.endog;
       if (ivRole.instruments.length > 0) params.iv_instruments = ivRole.instruments;
+    }
+    if (!isRecipeModel && estimationEngineOptions.length) {
       if (estimationEngine !== "reference") {
         params.estimation_engine = estimationEngine;
       } else if (findNode(draft, "model")?.params.estimation_engine !== undefined) {
@@ -786,20 +861,19 @@ export function GenesisWizard({
       params.prediction_cv_folds = predictionCvFolds;
       if (predictionSampling) params.prediction_sampling_method = predictionSampling;
       params.prediction_data_structure = predictionDataStructure;
-      if (predictionEntityColumn) params.prediction_entity_column = predictionEntityColumn;
-      if (predictionGroupColumn) params.prediction_group_column = predictionGroupColumn;
-      if (predictionTimeColumn) params.prediction_time_column = predictionTimeColumn;
+      if (predictionDataStructure === "panel") params.prediction_entity_column = predictionEntityColumn;
+      if (predictionDataStructure === "grouped") params.prediction_group_column = predictionGroupColumn;
+      if (predictionDataStructure === "panel" || predictionDataStructure === "temporal") {
+        params.prediction_time_column = predictionTimeColumn;
+      }
       params.prediction_final_holdout_fraction = predictionFinalHoldoutFraction;
       params.prediction_shuffle = predictionShuffle;
     }
-    if (!isRecipeModel && (frequencyWeight || weightParamsPresent.frequency)) {
-      params.frequency_weight = frequencyWeight;
-    }
-    if (!isRecipeModel && (analysisWeight || weightParamsPresent.analysis)) {
-      params.analysis_weight = analysisWeight;
-    }
-    if (!isRecipeModel && (samplingWeight || weightParamsPresent.sampling)) {
-      params.sampling_weight = samplingWeight;
+    if (!isRecipeModel) {
+      const saved = findNode(draft, "model");
+      for (const [key, value] of Object.entries(weights)) {
+        if (value || (saved?.model_type === modelType && saved.params[key])) params[key] = value;
+      }
     }
     if (!isRecipeModel && !isIV && !usesDidRoles && !isDcdh && focal.length > 0) {
       params.focal_x = focal.filter((col) => exogColumns.includes(col));
@@ -807,19 +881,9 @@ export function GenesisWizard({
     // Sent only when a design was actually declared: the backend keys its
     // refusal of a sampling weight on whether one is present, so an empty
     // field must not read as a declaration.
-    if (!isRecipeModel && hasSurveyDesign(surveyDesign)) {
-      params.survey_strata_col = surveyDesign.survey_strata_col;
-      params.survey_psu_col = surveyDesign.survey_psu_col;
-      params.survey_fpc_col = surveyDesign.survey_fpc_col;
-      params.survey_replicate_type = surveyDesign.survey_replicate_type;
-      params.survey_lonely_psu = surveyDesign.survey_lonely_psu;
-      params.survey_weight_frame = surveyDesign.survey_weight_frame;
-      params.survey_subpop = surveyDesign.survey_subpop;
-      if (surveyDesign.survey_df) params.survey_df = surveyDesign.survey_df;
-      if (surveyDesign.survey_replicate_weights.length > 0) {
-        params.survey_replicate_weights = JSON.stringify(
-          surveyDesign.survey_replicate_weights,
-        );
+    if (!isRecipeModel && designSelected) {
+      for (const [key, value] of Object.entries(surveyDesign)) {
+        if (value.length) params[key] = value;
       }
     }
     if (modelType === "anova") {
@@ -832,7 +896,15 @@ export function GenesisWizard({
     const currentModel = findNode(draft, "model");
     const currentType =
       firstString(currentModel?.params.model_type) || currentModel?.model_type || "auto";
-    if (nextType !== modelType) setEntityCol("");
+    if (nextType !== modelType) {
+      setInvalidOptions(false);
+      setEntityCol("");
+      const suggestion = preview?.suggestedX.join(", ") ?? "";
+      const suggests = takesSuggestedPredictors(capabilities, nextType);
+      if (!suggests && x === suggestion) setX("");
+      if (suggests && !takesSuggestedPredictors(capabilities, modelType) && !x) setX(suggestion);
+      setEstimationEngine(nextType === currentType ? firstString(currentModel?.params.estimation_engine) || "reference" : "reference");
+    }
     setModelType(nextType);
     setValidation(null);
     setError(null);
@@ -854,7 +926,7 @@ export function GenesisWizard({
       // The selection-only response is the authoritative family schema. It is
       // intentionally pending until the generic editor submits all required
       // values; no client-side schema is invented in the meantime.
-      adoptDraft(response);
+      adoptDraft(response, "schema");
     } catch (err) {
       setModelType(currentType);
       setError(err instanceof Error ? err.message : "Could not select the model family");
@@ -864,6 +936,7 @@ export function GenesisWizard({
   }
 
   function setXSelection(column: string, checked: boolean) {
+    invalidateModel();
     const current = xColumns;
     if (checked) {
       if (!current.includes(column)) setX([...current, column].join(", "));
@@ -884,7 +957,7 @@ export function GenesisWizard({
       if (issue) {setError(issue);return;}
     }
     if (modelType === "time_series.arma_garch") {
-      const issues = armaGarchValidationErrors(armaGarchValue);
+      const issues = armaGarchPreflightError ? [armaGarchPreflightError] : armaGarchValidationErrors(armaGarchValue);
       if (issues.length > 0) {
         setError(issues[0]);
         return;
@@ -900,8 +973,8 @@ export function GenesisWizard({
         setError("Complete the required fields in the server-owned model schema.");
         return;
       }
-    } else if (!y.trim() || (modelType !== "linear_mixed_effects" && xColumns.length === 0)) {
-      setError("Choose a y and at least one x.");
+    } else if (!y.trim() || (needsPredictors && xColumns.length === 0)) {
+      setError(needsPredictors ? "Choose a y and at least one x." : "Choose a y.");
       return;
     }
     if (
@@ -958,9 +1031,22 @@ export function GenesisWizard({
     setBusy("model");
     setError(null);
     try {
-      const response = await patchDraftNode(projectRoot, draft.draft_id, "model_1", {
-        params: modelParams(),
-      });
+      const params = modelParams();
+      const previous = findNode(draft, "model")?.params ?? {};
+      const clear = [...Object.keys(surveyDesign), "focal_x",
+        ...Object.keys(previous).filter(key => key.startsWith("prediction_"))];
+      if (capabilities?.imputation_methods?.length) clear.push("imputation");
+      if (designSelected) clear.push("covariance");
+      if (clusterField && previous.covariance === "clustered") clear.push(clusterField.key);
+      const removed = clear.filter(key => key in previous && !(key in params));
+      const replace = previous.model_type === modelType && removed.length > 0;
+      const response = replace
+        ? await patchPipelineDraftParams(projectRoot, draft.draft_id, {
+            model_node_id: "model_1",
+            base_draft_hash: draftHash,
+            params: {...Object.fromEntries(Object.entries(previous).filter(([key]) => !removed.includes(key))), ...params},
+          })
+        : await patchDraftNode(projectRoot, draft.draft_id, "model_1", {params});
       setValidation(null);
       adoptDraft(response);
     } catch (err) {
@@ -968,6 +1054,12 @@ export function GenesisWizard({
     } finally {
       setBusy(null);
     }
+  }
+
+  function invalidateModel() {
+    setModelConfigured(false);
+    setError(null);
+    setValidation(null);
   }
 
   async function validateAndExecute() {
@@ -1005,11 +1097,12 @@ export function GenesisWizard({
 
   const draftId = draft?.draft_id ?? null;
   const sourceSheetNames = findNode(draft, "input.upload")?.sheet_names ?? [];
+  const sourceFilename = source?.upload.filename ?? file?.name ?? "";
   // An empty sheet list is the normal CSV case, not an incomplete table
   // configuration.  Spreadsheet uploads still require their selected sheet.
   const canSaveTable = Boolean(draftId && (sheetName || sourceSheetNames.length === 0));
   const lmmRolesConfigured = Boolean(lmmValue.subject_id && lmmValue.time && lmmValue.group);
-  const armaGarchConfigured = armaGarchValidationErrors(armaGarchValue).length === 0;
+  const armaGarchConfigured = !armaGarchPreflightError && armaGarchValidationErrors(armaGarchValue).length === 0;
   const genericRecipeConfigured = Boolean(
     serverModelOptionsControl &&
       isServerOwnedObjectComplete(
@@ -1020,15 +1113,23 @@ export function GenesisWizard({
   const canSaveModel = Boolean(
     draftId &&
       tableConfigured &&
+      !invalidOptions &&
+      !excludedSettings.length &&
+      !hiddenDesign && !varianceConflict &&
       (!isCountModelType(modelType) || !countModelValidationError(modelType,countOptions)) &&
       (modelType === "time_series.arma_garch"
         ? armaGarchConfigured
         : usesGenericRecipeEditor
           ? genericRecipeConfigured
         : y.trim() &&
-          (modelType === "linear_mixed_effects" ? lmmRolesConfigured : xColumns.length > 0)),
+          (!needsPredictors || xColumns.length > 0) &&
+          (modelType !== "linear_mixed_effects" || lmmRolesConfigured) &&
+          (!usesDidRoles || didRolesComplete(didRole)) &&
+          (modelType !== "dcdh" ||
+            Boolean(dcdhValue.entity && dcdhValue.time && dcdhValue.treatmentPath))),
   );
-  const canRun = Boolean(draftId && modelConfigured);
+  const canRun = Boolean(draftId && tableConfigured && modelConfigured &&
+    !invalidOptions && !excludedSettings.length && !hiddenDesign && !varianceConflict);
   const activeV186ModelOptions = isV186ModelType(modelType)
     ? v186ModelOptionsByType[modelType] ?? defaultV186ModelOptions(modelType)
     : null;
@@ -1061,12 +1162,12 @@ export function GenesisWizard({
             className="visually-hidden"
             aria-label="Dataset file"
             type="file"
-            accept=".csv,.xlsx,.xls,.sav,.zsav,.dta"
+            accept={DATA_FILE_ACCEPT}
             onChange={(event) => handleFileChange(event.currentTarget.files?.[0] ?? null)}
             disabled={busy !== null}
           />
           <span className="genesis-file__name">{file ? file.name : "Choose a file"}</span>
-          <span className="genesis-file__formats">{file ? "Change" : "CSV · Excel · SPSS · Stata"}</span>
+          <span className="genesis-file__formats">{file ? "Change" : "CSV · Excel · Parquet · SQLite · SPSS · Stata"}</span>
         </label>
         {preview && (
           <p className="ios-hint" style={{ marginBottom: 0 }}>
@@ -1076,12 +1177,15 @@ export function GenesisWizard({
       </section>
 
       {draft && (
-        <section className="ios-group">
+        <section className="ios-group" onChangeCapture={() => {
+          setTableConfigured(false);
+          invalidateModel();
+        }}>
           <div className="ios-group-label">2. Table</div>
           {(preview?.sheetNames ?? sourceSheetNames).length > 0 && <label className="ios-field">
-            <span>Sheet</span>
+            <span>{tableLabel(sourceFilename)}</span>
             <select
-              aria-label="sheet selector"
+              aria-label={`${tableLabel(sourceFilename).toLowerCase()} selector`}
               value={sheetName}
               onChange={(event) => setSheetName(event.target.value)}
             >
@@ -1094,7 +1198,7 @@ export function GenesisWizard({
               )}
             </select>
           </label>}
-          <label className="ios-row">
+          {!hasTypedColumns(sourceFilename) && <label className="ios-row">
             <span>
               Transpose
               <InfoHint label="About transpose">
@@ -1108,7 +1212,7 @@ export function GenesisWizard({
               checked={transpose}
               onChange={(event) => setTranspose(event.target.checked)}
             />
-          </label>
+          </label>}
           <button
             type="button"
             data-testid="genesis-save-table"
@@ -1117,11 +1221,20 @@ export function GenesisWizard({
           >
             Save table
           </button>
+          {onDataReady && source && !transpose && <>
+            {review && <p className="ios-hint" role="status">
+              Save {source?.upload.filename} as a dataset and check {savedTable?.columns?.length} columns for missing values.{" "}
+              {review.risks.join(" ")}
+            </p>}
+            <button type="button" disabled={!(tableSaved || canSaveTable) || busy !== null} onClick={openData}>
+              {review ? "Confirm and open Data" : "Review data before modeling"}
+            </button>
+          </>}
         </section>
       )}
 
       {draft && (
-        <section className="ios-group">
+        <section className="ios-group" onChangeCapture={invalidateModel}>
           <div className="ios-group-label">3. Model</div>
           <label className="ios-field">
             <span>Model type</span>
@@ -1131,6 +1244,53 @@ export function GenesisWizard({
               onChange={handleModelTypeChange}
             />
           </label>
+          {modelType !== "time_series.arma_garch" && <label className="ios-field">
+            <span>Dependent variable (y)</span>
+            <select
+              aria-label="dependent variable"
+              value={y}
+              onChange={(event) => setY(event.target.value)}
+            >
+              <option value="">(select)</option>
+              {columnNames.map((column) => (
+                <option key={column} value={column}>
+                  {column}
+                </option>
+              ))}
+            </select>
+          </label>}
+          {modelType !== "time_series.arma_garch" && <label className="ios-field">
+            <span>
+              Regressors (x, comma-separated)
+              <InfoHint label="About regressors">
+                Use the column cards below to add or remove x variables; the text field updates with your selection.
+              </InfoHint>
+            </span>
+            <input
+              aria-label="independent variables"
+              value={x}
+              onChange={(event) => setX(event.target.value)}
+              placeholder="x1, x2"
+            />
+          </label>}
+          {modelType !== "time_series.arma_garch" && <FocalSelect
+            xColumns={xColumns}
+            focal={focal}
+            onChange={setFocal}
+            family={modelType}
+          />}
+          {modelType !== "time_series.arma_garch" && preview && (
+            <ColumnRolePicker
+              columns={preview.columns}
+              sampleRows={preview.sampleRows}
+              totalRows={preview.rowCount}
+              excludedColumns={preview.excludedColumns}
+              y={y}
+              xColumns={xColumns}
+              onY={setY}
+              onX={setXSelection}
+            />
+          )}
           {modelType === "anova" && (
             <AnovaControls
               columns={columnNames}
@@ -1143,7 +1303,42 @@ export function GenesisWizard({
             {countModelValidationError(modelType,countOptions) && <p role="alert" className="ios-warning">
               {countModelValidationError(modelType,countOptions)}</p>}
           </>}
-          {capabilities?.survey_design && surveyDesignApplies(capabilities.survey_design, modelType) && (
+          {excludedSettings.length > 0 && (
+            <div role="alert" className="ios-warning">
+              This model cannot use {excludedSettings.map(([key, value]) => key + " = " + value).join(", ")}.
+              {" "}Switch models or remove these settings.
+              <button type="button" onClick={() => {
+                invalidateModel();
+                setFrequencyWeight("");
+                setAnalysisWeight("");
+                setSamplingWeight("");
+                setImputationMethod(null);
+                setPredictionEnabled(false);
+              }}>Remove incompatible settings</button>
+            </div>
+          )}
+          {hiddenDesign && (
+            <div role="alert" className="ios-warning">
+              This model cannot use {Object.entries(surveyDesign).filter(([, value]) => value.length)
+                .map(([key, value]) => key + " = " + String(value)).join(", ")}.
+              {" "}Choose a model that supports the design or clear it.
+              <button type="button" onClick={() => {
+                invalidateModel();
+                setSurveyDesign(emptySurveyDesign());
+                setSamplingWeight("");
+              }}>Clear survey settings</button>
+            </div>
+          )}
+          {varianceConflict && (
+            <div role="alert" className="ios-warning">
+              The sampling design supplies its own variance. Remove the design to keep covariance = {covariance}.
+              <button type="button" onClick={() => {
+                invalidateModel();
+                setCovariance("");
+              }}>Use design-based variance</button>
+            </div>
+          )}
+          {capabilities?.survey_design && designAvailable && (
             <SurveyDesignControls
               columns={columnNames}
               capability={capabilities.survey_design}
@@ -1187,6 +1382,8 @@ export function GenesisWizard({
           )}
           {isV186ModelType(modelType) && activeV186ModelOptions && (
             <V186ModelControls
+              key={modelType}
+              onInvalid={setInvalidOptions}
               modelType={modelType}
               columns={columnNames}
               options={activeV186ModelOptions}
@@ -1224,40 +1421,41 @@ export function GenesisWizard({
               <CovarianceSelect
                 modelType={modelType}
                 capabilities={capabilities}
-                value={covariance}
+                value={activeCovariance}
                 onChange={setCovariance}
               />
-              {estimationEngineOptions.length > 0 && (
-                <>
-                  <label className="ios-field">
-                    <span>{estimationEngineControl?.label}</span>
-                    <select
-                      aria-label="estimation engine"
-                      value={estimationEngine}
-                      onChange={(event) => setEstimationEngine(event.target.value)}
-                    >
-                      {estimationEngineOptions.map((option) => {
-                        const value = typeof option === "string" ? option : String(option.value);
-                        const label = typeof option === "string"
-                          ? option === "fast" ? "Fast IV (experimental)" : "Reference (default)"
-                          : option.label;
-                        return <option key={value} value={value}>{label}</option>;
-                      })}
-                    </select>
-                  </label>
-                  {estimationEngine === "fast" && (
-                    <p className="ios-hint" role="status">
-                      Fast IV is experimental; resource acceptance has not passed. Results are not bit-identical
-                      to the reference engine. If unavailable for the input, the result names the reference engine and reason.
-                    </p>
-                  )}
-                </>
-              )}
             </div>
           )}
-          {(modelType === "did" ||
-            modelType === "cs_did" ||
-            modelType === "sa_did") && (
+          {estimationEngineOptions.length > 0 && (
+            <>
+              <label className="ios-field">
+                <span>{estimationEngineControl?.label}</span>
+                <select
+                  aria-label="estimation engine"
+                  value={estimationEngine}
+                  onChange={(event) => setEstimationEngine(event.target.value)}
+                >
+                  {estimationEngineOptions.map((option) => {
+                    const value = typeof option === "string" ? option : String(option.value);
+                    const label = typeof option === "string"
+                      ? ({ fast: "Fast IV (experimental)", reference: "Reference (default)", v1: "Version 1", v2: "Rust v2 (experimental)" } as Record<string, string>)[option] ?? option
+                      : option.label;
+                    return <option key={value} value={value}>{label}</option>;
+                  })}
+                </select>
+              </label>
+              {estimationEngine === "v2" && <p className="ios-hint" role="status">
+                Use numeric predictors and robust HC1 errors without weights or groups.
+              </p>}
+              {estimationEngine === "fast" && (
+                <p className="ios-hint" role="status">
+                  Fast IV is experimental; resource acceptance has not passed. Results are not bit-identical
+                  to the reference engine. If unavailable for the input, the result names the reference engine and reason.
+                </p>
+              )}
+            </>
+          )}
+          {usesDidRoles && (
             <DIDControls
               columns={columnNames}
               value={didRole}
@@ -1288,10 +1486,7 @@ export function GenesisWizard({
             <label className="ios-field">
               <span>Frequency weight (optional)</span>
               <select aria-label="frequency weight" value={frequencyWeight}
-                onChange={(e) => {
-                  setFrequencyWeight(e.target.value);
-                  setWeightParamsPresent((current) => ({ ...current, frequency: true }));
-                }}>
+                onChange={(e) => setFrequencyWeight(e.target.value)}>
                 <option value="">(not used)</option>
                 {columnNames.map((column) => <option key={column} value={column}>{column}</option>)}
               </select>
@@ -1299,10 +1494,7 @@ export function GenesisWizard({
             <label className="ios-field">
               <span>Analysis weight (optional)</span>
               <select aria-label="analysis weight" value={analysisWeight}
-                onChange={(e) => {
-                  setAnalysisWeight(e.target.value);
-                  setWeightParamsPresent((current) => ({ ...current, analysis: true }));
-                }}>
+                onChange={(e) => setAnalysisWeight(e.target.value)}>
                 <option value="">(not used)</option>
                 {columnNames.map((column) => <option key={column} value={column}>{column}</option>)}
               </select>
@@ -1310,10 +1502,7 @@ export function GenesisWizard({
             <label className="ios-field">
               <span>Sampling weight (requires a survey design)</span>
               <select aria-label="sampling weight" value={samplingWeight}
-                onChange={(e) => {
-                  setSamplingWeight(e.target.value);
-                  setWeightParamsPresent((current) => ({ ...current, sampling: true }));
-                }}>
+                onChange={(e) => setSamplingWeight(e.target.value)}>
                 <option value="">(not used)</option>
                 {columnNames.map((column) => <option key={column} value={column}>{column}</option>)}
               </select>
@@ -1343,7 +1532,7 @@ export function GenesisWizard({
             onFinalHoldoutFraction={setPredictionFinalHoldoutFraction}
             onShuffle={setPredictionShuffle}
           />}
-          {supportsCovariance && modelType !== "time_series.arma_garch" &&
+          {supportsCovariance && !designSelected && modelType !== "time_series.arma_garch" &&
             modelType !== "panel_ols" &&
             modelType !== "iv_2sls" &&
             modelType !== "did" &&
@@ -1353,7 +1542,7 @@ export function GenesisWizard({
               <CovarianceSelect
                 modelType={modelType}
                 capabilities={capabilities}
-                value={covariance}
+                value={activeCovariance}
                 onChange={setCovariance}
               />
             )}
@@ -1365,51 +1554,6 @@ export function GenesisWizard({
                 {columnNames.map(name => <option key={name} value={name}>{name}</option>)}
               </select>
             </label>
-          )}
-          {modelType !== "time_series.arma_garch" && <label className="ios-field">
-            <span>Dependent variable (y)</span>
-            <select
-              aria-label="dependent variable"
-              value={y}
-              onChange={(event) => setY(event.target.value)}
-            >
-              <option value="">(select)</option>
-              {columnNames.map((column) => (
-                <option key={column} value={column}>
-                  {column}
-                </option>
-              ))}
-            </select>
-          </label>}
-          {modelType !== "time_series.arma_garch" && <label className="ios-field">
-            <span>
-              Regressors (x, comma-separated)
-              <InfoHint label="About regressors">
-                Use the column cards below to add or remove x variables; the text field updates with your selection.
-              </InfoHint>
-            </span>
-            <input
-              aria-label="independent variables"
-              value={x}
-              onChange={(event) => setX(event.target.value)}
-              placeholder="x1, x2"
-            />
-          </label>}
-          {modelType !== "time_series.arma_garch" && <FocalSelect
-            xColumns={xColumns}
-            focal={focal}
-            onChange={setFocal}
-            family={modelType}
-          />}
-          {modelType !== "time_series.arma_garch" && preview && (
-            <ColumnRolePicker
-              columns={preview.columns}
-              excludedColumns={preview.excludedColumns}
-              y={y}
-              xColumns={xColumns}
-              onY={setY}
-              onX={setXSelection}
-            />
           )}
           {serverModelSchemaId && modelType !== "auto" && (
             <p className="ios-hint" data-testid="genesis-server-schema">
@@ -1455,9 +1599,9 @@ export function GenesisWizard({
           {busy === "execute" ? "Running…" : "Working…"}
         </div>
       )}
-      {error && (
-        <div role="alert" className="ios-warning">
-          {error}
+      {(error ?? runFailure) && (
+        <div role="alert" className="ios-warning" key={error ?? runFailure} ref={revealAlert}>
+          {error ?? runFailure}
         </div>
       )}
     </div>

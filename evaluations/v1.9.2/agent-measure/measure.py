@@ -148,13 +148,18 @@ def replay_rounds(argv: list[str]) -> int:
     parser.add_argument("--only", default="")
     args = parser.parse_args(argv)
     checkout = Path.cwd().resolve()
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    from agent_eval.round_registry import admitted, require_certified
+    require_certified(args.only.split(","))
     jobs = []
     for spec in args.corpora:
         corpus, _, rest = spec.partition("=")
         mode, suite, model, label, folder = rest.split(":", 4)
         for task, source in tasks_of(Path(folder).resolve()):
-            if not args.only or task in args.only.split(","):
+            if admitted(task) and (not args.only or task in args.only.split(",")):
                 jobs.append((corpus, mode, suite, model, label, task, source))
+    if not jobs:
+        parser.error("No eligible recordings")
     failed = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         for job, (task, code) in zip(jobs, pool.map(lambda j: _replay_task(checkout, args.out.resolve(), *j), jobs)):

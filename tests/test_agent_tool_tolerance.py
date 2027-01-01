@@ -303,7 +303,7 @@ def test_another_librarys_covariance_name_is_refused_naming_the_workbenchs():
     normalized, notes = _normalize(arguments)
     spec = normalized["changes"]["steps"][0]["spec"]
     assert spec["covariance"] == "nonrobust" and not notes
-    with pytest.raises(OperationValidationError, match="covariance must be one of: robust, clustered, unadjusted, hac"):
+    with pytest.raises(OperationValidationError, match="covariance must be one of: robust, hc3, clustered, unadjusted, hac"):
         _validate_step_spec("model.genesis", spec)
 
 

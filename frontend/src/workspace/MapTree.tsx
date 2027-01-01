@@ -107,7 +107,10 @@ export function MapTree({
   selectedKey,
   onSelect,
   foldState,
+  runOf,
 }: {
+  /** The run behind a step, when the project has several. */
+  runOf?: (node: GraphViewNode) => string | null;
   foldState?: [Set<string>, Dispatch<SetStateAction<Set<string>>>];
   nodes: GraphViewNode[];
   edges: GraphViewEdge[];
@@ -152,6 +155,7 @@ export function MapTree({
                 if (hidden.has(node.id)) return null;
                 const flag = TRUST_LABEL[node.trust];
                 const detail = node.summary ?? node.subtitle;
+                const run = node.kind === "model" ? runOf?.(node) : null;
                 return (
                   <li key={node.id} data-depth={Math.min(depth, 6)}>
                     <button
@@ -163,9 +167,10 @@ export function MapTree({
                       onClick={() => onSelect(node.nodeKey)}
                     >
                       <span className="ws-map-tree__glyph"><StageGlyph stage={node.stage} /></span>
-                      <span className="ws-map-tree__text" title={[node.title, detail].filter(Boolean).join(" · ")}>
+                      <span className="ws-map-tree__text" title={[node.title, detail, run].filter(Boolean).join(" · ")}>
                         <span className="ws-map-tree__title">{node.title}</span>
                         {detail && <span className="ws-map-tree__detail">{detail}</span>}
+                        {run && <span className="ws-map-tree__detail">{run}</span>}
                       </span>
                       {flag && <span className="ws-map-tree__flag" data-trust={node.trust}>{flag}</span>}
                     </button>

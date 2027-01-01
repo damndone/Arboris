@@ -61,6 +61,19 @@ it("keeps verified deliverables separate from failed or missing execution receip
   expectText(/Not bound: Report uncertainty/);
   expectText(/1 registered artifact/);
 });
+it("lists each result the person asked for by name and whether it was delivered", () => {
+  state.agent.plan = {...plan(), completion: {scope:"question",playbooks:[],source:{run_id:"r",artifact_id:"a",sha256:"b".repeat(64)},
+    requirements:[{id:"fit",covers:[{criterion_index:0}],delivers:["confidence_interval"],operation:{step_id:"a",operation_id:"model.genesis",spec:{}}}]}};
+  state.agent.planVerification = {plan_id:"p1",plan_version:3,status:"partial",playbook_status:"requirements_met",
+    criteria_verification:{plan_id:"p1",plan_version:3,basis_sha256:"a".repeat(64),status:"partial",
+      requirements:[{id:"fit",status:"unverified",reason:"asked_result_missing: robustness_check",verified_artifacts:[],
+        delivers:[{result:"confidence_interval",status:"delivered"},{result:"robustness_check",status:"missing"}]}],unbound_slots:[]}};
+  render(<AgentPlanPanel />);
+  expect(screen.getByRole("region",{name:"Fixed deliverable definitions"})).toHaveTextContent("Delivers: Confidence interval");
+  const checked = screen.getByRole("region",{name:"Deliverable verification"});
+  expect(checked).toHaveTextContent("Confidence interval: delivered");
+  expect(checked).toHaveTextContent("Robustness check: missing");
+});
 it("checks deliverables only on request and reports local verification failure", () => {
   state.agent.verifyPlan = vi.fn().mockResolvedValue(undefined);
   const view = render(<AgentPlanPanel />);
@@ -302,6 +315,39 @@ it("shows the preflight estimate for the matching pending step in the timeline",
   clickButton("Check parameters");
   await waitFor(() => expect(container.querySelector("li[data-status=pending]")).toHaveTextContent("Estimated run time: 18 s"));
   expect(container.querySelector("li[data-status=unverified]")).not.toHaveTextContent("18 s");
+});
+
+it("names Auto mode in the collapsed bar and what it still asks about, only while approval is pending", () => {
+  const notice = "Auto mode";
+  state.agent.plan = plan();
+  state.agent.executionMode = "auto";
+  const { container, rerender } = render(<AgentPlanPanel />);
+  expect(container.querySelector("summary")).toHaveTextContent(notice);
+  expect(screen.getByText(notice)).toHaveAttribute("title", expect.stringContaining("except high-risk steps"));
+  state.agent.executionMode = "ask";
+  rerender(<AgentPlanPanel />);
+  expect(container.querySelector("summary")).not.toHaveTextContent(notice);
+  state.agent.executionMode = "auto";
+  state.agent.plan = { ...plan(), status: "approved", approved_version: 3 };
+  rerender(<AgentPlanPanel />);
+  expect(container.querySelector("summary")).not.toHaveTextContent(notice);
+});
+
+it.each(["ask", "auto"])("asks for no approval once every step of a draft was confirmed and run (%s)", mode => {
+  state.agent.executionMode = mode;
+  state.agent.approveAndRunPlan = vi.fn();
+  const steps = plan().steps.map(step => ({ ...step, status: "done", completed_operation_ids: step.operation_ids }));
+  state.agent.plan = { ...plan(), steps };
+  const { container, rerender } = render(<AgentPlanPanel />);
+  const summary = container.querySelector("summary");
+  expect(summary).toHaveTextContent("completed · Execution: 2/2 completed steps");
+  expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+  for (const open of [{ steps: [steps[0], plan().steps[1]] }, { steps: [{ ...steps[0], completed_operation_ids: [] }, steps[1]] },
+    { steps, status: "needs_approval" }]) {
+    state.agent.plan = { ...plan(), ...open };
+    rerender(<AgentPlanPanel />);
+    expect(summary).toHaveTextContent("Approve plan v3");
+  }
 });
 
 it("reviews both causal outcomes and revises their contract without starting a model", async () => {

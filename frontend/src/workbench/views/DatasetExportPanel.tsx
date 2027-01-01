@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   artifactDownloadUrl,
@@ -10,8 +10,11 @@ import {
   type DatasetExportPreview,
   type DatasetExportResult,
 } from "../../api";
+import { columnValue } from "../../exactIntegers";
 import { fetchDatasetVariables, listDatasets, type DatasetNode } from "../../dataView/dataViewApi";
 import { ToolSheet } from "../../dataView/ToolSheet";
+import { namedAsInGraph } from "../../lineage/runRail/runFormat";
+import { useForest } from "../ForestContext";
 
 const FORMATS: { format: DatasetExportFormat; label: string }[] = [
   { format: "dta", label: "Stata (.dta)" },
@@ -34,11 +37,6 @@ const FILTER_OPS = [
 
 type FilterDraft = { column: string; op: string; value: string };
 
-function filterValue(text: string): unknown {
-  const number = Number(text);
-  return text.trim() !== "" && Number.isFinite(number) ? number : text;
-}
-
 /** Export a dataset the way the user chooses -- variables, rows, format,
  * labels, missing codes, file name -- and show what the file will hold first. */
 export function DatasetExportPanel({
@@ -52,9 +50,12 @@ export function DatasetExportPanel({
   nodeId?: string;
   onClose?: () => void;
 }) {
+  const forest = useForest()?.forest;
   const [datasets, setDatasets] = useState<DatasetNode[]>([]);
   const [nodeId, setNodeId] = useState<string>(fixedNodeId ?? "stage:raw");
   const [variables, setVariables] = useState<string[]>([]);
+  const [types, setTypes] = useState<Map<string, string>>(new Map());
+  const revision = useRef(0);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [format, setFormat] = useState<DatasetExportFormat>("dta");
   const [dtaVersion, setDtaVersion] = useState<13 | 14 | 15>(14);
@@ -79,10 +80,14 @@ export function DatasetExportPanel({
   useEffect(() => {
     if (!projectRoot) return;
     let cancelled = false;
+    setVariables([]);
+    setChosen(new Set());
+    setFilters([]);
     fetchDatasetVariables(projectRoot, runId, nodeId)
       .then((loaded) => {
         if (cancelled) return;
         const names = loaded.variables.map((variable) => variable.name);
+        setTypes(new Map(loaded.variables.map((v) => [v.name, v.type])));
         setVariables(names);
         setChosen(new Set(names));
       })
@@ -96,17 +101,24 @@ export function DatasetExportPanel({
     };
   }, [projectRoot, runId, nodeId]);
 
+  useEffect(() => {
+    revision.current += 1;
+    setPreview(null);
+    setResult(null);
+    setError(null);
+  }, [chosen, dtaVersion, filename, filters, format, missingCodes, nodeId, projectRoot, runId, valueLabels]);
+
   function options(): DatasetExportOptions {
+    if (filters.some((item) => !types.has(item.column))) throw new Error("Choose a variable for each row condition.");
     const columns = variables.filter((name) => chosen.has(name));
     return {
       format,
       columns: columns.length === variables.length ? null : columns,
       filters: filters
-        .filter((item) => item.column)
         .map<DatasetExportFilter>((item) =>
           item.op === "is_missing" || item.op === "not_missing"
             ? { column: item.column, op: item.op }
-            : { column: item.column, op: item.op, value: filterValue(item.value) },
+            : { column: item.column, op: item.op, value: columnValue(item.value, item.column, types.get(item.column)!) },
         ),
       dta_version: format === "dta" ? dtaVersion : undefined,
       value_labels: valueLabels,
@@ -116,12 +128,15 @@ export function DatasetExportPanel({
   }
 
   async function runPreview() {
+    const current = revision.current;
     setBusy("preview");
     setError(null);
     setResult(null);
     try {
-      setPreview(await previewDatasetExport(projectRoot, runId, nodeId, options()));
+      const value = await previewDatasetExport(projectRoot, runId, nodeId, options());
+      if (current === revision.current) setPreview(value);
     } catch (caught) {
+      if (current !== revision.current) return;
       setPreview(null);
       setError(caught instanceof Error ? caught.message : "Preview failed");
     } finally {
@@ -130,11 +145,12 @@ export function DatasetExportPanel({
   }
 
   async function runExport() {
+    const current = revision.current;
     setBusy("export");
     setError(null);
     try {
       const exported = await exportDataset(projectRoot, runId, nodeId, options());
-      setResult(exported);
+      if (current === revision.current) setResult(exported);
       const link = document.createElement("a");
       link.href = artifactDownloadUrl(projectRoot, runId, exported.artifact_id);
       link.download = exported.filename;
@@ -168,7 +184,7 @@ export function DatasetExportPanel({
           <label className="dv-field">
             Dataset
             <select aria-label="Dataset to export" value={nodeId} onChange={(event) => setNodeId(event.target.value)}>
-              {(datasets.length ? datasets : [{ node_id: "stage:raw", label: "Raw input data" }, { node_id: "stage:cleaned", label: "Cleaned data" }]).map((node) => (
+              {namedAsInGraph<Pick<DatasetNode, "node_id" | "label">>(datasets.length ? datasets : [{ node_id: "stage:raw", label: "Raw input data" }, { node_id: "stage:cleaned", label: "Cleaned data" }], runId, forest).map((node) => (
                 <option key={node.node_id} value={node.node_id}>{node.label}</option>
               ))}
             </select>
@@ -274,6 +290,7 @@ export function DatasetExportPanel({
             </ul>
           )}
           {!result && preview && preview.sample.length > 0 && (
+            <div className="dv-mini-scroll" tabIndex={0} aria-label="Preview rows">
             <table data-testid="dataset-export-sample" className="dv-mini-table">
               <thead>
                 <tr>{preview.column_names.map((name) => <th key={name} scope="col">{name}</th>)}</tr>
@@ -288,6 +305,7 @@ export function DatasetExportPanel({
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
       )}

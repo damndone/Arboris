@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...contracts.model.presentation import reported_label
 from ..context import ModelingContext, RunEnv
 
 
@@ -154,7 +155,8 @@ class RecordingStage:
                 display_label=f"{var} (cleaned)",
                 parent_stage_id="stage:cleaned",
                 decision_points=_dps_for_var,
-                summary=_variable_summary(_cat_dp, _coer_dp),
+                summary=("Date, counted in days" if var in (ctx.artifacts.get("_date_predictors") or ())
+                         else _variable_summary(_cat_dp, _coer_dp)),
                 stage=Stage.TRANSFORM,
             )
 
@@ -173,10 +175,11 @@ class RecordingStage:
             primary_result = model_results[0][1]
             primary_result_payload = _model_result_payload(primary_result)
             primary_model_type = primary_result_payload.get("model_type", "ols")
+            primary_label = reported_label(primary_result_payload) or primary_model_type
             _dps_for_model = tuple(dp for dp in (_model_type_dp, _robust_se_dp) if dp is not None)
             _recorder.record_model(
                 node_id=f"model:{primary_model_id}",
-                display_label=f"{primary_model_type} (primary)",
+                display_label=f"{primary_label} (primary)",
                 payload_ref=_primary_payload_ref(primary_model_id, primary_result),
                 decision_points=_dps_for_model,
                 summary=_model_summary(
@@ -185,7 +188,7 @@ class RecordingStage:
                     robust_se_dp=_robust_se_dp,
                     exposure_col=exposure_col,
                     fallback_n=len(cleaned),
-                ) or f"{primary_model_type} (n={len(cleaned)})",
+                ) or f"{primary_label} (n={len(cleaned)})",
                 stage=Stage.MODEL,
             )
             primary_parent_node_id = ctx.artifacts.get(

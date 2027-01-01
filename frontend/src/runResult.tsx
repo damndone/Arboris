@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {EngineProvenanceNotice} from "./runResult/EngineProvenanceNotice";
+import {EngineProvenanceNotice, MethodNotices} from "./runResult/EngineProvenanceNotice";
+import { isBlockingIssue } from "./workspace/runOverview";
 import {
   ApiError,
   artifactDownloadUrl,
@@ -313,7 +314,7 @@ function RunResult({ projectRoot, runId, onError, onFailureAction }: Props) {
   const issues: IssueRecord[] = hasPreview
     ? (detail.errors?.issues ?? [])
     : normalizeIssues(detail);
-  const problemIssues = issues.filter((issue) => issue.severity === "BLOCKER");
+  const problemIssues = issues.filter(isBlockingIssue);
   // V1.5.4.1: surface a structured FailureCard for explicit model-fit
   // failures. Evidence is serialized under `evidence` (GuardrailIssue.to_dict),
   // NOT `details` — same key the slice-2d invariant test locks.
@@ -370,6 +371,7 @@ function RunResult({ projectRoot, runId, onError, onFailureAction }: Props) {
       <PredictionResultCard result={predictionResult} />
       <PredictionResearchEvidenceCard evidence={detail?.prediction_evidence} />
       <IVDiagnosticsCard diagnostics={ivDiagnostics} />
+      <MethodNotices models={detail.model_results ?? []}/>
       {detail.model_results?.map(model => <EngineProvenanceNotice key={`engine:${model.model_id}`} modelId={model.model_id} value={model.engine_provenance}/>)}
       <DIDDiagnosticsCard diagnostics={didDiagnostics} />
       <CSDiagnosticsCard diagnostics={csDiagnostics} />

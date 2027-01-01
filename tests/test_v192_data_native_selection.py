@@ -362,7 +362,12 @@ def test_n102_unsorted_path_order_and_absorbing_validation(reference, monkeypatc
         normalize_did_input(frame, mode="status", entity="id", time="t", y="y", status="d")
 
 
-def test_n103_switch_back_excludes_prior_switchers_at_later_control_cutoffs():
+@pytest.mark.parametrize("policy", [5, 6])
+def test_n103_switch_back_excludes_prior_switchers_at_later_control_cutoffs(policy, monkeypatch):
+    from workbench.contracts.model import result_versions
+
+    if policy == 5:
+        monkeypatch.setattr(result_versions, "CURRENT_FIT_POLICY", 5)
     from workbench.engine.dcdh_estimator import dcdh_influence, estimate_dcdh_dynamic
 
     frame = pd.DataFrame({
@@ -375,7 +380,10 @@ def test_n103_switch_back_excludes_prior_switchers_at_later_control_cutoffs():
     result = estimate_dcdh_dynamic(path)
     assert result["effect_estimate"] == [3., 5., 5.]
     risk = {r["ell"]: (r["n_switchers"], r["n_controls"]) for r in result["risk_set_by_ell"]}
-    assert risk == {-2: (1, 2), 0: (1, 1), 1: (1, 1), 2: (1, 1)}
+    if policy == 5:
+        assert risk == {-2: (1, 2), 0: (1, 1), 1: (1, 1), 2: (1, 1)}
+    else:
+        assert risk == {-2: (1, 1), 0: (1, 1), 1: (1, 1), 2: (1, 1)}
     assert all(isinstance(col, np.ndarray) for col in result["_internals"]["if_columns"])
     scores, _, total = dcdh_influence(result)
     assert total == 3 and scores.shape == (3, 4) and scores.flags.f_contiguous

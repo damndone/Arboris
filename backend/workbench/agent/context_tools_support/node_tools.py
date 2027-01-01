@@ -19,7 +19,7 @@ from ...diagnostic_preview import build_diagnostic_summary_preview, read_diagnos
 from ...domain import UNPUBLISHED_RUN_STATUSES
 from ...diagnostic_preview.artifact_manifest import build_artifact_manifest
 from ...graph_store import GraphStore, node_to_json
-from ...lineage.node_index import indexed_node_hash, read_node_index
+from ...lineage.node_index import named_nodes, read_node_index, runs_recording
 from ...lineage.node_write_validation import build_rerun_operation_snapshot
 from ...lineage.op_contract import RerunCatalog, resolve_operation_contract
 from ...estimation_engine import engine_provenance
@@ -62,14 +62,25 @@ def _cleaning_evidence(root):
     if not artifact or artifact.artifact_type != "metadata" or not artifact.payload:
         return {}
     actions = artifact.payload.get("actions")
-    if isinstance(actions, list):
-        for action in actions:
-            if isinstance(action, dict) and action.get("action") == "duplicate_rows_found":
-                rows = action.get("rows")
-                if action.get("kept") is True and type(rows) is int and rows > 0:
-                    return {"cleaning": {"exact_repeats_kept": rows, "source": artifact.artifact_id,
-                            "scope": "At cleaning, before later filters. Verify observational units before deduplication."}}
-    return {}
+    if not isinstance(actions, list):
+        return {}
+    records = [action for action in actions if isinstance(action, dict)]
+    evidence = {}
+    for action in records:
+        rows = action.get("rows")
+        if (action.get("action") == "duplicate_rows_found" and action.get("kept") is True
+                and type(rows) is int and rows > 0):
+            evidence = {"exact_repeats_kept": rows,
+                        "scope": "At cleaning, before later filters. Verify observational units before deduplication."}
+    kept, omitted = head([{"column": action["column"], "reason": action["reason"], "rows": action.get("rows")}
+                          for action in records if action.get("action") == "keep_text"], 12)
+    if kept:
+        evidence["columns_kept_as_text"] = kept
+        evidence["text_note"] = ("codes: digits that a number would change; other_values: rows holding text that is not "
+                                 "a number; chosen: the user made it text.")
+    if omitted:
+        evidence["columns_kept_as_text_omitted"] = omitted
+    return {"cleaning": {**evidence, "source": artifact.artifact_id}} if evidence else {}
 
 
 def _runs_named_by(record: Any) -> set[str]:
@@ -100,19 +111,15 @@ def only_node_of_kind(requested: str, valid_ids: list[str]) -> str:
 
 
 
-_NODE_HASH_RE = re.compile(r"[0-9a-f]{64}")
+def recorded_as_node_hash(runs_root, given) -> str:
+    """What a value given as a run id really is, when a run recorded it as a node hash."""
+    owners = runs_recording(runs_root, given) if given else {}
+    if not owners:
+        return ""
+    choices = listed((f"run_id {run} with node_id {listed(nodes, 4, separator=' or ')}" for run, nodes in owners.items()), 4,
+                     separator="; ")
+    return f" {given} is the content hash of a node, not a run. It is recorded in: {choices}."
 
-
-def _node_named_by_hash(run_root, node_hash):
-    """The one node of a run whose indexed hash is ``node_hash``; None when it is not a hash or names no single node."""
-    if not _NODE_HASH_RE.fullmatch(node_hash):
-        return None
-    try:
-        index = read_node_index(run_root)
-    except (OSError, ValueError):
-        return None
-    named = [node for node, entry in index.items() if isinstance(entry, dict) and entry.get("node_hash") == node_hash]
-    return named[0] if len(named) == 1 else None
 
 class NodeToolsMixin:
     def __init__(self, project_root: Path | str) -> None:
@@ -126,18 +133,32 @@ class NodeToolsMixin:
         so validation still refuses it and lists the run's node ids.
         """
         raw = str(arguments.get("node_id") or arguments.get("op_node_id") or "")
-        node_hash, separator, node_id = raw.partition("::")
-        owner = self._tool_run_id(arguments)
-        if not _PROJECT_RUN_ID_RE.fullmatch(owner):
-            return raw
-        if not separator:
-            return _node_named_by_hash(self.project_root / "runs" / owner, raw) or raw
+        named = self._named_nodes(self._tool_run_id(arguments), raw)
+        return named[0] if len(named) == 1 else raw
+
+    def _named_nodes(self, run_id: str, name: str) -> list[str]:
+        if not _PROJECT_RUN_ID_RE.fullmatch(run_id):
+            return []
         try:
-            if indexed_node_hash(read_node_index(self.project_root / "runs" / owner), node_id) == node_hash:
-                return node_id
-        except ValueError:
-            pass
-        return raw
+            return named_nodes(read_node_index(self.project_root / "runs" / run_id), name)
+        except (OSError, ValueError):
+            return []
+
+    def _read_target(self, chain_id: str, session_id: str, arguments: Mapping[str, Any]) -> tuple[str, str, str]:
+        """The run, node and head a read uses.
+
+        A lineage key names a node by its content hash. When the hash is given as the run and this conversation's
+        head recorded exactly that hash for exactly that node, the head is the run meant.
+        """
+        owner, head = self._tool_run_id(arguments), self._tool_read_head(chain_id, session_id, arguments)
+        node = str(arguments.get("node_id") or arguments.get("op_node_id") or "")
+        if owner != head and node and not (self.project_root / "runs" / owner).is_dir() \
+                and self._named_nodes(head, f"{owner}::{node}") == [node]:
+            from ..tools import tool_note
+
+            tool_note(f"run_id {owner} is the content hash of {node} in run {head}, not a run; run {head} was read.")
+            arguments, owner = {**arguments, "run_id": head}, head
+        return owner, self._tool_node_id(arguments), head
 
     @staticmethod
     def _tool_run_id(arguments: Mapping[str, Any]) -> str:
@@ -672,7 +693,7 @@ class NodeToolsMixin:
             raise ToolVisibleError(
                 f"{prefix.upper()}: {message}. Valid node IDs for run "
                 f"{owner_run_id}: {targets}. Use one of them exactly as node_id."
-                f"{only_node_of_kind(op_node_id, valid_ids)}"
+                f"{only_node_of_kind(op_node_id, valid_ids)}{'' if valid_ids else recorded_as_node_hash(runs_root, owner_run_id)}"
             ) from exc
         manifest = _read_manifest(runs_root / owner_run_id)
         return canonical.model_dump(), node_to_json(node), manifest

@@ -60,7 +60,7 @@ def test_ols_context_creates_prepopulated_draft_without_running_model(tmp_path: 
         "model_type": "ols",
         "y": "outcome",
         "x": ["predictor"],
-        "covariance": "robust",
+        "covariance": "hc3",
     }
     assert body["draft"]["exploration_context"] == {
         "source_run_id": run_id,
@@ -72,7 +72,7 @@ def test_ols_context_creates_prepopulated_draft_without_running_model(tmp_path: 
         "spec": spec,
         "outcome_column": "outcome",
         "predictor_columns": ["predictor"],
-        "covariance": "robust",
+        "covariance": "hc3",
         "analysis_row_count": 2,
         "filtered_artifact_id": body["draft"]["exploration_context"]["filtered_artifact_id"],
         "filtered_artifact_path": body["draft"]["exploration_context"]["filtered_artifact_path"],
@@ -138,11 +138,11 @@ def test_ols_context_carries_an_explicit_covariance_into_the_draft(tmp_path: Pat
     assert result["body"]["draft"]["exploration_context"]["covariance"] == "unadjusted"
 
 
-def test_ols_context_defaults_to_the_declared_robust_covariance(tmp_path: Path) -> None:
+def test_ols_context_defaults_to_the_declared_covariance(tmp_path: Path) -> None:
     result = _ols_context_covariance(tmp_path, None)
 
     assert result["status"] == 200, result["body"]
-    assert result["body"]["draft"]["graph"]["nodes"][-1]["params"]["covariance"] == "robust"
+    assert result["body"]["draft"]["graph"]["nodes"][-1]["params"]["covariance"] == "hc3"
 
 
 def test_ols_context_rejects_a_covariance_the_materialized_input_cannot_support(

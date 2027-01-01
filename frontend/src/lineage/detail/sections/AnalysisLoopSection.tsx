@@ -7,6 +7,7 @@ import {
 } from "../../api/analysisLoop";
 import { useProjectRootOptional } from "../../../workbench/ProjectRootContext";
 import { useForest } from "../../../workbench/ForestContext";
+import { useAgentEnabled } from "../../../workbench/featureFlags";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -69,6 +70,7 @@ function PacketStatus({ packet }: { packet: AnalysisLoopPacketBundle }) {
 }
 
 export function AnalysisLoopSection({ node }: { node: GraphViewNode }) {
+  const agentEnabled = useAgentEnabled();
   const projectRoot = useProjectRootOptional();
   const forest = useForest();
   const runId = runIdForNode(node, forest?.activeRunId);
@@ -77,6 +79,7 @@ export function AnalysisLoopSection({ node }: { node: GraphViewNode }) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!agentEnabled) return;
     let cancelled = false;
     if (!projectRoot || !runId) {
       setData(null);
@@ -99,8 +102,9 @@ export function AnalysisLoopSection({ node }: { node: GraphViewNode }) {
         setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [projectRoot, runId]);
+  }, [agentEnabled, projectRoot, runId]);
 
+  if (!agentEnabled) return null;
   if (loading) {
     return (
       <section aria-label="Agent analysis loop" data-testid="analysis-loop-loading" style={{ marginTop: 18 }}>

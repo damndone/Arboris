@@ -294,10 +294,12 @@ class OrchestrationTools:
         if not re.search(name, self._latest_user_text(session_id)):
             from ..refusals import refuse
 
+            other = f"ask the person to select {run_id} or write its id in a message"
             raise refuse(ToolVisibleError,
-                f"ACTIVE_RUN_REQUIRED: current run is {active or 'not selected'}. "
-                f"Select {run_id} or explicitly name that run in your request before changing it.",
-                decide="Keep the active run or ask the user to select or explicitly name the other run.")
+                f"ACTIVE_RUN_REQUIRED: the person has {f'run {active}' if active else 'no run'} selected. {run_id} can be "
+                "changed only after the person selects it or writes its id in a message; a tool call cannot do either.",
+                decide=(f"If {active} holds the data this step needs, send the step again with run_id {active}. "
+                        f"If only {run_id} holds it, do not substitute: {other}.") if active else f"Stop here and {other}.")
 
     def tool_registry(self, chain_id: str) -> ToolRegistry:
         """Return the allowlisted Workbench tools scoped to one chain."""
@@ -371,8 +373,8 @@ class OrchestrationTools:
             revalidate_option=partial(self._revalidate_notebook_option, session_id, chain_id),
             inspect_analysis_completion=partial(self._inspect_completion, session_id),
             normalize_target=lambda arguments: self._run_target_recorded(self._without_completed_dependencies(
-                normalize_operation_target(self.operation_registry,
-                    plan_binding.normalize_legacy_selector(self.repository, session_id, with_step_lines(arguments))),
+                self._run_node_target(normalize_operation_target(self.operation_registry,
+                    plan_binding.normalize_legacy_selector(self.repository, session_id, with_step_lines(arguments)))),
                 session_id=session_id, chain_id=chain_id)),
         )
 
@@ -618,6 +620,25 @@ class OrchestrationTools:
                      "Choose target from choices.",
                      field="target", choices=[{"run_id": head, "node_ref": node} for node in datasets])
 
+    def _run_node_target(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """A target named by its lineage key ``<node hash>::<node id>`` is that run's node, as reads take it.
+
+        Only when the run recorded that hash for that node; a key of another run is left to be refused.
+        """
+        from ..lineage.node_index import named_nodes, read_node_index
+
+        target, root = arguments.get("target"), self.data_operation_project_root
+        if root is None or not isinstance(target, dict):
+            return arguments
+        run, name = target.get("run_id"), target.get("node_ref")
+        if not isinstance(run, str) or not run or Path(run).name != run or not isinstance(name, str) or "::" not in name:
+            return arguments
+        try:
+            named = named_nodes(read_node_index(Path(root) / "runs" / run), name)
+        except (OSError, ValueError):
+            return arguments
+        return {**arguments, "target": {**target, "node_ref": named[0]}} if len(named) == 1 else arguments
+
     def _run_target_recorded(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """An operation on a whole run (variable metadata) is recorded from the run's record node.
 
@@ -651,7 +672,7 @@ class OrchestrationTools:
         """Add what this session's record shows about a refused workflow: the proposal an earlier step is in."""
 
         from .validation_followups import (REPORT_OUTSIDE_WORKFLOW, earlier_column_note, earlier_step_note,
-                                           only_report_steps, unknown_step_ids)
+                                           labelled_column_note, only_report_steps, unknown_step_ids)
 
         if ((REPORT_OUTSIDE_WORKFLOW in message or unknown_step_ids(message)) and only_report_steps(arguments)
                 and (note := self._report_request_note(session_id, metadata or {})) is not None):
@@ -660,8 +681,9 @@ class OrchestrationTools:
             return earlier_step_note(message, self.proposal_store.latest_revisions_for_session(session_id),
                                      self.proposal_store.latest_status)
         if "references missing column(s)" in message:
-            return earlier_column_note(message, self.proposal_store.latest_revisions_for_session(session_id),
-                                       self.proposal_store.latest_status)
+            return (labelled_column_note(message, self.data_operation_project_root, arguments.get("target"))
+                    or earlier_column_note(message, self.proposal_store.latest_revisions_for_session(session_id),
+                                           self.proposal_store.latest_status))
         return None
 
     def _report_request_note(self, session_id: str, metadata: dict[str, Any]) -> str | None:
@@ -744,7 +766,8 @@ class OrchestrationTools:
                     "guidance": f"Blocked. Do not run this revision. {repair} {blocked['message']}"}
         pending = sorted({item["code"] for item in check["checks"] if item["status"] == "deferred"})
         guidance = (f"Run the prepared step with run_operation arguments {json.dumps(binding)} "
-                    "and no other field, under normal permissions." if step else
+                    "and no other field, under normal permissions. A card asks the person when it needs their "
+                    "confirmation, so send it instead of asking for a typed reply, unless they asked only for a plan." if step else
                     "Prepared only. A proposal_id is not a plan_step_id. For review send the typed request "
                     "without prepare_only. Deferred checks still apply.")
         from ..services.operation_presentation import reviewed_effects

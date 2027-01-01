@@ -278,7 +278,7 @@ export function MemorySettingsPanel({ projectRoot }: { projectRoot: string }) {
     onClick: () => void,
   ) => (
     <div style={controlStyle}>
-      <span><strong>{label}</strong><br /><small>{enabled ? "On" : "Off"} · Hints only · No automatic execution</small></span>
+      <strong>{label}</strong>
       <button
         type="button"
         role="switch"
@@ -287,7 +287,7 @@ export function MemorySettingsPanel({ projectRoot }: { projectRoot: string }) {
         aria-disabled={busy}
         disabled={busy}
         onClick={onClick}
-        title={`${enabled ? "On" : "Off"} · ${label}. Hints only; no automatic execution.`}
+        title={`${enabled ? "On" : "Off"} · ${label}`}
         style={switchTrackStyle(enabled, busy)}
       >
         <span aria-hidden="true" style={switchThumbStyle(enabled)} />
@@ -322,8 +322,8 @@ export function MemorySettingsPanel({ projectRoot }: { projectRoot: string }) {
 
   return (
     <section data-testid="memory-settings-panel" aria-label="Memory settings" style={{ maxWidth: 760 }}>
-      <h2 style={{ margin: "0 0 6px" }}>Memory</h2>
-      <p style={{ marginTop: 0, color: "var(--label-secondary)" }}>Memory is off by default. A project never inherits global memory unless you explicitly enable it here.</p>
+      <h2 className="ws-visually-hidden">Memory</h2>
+      <p style={{ marginTop: 0, color: "var(--label-secondary)" }}>Off by default. Memory only offers hints: it never runs an analysis or changes a draft.</p>
       {error ? <div role="alert">{error}</div> : null}
       {renderToggle("Global library", globalSettings.library_enabled, () => void beginSetting(
         globalSettings.library_enabled ? "disable_global_library" : "enable_global_library",
@@ -364,9 +364,6 @@ export function MemorySettingsPanel({ projectRoot }: { projectRoot: string }) {
       ))}
       <section aria-label="Pending memory candidate review" style={{ marginTop: 20 }}>
         <h3 style={{ margin: "0 0 6px" }}>Pending review</h3>
-        <p style={{ marginTop: 0, color: "var(--label-secondary)" }}>
-          Approving a candidate only adds a reviewed memory entry. It never runs analysis or changes a Draft.
-        </p>
         {candidateError && candidatesProjectRoot === projectRoot ? <p role="status">{candidateError}</p> : (
           <DomainMemoryReviewQueue
             candidates={candidatesProjectRoot === projectRoot ? candidates : []}

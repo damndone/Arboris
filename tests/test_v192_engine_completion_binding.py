@@ -18,6 +18,22 @@ from workbench.services.iv_ar import compute_ar
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(params=[5,6])
+def fallback_packet(request, monkeypatch):
+    from scipy import stats
+    from workbench.contracts.model import result_versions
+
+    monkeypatch.setattr(result_versions, "CURRENT_FIT_POLICY", request.param)
+    def reference(legacy, groups=None):
+        if request.param == 5:
+            return legacy
+        dist = stats.t(groups-1) if groups else stats.norm
+        terms = {term: {**row, "p_value": 2*dist.sf(abs(row["estimate"]/row["std_error"]))}
+                 for term,row in legacy["coefficients"].items()}
+        return {**legacy, "coefficients": terms, "fit_policy_version": 6}
+    return reference
+
+
 @pytest.mark.parametrize(("family", "source", "options"), [
     ("survival_cox", "v186_families/families.csv", {
         "y": "duration", "x": ["x1", "grp"], "model_options": {"event_column": "event"},
@@ -33,7 +49,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
         "y": "y", "x": ["x1"], "iv_endog": ["xe"], "iv_instruments": ["z"],
     }),
 ])
-def test_native_completion_binds_full_versioned_and_legacy_packets(tmp_path, family, source, options):
+def test_native_completion_binds_full_versioned_and_legacy_packets(tmp_path, family, source, options, fallback_packet):
     project = create_project(tmp_path, family).root
     model_id = family + "_1"
 
@@ -55,6 +71,9 @@ def test_native_completion_binds_full_versioned_and_legacy_packets(tmp_path, fam
     root, path, current, companion, ref = fit({})
     assert current[VERSIONS_KEY] == read_json(root / "run_inputs.json")[VERSIONS_KEY][model_id]
     if current[VERSIONS_KEY]["numerical_engine_version"] == "v1":
+        import pandas as pd
+        groups = pd.read_csv(FIXTURES/source)[options["entity_col"]].nunique() if "entity_col" in options else None
+        legacy = fallback_packet(legacy, groups)
         assert {key: value for key, value in current.items() if key != VERSIONS_KEY} == legacy
 
     current[VERSIONS_KEY]["inference_policy_version"] = "changed"

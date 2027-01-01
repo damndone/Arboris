@@ -1,9 +1,17 @@
 //! Registered-column validity bitmaps, little-endian within each byte.
+mod aggregates;
 mod duplicates;
+mod filters;
 mod frequencies;
+mod joins;
 mod network;
+mod numeric_csv;
+mod ordering;
 mod replicates;
+mod row_groups;
 mod score_ranks;
+mod shifts;
+mod table;
 
 use std::slice;
 

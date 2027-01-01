@@ -28,7 +28,7 @@ SourceArtifact = Annotated[str | None, typer.Option("--artifact", help="Required
 LocalFile = Annotated[Path | None, typer.Option("--file", help="Store a local dataset in this project for review.")]
 Upload = Annotated[str | None, typer.Option("--upload", help="SHA256 of an upload in this project.")]
 UploadName = Annotated[str | None, typer.Option("--filename", help="Original filename for --upload.")]
-Sheet = Annotated[str | None, typer.Option("--sheet", help="Workbook sheet for a file.")]
+Sheet = Annotated[str | None, typer.Option("--sheet", help="Workbook sheet or SQLite table for a file.")]
 
 
 def _exit_with_operation_error(result: dict[str, Any]) -> None:

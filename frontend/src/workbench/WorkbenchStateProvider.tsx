@@ -33,6 +33,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MutableRefObject,
   type ReactNode,
 } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -225,12 +226,21 @@ export interface WorkbenchStateProviderProps {
   /** When supplied, an invalid `focus` URL param is silently dropped
    *  (plan §7 last row). Pass once GraphViewModel has resolved. */
   validNodeKeys?: ReadonlySet<string>;
+  /** Held by the owner while Settings replaces the workspace, so the details
+   *  panel comes back as it was left. */
+  documentPanelMemory?: MutableRefObject<DocumentPanelMemory | null>;
   children: ReactNode;
+}
+
+export interface DocumentPanelMemory {
+  activeTabId: string | null;
+  collapsed: boolean;
 }
 
 export function WorkbenchStateProvider({
   runId: _runId,
   validNodeKeys,
+  documentPanelMemory,
   children,
 }: WorkbenchStateProviderProps) {
   const [params, setParams] = useSearchParams();
@@ -285,8 +295,17 @@ export function WorkbenchStateProvider({
   );
   const [graphCleanupVersion, setGraphCleanupVersion] = useState(0);
   const [documentPanelCollapsed, setDocumentPanelCollapsed] = useState(
-    () => !params.get("active") || params.get("active") !== tabsSlice.activeTabId,
+    () => {
+      const left = documentPanelMemory?.current;
+      if (left && left.activeTabId === tabsSlice.activeTabId) return left.collapsed;
+      return !params.get("active") || params.get("active") !== tabsSlice.activeTabId;
+    },
   );
+  useEffect(() => {
+    if (documentPanelMemory) {
+      documentPanelMemory.current = { activeTabId: tabsSlice.activeTabId, collapsed: documentPanelCollapsed };
+    }
+  }, [documentPanelMemory, tabsSlice.activeTabId, documentPanelCollapsed]);
 
   // ── single-commit URL writer ──────────────────────────────────
   // Every dispatch builds a partial { tabs?, slice? } and commit
@@ -498,6 +517,8 @@ export function WorkbenchStateProvider({
           if (!urlRef.current.pinned) {
             slice = { ...slice, focusKey: restore.nodeKey };
           }
+        } else if (tabs.activeTabId === REPORT_REVIEW_TAB_ID) {
+          tabs = { ...tabs, activeTabId: null };
         }
       }
       commit({ tabs, slice });

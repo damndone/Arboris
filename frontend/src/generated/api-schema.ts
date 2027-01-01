@@ -1905,6 +1905,18 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	"/runs/{run_id}/datasets/missing-preview": {
+		parameters: EmptyParameters;
+		get?: never;
+		put?: never;
+		/** Preview Missing Endpoint */
+		post: operations["preview_missing_endpoint_runs__run_id__datasets_missing_preview_post"];
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	"/runs/{run_id}/datasets/rows": {
 		parameters: EmptyParameters;
 		/** Dataset Rows Endpoint */
@@ -2296,7 +2308,7 @@ export interface paths {
 		 * Preview Upload
 		 * @description Preview the first rows of an upload as the run will import them.
 		 *
-		 *     CSV and Excel are read by the import's own reader in a child process the
+		 *     CSV, Excel, Parquet and SQLite are read by the import's own reader in a child process the
 		 *     server stops after a time limit; SPSS/Stata also return their labels. The
 		 *     total row count is the whole file's.
 		 */
@@ -2823,12 +2835,14 @@ export interface components {
 			saved_report?: components["schemas"]["AgentSavedReport"];
 			/** Stop Reason */
 			stop_reason: string | null;
+			/** Undone Operations */
+			undone_operations?: components["schemas"]["AgentUndoneOperation"][];
 			verification?: components["schemas"]["AgentVerification"];
 			/**
 			 * Withdrawn By
 			 * @enum {string}
 			 */
-			withdrawn_by?: "number_check" | "method_check" | "convention_check" | "convention_field_check" | "period_check" | "causal_choice_check" | "proportion_check" | "option_check";
+			withdrawn_by?: "number_check" | "method_check" | "convention_check" | "convention_field_check" | "period_check" | "causal_choice_check" | "proportion_check" | "option_check" | "plan_check" | "delivery_check" | "review";
 		};
 		/** AgentMessageQueued */
 		AgentMessageQueued: {
@@ -3132,6 +3146,11 @@ export interface components {
 		AgentSavedReport: {
 			/** Artifact Id */
 			artifact_id: string;
+			/**
+			 * Interim
+			 * @constant
+			 */
+			interim?: true;
 			/** Run Id */
 			run_id: string;
 			/** Sha256 */
@@ -3314,6 +3333,21 @@ export interface components {
 		AgentTurnStateResponse: {
 			/** Turns */
 			turns: components["schemas"]["AgentTurnRecord"][];
+		};
+		/**
+		 * AgentUndoneOperation
+		 * @description Something this reply's receipts say did not happen, kept apart from the reply text.
+		 */
+		AgentUndoneOperation: {
+			/** Reason */
+			reason: string;
+			/**
+			 * State
+			 * @enum {string}
+			 */
+			state: "prepared" | "not_saved" | "partial" | "refused" | "not_computed" | "failed";
+			/** Title */
+			title: string;
 		};
 		/**
 		 * AgentVerification
@@ -3811,6 +3845,11 @@ export interface components {
 			/** File */
 			file: string;
 			/**
+			 * Labels
+			 * @default
+			 */
+			labels?: string;
+			/**
 			 * Missing Value Policy
 			 * @default block
 			 */
@@ -3943,7 +3982,7 @@ export interface components {
 			by_group?: string;
 			/**
 			 * Covariance
-			 * @description Covariance estimator: robust | clustered | unadjusted. Default: robust.
+			 * @description Covariance estimator: hc3 | robust (HC1) | clustered | unadjusted | hac. Default: hc3 for a new OLS analysis, the family's own default otherwise.
 			 * @default
 			 */
 			covariance?: string;
@@ -4148,7 +4187,7 @@ export interface components {
 			sampling_weight?: string;
 			/**
 			 * Sheet Name
-			 * @description Excel sheet to read.
+			 * @description Excel sheet or SQLite table to read.
 			 * @default
 			 */
 			sheet_name?: string;
@@ -4258,6 +4297,28 @@ export interface components {
 			id: string;
 			/** Label */
 			label: string;
+		};
+		/** CalculationAlternative */
+		CalculationAlternative: {
+			/** Operation Id */
+			operation_id: string;
+			/** Title */
+			title: string;
+		};
+		/**
+		 * CalculationOutcome
+		 * @description What a step's calculation came to, apart from whether the step ran.
+		 */
+		CalculationOutcome: {
+			/** Alternatives */
+			alternatives?: components["schemas"]["CalculationAlternative"][];
+			/** Reason */
+			reason?: string;
+			/**
+			 * State
+			 * @enum {string}
+			 */
+			state: "computed" | "partial" | "not_applicable" | "refused" | "failed" | "blocked" | "cancelled" | "pending";
 		};
 		/** CandidateBody */
 		CandidateBody: {
@@ -5148,10 +5209,10 @@ export interface components {
 		DataModelRunRequest: {
 			/**
 			 * Covariance
-			 * @default robust
+			 * @default
 			 * @enum {string}
 			 */
-			covariance?: "" | "unadjusted" | "robust" | "clustered";
+			covariance?: "" | "hc3" | "unadjusted" | "robust" | "clustered";
 			/**
 			 * Entity Col
 			 * @default
@@ -5337,6 +5398,10 @@ export interface components {
 			artifact_id: string;
 			/** Columns */
 			columns: string[];
+			/** Declared Missing */
+			declared_missing?: {
+				[key: string]: number[];
+			};
 			/** Node Id */
 			node_id: string;
 			/** Offset */
@@ -5385,7 +5450,7 @@ export interface components {
 			/** Max */
 			max?: number | null;
 			/** Mean */
-			mean?: number | null;
+			mean?: number | string | null;
 			/** Measurement Level */
 			measurement_level: string | null;
 			/** Min */
@@ -5632,7 +5697,7 @@ export interface components {
 			/** Recipe Path */
 			recipe_path: string;
 			/** Threshold */
-			threshold: number;
+			threshold: number | string;
 		};
 		/**
 		 * DiagnosticSummaryPreview
@@ -5911,10 +5976,16 @@ export interface components {
 			required?: boolean;
 			/** Role */
 			role?: string;
+			/** Satisfied By */
+			satisfied_by?: string[];
 			/** Schema */
 			schema?: {
 				[key: string]: unknown;
 			};
+			/** Server Projection */
+			server_projection?: boolean;
+			/** Server Projection Of */
+			server_projection_of?: string;
 			/** Value */
 			value?: unknown;
 		};
@@ -6332,6 +6403,8 @@ export interface components {
 			}[];
 			/** Filters */
 			filters: components["schemas"]["ExplorationFilter"][];
+			/** Numerical Version */
+			numerical_version?: number;
 			/**
 			 * Operation
 			 * @enum {string}
@@ -6341,6 +6414,8 @@ export interface components {
 			options: {
 				[key: string]: unknown;
 			};
+			/** Predicate Version */
+			predicate_version?: number;
 			/** Schema Version */
 			schema_version: string;
 			/** Selected Columns */
@@ -7008,6 +7083,8 @@ export interface components {
 			label: string;
 			/** P Value */
 			p_value: number | null;
+			/** Parameter Role */
+			parameter_role?: string;
 			saved_interval: components["schemas"]["GraphReportInterval"] | null;
 			/** Term */
 			term: string;
@@ -7208,6 +7285,19 @@ export interface components {
 			 * @constant
 			 */
 			scope: "launcher";
+			/** Usage */
+			usage: {
+				[key: string]: number;
+			} | null;
+			/** Usage By Call */
+			usage_by_call: ({
+				[key: string]: number;
+			} | null)[];
+			/**
+			 * Usage Status
+			 * @enum {string}
+			 */
+			usage_status: "reported" | "unavailable" | "invalid";
 		};
 		/** LauncherMessage */
 		LauncherMessage: {
@@ -7351,6 +7441,11 @@ export interface components {
 		};
 		/** LlmConfig */
 		LlmConfig: {
+			/**
+			 * Api Format
+			 * @enum {string}
+			 */
+			api_format: "openai-chat-completions" | "anthropic-messages";
 			/** Base Url */
 			base_url: string | null;
 			/** Configured */
@@ -7437,6 +7532,7 @@ export interface components {
 		};
 		/** ManualOperationResponse */
 		ManualOperationResponse: {
+			calculation?: components["schemas"]["CalculationOutcome"];
 			/** Confirmation Required */
 			confirmation_required: boolean;
 			/** Error */
@@ -7484,6 +7580,8 @@ export interface components {
 			figures: components["schemas"]["ManualReportFigure"][];
 			/** Limitations */
 			limitations: string[];
+			/** Method Notices */
+			method_notices?: components["schemas"]["ModelResult"][];
 			/** Run Id */
 			run_id: string;
 			/**
@@ -7591,6 +7689,7 @@ export interface components {
 		ManualStepStatus: {
 			/** Artifact Refs */
 			artifact_refs: components["schemas"]["ManualArtifactRef"][];
+			calculation?: components["schemas"]["CalculationOutcome"];
 			/** Display Name */
 			display_name?: string;
 			/** Error */
@@ -7884,6 +7983,13 @@ export interface components {
 			/** Status */
 			status: string;
 		};
+		/** MissingMatches */
+		MissingMatches: {
+			/** Count */
+			count: number;
+			/** Rows */
+			rows: number[];
+		};
 		/** MissingPlanStep */
 		MissingPlanStep: {
 			/** Expected Outputs */
@@ -7896,6 +8002,24 @@ export interface components {
 			step_id: string;
 			/** Title */
 			title: string;
+		};
+		/** MissingPreview */
+		MissingPreview: {
+			/** Matches */
+			matches: {
+				[key: string]: components["schemas"]["MissingMatches"];
+			};
+		};
+		/** MissingPreviewRequest */
+		MissingPreviewRequest: {
+			/** Codes */
+			codes: {
+				[key: string]: unknown[] | null;
+			};
+			/** Types */
+			types: {
+				[key: string]: string;
+			};
 		};
 		/** MissingRange */
 		MissingRange: {
@@ -7943,6 +8067,10 @@ export interface components {
 			model_type: string;
 			/** N Observations */
 			n_observations: number | null;
+			/** N Rows */
+			n_rows?: number;
+			/** N Units */
+			n_units?: number;
 			/** Primary Model Id */
 			primary_model_id: string;
 			/** Standard Error Type */
@@ -7979,6 +8107,8 @@ export interface components {
 			alpha_estimated?: boolean;
 			/** Alpha Fixed Value */
 			alpha_fixed_value?: number | null;
+			/** Always Treated Excluded */
+			always_treated_excluded?: number;
 			/** Ancillary Parameters */
 			ancillary_parameters?: components["schemas"]["AncillaryParameter"][];
 			/** Bic */
@@ -7995,6 +8125,10 @@ export interface components {
 			information_matrix?: string;
 			/** Llf */
 			llf?: number | null;
+			/** Method Notice */
+			method_notice?: string;
+			/** Method Version */
+			method_version?: number;
 			/** Model Id */
 			model_id: string;
 			/** Model Type */
@@ -8038,6 +8172,12 @@ export interface components {
 		};
 		/** ModelsDiscoveryRequest */
 		ModelsDiscoveryRequest: {
+			/**
+			 * Api Format
+			 * @default openai-chat-completions
+			 * @enum {string}
+			 */
+			api_format?: "openai-chat-completions" | "anthropic-messages";
 			/**
 			 * Api Key
 			 * Format: password
@@ -8381,6 +8521,15 @@ export interface components {
 			 */
 			status: "available" | "needs_target" | "needs_parameters" | "unavailable";
 		};
+		/** OperationCalculation */
+		OperationCalculation: {
+			/** State */
+			state: ("computed" | "partial" | "not_applicable" | "refused" | "failed" | "blocked" | "cancelled" | "pending") | null;
+			/** Steps */
+			steps: {
+				[key: string]: components["schemas"]["CalculationOutcome"];
+			};
+		};
 		/** OperationCapability */
 		OperationCapability: {
 			/** Confirmation Policy */
@@ -8429,6 +8578,8 @@ export interface components {
 			 * @constant
 			 */
 			catalog_version: "workbench.operations/v1";
+			/** Model Columns */
+			model_columns?: string[];
 			/** Operations */
 			operations: components["schemas"]["OperationCatalogEntry"][];
 			/** Total */
@@ -8541,6 +8692,7 @@ export interface components {
 			actor_type: string;
 			/** Agent Session Id */
 			agent_session_id: string;
+			calculation?: components["schemas"]["OperationCalculation"];
 			/** Chain Id */
 			chain_id: string;
 			/** Changes */
@@ -8926,6 +9078,23 @@ export interface components {
 			/** Cross Project Domain Memory Use */
 			cross_project_domain_memory_use?: boolean | null;
 		};
+		/** PartialReport */
+		PartialReport: {
+			/** Context Fingerprint */
+			context_fingerprint: string | null;
+			/**
+			 * Exportable
+			 * @constant
+			 */
+			exportable: false;
+			/**
+			 * Status
+			 * @constant
+			 */
+			status: "incomplete";
+			/** Text */
+			text: string;
+		};
 		/** PendingCandidate */
 		PendingCandidate: {
 			/** Candidate Id */
@@ -9094,6 +9263,19 @@ export interface components {
 		PipelineDraftValidateRequest: {
 			/** Execution Mode */
 			execution_mode?: ("rerun_child" | "new_run" | "genesis") | null;
+		};
+		/** PlanAskedResult */
+		PlanAskedResult: {
+			/**
+			 * Result
+			 * @enum {string}
+			 */
+			result: "confidence_interval" | "robustness_check";
+			/**
+			 * Status
+			 * @enum {string}
+			 */
+			status: "delivered" | "missing";
 		};
 		/** PlanCausalTarget */
 		PlanCausalTarget: {
@@ -9272,6 +9454,8 @@ export interface components {
 			allow_not_applicable?: boolean;
 			/** Covers */
 			covers: (components["schemas"]["PlanCriterionTextSlot"] | components["schemas"]["PlanOutputSlot"])[];
+			/** Delivers */
+			delivers?: string[];
 			/** Id */
 			id: string;
 			operation: components["schemas"]["PlanRequirementOperation"];
@@ -9289,6 +9473,8 @@ export interface components {
 		};
 		/** PlanRequirementVerification */
 		PlanRequirementVerification: {
+			/** Delivers */
+			delivers?: components["schemas"]["PlanAskedResult"][];
 			/** Id */
 			id: string;
 			/** Reason */
@@ -9316,6 +9502,7 @@ export interface components {
 			artifact_id: string;
 			/** Artifact Type */
 			artifact_type: string;
+			calculation?: components["schemas"]["CalculationOutcome"];
 			/** Model Run Id */
 			model_run_id: string;
 			/** Operation Id */
@@ -9459,6 +9646,17 @@ export interface components {
 			status: "ok" | "usable_with_caution" | "blocked" | "failed";
 			/** Status Scope */
 			status_scope: string;
+		};
+		/** PreviewSummary */
+		PreviewSummary: {
+			/** Mean */
+			mean: number | string | null;
+			/** Obs */
+			obs: number;
+			/** Std */
+			std: number | null;
+			/** Unique */
+			unique: number;
 		};
 		/** PrimaryReason */
 		PrimaryReason: {
@@ -9752,6 +9950,8 @@ export interface components {
 			request_model: string;
 			/** Supports 1M */
 			supports_1m: boolean;
+			/** Supports Named Tool Choice */
+			supports_named_tool_choice?: boolean;
 			/** Supports Vision */
 			supports_vision: boolean;
 		};
@@ -9774,6 +9974,8 @@ export interface components {
 			 * @default false
 			 */
 			supports_1m?: boolean;
+			/** Supports Named Tool Choice */
+			supports_named_tool_choice?: boolean | null;
 			/**
 			 * Supports Vision
 			 * @default false
@@ -9782,6 +9984,12 @@ export interface components {
 		};
 		/** ProviderUpsertRequest */
 		ProviderUpsertRequest: {
+			/**
+			 * Api Format
+			 * @default openai-chat-completions
+			 * @enum {string}
+			 */
+			api_format?: "openai-chat-completions" | "anthropic-messages";
 			/** Api Key */
 			api_key?: string | null;
 			/** Base Url */
@@ -9874,6 +10082,11 @@ export interface components {
 		 * @description A provider as the API shows it: never its key, only whether one is set.
 		 */
 		PublicProvider: {
+			/**
+			 * Api Format
+			 * @enum {string}
+			 */
+			api_format?: "openai-chat-completions" | "anthropic-messages";
 			/** Base Url */
 			base_url: string | null;
 			/**
@@ -9922,6 +10135,35 @@ export interface components {
 			source_covariance: string;
 			/** Target Covariance */
 			target_covariance: string;
+		};
+		/** ReportDeadlineDetails */
+		ReportDeadlineDetails: {
+			/** Deadline Seconds */
+			deadline_seconds: number;
+			/** Elapsed Seconds */
+			elapsed_seconds: number;
+			partial_report?: components["schemas"]["PartialReport"];
+			/** Phase */
+			phase: string;
+			/** Provider Call Count */
+			provider_call_count: number;
+			/** Transport Retry Count */
+			transport_retry_count: number;
+		};
+		/** ReportDeadlineError */
+		ReportDeadlineError: {
+			/**
+			 * Code
+			 * @constant
+			 */
+			code: "LLM_REPORT_DEADLINE_EXCEEDED";
+			details: components["schemas"]["ReportDeadlineDetails"];
+			/** Message */
+			message: string;
+		};
+		/** ReportDeadlineResponse */
+		ReportDeadlineResponse: {
+			error: components["schemas"]["ReportDeadlineError"];
 		};
 		/** ReportEditorFact */
 		ReportEditorFact: {
@@ -10463,6 +10705,10 @@ export interface components {
 			family_evidence: {
 				[key: string]: unknown;
 			} | null;
+			/** Focal X */
+			focal_x?: string[];
+			/** Iv Endog */
+			iv_endog?: string[];
 			labels: components["schemas"]["RunLabels"];
 			/** Lineage */
 			lineage: components["schemas"]["LineageEntry"][];
@@ -10591,6 +10837,10 @@ export interface components {
 		};
 		/** RunSummary */
 		RunSummary: {
+			/** Focal X */
+			focal_x?: string[];
+			/** Iv Endog */
+			iv_endog?: string[];
 			/** Mode */
 			mode: string | null;
 			/** Run Id */
@@ -10877,10 +11127,10 @@ export interface components {
 		StatisticalOlsContextRequest: {
 			/**
 			 * Covariance
-			 * @default robust
+			 * @default hc3
 			 * @enum {string}
 			 */
-			covariance?: "robust" | "unadjusted";
+			covariance?: "hc3" | "robust" | "unadjusted";
 			/** Derived Definitions */
 			derived_definitions?: {
 				[key: string]: unknown;
@@ -10913,6 +11163,10 @@ export interface components {
 		};
 		/** StatisticalUploadPreview */
 		StatisticalUploadPreview: {
+			/** Column Types */
+			column_types: {
+				[key: string]: "number" | "date" | "text";
+			};
 			/** Columns */
 			columns: string[];
 			labels: components["schemas"]["RunLabels"];
@@ -10920,6 +11174,10 @@ export interface components {
 			rows: {
 				[key: string]: unknown;
 			}[];
+			/** Sample Summary */
+			sample_summary: {
+				[key: string]: components["schemas"]["PreviewSummary"];
+			};
 			/** Selected Sheet */
 			selected_sheet: string | null;
 			/** Sheet Names */
@@ -13595,6 +13853,15 @@ export interface operations {
 			};
 			/** @description Validation Error */
 			422: ValidationResponse;
+			/** @description Gateway Timeout */
+			504: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["ReportDeadlineResponse"];
+				};
+			};
 		};
 	};
 	llm_config_llm_config_get: {
@@ -15420,6 +15687,36 @@ export interface operations {
 				};
 				content: {
 					"application/json": components["schemas"]["DatasetExportPreview"];
+				};
+			};
+			/** @description Validation Error */
+			422: ValidationResponse;
+		};
+	};
+	preview_missing_endpoint_runs__run_id__datasets_missing_preview_post: {
+		parameters: {
+			query: {
+				project_root: string;
+			};
+			header?: never;
+			path: {
+				run_id: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				"application/json": components["schemas"]["MissingPreviewRequest"];
+			};
+		};
+		responses: {
+			/** @description Successful Response */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["MissingPreview"];
 				};
 			};
 			/** @description Validation Error */

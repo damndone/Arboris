@@ -19,7 +19,7 @@ from ..repository.run_repository import read_artifacts_index as read_workflow_ar
 from .pinned_run_directory import PinnedRunError, open_pinned_run_directory
 from .workflow_runtime_parts.artifacts import POST_ESTIMATION_ARTIFACT_TYPES, workflow_product_id
 from .server_run_artifacts import (
-    RegisteredRunArtifacts, indexed_records, read_completion_dataset_source, read_workflow_index,
+    ExecutionReceiptError, RegisteredRunArtifacts, indexed_records, read_completion_dataset_source, read_workflow_index,
     read_workflow_product, read_server_owned_run_artifacts, ServerOwnedArtifactManifestError,
 )
 
@@ -453,6 +453,7 @@ class ResearchProducts:
         self._indices = {}
         self._references = {}
         self._generations = {}
+        self._receipt_conflicts = {}
         self.changed_runs = set()
         self._recent = None
         self.lineage_cache = {}
@@ -654,15 +655,53 @@ class ResearchProducts:
             if json_limit is not None and artifact and (artifact.suffix != ".json" or artifact.size_bytes > json_limit):
                 return None
             return artifact
+        except ExecutionReceiptError as exc:
+            self._discard(key)
+            self.cache[key] = None
+            self._receipt_conflicts[key] = generation, exc.original
+            return None
         except (PinnedRunError, OSError, ValueError, TypeError, RecursionError):
             self._discard(key)
             return None
 
+    def receipt_conflict(self, ref):
+        return (isinstance(ref, dict) and isinstance(ref.get("run_id"), str)
+                and isinstance(ref.get("artifact_id"), str)
+                and (ref["run_id"], ref["artifact_id"]) in self._receipt_conflicts)
+
+    def original_diagnostic(self, ref, source):
+        """A matching historical diagnostic is never an eligible report source."""
+        if source is None or not self.receipt_conflict(ref):
+            return None
+        run, name = ref["run_id"], ref["artifact_id"]
+        generation, original = self._receipt_conflicts[run, name]
+        if original is None or original.inputs != (source.artifact_id,):
+            return None
+        owner = original.payload["source"]
+        if owner.get("run_id") != run or owner.get("sha256") != source.sha256:
+            return None
+        try:
+            index = self._index(run)
+            if (index.product_generation(name) == generation and not self.changed_runs
+                    and original.receipt.current(self.runs.parent)):
+                return original
+        except (PinnedRunError, OSError, ValueError, TypeError, RecursionError):
+            pass
+        self.changed_runs.add(run)
+        return None
+
     def recheck_products(self):
         """Refresh the recorded file identities before accepting a batch or publishing a manifest."""
         for run, name in self.cache:
-            if self.cache[run, name] is not None:
-                self.load({"run_id": run, "artifact_id": name})
+            if self.cache[run, name] is None:
+                continue
+            item = self.load({"run_id": run, "artifact_id": name})
+            if item and item.artifact_type in POST_ESTIMATION_ARTIFACT_TYPES and isinstance(item.payload, dict):
+                try:
+                    if not self._index(run).receipt_current(item):
+                        self._discard((run, name))
+                except (PinnedRunError, OSError, ValueError, TypeError, RecursionError):
+                    self._discard((run, name))
         return not self.changed_runs
 
     def small_json(self, ref, kind):

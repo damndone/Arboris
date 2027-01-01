@@ -50,6 +50,15 @@ def test_an_unverified_completion_claim_always_carries_its_reasons():
     assert view["status"] == "unverified" and len(view["unverified"]) == 1
 
 
+def test_a_missing_plan_says_only_that_completeness_was_not_checked():
+    from workbench.agent.completion import partial_notice
+    check = _check("partial", ["completion_contract:select_playbooks_and_source"])
+    assert verification_view(check, claimed=True)["unverified"] == [
+        "No analysis plan is saved, so completeness was not checked."]
+    assert "没有保存分析计划，因此未核对分析是否完整。" in partial_notice(check, "zh")
+    assert "数据来源" not in partial_notice(check, "zh").split("**下一步：**")[0]
+
+
 def test_unbound_estimand_is_described_as_not_verified_not_as_not_estimated():
     view = verification_view(_check("partial", ["completion_contract:select_playbooks_and_source",
                                                 "target:requested_estimand_unbound"], 1))

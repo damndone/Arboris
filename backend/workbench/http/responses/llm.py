@@ -7,15 +7,16 @@ from typing import Literal, NotRequired
 from typing_extensions import TypedDict
 
 from ...llm.config import ConfigSource
-from ...llm.provider_store import ModelRecord
+from ...llm.provider_store import ApiFormat, ModelRecord
 from ...report_quality import ReportQualityStatus
 from .common import view_of
 
-ProviderModel = view_of(ModelRecord, "ProviderModel")
+ProviderModel = view_of(ModelRecord, "ProviderModel", supports_named_tool_choice=NotRequired[bool])
 
 
 class LlmConfig(TypedDict):
     data_location: NotRequired[Literal["local", "remote"]]
+    api_format: ApiFormat
     configured: bool
     base_url: str | None
     model: str | None
@@ -43,6 +44,7 @@ class PublicProvider(TypedDict):
     models: list[ProviderModel]
     key_present: bool
     data_location: NotRequired[Literal["local", "remote"]]
+    api_format: NotRequired[ApiFormat]
 
 
 class ProviderList(TypedDict):
@@ -79,3 +81,29 @@ class ChatReply(TypedDict):
     model: str
     context_fingerprint: str | None
     report_quality: NotRequired[ReportQuality]
+
+
+class PartialReport(TypedDict):
+    status: Literal["incomplete"]
+    exportable: Literal[False]
+    text: str
+    context_fingerprint: str | None
+
+
+class ReportDeadlineDetails(TypedDict):
+    phase: str
+    deadline_seconds: float
+    elapsed_seconds: float
+    provider_call_count: int
+    transport_retry_count: int
+    partial_report: NotRequired[PartialReport]
+
+
+class ReportDeadlineError(TypedDict):
+    code: Literal["LLM_REPORT_DEADLINE_EXCEEDED"]
+    message: str
+    details: ReportDeadlineDetails
+
+
+class ReportDeadlineResponse(TypedDict):
+    error: ReportDeadlineError

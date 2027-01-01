@@ -31,12 +31,53 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from ..artifacts import read_json
 from .compare_nodes import CompareNodeStore, compare_forest_projection
 from .family import scan_family
 from .headset import HEADSET_SCHEMA_VERSION, build_headset
-from .rerun_provenance import node_rerun_from_candidates, settle_node_rerun_from
+from .rerun_provenance import dataset_source, node_rerun_from_candidates, settle_node_rerun_from
 
 RUN_MANIFEST_FILENAME = "run_manifest.json"
+INPUT_NODE_ID = "stage:raw"
+DATASET_SOURCE_OP = "dataset_source"
+
+
+def link_dataset_sources(runs_dir: Path, nodes: dict[str, dict]) -> list[dict]:
+    """Join each run's input table to the step that produced it, and name it after that step.
+
+    Cleaning in one run and modelling in the next are two families, so only the
+    project level can show them as one path. The run recorded the link when it started, so nothing is inferred from
+    equal bytes. A table whose runs disagree about its origin keeps its own name.
+    """
+
+    held = {(run_id, node["id"]): key for key, node in nodes.items() for run_id in node.get("runs", ())}
+    edges: list[dict] = []
+    named_after: dict[str, str] = {}
+    for key, node in nodes.items():
+        if node["id"] != INPUT_NODE_ID:
+            continue
+        origins: dict[str | None, None] = {}
+        for run_id in node.get("runs", ()):
+            try:
+                source = dataset_source(read_json(runs_dir / run_id / "run_inputs.json"))
+            except (OSError, ValueError):
+                source = None
+            origins[source and held.get((source["source_run_id"], source["op_node_id"]))] = None
+        origins.pop(key, None)
+        edges += [{"source": origin, "target": key, "op": DATASET_SOURCE_OP, "params": None}
+                  for origin in origins if origin]
+        if len(origins) == 1 and (origin := next(iter(origins))):
+            named_after[key] = origin
+    for key in named_after:
+        origin, passed = key, {key}
+        while (following := named_after.get(origin)) and following not in passed:
+            origin = following
+            passed.add(origin)
+        label = nodes[origin]["display_label"]
+        nodes[key]["display_label"] = label
+        if nodes[key].get("card_preview"):
+            nodes[key]["card_preview"] = {**nodes[key]["card_preview"], "title": label}
+    return edges
 
 
 def build_project_forest(
@@ -121,6 +162,8 @@ def build_project_forest(
         families.append(
             {"family_root": family.self_id, "members": sorted(members)}
         )
+
+    edges.extend(link_dataset_sources(runs_dir, nodes))
 
     # Compare nodes are merged last, and only here: a comparison may join two
     # nodes from different families, which a single-family head-set cannot see.

@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .plans import PlanStore
+from .plans import PlanStore, awaits_approval
 from .proposals import ProposalStore
 from .turn_store import TERMINAL
 
@@ -47,7 +47,7 @@ def _kind(repository, record):
         return 'approval_required'
     plan = PlanStore(repository.root).current(record.session_id)
     if (record.status == 'completed' and record.execution_mode == 'auto' and plan is not None
-            and plan.status in {'draft', 'needs_approval'} and plan.approved_version != plan.version):
+            and awaits_approval(plan)):
         return 'approval_required'
     return 'turn_ended'
 

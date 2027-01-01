@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any, Literal
 
 from ..common.envelope import ContractError, require_exact_keys
-from .result_versions import LEGACY_FAST, VERSIONS_KEY, ResultVersionError, ResultVersions
+from .result_versions import CURRENT_FIT_POLICY, LEGACY_FAST, VERSIONS_KEY, ResultVersionError, ResultVersions
 from .survival import SurvivalEvidenceContract
 from .validation_levels import (
     ExternalOracle,
@@ -51,7 +52,7 @@ EXTERNAL_ORACLES: dict[str, ExternalOracle] = {
         tolerance="1e-4 absolute",
         note=(
             "The same likelihood optimised by different solvers. Cutpoints are "
-            "comparable only after undoing statsmodels' log-increment parameterisation."
+            "the same quantity from method version 2; version 1 held each after the first as a log distance."
         ),
     ),
     "multinomial_logit": ExternalOracle(
@@ -144,11 +145,11 @@ def _require_result_keys(value: Mapping[str, Any], required: set[str], name: str
         raise ContractError(f"{name}.{VERSIONS_KEY} must be an object")
 
 
-def _version_fields(versions: Mapping[str, str] | None) -> dict[str, Any]:
+def _version_fields(versions: Mapping[str, Any] | None, model_id: str) -> dict[str, Any]:
     if versions is None:
         return {}
     try:
-        selection = ResultVersions.from_dict(versions)
+        selection = ResultVersions.from_dict(versions, model_id=model_id)
     except ResultVersionError as error:
         raise ContractError(str(error)) from error
     if selection.used == LEGACY_FAST:
@@ -181,6 +182,9 @@ def _require_common(
         raise ContractError(str(exc)) from exc
 
 
+_LIKELIHOOD_FIELDS = ("llf", "llnull", "llr", "llr_pvalue", "df_model", "aic", "bic", "pseudo_r2")
+
+
 @dataclass(frozen=True)
 class OrdinalResultContract:
     """Primary ordered-logit/probit result packet."""
@@ -200,6 +204,15 @@ class OrdinalResultContract:
     diagnostic_artifacts: list[str]
     validation: Mapping[str, str]
     estimation_engine_versions: Mapping[str, str] | None = None
+    fit_policy_version: int | None = None
+    llf: float | None = None
+    llnull: float | None = None
+    llr: float | None = None
+    llr_pvalue: float | None = None
+    df_model: int | None = None
+    aic: float | None = None
+    bic: float | None = None
+    pseudo_r2: float | None = None
 
     def __post_init__(self) -> None:
         _require_common(
@@ -218,6 +231,15 @@ class OrdinalResultContract:
         if self.link not in {"logit", "probit"}:
             raise ContractError("ordinal_result.link must be logit or probit")
         _require_mapping(self.coefficients, "ordinal_result.coefficients")
+        if self.fit_policy_version is not None:
+            if type(self.fit_policy_version) is not int or not 2 <= self.fit_policy_version <= CURRENT_FIT_POLICY:
+                raise ContractError("ordinal_result has an unknown fit policy")
+            if (any(type(v) not in (float, int) or not isfinite(v)
+                    for v in (getattr(self, name) for name in _LIKELIHOOD_FIELDS))
+                    or type(self.df_model) is not int or self.df_model <= 0 or not 0 <= self.llr_pvalue <= 1):
+                raise ContractError("ordinal_result requires complete finite likelihood statistics")
+        elif any(getattr(self, name) is not None for name in _LIKELIHOOD_FIELDS):
+            raise ContractError("ordinal_result likelihood statistics require a fit policy")
         if self.odds_ratios is not None:
             _require_mapping(self.odds_ratios, "ordinal_result.odds_ratios")
         _require_list(self.predicted_probabilities, "ordinal_result.predicted_probabilities")
@@ -233,6 +255,8 @@ class OrdinalResultContract:
             "engine": self.engine,
             "nobs": self.nobs,
             "outcome_levels": list(self.outcome_levels),
+            **({key: getattr(self, key) for key in ("fit_policy_version", *_LIKELIHOOD_FIELDS)}
+               if self.fit_policy_version is not None else {}),
             "link": self.link,
             "coefficients": dict(self.coefficients),
             "odds_ratios": dict(self.odds_ratios) if self.odds_ratios is not None else None,
@@ -240,7 +264,7 @@ class OrdinalResultContract:
             "marginal_effects": list(self.marginal_effects),
             "diagnostic_artifacts": list(self.diagnostic_artifacts),
             "validation": dict(self.validation),
-            **_version_fields(self.estimation_engine_versions),
+            **_version_fields(self.estimation_engine_versions, self.model_id),
         }
 
     @classmethod
@@ -250,10 +274,13 @@ class OrdinalResultContract:
             {
                 "contract", "schema_version", "model_id", "model_type", "engine", "nobs",
                 "outcome_levels", "link", "coefficients", "odds_ratios",
+                *(("fit_policy_version", *_LIKELIHOOD_FIELDS) if "fit_policy_version" in value else ()),
                 "predicted_probabilities", "marginal_effects", "diagnostic_artifacts", "validation",
             },
             "ordinal_result",
         )
+        if "fit_policy_version" in value and value["fit_policy_version"] is None:
+            raise ContractError("ordinal_result requires a fit policy version")
         return cls(**value)
 
 
@@ -297,6 +324,26 @@ class OrdinalDiagnosticsContract:
         return cls(**value)
 
 
+def _coordinate_fields(version, origins):
+    if version is None and origins is None:
+        return {}
+    if type(version) is not int or not 7 <= version <= CURRENT_FIT_POLICY:
+        raise ContractError("Unknown coordinate fit policy")
+    if not isinstance(origins, Mapping) or any(
+        not isinstance(k, str) or not k or not isinstance(v, str) or not v for k, v in origins.items()
+    ):
+        raise ContractError("Invalid linear origins")
+    return {"fit_policy_version": version, "linear_origins": dict(origins)}
+
+
+def _coordinate_keys(value):
+    if not isinstance(value, Mapping) or "fit_policy_version" not in value:
+        return set()
+    if value["fit_policy_version"] is None:
+        raise ContractError("A recorded fit policy must be a version number")
+    return {"fit_policy_version", "linear_origins"}
+
+
 @dataclass(frozen=True)
 class MultinomialResultContract:
     """Primary nominal MNLogit result packet."""
@@ -316,6 +363,8 @@ class MultinomialResultContract:
     diagnostic_artifacts: list[str]
     validation: Mapping[str, str]
     estimation_engine_versions: Mapping[str, str] | None = None
+    fit_policy_version: int | None = None
+    linear_origins: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         _require_common(
@@ -359,7 +408,8 @@ class MultinomialResultContract:
             "marginal_effects": list(self.marginal_effects),
             "diagnostic_artifacts": list(self.diagnostic_artifacts),
             "validation": dict(self.validation),
-            **_version_fields(self.estimation_engine_versions),
+            **_coordinate_fields(self.fit_policy_version, self.linear_origins),
+            **_version_fields(self.estimation_engine_versions, self.model_id),
         }
 
     @classmethod
@@ -367,6 +417,7 @@ class MultinomialResultContract:
         _require_result_keys(
             value,
             {
+                *_coordinate_keys(value),
                 "contract", "schema_version", "model_id", "model_type", "engine", "nobs",
                 "outcome_levels", "base_category", "coefficients", "relative_risk_ratios",
                 "predicted_probabilities", "marginal_effects", "diagnostic_artifacts", "validation",
@@ -395,6 +446,8 @@ class QuantileRegressionResultContract:
     cross_quantile_comparisons: list[Mapping[str, Any]]
     validation: Mapping[str, str]
     estimation_engine_versions: Mapping[str, str] | None = None
+    fit_policy_version: int | None = None
+    linear_origins: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         _require_common(
@@ -438,7 +491,8 @@ class QuantileRegressionResultContract:
             "bootstrap": dict(self.bootstrap),
             "cross_quantile_comparisons": list(self.cross_quantile_comparisons),
             "validation": dict(self.validation),
-            **_version_fields(self.estimation_engine_versions),
+            **_coordinate_fields(self.fit_policy_version, self.linear_origins),
+            **_version_fields(self.estimation_engine_versions, self.model_id),
         }
 
     @classmethod
@@ -446,6 +500,7 @@ class QuantileRegressionResultContract:
         _require_result_keys(
             value,
             {
+                *_coordinate_keys(value),
                 "contract", "schema_version", "model_id", "model_type", "engine", "nobs",
                 "quantiles", "fits", "coefficients", "reference_quantile",
                 "confidence_intervals", "bootstrap", "cross_quantile_comparisons", "validation",

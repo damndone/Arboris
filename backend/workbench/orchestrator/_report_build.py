@@ -13,7 +13,10 @@ from typing import Any
 import pandas as pd
 
 from ..artifacts import register_artifact, write_json, write_text_durable
+from ..contracts.model.presentation import coefficient_cell
 from ..data_v2 import observed_distinct_counts
+from ..contracts.model.result_versions import fit_policy
+from ..profiling import centered, correlation_matrix, integer_summary, spans_integer_precision, summary_mean
 
 
 def _variable_summary(cat_dp: Any, coer_dp: Any) -> str:
@@ -120,7 +123,7 @@ def _coefficient_rows(model_result: dict[str, Any]) -> list[dict[str, Any]]:
         return rows
     for term, values in coefficients.items():
         if isinstance(values, dict):
-            row: dict[str, Any] = {"term": term, **values}
+            row: dict[str, Any] = {"term": term, **coefficient_cell(model_result, term, values)}
             row["significance"] = _significance_marker(values.get("p_value"))
             if isinstance(irr_dict, dict) and term in irr_dict:
                 term_irr = irr_dict[term]
@@ -174,15 +177,18 @@ def _build_variable_importance(
         importance[var] = {
             "variable": var, "correlation": None, "best_p_value": None, "test_type": None
         }
+    unavailable = {}
     if frame is not None:
         cols = [y] + [v for v in x_vars if v in frame.columns]
         if len(cols) >= 2:
-            corr = frame[cols].corr(numeric_only=True)
+            corr = correlation_matrix(frame[cols], unavailable=unavailable)
             if y in corr.columns:
                 for var in x_vars:
                     if var == exposure_col:
                         continue
-                    if var in corr.columns:
+                    if var in unavailable or y in unavailable:
+                        importance[var]["correlation_note"] = unavailable.get(var) or unavailable[y]
+                    elif var in corr.columns:
                         c = corr[y].get(var)
                         if pd.notna(c):
                             importance[var]["correlation"] = round(float(c), 3)
@@ -192,7 +198,7 @@ def _build_variable_importance(
         variables = row.get("variables", [])
         if isinstance(variables, list) and y in variables:
             for var in variables:
-                if var != y and var in importance:
+                if var != y and var in importance and var not in unavailable and y not in unavailable:
                     importance[var]["correlation"] = row.get("effect", {}).get("r")
                     p = row.get("p_value")
                     if p is not None:
@@ -276,6 +282,25 @@ def _build_descriptive_stats(frame: pd.DataFrame, *, categorical_vars: set[str] 
         }
         is_categorical = col_str in cat_set
         if pd.api.types.is_numeric_dtype(series) and not is_categorical:
+            if fit_policy() >= 7:
+                if spans_integer_precision(series):
+                    exact = integer_summary(series.dropna())
+                    mean = exact["mean"]
+                    row.update(mean=round(mean, 4) if isinstance(mean, float) else mean,
+                               std=round(exact["std_dev"], 4), min=exact["min"], max=exact["max"])
+                    stats.append(row)
+                    continue
+                stable, origin = centered(series, strict=False)
+                if stable is not series:
+                    mean = summary_mean(series.dropna())
+                    number = int if series.dtype.kind in "iu" else float
+                    row.update(mean=round(mean, 4) if isinstance(mean, float) else mean,
+                               std=round(float(stable.std()), 4) if stable.count() > 1 else None,
+                               min=number(series.min()), max=number(series.max()))
+                    if origin is None:
+                        row["note"] = f"Rebase {col_str} to compute variation within numeric precision."
+                    stats.append(row)
+                    continue
             row["mean"] = round(float(series.mean()), 4)
             row["std"] = round(float(series.std()), 4)
             row["min"] = round(float(series.min()), 4)

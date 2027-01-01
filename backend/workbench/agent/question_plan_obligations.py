@@ -11,11 +11,14 @@ def _gap(step, operations, reason):
             "expected_outputs": list(step.expected_outputs), "reason": reason}
 
 
-def _registered_results(record, state, products, source):
+def registered_results(record, state, products, source):
+    from ..services.server_run_artifacts import matches_step_receipt
+
     for name in state.get("artifact_ids", []):
         run_id, _, artifact_id = name.rpartition(":")
         ref = {"run_id": run_id or record.target.get("run_id"), "artifact_id": artifact_id}
-        if computed_result(products, ref, products.load(ref)) and _source(products, source, ref):
+        artifact = products.load(ref)
+        if matches_step_receipt(state, artifact) and computed_result(products, ref, artifact) and _source(products, source, ref):
             yield ref
 
 
@@ -76,7 +79,7 @@ def verify_steps(project_root, plan, products, records, *, answer_steps=None, re
             if len(candidates) != 1:
                 continue
             step, = candidates
-            results = list(_registered_results(record, state, products, source))
+            results = list(registered_results(record, state, products, source))
             if not (criteria_event == approval["event_id"] or step.proposal_ref == proposal
                     or any(ref in adopted for ref in results)):
                 continue

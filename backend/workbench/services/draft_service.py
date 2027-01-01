@@ -113,7 +113,7 @@ def _project_native_family_params_for_execution(
         branch = family_spec["branches"][0]
         built = family.build_model_params(
             family_spec, branch, list(branch["predictors"]),
-            str(family_spec.get("covariance") or family.default_covariance),
+            str(family_spec.get("covariance") or family.new_analysis_covariance or family.default_covariance),
         )
         execution_params = dict(params)
         for field_name in family.context_spec_fields:
@@ -346,7 +346,7 @@ def _dispatch_draft(root, store, draft_id, key, current, mode, submission):
                              run_family_id=_draft_run_family_id(current.draft), before_dispatch=record_before_dispatch)
     except ModelOptionsError as exc:
         events.release_slot(None)
-        raise HTTPException(status_code=422, detail=exc.code) from exc
+        raise HTTPException(status_code=422, detail=exc.public_detail) from exc
     except Exception:
         events.release_slot(None)
         raise

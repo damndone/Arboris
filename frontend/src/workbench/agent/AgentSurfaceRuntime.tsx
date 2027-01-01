@@ -5,6 +5,7 @@ import { ApiError } from "../../api";
 import { useLineage } from "../../lineage/LineageContext";
 import { buildAskAIContextPacket } from "../../lineage/detail/sections/askAiContextPacket";
 import { resolveNodeOperationContext } from "../../lineage/api/nodeOperationContext";
+import { targetLabel } from "../../lineage/runRail/runFormat";
 import { focusFromWorkbench, resolveFocus } from "./focus";
 import { useConversationFocus } from "./useConversationFocus";
 import { fetchLlmConfig, fetchLlmProviders, updateLlmProvider } from "../../llm/llmApi";
@@ -222,6 +223,16 @@ export function AgentSurfaceProvider({
   const storageKey = unified ? `workbench:agent-session:${projectRoot}:unified` : pageFocus
     ? `${baseStorageKey}:focus:${resolvedFocus.focus.kind}:${encodeURIComponent(resolvedFocus.focus.id)}`
     : baseStorageKey;
+  const storageKeyRef = useRef(storageKey);
+  storageKeyRef.current = storageKey;
+  const chosenScope = JSON.stringify([projectRoot, unified, isGlobalScope,
+    isGlobalScope ? genesisDraft?.draftHash ?? null : [scopeRunId, scopedForestNodeKey ?? selectedKey],
+    pageFocus ? [resolvedFocus.focus.kind, resolvedFocus.focus.id] : null]);
+  const openedScope = useRef({ chosenScope, key: storageKey });
+  if (openedScope.current.chosenScope !== chosenScope || !(sessionId || isSubmitting)) {
+    openedScope.current = { chosenScope, key: storageKey };
+  }
+  const openedKey = openedScope.current.key;
   const picked = useRef<{ projectRoot: string; id: string } | null>(null);
   const requestedSession = searchParams.get("agent_session") || null;
   const pickedHere = picked.current?.projectRoot === projectRoot && picked.current.id === requestedSession;
@@ -230,9 +241,17 @@ export function AgentSurfaceProvider({
   const linkedDiffFocused = (!unified || !!linkedSessionId) && searchParams.get("diff") === "1";
   const scopeKey = linkedSessionId
     ? `workbench:agent-linked:${projectRoot}:${linkedSessionId}`
-    : storageKey;
-  const sessionScope = useMemo(() => ({ scopeKey, conversationVersion, linkedOperationId, linkedDiffFocused, storageKey }),
-    [scopeKey, conversationVersion, linkedOperationId, linkedDiffFocused, storageKey]);
+    : openedKey;
+  const sessionScope = useMemo(() => ({ scopeKey, conversationVersion, linkedOperationId, linkedDiffFocused, openedKey }),
+    [scopeKey, conversationVersion, linkedOperationId, linkedDiffFocused, openedKey]);
+  const savedUnder = useRef({ openedKey, storageKey });
+  useEffect(() => {
+    const before = savedUnder.current;
+    savedUnder.current = { openedKey, storageKey };
+    if (!sessionId || linkedSessionId || before.openedKey !== openedKey || before.storageKey === storageKey) return;
+    writeConversation(storageKey, sessionId);
+    writeConversation(before.storageKey, null);
+  }, [openedKey, storageKey, sessionId, linkedSessionId]);
   const activeScopeRef = useRef<typeof sessionScope | null>(sessionScope);
   useEffect(() => () => {
     activeScopeRef.current = null;
@@ -262,16 +281,26 @@ export function AgentSurfaceProvider({
     setConversationTitle(session.conversation_title ?? null);
     setSessionStatus(status);
   }, [setError]);
+  const reloadForestRef = useRef(forest?.refetch);
+  reloadForestRef.current = forest?.refetch;
+  const shownOperationsRef = useRef<Set<string>>(new Set());
   const refreshNavigation = useCallback(async (
     activeSessionId: string,
     scope: typeof sessionScope,
+    opening = false,
   ) => {
     const revision = ++navigationRevision.current;
     try {
       const result = await getAgentSessionProjection(projectRoot, activeSessionId);
       if (!isCurrent(scope, activeSessionId) || revision !== navigationRevision.current) return;
       const links = result?.projection?.links;
-      if (Array.isArray(links)) setNavigationLinks(links);
+      if (Array.isArray(links)) {
+        setNavigationLinks(links);
+        const states = links.filter(link => link.kind === "operation").map(link => `${link.id} ${link.label}`);
+        const changed = states.some(state => !shownOperationsRef.current.has(state));
+        shownOperationsRef.current = new Set(states);
+        if (changed && !opening) reloadForestRef.current?.();
+      }
       setHierarchy(result?.projection?.hierarchy ?? null);
     } catch {
     }
@@ -307,6 +336,7 @@ export function AgentSurfaceProvider({
     setSessionStatus("idle");
     setError(null);
     setNavigationLinks([]);
+    shownOperationsRef.current = new Set();
     setHierarchy(null);
     setActiveOperation(null);
     setIsSubmitting(false);
@@ -318,8 +348,8 @@ export function AgentSurfaceProvider({
     historyRevision.current++;
     setCompacting(false);
     const restored = restoredSessionRef.current;
-    const stored = restored?.session_id ?? linkedSessionId ?? readConversation(storageKey);
-    if (restored && !linkedSessionId) writeConversation(storageKey, restored.session_id);
+    const stored = restored?.session_id ?? linkedSessionId ?? readConversation(storageKeyRef.current);
+    if (restored && !linkedSessionId) writeConversation(storageKeyRef.current, restored.session_id);
     if (!stored) return () => { cancelled = true; };
     const loading = restored ? Promise.resolve(restored) : getAgentSession(projectRoot, stored);
     loading.then(async (session) => {
@@ -331,7 +361,7 @@ export function AgentSurfaceProvider({
         setLoadedChain(session.role === "chain");
         presentSession(session);
         setSessionMode(session.execution_mode ?? "ask");
-        await refreshNavigation(session.session_id, sessionScope);
+        await refreshNavigation(session.session_id, sessionScope, true);
         if (linkedOperationId) {
           try {
             const operation = await getAgentOperationProjection(
@@ -349,13 +379,13 @@ export function AgentSurfaceProvider({
     .catch((reason: unknown) => {
         if (cancelled) return;
         if ((reason as Partial<ApiError> | null)?.status === 404) {
-          if (!linkedSessionId) writeConversation(storageKey, null);
+          if (!linkedSessionId) writeConversation(storageKeyRef.current, null);
           return;
         }
         setError("The conversation could not be loaded. It is still saved; reload to try again.");
       });
     return () => { cancelled = true; };
-  }, [conversationVersion, linkedDiffFocused, linkedOperationId, linkedSessionId, projectRoot, refreshNavigation, presentSession, setSessionMode, feed, sessionScope, storageKey, readPrompt, setPrompt]);
+  }, [conversationVersion, linkedDiffFocused, linkedOperationId, linkedSessionId, projectRoot, refreshNavigation, presentSession, setSessionMode, feed, sessionScope, readPrompt, setPrompt]);
 
   useEffect(() => {
     if (!sessionId || !isCurrent(sessionScope, sessionId)) return;
@@ -474,16 +504,13 @@ export function AgentSurfaceProvider({
     ? Math.min(100, (contextUsedTokens / contextWindowTokens) * 100)
     : null;
   const linkedTarget = linkedSessionId ? proposals[proposals.length - 1]?.target : null;
-  const linkedNode = linkedTarget && forest?.forest.nodes.find(node =>
-    node.opNodeId === linkedTarget.node_ref && node.runs.includes(String(linkedTarget.run_id)),
-  );
   const focusLabel = genesisDraft ? "Uploaded draft · awaiting first fit"
     : isGlobalScope && resolvedFocus.focus.kind === "project"
     ? `Global Agent · ${forest?.forest.familyRunCount ?? 0} runs · ${forest?.forest.familyCount ?? 0} families`
     : resolvedFocus.label;
   const scopeLabel = unified && loadedChain ? "Saved chain conversation"
     : !genesisDraft && linkedSessionId && loadedChain
-    ? linkedNode ? linkedNode.title : "Linked Agent session"
+    ? targetLabel(linkedTarget, forest?.forest) ?? "Linked Agent session"
     : focusLabel;
 
   const focusPicker = useMemo(() => {
@@ -957,7 +984,8 @@ export function AgentSurfaceProvider({
         void refreshNavigation(sessionId, requestScope);
         if (!ownsSession()) return;
         if (operation.status !== "completed") {
-          setError(`Operation ${proposalId} ${operation.status}. Remaining proposals were not run.`);
+          const untouched = proposalIds.length - proposalIds.indexOf(proposalId) - 1;
+          if (untouched > 0) setError("Remaining proposals were not run.");
           return;
         }
       }

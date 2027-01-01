@@ -20,7 +20,7 @@ class GeminiToolSignatureLimitError(RuntimeError):
     """Stop the command before executing tools whose continuation cannot be kept."""
 
 
-class GeminiToolContinuation:
+class ScopedToolContinuation:
     """Bounded private state for a single nested AgentCore command."""
 
     max_groups = 128
@@ -36,8 +36,7 @@ class GeminiToolContinuation:
         self.signature_bytes = 0
         self.call_count = 0
 
-    def remember(self, calls, fragments):
-        signatures = tuple(fragments[index].get("signature") for index in sorted(fragments))
+    def remember_group(self, calls, signatures):
         if not any(signatures):
             return
         wire_calls = [{"id": call["tool_call_id"], "type": "function", "function": {
@@ -47,7 +46,7 @@ class GeminiToolContinuation:
         size = sum(len(value.encode()) for value in signatures if value)
         if (len(self.groups) >= self.max_groups or self.signature_bytes + size > self.max_signature_bytes
                 or self.call_count + len(calls) > self.max_calls):
-            raise GeminiToolSignatureLimitError("Gemini tool continuation exceeds the per-command limit")
+            raise GeminiToolSignatureLimitError("Tool continuation exceeds the per-command limit")
         if key in self.groups:
             self.groups[key] = None
             return
@@ -82,10 +81,19 @@ class GeminiToolContinuation:
                 results.append(result.get("tool_call_id"))
             if results != ids:
                 continue
-            signed = [dict(call, extra_content={"google": {"thought_signature": signature}}) if signature else call
-                      for call, signature in zip(calls, signatures, strict=True)]
-            projected[index] = dict(message, tool_calls=signed)
+            projected[index] = self.attach(message, calls, signatures)
         return projected
+
+
+class GeminiToolContinuation(ScopedToolContinuation):
+    def remember(self, calls, fragments):
+        signatures = tuple(fragments[index].get("signature") for index in sorted(fragments))
+        self.remember_group(calls, signatures)
+
+    def attach(self, message, calls, signatures):
+        signed = [dict(call, extra_content={"google": {"thought_signature": signature}}) if signature else call
+                  for call, signature in zip(calls, signatures, strict=True)]
+        return dict(message, tool_calls=signed)
 
 
 def collect_signature(fragment, raw_call, remaining_bytes):
@@ -107,6 +115,6 @@ def collect_signature(fragment, raw_call, remaining_bytes):
         return 0
     size = len(signature.encode())
     if size > remaining_bytes:
-        raise GeminiToolSignatureLimitError("Gemini tool continuation exceeds the per-command limit")
+        raise GeminiToolSignatureLimitError("Tool continuation exceeds the per-command limit")
     fragment["signature"] = signature
     return size

@@ -115,6 +115,10 @@ class OperationSubmission:
                     "prepared step, send only plan_step_id or proposal_ref; to run a different request, "
                     "omit both and send the typed operation.",
                              decide="Run the unchanged proposal or submit the edited operation separately.")
+            if plan_binding.described_differently(bound_proposal, canonical):
+                from .tools import tool_note
+
+                tool_note("This is the prepared request in other words. It runs, and is shown to the person, as it was prepared.")
         return bound_proposal
 
     def _prepared_match(self, arguments):

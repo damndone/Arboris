@@ -760,9 +760,37 @@ def _arithmetic(text, sources, tables, graphs):
                                     str(w),V,"Ordered operands of a reproduced calculation",path)
 
 
+def _model_changes(text, sources, graphs):
+    """Changes between two identified models, reproduced from the unrounded values both published."""
+    from .numeric_grounding import _source_evidence
+    from .numeric_grounding_claims import C, V, Claim
+    from .numeric_grounding_derived import model_derivations
+
+    calculated = None
+    for item in model_derivations(text, sources):
+        name = " ".join(filter(None, item.statistic))
+        operands = [model.values[item.statistic] for model in (item.before, item.after)]
+        between = (f"{name}: {item.operation} from {item.before.run_id}/{item.before.model_id} ({operands[0]}) "
+                   f"to {item.after.run_id}/{item.after.model_id} ({operands[1]})")
+        if not item.holds:
+            if calculated is None:
+                calculated = _source_evidence(sources).calculated
+            if any(_matches_number(value, item.written) for value in calculated):
+                continue
+        key = f"model_change.v1/{item.start}"
+        graphs[key] = dict(nodes=[("literal", [], str(operands[0])), ("literal", [], str(operands[1])),
+                                  (item.operation, [1, 0], None if item.raw is None else str(item.raw))],
+                           inputs={"0": item.before.source(item.statistic), "1": item.after.source(item.statistic)})
+        reason = (between if item.holds else f"{between} is undefined" if item.raw is None
+                  else f"{between} is {format(item.raw.normalize(), 'f')}")
+        yield Claim(item.start, item.end, name, item.operation, item.written,
+                    None if item.raw is None else str(item.raw), V if item.holds else C, reason, key)
+
+
 def derived_claims(text,sources,tables,graphs):
     from .numeric_grounding_claims import Claim,V,U
 
+    yield from _model_changes(text, sources, graphs)
     if "=" in text:
         yield from _display_equations(text)
         yield from _repeated_events(text,tables)

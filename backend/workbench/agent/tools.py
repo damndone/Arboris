@@ -336,6 +336,10 @@ class ToolRegistry:
         definition = self._definitions.get(tool_id)
         return definition is not None and definition.side_effect == "none"
 
+    def has_effect(self, tool_id: str) -> bool:
+        definition = self._definitions.get(tool_id)
+        return definition is not None and definition.side_effect != "none"
+
     def read_batches(self, calls):
         """Group adjacent read-only calls once. Unknown tools and effects always run alone."""
         groups = []

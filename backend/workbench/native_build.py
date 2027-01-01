@@ -25,7 +25,7 @@ SCHEMA_VERSION = 2
 MODULES = {
     "ar_exact": ("native-ar", "ar_exact.cpp", "_ar_exact", 2),
     "canonical_numbers": ("native-canonical", "canonical_numbers.cpp", "_canonical_numbers", 1),
-    "causal_graph": ("native-causal-graph", None, "arboris_causal_graph", 2),
+    "causal_graph": ("native-causal-graph", None, "arboris_causal_graph", 4),
     "cox_breslow": ("native-cox-breslow", "cox_breslow.cpp", "_cox_breslow", 1),
     "data_core": ("native-data-core", None, "arboris_data_core", 1),
     "engine": ("native-engine", None, "arboris_engine", 1),
@@ -98,6 +98,8 @@ def _sources(module: Path) -> dict[str, str]:
     paths = [path for path in module.rglob("*") if path.is_file()
              and "target" not in path.relative_to(module).parts
              and (path.suffix in suffixes or path.name == "build.py")]
+    if module.name in ("causal_graph", "quant_replay"):
+        paths.append(root / "native/shared/partials.rs")
     paths.append(root / "backend/workbench/native_build.py")
     return {path.relative_to(root).as_posix(): digest(path) for path in sorted(paths)}
 

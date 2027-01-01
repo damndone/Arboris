@@ -44,6 +44,7 @@ def _stata_clustered(prefix: str) -> dict:
 # above, so they are checked against those values; 2SLS is checked against Stata.
 ORACLE_FAMILIES = {
     **ORACLE["families"],
+    "ols_hc3": json.loads((FIXTURES.parent / "ols_hc3" / "reference_postestimation_r.json").read_text())["postestimation"],
     "glm_binomial": ORACLE["families"]["logit"],
     "glm_poisson": ORACLE["families"]["poisson"],
     "glm_negative_binomial": json.loads((FIXTURES / "glm_negative_binomial_v1811/native-r/oracle.json").read_text()),
@@ -61,7 +62,8 @@ ORACLE_FAMILIES["linear_mixed_effects"]["margins"] = json.loads(
 # oracle family key -> (model_type, outcome, run arguments, parameter prefix)
 FAMILIES = {
     "ols": ("ols", "y", {"covariance": "unadjusted"}, ""),
-    "ols_robust": ("ols", "y", {}, ""),
+    "ols_robust": ("ols", "y", {"covariance": "robust"}, ""),
+    "ols_hc3": ("ols", "y", {}, ""),
     "ols_cluster": ("ols", "y", {"covariance": "clustered", "entity_col": "g"}, ""),
     "logit": ("logit", "yb", {}, ""),
     "probit": ("probit", "yb", {}, ""),

@@ -66,7 +66,7 @@ Every data change creates a new dataset; the original is kept.
 
 | Stata | SPSS | Arboris |
 |---|---|---|
-| `regress`, `regress, vce(robust)` | `REGRESSION` | `model.ols` — conventional or HC1 robust errors |
+| `regress`, `regress, vce(robust)`, `regress, vce(hc3)` | `REGRESSION` | `model.ols` — conventional, HC1 or HC3 robust errors; a new analysis uses HC3 |
 | `logit`, `probit` | `LOGISTIC REGRESSION`, `PROBIT` | `model.logit`, `model.probit` |
 | `poisson`, `nbreg`, `glm` | `GENLIN` | `model.poisson`, `model.negative_binomial`, `model.glm:*` |
 | `zip`, `zinb`, hurdle, beta regression | `GENLIN` | `glm.zero_inflated_*`, `glm.hurdle_*`, `glm.beta` |

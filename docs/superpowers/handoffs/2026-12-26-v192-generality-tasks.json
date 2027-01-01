@@ -1,0 +1,158 @@
+{
+ "handoff_id": "2026-12-26-v192-generality",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "base_commit": "9dc046cad",
+ "readme": "docs/superpowers/evaluations/2026-12-26-v192-generality.md",
+ "rules": [
+  "The user approved on 2026-12-26 testing generality offline with new data, variable names, models and wording, with no live model request, and fixing what it finds by general rules only.",
+  "No rule names a question, dataset, column, model or number of the test. The validation set is locked by SHA-256 before the first fix and scored once.",
+  "Fewer false alarms must not cost detection of wrong numbers. Existing tests keep their assertions.",
+  "No tolerance, threshold, golden value, grading rule or approval requirement changes. No estimate changes."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-26-v192-generality.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "progress": {
+  "Z01": {
+   "status": "done",
+   "commits": [
+    "680da549185d115a240dcb529e34f9f29b8098e3"
+   ],
+   "notes": "Locked validation set: false alarms 3 to 1 of 31; wrong counts caught 4 to 35 of 46; another variable's number caught 10 to 28 of 54. One false alarm left unfixed on purpose after the set was read.",
+   "test_changes": []
+  },
+  "Z02": {
+   "status": "done",
+   "commits": [
+    "da0b9bf398c5c52841b95510d49b315a646df8ed"
+   ],
+   "notes": "Locked validation set: plan requests 9 to 16 of 16, languages 4 to 6 of 6.",
+   "test_changes": []
+  },
+  "Z03": {
+   "status": "done",
+   "commits": [
+    "7cd0963fef7010ced217c934e954e5d7f5e63a34"
+   ],
+   "notes": "Checked in the real interface without a model. Column names and numbers are unchanged.",
+   "test_changes": []
+  }
+ },
+ "tasks": [
+  {
+   "id": "Z01",
+   "priority": "P1",
+   "title": "Check numbers by general rules on wording and models never tested before",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-generality.md"
+   ],
+   "goal": "Correct written arithmetic, decreases, normal critical values and shown sample sizes are not flagged; whole numbers with no source and numbers of another variable are.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_number_check_generality.py tests/test_numeric_grounding.py tests/test_v192_statistic_evidence.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Z02",
+   "priority": "P1",
+   "title": "Read the language and a plan request from the sentence",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-generality.md"
+   ],
+   "goal": "The reply language follows the words that hold the sentence together; a request to put work into a plan is recognised in other words, and a question, refusal or mention is not.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_request_reading.py tests/test_v192_agent_unsaved_plan.py tests/test_v192_agent_plan_only_requests.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Z03",
+   "priority": "P1",
+   "title": "Keep a header that cleaning cannot keep as the column's label",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-generality.md"
+   ],
+   "goal": "A non-ASCII header stays readable in the dataset, its model runs and the Agent; a step that uses it is told the column. No column is renamed and no number changes.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_column_header_labels.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ]
+}

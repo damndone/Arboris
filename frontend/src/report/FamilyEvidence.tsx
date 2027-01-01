@@ -1,4 +1,7 @@
+import { formatEstimate, formatPValue, reportedProbability } from "../format/numbers";
+import { fittedLabel } from "../format/terms";
 import type { ModelResult } from "../api";
+import "./regressionTable.css";
 
 type EvidenceRecord = Record<string, unknown>;
 
@@ -55,13 +58,17 @@ function displayValue(value: unknown): string {
   }
 }
 
-function displayInterval(value: unknown): string {
+function compactNumber(value: unknown): string {
+  return typeof value === "number" ? formatEstimate(value) : displayValue(value);
+}
+
+function displayInterval(value: unknown, render = displayValue): string {
   const record = asRecord(value);
   if (record) {
-    return `[${displayValue(record.ci_lower)}, ${displayValue(record.ci_upper)}]`;
+    return `[${render(record.ci_lower)}, ${render(record.ci_upper)}]`;
   }
   if (Array.isArray(value) && value.length >= 2) {
-    return `[${displayValue(value[0])}, ${displayValue(value[1])}]`;
+    return `[${render(value[0])}, ${render(value[1])}]`;
   }
   return "—";
 }
@@ -81,7 +88,7 @@ function EvidenceSection({
   children: React.ReactNode;
 }) {
   return (
-    <section aria-label={title} style={{ marginTop: 10 }}>
+    <section aria-label={title} style={{ marginTop: 10, overflowX: "auto" }}>
       <h4 style={{ fontSize: 12, margin: "0 0 5px" }}>{title}</h4>
       {children}
     </section>
@@ -125,7 +132,7 @@ function OrdinalEvidence({
 
   return (
     <>
-      <EvidenceSection title="Odds ratios">
+      {model.coefficient_scale !== "ordered_probit" && <EvidenceSection title="Odds ratios">
         {oddsRatios.length === 0 ? <Unavailable label="Odds ratios" /> : (
           <table style={tableStyle}>
             <thead><tr><th style={cellStyle}>Variable</th><th style={cellStyle}>OR</th><th style={cellStyle}>95% CI</th></tr></thead>
@@ -138,7 +145,7 @@ function OrdinalEvidence({
             ))}</tbody>
           </table>
         )}
-      </EvidenceSection>
+      </EvidenceSection>}
       <EvidenceSection title="Marginal effects">
         {marginalEffects.length === 0 ? <Unavailable label="Marginal effects" /> : (
           <table style={tableStyle}>
@@ -215,7 +222,7 @@ function MultinomialEvidence({ model }: { model: FamilyModelResult }) {
           <table style={tableStyle}>
             <thead><tr><th style={cellStyle}>Outcome / term</th><th style={cellStyle}>RRR</th><th style={cellStyle}>95% CI</th></tr></thead>
             <tbody>{rrr.map(([term, values]) => (
-              <tr key={term}><td style={cellStyle}>{term}</td><td style={cellStyle}>{displayValue(values.relative_risk_ratio)}</td><td style={cellStyle}>{displayInterval(values)}</td></tr>
+              <tr key={term}><td style={cellStyle}>{term}</td><td style={cellStyle}>{displayValue(values.relative_risk_ratio)}</td><td style={cellStyle}>{typeof values.unavailable_reason === "string" ? values.unavailable_reason : displayInterval(values)}</td></tr>
             ))}</tbody>
           </table>
         )}
@@ -271,7 +278,11 @@ function SurvivalEvidence({
     );
   }
   const censoring = asRecord(evidence.censoring);
-  const timeToEvent = asRecord(evidence.time_to_event);
+  const timeToEvent = asRecord(evidence.time_to_event) ?? evidence;
+  const omissions = (key: string) => {
+    const count = evidence[key + "_omitted"];
+    return typeof count === "number" && count > 0 ? <p>{count} more in Raw files</p> : null;
+  };
   const kaplanMeier = asArray(evidence.kaplan_meier);
   const logRank = asRecord(evidence.log_rank);
   const riskSet = asArray(evidence.risk_set);
@@ -294,7 +305,7 @@ function SurvivalEvidence({
           censored: censoring?.censored,
           duration: timeToEvent?.duration_column,
           event: timeToEvent?.event_column,
-          entry: timeToEvent?.entry_column,
+          entry: "entry_column" in timeToEvent ? timeToEvent.entry_column : "See Raw files",
         }} />
       </EvidenceSection>
       <EvidenceSection title="Kaplan-Meier">
@@ -303,9 +314,10 @@ function SurvivalEvidence({
             <tbody>{kaplanMeier.map((item, index) => { const row = asRecord(item); return <tr key={index}><td style={cellStyle}>{displayValue(row?.group)}</td><td style={cellStyle}>{displayValue(row?.time)}</td><td style={cellStyle}>{displayValue(row?.survival)}</td><td style={cellStyle}>{displayValue(row?.n_at_risk)}</td></tr>; })}</tbody>
           </table>
         )}
+        {omissions("kaplan_meier")}
       </EvidenceSection>
       <EvidenceSection title="Log-rank">
-        {logRank ? <KeyValueList values={{ status: logRank.status, statistic: logRank.statistic, p_value: logRank.p_value, groups: logRank.groups }} /> : <Unavailable label="Log-rank" />}
+        {logRank ? <KeyValueList values={{ status: logRank.status, statistic: logRank.statistic, p_value: reportedProbability(logRank), groups: logRank.groups }} /> : <Unavailable label="Log-rank" />}
       </EvidenceSection>
       <EvidenceSection title="Risk set">
         {riskSet.length === 0 ? <Unavailable label="Risk set" /> : (
@@ -313,6 +325,7 @@ function SurvivalEvidence({
             <tbody>{riskSet.map((item, index) => { const row = asRecord(item); return <tr key={index}><td style={cellStyle}>{displayValue(row?.time)}</td><td style={cellStyle}>{displayValue(row?.at_risk)}</td><td style={cellStyle}>{displayValue(row?.events)}</td><td style={cellStyle}>{displayValue(row?.censored)}</td></tr>; })}</tbody>
           </table>
         )}
+        {omissions("risk_set")}
       </EvidenceSection>
       <EvidenceSection title="Schoenfeld">
         {schoenfeld.length === 0 ? <Unavailable label="Schoenfeld" /> : (
@@ -320,6 +333,7 @@ function SurvivalEvidence({
             <tbody>{schoenfeld.map((item, index) => { const row = asRecord(item); return <tr key={index}><td style={cellStyle}>{displayValue(row?.variable)}</td><td style={cellStyle}>{displayValue(row?.status)}</td><td style={cellStyle}>{displayValue(row?.time_correlation)}</td></tr>; })}</tbody>
           </table>
         )}
+        {omissions("schoenfeld")}
       </EvidenceSection>
     </>
   );
@@ -333,10 +347,29 @@ function QuantileEvidence({ model }: { model: FamilyModelResult }) {
   const bootstrap = asRecord(model.bootstrap);
   const successful = asRecord(bootstrap?.successful_repetitions);
   const intervals = asRecord(bootstrap?.intervals);
-  const comparisons = asArray(model.cross_quantile_comparisons);
+  const comparisons = asArray(model.cross_quantile_comparisons).map(item => {
+    const row = asRecord(item);
+    const fit = asRecord(fits?.[String(row?.lower_quantile)]);
+    const details = asRecord(asRecord(fit?.comparison_to_next)?.[String(row?.term)]);
+    if (!row || !details || details.upper_quantile !== row.upper_quantile) return row;
+    return { ...details, ...row } as EvidenceRecord;
+  });
+  const method = asRecord(fits?.[String(model.reference_quantile)])?.inference_method;
+  const paired = comparisons.filter(row => Array.isArray(row?.bootstrap_interval));
+  const bootstrapKeys = new Set([...Object.keys(successful ?? {}), ...Object.keys(intervals ?? {})]);
+  const comparisonCell = { ...cellStyle, paddingRight: 6 };
+  const comparisonHeader = (...statistics: string[]) => (
+    <thead><tr>{["Term", "Lower", "Upper", ...statistics].map(label =>
+      <th key={label} scope="col" style={comparisonCell}>{label}</th>)}</tr></thead>
+  );
+  const comparisonTerms = (row: EvidenceRecord | null) => ["term", "lower_quantile", "upper_quantile"].map(key =>
+    <td key={key} style={comparisonCell}>{displayValue(row?.[key])}</td>);
+  const unavailable = new Set(comparisons.flatMap(row =>
+    typeof row?.inference_unavailable_reason === "string" ? [row.inference_unavailable_reason] : []));
   return (
     <>
       <EvidenceSection title="Quantile fits and confidence intervals">
+        {typeof method === "string" && <div className="muted">{method}</div>}
         {quantiles.length === 0 ? <Unavailable label="Quantile fits" /> : quantiles.map((quantile) => {
           const key = String(quantile);
           const fit = asRecord((fits ?? {})[key]);
@@ -344,32 +377,62 @@ function QuantileEvidence({ model }: { model: FamilyModelResult }) {
           return (
             <div key={key} style={{ marginBottom: 7 }}>
               <strong style={{ fontSize: 12 }}>Quantile {key}{key === String(model.reference_quantile) ? " (reference)" : ""}</strong>
+              {typeof fit?.inference_unavailable_reason === "string" && <div>{fit.inference_unavailable_reason}</div>}
               {coefficients.length === 0 ? <Unavailable label={`Quantile ${key}`} /> : (
                 <table style={tableStyle}><thead><tr><th style={cellStyle}>Term</th><th style={cellStyle}>Estimate</th><th style={cellStyle}>95% CI</th></tr></thead>
-                  <tbody>{coefficients.map(([term, values]) => <tr key={term}><td style={cellStyle}>{term}</td><td style={cellStyle}>{displayValue(values.estimate)}</td><td style={cellStyle}>{displayInterval(values)}</td></tr>)}</tbody>
+                  <tbody>{coefficients.map(([term, values]) => <tr key={term}><td style={cellStyle}>{term}</td><td style={cellStyle} title={displayValue(values.estimate)}>{compactNumber(values.estimate)}</td><td style={cellStyle} title={displayInterval(values)}>{typeof values.interval_unavailable_reason === "string"
+                    ? values.interval_unavailable_reason : displayInterval(values, compactNumber)}</td></tr>)}</tbody>
                 </table>
               )}
             </div>
           );
         })}
       </EvidenceSection>
-      <EvidenceSection title="Bootstrap">
-        {!bootstrap ? <Unavailable label="Bootstrap" /> : (
-          <KeyValueList values={{
-            repetitions: bootstrap.repetitions,
-            random_state: bootstrap.random_state,
-            successful_repetitions: successful,
-            intervals,
-          }} />
-        )}
-      </EvidenceSection>
+      {bootstrap && bootstrap.repetitions !== 0 && <EvidenceSection title="Bootstrap">
+        <div className="muted">{displayValue(bootstrap.repetitions)} repetitions · Seed {displayValue(bootstrap.random_state)}</div>
+        {Array.from(bootstrapKeys, key => {
+          const rows = asValueEntries(intervals?.[key]);
+          return <div key={key}>
+            <strong>Quantile {key}</strong> · {displayValue(successful?.[key])} of {displayValue(bootstrap.repetitions)} successful
+            {rows.length > 0 && <table style={tableStyle}>
+              <thead><tr><th style={cellStyle}>Term</th><th style={cellStyle}>95% CI</th></tr></thead>
+              <tbody>{rows.map(([term, bounds]) => <tr key={term}>
+                <td style={cellStyle}>{term}</td>
+                <td style={cellStyle} title={displayInterval(bounds)}>{displayInterval(bounds, compactNumber)}</td>
+              </tr>)}</tbody>
+            </table>}
+          </div>;
+        })}
+      </EvidenceSection>}
       <EvidenceSection title="Cross-quantile comparisons">
         {comparisons.length === 0 ? <Unavailable label="Cross-quantile comparisons" /> : (
-          <table style={tableStyle}><thead><tr><th style={cellStyle}>Term</th><th style={cellStyle}>Lower</th><th style={cellStyle}>Upper</th><th style={cellStyle}>Difference</th><th style={cellStyle}>p-value</th></tr></thead>
-            <tbody>{comparisons.map((item, index) => { const row = asRecord(item); return <tr key={index}><td style={cellStyle}>{displayValue(row?.term)}</td><td style={cellStyle}>{displayValue(row?.lower_quantile)}</td><td style={cellStyle}>{displayValue(row?.upper_quantile)}</td><td style={cellStyle}>{displayValue(row?.difference)}</td><td style={cellStyle}>{displayValue(row?.p_value)}</td></tr>; })}</tbody>
+          <table style={tableStyle}>
+            {comparisonHeader("Difference", "Std. error", "p-value")}
+            <tbody>{comparisons.map((row, index) => (
+              <tr key={index}>
+                {comparisonTerms(row)}
+                {["difference", "std_error", "p_value"].map(key => {
+                  const value = row && key === "p_value" ? reportedProbability(row) : row?.[key];
+                  return <td key={key} style={comparisonCell} title={displayValue(value)}>
+                    {key === "p_value" && typeof value === "number" ? formatPValue(value) : compactNumber(value)}
+                  </td>;
+                })}
+              </tr>
+            ))}</tbody>
           </table>
         )}
+        {Array.from(unavailable, reason => <div key={reason}>{reason}</div>)}
       </EvidenceSection>
+      {paired.length > 0 && <EvidenceSection title="Paired bootstrap differences">
+        <table style={tableStyle}>
+          {comparisonHeader("Std. error", "95% CI")}
+          <tbody>{paired.map((row, index) => <tr key={index}>
+            {comparisonTerms(row)}
+            <td style={comparisonCell} title={displayValue(row?.bootstrap_std_error)}>{compactNumber(row?.bootstrap_std_error)}</td>
+            <td style={comparisonCell} title={displayInterval(row?.bootstrap_interval)}>{displayInterval(row?.bootstrap_interval, compactNumber)}</td>
+          </tr>)}</tbody>
+        </table>
+      </EvidenceSection>}
     </>
   );
 }
@@ -383,6 +446,29 @@ function familyTitle(modelType: string): string {
   }[modelType] ?? modelType;
 }
 
+function CenteredIntercepts({ model }: { model: FamilyModelResult }) {
+  const origins = asValueEntries(model.linear_origins);
+  if (!origins.length) return null;
+  const fits = asRecordEntries(model.fits);
+  const sources: Array<[string, EvidenceRecord]> = fits.length ? fits : [["", model]];
+  const rows = sources.flatMap(([key, fit]) => asRecordEntries(fit.coefficients).flatMap(([term, row]) =>
+    typeof row.centered_intercept === "number"
+      ? [{ label: key ? `${key} · ${term}` : term, value: row.centered_intercept }] : []));
+  if (!rows.length) return null;
+  return (
+    <details className="regression__origins">
+      <summary>Centered intercepts</summary>
+      <div>{origins.map(([key, value]) => `${key} − ${displayValue(value)}`).join(", ")}</div>
+      <table style={tableStyle}>
+        <thead><tr><th style={cellStyle}>Term</th><th style={cellStyle}>Centered intercept</th></tr></thead>
+        <tbody>{rows.map(row => <tr key={row.label}>
+          <td style={cellStyle}>{row.label}</td><td style={cellStyle}>{row.value}</td>
+        </tr>)}</tbody>
+      </table>
+    </details>
+  );
+}
+
 function FamilyEvidenceCard({
   model,
   artifacts,
@@ -391,15 +477,18 @@ function FamilyEvidenceCard({
   artifacts: FamilyEvidenceArtifacts;
 }) {
   const modelType = typeof model.model_type === "string" ? model.model_type : "";
+  const label = fittedLabel(model) ?? familyTitle(modelType);
   return (
     <section
-      aria-label={`${familyTitle(modelType)} evidence`}
+      aria-label={`${label} evidence`}
       data-testid={`family-evidence-${model.model_id}`}
       style={{ marginBottom: 16 }}
     >
       <h3 style={{ fontSize: 14, margin: "0 0 7px" }}>
-        {familyTitle(modelType)} <span style={{ color: "var(--label-tertiary)", fontWeight: 400 }}>({model.model_id})</span>
+        <span title={model.model_id}>{label}</span>
+        {!fittedLabel(model) && <span style={{ color: "var(--label-tertiary)", fontWeight: 400 }}> ({model.model_id})</span>}
       </h3>
+      <CenteredIntercepts model={model} />
       {modelType === "ordinal_logit" && <OrdinalEvidence model={model} artifacts={artifacts} />}
       {modelType === "multinomial_logit" && <MultinomialEvidence model={model} />}
       {modelType === "survival_cox" && <SurvivalEvidence model={model} artifacts={artifacts} />}
@@ -418,19 +507,29 @@ const SUPPORTED_FAMILIES = new Set([
 export function FamilyEvidence({
   modelResults,
   artifacts = {},
+  runId,
+  summary,
 }: {
+  runId?: string;
+  summary?: EvidenceRecord | null;
   modelResults: readonly FamilyModelResult[];
   artifacts?: FamilyEvidenceArtifacts;
 }) {
   const familyModels = modelResults.filter((model) => SUPPORTED_FAMILIES.has(String(model.model_type)));
   if (familyModels.length === 0) return null;
+  const ref = asRecord(summary?.evidence_ref);
+  const evidenceFor = (model: FamilyModelResult) =>
+    runId && ref?.run_id === runId && ref.model_id === model.model_id && summary?.model_id === model.model_id &&
+    summary.model_type === model.model_type && typeof ref.artifact_id === "string" &&
+    typeof ref.sha256 === "string" && /^[a-f0-9]{64}$/.test(ref.sha256)
+      ? { [ref.artifact_id]: summary } : artifacts;
   return (
     <section aria-label="Model family evidence" data-testid="model-family-evidence">
       <div className="ln-section-label" style={{ marginBottom: 6 }}>
         Model family evidence
       </div>
       {familyModels.map((model) => (
-        <FamilyEvidenceCard key={model.model_id} model={model} artifacts={artifacts} />
+        <FamilyEvidenceCard key={model.model_id} model={model} artifacts={evidenceFor(model)} />
       ))}
     </section>
   );

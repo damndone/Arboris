@@ -237,12 +237,12 @@ export function ArmaGarchControls({
 }: Props) {
   const update = (patch: Partial<ArmaGarchControlValue>) => onChange({ ...value, ...patch });
   const advised = transformPreflight?.recommendation ?? null;
-  const numericColumns = preview
-    ? preview.columns
-        .filter((column) => column.dtype === "numeric")
-        .map((column) => column.name)
+  const candidates = preview
+    ? preview.columns.filter((column) => column.dtype !== "datetime").map((column) => column.name)
     : columns;
-  const valueMetadata = preview?.columns.find((column) => column.name === value.valueColumn);
+  const excluded = transformPreflight?.diagnostics.find((row) => row.code === "MISSING_OBSERVATIONS_EXCLUDED")?.evidence;
+  const counts = excluded && typeof excluded === "object" ? excluded as Record<string, unknown> : {};
+  const { excluded_blank_count: blanks, excluded_declared_count: codes, bridged_gaps: gaps } = counts;
   const errors = armaGarchValidationErrors(value);
 
   return (
@@ -253,7 +253,7 @@ export function ArmaGarchControls({
         <legend>1. Select time and value</legend>
         <label>
           Time column
-          <select aria-label="time column" value={value.timeColumn} onChange={(event) => update({ timeColumn: event.target.value })}>
+          <select aria-label="time column" value={value.timeColumn} onChange={(event) => update({ timeColumn: event.target.value, transformConfirmed: false })}>
             <option value="">Choose…</option>
             {columns.map((column) => <option key={column} value={column}>{column}</option>)}
           </select>
@@ -262,7 +262,7 @@ export function ArmaGarchControls({
           Numeric value column
           <select aria-label="value column" value={value.valueColumn} onChange={(event) => update({ valueColumn: event.target.value, transformConfirmed: false })}>
             <option value="">Choose…</option>
-            {numericColumns.map((column) => <option key={column} value={column}>{column}</option>)}
+            {candidates.filter((column) => column !== value.timeColumn).map((column) => <option key={column} value={column}>{column}</option>)}
           </select>
         </label>
       </fieldset>
@@ -271,15 +271,17 @@ export function ArmaGarchControls({
         <legend>2. Review time index and data quality</legend>
         <label>
           Time-index semantics
-          <select aria-label="time index semantics" value={value.timeIndexSemantics} onChange={(event) => update({ timeIndexSemantics: event.target.value as TimeSemantics })}>
+          <select aria-label="time index semantics" value={value.timeIndexSemantics} onChange={(event) => update({ timeIndexSemantics: event.target.value as TimeSemantics, transformConfirmed: false })}>
             <option value="business_or_trading_observations">Business / trading observations</option>
             <option value="regular_calendar">Regular calendar</option>
             <option value="observation_order">Observation order</option>
           </select>
         </label>
-        <p className="ios-hint">
-          Preview: {preview?.rowCount ?? "—"} rows; selected value missing rate {valueMetadata ? `${(valueMetadata.missingRate * 100).toFixed(1)}%` : "—"}. The backend will block duplicates, gaps that conflict with the chosen semantics, non-finite values, and constant series.
-        </p>
+        {typeof blanks === "number" && typeof codes === "number" && typeof gaps === "number" && (
+          <p className="ios-hint" role="status">
+            Excluded {blanks} blank and {codes} declared missing. The remaining series spans {gaps} {gaps === 1 ? "gap" : "gaps"}.
+          </p>
+        )}
         <div role="group" aria-label="missing value policy">
           <label className="inline-choice">
             <input
@@ -299,7 +301,7 @@ export function ArmaGarchControls({
               checked={value.missingValuePolicy === "drop_missing_confirmed"}
               onChange={() => update({ missingValuePolicy: "drop_missing_confirmed", transformConfirmed: false })}
             />
-            I explicitly confirm excluding rows where the selected value is missing; do not fill, interpolate, or aggregate values.
+            Exclude only blanks and declared missing values. Leave gaps unfilled.
           </label>
         </div>
       </fieldset>
@@ -311,10 +313,11 @@ export function ArmaGarchControls({
             <strong>System suggestion: {TRANSFORM_LABELS[advised.transform_id]}.</strong>{" "}
             {advised.reason} Full-data profile used {transformPreflight?.analysis_row_count.toLocaleString()} of {transformPreflight?.source_row_count.toLocaleString()} source rows.
           </p>
+        ) : transformPreflightError ? (
+          <p role="alert">{transformPreflightError}</p>
         ) : (
           <p className="ios-hint">
-            <strong>Full-data suggestion pending.</strong>{" "}
-            {transformPreflightError ?? "Choose valid time/value columns and a missing-value policy to run the backend profile."}
+            Choose time and value columns to check the full series.
           </p>
         )}
         <label>
@@ -324,7 +327,7 @@ export function ArmaGarchControls({
           </select>
         </label>
         <label className="inline-choice">
-          <input aria-label="confirm transform" type="checkbox" checked={value.transformConfirmed} onChange={(event) => update({ transformConfirmed: event.target.checked })} />
+          <input aria-label="confirm transform" type="checkbox" disabled={Boolean(transformPreflightError)} checked={value.transformConfirmed && !transformPreflightError} onChange={(event) => update({ transformConfirmed: event.target.checked })} />
           I confirm this transform after reviewing the suggestion; the system must not change it automatically.
         </label>
       </fieldset>

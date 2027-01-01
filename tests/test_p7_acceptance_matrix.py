@@ -2663,13 +2663,12 @@ def test_cli_executes_every_live_p7_operation_through_generic_workflow(tmp_path)
         "execute-batch",
         "--results", str(results),
         "--work-root", str(work_root),
-        "--expected-failure", "glm.hurdle_negative_binomial=GLM_NONCONVERGENCE",
     )
 
     operation_ids = set(p7_pack_registry.operation_ids())
     assert payload["total_rows"] == len(operation_ids) == 65
     assert payload["terminal_outcomes"] == 65
-    assert payload["counts"] == {"completed": 64, "expected_failure": 1}
+    assert payload["counts"] == {"completed": 65}
     assert payload["browser_confirmation_performed"] is False
     assert payload["verification_status"] == "NOT VERIFIED"
     persisted = json.loads(results.read_text(encoding="utf-8"))

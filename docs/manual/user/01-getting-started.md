@@ -48,6 +48,8 @@ first steps. It has four steps, done in order.
 |---|---|
 | CSV (`.csv`) | values only |
 | Excel (`.xlsx`) | values; choose the sheet in step 2 |
+| Parquet (`.parquet`, `.pq`) | values and column types |
+| SQLite (`.sqlite`, `.sqlite3`, `.db`) | values; choose the table in step 2 |
 | SPSS (`.sav`, `.zsav`) | variable labels, value labels, user-missing codes, measurement levels |
 | Stata (`.dta`) | variable labels, value labels |
 
@@ -58,8 +60,21 @@ SPSS and Stata files, the codes the file declares as missing (in the GSS,
 those figures, so the cards describe answers, not codes. The original file is
 copied into the project and never changed.
 
-**2. Table.** For Excel, the sheet. *Transpose* is for a file stored sideways
-(variables in rows). **Save table**.
+Parquet and SQLite files are read exactly: text such as `007` stays text, dates
+stay dates, and decimal amounts become ordinary numbers. In a SQLite column that
+mixes text and numbers, every value becomes text. A column that cannot be kept
+exactly (binary data, lists, or whole numbers beyond 2⁵³ beside missing values)
+is refused by name. So is a database in write-ahead-log mode, whose newest rows may be in a separate
+`-wal` file: close the programs that use it and run `PRAGMA journal_mode=DELETE`
+first. Tables are offered; views are not.
+
+A model prepares a Parquet or SQLite table as it does any other file: a text or date
+column whose values all read as numbers becomes numeric. The *Cleaned data* step
+lists every converted column. The dataset in the Data panel keeps the original
+values.
+
+**2. Table.** For Excel, the sheet; for SQLite, the table. *Transpose* is for a
+CSV, Excel, SPSS or Stata file stored sideways (variables in rows). **Save table**.
 
 **3. Model.** The first analysis of the project:
 
@@ -75,8 +90,10 @@ copied into the project and never changed.
 - *Frequency*, *Analysis* and *Sampling weight* — a sampling weight also needs
   a survey design (strata, PSU, FPC or replicate weights); without one the run
   is refused rather than guessed.
-- *Covariance* — *Robust* (HC1, the default), *Clustered* or *Unadjusted*
-  (what Stata's `regress` reports without options).
+- *Covariance* — *Robust (HC3)* (the default for a new OLS analysis, Stata's
+  `vce(hc3)`), *Robust (HC1)* (`vce(robust)`), *Clustered*, *Unadjusted* (what
+  `regress` reports without options) or *Newey-West (HAC)*. An analysis saved
+  before v1.9.2 keeps the standard errors it was run with, also when you rerun it.
 - *Dependent variable (y)* and *Regressors (x)* — pick y from the list, then
   type the regressors or tick **x** on the variable cards. Choosing y fills x
   with every other variable; clear it and list the ones you want.
@@ -103,7 +120,7 @@ missing codes are treated as missing and reported per variable.
 | **Analysis** | The lineage graph: every stage of every run as a node. Click a node for its details and the actions on it. |
 | **Tables** | Coefficients, Table 1, saved models side by side, statistical evidence and table export. |
 | **Report** | The report writer, the analysis path, and exports (HTML, Word, LaTeX, PDF). |
-| **Compare** | Plan an analysis in words; Arboris proposes evidence-backed options and nothing runs until you confirm. |
+| **Plans** | Plan an analysis in words; Arboris proposes evidence-backed options and nothing runs until you confirm. |
 
 The **Agent** is the panel on the right. At the bottom: **Timeline**, **Runs**,
 **Logs** and **Activity**. At the top right:

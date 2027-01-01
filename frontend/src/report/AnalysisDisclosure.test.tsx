@@ -32,7 +32,7 @@ describe("AnalysisDisclosure", () => {
 
     const counts = await screen.findByTestId("analysis-disclosure-counts");
     expect(counts.textContent).toContain("3 inferential tests");
-    expect(counts.textContent).toContain("Agent without confirmation 2");
+    expect(screen.getByText(/Agent without confirmation 2/)).toBeTruthy();
     expect(counts.textContent).toContain("1 run deleted");
     expect(within(screen.getByTestId("analysis-disclosure")).getByText(/age < 60/)).toBeTruthy();
 

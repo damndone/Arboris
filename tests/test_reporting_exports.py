@@ -7,6 +7,7 @@ from workbench.projects import create_project, create_run
 from workbench.reporting import render_html_report
 from workbench.report_view_model import (
     build_regression_table,
+    coefficient_export_rows,
     regression_table_export_rows,
 )
 
@@ -515,3 +516,16 @@ def test_report_renders_descriptive_statistics_section(tmp_path: Path):
     assert "10.5" in html
     assert "3.2" in html
     assert b"Descriptive statistics" in pdf_path.read_bytes()
+
+
+def test_the_workbook_carries_the_fit_measure_each_model_recorded():
+    slope = {"x": {"estimate": 1.0, "std_error": 0.2}}
+    table = build_regression_table([
+        ("linear", {"r_squared": 0.4, "r_squared_adj": 0.38, "coefficients": slope}),
+        ("binary", {"pseudo_r2": 0.21, "coefficients": slope}),
+    ])
+    [row] = regression_table_export_rows(table)
+    assert (row["linear r_squared"], row["linear adjusted_r_squared"], row["binary pseudo_r2"]) == (0.4, 0.38, 0.21)
+    assert "binary r_squared" not in row and "linear pseudo_r2" not in row, "Leave out a measure the model did not record"
+    per_term = {item["model_id"]: item for item in coefficient_export_rows(table)}
+    assert per_term["linear"]["r_squared"] == 0.4 and per_term["binary"]["pseudo_r2"] == 0.21

@@ -63,8 +63,8 @@ def _robust_se_dp(run_root):
     raise AssertionError("ols_default_robust_se decision point missing")
 
 
-def test_ols_default_covariance_stays_hc1(tmp_path):
-    run_root, frame = _run_ols(tmp_path, "default")
+def test_ols_robust_covariance_stays_hc1(tmp_path):
+    run_root, frame = _run_ols(tmp_path, "default", covariance="robust")
     primary = _primary(run_root)
     assert primary["model_type"] == "ols_robust"
     oracle = _oracle(frame).get_robustcov_results(cov_type="HC1")
@@ -72,7 +72,7 @@ def test_ols_default_covariance_stays_hc1(tmp_path):
     assert abs(primary["coefficients"]["x1"]["std_error"] - se["x1"]) < 1e-10
     dp = _robust_se_dp(run_root)
     assert dp["selected"] == "HC1"
-    assert dp["source"] == "system_default"
+    assert dp["source"] == "user_explicit"
 
 
 def test_ols_unadjusted_covariance_is_honored(tmp_path):

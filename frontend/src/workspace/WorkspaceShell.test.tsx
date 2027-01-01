@@ -120,15 +120,30 @@ describe("WorkspaceShell", () => {
     expect(localStorage.getItem("workbench:layout:/p")).toBe("lineage");
   });
 
-  test("⌘\\ toggles the layout and the divider answers the arrow keys", () => {
+  test("⌘\\ toggles the layout, and in lineage first the divider gives the step panel any width", () => {
+    vi.stubGlobal("innerWidth", 1600);
     renderShell();
     fireEvent.keyDown(window, { key: "\\", metaKey: true });
     expect(shell()).toHaveAttribute("data-layout", "lineage");
     const divider = screen.getByRole("separator", { name: /map width/i });
-    fireEvent.keyDown(divider, { key: "ArrowLeft" });
+    const mapWidth = () => Number.parseInt(shell().style.getPropertyValue("--ws-map"), 10);
+    const before = mapWidth();
+    fireEvent.pointerDown(divider, { pointerId: 1, clientX: 600 });
+    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 560 });
+    fireEvent.pointerUp(divider, { pointerId: 1, clientX: 560 });
+    expect(shell()).toHaveAttribute("data-layout", "lineage");
+    expect(mapWidth()).toBe(before - 40);
+    expect(Number(localStorage.getItem("workbench:inspector-width"))).toBeGreaterThan(320);
+    fireEvent.keyDown(divider, { key: "ArrowRight" });
+    expect(mapWidth()).toBe(before - 16);
+    fireEvent.pointerDown(divider, { pointerId: 2, clientX: 560 });
+    fireEvent.pointerMove(divider, { pointerId: 2, clientX: 0 });
+    fireEvent.pointerUp(divider, { pointerId: 2, clientX: 0 });
     expect(shell()).toHaveAttribute("data-layout", "results");
     fireEvent.keyDown(divider, { key: "ArrowRight" });
     expect(shell()).toHaveAttribute("data-layout", "lineage");
+    expect(mapWidth()).toBe(before - 16);
+    vi.stubGlobal("innerWidth", 1024);
   });
 
   test("⌘. folds the Agent into a floating bubble without losing its state", () => {

@@ -91,9 +91,21 @@ def test_p_value_formatting():
     frame = pd.DataFrame(
         {"y": [1 + 2 * i for i in range(35)], "x": list(range(35))}
     )
-    result, _ = run_ols(frame, y="y", x=["x"], robust=True, model_id="ols_1")
+    from workbench.contracts.model.result_versions import applying_fit_policy
+
+    with applying_fit_policy({"fit_policy_version": 6}):
+        result, _ = run_ols(frame, y="y", x=["x"], robust=True, model_id="ols_1")
     coef = result["coefficients"]["x"]
     assert coef.get("p_value_display") == "< 0.001"
+    assert coef["p_value"] == 0
+    result, _ = run_ols(frame, y="y", x=["x"], robust=True, model_id="ols_1")
+    coef = result["coefficients"]["x"]
+    assert coef["p_value"] is None and coef["log_p_value"] < -745
+    assert coef["p_value_display"] == "< 5e-324"
+    varied = frame.assign(y=frame.y + frame.x%3-1)
+    finite, _ = run_ols(varied, y="y", x=["x"], robust=True, model_id="ols_1")
+    assert 0 < finite["coefficients"]["x"]["p_value"] < .001
+    assert finite["coefficients"]["x"]["p_value_display"] == "< 0.001"
 
 
 # --- TEST 5: Auto infer routes correctly ---

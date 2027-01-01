@@ -153,7 +153,7 @@ def test_resamples_that_cannot_be_fitted_are_refused(monkeypatch):
 
     monkeypatch.setattr(module, "_graph", failing)
     with pytest.raises(StatisticalTestContractError, match="cannot bootstrap the graph"):
-        _run(_confounded(9, n=300), ["x", "y"], bootstrap_replications=50)
+        module.causal_directions(_confounded(9, n=300), ["x", "y"], {"bootstrap_replications": 50})
 
 
 @pytest.mark.parametrize("frame,columns,options,message", [
@@ -228,3 +228,199 @@ def test_the_workflow_step_runs_it_and_preflight_checks_focus():
     options = workflow_capability_request_schema("statistical_test", operation_id="test.causal_direction")[
         "properties"]["options"]["properties"]
     assert set(options) == {"focus", "bootstrap_replications", "seed", "confidence_level"}
+
+
+def test_original_sample_has_one_predecessor_fit_and_bootstrap_keeps_its_seed(monkeypatch):
+    from workbench import statistical_test_causal_direction as subject
+
+    frame = _confounded(8, 160)
+    original = subject._edges
+    calls = []
+
+    def record(data, order):
+        calls.append(len(data))
+        return original(data, order)
+
+    monkeypatch.setattr(subject, "_edges", record)
+    row = _run(frame, list(frame), seed=43, focus=["y", "x"], bootstrap_replications=53)[0]
+    assert row["effect"]["bootstrap"]["replications"] == 53
+    assert len(calls) == 54, "Reuse the observed graph coefficients instead of fitting the sample twice"
+
+
+@pytest.mark.parametrize("width", [2, 3, 6, 20])
+def test_native_order_matches_direct_lingam_without_mutating_rows(width):
+    from workbench.native_causal_graph import direct_lingam_order
+
+    rng = np.random.default_rng(101 + width)
+    data = rng.exponential(size=(321, width))
+    for j in range(1, width):
+        data[:, j] += 0.6 * data[:, j - 1]
+    original = data.copy()
+    for case in data, data[::-1], np.asfortranarray(data), data[:, ::-1]:
+        assert direct_lingam_order(case) == causal_order(case)
+    np.testing.assert_array_equal(data, original)
+
+
+def test_native_order_rejects_unsupported_or_undefined_designs():
+    from workbench.native_causal_graph import direct_lingam_order
+
+    x = np.arange(50.0)
+    for case in (x, x[:, None], np.ones((50, 21)), np.column_stack((x, x + 3)), np.column_stack((x, x * 0)),
+                 np.column_stack((x, x ** 2))[:29], np.column_stack((x, np.full_like(x, np.inf)))):
+        with pytest.raises(ValueError):
+            direct_lingam_order(case)
+
+
+def test_all_predecessors_share_one_tail_probability_call(monkeypatch):
+    from workbench import statistical_test_causal_direction as subject
+
+    data = np.random.default_rng(99).normal(size=(120, 20))
+    order = list(reversed(range(20)))
+    sf = subject.stats.t.sf
+    calls = []
+
+    def record(statistic, df):
+        calls.append(np.size(statistic))
+        return sf(statistic, df)
+
+    monkeypatch.setattr(subject.stats.t, "sf", record)
+    coefficients, adjusted = _edges(data, order)
+    assert np.isfinite(coefficients).all() and np.isfinite(adjusted).all()
+    assert calls == [190]
+
+
+@pytest.mark.parametrize("width", [2, 3, 6])
+def test_native_order_refuses_unresolved_contenders_at_any_step(width):
+    from workbench.native_causal_graph import direct_lingam_order
+
+    rng = np.random.default_rng(91)
+    sample = rng.exponential(size=(67, width))
+    sample[:, 1:] += 0.6 * sample[:, :1] if width > 2 else 0
+    both = np.vstack((sample, sample[:, [*range(width - 2), width - 1, width - 2]]))
+    for data in both, both[::-1, ::-1], both[rng.permutation(len(both))], np.ldexp(both, np.arange(width) * 200 - 600):
+        with pytest.raises(ValueError, match="no unique causal order"):
+            direct_lingam_order(data)
+
+
+def test_native_order_does_not_manufacture_direction_from_a_rounding_step():
+    from workbench.native_causal_graph import direct_lingam_order
+
+    a = np.random.default_rng(31).standard_t(5, size=(70, 2))
+    data = np.vstack((a, a[:, ::-1]))
+    data[0, 0] = np.nextafter(data[0, 0], np.inf)
+    with pytest.raises(ValueError, match="no unique causal order"):
+        direct_lingam_order(data)
+
+
+@pytest.mark.parametrize("width", [2, 5, 12])
+def test_native_order_is_equivariant_under_row_order_column_order_and_units(width):
+    from workbench.native_causal_graph import direct_lingam_order
+
+    rng = np.random.default_rng(800 + width)
+    data = rng.exponential(size=(384, width))
+    for i in range(1, width):
+        data[:, i] += 0.7 * data[:, i - 1]
+    expected = causal_order(data)
+    before = data.copy()
+    for _ in range(4):
+        column = rng.permutation(width)
+        units = np.linspace(-950, 950, width, dtype=int)
+        x = np.ldexp(data[rng.permutation(len(data))][:, column], units)
+        assert column[direct_lingam_order(x)].tolist() == expected
+    np.testing.assert_array_equal(data, before)
+
+
+def test_native_order_near_ties_match_independent_high_precision_residuals():
+    import mpmath as mp
+    from workbench.native_causal_graph import direct_lingam_order
+
+    def entropy(values):
+        centered = values - mp.ones(n, 1) * (mp.fsum(values) / n)
+        z = centered / mp.sqrt(mp.fdot(centered, centered) / n)
+        first = mp.fsum(mp.log(mp.cosh(u)) for u in z) / n - mp.mpf("0.37457")
+        second = mp.fsum(u * mp.exp(-u**2 / 2) for u in z) / n
+        return -mp.mpf("79.047") * first**2 - mp.mpf("7.4129") * second**2
+
+    def residue(x, y):
+        design = mp.matrix([[1, a] for a in x])
+        beta, _ = mp.qr_solve(design, y)
+        return y - design * beta
+
+    with mp.workdps(70):
+        rng = np.random.default_rng(107)
+        for noise in (rng.exponential, rng.laplace, rng.normal):
+            a = noise(size=(40, 2))
+            data = np.vstack((a, a[:, ::-1]))
+            n = len(data)
+            data[0, 0] += 2.0**-22
+            x, y = (mp.matrix(column) for column in data.T)
+            contrast = entropy(y) + entropy(residue(y, x)) - entropy(x) - entropy(residue(x, y))
+            assert contrast
+            expected = [0, 1] if contrast > 0 else [1, 0]
+            assert direct_lingam_order(data) == direct_lingam_order(data[::-1]) == expected
+            assert direct_lingam_order(data[:, ::-1]) == expected[::-1]
+
+
+@pytest.mark.parametrize("width", [2, 3, 8, 20])
+def test_legacy_order_residuals_share_one_workspace_without_changing_any_bits(width, monkeypatch):
+    from workbench import statistical_test_causal_direction as subject
+
+    data = np.random.default_rng(177).normal(size=(513, width))
+    data[:, -1] += 1e4 * data[:, 0]
+    original = subject._negentropies
+    for array in data, np.asfortranarray(data), data[::-2, ::-1]:
+        standardized = subject._standardized(array)
+        rho = np.clip(standardized.T @ standardized / len(array), -1.0, 1.0)
+        seen = []
+
+        def compare(block):
+            if block.shape[1] != width:
+                i = len(seen)
+                others = [j for j in range(width) if j != i]
+                scale = np.sqrt(1 - rho[i, others] ** 2)
+                expected = (standardized[:, [i]] - rho[i, others] * standardized[:, others]) / scale
+                assert block.flags.f_contiguous and not block.flags.writeable
+                assert block.tobytes() == expected.tobytes()
+                seen.append(block)
+            return original(block)
+
+        monkeypatch.setattr(subject, "_negentropies", compare)
+        subject._scores(array)
+        assert len(seen) == width and all(buffer is seen[0] for buffer in seen)
+
+
+def test_legacy_residual_binding_rejects_mismatched_input_before_native_access():
+    from workbench.native_causal_graph import legacy_residual_entropies
+
+    x = np.ones((45, 3))
+    for invalid in (np.ones((2, 2)), np.ones(3), np.ones((4, 3)), 1j * np.eye(3)):
+        with pytest.raises(ValueError):
+            legacy_residual_entropies(x, invalid, _negentropies)
+    with pytest.raises(ValueError):
+        legacy_residual_entropies(1j * x, np.eye(3), _negentropies)
+
+
+def test_native_independent_margins_have_no_order_even_if_rescaling_rounds_differently():
+    from workbench.native_causal_graph import direct_lingam_order
+
+    rng = np.random.default_rng(0)
+    for _ in range(256):
+        left, right = rng.exponential(size=(2, 6))
+        data = np.array(np.meshgrid(left, right)).reshape(2, -1).T
+        with pytest.raises(ValueError, match="no unique causal order"):
+            direct_lingam_order(data)
+
+
+def test_native_unresolved_last_step_does_not_publish_a_partial_order():
+    from workbench import native_causal_graph as native
+
+    rng = np.random.default_rng(13)
+    root, x, y = rng.exponential(size=(3, 120))
+    children = np.column_stack((root, root + x, root + y))
+    data = np.asfortranarray(np.vstack((children, children[:, [0, 2, 1]])))
+    assert causal_order(data)[0] == 0
+    sentinel = np.full(3, 99, dtype=np.uintp)
+    status = native._library().arboris_direct_lingam_order(
+        data.ctypes.data_as(native._DOUBLE), *data.shape, sentinel.ctypes.data_as(native._INDICES))
+    assert status == 4
+    assert sentinel.tolist() == [99, 99, 99]

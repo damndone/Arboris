@@ -10,7 +10,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Protocol
-from urllib.parse import urlparse
 from uuid import uuid4
 
 from workbench.egress import OutcomeText, REQUEST_RESULT_REF, REQUEST_TOOL_OUT_OF_SCOPE, SUMMARY_SCOPE
@@ -19,14 +18,17 @@ from workbench.llm.client import (
     LLMRequestBudgetExceeded,
     LLMToolCallArgumentsError,
     LLMUpstreamError,
+    accepts_named_choice,
     async_stream_chat_completion,
     deepseek_v4_request_config,
     is_nvidia_ultra,
     metered_output_limit,
     provider_stream_wait_s,
+    valid_token_usage as valid_token_usage,
 )
 from workbench.llm.config import LLMConfig
-from workbench.llm.gemini import GeminiToolContinuation, supports_tool_signatures
+from workbench.llm.anthropic import Continuation
+from workbench.llm.gemini import GeminiToolContinuation, ScopedToolContinuation, supports_tool_signatures
 
 
 _TRANSIENT_UPSTREAM_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
@@ -231,7 +233,7 @@ class ModelRequest:
 
 @dataclass(frozen=True)
 class GeminiToolRequest(ModelRequest):
-    continuation: GeminiToolContinuation | None = field(default=None, repr=False, compare=False)
+    continuation: ScopedToolContinuation | None = field(default=None, repr=False, compare=False)
 
 
 _active_tool_continuation = ContextVar("agent_tool_continuation", default=None)
@@ -242,7 +244,7 @@ def tool_continuation_scope(adapter, *, owner, repository, session, command, ord
     """Share private tool metadata only within recursive steps of one live Core command."""
     current = _active_tool_continuation.get()
     eligible = (ordinary and command and type(adapter) is OpenAICompatibleModelAdapter
-                and supports_tool_signatures(adapter.config))
+                and (adapter.config.messages_api or supports_tool_signatures(adapter.config)))
     if current is not None and current[0][0] is owner:
         same_scope = current[0] == (owner, repository, session, command, adapter)
         if eligible and same_scope and current[1].config is adapter.config:
@@ -253,7 +255,7 @@ def tool_continuation_scope(adapter, *, owner, repository, session, command, ord
         yield None
         return
     identity = (owner, repository, session, command, adapter)
-    continuation = GeminiToolContinuation(adapter.config)
+    continuation = (Continuation if adapter.config.messages_api else GeminiToolContinuation)(adapter.config)
     token = _active_tool_continuation.set((identity, continuation))
     try:
         yield continuation
@@ -445,6 +447,8 @@ def _error_label(exc: LLMUpstreamError) -> str:
     label = type(exc).__name__
     if exc.upstream_status is not None:
         label += f":upstream_{exc.upstream_status}"
+        if reason := exc.model_error_details.get("reason"):
+            label += f":{reason}"
     if getattr(exc, "context_overflow", False):
         label += ":context_overflow"
     return label
@@ -507,21 +511,7 @@ class OpenAICompatibleModelAdapter:
         return None
 
     def supports_named_tool_choice(self) -> bool:
-        """Return whether this provider accepts a named ``tool_choice``.
-
-        DeepSeek V4 thinking models reject the field. The official NVIDIA
-        Ultra route compiles named tools into a grammar that rejects schema
-        constraints such as ``not``. Both routes accept tool declarations in
-        automatic mode, so the planner can still publish the single typed tool.
-        """
-
-        if is_nvidia_ultra(self.config):
-            return False
-        provider = self.config.provider_name.casefold()
-        host = (urlparse(self.config.base_url).hostname or "").casefold()
-        model = self.config.model.casefold()
-        is_deepseek = "deepseek" in provider or host == "api.deepseek.com"
-        return not (is_deepseek and model.startswith("deepseek-v4"))
+        return accepts_named_choice(self.config) and not is_nvidia_ultra(self.config)
 
     def planning_request_config(self) -> dict[str, Any]:
         """Return a bounded provider-specific config for typed planning.
@@ -648,6 +638,11 @@ class OpenAICompatibleModelAdapter:
                             request.progress.tool = tool
                     elif event_type == "done":
                         finish_reason = item.get("finish_reason")
+                        if finish_reason in ("refusal", "schema_enforcement_failed"):
+                            yield ModelStreamEvent(type="error", request_id=request.request_id,
+                                error="provider_" + finish_reason, usage=item.get("usage"),
+                                provider_request_id=item.get("provider_request_id"))
+                            return
                         if reasoning_parts:
                             yield ModelStreamEvent.reasoning(request.request_id, "".join(reasoning_parts), source)
                         yield ModelStreamEvent(

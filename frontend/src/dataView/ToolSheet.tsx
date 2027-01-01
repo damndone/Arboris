@@ -3,6 +3,7 @@
 
 import type { ReactNode } from "react";
 import { CloseIcon } from "../workspace/icons";
+import { InfoHint } from "../theme/InfoHint";
 import "./dataView.css";
 
 export function ToolSheet({
@@ -22,8 +23,7 @@ export function ToolSheet({
     <section className="dv-sheet dv-controls" data-testid={testId} aria-label={title}>
       <header className="dv-sheet__head">
         <div>
-          <h3>{title}</h3>
-          <p>{description}</p>
+          <h3>{title}<InfoHint label={`About ${title}`}>{description}</InfoHint></h3>
         </div>
         {onClose && (
           <button type="button" className="ws-icon-button" aria-label={`Close ${title}`} onClick={onClose}>

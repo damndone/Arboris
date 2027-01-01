@@ -1,6 +1,8 @@
 """Manual report snapshots keep user prose separate from computed evidence."""
-from typing import Literal
+from typing import Literal, NotRequired
 from typing_extensions import TypedDict
+
+from .runs import ModelResult
 
 
 class ManualFactSource(TypedDict):
@@ -34,6 +36,7 @@ class ManualReportDraft(TypedDict):
     facts: list[ManualReportFact]
     figures: list[ManualReportFigure]
     limitations: list[str]
+    method_notices: NotRequired[list[ModelResult]]
 
 
 class ManualReportRecord(TypedDict):

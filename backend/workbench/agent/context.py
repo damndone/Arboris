@@ -15,7 +15,7 @@ from .compaction import (
     SUMMARY_NAME, UNVERIFIED_SUMMARY_NAME, is_standing, latest_compaction, live_start, model_custom_content,
     conversation_message,
 )
-from .delivery_gap import with_delivery_gap
+from .delivery_gap import delivery_gap
 from .prefetch_design import PREFETCH_NAMES
 from .session import JsonlSessionRepository, SessionTreeEntry
 
@@ -220,7 +220,9 @@ def _context_entries(projected, session_id, project, include_failed=False):
                 continue
             message = conversation_message(payload, include_failed=include_failed)
             if message is not None:
-                yield entry, with_delivery_gap(message, payload)
+                yield entry, message
+                if (note := delivery_gap(message, payload)) is not None:
+                    yield entry, note
         elif entry.entry_type == "compaction":
             if (message := _summary_message(payload)) is not None:
                 yield entry, message

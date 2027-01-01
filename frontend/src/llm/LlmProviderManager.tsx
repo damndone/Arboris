@@ -16,11 +16,20 @@ import {
   updateLlmProvider,
 } from "./llmApi";
 import type { LlmProvider } from "./llmTypes";
+import { SettingsIndex } from "../settings/SettingsIndex";
+import { SETTINGS_TITLES, settingsGroups } from "../settings/settingsSection";
+import type { SettingsSection } from "../settings/settingsSection";
+import { SettingsPage } from "../settings/SettingsPage";
+import { MoreMenu } from "../workspace/MoreMenu";
+import { PlusIcon, ReloadIcon } from "../workspace/icons";
+import { firstFree } from "./modelDraft";
 import "./llmProviders.css";
 
 export interface LlmProviderManagerProps {
   onBack: () => void;
   projectRoot?: string;
+  /** Opens this section directly; Back then leaves Settings instead of showing its list. */
+  openAt?: SettingsSection;
 }
 
 type ProbeState = "idle" | "loading" | "success" | "error";
@@ -29,40 +38,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Request failed";
 }
 
-const shellStyle: React.CSSProperties = {
-  flex: "1 1 0",
-  height: "100%",
-  maxHeight: "100%",
-  minHeight: 0,
-  minWidth: 0,
-  overflowY: "auto",
-  overscrollBehavior: "contain",
-  WebkitOverflowScrolling: "touch",
-  width: "100%",
-  boxSizing: "border-box",
-  padding: "28px clamp(20px, 5vw, 72px)",
-  background: "var(--bg-canvas)",
-  color: "var(--label)",
-};
-
-const buttonStyle: React.CSSProperties = {
-  border: "1px solid var(--separator)",
-  borderRadius: 8,
-  padding: "7px 12px",
-  background: "var(--bg-card-2)",
-  color: "var(--label)",
-  cursor: "pointer",
-};
-
-const settingsSectionButtonStyle = (active: boolean): React.CSSProperties => ({
-  ...buttonStyle,
-  background: active ? "var(--tint-fill)" : "var(--bg-card-2)",
-  borderColor: active ? "var(--tint-fill)" : "var(--separator)",
-  color: active ? "var(--on-tint)" : "var(--label)",
-  boxShadow: active ? "var(--shadow-1)" : "none",
-});
-
-export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerProps) {
+export function LlmProviderManager({ onBack, projectRoot, openAt }: LlmProviderManagerProps) {
   const enabled = useAgentEnabled();
   const [providers, setProviders] = useState<LlmProvider[]>([]);
   const [activeProviderId, setActiveProviderId] = useState<string | null>(null);
@@ -73,8 +49,14 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [probeStates, setProbeStates] = useState<Record<string, ProbeState>>({});
-  const [section, setSettingsSection] = useState<"providers" | "instructions" | "permissions" | "memory" | "extensions" | "appearance">(enabled ? "providers" : "appearance");
-  const settingsSection = !enabled && ["providers", "instructions", "extensions"].includes(section) ? "appearance" : section;
+  const groups = settingsGroups(enabled, Boolean(projectRoot));
+  const usable = (section: SettingsSection | undefined) => (
+    section && groups.some((group) => group.sections.includes(section)) ? section : null
+  );
+  const direct = usable(openAt);
+  const [opened, setOpened] = useState<SettingsSection | null>(direct);
+  const section = usable(opened ?? undefined);
+  const fromIndex = section !== null && section !== direct;
 
   async function refreshProviders() {
     setLoading(true);
@@ -171,14 +153,10 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
     }
   }
 
+  const takenIds = providers.map((candidate) => candidate.id);
+
   function copy(provider: LlmProvider) {
-    const baseId = `${provider.id}-copy`;
-    let copyId = baseId;
-    let suffix = 2;
-    while (providers.some((candidate) => candidate.id === copyId)) {
-      copyId = `${baseId}-${suffix}`;
-      suffix += 1;
-    }
+    const copyId = firstFree(`${provider.id}-copy`, takenIds);
     setIsCopy(true);
     setEditingProvider({
       ...provider,
@@ -194,6 +172,7 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
       <LlmProviderEditor
         provider={editingProvider}
         isCopy={isCopy}
+        takenIds={takenIds}
         onBack={() => { setEditingProvider(undefined); setIsCopy(false); }}
         onSaved={() => {
           setEditingProvider(undefined);
@@ -205,136 +184,129 @@ export function LlmProviderManager({ onBack, projectRoot }: LlmProviderManagerPr
   }
 
   return (
-    <div role="dialog" aria-labelledby="llm-provider-manager-title" data-testid="llm-provider-manager" style={shellStyle}>
-      <header style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 14, marginBottom: 28 }}>
-        <button type="button" onClick={onBack} style={{ ...buttonStyle, background: "transparent" }}>
-          ← Back
+    <SettingsPage
+      testId="llm-provider-manager"
+      titleId="llm-provider-manager-title"
+      title={section ? SETTINGS_TITLES[section] : "Settings"}
+      back={fromIndex
+        ? { label: "Settings", name: "Back to Settings", onClick: () => setOpened(null) }
+        : { label: "Back", name: "Back", onClick: onBack }}
+      actions={section === "providers" ? (
+        <button
+          type="button"
+          className={!loading && providers.length === 0 ? "ws-button ws-button--primary" : "ws-button"}
+          onClick={() => { setIsCopy(false); setEditingProvider(null); }}
+        >
+          <PlusIcon />
+          Add provider
         </button>
-        <h1 id="llm-provider-manager-title" style={{ margin: 0, fontFamily: "var(--font-serif, serif)", fontSize: 25 }}>
-          Settings
-        </h1>
-        {settingsSection === "providers" ? <div style={{ display: "flex", gap: 8, marginLeft: "auto" }}>
-          <button type="button" onClick={() => void refreshProviders()} disabled={loading || busyId !== null} style={buttonStyle}>
-            Reload providers
-          </button>
-          <button type="button" onClick={() => { setIsCopy(false); setEditingProvider(null); }} style={buttonStyle}>
-            + Add provider
-          </button>
-        </div> : null}
-      </header>
+      ) : null}
+      notice={section !== "providers" ? null : error ? (
+        <div role="alert" data-testid="llm-provider-manager-error" data-tone="bad">{error}</div>
+      ) : status ? <div aria-live="polite" data-testid="llm-provider-manager-status" data-tone="good">{status}</div> : null}
+    >
+      {section === null ? (
+        <SettingsIndex
+          groups={groups}
+          provider={loading || error ? "" : providers.find((item) => item.id === activeProviderId)?.name ?? "Not connected"}
+          onOpen={setOpened}
+        />
+      ) : section === "appearance" ? <AppearanceSettings />
+        : section !== "providers" && projectRoot ? (
+          section === "permissions" ? <AgentPermissionsPanel key={projectRoot} projectRoot={projectRoot} />
+          : section === "extensions" ? <AgentExtensionsPanel projectRoot={projectRoot} />
+          : section === "instructions" ? <AgentInstructionsPanel projectRoot={projectRoot} />
+          : <MemorySettingsPanel projectRoot={projectRoot} />
+        ) : <>
 
-      <nav aria-label="Settings sections" style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "0 0 20px" }}>
-        {enabled && <button type="button" aria-pressed={settingsSection === "providers"} onClick={() => setSettingsSection("providers")} style={settingsSectionButtonStyle(settingsSection === "providers")}>LLM providers</button>}
-        {enabled && projectRoot ? <button type="button" aria-pressed={settingsSection === "instructions"} onClick={() => setSettingsSection("instructions")} style={settingsSectionButtonStyle(settingsSection === "instructions")}>Agent instructions</button> : null}
-        {projectRoot ? <button type="button" aria-pressed={settingsSection === "permissions"} onClick={() => setSettingsSection("permissions")} style={settingsSectionButtonStyle(settingsSection === "permissions")}>Agent permissions</button> : null}
-        {projectRoot ? <button type="button" aria-pressed={settingsSection === "memory"} onClick={() => setSettingsSection("memory")} style={settingsSectionButtonStyle(settingsSection === "memory")}>Memory</button> : null}
-        {enabled && projectRoot ? <button type="button" aria-pressed={settingsSection === "extensions"} onClick={() => setSettingsSection("extensions")} style={settingsSectionButtonStyle(settingsSection === "extensions")}>Tools and hooks</button> : null}
-        <button type="button" aria-pressed={settingsSection === "appearance"} onClick={() => setSettingsSection("appearance")} style={settingsSectionButtonStyle(settingsSection === "appearance")}>Appearance</button>
-      </nav>
+      {providers.length === 0 ? (
+        <div className="llm-provider-empty" aria-live="polite">
+          {loading ? "Loading providers…" : error
+            ? <button type="button" className="ws-button" onClick={() => void refreshProviders()}>Try again</button>
+            : "No providers configured."}
+        </div>
+      ) : null}
 
-      {settingsSection === "permissions" && projectRoot ? <AgentPermissionsPanel key={projectRoot} projectRoot={projectRoot} /> :
-        settingsSection === "extensions" && projectRoot ? <AgentExtensionsPanel projectRoot={projectRoot} /> : settingsSection === "instructions" && projectRoot ? <AgentInstructionsPanel projectRoot={projectRoot} /> : settingsSection === "memory" && projectRoot ? <MemorySettingsPanel projectRoot={projectRoot} /> : settingsSection === "appearance" ? <AppearanceSettings /> : <>
-
-      {error && <div role="alert" data-testid="llm-provider-manager-error" style={{ color: "var(--status-fails-fg)", marginBottom: 14 }}>{error}</div>}
-      {status && <div aria-live="polite" data-testid="llm-provider-manager-status" style={{ color: "var(--green)", marginBottom: 14 }}>{status}</div>}
-      {loading && <div aria-live="polite">Loading providers…</div>}
-      {!loading && providers.length === 0 && <div style={{ color: "var(--label-secondary)" }}>No providers configured.</div>}
-
-      <div data-testid="llm-provider-list" style={{ display: "grid", gap: 12 }}>
+      <div data-testid="llm-provider-list" className="llm-provider-list">
         {providers.map((provider) => {
           const isActive = provider.id === activeProviderId;
           const probeState = probeStates[provider.id] ?? "idle";
-          const probeLabel = probeState === "success" ? "Reachable" : probeState === "error" ? "Failed" : probeState === "loading" ? "Testing…" : "Not tested";
           const modelOptions = provider.models.some((model) => model.request_model === provider.model)
             ? provider.models
             : [
-                {
-                  display_name: provider.model || "Current model",
-                  request_model: provider.model,
-                  context_window_tokens: null,
-                  supports_1m: false,
-                },
+                ...(provider.model ? [{ display_name: provider.model, request_model: provider.model, context_window_tokens: null }] : []),
                 ...provider.models,
               ];
+          const busy = busyId === provider.id;
           return (
             <article key={provider.id} aria-label={`${provider.name} provider`} className="llm-provider-card" data-active={isActive}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <strong style={{ overflowWrap: "anywhere" }}>{provider.name}</strong>
-                <span className="llm-provider-status" data-testid={`llm-provider-active-${provider.id}`}>
-                  {isActive ? "Active" : "Available"}
-                </span>
-                <span style={{ color: "var(--label-secondary)" }}>{provider.key_present ? "API key configured" : "API key missing"}</span>
-                {modelOptions.length > 0 ? (
-                  <select
-                    aria-label={`Model for ${provider.name}`}
-                    value={provider.model}
-                    disabled={busyId === provider.id}
-                    onChange={(event) => void changeModel(provider.id, event.target.value)}
-                    style={{
-                      maxWidth: "min(100%, 320px)",
-                      minWidth: 0,
-                      border: "1px solid var(--separator)",
-                      borderRadius: 6,
-                      padding: "3px 6px",
-                      background: "var(--bg-card-2)",
-                      color: "var(--label)",
-                      fontFamily: "var(--font-mono, monospace)",
-                      fontSize: 12,
-                    }}
+              <header className="llm-provider-card__head">
+                <strong>{provider.name}</strong>
+                {isActive ? <span className="llm-provider-status" data-testid={`llm-provider-active-${provider.id}`}>Active</span> : null}
+                <div className="llm-provider-card__actions">
+                  {isActive ? null : <button type="button" className="ws-button" data-testid={`llm-provider-activate-${provider.id}`} disabled={busy} onClick={() => void activate(provider.id)}>Use</button>}
+                  <button type="button" className="ws-button" onClick={() => void probe(provider.id)} disabled={probeState === "loading"}>{probeState === "loading" ? "Testing…" : "Test connection"}</button>
+                  <button type="button" className="ws-button" data-testid={`llm-provider-edit-${provider.id}`} onClick={() => setEditingProvider(provider)}>Edit</button>
+                  <button
+                    type="button"
+                    className="ws-icon-button llm-provider-reload"
+                    aria-label={`Reload ${provider.name}`}
+                    title="Reload saved settings"
+                    data-busy={loading}
+                    disabled={loading || busyId !== null}
+                    onClick={() => void refreshProviders()}
                   >
-                    {modelOptions.map((model) => (
-                      <option key={model.request_model} value={model.request_model}>
-                        {model.display_name}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <span style={{ color: "var(--label-secondary)", fontFamily: "var(--font-mono, monospace)" }}>
-                    {provider.model || "No default model"}
-                  </span>
-                )}
-              </div>
-              <div style={{ marginTop: 8, color: "var(--label-secondary)", fontSize: 12, overflowWrap: "anywhere" }}>Base URL: {provider.base_url || "—"}</div>
+                    <ReloadIcon />
+                  </button>
+                  <MoreMenu
+                    label={`More actions for ${provider.name}`}
+                    actions={[
+                      { label: "Refresh models", testId: `llm-provider-refresh-models-${provider.id}`, disabled: busy, onSelect: () => void refreshModels(provider.id) },
+                      {
+                        label: "Detect capabilities",
+                        title: "Check provider-reported context limits, reasoning options, and vision for the mapped models",
+                        testId: `llm-provider-detect-models-${provider.id}`,
+                        disabled: busy,
+                        onSelect: () => void refreshModels(provider.id, true),
+                      },
+                      { label: "Copy", testId: `llm-provider-copy-${provider.id}`, onSelect: () => copy(provider) },
+                      { label: "Delete", testId: `llm-provider-delete-${provider.id}`, danger: true, disabled: busy, onSelect: () => void remove(provider) },
+                    ]}
+                  />
+                </div>
+              </header>
+              <p className="llm-provider-card__facts">
+                <span>{provider.base_url || "No base URL"}</span>
+                {provider.key_present ? null : <span data-tone="bad">API key missing</span>}
+                <span role="status" data-tone={probeState === "success" ? "good" : "bad"}>
+                  {probeState === "success" ? "Reachable" : probeState === "error" ? "Connection failed" : ""}
+                </span>
+              </p>
               <div
                 data-testid={`llm-provider-models-${provider.id}`}
                 className="llm-provider-models"
                 role="group"
-                aria-label={`Mapped models for ${provider.name}`}
+                aria-label={`Models of ${provider.name}`}
               >
-                {provider.models.length > 0
-                  ? provider.models.map((model) => (
+                {modelOptions.length > 0
+                  ? modelOptions.map((model) => (
                     <button key={model.request_model} type="button" className="llm-model-card"
                       aria-label={`Use model ${model.display_name}`}
                       aria-pressed={model.request_model === provider.model}
                       title={`${model.display_name}\n${model.request_model}${model.context_window_tokens !== null ? `\nContext: ${model.context_window_tokens.toLocaleString("en-US")} tokens` : ""}`}
-                      disabled={busyId === provider.id}
-                      onClick={() => void changeModel(provider.id, model.request_model)}>
+                      disabled={busy}
+                      onClick={() => { if (model.request_model !== provider.model) void changeModel(provider.id, model.request_model); }}>
                       {model.request_model === provider.model && <span aria-hidden="true">✓</span>}
                       <span className="llm-model-card-name">{model.display_name}</span>
                     </button>
                   ))
-                  : <span>No mapped models</span>}
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
-                <span style={{ color: probeState === "success" ? "var(--green)" : probeState === "error" ? "var(--status-fails-fg)" : "var(--label-tertiary)" }}>Probe: {probeLabel}</span>
-                {!isActive && <button type="button" data-testid={`llm-provider-activate-${provider.id}`} disabled={busyId === provider.id} onClick={() => void activate(provider.id)} style={buttonStyle}>Use</button>}
-                {isActive && <button type="button" data-testid={`llm-provider-activate-${provider.id}`} disabled style={buttonStyle}>Active</button>}
-                <button type="button" onClick={() => void probe(provider.id)} disabled={probeState === "loading"} style={buttonStyle}>Test connection</button>
-                <button type="button" data-testid={`llm-provider-refresh-models-${provider.id}`} onClick={() => void refreshModels(provider.id)} disabled={busyId === provider.id} style={buttonStyle}>Refresh models</button>
-                <button type="button" data-testid={`llm-provider-detect-models-${provider.id}`}
-                  title="Check provider-reported context limits, reasoning options, and vision for the mapped models"
-                  onClick={() => void refreshModels(provider.id, true)} disabled={busyId === provider.id}
-                  style={buttonStyle}>Detect capabilities</button>
-                <button type="button" data-testid={`llm-provider-edit-${provider.id}`} onClick={() => setEditingProvider(provider)} style={buttonStyle}>Edit</button>
-                <button type="button" data-testid={`llm-provider-configure-${provider.id}`} onClick={() => setEditingProvider(provider)} style={buttonStyle}>Configure</button>
-                <button type="button" data-testid={`llm-provider-copy-${provider.id}`} onClick={() => copy(provider)} style={buttonStyle}>Copy</button>
-                <button type="button" data-testid={`llm-provider-delete-${provider.id}`} disabled={busyId === provider.id} onClick={() => void remove(provider)} style={{ ...buttonStyle, color: "var(--status-fails-fg)" }}>Delete</button>
+                  : <span>No models</span>}
               </div>
             </article>
           );
         })}
       </div>
       </>}
-    </div>
+    </SettingsPage>
   );
 }

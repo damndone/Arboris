@@ -2,7 +2,8 @@
 //   value labels:  1 = North; 2 = South
 //   missing codes: -99, 999, 900..999, NA
 
-import type { MissingCode } from "./dataViewApi";
+import { typedNumber } from "../exactIntegers";
+import type { DatasetVariable, MissingCode } from "./dataViewApi";
 
 export function formatValueLabels(labels: Record<string, string>): string {
   return Object.entries(labels)
@@ -28,6 +29,7 @@ export function parseValueLabels(text: string): Record<string, string> {
 
 function formatCode(code: MissingCode): string {
   if (typeof code === "object") return `${code.low}..${code.high}`;
+  if (typeof code === "string" && (code !== code.trim() || /[",\n\r]/.test(code))) return JSON.stringify(code);
   return String(code);
 }
 
@@ -35,24 +37,41 @@ export function formatMissingCodes(codes: MissingCode[]): string {
   return codes.map(formatCode).join(", ");
 }
 
-const RANGE = /^(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)$/;
-const NUMBER = /^-?\d+(?:\.\d+)?$/;
+const RANGE = /^(\S+?)\s*\.\.\s*(\S+)$/;
 
-export function parseMissingCodes(text: string): MissingCode[] {
+function literalCodes(text: string, type: DatasetVariable["type"]): string[] {
+  const tokens: string[] = [];
+  const token = /\s*("(?:[^"\\]|\\.)*"|[^,"]*)\s*(?:,|$)/y;
+  while (token.lastIndex < text.length) {
+    const part = token.exec(text);
+    if (!part) throw new Error("Quote codes containing commas or spaces, for example \"A,B\".");
+    const raw = part[1].trim();
+    if (!raw) continue;
+    const value = raw.startsWith('"') ? JSON.parse(raw) as string : raw;
+    if (!value) throw new Error("An empty value is already missing. Remove the empty code.");
+    if (type === "boolean" && !/^(true|false)$/i.test(value)) throw new Error("Use True or False for boolean codes.");
+    tokens.push(type === "boolean" ? (value.toLowerCase() === "true" ? "True" : "False") : value);
+  }
+  return tokens;
+}
+
+export function parseMissingCodes(text: string, type: DatasetVariable["type"] = "numeric"): MissingCode[] {
+  if (type !== "numeric") return literalCodes(text, type);
   const codes: MissingCode[] = [];
   for (const part of text.split(",")) {
     const token = part.trim();
     if (!token) continue;
     const range = RANGE.exec(token);
     if (range) {
-      const low = Number(range[1]);
-      const high = Number(range[2]);
+      const low = typedNumber(range[1]);
+      const high = typedNumber(range[2]);
+      if (typeof low !== "number" || typeof high !== "number") {
+        throw new Error(`Cannot enter range ${token} exactly. Enter individual missing codes instead.`);
+      }
       if (low > high) throw new Error(`range ${token} runs backwards`);
       codes.push({ low, high });
-    } else if (NUMBER.test(token)) {
-      codes.push(Number(token));
     } else {
-      codes.push(token);
+      codes.push(typedNumber(token));
     }
   }
   return codes;
@@ -64,13 +83,12 @@ export function matchesMissingCode(value: unknown, codes: MissingCode[]): boolea
     if (typeof code === "object") {
       return typeof value === "number" && value >= code.low && value <= code.high;
     }
-    if (typeof code === "number") return typeof value === "number" ? value === code : Number(value) === code;
-    return String(value) === code;
+    return String(value) === String(code);
   });
 }
 
 /** The label for a stored value, matching "2" to 2 and 2.0 as the server does. */
 export function valueLabelFor(value: unknown, labels: Record<string, string>): string | undefined {
   if (value === null || value === undefined) return undefined;
-  return labels[String(value)];
+  return Object.prototype.hasOwnProperty.call(labels, String(value)) ? labels[String(value)] : undefined;
 }

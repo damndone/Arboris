@@ -47,12 +47,24 @@ class ImputationStage:
         normalized_x = ctx.artifacts["_normalized_x"]
         run_root = env.run_root
         request = ctx.artifacts.get("_imputation_request")
+        from ..imputation_registry import registered_imputation_methods
+        from ...run_request import has_sampling_design
+
+        submitted = ctx.artifacts.get("_submitted_settings") or {}
+        if submitted and request:
+            choices = [choice.key for choice in registered_imputation_methods()]
+            extra = set(request) - {"method", "m"}
+            if extra:
+                raise ValueError(f"Unknown imputation fields {', '.join(sorted(extra))}. Use method and m.")
+            if request.get("method") not in choices:
+                raise ValueError(f"Unknown imputation method. Choose {', '.join(choices)} or omit imputation.")
         method, m = imputation_settings(request, config.imputation_method, config.imputation_m)
 
         imputation_summary: dict | None = None
         # A malformed m is left to run_mice_imputation, which names what is wrong.
         multiple = type(m) is int and m > 1
-        if method == "mice" and multiple and str(ctx.artifacts.get("_sampling_weight") or "").strip():
+        if method == "mice" and multiple and (str(ctx.artifacts.get("_sampling_weight") or "").strip()
+                                               or has_sampling_design(submitted)):
             # Refused before any dataset is drawn: the imputation model would have
             # to reflect the design (strata, clusters, weights), and pooling
             # design-based variances needs the design's degrees of freedom.
@@ -60,7 +72,8 @@ class ImputationStage:
                 ctx, env, "MI_WITH_SURVEY_DESIGN",
                 "Multiple imputation with a complex sampling design is not supported yet: the "
                 "imputation model would have to reflect the design, and pooling design-based "
-                "variances needs the design's degrees of freedom. Nothing was imputed or fitted.",
+                "variances needs the design's degrees of freedom. Nothing was imputed or fitted. "
+                "Keep survey_strata_col, survey_psu_col and sampling_weight as applicable and omit imputation.",
                 {"m": m, "sampling_weight": ctx.artifacts.get("_sampling_weight")},
             )
         by_group = ctx.artifacts.get("_by_group_request")
@@ -192,7 +205,8 @@ def _block(ctx: ModelingContext, env: RunEnv, code: str, message: str, evidence:
     """Stop the run before estimation, with the reason recorded where the UI reads it."""
     from ...orchestrator import _lineage, _safe_flush_recorder, _write_manifest
 
-    issue = {"severity": "blocker", "code": code, "message": message, "evidence": evidence}
+    severity = "BLOCKER" if ctx.artifacts.get("_submitted_settings") else "blocker"
+    issue = {"severity": severity, "code": code, "message": message, "evidence": evidence}
     write_json(env.run_root / "errors.json", {"issues": [issue]})
     _write_manifest(
         env.run_root,

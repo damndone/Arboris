@@ -15,6 +15,7 @@ the subpopulation's, not every row's.
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -106,6 +107,7 @@ def test_each_group_and_the_difference_test_match_stata_svy_subpop(grouped, surv
         assert ours["df_num"] == q and ours["adjustment"] == "korn_graubard_adjusted_f"
 
 
+@patch("workbench.contracts.model.result_versions.CURRENT_FIT_POLICY", 1)
 def test_a_family_without_design_variance_is_refused_by_group_under_a_design(survey_csv, tmp_path) -> None:
     frame = pd.read_csv(survey_csv).assign(yb=lambda d: (d["y"] > d["y"].median()).astype(int))
     source = tmp_path / "svy_binary.csv"

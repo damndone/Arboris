@@ -11,6 +11,7 @@ import statsmodels.api as sm
 from statsmodels.stats.diagnostic import acorr_breusch_godfrey, het_breuschpagan, het_white, linear_reset
 from statsmodels.stats.outliers_influence import OLSInfluence, variance_inflation_factor
 
+from workbench.econometrics.fit_support import disparate_scales
 from workbench.contracts.model.model_diagnostics import ModelDiagnosticsInput, make_model_diagnostics_result
 from workbench.engine.packs.p7_common import make_p7_scope
 
@@ -115,10 +116,11 @@ def run_vif(
     _, X, _, _ = _arrays(request)
     variables = [name for name in request.design_columns if not (request.intercept and name == request.intercept_column)]
     vif = {}
+    comparable = _comparable(X)
     for name in variables:
         index = request.design_columns.index(name)
         try:
-            value = float(variance_inflation_factor(X, index))
+            value = float(variance_inflation_factor(comparable, index))
         except Exception as exc:
             _fail("DIAGNOSTICS_NUMERIC_FAILURE", f"VIF failed for {name}: {exc}")
         if not math.isfinite(value):
@@ -133,12 +135,17 @@ def run_vif(
     })
 
 
+def _comparable(design: np.ndarray) -> np.ndarray:
+    scales = disparate_scales(design)
+    return design if scales is None else design / scales
+
+
 def _fit_request(operation_id: str, response: Sequence[float], design: Sequence[Sequence[float]], residuals: Sequence[float], fitted_values: Sequence[float] | None, **kwargs: Any) -> tuple[ModelDiagnosticsInput, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     request = _request(operation_id, response=response, design=design, residuals=residuals, fitted_values=fitted_values, **kwargs)
     y, X, resid, fitted = _arrays(request)
     if fitted is None:
         _fail("DIAGNOSTICS_INVALID_INPUT", "this diagnostic requires fitted_values")
-    return request, y, X, resid, fitted
+    return request, y, _comparable(X), resid, fitted
 
 
 def run_breusch_pagan(response: Sequence[float], design: Sequence[Sequence[float]], residuals: Sequence[float], *, fitted_values: Sequence[float], **kwargs: Any) -> dict[str, Any]:

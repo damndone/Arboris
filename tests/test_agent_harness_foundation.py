@@ -589,17 +589,22 @@ async def test_agent_core_resets_identical_tool_call_counter_when_arguments_chan
 @async_test
 async def test_agent_core_timeout_persists_terminal_error_and_returns_idle(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     adapter = BlockingStreamAdapter()
     repository, events, agent = _chain_agent(tmp_path, adapter)
 
-    running = asyncio.create_task(
-        agent.prompt("wait", budget={"timeout_s": 0.01})
-    )
-    await adapter.started.wait()
-    assert repository.get_metadata("session-a")["status"] == "running"
-
-    reply = await running
+    loop = asyncio.get_running_loop()
+    clock = [loop.time()]
+    with monkeypatch.context() as controlled_clock:
+        controlled_clock.setattr(loop, "time", lambda: clock[0])
+        running = asyncio.create_task(
+            agent.prompt("wait", budget={"timeout_s": 0.01})
+        )
+        await adapter.started.wait()
+        assert repository.get_metadata("session-a")["status"] == "running"
+        clock[0] += 0.02
+        reply = await running
     assert reply and "agent_timeout" in reply
     assert agent.phase == "idle"
     assert repository.get_metadata("session-a")["status"] == "failed"

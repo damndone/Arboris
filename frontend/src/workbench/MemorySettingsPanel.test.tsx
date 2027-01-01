@@ -60,6 +60,13 @@ describe("MemorySettingsPanel", () => {
     });
   });
 
+  it("keeps one accessible heading without repeating the selected Memory tab visually", async () => {
+    vi.mocked(fetchDomainMemorySettings).mockResolvedValue(settings);
+    render(<MemorySettingsPanel projectRoot="/project-a" />);
+    const title = await screen.findByRole("heading", { name: "Memory", level: 2 });
+    expect(title).toHaveClass("ws-visually-hidden");
+  });
+
   it("keeps all libraries off initially and requires a second confirmation before enabling", async () => {
     vi.mocked(fetchDomainMemorySettings)
       .mockResolvedValueOnce(settings)

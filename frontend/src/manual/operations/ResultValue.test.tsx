@@ -385,3 +385,39 @@ it("shows signed historical loss and the exact portfolio window", () => {
   expectVisibleText("95%");
   expectVisibleText("2025-01-10");
 });
+
+it("reads a saved named test as its finding, never as a JSON fragment", () => {
+  const record = { test_id: "causal_direction:left:right", test_type: "causal_direction", nobs: 200, statistic: null, p_value: null,
+    method_version: 2, effect: { conclusion: "the causal order is not determined", bootstrap: { requested: 200 } } };
+  const { container } = render(<ResultValue value={{ operation_id: "test.causal_direction", family: "causal_direction", result: { results: [record] } }} />);
+  expect(screen.getByRole("heading", { name: "causal direction: left · right" })).toBeInTheDocument();
+  expectText("the causal order is not determined");
+  expectText("Method and full results");
+  expect(container.textContent).not.toContain('"bootstrap"');
+});
+
+it("spells statistical abbreviations out in capitals and keeps the reader's variable names as they are", () => {
+  render(<ResultValue value={{ variables: ["years_school", "training"], vif: { years_school: 1.2, training: 1.1 }, excluded_from_vif: true }} />);
+  expectText("VIF");
+  expectText("Excluded from VIF");
+  expectText("years_school");
+  expectText("training");
+  expect(screen.queryByText("Years school")).toBeNull();
+});
+
+it("shows each part of a model as a table of its coefficients, however deep it lies", () => {
+  const coefficient = (estimate: number) => ({ estimate, standard_error: 0.125, p_value: 0.0000173, ci_lower: estimate - 0.25, ci_upper: estimate + 0.25 });
+  const coefficient_estimands = {
+    zero: { const: coefficient(0.5), hours_worked: coefficient(-1.5) },
+    positive_count: { const: coefficient(2.5) },
+    dispersion: { alpha: { estimate: 0.75 } },
+  };
+  render(<ResultValue value={{ source: "saved", result: { operation_id: "a", result: { fits: { coefficient_estimands } } } }} />);
+  const tables = screen.getAllByRole("table");
+  expect(tables).toHaveLength(3);
+  expect(within(tables[0]).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(
+    ["Term", "Estimate", "Standard error", "P value", "Ci lower", "Ci upper"]);
+  expect(within(tables[0]).getAllByRole("row")[2].textContent).toBe("hours_worked-1.50.1251.73E-5-1.75-1.25");
+  expect(within(tables[2]).getAllByRole("row")[1].textContent).toBe("alpha0.75");
+  expect(screen.queryByText(/"estimate"/)).toBeNull();
+});

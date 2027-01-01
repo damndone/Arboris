@@ -1,144 +1,101 @@
-import { modelFields } from "../apiFixtures";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ReportComposer } from "./ReportComposer";
+import { modelFields } from "../apiFixtures";
+import { ReportComposer, type ReportComposerProps } from "./ReportComposer";
 
 const mockAgent = vi.hoisted(() => ({ current: null as unknown }));
+const llm = vi.hoisted(() => ({ config: vi.fn(), providers: vi.fn(), update: vi.fn() }));
 
 vi.mock("../workbench/agent/AgentSurfaceContext", () => ({
   useAgentSurfaceOptional: () => mockAgent.current,
 }));
+vi.mock("../llm/llmApi", () => ({
+  fetchLlmConfig: llm.config,
+  fetchLlmProviders: llm.providers,
+  updateLlmProvider: llm.update,
+}));
+
+const models = [modelFields("Model A", "model-a", 128_000), modelFields("Model B", "model-b", 64_000)];
+
+function show(overrides: Partial<ReportComposerProps> = {}) {
+  const props: ReportComposerProps = {
+    value: "", onChange: vi.fn(), onSubmit: vi.fn(), submitLabel: "Generate report", placeholder: "What should the report explain?",
+    contextParts: [], ...overrides,
+  };
+  render(<ReportComposer {...props} />);
+  return props;
+}
+
+async function chooseModel(from: string, to: string) {
+  fireEvent.click(await screen.findByRole("button", { name: `Model: ${from}` }));
+  fireEvent.click(screen.getByRole("radio", { name: new RegExp(to) }));
+}
 
 describe("ReportComposer", () => {
   beforeEach(() => {
-    mockAgent.current = {
-      model: "model-a",
-      modelOptions: [
-        modelFields("Model A", "model-a", 128_000),
-        modelFields("Model B", "model-b", 64_000),
-      ],
-      setModel: vi.fn().mockResolvedValue(undefined),
-    };
+    vi.clearAllMocks();
+    mockAgent.current = { model: "model-a", modelOptions: models, setModel: vi.fn().mockResolvedValue(true) };
   });
 
-  it("uses a generic empty placeholder instead of pre-filling a report recipe", () => {
-    render(
-      <ReportComposer
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        submitLabel="Generate report"
-        placeholder="Tell Workbench what you want this report to explain…"
-        contextLines={["Run run-c", "2 facts included"]}
-        contextDetails={["c1 · Covariance = HC1"]}
-        contextUsedTokens={240}
-        contextWindowTokens={128_000}
-        allowEmptySubmit
-      />,
-    );
+  it("offers a stop button in place of the send button while a draft is written", () => {
+    const { onStop } = show({ busy: true, onStop: vi.fn() });
+    expect(screen.getByRole("status")).toHaveTextContent("Drafting");
+    expect(screen.queryByRole("button", { name: "Generate report" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop drafting" }));
+    expect(onStop).toHaveBeenCalledOnce();
+  });
 
+  it("starts empty, with a hint instead of a pre-filled recipe", () => {
+    show({ allowEmptySubmit: true });
     const input = screen.getByRole("textbox", { name: "Report instruction" });
     expect(input).toHaveValue("");
-    expect(input).toHaveAttribute(
-      "placeholder",
-      "Tell Workbench what you want this report to explain…",
-    );
+    expect(input).toHaveAttribute("placeholder", "What should the report explain?");
   });
 
-  it("lets the user switch the report model and inspect read-only context", async () => {
-    const onSubmit = vi.fn();
-    render(
-      <ReportComposer
-        value="Explain the robustness checks"
-        onChange={vi.fn()}
-        onSubmit={onSubmit}
-        submitLabel="Generate report"
-        placeholder="Tell Workbench what you want this report to explain…"
-        contextLines={["Run run-c", "2 of 3 facts included", "Evidence snapshot: abc123"]}
-        contextDetails={["c1 · Covariance = HC1"]}
-        contextUsedTokens={240}
-        contextWindowTokens={128_000}
-      />,
-    );
-
-    fireEvent.change(screen.getByRole("listbox", { name: "Report model" }), {
-      target: { value: "model-b" },
+  it("says what the writer gets, leads to where it is chosen, and splits the context by kind", () => {
+    const onOpen = vi.fn();
+    show({
+      evidence: [{ label: "72 facts", onOpen }],
+      contextParts: [{ label: "Figures", tokens: 2_000 }, { label: "Facts", tokens: 14_000 }],
     });
-    expect((mockAgent.current as { setModel: ReturnType<typeof vi.fn> }).setModel)
-      .toHaveBeenCalledWith("model-b");
-
-    fireEvent.click(screen.getByRole("button", { name: "View report context" }));
-    expect(screen.getByTestId("report-context-popover")).toHaveTextContent(
-      "Evidence snapshot: abc123",
-    );
-    expect(screen.getByTestId("report-context-popover")).toHaveTextContent(
-      "Source facts are read-only",
-    );
-    expect(screen.getByTestId("report-context-popover")).toHaveTextContent(
-      "c1 · Covariance = HC1",
-    );
-
-    fireEvent.mouseDown(document.body);
-    await waitFor(() =>
-      expect(screen.queryByTestId("report-context-popover")).not.toBeInTheDocument(),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "72 facts" }));
+    expect(onOpen).toHaveBeenCalledOnce();
+    const ring = screen.getByTestId("agent-context-ring");
+    expect(ring).toHaveAccessibleName(/13%, 112,000 tokens remaining out of 128,000/);
+    fireEvent.mouseEnter(ring);
+    const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows[0]).toContain("Facts14K");
+    expect(rows[1]).toContain("Figures2K");
   });
 
-  it("blocks report submission until an active model switch is complete", async () => {
-    let resolveModelSwitch: (() => void) | undefined;
-    const setModel = vi.fn().mockReturnValue(new Promise<void>((resolve) => {
-      resolveModelSwitch = resolve;
-    }));
-    mockAgent.current = {
-      model: "model-a",
-      modelOptions: [
-        modelFields("Model A", "model-a", 128_000),
-        modelFields("Model B", "model-b", 64_000),
-      ],
-      setModel,
-    };
-    const onSubmit = vi.fn();
-    render(
-      <ReportComposer
-        value="Explain the robustness checks"
-        onChange={vi.fn()}
-        onSubmit={onSubmit}
-        submitLabel="Generate report"
-        placeholder="Tell Workbench what you want this report to explain…"
-        contextLines={[]}
-        contextUsedTokens={240}
-        contextWindowTokens={128_000}
-        allowEmptySubmit
-      />,
-    );
-
-    fireEvent.change(screen.getByRole("listbox", { name: "Report model" }), {
-      target: { value: "model-b" },
-    });
+  it("switches the model the Agent uses, and waits for the switch before sending", async () => {
+    let finish: (() => void) | undefined;
+    const setModel = vi.fn().mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    mockAgent.current = { model: "model-a", modelOptions: models, setModel };
+    const { onSubmit } = show({ value: "Explain the robustness checks" });
+    await chooseModel("Model A", "Model B");
+    expect(setModel).toHaveBeenCalledWith("model-b");
     expect(screen.getByRole("button", { name: "Generate report" })).toBeDisabled();
-    resolveModelSwitch?.();
+    finish?.();
     await waitFor(() => expect(screen.getByRole("button", { name: "Generate report" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Generate report" }));
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
-  it("focuses the composer when an Open Report action requests it", async () => {
-    render(
-      <ReportComposer
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        submitLabel="Generate report"
-        placeholder="Tell Workbench what you want this report to explain…"
-        contextLines={[]}
-        contextUsedTokens={1}
-        allowEmptySubmit
-        focusRequest={1}
-      />,
-    );
+  it("still lists and switches models when the Agent is not loaded", async () => {
+    mockAgent.current = null;
+    const provider = { id: "p1", model: "model-a", models };
+    llm.config.mockResolvedValue({ configured: true, provider_id: "p1", model: "model-a", context_window_tokens: 128_000 });
+    llm.providers.mockResolvedValue({ providers: [provider] });
+    llm.update.mockResolvedValue({ ...provider, model: "model-b" });
+    show();
+    await chooseModel("Model A", "Model B");
+    expect(await screen.findByRole("button", { name: "Model: Model B" })).toBeEnabled();
+    expect(llm.update).toHaveBeenCalledWith("p1", { model: "model-b" });
+  });
 
-    await waitFor(() =>
-      expect(screen.getByRole("textbox", { name: "Report instruction" })).toHaveFocus(),
-    );
+  it("focuses the composer when an Open Report action requests it", async () => {
+    show({ allowEmptySubmit: true, focusRequest: 1 });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Report instruction" })).toHaveFocus());
   });
 });

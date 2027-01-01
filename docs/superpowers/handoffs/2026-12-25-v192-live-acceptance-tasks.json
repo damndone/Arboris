@@ -1,0 +1,95 @@
+{
+ "handoff_id": "2026-12-25-v192-live-acceptance",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "46e50dae3b139bdbd28d3723f184540b8a41800e",
+ "readme": "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "rules": [
+  "The approved plan is docs/superpowers/evaluations/2026-12-25-v192-live-agent-plan.md. Its cases, pass rules, request limits and stop rules do not change.",
+  "A product defect found by a live question is fixed at its general rule, never for that question, model or number.",
+  "No check, approval, permission, tolerance or request limit is loosened."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "tasks": [
+  {
+   "id": "V01",
+   "priority": "P1",
+   "title": "Fix the product defects the live acceptance finds",
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/http/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A notice beneath a reply states only what the check knows. When no analysis plan is saved it says that completeness was not checked, and it does not deny a data source that the run records.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_agent_delivery_claims.py tests/test_agent_completion_reference_boundaries.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "V01": {
+   "status": "done",
+   "commits": [
+    "ddd70dd82d4080b7de2ecc6cb9bde6577e2ac9f2",
+    "cb794500abb6f0b8fcd7833bc7f83bd4fc1ac39e",
+    "4edfa72a95b12a766b589afc2fa09d14906516f7",
+    "0361d0df48875f1e18c8c3a8667e27701eb1d29b",
+    "5e74cf0ab0da7eed197d382df02081e1ebdf193d"
+   ],
+   "notes": "Five product defects and three display problems found by two live rounds are fixed. The plan progress fix is ef22d3a80, outside this ledger's paths. Stage 1 did not pass: the second round stopped at its sixth question. Another run needs approval. 24 of 260 requests are used.",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_completion.py",
+     "reason": "The two tests recognised the shown reason by two words of the old wording. They now compare the full new sentence."
+    },
+    {
+     "path": "tests/test_rerun_increment.py",
+     "reason": "A run reports completed just before its stage trace is written. The test waits up to ten seconds for the file; every assertion is unchanged."
+    },
+    {
+     "path": "tests/test_operation_receipt_status.py",
+     "reason": "One test is added: a failed operation states its whole cause in words. No existing assertion changes."
+    },
+    {
+     "path": "frontend/src/workbench/agent/AgentPanel.test.tsx",
+     "reason": "One test is added: Fix this asks in the language of the conversation. No existing assertion changes."
+    }
+   ]
+  }
+ }
+}

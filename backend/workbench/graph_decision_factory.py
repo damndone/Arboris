@@ -78,8 +78,8 @@ def categorical_auto_dummy(
 def ols_default_robust_se(*, variant: str = "HC1", explicit: bool = False) -> DecisionPoint:
     """OLS standard-error decision.
 
-    Default call (explicit=False) keeps the historical shape: HC1 as the
-    hardcoded system default. With explicit=True the run form carried a
+    Default call (explicit=False) keeps the historical shape: HC1, which a saved
+    request that names no covariance means, or HC3, the default of new analyses. With explicit=True the run form carried a
     user-chosen covariance (nonrobust/clustered), so the decision is recorded
     as user_explicit instead of pretending it was a system default (v1.7
     covariance-honesty fix).
@@ -112,7 +112,8 @@ def ols_default_robust_se(*, variant: str = "HC1", explicit: bool = False) -> De
         ),
         reason=AutoChosenReason(
             reason_type="system_default",
-            explanation="OLS pipeline always applies HC1; not data-driven.",
+            explanation=("OLS pipeline always applies HC1; not data-driven." if variant == "HC1"
+                         else f"New OLS analyses use {variant} unless another covariance is chosen; not data-driven."),
             chosen_params={"se_type": "robust", "variant": variant},
         ),
     )

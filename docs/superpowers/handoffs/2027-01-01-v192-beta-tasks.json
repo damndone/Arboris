@@ -1,0 +1,49 @@
+{
+  "branch": "workbench-v1.9.2-r2",
+  "worktree": ".worktrees/workbench-v1.9.2",
+  "worktree_relative_to": "primary_git_worktree",
+  "handoff_id": "2027-01-01-v192-beta",
+  "base_commit": "7497c988af4e6a0066c6abbed33f598944aa67d8",
+  "readme": "docs/superpowers/evaluations/2027-01-01-v192-beta.md",
+  "rules": ["Feature freeze. Only blocking fixes, release records and verified lossless retention. No publication, provider, sealed input, policy or threshold change.","Use the exact shipped v1.9.2.1 tag for comparison. Retire only the authorized detached baseline after verification."],
+  "always_allowed": [".agent/devlines/v1-9-2/*","docs/superpowers/decisions.md","docs/superpowers/followups/BACKLOG.md","docs/superpowers/evaluations/2027-01-01-v192-beta.md"],
+  "evidence_only_paths": [".agent/devlines/v1-9-2/*","docs/superpowers/decisions.md","docs/superpowers/followups/BACKLOG.md","docs/superpowers/evaluations/2027-01-01-v192-beta.md","docs/releases/v1.9.2.2-release-notes.md"],
+  "forbidden_paths": ["AGENTS.md","local/STORAGE_BUDGET.json","scripts/perf_host.py","scripts/gate.sh","scripts/lint*","scripts/repo_evidence*","scripts/handoff_check.py","scripts/storage_guard.py","scripts/agent_eval/*","evaluations/*"],
+  "tasks": [
+    {"id":"Y92","priority":"P0","title":"Bind performance evidence to the approved release and each checkout’s native builds","allowed_paths":["scripts/perf_1m.py","scripts/perf_evidence.py","scripts/evidence_identity.py","tests/test_perf_ab_gate.py","tests/test_perf_family_lane.py"],"acceptance":["Reproduce first. Keep complete manifests, historical attribution and wrong-tag refusal.","Confirm both real builds offline and compare every full manifest against its own verified binary. Recheck offline replay after tooling changes."],"done_when":[{"kind":"log","name":"checks"}]},
+    {"id":"Y93","priority":"P0","title":"Verify the clean frozen revision on an admitted host","acceptance":["Require storage, scripts/perf_host.py and I511 admission before the full gate. Require all eight stages, zero drift, saved v1 reruns, native checks, types, manual, lint, budget and development records."],"done_when":[{"kind":"log","name":"host-gate"},{"kind":"log","name":"engineering"}]},
+    {"id":"Y94","priority":"P0","title":"Verify registered resources and the paired Sun–Abraham comparison","acceptance":["Require valid paired time, RSS and disk evidence and deterministic counters. Keep failed and undecided windows."],"done_when":[{"kind":"log","name":"performance"}]},
+    {"id":"Y95","priority":"P1","title":"Prepare Beta notes and document verification limits","allowed_paths":["docs/releases/v1.9.2.2-release-notes.md"],"acceptance":["Keep historical scope, recovery instructions and unverified objectives visible."],"done_when":[{"kind":"command","run":"test -s docs/releases/v1.9.2.2-release-notes.md && test -s docs/superpowers/evaluations/2027-01-01-v192-beta.md && git diff --check 7497c988a HEAD && git diff --exit-code 7497c988a HEAD -- AGENTS.md scripts/perf_host.py scripts/gate.sh scripts/storage_guard.py scripts/handoff_check.py scripts/repo_evidence_budget.py scripts/lint_baselines evaluations"}]}
+  ],
+  "progress": {
+    "Y92": {
+      "status": "done",
+      "test_changes": [
+        {
+          "path": "tests/test_perf_ab_gate.py",
+          "reason": "Bind the Git stub to the selected release tag. Independently assert both exact labels, all manifests, invalid variants and verifier origin."
+        },
+        {
+          "path": "tests/test_perf_family_lane.py",
+          "reason": "Exercise the shipped tag in all existing release cases and require its exact label. Retain the separate attribution refusal and extend mid-run mutation checks to the verifier."
+        }
+      ],
+      "commits": [
+        "8b9125d86"
+      ],
+      "evidence": "checks.log and native-pair-8b9125d867a7.json. Both 19-build manifests and the fixed offline replay verified."
+    },
+    "Y93": {
+      "status": "blocked",
+      "blocked_reason": "I511 host limits exceeded. The two pre-repair gates cannot certify a revised product."
+    },
+    "Y94": {
+      "status": "blocked",
+      "blocked_reason": "Strict host checks declined. Loaded windows, signature changes and calibration stops retained."
+    },
+    "Y95": {
+      "status": "done",
+      "evidence": "Beta notes include the historical review guide and explicitly separate unverified release objectives."
+    }
+  }
+}

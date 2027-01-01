@@ -18,9 +18,14 @@ import pandas as pd
 
 from ..artifacts import read_json, sha256_file
 from ..canonical import sha256_canonical
+from ..column_types import applying, raw_file_version
 from ..data_v2 import duplicate_count, missing_count
-from ..ingestion import read_frame_bounded
+from ..config import load_config
+from ..data_operations.frames import recorded_table_options
+from ..ingestion import read_frame_bounded, read_verified_dataset_parquet
+from ..lineage.recorded_inputs import holds_uploaded_file
 from ..lineage.upload_store import verify_upload
+from ..tabular_io import PARQUET_SUFFIXES
 
 
 MAX_SOURCE_ROWS = 100_000
@@ -244,6 +249,7 @@ class _ResolvedSource:
     path: Path
     suffix: str
     sheet_name: str | None = None
+    parquet: tuple[pd.DataFrame, bool] | None = field(default=None, repr=False, compare=False)
 
 
 def _require_pathless(value: str, label: str) -> None:
@@ -268,7 +274,11 @@ def _canonical_size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
-def _source_identity(project_root: Path, source: RunSource | DatasetSource) -> _ResolvedSource:
+def _inspection_cap(inspection_id):
+    return MAX_FORECAST_ROWS if inspection_id == FORECAST_INSPECTION else MAX_SOURCE_ROWS
+
+
+def _source_identity(project_root: Path, source: RunSource | DatasetSource, requests=()) -> _ResolvedSource:
     if isinstance(source, RunSource):
         run_root = (project_root / "runs" / source.run_id).resolve()
         if not run_root.is_dir():
@@ -294,9 +304,28 @@ def _source_identity(project_root: Path, source: RunSource | DatasetSource) -> _
         if not path.is_file():
             raise EvidenceError("RAW_ARTIFACT_MISSING")
         expected_hash = artifact.get("sha256")
+        if path.suffix.lower() in PARQUET_SUFFIXES and not holds_uploaded_file(run_root):
+            if not expected_hash or (run_root / relative) != path or run_root != project_root.resolve() / "runs" / source.run_id:
+                raise EvidenceError("RAW_ARTIFACT_PATH_OR_HASH_INVALID")
+            limits = []
+            for request in requests:
+                if request.target_ref != "run:active" or request.inspection_id not in INSPECTION_IDS:
+                    continue
+                cap = _inspection_cap(request.inspection_id)
+                requested = request.arguments.get("max_rows", cap)
+                if type(requested) is int and requested > 0:
+                    limits.append(min(requested, cap))
+            preview = read_verified_dataset_parquet(
+                path, run_root, load_config(project_root / "config.yml"), limit=max(limits), raw_sha256=expected_hash,
+            ) if limits else None
+            return _ResolvedSource(f"run:{source.run_id}", path, ".parquet", parquet=preview)
         if expected_hash and sha256_file(path) != expected_hash:
             raise EvidenceError("RAW_ARTIFACT_HASH_MISMATCH")
-        return _ResolvedSource(f"run:{source.run_id}", path, path.suffix.lower())
+        try:
+            sheet_name = recorded_table_options(path).get("sheet_name")
+        except ValueError as exc:
+            raise EvidenceError("RAW_ARTIFACT_RECORD_INVALID") from exc
+        return _ResolvedSource(f"run:{source.run_id}", path, path.suffix.lower(), sheet_name)
     if isinstance(source, DatasetSource):
         path = verify_upload(project_root, source.upload_sha256)
         sheet_name = source.sheet_names[0] if source.sheet_names else None
@@ -305,7 +334,7 @@ def _source_identity(project_root: Path, source: RunSource | DatasetSource) -> _
 
 
 def _read_source(source: _ResolvedSource, inspection_id: str, arguments: Mapping[str, Any]) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
-    cap = MAX_FORECAST_ROWS if inspection_id == FORECAST_INSPECTION else MAX_SOURCE_ROWS
+    cap = _inspection_cap(inspection_id)
     requested = arguments.get("max_rows", cap)
     if type(requested) is not int or requested < 1:
         raise EvidenceError("BUDGET_INVALID")
@@ -313,9 +342,14 @@ def _read_source(source: _ResolvedSource, inspection_id: str, arguments: Mapping
     limit = min(requested, cap)
     if requested > cap:
         omissions.append({"section": inspection_id, "included_count": cap, "available_count": requested, "reason": "inspection_input_cap"})
-    frame, truncated = read_frame_bounded(
-        source.path, max_rows=limit, sheet_name=source.sheet_name, file_suffix=source.suffix
-    )
+    if source.parquet is not None:
+        sample, capped = source.parquet
+        frame, truncated = sample.iloc[:limit], capped or len(sample) > limit
+    else:
+        with applying(raw_file_version(source.path)):
+            frame, truncated = read_frame_bounded(
+                source.path, max_rows=limit, sheet_name=source.sheet_name, file_suffix=source.suffix
+            )
     if truncated:
         omissions.append({"section": inspection_id, "included_count": limit, "available_count": None, "reason": "source_row_cap"})
     return frame, omissions
@@ -523,6 +557,13 @@ def _fit_record(record: EvidenceRecord) -> EvidenceRecord:
     return _record(InspectionRequest(record.inspection_id, "bounded", {}), _ResolvedSource("bounded", Path("."), ""), source_refs=record.source_refs, protocol=record.protocol_version, status="partial", observations={}, metrics={}, warnings=record.warnings, omissions=omissions)
 
 
+def _trace_failure(trace, record):
+    trace.emit("evidence.inspection.failed", payload={
+        "inspection_id": record.inspection_id, "failure_code": record.failure_code or "INSPECTION_FAILED",
+        "evidence_id": record.evidence_id,
+    })
+
+
 def compile_evidence_pack(
     project_root: Path | str,
     *,
@@ -537,10 +578,13 @@ def compile_evidence_pack(
     if not isinstance(requests, tuple):
         requests = tuple(requests)
     try:
-        resolved = _source_identity(root, source)  # type: ignore[arg-type]
+        resolved = _source_identity(root, source, requests)  # type: ignore[arg-type]
     except (EvidenceError, UnsupportedEvidenceSource, FileNotFoundError, ValueError) as exc:
         source_id = "unsupported"
         records = tuple(_failure(request, source_id, getattr(exc, "code", "SOURCE_UNAVAILABLE"), str(exc)) for request in requests)
+        if trace is not None:
+            for record in records:
+                _trace_failure(trace, record)
         return DataEvidencePackV1(source_id=source_id, records=records)
 
     records: list[EvidenceRecord] = []
@@ -564,7 +608,7 @@ def compile_evidence_pack(
         records.append(record)
         if trace is not None:
             if record.status == "failed":
-                trace.emit("evidence.inspection.failed", payload={"inspection_id": record.inspection_id, "failure_code": record.failure_code or "INSPECTION_FAILED", "evidence_id": record.evidence_id})
+                _trace_failure(trace, record)
             else:
                 trace.emit("evidence.inspection.completed", payload={"inspection_id": record.inspection_id, "evidence_id": record.evidence_id, "result_hash": record.result_hash, "status": record.status, "omissions": list(record.omissions)})
 

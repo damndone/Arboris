@@ -11,6 +11,10 @@ import numpy as np
 from scipy import stats
 
 from workbench.canonical import sha256_canonical
+from workbench.contracts.model.result_versions import recorded_fit_policy
+from workbench.econometrics.normalize import log_joint_tail, log_tail, store_log_tail
+from workbench.native_studentized_range import range_critical, studentized_log_tail
+from workbench.statistical_test_values import normalized_groups
 from workbench.contracts.model.multiple_comparisons import make_multiple_comparisons_result
 
 from .studentized_range import studentized_range_upper_tail
@@ -41,7 +45,7 @@ def _alpha(value: Any) -> float:
     return alpha
 
 
-def _groups(groups: Mapping[str, Sequence[float]]) -> tuple[list[str], dict[str, np.ndarray]]:
+def _groups(groups: Mapping[str, Sequence[float]], *, current):
     if not isinstance(groups, Mapping):
         _reject("MULTIPLE_COMPARISONS_INVALID_INPUT", "groups must be a mapping")
     if len(groups) < 2:
@@ -76,7 +80,7 @@ def _groups(groups: Mapping[str, Sequence[float]]) -> tuple[list[str], dict[str,
                 "MULTIPLE_COMPARISONS_INVALID_INPUT",
                 f"group {label!r} contains a non-finite value",
             )
-        if float(np.var(array, ddof=1)) <= 0.0:
+        if (array.min() == array.max() if current else float(np.var(array, ddof=1)) <= 0.0):
             _reject(
                 "MULTIPLE_COMPARISONS_DEGENERATE_VARIANCE",
                 f"group {label!r} has zero sample variance",
@@ -85,7 +89,8 @@ def _groups(groups: Mapping[str, Sequence[float]]) -> tuple[list[str], dict[str,
         total += len(array)
     if total > MAX_OBSERVATIONS:
         _reject("MULTIPLE_COMPARISONS_INVALID_INPUT", "observation count exceeds the hard bound")
-    return labels, normalized
+    arrays, unit = normalized_groups(normalized) if current else (normalized, 1.)
+    return labels, arrays, unit
 
 
 def _envelope(
@@ -136,12 +141,13 @@ def _common_result(
 
 
 def run_scheffe(
-    groups: Mapping[str, Sequence[float]], *, alpha: float = 0.05
+    groups: Mapping[str, Sequence[float]], *, alpha: float = 0.05, fit_policy_version: int = 1
 ) -> dict[str, Any]:
     """Run Scheffe-adjusted pairwise comparisons using pooled ANOVA MSE."""
 
     level = _alpha(alpha)
-    labels, arrays = _groups(groups)
+    current = recorded_fit_policy({"fit_policy_version": fit_policy_version}) >= 7
+    labels, arrays, unit = _groups(groups, current=current)
     total_n = sum(len(arrays[label]) for label in labels)
     group_count = len(labels)
     degrees_between = group_count - 1
@@ -159,6 +165,10 @@ def run_scheffe(
     mse = ss_within / degrees_within
     if not math.isfinite(mse) or mse <= 0.0:
         _reject("MULTIPLE_COMPARISONS_DEGENERATE_VARIANCE", "pooled MSE is not positive")
+    original_mse = mse * unit * unit
+    if not math.isfinite(original_mse) or original_mse <= 0:
+        _reject("MULTIPLE_COMPARISONS_DEGENERATE_VARIANCE",
+                f"Pooled variance for {', '.join(labels)} is outside the numeric range. Rescale the outcome.")
     omnibus_f = (ss_between / degrees_between) / mse
     omnibus_p = float(stats.f.sf(omnibus_f, degrees_between, degrees_within))
     comparisons: list[dict[str, Any]] = []
@@ -174,22 +184,24 @@ def run_scheffe(
             {
                 "group1": left,
                 "group2": right,
-                "mean_difference": difference,
-                "standard_error": standard_error,
+                "mean_difference": difference * unit,
+                "standard_error": standard_error * unit,
                 "statistic": statistic,
                 "distribution": "F",
                 "degrees_of_freedom": degrees_within,
                 "p_value": p_value,
-                "confidence_interval": [difference - half_width, difference + half_width],
+                "confidence_interval": [(difference - half_width)*unit, (difference + half_width)*unit],
                 "reject": p_value < level,
             }
         )
+        if current and p_value < np.finfo(float).tiny:
+            store_log_tail(comparisons[-1], log_joint_tail(statistic**2/degrees_between, degrees_between, degrees_within))
     result = _common_result(method="scheffe", labels=labels, arrays=arrays, alpha=level)
     result.update(
         {
             "degrees_of_freedom_between": degrees_between,
             "degrees_of_freedom_within": degrees_within,
-            "pooled_mean_square_error": mse,
+            "pooled_mean_square_error": original_mse,
             "omnibus": {
                 "statistic": omnibus_f,
                 "p_value": omnibus_p,
@@ -198,6 +210,10 @@ def run_scheffe(
             "comparisons": comparisons,
         }
     )
+    if current:
+        result["fit_policy_version"] = fit_policy_version
+        if omnibus_p < np.finfo(float).tiny:
+            store_log_tail(result["omnibus"], log_joint_tail(omnibus_f, degrees_between, degrees_within))
     return _envelope(
         operation_id="multiple_comparisons.scheffe",
         labels=labels,
@@ -207,12 +223,13 @@ def run_scheffe(
 
 
 def run_games_howell(
-    groups: Mapping[str, Sequence[float]], *, alpha: float = 0.05
+    groups: Mapping[str, Sequence[float]], *, alpha: float = 0.05, fit_policy_version: int = 1
 ) -> dict[str, Any]:
     """Run Games-Howell comparisons with Welch df and studentized-range tails."""
 
     level = _alpha(alpha)
-    labels, arrays = _groups(groups)
+    current = recorded_fit_policy({"fit_policy_version": fit_policy_version}) >= 7
+    labels, arrays, unit = _groups(groups, current=current)
     total_n = sum(len(arrays[label]) for label in labels)
     comparisons: list[dict[str, Any]] = []
     for left, right in combinations(labels, 2):
@@ -232,22 +249,23 @@ def run_games_howell(
         welch_p_value = float(2.0 * stats.t.sf(abs(welch_statistic), degrees_of_freedom))
         studentized_range_standard_error = math.sqrt(0.5 * variance_sum)
         studentized_statistic = abs(difference) / studentized_range_standard_error
-        p_value, p_value_backend = studentized_range_upper_tail(
-            studentized_statistic, len(labels), degrees_of_freedom
-        )
-        critical = float(
-            stats.studentized_range.ppf(
-                1.0 - level, len(labels), degrees_of_freedom
+        if current:
+            logged = studentized_log_tail(studentized_statistic, len(labels), degrees_of_freedom)
+            p_value, p_value_backend = math.exp(logged), "conditional_studentized_range_tail"
+            critical = range_critical(len(labels), degrees_of_freedom, level)
+        else:
+            p_value, p_value_backend = studentized_range_upper_tail(
+                studentized_statistic, len(labels), degrees_of_freedom
             )
-        )
+            critical = float(stats.studentized_range.ppf(1.0 - level, len(labels), degrees_of_freedom))
         half_width = critical * math.sqrt(0.5 * variance_sum)
         comparisons.append(
             {
                 "group1": left,
                 "group2": right,
-                "mean_difference": difference,
-                "standard_error": studentized_range_standard_error,
-                "welch_standard_error": welch_standard_error,
+                "mean_difference": difference * unit,
+                "standard_error": studentized_range_standard_error * unit,
+                "welch_standard_error": welch_standard_error * unit,
                 "statistic": studentized_statistic,
                 "welch_statistic": welch_statistic,
                 "distribution": "studentized_range",
@@ -256,10 +274,16 @@ def run_games_howell(
                 "p_value": p_value,
                 "critical_value": critical,
                 "welch_p_value": welch_p_value,
-                "confidence_interval": [difference - half_width, difference + half_width],
+                "confidence_interval": [(difference - half_width)*unit, (difference + half_width)*unit],
                 "reject": p_value < level,
             }
         )
+        if current:
+            store_log_tail(comparisons[-1], logged)
+            if welch_p_value < np.finfo(float).tiny:
+                tail = {}
+                store_log_tail(tail, log_tail(abs(welch_statistic), degrees_of_freedom))
+                comparisons[-1].update({"welch_" + k: v for k, v in tail.items()})
     result = _common_result(method="games_howell", labels=labels, arrays=arrays, alpha=level)
     result.update(
         {
@@ -268,6 +292,8 @@ def run_games_howell(
             "comparisons": comparisons,
         }
     )
+    if current:
+        result["fit_policy_version"] = fit_policy_version
     return _envelope(
         operation_id="multiple_comparisons.games_howell",
         labels=labels,

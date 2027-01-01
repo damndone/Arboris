@@ -54,7 +54,7 @@ describe("report versions", () => {
       projectRoot="/synthetic project"
       runId="run-a"
     />);
-    const link = screen.getByRole("link", { name: "Download report HTML" });
+    const link = screen.getByRole("link", { name: "Download (.html)" });
     const url = new URL(link.getAttribute("href") ?? "", "http://localhost");
     expect(url.pathname).toBe("/api/runs/run-a/manual-reports/mrpt_a/export");
     expect(url.searchParams.get("project_root")).toBe("/synthetic project");

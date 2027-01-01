@@ -14,6 +14,32 @@ from scipy.stats import chi2
 from workbench import native_kernels
 
 
+def efron_residuals(fitted, duration, entry, event, times, deaths):
+    """Subtract the average of the successive Efron means instead of one Breslow mean."""
+    residuals = np.asarray(fitted.schoenfeld_residuals).copy()
+    eta = fitted.model.exog @ fitted.params
+    weights = np.exp(eta - eta.max())
+    def leaving_after(clock):
+        last = np.searchsorted(times, clock, side="right")
+        return np.bincount(last, weights, minlength=len(times) + 1)[1:]
+    delta = leaving_after(duration)
+    if entry is not None:
+        delta -= leaving_after(entry)
+    risk = delta[::-1].cumsum()[::-1]
+    at = np.searchsorted(times, duration[event])
+    mass = np.bincount(at, weights[event])
+    start = deaths.cumsum() - deaths
+    fraction = (np.arange(len(at)) - np.repeat(start, deaths)) / np.repeat(deaths, deaths)
+    denominator = np.repeat(risk, deaths) - fraction * np.repeat(mass, deaths)
+    if not np.all(denominator > 0):
+        raise ValueError("COX_RISK_UNSTABLE: Check predictor scales and overlapping risk intervals.")
+    factor = np.add.reduceat(fraction / denominator, start) / deaths
+    for column in residuals.T:
+        adjustment = np.bincount(at, column[event] * weights[event]) * factor
+        column[event] += adjustment[at]
+    return residuals
+
+
 def ph_score_test(time, event, design, beta, names, *, ties, entry=None):
     if entry is not None:
         return {'status': 'unverified', 'reason': 'delayed_entry_not_validated'}

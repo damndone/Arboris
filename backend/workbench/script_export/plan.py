@@ -32,8 +32,8 @@ SCRIPT_PLAN_SCHEMA_VERSION = 1
 Language = Literal["stata", "r", "python"]
 LANGUAGES: tuple[Language, ...] = ("stata", "r", "python")
 
-SourceFormat = Literal["csv", "dta", "sav", "xlsx", "parquet"]
-SOURCE_FORMATS: tuple[SourceFormat, ...] = ("csv", "dta", "sav", "xlsx", "parquet")
+SourceFormat = Literal["csv", "dta", "sav", "xlsx", "parquet", "sqlite"]
+SOURCE_FORMATS: tuple[SourceFormat, ...] = ("csv", "dta", "sav", "xlsx", "parquet", "sqlite")
 
 StepKind = Literal["data_operation", "model", "postestimation"]
 STEP_KINDS: tuple[StepKind, ...] = ("data_operation", "model", "postestimation")
@@ -74,11 +74,14 @@ class ScriptSnapshot:
     sha256: str
     nrows: int
     columns: tuple[str, ...]
+    text_columns: Mapping[str, int] = field(default_factory=dict)
+    exact_decimals: bool = False
 
     def __post_init__(self) -> None:
         if not self.filename or "/" in self.filename or "\\" in self.filename:
             raise ContractError("snapshot filename must be a bare file name")
         _require_sha256(self.sha256, "snapshot sha256")
+        object.__setattr__(self, "text_columns", freeze_json(self.text_columns, "snapshot.text_columns"))
         object.__setattr__(self, "columns", tuple(self.columns))
 
 
@@ -94,7 +97,8 @@ class ScriptStep:
     ``parameters`` are the validated parameters exactly as executed. For a
     model step they are normalized to: model_type, y, x (list), categorical_x
     (list), covariance, cluster (column or null), hac_lags, weights (object or
-    null), entity, time, model_options (object). For a post-estimation step:
+    null), entity, time, model_options (object), and versioned linear_coordinates
+    when the original units need restoration. For a post-estimation step:
     the operation's spec plus ``models`` (list of model step ids, in order).
 
     ``expected`` holds the numbers the script must reproduce, keyed by kind:
@@ -229,6 +233,7 @@ DEFAULT_TOLERANCES: Mapping[str, Mapping[str, float]] = {
     "coefficients": {"abs": 1e-8, "rel": 1e-6},
     "std_errors": {"abs": 1e-8, "rel": 1e-5},
     "statistics.value": {"abs": 1e-8, "rel": 1e-5},
+    "statistics.log_p_value": {"abs": 1e-8, "rel": 0.0},
     "statistics.p_value": {"abs": 1e-6, "rel": 0.0},
     "nobs": {"abs": 0.0, "rel": 0.0},
     "nrows": {"abs": 0.0, "rel": 0.0},
@@ -256,6 +261,8 @@ def _step_dict(step: ScriptStep) -> dict[str, Any]:
         "snapshot": None if snapshot is None else {
             "filename": snapshot.filename, "format": snapshot.format, "sha256": snapshot.sha256,
             "nrows": snapshot.nrows, "columns": list(snapshot.columns),
+            **({"text_columns": thaw_json(snapshot.text_columns)} if snapshot.text_columns else {}),
+            **({"exact_decimals": True} if snapshot.exact_decimals else {}),
         },
     }
 
@@ -276,6 +283,7 @@ def _step_from_dict(value: Mapping[str, Any]) -> ScriptStep:
         snapshot=None if snapshot is None else ScriptSnapshot(
             filename=snapshot["filename"], format=snapshot["format"], sha256=snapshot["sha256"],
             nrows=snapshot["nrows"], columns=tuple(snapshot["columns"]),
+            text_columns=snapshot.get("text_columns", {}), exact_decimals=snapshot.get("exact_decimals", False),
         ),
     )
 

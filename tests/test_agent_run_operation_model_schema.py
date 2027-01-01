@@ -45,7 +45,8 @@ def test_only_uncallable_operations_and_the_legacy_reference_are_left_out(tmp_pa
     callable_ids = set(full["properties"]["operation_id"]["enum"])
     assert set(_branches(full)) > callable_ids
     assert set(_branches(sent)) == callable_ids
-    named = {key: full["properties"][key] for key in ("operation_id", "operation_version")}
+    named = {key: full["properties"][key] for key in (
+        "operation_id", "operation_version", "target", "preconditions", "evidence_refs", "expected_effect", "risks")}
     selectors = [b for b in full["oneOf"] if "const" not in b["properties"].get("operation_id", {})]
     [legacy] = [b for b in selectors if b["required"] == ["proposal_ref"]]
     assert legacy == {"type": "object", "required": ["proposal_ref"],

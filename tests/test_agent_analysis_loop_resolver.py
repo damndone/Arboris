@@ -114,7 +114,7 @@ def test_resolver_rejects_non_conventional_source(
     assert exc_info.value.code == code
     assert str(exc_info.value).endswith(
         f"{code} (run run-source: covariance {covariance}). The analysis loop reads an ols fit with covariance "
-        "unadjusted; cluster_variable sets the clustering; fit that as its source, or read run run-source's own "
+        "unadjusted or hc3; cluster_variable sets the clustering; fit that as its source, or read run run-source's own "
         "results")
 
 

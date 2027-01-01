@@ -28,7 +28,7 @@ Statistics on your computer. Every number traceable.
 
 ## What is Arboris?
 
-A general-purpose statistics tool that runs on your own computer. Open a CSV, Excel, SPSS or Stata
+A general-purpose statistics tool that runs on your own computer. Open a CSV, Excel, Parquet, SQLite, SPSS or Stata
 file, then work by hand, step by step on the map, or by asking the Agent in English or Chinese.
 All three use the same engine, and no capability is Agent-only.
 
@@ -134,7 +134,7 @@ real, on NVIDIA's free API with `nvidia/nemotron-3.5-super-vl-120b-a12b`; anothe
 
 | | |
 |---|---|
-| **Data** | Read and write `.sav`/`.zsav`, `.dta`, `.xlsx` and `.csv` with labels and metadata. Filter, recode, compute, merge, append, reshape, aggregate, deduplicate, fill missing values. |
+| **Data** | Read and write `.sav`/`.zsav`, `.dta`, `.xlsx` and `.csv` with labels and metadata. Read Parquet and SQLite. Filter, recode, compute, merge, append, reshape, aggregate, deduplicate, fill missing values. |
 | **Descriptives and tests** | Summaries, frequencies, correlations, t-tests, ANOVA with post-hoc tests, chi-square, Fisher, nonparametric tests, reliability, effect sizes, power, bootstrap, permutation, multiple-comparison adjustment. |
 | **Models** | OLS, logit, probit, Poisson, negative binomial, GLM, ordinal, multinomial, quantile, zero-inflated, hurdle, panel fixed and random effects, mixed effects, IV/2SLS, GMM, Cox, ANOVA/ANCOVA/MANOVA. |
 | **Inference** | Robust, clustered, Newey–West and survey-design standard errors; weights; multiple imputation; Wald and LR tests, `lincom`, `nlcom`, marginal effects; collinearity, separation and weak-instrument checks. |
@@ -208,7 +208,7 @@ In that profile sandboxed code execution and linear mixed models are refused; ev
 3. **Model** — *Model type* **OLS (linear)**, *Dependent variable* `wage`, *Regressors* `educ, age`,
    then **Save model**.
 4. **Run → Validate and run.** The run appears in the Analysis view; open **Tables** for the
-   coefficients (`educ` ≈ 1.043 with robust HC1 errors).
+   coefficients (`educ` ≈ 1.043 with robust HC3 errors).
 
 ### 4. Or from the command line
 

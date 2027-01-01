@@ -63,15 +63,15 @@ describe("submitted Agent slash commands", () => {
     expect(agent.setExecutionMode).not.toHaveBeenCalled();
   });
 
-  it.each([["zh-CN", "修改原始数据、导出、向外部发送数据和高风险操作仍需逐次确认"],
-    ["en", "Changing raw data, exporting, sending data externally and high-risk actions still require confirmation each time"]])(
-    "states the Auto permission boundary for page language %s", (language, boundary) => {
+  it.each(["zh-CN", "en"])(
+    "states the Auto permission boundary in English for page language %s", (language) => {
       vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN");
       document.documentElement.lang = language;
       try {
         mount(surface({ prompt: "/auto" }));
         enter();
-        expect(screen.getByRole("status").textContent).toContain(boundary);
+        expect(screen.getByRole("status").textContent).toContain(
+          "Changing raw data, exporting, sending data externally and high-risk actions still require confirmation each time");
       } finally {
         document.documentElement.lang = "";
       }

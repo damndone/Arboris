@@ -40,6 +40,10 @@ def library():
     lib.arboris_estimation_linear.restype = ctypes.c_int32
     lib.arboris_estimation_ols_moments.argtypes = [ctypes.c_size_t] * 2 + [double] * 6
     lib.arboris_estimation_ols_moments.restype = ctypes.c_int32
+    lib.arboris_estimation_ols_projection.argtypes = lib.arboris_estimation_ols_moments.argtypes
+    lib.arboris_estimation_ols_projection.restype = ctypes.c_int32
+    lib.arboris_estimation_projection.argtypes = [ctypes.c_size_t] * 2 + [double] * 2
+    lib.arboris_estimation_projection.restype = ctypes.c_int32
     lib.arboris_estimation_poisson.argtypes = [ctypes.c_size_t] * 2 + [double] * 3 + [ctypes.POINTER(ctypes.c_size_t)]
     lib.arboris_estimation_poisson.restype = ctypes.c_int32
     lib.arboris_estimation_poisson_moments.argtypes = [*lib.arboris_estimation_poisson.argtypes, double, double]

@@ -131,13 +131,24 @@ def fit_by_group(
         nobs = (primary.get("nobs_subpopulation") if semantics == "domain"
                 else primary.get("nobs") if isinstance(primary.get("nobs"), int) else group.nobs)
         parameters = len(primary.get("coefficients") or {})
-        reason = too_small(nobs, parameters, events=_events(fitted) if _binary_outcome(primary, family) else None)
+        events = primary.get("outcome_minority_count", _events(fitted)) if _binary_outcome(primary, family) else None
+        reason = too_small(nobs, parameters, events=events)
         if reason is not None:
             recorded = ctx.artifacts.get("_inference_kernels")
             if isinstance(recorded, dict):
                 recorded.pop(model_id, None)
             members.append(group_member(group, status="not_estimable", reason=reason, nobs=nobs))
             continue
+        if semantics == "subset" and primary.get("fitted_values_scale") == "response":
+            from ...econometrics.normalize import fitted_row_positions
+
+            positions = fitted_row_positions(primary, len(rows), nobs)
+            if positions is None:
+                raise ByGroupRefusal("FITTED_GROUP_ROWS", f"Cannot align the fit for group {group.key}. "
+                                     "Check the grouping column and missing values before refitting.")
+            included = np.zeros(len(frame), dtype=bool)
+            included[np.flatnonzero(group.mask)[positions]] = True
+            primary.update(fitted_source_rows=len(frame), fitted_row_mask=np.packbits(included).tobytes().hex())
         primary["by_group"] = {
             "column": raw_column,
             "key": group.key,
@@ -254,6 +265,7 @@ def _group_differences(
         if semantics == "domain":
             ctx.artifacts["_survey_subpop"] = saved_subpop
     from ...orchestrator import _write_inference_kernel
+    from ...contracts.model.presentation import tail_fields
 
     _write_inference_kernel(Path(env.run_root), kernel, inputs=[ctx.data.artifact_id])
     tests = []
@@ -268,7 +280,7 @@ def _group_differences(
         tests.append({
             "name": name, "label": label, "status": "estimated", "terms": names,
             "statistic": result["statistic"], "df_num": result["df_num"], "df_den": result.get("df_den"),
-            "p_value": result["p_value"], "distribution": result.get("distribution"),
+            "p_value": result["p_value"], "distribution": result.get("distribution"), **tail_fields(result),
             **({"adjustment": result["adjustment"]} if result.get("adjustment") else {}),
         })
     return {

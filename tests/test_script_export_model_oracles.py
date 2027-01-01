@@ -91,7 +91,7 @@ def test_categorical_reference_and_weighted_branch_preservation(language):
 
 @pytest.mark.parametrize('language',LANGUAGES)
 @pytest.mark.parametrize('kind',('frequency','analysis'))
-@pytest.mark.parametrize('covariance',('robust','clustered'))
+@pytest.mark.parametrize('covariance',('robust','hc3','clustered'))
 def test_supported_weighted_covariance_oracle(language,kind,covariance):
     directory=fresh_directory();d=frame();params,_=oracle('ols_'+kind,d)
     params.update(covariance=covariance,cluster='group' if covariance=='clustered' else None)

@@ -62,10 +62,19 @@ def test_n35_roles_and_plots_keep_tie_order_and_do_not_box_the_outcome(monkeypat
     assert plots._classify_columns(frame, list(frame), 2) == (["t", "x"], ["y"])
     axes = Mock()
     monkeypatch.setattr(plots.plt, "subplots", lambda: (Mock(), axes))
-    monkeypatch.setattr(plots, "_save", lambda *_: None)
+    saved = Mock()
+    monkeypatch.setattr(plots, "_save", saved)
     monkeypatch.setattr(pd.Series, "tolist", lambda *_: pytest.fail("Do not box outcome rows"))
     plots._plot_time_trend(frame, ["x"], "t", tmp_path, tmp_path, {})
-    pd.testing.assert_series_equal(axes.plot.call_args.args[1], frame.sort_values("t")["x"])
+    times, means = axes.plot.call_args.args
+    pd.testing.assert_series_equal(times, pd.Series([1, 2, 3], name="t"))
+    pd.testing.assert_series_equal(means, pd.Series([6.5, 8., 5.], name="x"))
+    axes.set_ylabel.assert_called_once_with("Mean per period")
+    assert json.loads(saved.call_args.kwargs["metadata"]["ArborisMeanSeries"]) == [1]
+    single = frame.drop_duplicates("t")
+    plots._plot_time_trend(single, ["x"], "t", tmp_path, tmp_path, {})
+    pd.testing.assert_series_equal(axes.plot.call_args.args[1], single.sort_values("t")["x"])
+    assert "metadata" not in saved.call_args.kwargs
     fitted = [("fit", {"fitted_values_preview": [0.75, 0.25]})]
     plots._plot_pred_prob_by_class(frame, "y", fitted, tmp_path, tmp_path, {})
     neg, pos = axes.hist.call_args_list

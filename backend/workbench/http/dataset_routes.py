@@ -11,14 +11,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..analysis_ledger import record_ui_action
 from ..api_errors import WorkbenchAPIError
 from ..data_operations import DataColumnCastValidationError
-from ..services.dataset_view import dataset_page, dataset_variables, list_dataset_nodes
+from ..services.dataset_view import dataset_page, dataset_variables, list_dataset_nodes, preview_missing
 from ..services.rerun_service import (
     RerunService,
     RerunServiceError,
     RerunSubmissionRequest,
     run_record_node,
 )
-from .responses.datasets import DatasetNodes, DatasetPage, DatasetVariables, MetadataRerunSubmitted
+from .responses.datasets import DatasetNodes, DatasetPage, DatasetVariables, MetadataRerunSubmitted, MissingPreview
 from .typed_routes import TypedAPIRoute
 
 router = APIRouter(route_class=TypedAPIRoute)
@@ -58,7 +58,7 @@ def dataset_rows_endpoint(
     try:
         return dataset_page(
             project_root, run_id, node_id,
-            offset=offset, limit=limit, sort_by=sort_by, descending=descending,
+            offset=offset, limit=limit, sort_by=sort_by, descending=descending, mark_missing=True,
         )
     except (DataColumnCastValidationError, FileNotFoundError, ValueError) as exc:
         raise _unavailable(exc, run_id, node_id) from exc
@@ -70,6 +70,23 @@ def dataset_variables_endpoint(run_id: str, project_root: str, node_id: str) -> 
         return dataset_variables(project_root, run_id, node_id)
     except (DataColumnCastValidationError, FileNotFoundError, ValueError) as exc:
         raise _unavailable(exc, run_id, node_id) from exc
+
+
+class MissingPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    codes: dict[str, list[Any] | None] = Field(min_length=1)
+    types: dict[str, str]
+
+
+@router.post("/runs/{run_id}/datasets/missing-preview")
+def preview_missing_endpoint(
+    run_id: str, project_root: str, request: MissingPreviewRequest
+) -> MissingPreview:
+    try:
+        return {"matches": preview_missing(project_root, run_id, request.codes, request.types)}
+    except (DataColumnCastValidationError, FileNotFoundError, ValueError) as exc:
+        raise _unavailable(exc, run_id, "stage:raw") from exc
 
 
 class MetadataEditRequest(BaseModel):

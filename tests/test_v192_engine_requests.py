@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 import pytest
+from workbench.contracts.model.result_versions import applying_fit_policy
 from workbench.engine.registry import ModelOptionsValidationError
 from workbench.orchestrator import run_workflow
 from workbench.projects import create_project
@@ -17,6 +18,7 @@ from workbench.inference import cluster_covariance_qr
 from types import SimpleNamespace
 import math
 from test_v192_estimation_poisson_workflow import fit_workflow
+from test_v192_engine_completion_binding import fallback_packet
 from workbench.econometrics.normalize import normalize_statsmodels_result
 
 
@@ -54,7 +56,7 @@ def test_explicit_iv_resolves_the_specific_request(tmp_path, monkeypatch, covari
     assert not (root / "model_results/iv_2sls_1.json").exists()
 
 
-def test_partial_iv_has_no_family_wide_default_and_legacy_fit_is_preserved(tmp_path, monkeypatch):
+def test_partial_iv_has_no_family_wide_default_and_legacy_fit_is_preserved(tmp_path, monkeypatch, fallback_packet):
     project = create_project(tmp_path, "iv-fallback").root
     implementation = ModuleType("workbench.estimation_v2")
 
@@ -73,6 +75,7 @@ def test_partial_iv_has_no_family_wide_default_and_legacy_fit_is_preserved(tmp_p
     default_packet, legacy_packet = (
         json.loads((run / "model_results/iv_2sls_1.json").read_bytes()) for run in (root, legacy))
     default_packet.pop("estimation_engine_versions")
+    legacy_packet = fallback_packet(legacy_packet)
     assert default_packet == legacy_packet
 
 
@@ -283,6 +286,7 @@ def test_high_pearson_dispersion_describes_the_variance_assumption():
 
 
 @pytest.mark.parametrize("slope,old_increment", [(0.009253515, 100), (-0.00009, 1000), (0.000008, 10000)])
+@applying_fit_policy({"fit_policy_version": 4})
 def test_unit_irr_keeps_point_and_interval_per_unit_and_preserves_default(slope, old_increment):
     lower, upper = sorted((slope * 0.5, slope * 1.5))
     fitted = SimpleNamespace(

@@ -9,7 +9,7 @@ def declare_pack() -> None:
     handler = model_handlers()["ordinal_logit"]
     register_capability_declaration(CapabilityDeclaration(
         model_type="ordinal_logit",
-        label="Ordinal logit",
+        label="Ordinal regression",
         group="Ordinal",
         description="Ordered categorical outcome with logit/probit probabilities, odds ratios where applicable, marginal effects, and a parallel-lines diagnostic.",
         requires=("ordered_outcome",),

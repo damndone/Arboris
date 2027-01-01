@@ -1,0 +1,386 @@
+{
+ "handoff_id": "2026-12-26-v192-missing-items",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "16b5425f8",
+ "readme": "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "rules": [
+  "The user approved on 2026-12-26 re-implementing on this line the eight items missing from two older branches, and changing the rule that a request stops after two failures of a step.",
+  "The older branches are not merged or picked from.",
+  "No live model request. No tolerance, threshold, golden value or approval requirement changes.",
+  "The model's reply is kept as written; what was not done is shown beside it."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "tasks": [
+  {
+   "id": "X01",
+   "priority": "P1",
+   "title": "Show how a group-time DID fit clustered and what limits it",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "The card, the results view and the Agent see the cluster column, the cluster count and every saved warning of a Callaway-Sant'Anna or Sun-Abraham fit, the wizard can save a cluster column, and the DID delivery check reads the fit's own diagnostics.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_group_time_effect_evidence.py tests/test_v192_first_fit_draft_editing.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "X02",
+   "priority": "P1",
+   "title": "Fit a DID first model without covariates",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "The wizard saves and runs a DID fit with no x and does not prefill role columns into x.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_first_fit_draft_editing.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "X03",
+   "priority": "P1",
+   "title": "Save edits of a first-fit draft from the full editor",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "An edit that leaves out an optional field is saved instead of being refused as a missing parameter.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_first_fit_draft_editing.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "X04",
+   "priority": "P1",
+   "title": "Tell the Agent each family's fields for a fit on an uploaded file",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "The upload fit tool lists the fields of the chosen family and a refusal names the field to correct.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_uploaded_fit_fields.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "X05",
+   "priority": "P2",
+   "title": "Keep the Agent mode menu in English",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "The mode menu and its commands are in English whatever the browser language.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_lint_rules.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "X06",
+   "priority": "P1",
+   "title": "Continue independent approved steps after one step fails twice",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "The failed step stays closed and disclosed, approved steps that do not depend on it still run, and one estimator's failures do not use up another's attempts.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_independent_steps_after_failure.py tests/test_v192_agent_recovery_counts_effects.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "X07",
+   "priority": "P1",
+   "title": "Give a question asked after a finished plan its own plan",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "The finished plan is unchanged, the new plan needs its own approval, and only identical verified steps carry over.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_agent_followup_plan.py tests/test_v192_primary_chain_lock.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "X08",
+   "priority": "P2",
+   "title": "Offer the verified part of an unfinished analysis as an interim report",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-missing-items.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "A partial reply links the checked report, marked interim.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_agent_completion_saved_report.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "X01": {
+   "status": "done",
+   "commits": [
+    "98d5c41a1fb8c4366335122f0e6ced271fe5d102",
+    "9fcf91d0b0c32ceed91287adc18261b043cce532"
+   ],
+   "notes": "Read when a result is opened, so saved files keep their bytes. The delivery condition is unchanged; these two methods can now meet it. A CS and an SA fit clustered by state were run on the preview server.",
+   "test_changes": []
+  },
+  "X02": {
+   "status": "done",
+   "commits": [
+    "98d5c41a1fb8c4366335122f0e6ced271fe5d102"
+   ],
+   "notes": "Checked in the real interface with a CS fit.",
+   "test_changes": [
+    {
+     "path": "frontend/src/lineage/drafts/GenesisWizard.test.tsx",
+     "reason": "The mocked capability list now also holds the DID families, so the wizard can be tested without x. No assertion was removed."
+    }
+   ]
+  },
+  "X03": {
+   "status": "done",
+   "commits": [
+    "98d5c41a1fb8c4366335122f0e6ced271fe5d102"
+   ],
+   "notes": "Illegal values are still refused.",
+   "test_changes": []
+  },
+  "X04": {
+   "status": "done",
+   "commits": [
+    "98d5c41a1fb8c4366335122f0e6ced271fe5d102",
+    "9fcf91d0b0c32ceed91287adc18261b043cce532"
+   ],
+   "notes": "Checked by tests, not with a live model.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_uploaded_fit_fields.py",
+     "reason": "The proposal test added in the first commit now runs with and without a cluster column. No assertion was removed."
+    }
+   ]
+  },
+  "X05": {
+   "status": "done",
+   "commits": [
+    "98d5c41a1fb8c4366335122f0e6ced271fe5d102"
+   ],
+   "notes": "Checked in the real interface.",
+   "test_changes": [
+    {
+     "path": "frontend/src/workspace/agent/AgentModeMenu.test.tsx",
+     "reason": "The zh-CN case now expects English, as the user approved for the mode menu."
+    },
+    {
+     "path": "frontend/src/workbench/agent/AgentSlashCommands.test.tsx",
+     "reason": "The zh-CN case now expects English, as the user approved for the mode menu."
+    }
+   ]
+  },
+  "X06": {
+   "status": "done",
+   "commits": [
+    "98d5c41a1fb8c4366335122f0e6ced271fe5d102"
+   ],
+   "notes": "Checked by tests, not with a live model. Without an approved plan the request still stops after two failures.",
+   "test_changes": []
+  },
+  "X07": {
+   "status": "done",
+   "commits": [
+    "98d5c41a1fb8c4366335122f0e6ced271fe5d102",
+    "9fcf91d0b0c32ceed91287adc18261b043cce532"
+   ],
+   "notes": "Checked by tests and with a scripted conversation in the interface. statistical.explore steps are run again because they have no machine verification.",
+   "test_changes": []
+  },
+  "X08": {
+   "status": "done",
+   "commits": [
+    "98d5c41a1fb8c4366335122f0e6ced271fe5d102"
+   ],
+   "notes": "Checked by tests and with a scripted conversation in the interface.",
+   "test_changes": [
+    {
+     "path": "frontend/src/workbench/agent/AgentPanel.test.tsx",
+     "reason": "The saved report fixture also covers the interim label. No assertion was removed."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_saved_report.py",
+     "reason": "The setup moved into a shared context manager so the interim cases use it. The earlier assertions are kept."
+    }
+   ]
+  }
+ }
+}

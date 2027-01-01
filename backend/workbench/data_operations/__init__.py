@@ -35,9 +35,10 @@ from .specs import (  # noqa: F401
 )
 from .frames import (  # noqa: F401
     _read_frame,
+    recorded_table_options,
     _schema_sidecar_path,
     _schema_sidecar_path as schema_sidecar_path,
-    _coerce_to_dtype,
+    read_typed,
     _frame_dtypes,
     write_frame_artifact,
     _convert_strict,

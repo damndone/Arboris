@@ -3,6 +3,7 @@ from __future__ import annotations
 from workbench.contracts.common.envelope import thaw_json
 from ..syntax import literal,identifier,refuse,arithmetic
 from .models import stata_term
+from ..log_probabilities import check_tail, checked_logs
 
 PY_HELPER = '''def wb_single(model, estimate, se):
     statistic = estimate/se
@@ -129,6 +130,42 @@ wb_margins <- function(model,variables,at) {
 '''
 
 
+def _in_fit_units(operation, payload, params, names, language):
+    import ast
+    from ...postestimation.coordinates import ContrastCoordinates
+    from ..coordinates import checked_coordinates
+
+    shifts, units = checked_coordinates(params)
+    if language == "python" and params.get("covariance") == "survey_design":
+        units = {}
+    level = shifts.pop(params["y"], 0)
+    basis = ContrastCoordinates("Intercept", shifts, level, units)
+
+    def term(name):
+        if name not in names:
+            refuse("The contrast names an unknown coefficient: " + name)
+        return name
+
+    try:
+        if operation == "lincom":
+            payload["terms"], payload["constant"] = basis.linear(payload["terms"],payload.get("constant",0))
+        elif operation == "wald":
+            for test in payload["constraints"]:
+                test["terms"], constant = basis.linear(test["terms"],-test.get("value",0))
+                test["value"] = -constant
+        else:
+            arithmetic(payload["expression"], language, term)
+            expression = ast.parse(payload["expression"].strip(), mode="eval")
+            converted = basis.expression(expression.body, payload["expression"].strip())
+            if isinstance(converted, tuple):
+                payload["terms"], payload["constant"] = converted
+                del payload["expression"]
+            else:
+                payload["expression"] = converted
+    except (ArithmeticError, ValueError, KeyError, TypeError, AttributeError):
+        refuse("Check the units and coefficients of the contrast before exporting.")
+
+
 def prepare(step,ctx):
     p=thaw_json(step.parameters);models=p.get('models',[])
     if not models:refuse('Post-estimation needs model step references')
@@ -145,7 +182,15 @@ def prepare(step,ctx):
         lines.append(PY_HELPER if l=='python' else R_HELPER);ctx.postestimation_helpers=True
     result=f'results[{step.step_id!r}]' if l=='python' else f'results[[{literal(step.step_id,l)}]]'
     refs=[f'results[{key!r}]' if l=='python' else f'results[[{literal(key,l)}]]' for key in models]
-    if l=='stata':lines += [f'frame change wb_model_data{ctx.model_indices[models[0]]}',f'estimates restore wb_model{ctx.model_indices[models[0]]}']
+    index = ctx.model_indices[models[0]]
+    params = ctx.model_parameters[models[0]]
+    operation = step.operation.removeprefix("postestimation.")
+    original = f"wb_model{index}"
+    if operation in {"lincom","wald","nlcom"} and params.get("linear_coordinates"):
+        names = ctx.model_steps[models[0]].expected["coefficients"]
+        _in_fit_units(operation,p,params,names,l)
+        refs[0] = original = f"wb_basis{index}"
+    if l=='stata':lines += [f'frame change wb_model_data{index}',f'estimates restore {original}']
     return p,models,result,refs,lines
 
 
@@ -167,11 +212,20 @@ def checks(step,ctx,result,stata_values=None):
     if 'nobs' in expected:
         expr=stata_values['nobs'] if l=='stata' else (f'{result}["nobs"]' if l=='python' else f'{result}$nobs')
         lines+=ctx.numeric_check(step,'nobs',expr,expected['nobs'])
+    logs = checked_logs(step)
     for name,stat in expected.get('statistics',{}).items():
+        expressions = {}
         for field in ('value','p_value','df','df_denominator'):
-            if stat.get(field) is None:continue
-            expr=stata_values['statistics'][name][field] if l=='stata' else (f'{result}["statistics"][{name!r}][{field!r}]' if l=='python' else f'{result}$statistics[[{literal(name,l)}]][[{literal(field,l)}]]')
-            lines+=ctx.numeric_check(step,'statistics.'+field,expr,stat[field])
+            if stat.get(field) is None and not (name in logs and field == "p_value"):
+                continue
+            expressions[field] = (stata_values['statistics'][name][field] if l=='stata' else
+                f'{result}["statistics"][{name!r}][{field!r}]' if l=='python' else
+                f'{result}$statistics[[{literal(name,l)}]][[{literal(field,l)}]]')
+        if name in logs:
+            lines += check_tail(step,ctx,result,name,logs[name],actual_distribution,expressions)
+        for field,expr in expressions.items():
+            if stat.get(field) is not None:
+                lines+=ctx.numeric_check(step,'statistics.'+field,expr,stat[field])
         if l!='stata' and stat.get('distribution'):
             access=f'{result}["statistics"][{name!r}]["distribution"]' if l=='python' else f'{result}$statistics[[{literal(name,l)}]]$distribution'
             test=access+' == '+literal(stat['distribution'],l)
@@ -211,7 +265,11 @@ def wald(step,ctx):
 
 
 def lincom(step,ctx):
-    p,models,result,refs,lines=prepare(step,ctx);l=ctx.language;constant=p.get('constant',0)
+    return _linear(step,ctx,*prepare(step,ctx))
+
+
+def _linear(step,ctx,p,models,result,refs,lines):
+    l=ctx.language;constant=p.get('constant',0)
     if l=='python':lines.append(f'{result} = wb_lincom({refs[0]}, {p["terms"]!r}, {literal(constant,l)})')
     elif l=='r':
         lines += [f'wb_m <- {refs[0]}','wb_vector <- rep(0,length(wb_m$beta))']
@@ -230,6 +288,8 @@ def lincom(step,ctx):
 
 def nlcom(step,ctx):
     p,models,result,refs,lines=prepare(step,ctx);l=ctx.language
+    if "expression" not in p and "terms" in p:
+        return _linear(step,ctx,p,models,result,refs,lines)
     if l!='stata':
         coefficient=lambda name:f'b[{name!r}]' if l=='python' else f'b[[{literal(name,l)}]]'
         expression=arithmetic(p['expression'],l,coefficient)

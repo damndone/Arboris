@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import warnings
@@ -135,7 +136,30 @@ def snapshot():
 
 def test_complete_prechange_bits_warnings_order_and_cancellation_are_preserved():
     baseline = json.loads(gzip.decompress(FIXTURE.read_bytes()))
-    assert snapshot() == baseline["cases"]
+    from workbench.contracts.model.result_versions import applying_fit_policy
+
+    with applying_fit_policy({"fit_policy_version": 5}):
+        assert snapshot() == baseline["cases"]
+    expected = baseline["cases"].copy()
+    frame = automatic_cases()["signed_zero_large_int"]
+    frame["z"] = np.arange(-3., 5.)
+    centered = capture(lambda check: producer.run_statistical_tests(
+        frame, analysis_columns=list(frame), dataset_sha256="0" * 64,
+        lineage_parent="group-preparation-regression", check_cancel=check))
+    for family, label in (("t_tests", "mean"), ("nonparametric", "median")):
+        effect = centered["result"][family]["results"][1]["effect"]
+        for group in ("a", "b"):
+            key = f"{label}_{group}"
+            delta = int(float.fromhex(effect[key]["binary64"]))
+            effect[key] = canonical(float(2**53 + 3 + delta))
+    expected["automatic.signed_zero_large_int"] = centered
+    with applying_fit_policy({"fit_policy_version": 6}):
+        assert snapshot() == expected
+    with applying_fit_policy({"fit_policy_version": 7}):
+        actual = snapshot()
+    assert actual["automatic.signed_zero_large_int"] == centered
+    complete = json.dumps(actual, sort_keys=True, ensure_ascii=False, indent=2).encode()
+    assert hashlib.sha256(complete).hexdigest() == "ebe1981b262f5b2af30c2ae4ef52d8a3404c103e1cad803548f041f89d852755"
 
 
 @pytest.mark.parametrize("lane,groups", [("binary", 2), ("multi", 3), ("advanced", 3)])

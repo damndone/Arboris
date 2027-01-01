@@ -398,12 +398,115 @@ def require_draft_snapshot(saved, run, name, draft_id, digest, mode):
         raise ValueError("The execution no longer matches its approved draft.")
 
 
-def require_workflow_product(run_root, entry, payload, lookup=None):
+def matches_step_receipt(state, artifact):
+    from .workflow_runtime_parts.artifacts import POST_ESTIMATION_ARTIFACT_TYPES
+
+    return (artifact is not None and (artifact.artifact_type not in POST_ESTIMATION_ARTIFACT_TYPES
+            or state.get("product_sha256") is None or artifact.sha256 == state["product_sha256"]))
+
+
+def _receipt_step(root, workflow, step_id):
+    from ..contracts.common.errors import WorkflowExecutionError
+    from .workflow_state import WorkflowStateStore
+
+    try:
+        store = WorkflowStateStore(root, workflow, create=False)
+        state = store.current()
+    except WorkflowExecutionError as exc:
+        raise ExecutionReceiptError("Invalid execution record. Restore the original project.") from exc
+    if state is None:
+        return store, None
+    step = state.steps.get(step_id) if isinstance(step_id, str) else None
+    if not step:
+        raise ExecutionReceiptError("Missing execution step. Restore the original project.")
+    return store, step
+
+
+@dataclass(frozen=True)
+class _ExecutionReceipt:
+    workflow: str
+    step_id: str
+    fingerprint: str
+    product: str
+    digest: str
+
+    def current(self, root):
+        _, step = _receipt_step(root, self.workflow, self.step_id)
+        return bool(step and step.status == "completed" and step.fingerprint == self.fingerprint
+                    and step.artifact_ids and step.artifact_ids[0] == self.product and step.product_sha256 == self.digest)
+
+
+class ExecutionReceiptError(ValueError):
+    def __init__(self, message, *, receipt=None):
+        super().__init__(message)
+        self.receipt = receipt
+        self.original = None
+
+
+def _require_execution_receipt(run_root, entry, payload, publishing_digest):
+    from ..contracts.model.execution_profile import declares_fit_policy
+    from ..contracts.model.result_versions import FIT_POLICY_KEY, recorded_fit_policy
+    from .workflow_runtime_parts.artifacts import addressed_by_workflow, product_address
+
+    source = payload.get("source")
+    operation = entry.get("step")
+    kind = entry["artifact_type"]
+    versioned = False
+    if isinstance(operation, str) and declares_fit_policy(operation):
+        result = payload.get("result")
+        analysis = result.get("result") if isinstance(result, dict) else None
+        if not isinstance(analysis, dict):
+            raise ExecutionReceiptError("Missing inference result. Check the original analysis.")
+        version = recorded_fit_policy(analysis)
+        if kind == "workflow_capability_result":
+            requested = recorded_fit_policy(payload["request"]["options"])
+            if (requested >= 7 or FIT_POLICY_KEY in analysis) and version != requested:
+                raise ExecutionReceiptError("The result version differs from the reviewed settings. Check the original analysis.")
+        versioned = version >= 7
+    key = entry.get("artifact_id")
+    addressed = addressed_by_workflow(key, kind)
+    if not isinstance(source, dict) or not source.get("workflow_id"):
+        if versioned or addressed:
+            raise ExecutionReceiptError("Missing workflow identity. Restore the original project.")
+        return
+    workflow = _validate_part(source["workflow_id"])
+    fingerprint = source.get("workflow_step_fingerprint")
+    if addressed and (source.get("run_id") != run_root.name or not isinstance(fingerprint, str)
+                      or entry.get("inputs") != [source.get("artifact_id")]):
+        raise ExecutionReceiptError("Result and registered source differ. Restore the original project.")
+    step_id = source.get("workflow_step_id")
+    store, step = _receipt_step(run_root.parent.parent, workflow, step_id)
+    matches = key == product_address(workflow, operation, fingerprint, kind)
+    if addressed and not matches:
+        from ..native_research import native_result_node_matches
+
+        if step is not None or versioned or not native_result_node_matches(run_root, entry):
+            raise ExecutionReceiptError("Result and registered workflow differ. Restore the original project.")
+    if not versioned and (step is None or step.product_sha256 is None):
+        return
+    if step is None or step.fingerprint != fingerprint or not matches:
+        raise ExecutionReceiptError(f"Result for {operation} belongs to another step. Check the original project.")
+    if (publishing_digest and step.status == "running" and step.product_sha256 is None
+            and publishing_digest == entry.get("sha256") and store.executing()):
+        return
+    if step.status != "completed" or not step.artifact_ids or step.artifact_ids[0] != key or not step.product_sha256:
+        raise ExecutionReceiptError(f"Missing completed result for {operation}. Restore the original project.")
+    receipt = _ExecutionReceipt(workflow, step_id, fingerprint, key, step.product_sha256)
+    if receipt.digest != entry.get("sha256"):
+        raise ExecutionReceiptError(f"Result for {operation} differs from its execution record. "
+                                    "Restore the original project or repeat the analysis.", receipt=receipt)
+    return receipt
+
+
+def require_workflow_product(run_root, entry, payload, lookup=None, *, publishing_digest=None):
     """Verify the registered operation, input and both v1 digests on one decoded snapshot."""
     from ..research_contracts import workflow_fingerprint
+    from .workflow_runtime_parts.artifacts import POST_ESTIMATION_ARTIFACT_TYPES
 
     kind = entry.get("artifact_type")
     if kind not in ("workflow_capability_result", "statistical_exploration"):
+        if kind in POST_ESTIMATION_ARTIFACT_TYPES and isinstance(payload, dict):
+            return _require_execution_receipt(run_root, entry, payload, publishing_digest)
         return
     lookup = lookup or indexed_records(registered_records(run_root)).get
     if kind == "statistical_exploration":
@@ -442,6 +545,7 @@ def require_workflow_product(run_root, entry, payload, lookup=None):
             or payload.get("request_fingerprint") != workflow_fingerprint(request)
             or payload.get("result_sha256") != workflow_fingerprint(result).removeprefix("sha256:")):
         raise ValueError("Workflow capability differs from its registered request or result")
+    return _require_execution_receipt(run_root, entry, payload, publishing_digest)
 
 
 def read_product_bytes(run_root, entry, limit):
@@ -459,7 +563,8 @@ def _native_product(run_root, entry, operation):
     return _parse_json_object(raw), len(raw)
 
 
-def read_workflow_product(run_root: Path, entry: Mapping[str, Any], *, lookup=None, native_operation=None) -> dict[str, Any]:
+def read_workflow_product(run_root: Path, entry: Mapping[str, Any], *, lookup=None, native_operation=None,
+                          publishing_digest=None) -> dict[str, Any]:
     """Decode the same file snapshot that matched a workflow's selected index entry."""
     relative = entry.get("path")
     if not isinstance(relative, str) or not relative.endswith(".json"):
@@ -468,7 +573,7 @@ def read_workflow_product(run_root: Path, entry: Mapping[str, Any], *, lookup=No
         payload = _parse_json_object(read_product_bytes(run_root, entry, 512 * 1024 * 1024))
     else:
         payload, _ = _native_product(run_root, entry, native_operation)
-    require_workflow_product(run_root, entry, payload, lookup)
+    require_workflow_product(run_root, entry, payload, lookup, publishing_digest=publishing_digest)
     return payload
 
 
@@ -712,6 +817,28 @@ class VerifiedCompletionArtifact:
     payload: dict[str, Any] | None
     suffix: str
     size_bytes: int
+    receipt: _ExecutionReceipt | None = None
+
+
+def _original_diagnostic(entry, payload, receipt):
+    """Recover only the exact bytes recorded at completion, never the edited publication."""
+    from ..artifacts import json_output_bytes
+
+    if (not receipt or entry["artifact_type"] != "post_estimation"
+            or payload.get("schema_version") != "workbench.workflow.post-estimation/v1"
+            or entry["inputs"] != [payload["source"].get("artifact_id")]
+            or not isinstance(payload.get("result"), dict)):
+        return None
+    result = payload["result"]
+    candidates = [payload]
+    if isinstance(result.get("note"), str):
+        candidates.append({**payload, "result": {k: v for k, v in result.items() if k != "note"}})
+    for candidate in candidates:
+        raw = json_output_bytes(candidate)
+        if hashlib.sha256(raw).hexdigest() == receipt.digest:
+            return VerifiedCompletionArtifact(entry["artifact_id"], entry["artifact_type"], receipt.digest,
+                                              tuple(entry["inputs"]), candidate, ".json", len(raw), receipt)
+    return None
 
 
 def read_completion_dataset_source(run_root: Path, *, include_contract=False) -> dict[str, Any] | None:
@@ -898,6 +1025,14 @@ class RegisteredRunArtifacts(_RegisteredReferences):
             raise ValueError("invalid registered artifact")
         return entry
 
+    def receipt_current(self, item):
+        from ..native_research import native_result_node_matches, native_result_operation
+
+        entry = self.entry(item.artifact_id)
+        if native_result_operation(item.artifact_id) and not native_result_node_matches(self.root, entry):
+            return False
+        return _require_execution_receipt(self.root, entry, item.payload, None) == item.receipt
+
     def verified(self, artifact_id, *, json_limit=None, expected_path=None):
         from ..native_research import native_result_operation
 
@@ -933,10 +1068,15 @@ class RegisteredRunArtifacts(_RegisteredReferences):
                     if observed != digest:
                         return None
                     payload = None
-        require_workflow_product(self.root, entry, payload, self.entry)
+        try:
+            receipt = require_workflow_product(self.root, entry, payload, self.entry)
+        except ExecutionReceiptError as exc:
+            if self.current():
+                exc.original = _original_diagnostic(entry, payload, exc.receipt)
+            raise
         if not self.current() or (json_limit is not None and size > json_limit):
             return None
-        return VerifiedCompletionArtifact(artifact_id, kind, digest, tuple(inputs), payload, suffix, size)
+        return VerifiedCompletionArtifact(artifact_id, kind, digest, tuple(inputs), payload, suffix, size, receipt)
 
 
 def read_completion_artifact(run_root: Path, artifact_id: str, *, json_limit=None) -> VerifiedCompletionArtifact | None:

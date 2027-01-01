@@ -1,0 +1,348 @@
+{
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "readme": "docs/superpowers/followups/BACKLOG.md",
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md",
+  "docs/superpowers/evaluations/2026-12-28-v192-reading-and-estimates.md"
+ ],
+ "handoff_id": "2026-12-28-v192-reading-and-estimates",
+ "base_commit": "ed0ec21c2730101a88134e3a6f324539570a053b",
+ "rules": [
+  "A file whose values cannot be matched to its column names is refused with the row and the counts. It is never read shifted.",
+  "Every reader of one file, preview, analysis, Notebook, code step and exported script, sees the same values and types.",
+  "The new reading rule belongs to column type rule version 2, which no release has used. Runs recorded under version 1 read as before.",
+  "A saved ordered fit reruns under method version 1 with the same bytes. Slopes, odds ratios, probabilities and marginal effects are the same in both versions.",
+  "A separated outcome is refused by the same rule in every binary maximum-likelihood model. A fit whose estimates exist keeps its numbers.",
+  "No tolerance, golden value, grading rule or dependency changes. No push."
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-comparisons-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-delivery-note-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-model-labels-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-notices-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-outputs-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-steps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-prepared-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-recorded-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-replaced-documents-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-restated-percentages-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-sentence-owners-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-share-differences-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-suggested-targets-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-corrected-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-fit-changes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-named-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-written-after-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-predictor-figures-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-rust-merge-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-rust-operations-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-silent-data-errors-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-wide-integers-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-did-identification-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-first-fit-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-notices-and-refusals-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "local/STORAGE_BUDGET.json",
+  "native/*",
+  "scripts/agent_eval/*",
+  "scripts/gate.sh",
+  "scripts/handoff_check.py",
+  "scripts/perf_host.py"
+ ],
+ "tasks": [
+  {
+   "id": "Y33",
+   "priority": "P0",
+   "title": "Refuse a CSV whose rows are wider than its header",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A row that holds more values than the header names shifts every column today. When the extra values are blank in the whole file, as after a trailing comma, the columns keep their own values. Otherwise the file is refused and the message names the row and both counts.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_csv_reading.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y34",
+   "priority": "P1",
+   "title": "Read each CSV column with one type and every blank as missing",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "In a large file one column can hold the number 5 and the text 5. Beside a whole number beyond the signed 64-bit range a blank becomes empty text. A column gets one type from all its rows, and a blank is missing.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_csv_reading.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y35",
+   "priority": "P1",
+   "title": "Read CSV decimals as the nearest number",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A small decimal in plain notation reads as zero, and about a third of 17-digit decimals differ in the last digit. New imports read every decimal as the nearest double. Runs under column type rule version 1 do not change.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_csv_reading.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y36",
+   "priority": "P2",
+   "title": "Refuse a value outside its declared integer type",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "Reading a saved table changes the sign of a value its declared integer type cannot hold. It is refused with the column and the value.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_csv_reading.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y37",
+   "priority": "P0",
+   "title": "Report the cut points of an ordered model",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "Cut points after the first show the log of the distance from the one before. Method version 2 reports the cut points with delta-method standard errors, in the table and in the kernel that post-estimation reads, and agrees with MASS::polr.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_ordered_cut_points.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y38",
+   "priority": "P0",
+   "title": "Refuse separated data in every binary model",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "Probit and the binomial GLM can return numbers for data where maximum-likelihood estimates do not exist and Logit refuses. All three use the same check and the same message.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_binary_separation.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y33": {
+   "status": "done",
+   "commits": [
+    "64c8aec9ac9abb8eb8b891342950e398ec681bbd",
+    "aaa6cc3142decdb42ce6efd78313781cfca8c26e",
+    "16a85a9606ba9c4bbb6238ee816debe6fcb5d472"
+   ],
+   "notes": "Files whose lone carriage returns pandas misreads are refused as well; a later row that is wider is refused with its line, also when its extra values are blank, which is narrower than the goal (R-CSV-LATE-BLANK). Full suites on 4d423aa2e: backend 21,459 passed and none failed, frontend 2,764 passed, replay unchanged. One full run covers all tasks, so their logs are the same file.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_csv_reading.py",
+     "reason": "This file is new in this handoff. Later commits add cases for wider rows, carriage returns, long numbers beside blanks and row order."
+    }
+   ]
+  },
+  "Y34": {
+   "status": "done",
+   "commits": [
+    "64c8aec9ac9abb8eb8b891342950e398ec681bbd",
+    "409175b1cc76dabcb7b2211ebe2c8ec581ad056f",
+    "b8a5fcfef62c768e49cbaf389b680a2af5a4fc1b",
+    "aaa6cc3142decdb42ce6efd78313781cfca8c26e",
+    "1324502a85863aa3597c97aa2b72bced497daca2"
+   ],
+   "notes": "The Rust session's random tables found four more cases: the lowest 64-bit integer beside a blank, a blank in a text column that starts with a long number, 1_000 read as 1000, and a type that depended on row order. All are fixed. Full suites on 4d423aa2e: backend 21,459 passed and none failed, frontend 2,764 passed, replay unchanged. One full run covers all tasks, so their logs are the same file.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_wide_integer_entry.py",
+     "reason": "The old test pinned a blank beside a number beyond 64 bits as empty text, which is the defect this task fixes."
+    },
+    {
+     "path": "tests/test_v192_csv_reading.py",
+     "reason": "This file is new in this handoff. Later commits add the long-number cases."
+    }
+   ]
+  },
+  "Y35": {
+   "status": "done",
+   "commits": [
+    "64c8aec9ac9abb8eb8b891342950e398ec681bbd",
+    "409175b1cc76dabcb7b2211ebe2c8ec581ad056f",
+    "b8a5fcfef62c768e49cbaf389b680a2af5a4fc1b"
+   ],
+   "notes": "Every decimal is the nearest double. Reading 79 MB of long decimals takes 0.80 s instead of 0.22 s; formal performance runs stay shelved. Full suites on 4d423aa2e: backend 21,459 passed and none failed, frontend 2,764 passed, replay unchanged. One full run covers all tasks, so their logs are the same file."
+  },
+  "Y36": {
+   "status": "done",
+   "commits": [
+    "64c8aec9ac9abb8eb8b891342950e398ec681bbd"
+   ],
+   "notes": "A value outside its declared integer type is refused with the column and the value. Full suites on 4d423aa2e: backend 21,459 passed and none failed, frontend 2,764 passed, replay unchanged. One full run covers all tasks, so their logs are the same file."
+  },
+  "Y37": {
+   "status": "done",
+   "commits": [
+    "3e76b228996c70fc8331b4c0b83dd08bce4c4412",
+    "380f7eed9d9d0d8a926739c86aad79423af4f951"
+   ],
+   "notes": "Cut points agree with MASS::polr and ordinal::clm within a thousandth of a standard error. Two fits saved by v1.9.2.1 rerun byte for byte. The first full run failed on two places that assumed one method version; the version 2 reference digest went into scripts/agent_live_eval.py in its own outside commit 455da66ee, with no grading or tolerance change. Full suites on 4d423aa2e: backend 21,459 passed and none failed, frontend 2,764 passed, replay unchanged. One full run covers all tasks, so their logs are the same file.",
+   "test_changes": [
+    {
+     "path": "tests/test_v186_families_external_oracle_v187.py",
+     "reason": "Every cut point is compared directly instead of undoing the log distance."
+    },
+    {
+     "path": "tests/test_v192_engine_strict_packets.py",
+     "reason": "A family with several method versions always records its version."
+    },
+    {
+     "path": "tests/test_api_capabilities.py",
+     "reason": "Ordered logit now offers a method upgrade."
+    }
+   ]
+  },
+  "Y38": {
+   "status": "done",
+   "commits": [
+    "3e76b228996c70fc8331b4c0b83dd08bce4c4412",
+    "d75f11a6d4544210f1206e8134c6f1c69846e8e8"
+   ],
+   "notes": "The same check covers logit, probit, binomial GLM, ordered, multinomial, the zero part of hurdle models, survey-weighted binomial and the automatic logit. It names every separating regressor. Full suites on 4d423aa2e: backend 21,459 passed and none failed, frontend 2,764 passed, replay unchanged. One full run covers all tasks, so their logs are the same file.",
+   "test_changes": [
+    {
+     "path": "tests/test_check_library_runs.py",
+     "reason": "A separated Probit used to complete with inference withheld. That is now tested under rule 1, and a refusal test covers rule 2."
+    },
+    {
+     "path": "tests/test_v192_binary_separation.py",
+     "reason": "This file is new in this handoff. Later commits add the naming, hurdle, survey and automatic-model cases."
+    }
+   ]
+  }
+ }
+}

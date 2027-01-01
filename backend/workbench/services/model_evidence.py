@@ -9,7 +9,9 @@ from typing import Any
 from ..canonical import sha256_canonical
 from ..contracts.model.arma_garch import ARMA_GARCH_PACK_ID
 from ..contracts.model.linear_mixed_effects import LMM_MODEL_TYPE
+from .effect_evidence import effect_diagnostics, effect_owner
 from .research_history import ResearchProducts
+from .calculation_outcome import without_estimate
 
 NATIVE_COMPANIONS = {
     "iv_2sls": ({"iv_diagnostics": "iv"}, ("point_definition",)),
@@ -203,6 +205,29 @@ def has_coefficient_interval(result):
     return False
 
 
+_BOUND_PAIRS = (("ci_lower", "ci_upper"), ("ci_low", "ci_high"), ("conf_low", "conf_high"), ("lower", "upper"))
+_INTERVALS = frozenset({"confidence_interval", "confidence_intervals", "conf_int"})
+
+
+def reports_interval(result):
+    """Whether a stored result states a confidence interval with at least one finite bound."""
+    pending = [(result, False)]
+    while pending:
+        value, named = pending.pop()
+        if isinstance(value, Mapping):
+            pairs = _BOUND_PAIRS if named else _BOUND_PAIRS[:-1]
+            if any(low in value and high in value and (finite_number(value[low]) or finite_number(value[high]))
+                   for low, high in pairs):
+                return True
+            pending.extend((item, named or key in _INTERVALS) for key, item in value.items()
+                           if isinstance(item, (Mapping, list, tuple)))
+        elif named and len(value) == 2 and any(finite_number(bound) for bound in value):
+            return True
+        else:
+            pending.extend((item, named) for item in value if isinstance(item, (Mapping, list, tuple)))
+    return False
+
+
 def fitted_model(artifact):
     if artifact is None or artifact.artifact_type not in {'model_result', 'workflow_result', 'model_result_packet'}:
         return None
@@ -342,6 +367,11 @@ def companion_model(products, ref, artifact, model):
 
 
 def computed_result(products, ref, artifact):
+    """A registered result that holds an estimate; a saved refusal is evidence of the refusal alone."""
+    return registered_result(products, ref, artifact) and not without_estimate(artifact.payload.get('result'))
+
+
+def registered_result(products, ref, artifact):
     """The artifact reader verifies bytes/lineage; this checks the product kind."""
     if artifact is None or not artifact.payload:
         return False
@@ -403,6 +433,10 @@ class ModelEvidence(ResearchProducts):
         if not artifact:
             return None
         key = ref['run_id'], ref['artifact_id']
+        if artifact.artifact_type == 'model_diagnostic' and (model_id := effect_owner(artifact.artifact_id)):
+            owner = {'run_id': key[0], 'artifact_id': model_id}
+            model = self.model(owner, self.load(owner))
+            return effect_diagnostics(artifact.payload, model) if model is not None else None
         if artifact.artifact_type != 'analysis_completion_evidence':
             return self.native_diagnostics.get(key, artifact.payload)
         if key not in self.native_diagnostics:

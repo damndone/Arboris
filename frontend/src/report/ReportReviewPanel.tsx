@@ -1,4 +1,3 @@
-import { useAgentEnabled } from "../workbench/featureFlags";
 import type { CitableFact } from "./factTable";
 import type { ReportFigure } from "./reportClient";
 import type { ReportRecord } from "./reportHistory";
@@ -45,7 +44,6 @@ export function ReportReviewPanel({
   onDragKeyDown,
 }: ReportReviewPanelProps = {}) {
   const workspace = useReportWorkspace();
-  const agentEnabled = useAgentEnabled();
   const { current } = workspace;
   const currentIncludedFacts = workspace.currentIncludedFacts ?? current?.facts ?? [];
   const currentIncludedFigures = workspace.currentIncludedFigures ?? current?.figures ?? [];
@@ -156,10 +154,7 @@ export function ReportReviewPanel({
           )}
           <div className="report-review-panel__status">
             <span data-testid="report-review-provenance-summary">
-              Evidence inventory: <code>{current.facts.length}</code> facts · <code>{current.figures?.length ?? 0}</code> figures in provenance
-            </span>
-            <span>
-              Report sent packet: <code>{currentIncludedFacts.length}</code> facts · <code>{currentIncludedFigures.length}</code> figures sent
+              {currentIncludedFacts.length} of {current.facts.length} facts · {currentIncludedFigures.length} of {current.figures?.length ?? 0} figures sent
             </span>
             {workspace.currentQualityStatus && (
               <span data-testid="report-review-quality">
@@ -190,9 +185,6 @@ export function ReportReviewPanel({
                 <button type="button" onClick={workspace.cancelEditing}>Cancel</button>
                 <button type="button" onClick={workspace.resetEditor}>Reset to generated draft</button>
               </div>
-              <div className="report-review-panel__note">
-                Run, facts, figures, model results, and diagnostics are preserved from the source report.
-              </div>
             </div>
           ) : (
             <ReportBody
@@ -205,11 +197,6 @@ export function ReportReviewPanel({
             />
           )}
 
-          <div className="report-review-panel__footer">
-            <div className="report-review-panel__guardrail">
-              {agentEnabled && "Agent may revise prose only. "}Source facts, results, and lineage remain read-only.
-            </div>
-          </div>
         </>
       ))}
       {!collapsed && selected && selected.kind !== "workflow" && workspace.projectRoot && workspace.activeRunId && (

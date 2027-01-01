@@ -190,6 +190,8 @@ def model_identity(
     manifest: dict[str, Any],
     model_results: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    from ..contracts.model.presentation import sample_counts
+
     raw = summary.get("model_identity", {}) if isinstance(summary.get("model_identity"), dict) else {}
     primary = model_results[0] if model_results else {}
     x_vars = raw.get("x_variables") or manifest.get("x") or []
@@ -199,7 +201,7 @@ def model_identity(
         "model_label": raw.get("model_label") or _model_label(model_type),
         "model_type": model_type,
         "y_variable": raw.get("y_variable") or manifest.get("y") or "",
-        "n_observations": raw.get("n_observations") or primary.get("nobs") or 0,
+        **(sample_counts(primary) or {"n_observations": raw.get("n_observations") or 0}),
     }
     if isinstance(x_vars, list):
         identity["x_variables"] = x_vars
@@ -222,7 +224,7 @@ def _model_label(model_type: str) -> str:
 
 #: The covariance estimator a result declares -> the label shown here. Read off
 #: the result's evidence, not its family name, so a new estimator needs one row.
-_STANDARD_ERROR_TYPES = {"HC1": "robust", "HAC": "newey_west"}
+_STANDARD_ERROR_TYPES = {"HC1": "robust", "HC3": "robust", "HAC": "newey_west"}
 
 
 def _standard_error_type(model_type: str, primary: dict[str, Any]) -> str:

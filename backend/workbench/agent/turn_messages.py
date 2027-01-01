@@ -18,12 +18,28 @@ from .bounds import head, listed
 _CJK = re.compile(r"[㐀-鿿]")
 
 
-def detect_language(text: str | None) -> str:
-    """'zh' when the text is written in Chinese, else 'en'."""
+_CHINESE_GRAMMAR = re.compile(r"[的了是在和与对把被将用做跑请吗呢么什怎多少个有没不要先再看这那我你它给让及或从到为后前加并也就都还]")
+_ENGLISH_GRAMMAR = re.compile(
+    r"\b(?:the|an?|is|are|was|were|be|do(?:es)?|did|can|could|should|would|will|what|which|how|why|when|where|who"
+    r"|of|on|in|to|for|from|with|without|by|at|as|and|or|not|it|its|this|that|these|those|i|you|we|my|me|please)\b", re.I)
 
-    if not text:
+_ENGLISH_WORD = re.compile(r"(?<![\w`])[A-Za-z]{2,}(?![\w`])")
+
+
+def detect_language(text: str | None) -> str:
+    """'zh' when the text is written in Chinese, else 'en'.
+
+    The words that hold a sentence together decide first, so column names, formulas and method names in the
+    other script do not; where both languages have some, the longer part decides.
+    """
+
+    characters = len(_CJK.findall(text or ""))
+    if not characters:
         return "en"
-    return "zh" if len(_CJK.findall(text)) >= max(1, len(text.strip()) // 10) else "en"
+    chinese, english = len(_CHINESE_GRAMMAR.findall(text)), len(_ENGLISH_GRAMMAR.findall(text))
+    if english and not chinese:
+        return "en"
+    return "zh" if chinese >= english or characters >= len(_ENGLISH_WORD.findall(text)) else "en"
 
 
 def matches_language(text: str | None, language: str) -> bool:
@@ -66,7 +82,7 @@ def proposal_summary(proposal: Mapping[str, Any], language: str,
     from .proposal_text import proposal_lines
 
     operation = str(proposal.get("operation_id") or "operation")
-    lines = proposal_lines(proposal)
+    lines = proposal_lines(proposal, language=language)
     body = "\n".join(f"{index}. {line}" for index, line in enumerate(lines, start=1))
     from .workflow_contracts import WORKFLOW_STEP_SPEC_CONTRACTS
 

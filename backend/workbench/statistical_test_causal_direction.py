@@ -37,8 +37,15 @@ is a cause relative to the analysis columns, the edge of the causal graph over t
 what a question about which of two measured variables causes the other is answered with. Above MAX_RESAMPLE_ROWS rows each resample draws that
 many rows, and the result says so: the shares then describe samples of that size.
 
-The computation is vectorized NumPy: the order search costs O(p^3 n) for p variables and
-n rows, no per-row Python, the same footing as the sibling families in statistical_test_*.
+The v1 order search uses a reusable Rust projection buffer and the original NumPy
+entropy reductions. The search costs O(p^3 n) for p variables and n rows.
+
+Method version 1 always takes the best-scoring variable as the next one in the order, even when
+rounding alone separates it from the runner-up. Method version 2 uses an order only when error
+bounds separate the scores (native/causal_graph). When they do not, the order is undetermined: an
+undetermined full sample reports no direction, and an undetermined resample stays in the
+denominator of every share as its own outcome and supports no edge, no path and no absence.
+Resamples with a constant or collinear column are counted apart and enter no share.
 
 Discrete inputs are refused, not fitted. When every non-continuous column has at least two
 values and nothing else blocks the call, the result is a refusal that names the incompatible
@@ -58,42 +65,35 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .contracts.common.field_semantics import CONFIDENCE, level_schema
 from .data_v2 import all_finite, bounded_distinct_count
-from .statistical_test_requests import TestParameter
-from .statistical_test_values import StatisticalTestContractError, finite_or_none
+from .native_causal_graph import (ORDER_DEGENERATE, ORDER_DETERMINED, ORDER_UNDETERMINED, RESAMPLE_BATCH,
+                                  direct_lingam_order_resamples, graph_support, legacy_residual_entropies)
+from .stats_v2 import adjust_probabilities as _holm
+from .statistical_test_requests import graph_parameters, graph_settings
+from .statistical_test_values import StatisticalTestContractError, finite_or_none, graph_pairs, most_supported
 
 K1, K2, GAMMA = 79.047, 7.4129, 0.37457
 MIN_ROWS = 30
 MIN_COLUMNS = 2
 MIN_DISTINCT = 3
 MAX_COLUMNS = 20
-DEFAULT_REPLICATIONS = 100
 DEFAULT_SEED = 20130101
 MAX_RESAMPLE_ROWS = 5_000
+METHOD_VERSIONS = (1, 2)
+UNDETERMINED = "order undetermined"
 
 CAUSAL_DIRECTION_SUMMARY = (
     f"DirectLiNGAM direct edges and paths. Requires 2 to {MAX_COLUMNS} continuous numeric columns "
     f"with at least three distinct values each and {MIN_ROWS} complete rows."
 )
 
-CAUSAL_DIRECTION_PARAMETERS = {
-    "focus": TestParameter(
-        "The two columns asked about; only their pair is reported. The graph is still estimated over every "
-        "analysis column, so list every measured variable that could be a common cause there.",
-        "list", {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "minLength": 1}},
-        column_role="columns"),
-    "bootstrap_replications": TestParameter(
-        f"Bootstrap resamples for how often each outcome recurs, default {DEFAULT_REPLICATIONS}.",
-        "number", {"type": "integer", "minimum": 50, "maximum": 1000}),
-    "seed": TestParameter(
-        f"Bootstrap seed, default {DEFAULT_SEED}; the same seed and data give the same result.",
-        "number", {"type": "integer", "minimum": 0}),
-    "confidence_level": TestParameter(
-        "Level for keeping an edge (Holm-adjusted p below 1 minus it) and for calling an outcome determined "
-        "(bootstrap share at least it), default 0.95.", "number",
-        {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, **level_schema(CONFIDENCE)}),
-}
+CAUSAL_DIRECTION_PARAMETERS = graph_parameters(
+    seed=DEFAULT_SEED,
+    focus="The two columns asked about; only their pair is reported. The graph is still estimated over every "
+          "analysis column, so list every measured variable that could be a common cause there.",
+    confidence="Level for keeping an edge (Holm-adjusted p below 1 minus it) and for calling an outcome determined "
+               "(bootstrap share at least it)",
+)
 
 ASSUMPTIONS = [
     "Each variable is a linear function of the variables that cause it plus an independent disturbance.",
@@ -120,15 +120,9 @@ def _standardized(values: np.ndarray) -> np.ndarray:
 def _scores(data: np.ndarray) -> np.ndarray:
     """M(i) for each column: the larger, the more exogenous."""
     standard = _standardized(data)
-    count = standard.shape[1]
     rho = np.clip(standard.T @ standard / len(standard), -1.0, 1.0)
     own = _negentropies(standard)
-    residual = np.zeros((count, count))
-    for index in range(count):
-        others = [other for other in range(count) if other != index]
-        scale = np.sqrt(1 - rho[index, others] ** 2)
-        residual[index, others] = _negentropies(
-            (standard[:, [index]] - rho[index, others] * standard[:, others]) / scale)
+    residual = legacy_residual_entropies(standard, rho, _negentropies)
     difference = own[:, None] + residual.T - own[None, :] - residual
     np.fill_diagonal(difference, 0.0)
     return -np.sum(np.minimum(0.0, difference) ** 2, axis=1)
@@ -148,23 +142,12 @@ def causal_order(data: np.ndarray) -> list[int]:
     return order + remaining
 
 
-def _holm(p_values: np.ndarray) -> np.ndarray:
-    ranked = np.argsort(p_values)
-    adjusted = np.empty_like(p_values)
-    running = 0.0
-    total = len(p_values)
-    for rank, index in enumerate(ranked):
-        running = max(running, min(1.0, (total - rank) * p_values[index]))
-        adjusted[index] = running
-    return adjusted
-
-
 def _edges(data: np.ndarray, order: list[int]) -> tuple[np.ndarray, np.ndarray]:
     """OLS coefficient of each later variable (row) on each earlier one (column), and its Holm p-value."""
     rows, count = data.shape
     coefficient = np.zeros((count, count))
     p_value = np.ones((count, count))
-    cells, raw = [], []
+    statistic = np.full_like(coefficient, np.inf)
     for position in range(1, count):
         target, causes = order[position], order[:position]
         design = np.column_stack((np.ones(rows), data[:, causes]))
@@ -175,28 +158,23 @@ def _edges(data: np.ndarray, order: list[int]) -> tuple[np.ndarray, np.ndarray]:
         variance = residual @ residual / freedom
         inverse = np.linalg.inv(r)
         errors = np.sqrt(variance * np.sum(inverse * inverse, axis=1))
-        for slot, cause in enumerate(causes, start=1):
-            coefficient[target, cause] = beta[slot]
-            statistic = beta[slot] / errors[slot] if errors[slot] > 0 else math.inf
-            cells.append((target, cause))
-            raw.append(2 * stats.t.sf(abs(statistic), freedom))
-    for (target, cause), adjusted in zip(cells, _holm(np.asarray(raw))):
-        p_value[target, cause] = adjusted
+        coefficient[target, causes] = beta[1:]
+        np.divide(beta[1:], errors[1:], out=statistic[position, :position], where=errors[1:] > 0)
+    later, earlier = np.tril_indices(count, -1)
+    permutation = np.asarray(order)
+    raw = 2 * stats.t.sf(np.abs(statistic[later, earlier]), rows - later - 1)
+    p_value[permutation[later], permutation[earlier]] = _holm(raw)
     return coefficient, p_value
 
 
-def _graph(data: np.ndarray, alpha: float) -> tuple[list[int], np.ndarray, np.ndarray]:
-    order = causal_order(data)
+def _graph(data: np.ndarray, alpha: float) -> tuple[list[int], np.ndarray, np.ndarray, np.ndarray]:
+    return _ordered_graph(data, causal_order(data), alpha)
+
+
+def _ordered_graph(data: np.ndarray, order: list[int], alpha: float
+                   ) -> tuple[list[int], np.ndarray, np.ndarray, np.ndarray]:
     coefficient, p_value = _edges(data, order)
-    return order, np.where(p_value < alpha, coefficient, 0.0), p_value
-
-
-def _reach(kept: np.ndarray) -> np.ndarray:
-    """reach[effect, cause]: a directed path of kept edges runs from cause to effect."""
-    reach = kept != 0
-    for middle in range(len(reach)):
-        reach = reach | (reach[:, [middle]] & reach[[middle], :])
-    return reach
+    return order, np.where(p_value < alpha, coefficient, 0.0), p_value, coefficient
 
 
 def _total_effects(kept: np.ndarray) -> np.ndarray:
@@ -204,27 +182,30 @@ def _total_effects(kept: np.ndarray) -> np.ndarray:
     return np.linalg.inv(np.eye(len(kept)) - kept) - np.eye(len(kept))
 
 
-def _relation(shares: dict[str, float], estimate: str) -> str:
-    return max(shares, key=lambda outcome: (shares[outcome], outcome == estimate))
+def _settled(shares: dict[str, float], supported: str, estimate: str, level: float) -> bool:
+    return UNDETERMINED not in (supported, estimate) and shares[supported] >= level
 
 
-def _relation_sentence(shares: dict[str, float], estimate: str, level: float) -> str:
-    supported = _relation(shares, estimate)
+def _relation_sentence(shares: dict[str, float], estimate: str, supported: str, level: float) -> str:
     others = ", ".join(f"{outcome} {share:.0%}" for outcome, share in shares.items() if outcome != supported)
+    if supported == UNDETERMINED:
+        return f"none determined; {UNDETERMINED} in {shares[supported]:.0%} of resamples ({others})"
     path = "no directed path" if supported == "neither causes the other" else "a directed path"
     sentence = (f"{supported} ({path}) in {shares[supported]:.0%} of resamples, "
-                + ("determined" if shares[supported] >= level else "the most supported but not determined")
+                + ("determined" if _settled(shares, supported, estimate, level) else "the most supported but not determined")
                 + f" at the {level:.0%} level ({others})")
     if supported != estimate:
         sentence += f"; full-sample estimate {estimate}"
     return sentence
 
 
-def _edge_sentence(shares: dict[str, float], supported: str, level: float, conditioned: bool) -> str:
+def _edge_sentence(shares: dict[str, float], estimate: str, supported: str, level: float, conditioned: bool) -> str:
     others = ", ".join(f"{outcome} {share:.0%}" for outcome, share in shares.items() if outcome != supported)
+    if supported == UNDETERMINED:
+        return f"no direct edge is supported: {UNDETERMINED} in {shares[supported]:.0%} of resamples ({others})"
     return (f"most supported direct edge{' in the joint graph' if conditioned else ''}: {supported} in "
             f"{shares[supported]:.0%} of resamples, "
-            + ("determined" if shares[supported] >= level else "not determined")
+            + ("determined" if _settled(shares, supported, estimate, level) else "not determined")
             + f" at the {level:.0%} level ({others})")
 
 
@@ -302,7 +283,7 @@ def check_columns(frame: pd.DataFrame, columns: list[str], *, focus: Any = None)
                 and all(frame[c].dtype.kind in "bOUS" and bounded_distinct_count(frame[c], limit=2) == 2
                         for c in nonnumeric)):
             if focus is not None:
-                _focus(focus, columns)
+                graph_pairs("causal_direction", focus, columns)
             raise DiscreteInputs(reason, nonnumeric + binary)
         raise StatisticalTestContractError(reason)
 
@@ -330,16 +311,6 @@ def check_frame(frame: pd.DataFrame, options: dict[str, Any], *, on_refusal=str)
         return on_refusal(exc)
 
 
-def _focus(focus: Any, columns: list[str]) -> list[tuple[str, str]]:
-    if focus is None:
-        return list(combinations(columns, 2))
-    if not isinstance(focus, list) or len(focus) != 2 or focus[0] == focus[1] or any(
-            column not in columns for column in focus):
-        raise StatisticalTestContractError(
-            f"causal_direction focus names two different analysis columns; got {focus!r}")
-    return [(str(focus[0]), str(focus[1]))]
-
-
 def _collinear(data: np.ndarray, columns: list[str]) -> None:
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         correlation = np.corrcoef(data, rowvar=False)
@@ -357,7 +328,7 @@ def _collinear(data: np.ndarray, columns: list[str]) -> None:
 
 def _analysis_sample(frame: pd.DataFrame, columns: list[str], focus: Any):
     check_columns(frame, columns, focus=focus)
-    pairs = _focus(focus, columns)
+    pairs = graph_pairs("causal_direction", focus, columns)
     selected = frame if list(frame.columns) == columns else frame.loc[:, columns]
     rows = selected.dropna()
     dropped = int(len(frame) - len(rows))
@@ -382,20 +353,11 @@ def _analysis_sample(frame: pd.DataFrame, columns: list[str], focus: Any):
     return data, dropped, pairs
 
 
-def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str, Any]) -> list[dict[str, Any]]:
-    data, dropped, pairs = _analysis_sample(frame, columns, options.get("focus"))
-    count = len(data)
-    replications = int(options.get("bootstrap_replications") or DEFAULT_REPLICATIONS)
-    seed = int(options["seed"]) if options.get("seed") is not None else DEFAULT_SEED
-    level = float(options.get("confidence_level") or 0.95)
-    alpha = 1 - level
-    order, kept, p_value = _graph(data, alpha)
-    coefficient = _edges(data, order)[0]
-    size = min(count, MAX_RESAMPLE_ROWS)
+def _resample_graphs(data, alpha, replications, seed, size):
+    count, width = data.shape
     rng = np.random.default_rng(seed)
-    recurring = np.zeros((len(columns), len(columns)))
-    connected = np.zeros((len(columns), len(columns)))
-    completed = 0
+    graphs = np.empty((RESAMPLE_BATCH, width, width), dtype=np.int8)
+    used = 0
     with np.errstate(divide="ignore", invalid="ignore"):
         for _ in range(replications):
             sample = data[rng.integers(0, count, size)]
@@ -407,39 +369,107 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
                 continue
             if not np.all(np.isfinite(resampled)):
                 continue
-            recurring += resampled != 0
-            connected += _reach(resampled)
-            completed += 1
+            np.not_equal(resampled.T, 0, out=graphs[used])
+            used += 1
+            if used == RESAMPLE_BATCH:
+                yield graphs
+                used = 0
+    if used:
+        yield graphs[:used]
+
+
+def _separated_graph(data, alpha):
+    """The graph of the full sample, or None when no causal order is separated at floating-point resolution."""
+    (order,), (status,) = direct_lingam_order_resamples(data, np.arange(len(data))[None])
+    if status == ORDER_UNDETERMINED:
+        return None
+    try:
+        graph = None if status != ORDER_DETERMINED else _ordered_graph(data, order.tolist(), alpha)
+    except np.linalg.LinAlgError:
+        graph = None
+    if graph is None or not np.all(np.isfinite(graph[1])):
+        raise StatisticalTestContractError(
+            "causal_direction cannot orient these columns: one is a linear combination of the others, so its "
+            "residual does not exist. Remove one of the overlapping columns")
+    return graph
+
+
+def _separated_resample_graphs(data, alpha, replications, seed, size, outcomes):
+    """Graphs of the resamples whose order is determined; ``outcomes`` counts every resample by status."""
+    rng = np.random.default_rng(seed)
+    for start in range(0, replications, RESAMPLE_BATCH):
+        picked = np.stack([rng.integers(0, len(data), size)
+                           for _ in range(min(RESAMPLE_BATCH, replications - start))])
+        graphs = []
+        for rows, order, status in zip(picked, *direct_lingam_order_resamples(data, picked), strict=True):
+            if status == ORDER_DETERMINED:
+                try:
+                    kept = _ordered_graph(data[rows], order.tolist(), alpha)[1]
+                except np.linalg.LinAlgError:
+                    kept = np.array(np.nan)
+                if np.all(np.isfinite(kept)):
+                    graphs.append((kept.T != 0).astype(np.int8))
+                else:
+                    status = ORDER_DEGENERATE
+            outcomes[int(status)] += 1
+        if graphs:
+            yield np.stack(graphs)
+
+
+def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str, Any], *,
+                      method_version: int = 1) -> list[dict[str, Any]]:
+    if type(method_version) is not int or method_version not in METHOD_VERSIONS:
+        raise ValueError(f"causal_direction method version must be one of {METHOD_VERSIONS}")
+    replications, seed, level = graph_settings(CAUSAL_DIRECTION_PARAMETERS, options)
+    data, dropped, pairs = _analysis_sample(frame, columns, options.get("focus"))
+    count = len(data)
+    alpha = 1 - level
+    separated = method_version == 2
+    graph = _separated_graph(data, alpha) if separated else _graph(data, alpha)
+    unordered = np.zeros((len(columns), len(columns)))
+    order, kept, p_value, coefficient = graph or (None, unordered, unordered, unordered)
+    size = min(count, MAX_RESAMPLE_ROWS)
+    outcomes = {ORDER_DETERMINED: 0, ORDER_UNDETERMINED: 0, ORDER_DEGENERATE: 0}
+    resamples = (_separated_resample_graphs(data, alpha, replications, seed, size, outcomes) if separated
+                 else _resample_graphs(data, alpha, replications, seed, size))
+    indices = [(columns.index(first), columns.index(second)) for first, second in pairs]
+    estimate, votes, completed = graph_support((kept.T != 0).astype(np.int8), indices, resamples)
+    completed += outcomes[ORDER_UNDETERMINED]
     if completed < 0.9 * replications:
         raise StatisticalTestContractError(
             f"causal_direction cannot bootstrap the graph: {replications - completed} of {replications} resamples "
             "left a column constant or collinear; a column has too few distinct values")
-    share = recurring / completed
-    path_share = connected / completed
-    reach = _reach(kept)
     total = _total_effects(kept)
-    names = [columns[index] for index in order]
+    names = [columns[index] for index in order] if order else None
     negentropy = _negentropies(_standardized(data))
-    position = {index: rank for rank, index in enumerate(order)}
+    position = {index: rank for rank, index in enumerate(order or range(len(columns)))}
     results = []
-    for first, second in pairs:
-        a, b = columns.index(first), columns.index(second)
+    for row, (first, second) in enumerate(pairs):
+        a, b = indices[row]
         forward, backward = f"{first} -> {second}", f"{second} -> {first}"
         cause, effect = (a, b) if position[a] < position[b] else (b, a)
-        edge = (forward if kept[b, a] else backward) if kept[b, a] or kept[a, b] else None
-        shares = {forward: float(share[b, a]), backward: float(share[a, b])}
-        shares["no direct edge"] = max(0.0, 1.0 - shares[forward] - shares[backward])
-        reported = edge or "no direct edge"
-        determined = shares[reported] >= level
+        edge = forward if estimate[row, 0] else backward if estimate[row, 1] else None
+        shares = {forward: int(votes[row, 0]) / completed, backward: int(votes[row, 1]) / completed}
+        if separated:
+            shares["no direct edge"] = int(votes[row, 4]) / completed
+            shares[UNDETERMINED] = outcomes[ORDER_UNDETERMINED] / completed
+        else:
+            shares["no direct edge"] = max(0.0, 1.0 - shares[forward] - shares[backward])
+        reported = (edge or "no direct edge") if order else UNDETERMINED
+        determined = _settled(shares, reported, reported, level)
         others = [column for column in columns if column not in (first, second)]
-        controls = [name for name in names[:position[effect]] if name != columns[cause]]
+        controls = [name for name in names[:position[effect]] if name != columns[cause]] if order else None
         given = f" controlling for {', '.join(controls)}" if controls else ""
-        causes, caused = f"{first} causes {second}", f"{second} causes {first}"
-        relation_shares = {causes: float(path_share[b, a]), caused: float(path_share[a, b]),
-                           "neither causes the other": float((completed - connected[b, a] - connected[a, b]) / completed)}
-        relation_estimate = causes if reach[b, a] else caused if reach[a, b] else "neither causes the other"
-        supported = _relation(relation_shares, relation_estimate)
-        if edge and determined:
+        relations = (f"{first} causes {second}", f"{second} causes {first}", "neither causes the other")
+        relation_shares = {key: int(value) / completed for key, value in zip(relations, votes[row, 5:8], strict=True)}
+        if separated:
+            relation_shares[UNDETERMINED] = shares[UNDETERMINED]
+        relation_estimate = relations[estimate[row, 5:8].argmax()] if order else UNDETERMINED
+        supported = most_supported(relation_shares, relation_estimate)
+        if not order:
+            conclusion = (f"the causal order is not determined: the data separate no order of {', '.join(columns)} at "
+                          f"floating-point resolution, so no direction between {first} and {second} is reported")
+        elif edge and determined:
             conclusion = f"{edge} is a direct effect{given}, in {shares[reported]:.0%} of resamples"
         elif edge:
             conclusion = (f"the estimate is {edge}{given}, but only {shares[reported]:.0%} of resamples agree: "
@@ -452,33 +482,35 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
         else:
             conclusion = (f"no direct effect estimated between {first} and {second}{given}, but only "
                           f"{shares[reported]:.0%} of resamples agree: not determined at the {level:.0%} level")
-        edge_supported = _relation(shares, reported)
-        conclusion = (_edge_sentence(shares, edge_supported, level, bool(others)) + "; " + conclusion
-                      + "; causal relation: " + _relation_sentence(relation_shares, relation_estimate, level))
+        edge_supported = most_supported(shares, reported)
+        support = _edge_sentence(shares, reported, edge_supported, level, bool(others))
+        conclusion = "; ".join([
+            *((support, conclusion) if order else (conclusion, support)),
+            "causal relation: " + _relation_sentence(relation_shares, relation_estimate, supported, level)])
         dependence = stats.pearsonr(data[:, a], data[:, b])
-        results.append({
+        result = {
             "test_type": "causal_direction",
             "test_id": f"causal_direction:{first}:{second}",
             "source_id": f"statistical_tests.causal_direction.{first}.{second}",
             "variables": [first, second],
             "nobs": count,
             "rows_dropped_missing": dropped,
-            "statistic": finite_or_none(coefficient[effect, cause]),
-            "p_value": finite_or_none(p_value[effect, cause]),
+            "statistic": finite_or_none(coefficient[effect, cause]) if order else None,
+            "p_value": finite_or_none(p_value[effect, cause]) if order else None,
             "effect": {
                 "direct_edge": edge,
                 "conclusion": conclusion,
                 "direction_determined": determined,
                 "most_supported_edge": edge_supported,
-                "most_supported_edge_determined": shares[edge_supported] >= level,
+                "most_supported_edge_determined": _settled(shares, edge_supported, reported, level),
                 "causal_relation": supported,
-                "causal_relation_determined": relation_shares[supported] >= level,
+                "causal_relation_determined": _settled(relation_shares, supported, relation_estimate, level),
                 "causal_relation_estimate": relation_estimate,
                 "causal_relation_share": {key: finite_or_none(value) for key, value in relation_shares.items()},
-                "total_effect": finite_or_none(total[effect, cause]),
-                "coefficient": finite_or_none(kept[effect, cause] if edge else coefficient[effect, cause]),
-                "candidate": f"{columns[cause]} -> {columns[effect]} (earlier in the causal order)",
-                "p_value_holm": finite_or_none(p_value[effect, cause]),
+                "total_effect": finite_or_none(total[effect, cause]) if order else None,
+                "coefficient": finite_or_none(kept[effect, cause] if edge else coefficient[effect, cause]) if order else None,
+                "candidate": f"{columns[cause]} -> {columns[effect]} (earlier in the causal order)" if order else None,
+                "p_value_holm": finite_or_none(p_value[effect, cause]) if order else None,
                 "confidence_level": level,
                 "bootstrap_share": {key: finite_or_none(value) for key, value in shares.items()},
                 "bootstrap": {"replications": completed, "seed": seed, "resample_rows": size,
@@ -496,5 +528,11 @@ def causal_directions(frame: pd.DataFrame, columns: list[str], options: dict[str
                           "kept by Holm-adjusted OLS t-tests on causal predecessors",
             },
             "assumptions": ASSUMPTIONS,
-        })
+        }
+        if separated:
+            result["method_version"] = method_version
+            result["effect"]["bootstrap"].update(
+                requested=replications, determined=outcomes[ORDER_DETERMINED],
+                undetermined=outcomes[ORDER_UNDETERMINED], degenerate=outcomes[ORDER_DEGENERATE])
+        results.append(result)
     return results

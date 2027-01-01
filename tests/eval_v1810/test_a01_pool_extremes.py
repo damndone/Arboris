@@ -25,7 +25,7 @@ FIXTURES = Path(__file__).parents[1] / "fixtures" / "eval_v1810" / "a01"
 # oracle case -> (model_type, outcome, run arguments)
 CASES = {
     "ols": ("ols", "y", {"covariance": "unadjusted"}),
-    "ols_robust": ("ols", "y", {}),
+    "ols_robust": ("ols", "y", {"covariance": "robust"}),
     "logit": ("logit", "yb", {}),
 }
 

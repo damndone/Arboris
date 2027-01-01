@@ -160,14 +160,16 @@ def test_holm_and_benjamini_hochberg_match_r_p_adjust() -> None:
 ORACLE_DIR = Path(__file__).parent / "fixtures" / "by_group"
 
 
-@pytest.mark.parametrize("family", MODEL_FAMILIES)
+@pytest.mark.parametrize("family", [*MODEL_FAMILIES, "ols_hc3"])
 def test_group_difference_tests_match_car_linear_hypothesis(family: str, tmp_path) -> None:
     import json
 
     oracle = json.loads((ORACLE_DIR / "oracle.json").read_text())
-    outcome, model_type = MODEL_CASES[family]
+    hc3 = json.loads((ORACLE_DIR.parent / "ols_hc3" / "reference_postestimation_r.json").read_text())
+    oracle["cases"]["ols_hc3"] = hc3["by_group"]
+    outcome, model_type = MODEL_CASES[family.removesuffix("_hc3")]
     result, run_root = _run(tmp_path, f"{family}-diff", ORACLE_DIR / "data.csv", model_type, outcome,
-                            by_group={"column": "region"})
+                            by_group={"column": "region"}, covariance="robust" if family == "ols" else "")
     assert result["status"] == "completed", read_json(run_root / "errors.json")
     collection = read_json(run_root / "model_results" / "collections" / "by_group.json")
     assert collection["pooled"]["method"] == "group_differences"

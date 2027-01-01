@@ -1,25 +1,13 @@
-// frontend/src/workbench/views/TableView.tsx
-//
-// v1.6.6 ② — Table result-preview. Switching from the Graph view to Table
-// shows a fast read-only preview of what the run PRODUCED:
-//   1. model coefficient tables (fetchRunDetail),
-//   2. a gallery of every generated figure rendered inline (fetchRunArtifacts
-//      + the /runs/{id}/artifacts/{artifact_id} file endpoint),
-//   3. download links for the remaining (non-figure) artifacts.
-//
-// Non-goals: in-table editing, variable-level DAG tabulation (future). The
-// SET of figures shown is whatever the run's `visualization` step emitted —
-// widening that coverage (violin/pairplot/…) is a backend concern (roadmap
-// §3.5 V).
 
 import { ResultTableExport } from "../../workspace/result/ResultTableExport";
+import { hasSurveyDesign } from "../../format/inference";
 import { CrossRunTable } from "../../workspace/result/CrossRunTable";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useLineage } from "../../lineage/LineageContext";
 import { useForest } from "../ForestContext";
 import { useProjectRootOptional } from "../ProjectRootContext";
-import { artifactDownloadUrl, fetchArtifactJson, fetchRunArtifacts, fetchRunDetail } from "../../api";
+import { fetchArtifactJson, fetchRunArtifacts, fetchRunDetail, waitForRunTerminal, isRunPublished } from "../../api";
 import type { ArtifactGroup, ArtifactItem, ModelResult, RunDetail } from "../../api";
 import { DEFAULT_SIGNIFICANCE_LEVELS } from "../../report/RegressionTable";
 import type { SignificanceLevels } from "../../report/RegressionTable";
@@ -27,31 +15,19 @@ import { FamilyEvidence, type FamilyModelResult } from "../../report/FamilyEvide
 import { ArmaGarchChartGallery } from "../../runResult/ArmaGarchChartGallery";
 import { ARMA_GARCH_CHART_IDS, useArmaGarchCharts } from "../../runResult/useArmaGarchCharts";
 import { DatasetExportPanel } from "./DatasetExportPanel";
+import { RawFiles } from "./RawFiles";
+import { SectionNav } from "./SectionNav";
+import { ResultSection, useFirst } from "./ResultSection";
+import { StatisticalEvidenceTable } from "./StatisticalEvidence";
 import { StatisticalExplorationTable } from "./StatisticalExplorationTable";
 import { resolveTableRunScope } from "./tableRunScope";
+import { RunVersionPicker, runModelName } from "../RunVersionPicker";
 import { PredictionResearchEvidenceCard } from "../../runResult/PredictionResearchEvidenceCard";
-import { EngineProvenanceNotice } from "../../runResult/EngineProvenanceNotice";
-import { shortRunId, type StatisticalEvidencePacket, normalizeSignificanceLevels, normalizeTableOne, normalizeStatisticalEvidence, tableViewExtensions, variableLabelsForTable } from "./tableViewData";
-import { TableViewEvidenceStatus, SignificanceControls, TableOnePreview, StatisticalEvidenceTable, PostEstimationResultTable, CoefficientTable, RegressionTablePreview } from "./TableViewTables";
+import { EngineProvenanceNotice, MethodNotices, parseEngineProvenance } from "../../runResult/EngineProvenanceNotice";
+import { shortRunId } from "../../lineage/runRail/runFormat";
+import { type StatisticalEvidencePacket, normalizeSignificanceLevels, normalizeTableOne, normalizeStatisticalEvidence, tableViewExtensions, variableLabelsForTable } from "./tableViewData";
+import { SignificanceControls, TableOnePreview, PostEstimationResultTable, CoefficientTable, RegressionTablePreview } from "./TableViewTables";
 import { FigureCard } from "./TableViewFigures";
-/** Run ids look like 20260703_065622_030010_92222fe1 — the last hex segment is
- *  the unique tail, matching the run-rail's short label so the two line up. */
-const CONTAINER_STYLE: React.CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  padding: "12px 24px 24px",
-  gap: 20,
-  height: "100%",
-  minHeight: 0,
-  minWidth: 0,
-  overflow: "auto",
-};
-
-const FIGURE_GRID: React.CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-  gap: 16,
-};
 
 export function TableView({ projectRoot: projectRootProp }: { projectRoot?: string }) {
   const { model } = useLineage();
@@ -59,10 +35,6 @@ export function TableView({ projectRoot: projectRootProp }: { projectRoot?: stri
   const [searchParams] = useSearchParams();
   const contextProjectRoot = useProjectRootOptional();
   const projectRoot = projectRootProp ?? contextProjectRoot ?? searchParams.get("project_root") ?? "";
-
-  // Table is the project-wide result browser: selecting a Graph node must not
-  // hide sibling Run results. The active Run chooses the one visible result
-  // panel, and the same ForestContext setter drives the Graph highlight.
   const runIds = useMemo(
     () =>
       resolveTableRunScope({
@@ -73,44 +45,47 @@ export function TableView({ projectRoot: projectRootProp }: { projectRoot?: stri
       }),
     [forest, model.runId],
   );
-  const activeRunId = runIds.includes(forest?.activeRunId ?? "")
-    ? forest?.activeRunId ?? null
-    : runIds[0] ?? null;
+  const modelRunIds = forest ? runIds.filter((id) => runModelName(forest.forest, id)) : runIds;
+  const activeRunId = forest?.activeRunId || runIds[0];
+  const unindexed = activeRunId && !runIds.includes(activeRunId);
+
+  const [exportingData, setExportingData] = useState(false);
 
   return (
-    <div data-testid="view-table" data-view="table" style={CONTAINER_STYLE}>
-      {runIds.length > 0 && activeRunId && (
-        <nav
-          data-testid="table-view-run-picker"
-          className="wb-run-version-picker"
-          aria-label="Run results"
-          style={{ margin: "-12px -24px 0" }}
-        >
-          <span className="wb-run-version-picker__label">Versions:</span>
-          {runIds.map((runId) => (
-            <button
-              key={runId}
-              type="button"
-              className="wb-run-version-picker__button"
-              aria-pressed={runId === activeRunId}
-              aria-label={`Show results for run ${runId}`}
-              title={runId}
-              onClick={() => forest?.setActiveRunId(runId)}
-            >
-              {shortRunId(runId)}
-            </button>
-          ))}
-        </nav>
-      )}
-      {activeRunId && <ResultTableExport key={`${projectRoot}:${activeRunId}`} projectRoot={projectRoot} runId={activeRunId}/>}
-      <CrossRunTable key={projectRoot} projectRoot={projectRoot} runIds={runIds}/>
-      {activeRunId && (
+    <div data-testid="view-table" data-view="table" className="wb-tables">
+      {activeRunId ? (
         <RunResultsPanel
+          key={JSON.stringify([projectRoot, activeRunId])}
+          pending={unindexed ? forest?.refetch : null}
           runId={activeRunId}
           projectRoot={projectRoot}
           scopeSize={1}
+          bar={(
+            <RunVersionPicker
+              forest={forest?.forest}
+              runIds={unindexed ? [activeRunId, ...runIds] : runIds}
+              activeRunId={activeRunId}
+              label="Run results"
+              subject="results"
+              testId="table-view-run-picker"
+              onPick={(runId) => forest?.setActiveRunId(runId)}
+            >
+              <div className="wb-tables__export" role="group" aria-label="Export">
+                <ResultTableExport key={`${projectRoot}:${activeRunId}`} projectRoot={projectRoot} runId={activeRunId} />
+                {projectRoot && (
+                  <button type="button" aria-expanded={exportingData} onClick={() => setExportingData(!exportingData)}>Export dataset…</button>
+                )}
+              </div>
+            </RunVersionPicker>
+          )}
+          lead={exportingData && projectRoot && (
+            <DatasetExportPanel key={`export:${activeRunId}`} projectRoot={projectRoot} runId={activeRunId} onClose={() => setExportingData(false)} />
+          )}
+          compare={modelRunIds.length > 1 && (
+            <CrossRunTable id="tables-compare" key={projectRoot} projectRoot={projectRoot} runIds={modelRunIds} nameOf={(id) => runModelName(forest?.forest, id)} />
+          )}
         />
-      )}
+      ) : null}
     </div>
   );
 }
@@ -118,12 +93,21 @@ export function TableView({ projectRoot: projectRootProp }: { projectRoot?: stri
 function RunResultsPanel({
   runId,
   projectRoot,
+  pending,
   scopeSize,
+  bar,
+  lead,
+  compare,
 }: {
   runId: string;
   projectRoot: string;
+  pending: (() => void) | undefined | null;
   scopeSize: number;
+  bar: ReactNode;
+  lead: ReactNode;
+  compare: ReactNode;
 }) {
+  const initialPending = useRef(pending);
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [explorations, setExplorations] = useState<Array<{ item: ArtifactItem; payload: unknown }>>([]);
@@ -132,12 +116,13 @@ function RunResultsPanel({
   const [significanceLevels, setSignificanceLevels] = useState<SignificanceLevels>(
     DEFAULT_SIGNIFICANCE_LEVELS,
   );
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const leading = Boolean(lead);
+  useEffect(() => {
+    if (leading && scroller.current) scroller.current.scrollTop = 0;
+  }, [leading]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-
-  // Table already owns the artifact listing request. Reusing that listing
-  // avoids a second request while letting the same chart loader used by the
-  // run-detail dashboard draw structured `ts.chart.*` evidence here too.
   const armaGarchCharts = useArmaGarchCharts(
     projectRoot,
     artifactGroups === undefined ? null : runId,
@@ -152,10 +137,16 @@ function RunResultsPanel({
     setExplorations([]);
     setStatisticalEvidence(null);
     setSignificanceLevels(DEFAULT_SIGNIFICANCE_LEVELS);
-    Promise.all([
-      fetchRunDetail(projectRoot, runId),
-      fetchRunArtifacts(projectRoot, runId),
-    ])
+    const waiting = new AbortController();
+    const refresh = initialPending.current;
+    const load = async () => {
+      if (refresh === null) return Promise.all([fetchRunDetail(projectRoot, runId), fetchRunArtifacts(projectRoot, runId)]);
+      const result = await waitForRunTerminal(projectRoot, runId, { signal: waiting.signal });
+      if (cancelled || !isRunPublished(result.status)) throw new Error("This run has no published results.");
+      refresh?.();
+      return [result, await fetchRunArtifacts(projectRoot, runId)] as const;
+    };
+    load()
       .then(async ([d, a]) => {
         const explorationItems = a.groups
           .filter((group) => group.artifact_type === "statistical_exploration")
@@ -197,10 +188,14 @@ function RunResultsPanel({
       });
     return () => {
       cancelled = true;
+      waiting.abort();
     };
   }, [runId, projectRoot]);
 
   const models = detail?.model_results ?? [];
+  const actions = [...new Set(detail?.errors?.issues?.flatMap(issue =>
+    issue.is_user_action_required && issue.message?.trim() ? [issue.message.trim()] : [],
+  ))];
   const familyModels = models.filter((model) =>
     ["ordinal_logit", "multinomial_logit", "survival_cox", "quantile_regression"]
       .includes(model.model_type ?? ""),
@@ -215,18 +210,8 @@ function RunResultsPanel({
   const tableOne = normalizeTableOne(extensions.table_1);
   const postEstimation = detail?.post_estimation_results ?? [];
   const figures = artifacts.filter((a) => a.artifact_type === "figure");
-  const loadedExplorationIds = new Set(explorations.map(({ item }) => item.artifact_id));
-  const statisticalEvidenceArtifactId = artifacts.find(
-    (artifact) => artifact.artifact_id === "statistical_tests_evidence",
-  )?.artifact_id;
-  const otherArtifacts = artifacts.filter((a) =>
-    a.artifact_type !== "figure"
-      // Read by post-estimation, not by people; listing it would show an
-      // internal file name next to the results.
-      && a.artifact_type !== "inference_kernel"
-      && !loadedExplorationIds.has(a.artifact_id)
-      && a.artifact_id !== statisticalEvidenceArtifactId,
-  );
+  const files = artifacts.filter((a) => a.artifact_type !== "figure" && a.artifact_type !== "inference_kernel");
+  const firstFigures = useFirst(figures, 6);
   const chartArtifactIds = new Set<string>(Object.values(ARMA_GARCH_CHART_IDS));
   const hasArmaGarchChartArtifacts = artifacts.some((artifact) =>
     chartArtifactIds.has(artifact.artifact_id),
@@ -239,181 +224,123 @@ function RunResultsPanel({
     statisticalEvidence === null &&
     explorations.length === 0 &&
     figures.length === 0 &&
-    otherArtifacts.length === 0;
-
-  // An empty run is noise when several runs are on screen; on its own it is the
-  // honest answer to "what did this run produce?".
+    files.length === 0;
   if (isEmpty && scopeSize > 1) return null;
 
+  const engines = models.filter((entry) => parseEngineProvenance(entry.engine_provenance));
+  const engineDiffers = engines.some((entry) => {
+    const engine = parseEngineProvenance(entry.engine_provenance);
+    return engine !== null && engine.requested !== engine.used;
+  });
+  const ready = !loading && !error;
+  const sections = [
+    { id: "tables-estimates", label: "Estimates", shown: ready && models.length > 0 },
+    { id: "tables-compare", label: "Compare", shown: Boolean(compare) },
+    { id: "tables-descriptives", label: "Descriptives", shown: ready && tableOne.length > 0 },
+    { id: "tables-tests", label: "Tests", shown: ready && Boolean(statisticalEvidence?.results.length) },
+    { id: "tables-family", label: "Model evidence", shown: ready && familyEvidenceModels.length > 0 },
+    { id: "tables-post", label: "Post-estimation", shown: ready && postEstimation.length > 0 },
+    { id: "tables-exploration", label: "Exploration", shown: ready && explorations.length > 0 },
+    { id: "tables-figures", label: "Figures", shown: ready && figures.length > 0 },
+    { id: "tables-series", label: "Time series", shown: ready && hasArmaGarchChartArtifacts },
+    { id: "tables-files", label: "Raw files", shown: ready && files.length > 0 },
+  ].filter((section) => section.shown);
+
   return (
-    <div data-run-id={runId}>
-      <header
-        data-testid="table-view-run-header"
-        title={runId}
-        style={{
-          display: "flex",
-          alignItems: "baseline",
-          gap: 8,
-          paddingBottom: 8,
-          borderBottom: "1px solid var(--separator)",
-        }}
-      >
-        <span style={{ fontSize: 13, fontWeight: 600, color: "var(--label)" }}>
-          Results
-        </span>
-        <span
-          style={{
-            fontSize: 12,
-            fontFamily: "var(--font-mono, monospace)",
-            color: "var(--label-secondary)",
-          }}
-        >
-          run {shortRunId(runId)}
-        </span>
-      </header>
-
-      <PredictionResearchEvidenceCard evidence={detail?.prediction_evidence} />
-
-      {loading && (
-        <div data-testid="table-view-loading" style={{ color: "var(--label-secondary)" }}>
-          Loading results…
-        </div>
-      )}
-
-      {error && (
-        <div data-testid="table-view-error" style={{ color: "var(--red)" }}>
-          Failed to load results: {error}
-        </div>
-      )}
-
-      {!loading && !error && detail && models.length > 1 && (
-        <section data-testid="table-view-regression">
-          <SignificanceControls
-            levels={significanceLevels}
-            onChange={(marker, value) => {
-              setSignificanceLevels((current) => ({ ...current, [marker]: value }));
-            }}
-          />
-          <RegressionTablePreview
-            models={models}
-            significanceLevels={significanceLevels}
-            variableLabels={variableLabels}
-          />
-        </section>
-      )}
-
-      {!loading && !error && models.map(model => <EngineProvenanceNotice key={`engine:${model.model_id}`} modelId={model.model_id} value={model.engine_provenance}/>)}
-
-      {!loading && !error && models.length === 1 && (
-        <section data-testid="table-view-coefficients">
-          <h3 style={{ fontSize: 14, margin: "0 0 8px", color: "var(--label)" }}>Coefficients</h3>
-          {models.map((m) => (
-            <CoefficientTable key={m.model_id} model={m} termLabels={variableLabels} />
-          ))}
-        </section>
-      )}
-
-      {!loading && !error && tableOne.length > 0 && (
-        <TableOnePreview rows={tableOne} />
-      )}
-
-      {!loading && !error && statisticalEvidence && (
-        <StatisticalEvidenceTable packet={statisticalEvidence} />
-      )}
-
-      {!loading && !error && familyEvidenceModels.length > 0 && (
-        <FamilyEvidence
-          modelResults={familyEvidenceModels as unknown as FamilyModelResult[]}
-        />
-      )}
-
-      {!loading && !error && detail && (models.length > 0 || tableOne.length > 0 || statisticalEvidence !== null) && (
-        <TableViewEvidenceStatus
-          detail={detail}
-          tableOne={tableOne}
-          statisticalEvidence={statisticalEvidence}
-        />
-      )}
-
-      {!loading && !error && postEstimation.length > 0 && (
-        <section data-testid="table-view-post-estimation" style={{ marginTop: 16 }}>
-          <h3 style={{ fontSize: 14, margin: "0 0 8px", color: "var(--label)" }}>
-            Post-estimation
-          </h3>
-          {postEstimation.map((entry) => (
-            <PostEstimationResultTable key={entry.artifact_id} entry={entry} />
-          ))}
-        </section>
-      )}
-
-      {!loading && !error && explorations.length > 0 && (
-        <StatisticalExplorationTable explorations={explorations} />
-      )}
-
-      {!loading && !error && figures.length > 0 && (
-        <section data-testid="table-view-figures">
-          <h3 style={{ fontSize: 14, margin: "0 0 8px", color: "var(--label)" }}>
-            Figures ({figures.length})
-          </h3>
-          <div style={FIGURE_GRID}>
-            {figures.map((f) => (
-              <FigureCard key={f.artifact_id} item={f} projectRoot={projectRoot} runId={runId} />
-            ))}
+    <>
+      <div className="wb-tables__bar">
+        {bar}
+        <SectionNav key={runId} sections={sections} scroller={scroller}>
+          <span className="wb-tables__run" data-testid="table-view-run-header" title={runId}>run {shortRunId(runId)}</span>
+        </SectionNav>
+      </div>
+      <div ref={scroller} className="wb-tables__scroll">
+      <div className="wb-tables__content" data-run-id={runId}>
+        {lead}
+        {ready && actions.length > 0 && (
+          <div className="wb-tables__actions" role="status" aria-label="Settings to review">
+            {actions.map(message => <div key={message}>{message}</div>)}
           </div>
-        </section>
-      )}
+        )}
+        <PredictionResearchEvidenceCard evidence={detail?.prediction_evidence} />
+        {loading && <div data-testid="table-view-loading" className="rs-card rs-empty">Loading results…</div>}
+        {error && <div data-testid="table-view-error" role="alert" className="rs-card rs-empty">Failed to load results: {error}</div>}
 
-      {!loading && !error && hasArmaGarchChartArtifacts && (
-        <section data-testid="table-view-time-series-charts">
-          <h3 style={{ fontSize: 14, margin: "0 0 8px", color: "var(--label)" }}>
-            Time-series charts
-          </h3>
-          <div
-            className="wb-result-artifact-scroll"
-            data-testid="table-view-time-series-scroll"
-            tabIndex={0}
-            aria-label="Time-series chart scroll region"
+        {ready && models.length > 0 && (
+          <ResultSection
+            id="tables-estimates"
+            testId={models.length > 1 ? "table-view-regression" : "table-view-coefficients"}
+            title={models.length > 1 ? "Regression table" : "Coefficients"}
+            actions={models.length > 1 && (
+              <SignificanceControls
+                levels={significanceLevels}
+                onChange={(marker, value) => setSignificanceLevels((current) => ({ ...current, [marker]: value }))}
+              />
+            )}
           >
-            <div className="wb-result-artifact-scroll__content">
-              <ArmaGarchChartGallery charts={armaGarchCharts} />
+            <MethodNotices models={models} />
+            {models.length > 1
+              ? <RegressionTablePreview models={models} significanceLevels={significanceLevels} variableLabels={variableLabels} />
+              : <CoefficientTable model={models[0]} termLabels={variableLabels} />}
+            {engines.length > 0 && (
+              <details className="rs-engine" open={engineDiffers || undefined}>
+                <summary>Estimation engine</summary>
+                {engines.map((entry) => <EngineProvenanceNotice key={entry.model_id} modelId={entry.model_id} value={entry.engine_provenance} />)}
+              </details>
+            )}
+          </ResultSection>
+        )}
+
+        {compare}
+
+        {ready && <TableOnePreview id="tables-descriptives" rows={tableOne} unweighted={models.some(hasSurveyDesign)} />}
+        {ready && statisticalEvidence && <StatisticalEvidenceTable key={runId} id="tables-tests" packet={statisticalEvidence} />}
+
+        {ready && familyEvidenceModels.length > 0 && (
+          <ResultSection id="tables-family" title="Model evidence">
+            <div className="rs-part__body">
+              <FamilyEvidence modelResults={familyEvidenceModels as unknown as FamilyModelResult[]}
+                runId={runId} summary={detail?.family_evidence} />
             </div>
+          </ResultSection>
+        )}
+
+        {ready && postEstimation.length > 0 && (
+          <ResultSection id="tables-post" testId="table-view-post-estimation" title="Post-estimation">
+            {postEstimation.map((entry) => <PostEstimationResultTable key={entry.artifact_id} entry={entry} />)}
+          </ResultSection>
+        )}
+
+        {ready && <StatisticalExplorationTable id="tables-exploration" explorations={explorations} />}
+
+        {ready && figures.length > 0 && (
+          <ResultSection id="tables-figures" testId="table-view-figures" title="Figures" count={figures.length}>
+            <div className="rs-figures">
+              {firstFigures.shown.map((f) => <FigureCard key={f.artifact_id} item={f} projectRoot={projectRoot} runId={runId} />)}
+            </div>
+            {firstFigures.more}
+          </ResultSection>
+        )}
+
+        {ready && hasArmaGarchChartArtifacts && (
+          <ResultSection id="tables-series" testId="table-view-time-series-charts" title="Time-series charts">
+            <div className="wb-result-artifact-scroll" data-testid="table-view-time-series-scroll" tabIndex={0} aria-label="Time-series chart scroll region">
+              <div className="wb-result-artifact-scroll__content">
+                <ArmaGarchChartGallery charts={armaGarchCharts} />
+              </div>
+            </div>
+          </ResultSection>
+        )}
+
+        {ready && <RawFiles id="tables-files" items={files} projectRoot={projectRoot} runId={runId} />}
+
+        {isEmpty && (
+          <div data-testid="table-view-empty" className="rs-card rs-empty">
+            This run produced no model results or artifacts yet.
           </div>
-        </section>
-      )}
-
-      {!loading && !error && detail && projectRoot && (
-        <DatasetExportPanel projectRoot={projectRoot} runId={runId} />
-      )}
-
-      {!loading && !error && otherArtifacts.length > 0 && (
-        <section data-testid="table-view-artifacts">
-          <h3 style={{ fontSize: 14, margin: "0 0 8px", color: "var(--label)" }}>Artifacts</h3>
-          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "var(--label-secondary)" }}>
-            {otherArtifacts.map((a) => (
-              <li key={a.artifact_id} style={{ marginBottom: 2 }}>
-                <a
-                  href={artifactDownloadUrl(projectRoot, runId, a.artifact_id)}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ color: "var(--tint)" }}
-                >
-                  {a.artifact_id}
-                </a>{" "}
-                <span style={{ color: "var(--label-tertiary)" }}>· {a.artifact_type}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {isEmpty && (
-        <div
-          data-testid="table-view-empty"
-          style={{ color: "var(--label-tertiary)", fontSize: 13 }}
-        >
-          This run produced no model results or artifacts yet.
-        </div>
-      )}
-    </div>
+        )}
+      </div>
+      </div>
+    </>
   );
 }

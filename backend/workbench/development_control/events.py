@@ -24,6 +24,8 @@ from typing import Any
 import uuid
 import zlib
 
+from .incidents import incident_gaps, input_matrix, reviewed_inputs
+
 
 MAX_EVENT_BYTES = 16 * 1024
 ARCHIVE_NAME = "events.jsonl.gz"
@@ -145,6 +147,12 @@ def validate_event(event: Mapping[str, Any], *, previous_sha256: str) -> dict[st
     return normalized
 
 
+def require_verified_incidents(devlines_root: Path, events) -> None:
+    gaps = incident_gaps(devlines_root.parent.parent, events)
+    if gaps:
+        raise EventValidationError("\n".join(gaps))
+
+
 def append_event(devlines_root: Path, line_id: str, event: Mapping[str, Any]) -> dict[str, Any]:
     """Append one validated event under a checked devlines root and fsync it."""
 
@@ -159,6 +167,23 @@ def append_event(devlines_root: Path, line_id: str, event: Mapping[str, Any]) ->
         if any(row["event_id"] == source_event_id for row in existing):
             raise EventValidationError("duplicate event_id")
         appended = validate_event(event, previous_sha256=_tail_sha256(existing))
+        if appended.get("severity") == "high" and appended["type"] in {"FAILURE", "ERROR", "GAP"}:
+            tags = appended.get("tags", [])
+            if not {"p0", "p1", "statistical-integrity", "priority-review"}.intersection(tags):
+                appended = validate_event({**event, "tags": [*tags, "priority-review"]},
+                                          previous_sha256=_tail_sha256(existing))
+        inputs = reviewed_inputs(devlines_root.parent.parent, appended)
+        if inputs:
+            supplied = {link for link in appended["links"] if link.startswith(("input:", "input-matrix:", "check:"))}
+            if supplied and supplied not in (inputs, {input_matrix(inputs)}):
+                raise EventValidationError("regression inputs must match the verified test cases")
+            if not supplied:
+                links = [*appended["links"], *sorted(inputs)]
+                if len(canonical_event_bytes({**appended, "links": links})) > MAX_EVENT_BYTES:
+                    links = [*appended["links"], input_matrix(inputs)]
+                appended = validate_event({**event, "links": links}, previous_sha256=_tail_sha256(existing))
+        if appended["type"] == "STATE_CHANGE" and appended.get("state_to") in {"COMPLETED", "CLOSED"}:
+            require_verified_incidents(devlines_root, existing)
         if live and history == archived:
             _clear_live_suffix(line_fd, event_fd)
         _write_all(event_fd, canonical_event_bytes(appended) + b"\n")

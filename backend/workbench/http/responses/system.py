@@ -56,6 +56,9 @@ class EditableControlSpec(TypedDict):
     required: NotRequired[bool]
     value: NotRequired[Any]
     options: NotRequired[list[str | ControlOption]]
+    satisfied_by: NotRequired[list[str]]
+    server_projection_of: NotRequired[str]
+    server_projection: NotRequired[bool]
     evaluation_modes: NotRequired[list[str]]
     schema: NotRequired[JsonSchema]
 

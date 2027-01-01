@@ -10,6 +10,7 @@ from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..contracts.model.execution_profile import source_eligible_covariances
 from ..contracts.model.ols import verified_coefficient_id
 from ..egress import INITIAL_PLAN_FACTS_PROTOCOL, INITIAL_PLAN_FACTS_SCHEMA
 from ..graph_model import Graph, NodeKind
@@ -281,7 +282,8 @@ def _model_facts(run: Path, graph: Graph, records: list[dict], source_id: str, c
         selected = next((item for item in selectors if item["result_id"] == primary.get("result_id")), None)
     else:
         selected = selectors[0] if len(predictors) == len(selectors) == 1 else None
-    if selected and contract.get("source_eligible") is True and contract.get("covariance") == "unadjusted":
+    if (selected and contract.get("source_eligible") is True
+            and contract.get("covariance") in source_eligible_covariances(contract.get("model"))):
         model["clustered_ols_rerun"] = {
             **rerun,
             "target": {**rerun["target"], "result_id": selected["result_id"]},

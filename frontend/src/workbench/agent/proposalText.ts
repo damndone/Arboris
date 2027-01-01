@@ -44,7 +44,8 @@ export function proposalTitle(proposal: AgentProposal): string {
 
 /** What happened to a proposal, as a receipt says it. A confirmed proposal was
  *  approved; whether its operation succeeded is the operation's own record. */
-export function proposalOutcome(status: string): { mark: string; verb: string } {
+export function proposalOutcome(status: string, failed = false): { mark: string; verb: string } {
+  if (failed) return { mark: "✕", verb: "Failed" };
   if (status === "confirmed") return { mark: "✓", verb: "Approved" };
   if (status === "declined") return { mark: "✕", verb: "Declined" };
   if (status === "stale") return { mark: "↺", verb: "Outdated" };

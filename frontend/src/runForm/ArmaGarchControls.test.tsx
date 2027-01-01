@@ -32,6 +32,29 @@ const preview: FilePreview = {
 };
 
 describe("ArmaGarchControls", () => {
+  it("keeps mixed columns available for a full audit and blocks an invalid transform", () => {
+    render(<ArmaGarchControls columns={["date", "price"]}
+      preview={{ ...preview, columns: [preview.columns[0], columnFixture("price", "string", 99, "x")] }}
+      value={{ ...createDefaultArmaGarchValue(), timeColumn: "date", valueColumn: "price" }}
+      onChange={() => {}} transformPreflightError="Correct price at source row 17." />);
+    expect(screen.getByLabelText("value column")).toHaveValue("price");
+    expect(screen.getByText(/Correct price at source row 17/)).toBeInTheDocument();
+    expect(screen.getByLabelText("confirm transform")).toBeDisabled();
+  });
+
+  it("reports the audited exclusions separately from the gaps they bridge", () => {
+    render(<ArmaGarchControls columns={["date", "vix"]} preview={preview}
+      value={{ ...createDefaultArmaGarchValue(), timeColumn: "date", valueColumn: "vix" }}
+      onChange={() => {}} transformPreflight={{
+        schema_version: 1, source_row_count: 120, analysis_row_count: 114,
+        diagnostics: [{ code: "MISSING_OBSERVATIONS_EXCLUDED",
+          evidence: { excluded_blank_count: 5, excluded_declared_count: 1, bridged_gaps: 2 } }],
+        transform_profiles: {}, transform_confirmation_required: true,
+        recommendation: { transform_id: "diff_1", score: 1, reason: "Change." },
+      }} />);
+    expect(screen.getByText(/5 blank.*1 declared.*2 gaps/i)).toBeInTheDocument();
+  });
+
   it("shows the five review steps and immutable-source boundary", () => {
     render(
       <ArmaGarchControls

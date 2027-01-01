@@ -2,9 +2,11 @@
 // the run detail the backend already serves (model_results, the diagnostic
 // summary, term labels). Pure functions; the view only lays them out.
 
+import { parameterLabel, parameterRole } from "../../format/terms";
+import { coefficientLimits } from "../../format/numbers";
 import type { RunDetail } from "../../api";
 import type { DecisionViewModel, GraphViewNode } from "../../lineage/api/graphViewTypes";
-import { describeInference } from "../../format/inference";
+import { describeInference, sampleCounts } from "../../format/inference";
 
 type ModelResult = NonNullable<RunDetail["model_results"]>[number];
 type Rec = Record<string, unknown>;
@@ -42,26 +44,57 @@ export interface CoefficientRow {
   p: number | null;
   pDisplay: string | null;
   intercept: boolean;
+  role?: string;
 }
 
 const INTERCEPT = /^(intercept|const|\(intercept\)|_cons)$/i;
+
+function numbers(c: Rec) {
+  const interval = coefficientLimits(c);
+  return {
+    estimate: num(c.estimate),
+    se: num(c.std_error),
+    ciLow: interval?.[0] ?? null,
+    ciHigh: interval?.[1] ?? null,
+    p: num(c.p_value),
+    pDisplay: str(c.p_value_display),
+  };
+}
+
+export function averageDerivatives(result: ModelResult, rows: CoefficientRow[]) {
+  const effects = rec(result)?.average_derivatives;
+  if (!Array.isArray(effects) || !effects.length) return null;
+  const target = str(rec(effects[0])?.target);
+  if (!target) return null;
+  const terms = new Map(rows.map(row => [row.term, row]));
+  const derived: CoefficientRow[] = [];
+  for (const value of effects) {
+    const effect = rec(value);
+    const source = terms.get(str(effect?.term) ?? "");
+    if (effect?.basis !== "average_derivative" || effect.target !== target ||
+      !source || !isEffectTerm(source) || num(effect.estimate) === null) return null;
+    derived.push({...source, ...numbers(effect)});
+    terms.delete(source.term);
+  }
+  return {target, rows: derived};
+}
 
 export function coefficientRows(result: ModelResult | null, termLabels: unknown): CoefficientRow[] {
   const coefficients = rec(rec(result)?.coefficients);
   if (!coefficients) return [];
   const labels = rec(termLabels) ?? {};
+  const columns = rec(result)?.x_columns;
+  const predictors = new Set(rec(result)?.intercept === true && Array.isArray(columns) ? columns : []);
   return Object.entries(coefficients).map(([term, value]) => {
     const c = rec(value) ?? {};
+    const role = result ? parameterRole(result, term) : undefined;
+    const label = str(labels[term]) ?? str(c.label) ?? term;
     return {
       term,
-      label: str(labels[term]) ?? str(c.label) ?? term,
-      estimate: num(c.estimate),
-      se: num(c.std_error),
-      ciLow: num(c.ci_lower),
-      ciHigh: num(c.ci_upper),
-      p: num(c.p_value),
-      pDisplay: str(c.p_value_display),
-      intercept: INTERCEPT.test(term),
+      role,
+      label: parameterLabel(term, role, label, result ?? undefined),
+      ...numbers(c),
+      intercept: role ? role === "intercept" : !predictors.has(term) && INTERCEPT.test(term),
     };
   });
 }
@@ -70,7 +103,33 @@ export function coefficientRows(result: ModelResult | null, termLabels: unknown)
 export function keyCoefficient(rows: CoefficientRow[], result: ModelResult | null): CoefficientRow | null {
   const estimand = rec(rec(result)?.primary_estimand);
   const named = str(estimand?.term) ?? str(estimand?.coefficient) ?? null;
-  return rows.find((row) => row.term === named) ?? rows.find((row) => !row.intercept) ?? rows[0] ?? null;
+  return rows.find((row) => row.term === named) ?? rows.find((row) => row.role === "treatment_contrast")
+    ?? rows.find(isEffectTerm) ?? rows[0] ?? null;
+}
+
+export function isEffectTerm(row: CoefficientRow): boolean {
+  return !row.intercept && row.role !== "unverified" && row.role !== "cut_point" && row.role !== "log_spacing";
+}
+
+export function coefficientCaption(row: CoefficientRow, result: ModelResult): string {
+  const model = rec(result);
+  if (!isEffectTerm(row)) return row.label;
+  if (row.role === "aggregate") return str(model?.aggregate_label) ?? row.label;
+  if (row.role === "treatment_contrast") return "Treatment contrast";
+  return `${coefficientScale(result) ?? "Coefficient"} · ${row.label}`;
+}
+
+export function coefficientScale(result: ModelResult) {
+  const model = rec(result);
+  const captions: Record<string, string> = {
+    probit_index: "Probit index",
+    log_count: model?.exposure_col ? "Log rate" : "Log expected count",
+    log_odds: "Log-odds",
+    ordered_log_odds: "Cumulative log-odds",
+    ordered_probit: "Ordered probit index",
+  };
+  const scale = str(model?.coefficient_scale);
+  return scale && Object.prototype.hasOwnProperty.call(captions, scale) ? captions[scale] : null;
 }
 
 export interface FitStat {
@@ -78,15 +137,28 @@ export interface FitStat {
   value: number;
 }
 
-export function fitStats(result: ModelResult | null): FitStat[] {
+export function fitStats(result: ModelResult | null, {likelihoodOnly = false} = {}): FitStat[] {
   const r = rec(result) ?? {};
-  const stats: Array<[string, unknown]> = [
-    ["n", r.nobs],
+  const counts = sampleCounts(r);
+  const basic: Array<[string, unknown]> = [
+    ["Units", counts.units],
+    [counts.units ? "Rows" : "n", counts.rows],
+    ["Sample size (basis unverified)", counts.unknown],
     ["R²", r.r_squared],
     ["Adjusted R²", r.r_squared_adj],
+  ];
+  const criteria = rec(r.information_criteria);
+  const full = criteria?.basis === "full_log_likelihood";
+  const stats: Array<[string, unknown]> = [
+    ...(likelihoodOnly ? [] : basic),
     ["Pseudo R²", r.pseudo_r2],
-    ["AIC", r.aic],
-    ["BIC", r.bic],
+    ["Log likelihood", r.llf],
+    ["Null log likelihood", r.llnull],
+    [num(r.df_model) != null ? `LR χ²(${num(r.df_model)})` : "LR χ²", r.llr],
+    ["LR p-value", r.llr_pvalue],
+    ["Free parameters", full ? criteria?.parameter_count : null],
+    [full ? "AIC (log likelihood)" : "AIC", r.aic],
+    [full ? "BIC (log likelihood)" : "BIC", r.bic],
   ];
   return stats.flatMap(([label, value]) => (num(value) === null ? [] : [{ label, value: num(value)! }]));
 }
@@ -120,4 +192,36 @@ export function checkSummary(detail: RunDetail | null): CheckSummary | null {
 /** Choices the analysis made for the user that still wait for a decision. */
 export function pendingChoices(decisions: DecisionViewModel[]): string[] {
   return decisions.filter((d) => d.reviewStatus === "needed").map((d) => d.question);
+}
+
+export function effectRatios(result: ModelResult, rows: CoefficientRow[]) {
+  const model = rec(result);
+  const odds = model?.coefficient_scale === "log_odds";
+  if (!odds && model?.coefficient_scale !== "log_count") return null;
+  const ratios = rec(odds ? model?.odds_ratios : model?.irr);
+  if (!ratios) return null;
+  const target = odds ? "Odds" : model?.exposure_col ? "Rate" : "Expected count";
+  const effects = rows.flatMap(({term, label, role}) => {
+    const entry = rec(ratios[term]);
+    if (role !== "slope" || entry?.ratio_unit !== 1) return [];
+    const estimate = num(odds ? entry.odds_ratio : entry.irr);
+    const lower = num(odds ? entry.ci_lower : entry.irr_ci_lower);
+    const upper = num(odds ? entry.ci_upper : entry.irr_ci_upper);
+    if (estimate === null || lower === null || upper === null || lower <= 0 || lower > estimate || estimate > upper) return [];
+    return [{term, label, estimate, lower, upper}];
+  });
+  return effects.length ? {target, effects} : null;
+}
+
+export function omittedTerms(result: ModelResult): string[] {
+  const model = rec(result);
+  if ((num(model?.fit_policy_version) ?? 0) < 5 || !Array.isArray(model?.omitted_terms)) return [];
+  return model.omitted_terms.flatMap((value) => {
+    const row = rec(value);
+    const name = str(row?.variable);
+    if (!name) return [];
+    const reason = row?.reason === "zero_variance" ? "constant" :
+      row?.reason === "perfect_collinearity" ? "collinear" : "not estimable";
+    return [`${name} (${reason})`];
+  });
 }

@@ -591,10 +591,12 @@ class TurnLoopMixin:
         numeric_findings: tuple[numeric_grounding.Finding, ...] = ()
         numeric_check_failed = False
         if finish_reason == "stop" and not tool_calls and content.strip():
+            source_note = numeric_grounding.warning_sources(evidence, language)
+            footer = "\n\n" + source_note if source_note else ""
             try:
                 from ..numeric_grounding_claims import checked_delivery
 
-                content, numeric_findings = checked_delivery(self, content, evidence, command_id)
+                content, numeric_findings = checked_delivery(self, content, evidence, command_id, revision_suffix=footer)
             except Exception:  # A broken check must not pass numbers as checked.
                 numeric_check_failed = True
                 content = f"{content}\n\n{numeric_grounding.unchecked_note(language)}"
@@ -604,6 +606,7 @@ class TurnLoopMixin:
                     content, numeric_findings, evidence=evidence, language=language,
                     from_image=from_image, command_id=command_id,
                 )
+            content += footer
         payload: dict[str, Any] = {
             "role": "assistant",
             "content": content,
@@ -633,6 +636,8 @@ class TurnLoopMixin:
             payload["reasoning_source"] = dict(reasoning.reasoning_source or {})
         if error is not None:
             payload["error"] = error
+        if not tool_calls and (undone := self._undone_operations()):
+            payload["undone_operations"] = undone
         if (finish_reason == "stop" and not tool_calls) or finish_reason in {"error", "aborted"}:
             self._prepare_completion_candidate(payload, model_text=model_text)
         from ..research_review import needed as review_needed

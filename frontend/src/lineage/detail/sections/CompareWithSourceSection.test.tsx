@@ -23,10 +23,9 @@ describe("CompareWithSourceSection", () => {
     };
     mockGate.current = { ok: false, reason: "missing_rerun_from" };
 
-    render(<CompareWithSourceSection />);
+    const { container } = render(<CompareWithSourceSection />);
 
-    expect(screen.queryByRole("button", { name: /compare with source/i })).toBeNull();
-    expect(screen.getByText(/No rerun source recorded/i)).toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("renders the compare action when the source gate passes", () => {

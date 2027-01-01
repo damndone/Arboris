@@ -170,7 +170,10 @@ def test_rerun_tool_binds_minimal_request_and_refuses_stale_head(tmp_path, monke
     assert not runtime.submitted
 
 
-def test_auto_rerun_returns_verified_parent_before_agent_reads_its_child(tmp_path, monkeypatch, record_property):
+@pytest.mark.parametrize("policy", [6, 7])
+def test_auto_rerun_returns_verified_parent_before_agent_reads_its_child(tmp_path, monkeypatch, record_property, policy):
+    if policy == 6:
+        monkeypatch.setattr("workbench.contracts.model.result_versions.CURRENT_FIT_POLICY", policy)
     runtime = _runtime(tmp_path, monkeypatch)
     try:
         asyncio.run(runtime.agent.prompt('Fit the declared reduced model.', budget={'max_steps': 6, 'timeout_s': 30}))
@@ -192,7 +195,13 @@ def test_auto_rerun_returns_verified_parent_before_agent_reads_its_child(tmp_pat
     result_path = runtime.root/'runs'/child/'model_results/ols_1.json'
     persisted = json.loads(result_path.read_text())['coefficients']['x1']
     assert public_model['run_id'] == child and public_coefficient['source_id'] == persisted['source_id']
+    assert json.loads(result_path.read_bytes())["fit_policy_version"] == policy
     numbers = ('estimate', 'std_error', 'p_value', 'ci_lower', 'ci_upper')
+    if policy == 7:
+        assert public_coefficient['p_value'] is persisted['p_value'] is None
+        assert public_coefficient['p_value_display'] == persisted['p_value_display'] == '< 5e-324'
+        assert persisted['log_p_value'] < -745
+        numbers = ('estimate', 'std_error', 'log_p_value', 'ci_lower', 'ci_upper')
     bits = {field: float(public_coefficient[field]).hex() for field in numbers}
     assert bits == {field: float(persisted[field]).hex() for field in numbers}
     assert len(runtime.adapter.requests) == 4

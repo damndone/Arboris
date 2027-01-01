@@ -1,7 +1,9 @@
 """HTTP provider settings and chat transport, including per-request egress and retry limits."""
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+from io import StringIO
 
 from dataclasses import dataclass, field, replace
 
@@ -9,7 +11,7 @@ import math
 import os
 import re
 import time
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from threading import RLock
 from urllib.parse import urlparse
 from collections.abc import Mapping
@@ -27,9 +29,10 @@ from ..llm import (
     chat_completion,
     load_llm_config,
 )
-from ..llm.client import deepseek_v4_request_config, fetch_models
+from ..llm.client import async_stream_chat_completion, deepseek_v4_request_config, fetch_models
 from ..llm.config import validate_provider_url as _validate_provider_url
 from ..llm.provider_store import (
+    ApiFormat, DEFAULT_API_FORMAT,
     DEFAULT_TIMEOUT_S,
     MAX_TIMEOUT_S,
     ModelRecord,
@@ -50,7 +53,8 @@ from .llm_chat import (
     FIGURE_MODE, MAX_IMAGE_DATA_URL_CHARS, MAX_QUESTION_CHARS, REPORT_MODE, SUPPORTED_MODE,
     AskAIChatRequest, chat_messages, chat_reply, validate_request,
 )
-from .responses.llm import ChatReply, DiscoveredModels, LlmConfig, ProviderList, PublicProvider
+from ._deps import while_connected
+from .responses.llm import ChatReply, DiscoveredModels, LlmConfig, ProviderList, PublicProvider, ReportDeadlineResponse
 from .typed_routes import TypedAPIRoute
 
 
@@ -154,6 +158,7 @@ def llm_config() -> LlmConfig:
         "supports_1m": config.supports_1m,
         "supports_vision": config.supports_vision,
         "data_location": config.data_location,
+        "api_format": config.api_format,
     }
 
 
@@ -165,6 +170,7 @@ class ProviderModelRequest(BaseModel):
     context_window_tokens: int | None = Field(default=None, ge=1)
     supports_1m: bool = False
     supports_vision: bool = False
+    supports_named_tool_choice: bool | None = Field(default=None, strict=True)
     reasoning_efforts: list[ReasoningEffort] | None = None
     reasoning_effort: ReasoningEffort | None = None
     context_limit_tokens: int | None = Field(default=None, ge=1)
@@ -179,6 +185,7 @@ class ProviderModelRequest(BaseModel):
 
 class ProviderUpsertRequest(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
+    api_format: ApiFormat = DEFAULT_API_FORMAT
 
     id: str | None = Field(default=None, min_length=1)
     name: str | None = Field(default=None, min_length=1)
@@ -239,6 +246,7 @@ ProviderID = Annotated[str, Path(pattern=PROVIDER_ID_PATTERN)]
 
 class ModelsDiscoveryRequest(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
+    api_format: ApiFormat = DEFAULT_API_FORMAT
 
     base_url: str
     api_key: SecretStr = Field(min_length=1)
@@ -271,7 +279,7 @@ def discover_llm_provider_models(request: ModelsDiscoveryRequest) -> DiscoveredM
 
     config = LLMConfig(
         base_url=request.base_url, api_key=request.api_key.get_secret_value(),
-        model="", timeout_s=request.timeout_s,
+        model="", timeout_s=request.timeout_s, api_format=request.api_format,
     )
     try:
         summaries = fetch_models(config)
@@ -280,7 +288,7 @@ def discover_llm_provider_models(request: ModelsDiscoveryRequest) -> DiscoveredM
     except LLMUpstreamError as exc:
         raise _upstream_error(exc) from exc
     return {
-        "models": [ModelRecord(item["id"], item["id"]).to_dict() for item in summaries],
+        "models": [_discovered_model(item).to_dict() for item in summaries],
         "message": "Models discovered" if summaries else "No models returned; enter a model manually.",
     }
 
@@ -368,6 +376,7 @@ def _to_provider_record(
             api_key=_stored_api_key(request.api_key),
             timeout_s=request.timeout_s or DEFAULT_TIMEOUT_S,
             data_location=request.data_location,
+            api_format=request.api_format,
             models=[model_from_dict(model.model_dump()) for model in request.models or []],
         )
 
@@ -400,6 +409,7 @@ def _to_provider_record(
         api_key=api_key,
         timeout_s=request.timeout_s if request.timeout_s is not None else existing.timeout_s,
         data_location=(request.data_location if "data_location" in request.model_fields_set else existing.data_location),
+        api_format=request.api_format if "api_format" in request.model_fields_set else existing.api_format,
         models=(
             [model_from_dict(model.model_dump()) for model in request.models]
             if request.models is not None
@@ -423,7 +433,7 @@ def _upstream_error(exc: LLMUpstreamError) -> WorkbenchAPIError:
         status_code=502,
         code="LLM_UPSTREAM_ERROR",
         message=str(exc),
-        details={"upstream_status": exc.upstream_status},
+        details=exc.model_error_details,
     )
 
 
@@ -570,6 +580,7 @@ def _provider_config(provider: ProviderRecord):
         model=provider.model,
         timeout_s=provider.timeout_s,
         data_location=provider.data_location,
+        api_format=provider.api_format,
         provider_id=provider.id,
         provider_name=provider.name,
     )
@@ -611,6 +622,10 @@ def _merge_provider_models(provider_id, merge, *, bootstrap=False):
         return _public_provider_dict(updated)
 
 
+def _discovered_model(item):
+    return detected_model(ModelRecord(item.get("display_name") or item["id"], item["id"]), item)
+
+
 def _refreshed_models(current, reported):
     existing = {model.request_model: model for model in current}
     return [existing.get(model["id"]) or model_from_dict({"display_name": model["id"], "request_model": model["id"]})
@@ -630,8 +645,9 @@ def detected_model(model: ModelRecord, reported: dict[str, Any]) -> ModelRecord:
     window = reported.get("context_window_tokens")
     if window:
         changes.update(context_window_tokens=window, supports_1m=window >= 1_000_000)
-    if "supports_vision" in reported:
-        changes["supports_vision"] = reported["supports_vision"]
+    for key in ("supports_vision", "supports_named_tool_choice"):
+        if key in reported:
+            changes[key] = reported[key]
     if "reasoning_efforts" in reported:
         efforts = list(reported["reasoning_efforts"])
         # Turning thinking off is a request field, not a listed level: keep it where the model had it.
@@ -672,28 +688,39 @@ def probe_llm_provider(provider_id: ProviderID) -> PublicProvider:
         return _public_provider_dict(current)
 
 
-@router.post("/llm/chat")
-def llm_chat(request: AskAIChatRequest) -> ChatReply:
+@router.post("/llm/chat", responses={504: {"model": ReportDeadlineResponse}})
+async def llm_chat(request: AskAIChatRequest, http_request: Request) -> ChatReply:
     if request.project_root is None:
-        return _llm_chat(request)
+        return await _llm_chat(request, http_request)
     from ..egress import egress_project
     from ..repository.run_repository import require_project_root
 
     with egress_project(require_project_root(request.project_root)):
-        return _llm_chat(request)
+        return await _llm_chat(request, http_request)
 
 
-def _llm_chat(request: AskAIChatRequest) -> ChatReply:
+async def _llm_chat(request: AskAIChatRequest, http_request: Request) -> ChatReply:
     contract = validate_request(request)
     config = _timeout_for_mode(request.mode, load_llm_config())
     messages = chat_messages(request, config)
-    budget = _ReportRetryBudget() if contract is not None else None
+    fingerprint = request.packet.get("context_fingerprint")
+    budget = _ReportRetryBudget(fingerprint if isinstance(fingerprint, str) else None) if contract is not None else None
     model_config = deepseek_v4_request_config(config) if contract is not None else None
 
     def send(batch, phase):
         return _chat_or_api_error(batch, config, report_retry_budget=budget, report_phase=phase, model_config=model_config)
 
-    return chat_reply(request, contract, messages, send, budget)
+    if budget is None:
+        return await chat_reply(request, contract, messages, send, budget)
+    try:
+        async with asyncio.timeout(budget.remaining_seconds()):
+            reply = await while_connected(http_request, chat_reply(request, contract, messages, send, budget))
+        _ensure_report_deadline(budget, phase=budget.phase)
+        return reply
+    except TimeoutError as exc:
+        raise _report_deadline_error(budget, phase=budget.phase) from exc
+    except asyncio.CancelledError as exc:
+        raise WorkbenchAPIError(status_code=499, code="LLM_REPORT_STOPPED", message="Report generation stopped.") from exc
 
 
 REPORT_MODE_TIMEOUT_S = 300.0
@@ -704,6 +731,10 @@ REPORT_TRANSPORT_RETRY_BACKOFF_S = 0.05
 class _ReportRetryBudget:
     """One wall-clock deadline and idempotent retry budget per Report request."""
 
+    fingerprint: str | None = None
+    phase: str = "initial_generation"
+    draft: StringIO = field(default_factory=StringIO, repr=False)
+    previous: str = field(default="", repr=False)
     remaining: int = 1
     attempts: int = 0
     deadline_seconds: float = field(
@@ -725,7 +756,25 @@ def _timeout_for_mode(mode: str, config):
     return replace(config, timeout_s=min(REPORT_MODE_TIMEOUT_S, MAX_TIMEOUT_S))
 
 
-def _chat_or_api_error(
+async def _stream_report(messages, config, model_config, budget):
+    if budget.draft.tell() > len(budget.previous):
+        budget.previous = budget.draft.getvalue()
+    budget.draft = StringIO()
+    stream = async_stream_chat_completion(messages, config, model_config=model_config, accept_text_json=True)
+    async with aclosing(stream):
+        async for event in stream:
+            if event["type"] == "text_delta":
+                if budget.draft.tell() + len(event["delta"]) > 2_000_000:
+                    raise LLMUpstreamError("Report exceeded the document size limit")
+                budget.draft.write(event["delta"])
+            elif event["type"] == "tool_call":
+                raise LLMUpstreamError("Unexpected tool call in report")
+            elif event["type"] == "done" and event.get("finish_reason") == "stop" and budget.draft.tell():
+                return {"text": budget.draft.getvalue(), "model": event["model"]}
+    raise LLMUpstreamError("Provider did not complete the report")
+
+
+async def _chat_or_api_error(
     messages: list[dict[str, Any]],
     config,
     *,
@@ -737,25 +786,31 @@ def _chat_or_api_error(
     while True:
         call_config = _report_call_config(config, budget, phase=report_phase)
         if budget is not None:
+            budget.phase = report_phase
             budget.provider_call_count += 1
         try:
-            result = chat_completion(messages, call_config, model_config=model_config)
+            if budget is None:
+                return await asyncio.to_thread(chat_completion, messages, call_config, model_config=model_config)
+            result = await _stream_report(messages, call_config, model_config, budget)
             _ensure_report_deadline(budget, phase=report_phase)
             return result
         except LLMNotConfiguredError as exc:
             raise WorkbenchAPIError(status_code=503, code="LLM_NOT_CONFIGURED", message=str(exc)) from exc
         except LLMUpstreamError as exc:
-            if budget is not None and exc.retryable and budget.remaining > 0:
+            if budget is not None and (exc.read_timeout or budget.remaining_seconds() <= 0):
+                raise _report_deadline_error(budget, phase=report_phase) from exc
+            retryable = exc.retryable and (budget is None or exc.transport_failure)
+            if budget is not None and retryable and budget.remaining > 0:
                 budget.remaining -= 1
                 budget.attempts += 1
-                time.sleep(REPORT_TRANSPORT_RETRY_BACKOFF_S)
+                await asyncio.sleep(REPORT_TRANSPORT_RETRY_BACKOFF_S)
                 continue
             attempts = budget.attempts if budget is not None else 0
             raise WorkbenchAPIError(
                 status_code=502,
                 code="LLM_UPSTREAM_ERROR",
                 message=str(exc),
-                details={"upstream_status": exc.upstream_status, "retryable": exc.retryable,
+                details={**exc.model_error_details, "retryable": retryable,
                          "transport_retry_attempted": bool(attempts), "transport_retry_count": attempts},
             ) from exc
 
@@ -765,12 +820,15 @@ def _report_deadline_error(
     *,
     phase: str,
 ) -> WorkbenchAPIError:
+    text = max(budget.draft.getvalue(), budget.previous, key=len)
+    partial = {"text": text, "status": "incomplete", "exportable": False, "context_fingerprint": budget.fingerprint}
     return WorkbenchAPIError(
         status_code=504,
         code="LLM_REPORT_DEADLINE_EXCEEDED",
         message="Report generation exceeded its shared wall-clock deadline.",
         details={
             "phase": phase,
+            **({"partial_report": partial} if text.strip() else {}),
             "deadline_seconds": budget.deadline_seconds,
             "elapsed_seconds": round(budget.elapsed_seconds(), 6),
             "provider_call_count": budget.provider_call_count,

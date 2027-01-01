@@ -100,6 +100,14 @@ test("fetchRunArtifacts draws deferred figures first, then returns groups array"
   expect(result.groups[0].items[0].artifact_id).toBe("report_html");
 });
 
+test("shows the reader's wording of a refusal when the server sends one", async () => {
+  const refusal = (details: object) => new Response(JSON.stringify({
+    error: { code: "OPERATION_INVALID", message: "model.genesis logit requires a binary 0/1 outcome", details } }), { status: 422 });
+  vi.mocked(fetch).mockResolvedValueOnce(refusal({ reader_message: "Logit: requires a binary 0/1 outcome" })).mockResolvedValueOnce(refusal({}));
+  await expect(fetchRuns("/p")).rejects.toThrow(/^Logit: requires a binary 0\/1 outcome$/);
+  await expect(fetchRuns("/p")).rejects.toThrow(/^model\.genesis logit/);
+});
+
 test("error envelope is parsed into ApiError with code and details", async () => {
   (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
     jsonResponse(
@@ -155,6 +163,25 @@ test("structured FastAPI diagnostic detail surfaces its message", async () => {
     name: "ApiError",
     status: 422,
     message: "value column contains missing entries",
+  });
+});
+
+test("a structured refusal also says what can be done about it", async () => {
+  (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+    jsonResponse(
+      {
+        detail: {
+          code: "VALUE_PARSE_FAILED",
+          message: "value column contains missing entries",
+          recommended_actions: [{ operation: "model.rerun", reason: "Exclude the 68 blank rows of 2610." }, null],
+        },
+      },
+      422
+    )
+  );
+
+  await expect(fetchRuns("/tmp/demo")).rejects.toMatchObject({
+    message: "value column contains missing entries. Exclude the 68 blank rows of 2610.",
   });
 });
 

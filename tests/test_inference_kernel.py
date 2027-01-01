@@ -99,7 +99,7 @@ def _kernel(run_root: Path, model_id: str) -> dict:
 
 def test_ols_kernel_matches_an_independent_statsmodels_fit(tmp_path: Path) -> None:
     frame = _cross()
-    run_root = _run(tmp_path, frame, model_type="ols", y="y", x=["x1", "x2"])
+    run_root = _run(tmp_path, frame, model_type="ols", y="y", x=["x1", "x2"], covariance="robust")
     kernel = _kernel(run_root, "ols_1")
 
     reference = smf.ols("y ~ x1 + x2", frame).fit(cov_type="HC1")

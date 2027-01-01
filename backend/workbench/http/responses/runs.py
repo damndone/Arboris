@@ -12,6 +12,7 @@ from ...predictive_research.contracts import StructureKind, StructureProvenance
 from ...report_quality import ReportQualityStatus
 from ...report_store import AiReportRecordRequest
 from .common import RunLabels, view_of
+from .operations import CalculationOutcome
 
 
 class RunSubmitted(TypedDict):
@@ -39,6 +40,8 @@ class RunSummary(TypedDict):
     started_at: str | None
     y: str | None
     x: list[str] | None
+    focal_x: NotRequired[list[str]]
+    iv_endog: NotRequired[list[str]]
 
 
 class RunList(TypedDict):
@@ -122,6 +125,9 @@ class ModelResult(TypedDict):
     model_type: str
     schema_version: NotRequired[str | int]
     engine: NotRequired[str]
+    method_version: NotRequired[int]
+    method_notice: NotRequired[str]
+    always_treated_excluded: NotRequired[int]
     nobs: NotRequired[int | float | None]
     r_squared: NotRequired[float | None]
     r_squared_adj: NotRequired[float | None]
@@ -182,6 +188,8 @@ class ModelIdentity(TypedDict):
     model_type: str
     y_variable: str
     n_observations: int | float | None
+    n_units: NotRequired[int]
+    n_rows: NotRequired[int]
     x_variables: NotRequired[list[str]]
     x_variable_count: NotRequired[int]
     standard_error_type: NotRequired[str]
@@ -226,6 +234,7 @@ class PostEstimationResult(TypedDict):
     request_fingerprint: NotRequired[str]
     result_sha256: NotRequired[str]
     result_schema: NotRequired[str]
+    calculation: NotRequired[CalculationOutcome]
     result: dict[str, Any]
 
 
@@ -323,6 +332,8 @@ class RunDetail(TypedDict):
     started_at: str | None
     y: str | None
     x: list[str] | None
+    focal_x: NotRequired[list[str]]
+    iv_endog: NotRequired[list[str]]
     lineage: list[LineageEntry]
     artifact_counts: dict[str, int]
     errors: IssueStream

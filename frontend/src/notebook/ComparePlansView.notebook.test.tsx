@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ComparePlansView } from "./ComparePlansView";
 import { draftReceiptFixture, readCanonicalFixture } from "./fixtures/canonicalMocks";
-import { uploadDataset } from "../api";
+import { previewFile, uploadDataset, type FilePreview } from "../api";
 import { loadAiActivity } from "../aiActivity/aiActivityLog";
 import {
   AgentSurfaceContext,
@@ -78,6 +78,7 @@ vi.mock("./domainMemoryApi", () => ({
 }));
 
 vi.mock("../api", () => ({
+  previewFile: vi.fn(),
   uploadDataset: vi.fn(),
 }));
 
@@ -223,7 +224,6 @@ describe("ComparePlansView", () => {
       <ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" />
     </AgentAvailability.Provider></MemoryRouter>);
     expect(await findByTestId("notebook-empty")).toBeInTheDocument();
-    expectNoTestId("notebook-propose-options");
     expect(compileNotebookContext).toHaveBeenCalledOnce();
     fireEvent.change(getByTestId("notebook-user-intent-input"), { target: { value: "Estimate wages" } });
     clickButton("Save goal");
@@ -236,7 +236,7 @@ describe("ComparePlansView", () => {
     render(<MemoryRouter><ComparePlansView projectRoot="/tmp/project" activeRunId="run_head" /></MemoryRouter>);
     expect(await findByTestId("notebook-empty")).toBeInTheDocument();
     expect(proposeNotebookOptions).not.toHaveBeenCalled();
-    clickByTestId("notebook-propose-options");
+    clickByTestId("notebook-submit-intent");
     await waitFor(() => expect(proposeNotebookOptions).toHaveBeenCalledOnce());
   });
 
@@ -317,7 +317,7 @@ describe("ComparePlansView", () => {
     );
 
     await waitFor(() => expectTestId("plan-comparison-view"));
-    clickByTestId("notebook-propose-options");
+    clickByTestId("notebook-submit-intent");
     await findByTestId("notebook-option-list");
     expectTestId("notebook-option-list");
     expect(ensureNotebookProjection).toHaveBeenCalledOnce();
@@ -452,7 +452,6 @@ describe("ComparePlansView", () => {
     expect(proposeNotebookOptions).not.toHaveBeenCalled();
 
     expect(getByTestId("notebook-submit-intent")).toBeDisabled();
-    expect(getByTestId("notebook-propose-options")).toBeDisabled();
     expect(proposeNotebookOptions).not.toHaveBeenCalled();
   });
 
@@ -479,6 +478,22 @@ describe("ComparePlansView", () => {
       created_by: "user",
       title: "Analysis Notebook",
     }));
+  });
+
+  it("asks which table of a database to compare before storing the choice", async () => {
+    vi.mocked(ensureNotebookProjection).mockClear();
+    vi.mocked(previewFile).mockResolvedValue({ sheetNames: ["people", "visits"] } as FilePreview);
+    render(
+      <MemoryRouter initialEntries={["/p/project/graph?view=notebook"]}>
+        <ComparePlansView projectRoot="/tmp/project" />
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByLabelText("Dataset"), { target: { files: [new File(["bytes"], "study.sqlite")] } });
+    const table = await screen.findByLabelText("Table");
+    expect(ensureNotebookProjection).not.toHaveBeenCalled();
+    fireEvent.change(table, { target: { value: "visits" } });
+    await waitFor(() => expect(ensureNotebookProjection).toHaveBeenCalledWith("/tmp/project",
+      expect.objectContaining({ dataset: expect.objectContaining({ sheet_names: ["visits"] }) })));
   });
 
   it("starts a fresh dataset-rooted Notebook from the header's New analysis menu", async () => {
@@ -524,7 +539,7 @@ describe("ComparePlansView", () => {
 
     await findByTestId("notebook-empty");
     expect(proposeNotebookOptions).not.toHaveBeenCalled();
-    clickByTestId("notebook-propose-options");
+    clickByTestId("notebook-submit-intent");
     await waitFor(() => expect(proposeNotebookOptions).toHaveBeenCalledTimes(1));
     const proposed = readCanonicalFixture("notebook_option_revision");
     listRunOptions(proposed);
@@ -684,7 +699,7 @@ describe("ComparePlansView", () => {
     await waitForEmptyNotebook();
     expect(listNotebooks).toHaveBeenCalledWith("/tmp/project");
     expect(ensureNotebookProjection).not.toHaveBeenCalled();
-    expectContent("notebook-surface", "nb_1");
+    expect(screen.getByTitle(/^nb_1 · /)).toBeInTheDocument();
   });
 
   it("opens Draft confirmation for an already-selected materializable option without reselecting it", async () => {
@@ -1087,7 +1102,7 @@ describe("ComparePlansView", () => {
     render(savedNotebook());
 
     await findByTestId("notebook-empty");
-    clickByTestId("notebook-propose-options");
+    clickByTestId("notebook-submit-intent");
     await waitFor(() =>
       expectContent("notebook-planning-error", "NOTEBOOK_PLANNING_UNAVAILABLE"),
     );
@@ -1108,7 +1123,7 @@ describe("ComparePlansView", () => {
       expect(getByTestId("notebook-surface")).toHaveAttribute("data-state", "empty"),
     );
     expect(proposeNotebookOptions).toHaveBeenCalledTimes(1);
-    expectText("nb_1 · family_1");
+    expect(screen.getByTitle("nb_1 · family_1")).toBeInTheDocument();
   });
 
   it("preserves a locally rejected option when a later replan fails", async () => {
@@ -1195,9 +1210,9 @@ describe("ComparePlansView", () => {
     render(savedNotebook());
 
     await waitFor(() =>
-      expectContent("notebook-option-batch-batch_named", "Current option batch"),
+      expectContent("notebook-option-batch-batch_named", "Current plans"),
     );
-    expectContent("notebook-option-batch-batch_later", "Previous option batch");
+    expectContent("notebook-option-batch-batch_later", "Earlier plans");
   });
 
   it("shows a refused revalidation and keeps the option stale", async () => {
@@ -1344,12 +1359,12 @@ describe("ComparePlansView", () => {
     fireEvent.click(await findButton("Save note"));
     await waitFor(() => expect(saveNotebookNote).toHaveBeenCalledWith("/tmp/project", "nb_1", selection));
     await screen.findByText("Note saved in this Notebook.");
-    expect(getByTestId("notebook-notes")).toHaveTextContent(selection.source_ref);
+    expect(screen.getByTitle(selection.source_ref)).toBeInTheDocument();
     first.unmount();
     vi.mocked(listNotebookNotes).mockResolvedValue([saved]);
     render(ui);
     await waitFor(() => expect(getByTestId("notebook-notes")).toHaveTextContent(selection.text));
-    expect(getByTestId("notebook-notes")).toHaveTextContent(selection.source_ref);
+    expect(screen.getByTitle(selection.source_ref)).toBeInTheDocument();
     expect(saveNotebookNote).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
   });

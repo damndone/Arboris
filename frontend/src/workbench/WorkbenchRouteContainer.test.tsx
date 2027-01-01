@@ -365,7 +365,7 @@ describe("WorkbenchRouteContainer", () => {
     clickButton("Expand report review");
     expect(await findByTestId("report-review-panel")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Report review" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Original OLS" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Original OLS · Run / })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Timeline" })).toBeInTheDocument();
   });
 
@@ -386,7 +386,7 @@ describe("WorkbenchRouteContainer", () => {
     }
     clickByTestId("workspace-view-graph");
     expect(await findByTestId("detail-drawer")).toBeVisible();
-    expect(screen.getByRole("tab", { name: "Original OLS" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("tab", { name: /^Original OLS · Run / })).toHaveAttribute("aria-current", "true");
     expect(screen.getByRole("textbox", { name: "Ask Agent" })).toHaveValue("Keep this draft");
   });
 
@@ -446,14 +446,14 @@ describe("WorkbenchRouteContainer", () => {
     expect(getButton("Collapse node panel")).toBeEnabled();
     expectButton(/node actions/i);
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-    expectButton("Close Original OLS tab");
+    expectButton(/^Close Original OLS · Run .* tab$/);
 
     clickButton("Float node panel");
     expect(getByTestId("node-panel-floating")).toHaveAttribute("data-pinned", "false");
     expectButton("Pin node panel");
     expectButton(/node actions/i);
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-    expectButton("Close Original OLS tab");
+    expectButton(/^Close Original OLS · Run .* tab$/);
 
     clickButton("Pin node panel");
     expect(getByTestId("node-panel-floating")).toHaveAttribute("data-pinned", "true");
@@ -516,7 +516,7 @@ describe("WorkbenchRouteContainer", () => {
     await findByTestId("detail-drawer");
 
     const dockedTabs = getByTestId("panel-host-tabs");
-    expect(within(dockedTabs).getByRole("tab", { name: "Original OLS" })).toBeInTheDocument();
+    expect(within(dockedTabs).getByRole("tab", { name: /^Original OLS · Run / })).toBeInTheDocument();
     expect(within(dockedTabs).getByRole("tab", { name: "Report review" })).toBeInTheDocument();
 
     clickButton("Float node panel");
@@ -526,7 +526,7 @@ describe("WorkbenchRouteContainer", () => {
       // The review's tab waits here; its panel opens beside the report, not over this document.
       expect(getByTestId("panel-host")).toHaveAttribute("data-active-kind", "none");
     });
-    expect(within(getByTestId("node-panel-floating")).getByRole("tab", { name: "Original OLS" })).toBeInTheDocument();
+    expect(within(getByTestId("node-panel-floating")).getByRole("tab", { name: /^Original OLS · Run / })).toBeInTheDocument();
     expect(within(getByTestId("node-panel-floating")).queryByRole("tab", { name: "Report review" })).toBeNull();
 
     clickButton("Dock node panel");
@@ -535,7 +535,7 @@ describe("WorkbenchRouteContainer", () => {
       expect(queryByTestId("node-panel-floating")).not.toBeInTheDocument();
       expect(getByTestId("panel-host")).toHaveAttribute("data-active-kind", "node");
     });
-    expect(within(getByTestId("panel-host-tabs")).getByRole("tab", { name: "Original OLS" })).toHaveAttribute(
+    expect(within(getByTestId("panel-host-tabs")).getByRole("tab", { name: /^Original OLS · Run / })).toHaveAttribute(
       "aria-current",
       "true",
     );
@@ -724,6 +724,8 @@ describe("WorkbenchRouteContainer", () => {
       "Original OLS",
     );
 
+    fireEvent.click(screen.getByRole("tab", { name: "Specification" }));
+
     fireEvent.change(screen.getByRole("combobox", { name: "Covariance" }), { target: { value: "robust" } });
     confirmOperationRerun();
 
@@ -751,6 +753,8 @@ describe("WorkbenchRouteContainer", () => {
     mountForestAt(sourcePath, [forestResponse("hash_model"), forkedForestResponse()]);
     expect(await findByTestId("detail-drawer")).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("tab", { name: "Specification" }));
+
     fireEvent.change(screen.getByRole("combobox", { name: "Covariance" }), { target: { value: "robust" } });
     confirmOperationRerun();
 
@@ -771,6 +775,8 @@ describe("WorkbenchRouteContainer", () => {
   it("keeps polling and selects the child run node when context rerun returns focus null before the child is indexed", async () => {
     mountForestAt(sourcePath, [forestResponse("hash_model"), forestResponse("hash_model"), forkedForestResponse()]);
     expect(await findByTestId("detail-drawer")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Specification" }));
 
     fireEvent.change(screen.getByRole("combobox", { name: "Covariance" }), { target: { value: "robust" } });
     confirmOperationRerun();
@@ -817,6 +823,8 @@ describe("WorkbenchRouteContainer", () => {
       },
     });
     expect(await findByTestId("detail-drawer")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Specification" }));
 
     fireEvent.change(screen.getByRole("combobox", { name: "Covariance" }), { target: { value: "robust" } });
     confirmOperationRerun();
@@ -1091,6 +1099,99 @@ describe("WorkbenchRouteContainer", () => {
       expect(api.getRunGraph).not.toHaveBeenCalledWith("/proj", "run_blocked");
     });
 
+    it("states why a run was blocked when the reason is recorded", async () => {
+      vi.spyOn(api, "fetchProjectForest").mockResolvedValue(allLegacyProjectBody());
+      vi.spyOn(api, "fetchRunDetail").mockResolvedValue({
+        run_id: "run_blocked_why", status: "blocked",
+        errors: { issues: [{ severity: "BLOCKER", code: "MIN_MODEL_N", message: "Only 4 rows are complete." }] },
+      } as never);
+      mountHome("run_blocked_why");
+      expect(await findByTestId("blocked-run-notice")).toHaveTextContent("Only 4 rows are complete.");
+    });
+
+    it("shows the original reason for saved blocks with lowercase severity before a graph exists", async () => {
+      vi.spyOn(api, "fetchProjectForest").mockResolvedValue(allLegacyProjectBody());
+      vi.spyOn(api, "fetchRunDetail").mockResolvedValue({
+        run_id: "early_stop", status: "blocked",
+        errors: {issues: [
+          {severity: "warning", code: "W", message: "Warning first."},
+          {severity: "blocker", code: "B", message: "Keep the sampling design and omit imputation."},
+        ]},
+      } as never);
+      mountHome("early_stop");
+      const notice = await findByTestId("blocked-run-notice");
+      expect(notice).toHaveTextContent("Keep the sampling design and omit imputation.");
+      expect(notice).not.toHaveTextContent("Warning first.");
+      expect(within(notice).getByRole("status")).toBeVisible();
+    });
+
+    function runWithoutMap(runId: string, status: string, message?: string) {
+      vi.spyOn(api, "fetchProjectForest").mockResolvedValue(allLegacyProjectBody());
+      vi.spyOn(api, "getRunGraphHeadSet").mockResolvedValue({ legacy: true, schema_version: 3, nodes: {}, edges: {} } as never);
+      vi.spyOn(api, "getRunGraph").mockResolvedValue(legacyGraph(runId));
+      return vi.spyOn(api, "fetchRunDetail").mockResolvedValue({
+        run_id: runId, status, errors: { issues: message ? [{ severity: "BLOCKER", code: "X", message }] : [] },
+      } as never);
+    }
+
+    it.each([
+      ["failed", "Analysis failed", "The outcome is separated by region[west]. Remove it."],
+      ["cancelled", "Analysis stopped", undefined],
+      ["interrupted", "Analysis interrupted", "The app closed."],
+      ["partial", "Analysis finished in part", undefined],
+      ["PERSISTENCE_INCOMPLETE", "Results not fully saved", undefined],
+    ])("a %s run without a map says what happened instead of claiming an old version", async (status, title, message) => {
+      runWithoutMap(`run_${status}`, status, message);
+      mountHome(`run_${status}`);
+      const notice = await findByTestId("run-outcome-notice");
+      expect(notice).toHaveTextContent(title);
+      if (message) expect(notice).toHaveTextContent(message);
+      if (message) expect(document.body).toHaveTextContent(`${title}: `);
+      expectNoTestId("legacy-banner");
+      expect(document.body).not.toHaveTextContent("V1.4");
+    });
+
+    it("keeps the reason of a failed run above its tables", async () => {
+      runWithoutMap("run_failed_tables", "failed", "Not full rank.");
+      mountHome("run_failed_tables", "/?view=table");
+      expect(await findByTestId("run-outcome-notice")).toHaveTextContent("Not full rank.");
+    });
+
+    it("a completed run without a map is the only one described as older than the map", async () => {
+      runWithoutMap("run_old", "completed");
+      mountHome("run_old");
+      expect(await findByTestId("legacy-banner")).toHaveTextContent("Lineage tracking became available with V1.4.0.");
+      expectNoTestId("run-outcome-notice");
+    });
+
+    it("a running analysis gives way to its map once it completes", async () => {
+      const detail = runWithoutMap("run_a", "running");
+      let end: (value: never) => void = () => undefined;
+      vi.spyOn(api, "waitForRunTerminal").mockReturnValue(new Promise((resolve) => { end = resolve; }));
+      mountHome("run_a");
+      expect(await findByTestId("run-outcome-notice")).toHaveTextContent("Analysis running");
+      detail.mockResolvedValue({ run_id: "run_a", status: "completed", errors: { issues: [] } } as never);
+      vi.spyOn(api, "fetchProjectForest").mockResolvedValue(forestResponse());
+      await act(async () => end({} as never));
+      await waitFor(() => expectNoTestId("run-outcome-notice"));
+      expectNoTestId("legacy-banner");
+    });
+
+    it("a running analysis says so, and shows its outcome once it ends", async () => {
+      const detail = runWithoutMap("run_live", "running");
+      let end: (value: never) => void = () => undefined;
+      const wait = vi.spyOn(api, "waitForRunTerminal").mockReturnValue(new Promise((resolve) => { end = resolve; }));
+      mountHome("run_live");
+      expect(await findByTestId("run-outcome-notice")).toHaveTextContent("Analysis running");
+      expect(wait).toHaveBeenCalledTimes(1);
+      detail.mockResolvedValue({
+        run_id: "run_live", status: "failed", errors: { issues: [{ severity: "BLOCKER", code: "X", message: "No finite estimate." }] },
+      } as never);
+      await act(async () => end({} as never));
+      await waitFor(() => expect(getByTestId("run-outcome-notice")).toHaveTextContent("No finite estimate."));
+      expect(getByTestId("run-outcome-notice")).toHaveTextContent("Analysis failed");
+    });
+
     it("all-legacy projects show an honest legacy empty state while keeping the genesis CTA", async () => {
       vi.spyOn(api, "fetchProjectForest").mockResolvedValue(allLegacyProjectBody());
       mountHome();
@@ -1251,6 +1352,7 @@ describe("manual rerun — terminal observation", () => {
     });
     const mounted = renderRunRoute(sourcePath, "run_a", projectHome);
     await flush();
+    fireEvent.click(screen.getByRole("tab", { name: "Specification" }));
     fireEvent.change(screen.getByRole("combobox", {name: "Covariance"}), {target: {value: "robust"}});
     confirmOperationRerun();
     await flush();

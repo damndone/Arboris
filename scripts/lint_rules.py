@@ -557,22 +557,41 @@ def _comment_counts(root: Path) -> dict[str, list[int]]:
     return counts
 
 
-def _comment_baseline_increases(root: Path, baseline: dict[str, int]) -> Iterator[str]:
+def _count_baseline_increases(root: Path, filename: str, baseline: dict[str, int]) -> Iterator[str]:
     if not (root / ".git").exists():
         return
     for commit in subprocess.check_output(
-            ["git", "log", "-2", "--format=%H", "--", _COMMENT_BASELINE], cwd=root, text=True).split():
+            ["git", "log", "-2", "--format=%H", "--", filename], cwd=root, text=True).split():
         previous = json.loads(subprocess.check_output(
-            ["git", "show", f"{commit}:{_COMMENT_BASELINE}"], cwd=root, text=True))
+            ["git", "show", f"{commit}:{filename}"], cwd=root, text=True))
         for path, count in baseline.items():
             if count > previous.get(path, 0):
                 yield path
 
 
+def scientific_files_only_decrease(root: Path) -> Iterator[Violation]:
+    from rust_migration_metrics import backend_files, scientific_imports
+
+    rule = "scientific-files"
+    filename = "scripts/lint_baselines/scientific_files.json"
+    path = root / filename
+    baseline = json.loads(path.read_text()) if path.is_file() else {}
+    limit = baseline.get("scientific_files")
+    if (type(limit) is not int or limit < 0 or len(baseline) != 1
+            or any(_count_baseline_increases(root, filename, baseline))):
+        yield Violation(rule, filename, 1, "restore the scientific file count ceiling; it can only shrink")
+        return
+    actual = sum(1 for _ in scientific_imports(backend_files(root, source_comments.source_files(root))))
+    if actual != limit:
+        fix = ("reuse existing bindings or move computation to native code" if actual > limit
+               else "lower the scientific_files baseline to the new count")
+        yield Violation(rule, filename, 1, f"{actual} scientific backend modules, baseline {limit}; {fix}")
+
+
 def code_has_no_explanatory_comments(root: Path) -> Iterator[Violation]:
     baseline_path = root / _COMMENT_BASELINE
     baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
-    for path in sorted(set(_comment_baseline_increases(root, baseline))):
+    for path in sorted(set(_count_baseline_increases(root, _COMMENT_BASELINE, baseline))):
         yield Violation("no-comments", _COMMENT_BASELINE, 1,
                         f"the comment baseline only shrinks ({path} went up); remove the new comments instead")
     counts = _comment_counts(root)
@@ -1026,7 +1045,7 @@ def protocol_literals_have_one_owner(root: Path) -> Iterator[Violation]:
                             f"message or fixture with {owner[2]} rather than writing its shape by hand")
 
 
-_AGENTS_MD_SHA256 = "e7434507b3e6006dab21af8c5a87bdbf09dff229a9c6c7d7a57a33a903c40756"
+_AGENTS_MD_SHA256 = "2c24e6692102f98c775027abb0d4d6b23cd2240a72388d4cde6b31d66a2b71e6"
 
 
 def agents_md_is_pinned(root: Path) -> Iterator[Violation]:
@@ -1289,6 +1308,8 @@ def project_handoff_paths(root: Path) -> Iterator[Violation]:
 
 
 RULES: tuple[Rule, ...] = (
+    Rule("scientific-files", "2026-12-13: keep Python scientific dependency growth bounded during migration",
+         scientific_files_only_decrease),
     Rule("project-handoff-paths",
          "2026-12-16: a learning handoff depended on one agent's private worktree and check script",
          project_handoff_paths),

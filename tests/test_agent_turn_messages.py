@@ -30,8 +30,11 @@ def test_a_multi_step_proposal_is_summarised_from_its_steps() -> None:
     text = proposal_summary(proposal, "zh")
     assert text.startswith("已生成待确认的提案（operation.multi_step），尚未执行")
     # Sentences from the proposal's own content, not raw JSON.
-    assert "1. Keep rows where age ≥ 25" in text and "2. Estimate OLS model" in text
-    assert "has not run yet" in proposal_summary(proposal, "en")
+    assert "1. 保留满足 age ≥ 25 的行" in text and "2. 估计 OLS 模型" in text
+    assert "Keep rows" not in text and "Estimate" not in text
+    english = proposal_summary(proposal, "en")
+    assert "1. Keep rows where age ≥ 25" in english and "2. Estimate OLS model" in english
+    assert "has not run yet" in english
 
 
 def test_the_budget_message_says_what_was_tried_and_why_it_stopped() -> None:
@@ -64,5 +67,6 @@ def test_text_after_the_step_list_is_its_own_paragraph() -> None:
     proposal = {"operation_id": "operation.multi_step", "changes": {"steps": [{"operation_id": "model.genesis", "spec": {"model_family": "ols"}}]}}
     recheck = recheck_facts({"changed_dependencies": ["user_focus"], "replaces_proposal_id": "p_old"})
     paragraphs = proposal_summary(proposal, "zh", recheck).split("\n\n")
-    assert paragraphs[0].endswith("1. Estimate OLS model")
+    assert paragraphs[0].endswith("1. 估计 OLS 模型")
+    assert proposal_summary(proposal, "en", recheck).split("\n\n")[0].endswith("1. Estimate OLS model")
     assert paragraphs[1].startswith("已按原方案") and paragraphs[2].startswith("请在提案卡片")

@@ -15,6 +15,9 @@ from scipy.special import gammaln
 from scipy.stats import chi2, norm
 from statsmodels.genmod import families
 
+from ..checks.fit_checks import refuse_separated_binary, refuse_separated_counts, refuse_separated_model
+from ..column_types import LOSSY, version_in_force
+from .fit_support import column_scales, far_from_one, fit_at_optimum, short_of_the_optimum
 from .normalize import normalize_statsmodels_result
 
 GLM_TOLERANCE = 1e-12
@@ -85,17 +88,27 @@ def _validate_glm_result(fitted):
     _require_finite(fitted.cov_params(), "GLM_RESULT_NONFINITE", "Covariance matrix")
 
 
-def _glm_fitted(frame, formula, family, *, response_error_code="GLM_RESPONSE_INVALID"):
+def _glm_fitted(frame, formula, family, *, response_error_code="GLM_RESPONSE_INVALID", observed=False):
     _validate_glm_response(frame, formula, family, response_error_code)
     model = smf.glm(formula=formula, data=frame, family=family)
+    binary = isinstance(family, families.Binomial)
+    refuse_separated_model("The binomial GLM" if binary else "The count model", model,
+                           refuse_separated_binary if binary else refuse_separated_counts)
+    return fit_at_optimum(model, lambda each: _solved_glm(each, observed=observed))
+
+
+def _solved_glm(model, *, observed):
     fitted = model.fit(maxiter=1000, tol=GLM_TOLERANCE, tol_criterion="params")
     if not fitted.converged:
         raise ValueError("GLM_NOT_CONVERGED: IRLS failed to converge.")
+    return with_final_information(fitted, observed=observed)
+
+
+def with_final_information(fitted, *, observed):
+    """Evaluate inference at the reported parameters instead of the previous IRLS step."""
     _validate_glm_result(fitted)
-    # IRLS stores the information from its previous step; evaluate at the final
-    # optimum so fitted covariance and exported inference use the same point.
     fitted._results.normalized_cov_params = _information_covariance(
-        -model.hessian(fitted.params, observed=False), "GLM_RESULT_NONFINITE")
+        -fitted.model.hessian(fitted.params, observed=observed), "GLM_RESULT_NONFINITE")
     fitted._results._cache.clear()
     _validate_glm_result(fitted)
     return fitted
@@ -286,6 +299,42 @@ class _RegressionProjection:
         return self.fitted.conf_int().iloc[:-1]
 
 
+def _conditioned_retry(model, dispersion, callback):
+    """Retry on a better-conditioned basis and restore the original score and information scale."""
+    x = model.exog
+    scale = x.std(axis=0)
+    varying = scale > 0
+    scale[~varying] = 1.
+    intercept = model.data.const_idx
+    center = np.zeros_like(scale)
+    if intercept is not None:
+        center[varying] = x[:, varying].mean(axis=0)
+    severity = np.where(varying, np.maximum(scale, (1 + np.abs(center)) / scale), 0.)
+    column = model.exog_names[int(severity.argmax())]
+    message = f"NB_NOT_CONVERGED: check column {column!r}, center or rescale continuous predictors and check rank."
+    try:
+        model.exog = (x - center) / scale
+        fit = model.fit(method="bfgs", gtol=ML_TOLERANCE, maxiter=1000, disp=False, callback=callback)
+        if not fit.mle_retvals["converged"]:
+            raise ValueError(message)
+        if fit.params.iloc[-1] < .001:
+            _install_stable_likelihood(model, dispersion)
+        fit = model.fit(start_params=np.array(fit.params), method="newton", tol=GLM_TOLERANCE,
+                        maxiter=100, disp=False, callback=callback)
+        if not fit.mle_retvals["converged"] or not np.isfinite(fit.params).all():
+            raise ValueError(message)
+        beta = fit._results.params[:-1]
+        beta /= scale
+        if intercept is not None:
+            beta[intercept] -= center @ beta / x[0, intercept]
+        fit._results._cache.clear()
+        return fit
+    except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
+        raise ValueError(message) from exc
+    finally:
+        model.exog = x
+
+
 def fit_negative_binomial(frame, formula: str, model_id: str, *, dispersion="mean", alpha=None, y_column=None):
     if y_column is not None and alpha is None:
         _validate_counts(np.asarray(frame[y_column].dropna()))
@@ -296,16 +345,13 @@ def fit_negative_binomial(frame, formula: str, model_id: str, *, dispersion="mea
         if dispersion != "mean":
             raise ValueError("NB_FIXED_DISPERSION_UNSUPPORTED: fixed alpha currently requires NB2 dispersion='mean'.")
         fitted = _glm_fitted(frame, formula, families.NegativeBinomial(alpha=alpha),
-                             response_error_code="NB_COUNTS_INVALID")
-        fitted._results.normalized_cov_params = _information_covariance(
-            -fitted.model.hessian(fitted.params, observed=True), "GLM_RESULT_NONFINITE")
-        fitted._results._cache.clear()
-        _validate_glm_result(fitted)
+                             response_error_code="NB_COUNTS_INVALID", observed=True)
         result = normalize_statsmodels_result(fitted, model_id)
         result.update(_metadata(dispersion=dispersion, estimated=False, fixed=alpha, ancillary=[],
                                 test=None, information="observed", convergence=_glm_convergence(fitted)))
     else:
         model = smf.negativebinomial(formula=formula, data=frame, loglike_method="nb2" if dispersion == "mean" else "nb1")
+        refuse_separated_model("The negative binomial model", model, refuse_separated_counts)
         iterations = 0
 
         def record_iteration(params):
@@ -321,8 +367,10 @@ def fit_negative_binomial(frame, formula: str, model_id: str, *, dispersion="mea
         endog = model.endog
         _validate_counts(endog)
         retvals = fitted.mle_retvals
-        if not retvals["converged"]:
-            raise ValueError("NB_NOT_CONVERGED: joint ML failed to converge.")
+        if not retvals["converged"] or (
+                version_in_force() != LOSSY and far_from_one(column_scales(model.exog))
+                and short_of_the_optimum(fitted, within=1e-6)):
+            fitted = _conditioned_retry(model, dispersion, record_iteration)
         params = np.asarray(fitted.params)
         _require_finite(params, "NB_INFERENCE_UNCERTIFIED", "Joint parameters")
         _require_finite(fitted.llf, "NB_INFERENCE_UNCERTIFIED", "Log likelihood")
@@ -340,7 +388,7 @@ def fit_negative_binomial(frame, formula: str, model_id: str, *, dispersion="mea
         fitted._results.normalized_cov_params = _information_covariance(
             -model.hessian(params), "NB_INFERENCE_UNCERTIFIED")
         fitted._results._cache.clear()
-        result = normalize_statsmodels_result(_RegressionProjection(fitted), model_id)
+        result = normalize_statsmodels_result(_RegressionProjection(fitted), model_id, coefficient_scale="log_count")
         a = float(fitted.params.iloc[-1])
         se = float(fitted.bse.iloc[-1])
         loga = float(np.log(a))

@@ -52,7 +52,7 @@ export const DEFAULT_REPORT_INSTRUCTION =
   "Write an evidence-grounded report about the current analysis.";
 
 export const REPORT_PROMPT_PLACEHOLDER =
-  "Tell the agent what you want to explore or change…";
+  "What should the report explain?";
 
 // The server owns a 300-second whole-request deadline. The client watchdog is
 // deliberately later so the typed server error wins unless the network or
@@ -70,6 +70,8 @@ export async function generateReport(input: {
   capabilityManifest?: ReportCapabilityManifestEntry[];
   excludedFactIds?: string[];
   clientTimeoutMs?: number;
+  /** Lets the user stop waiting for the draft. */
+  signal?: AbortSignal;
   /** The project whose data-sharing policy governs the send. */
   projectRoot?: string | null;
 }): Promise<ReportResponse> {
@@ -82,6 +84,8 @@ export async function generateReport(input: {
   }
   const controller = new AbortController();
   const timeout = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const stop = () => controller.abort();
+  input.signal?.addEventListener("abort", stop);
   let response: Response;
   try {
     response = await fetch(apiUrl("/llm/chat"), {
@@ -112,6 +116,9 @@ export async function generateReport(input: {
       }),
     });
   } catch (error) {
+    if (input.signal?.aborted) {
+      throw new ReportGenerationError("LLM_REPORT_STOPPED", "Report generation stopped.");
+    }
     if (controller.signal.aborted) {
       throw new ReportGenerationError(
         "LLM_REPORT_CLIENT_TIMEOUT",
@@ -122,6 +129,7 @@ export async function generateReport(input: {
     throw error;
   } finally {
     globalThis.clearTimeout(timeout);
+    input.signal?.removeEventListener("abort", stop);
   }
   if (!response.ok) {
     throw await extractErrorMessage(response);

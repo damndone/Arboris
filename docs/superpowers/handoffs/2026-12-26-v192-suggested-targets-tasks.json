@@ -1,0 +1,97 @@
+{
+ "handoff_id": "2026-12-26-v192-suggested-targets",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "base_commit": "e472ea031310261c70c79c8d2326cc5c910113c9",
+ "readme": "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+ "rules": [
+  "Live round live-targeted-e472ea031-20261226, second pass of C2: the delivery check offered a refit on the run a plan step had just produced, to be sent exactly as given, and the change guard refused it because another run was selected.",
+  "The guard and every approval requirement stay as they are. The offer changes, not the check that refuses it.",
+  "Two datasets are the same only when the content digests both runs registered are equal. A run that is not known to hold the data is never put in place of the fitted one.",
+  "No rule names a question, dataset, column, model or number. The Agent protocol text stays as it is. No tolerance, threshold, golden value or grading rule changes, and no existing test changes."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-outputs-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-notices-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-replaced-documents-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-steps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-comparisons-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-sentence-owners-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-restated-percentages-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-delivery-note-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-model-labels-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-prepared-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-share-differences-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-recorded-work-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md",
+  "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+ ],
+ "tasks": [
+  {
+   "id": "Y08",
+   "priority": "P1",
+   "title": "Offer a refit where the conversation may run it",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+   ],
+   "goal": "A refit the delivery check offers names the selected run when that run holds the same data, so it can be proposed as given. When it does not, the offer says that the person must select or name the fitted run first.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_suggested_targets.py tests/test_agent_completion_sensitivity.py tests/test_v192_main_session_active_chain.py tests/test_research_target_identity.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y08": {
+   "status": "done",
+   "commits": [
+    "f508faa8b7e89043f902930b1d0dba6dd1532f17"
+   ],
+   "notes": "Found live at C2 of round e472ea031, second pass. On a copy of that project the offered refit was refused before and gives a confirmation card now. A first version compared node hashes, passed its unit tests and failed on that copy, so the comparison uses the registered file content. Not asked live again. Full suites: backend 20,327 passed, frontend 2,748 passed, replay unchanged."
+  }
+ }
+}

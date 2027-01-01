@@ -24,6 +24,8 @@ _STORE_VERSION = 1
 _DEFAULT_CONFIG_DIR = Path(".config") / "econometrics-workbench"
 _DEFAULT_CONFIG_FILENAME = "llm-providers.json"
 DataLocation = Literal["local", "remote"]
+ApiFormat = Literal["openai-chat-completions", "anthropic-messages"]
+DEFAULT_API_FORMAT: ApiFormat = "openai-chat-completions"
 
 
 def parse_data_location(value: Any) -> DataLocation:
@@ -61,6 +63,17 @@ def takes_reasoning_effort(request_model: str) -> bool:
     return name.startswith(("deepseek-v4", "deepseek-flash"))
 
 
+_AUTOMATIC_CHOICE_MODELS = frozenset({
+    "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2",
+    "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6",
+})
+
+
+def default_named_choice(request_model: str) -> bool:
+    name = request_model.casefold().rsplit("/", 1)[-1].replace(".", "-")
+    return not takes_reasoning_effort(request_model) and name not in _AUTOMATIC_CHOICE_MODELS
+
+
 def default_efforts(request_model: str) -> tuple[ReasoningEffort, ...]:
     return DEEPSEEK_V4_EFFORTS if takes_reasoning_effort(request_model) else ()
 
@@ -81,6 +94,7 @@ class ModelRecord:
     reasoning_effort: ReasoningEffort | None = None
     # The person's cap below the model's window: when the conversation is compacted.
     context_limit_tokens: int | None = None
+    supports_named_tool_choice: bool | None = None
 
     @property
     def supports_reasoning_effort(self) -> bool:
@@ -103,6 +117,8 @@ class ModelRecord:
             "reasoning_efforts": list(self.reasoning_efforts),
             "reasoning_effort": self.reasoning_effort,
             "context_limit_tokens": self.context_limit_tokens,
+            **({"supports_named_tool_choice": self.supports_named_tool_choice}
+               if self.supports_named_tool_choice is not None else {}),
         }
 
 
@@ -119,8 +135,11 @@ class ProviderRecord:
     icon: str = ""
     notes: str = ""
     data_location: DataLocation = "remote"
+    api_format: ApiFormat = DEFAULT_API_FORMAT
 
     def __post_init__(self) -> None:
+        if self.api_format not in (DEFAULT_API_FORMAT, "anthropic-messages"):
+            raise ValueError("Unsupported provider api_format")
         object.__setattr__(self, "models", list(self.models))
 
     def to_dict(self) -> dict[str, Any]:
@@ -132,6 +151,7 @@ class ProviderRecord:
             "website_url": self.website_url,
             "base_url": self.base_url,
             "data_location": self.data_location,
+            "api_format": self.api_format,
             "model": self.model,
             "api_key": self.api_key,
             "timeout_s": self.timeout_s,
@@ -305,6 +325,7 @@ def provider_public_dict(provider: ProviderRecord) -> dict[str, Any]:
         "website_url": provider.website_url,
         "base_url": provider.base_url,
         "data_location": provider.data_location,
+        "api_format": provider.api_format,
         "model": provider.model,
         "timeout_s": provider.timeout_s,
         "models": [model.to_dict() for model in provider.models],
@@ -355,6 +376,7 @@ def _provider_from_dict(raw: Any) -> ProviderRecord:
         website_url=_optional_string(raw, "website_url"),
         base_url=_required_string(raw, "base_url"),
         data_location=parse_data_location(raw.get("data_location", "remote")),
+        api_format=raw.get("api_format", DEFAULT_API_FORMAT),
         model=_required_string(raw, "model"),
         api_key=_optional_string(raw, "api_key"),
         timeout_s=_timeout_value(raw.get("timeout_s", DEFAULT_TIMEOUT_S)),
@@ -381,6 +403,9 @@ def model_from_dict(raw: Any) -> ModelRecord:
     if not isinstance(supports_vision, bool):
         raise ValueError("supports_vision must be a boolean")
     request_model = _required_nonblank_string(raw, "request_model")
+    named = raw.get("supports_named_tool_choice")
+    if named is not None and type(named) is not bool:
+        raise ValueError("supports_named_tool_choice must be a boolean or null")
     efforts = raw.get("reasoning_efforts")
     if efforts is None:
         # Before v1.9.1 records carried no efforts; a short-lived boolean said whether any.
@@ -405,6 +430,7 @@ def model_from_dict(raw: Any) -> ModelRecord:
         reasoning_efforts=efforts,
         reasoning_effort=reasoning_effort,
         context_limit_tokens=context_limit_tokens,
+        supports_named_tool_choice=named,
     )
 
 

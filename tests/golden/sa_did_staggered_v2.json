@@ -1,0 +1,74 @@
+{
+  "artifacts": {
+    "analysis_router": [
+      "data_profile"
+    ],
+    "boxplots": [],
+    "cleaned_dataset": [
+      "raw_data.csv"
+    ],
+    "cleaning_actions": [
+      "raw_data.csv"
+    ],
+    "coef_plot": [],
+    "correlation_heatmap": [],
+    "data_profile": [
+      "cleaned_dataset"
+    ],
+    "diagnostic_summary": [],
+    "event_study": [],
+    "histograms": [],
+    "inference_kernel_sa_did_1": [
+      "sa_did_1"
+    ],
+    "kde_plots": [],
+    "raw_data.csv": [],
+    "report_html": [],
+    "sa_did": [
+      "cleaned_dataset"
+    ],
+    "sa_did_1": [
+      "cleaned_dataset"
+    ],
+    "scatter_plots": [],
+    "statistical_tests_anova": [
+      "cleaned_dataset"
+    ],
+    "statistical_tests_chi_square": [
+      "cleaned_dataset"
+    ],
+    "statistical_tests_correlations": [
+      "cleaned_dataset"
+    ],
+    "statistical_tests_fisher_exact": [
+      "cleaned_dataset"
+    ],
+    "statistical_tests_nonparametric": [
+      "cleaned_dataset"
+    ],
+    "statistical_tests_rank_correlations": [
+      "cleaned_dataset"
+    ],
+    "statistical_tests_t_tests": [
+      "cleaned_dataset"
+    ],
+    "time_trend": []
+  },
+  "error_codes": [
+    "DID_DYNAMIC_THIN_SUPPORT",
+    "DID_ESTIMATOR_WARNING",
+    "VARIABLE_DROPPED"
+  ],
+  "models": {
+    "sa_did_1": {
+      "coef_keys": [
+        "ATT"
+      ],
+      "coef_rounded": {
+        "ATT": 1.985643
+      },
+      "model_type": "sa_did"
+    }
+  },
+  "status": "completed"
+}

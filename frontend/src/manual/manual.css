@@ -82,6 +82,10 @@
   font-weight: 400;
 }
 
+.manual-panel select {
+  padding-right: 28px;
+}
+
 .manual-panel textarea {
   height: auto;
   min-height: 90px;
@@ -243,8 +247,23 @@
   background: transparent;
 }
 
-.manual-panel .manual-chips__box input:focus-visible {
+.manual-chips__box .choice-input {
+  display: flex;
+  flex: 1;
+  min-width: 140px;
+}
+
+.manual-panel .manual-chips__box .choice-input > .choice-input__field {
+  padding-right: 28px;
+}
+
+.manual-chips__box .choice-input__toggle {
+  width: 24px;
+}
+
+.manual-panel .manual-chips__box input:not([type="checkbox"]):focus-visible {
   outline: none;
+  box-shadow: none;
 }
 
 .manual-chips__columns {
@@ -285,8 +304,14 @@
 }
 
 .manual-facts label {
-  display: block;
-  padding: 6px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 var(--space-2);
+  align-items: baseline;
+  padding: 5px 0;
+  border-top: var(--hairline) solid var(--separator-faint);
+  color: var(--label);
+  font-weight: 400;
 }
 
 .manual-reading {
@@ -329,6 +354,29 @@
 }
 
 /* Manual report (user review 3): a document with a quiet toolbar. */
+.manual-panel.mr {
+  padding-bottom: 88px;
+  background: var(--bg-elev);
+}
+
+.mr-saved .report-source-editor {
+  margin: 0;
+}
+
+.mr .report-sources label {
+  flex-wrap: nowrap;
+  font-weight: 400;
+}
+
+.mr .report-sources fieldset {
+  margin: 0;
+  padding: 0;
+}
+
+.mr .mr-seg {
+  background: var(--bg-pressed);
+}
+
 .mr .mr-doc {
   min-width: 0;
   display: flex;
@@ -451,7 +499,8 @@
 }
 
 /* Preview: the report on a page. */
-.mr-paper {
+.manual-panel .mr-paper {
+  margin: 0;
   padding: var(--space-6) var(--space-8);
   border: var(--hairline) solid var(--border);
   border-radius: var(--radius-lg);
@@ -503,8 +552,6 @@
 
 .manual-value {
   font-variant-numeric: tabular-nums;
-  border-bottom: 1px dotted var(--label-tertiary);
-  cursor: help;
 }
 
 .report-evidence { position: relative; display: inline; }
@@ -529,21 +576,14 @@
   cursor: help;
 }
 
-.mr-editor textarea {
+.manual-panel .mr-editor textarea {
+  min-height: 60vh;
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-lg);
+  resize: vertical;
   font-family: var(--font-mono);
   font-size: var(--text-small);
   line-height: 1.6;
-}
-
-.mr-hint {
-  margin: 0;
-  color: var(--label-secondary);
-  font-size: var(--text-small);
-}
-
-.mr-hint code {
-  font-family: var(--font-mono);
-  font-size: var(--text-caption);
 }
 
 .mr-limits {
@@ -602,6 +642,26 @@
 
 .report-table-scroll {
   overflow-x: auto;
+}
+
+.mr-paper .report-table-scroll {
+  margin-inline: calc(-1 * var(--space-6));
+}
+
+.report-table-scroll table {
+  font-family: var(--font-sans);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.report-table-scroll :is(th, td) {
+  white-space: nowrap;
+}
+
+.report-table-scroll thead th {
+  background: var(--table-head-fill);
+  color: var(--table-head-label);
+  font-weight: 600;
 }
 
 .research-goal, .research-methods {

@@ -83,4 +83,4 @@ def test_every_name_a_saved_draft_can_carry_is_in_the_response_type():
     from workbench.http.responses.agent import AgentMessage
 
     named = set(get_args(get_type_hints(AgentMessage, include_extras=True)["withdrawn_by"].__args__[0]))
-    assert named == {*ANSWER_CHECKS, "number_check"}
+    assert named == {*ANSWER_CHECKS, "number_check", "plan_check", "delivery_check", "review"}

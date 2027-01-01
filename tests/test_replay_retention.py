@@ -241,3 +241,81 @@ def test_unsafe_prior_metadata_does_not_block_same_round_sharing(tmp_path):
     assert len({compact.apfs_clone_info(p)[0] for p in copies}) == 1
     assert compact.clone_metadata(upload) is None
     assert all(compact.clone_metadata(p) is not None for p in copies)
+
+
+def _panel(root, when):
+    rows = []
+    for name in retention.QR_CERTIFIED:
+        folder, _ = make_inputs(root, name)
+        record = folder / "tasks" / f"{name}.r1" / "record.json"
+        record.write_text(json.dumps(dict(task_id=name, source="qrdata", suite="external",
+                                          status="ran", replay_of="prior", replay={})))
+        rows.append(dict(task=name, status="ran"))
+    report = root / "replay_report.json"
+    report.write_text(json.dumps(dict(tasks=rows)))
+    stamp = report.stat().st_mtime + when
+    os.utime(report, (stamp, stamp))
+    return report
+
+
+def test_rotate_preserves_registry_baseline_and_recent_then_restores(tmp_path):
+    import archive_store
+    from agent_eval.round_registry import has_result
+
+    local = tmp_path / "local"
+    reports = [_panel(local / "agent-eval" / str(i), i) for i in range(5)]
+    pinned = reports[2].parent
+    (pinned / "KEEP").touch()
+    old = reports[1].parent
+    payload = old / "qrdata40"
+    before = {p.relative_to(payload): compact.digest(p) for p in payload.rglob("*") if p.is_file()}
+    assert retention.rotate(local) == {"candidates": 1}
+    assert retention.rotate(local, apply=True)["archived"] == 1
+    assert all((p.parent / "qrdata40").is_dir() == (p.parent != old) and p.is_file() for p in reports)
+    assert not retention.rotate(local, apply=True)
+    assert has_result(tmp_path, {"out": str(payload / "ask" / retention.QR_CERTIFIED[0])})
+    sha = json.loads((old / "replay-archive.json").read_bytes())["sha256"]
+    target = tmp_path / "restored"
+    archive_store.restore(sha, target, local)
+    assert before == {p.relative_to(target): compact.digest(p) for p in target.rglob("*") if p.is_file()}
+
+
+def test_changed_failed_partial_and_live_inputs_stay_hot(tmp_path):
+    root = tmp_path / "agent-eval" / "closed"
+    report = _panel(root, 1)
+    tasks = retention._closed_panel(report, tmp_path)
+    assert tasks
+    data = json.loads(report.read_bytes())
+    for extra in (dict(tasks_failed=["interrupted"]), dict(transport_failures=["failed"]), dict(tasks=data["tasks"][:-1])):
+        report.write_text(json.dumps({**data, **extra}))
+        assert not retention._closed_panel(report, tmp_path)
+    report.write_text(json.dumps(data))
+    provider = root / "qrdata40" / "ask" / retention.QR_CERTIFIED[0] / "provider_tape.jsonl"
+    provider.write_bytes(b"unique")
+    assert retention._archive(report, tmp_path, tasks) is None
+    assert provider.read_bytes() == b"unique"
+    provider.unlink()
+    provider.symlink_to(report)
+    assert retention._archive(report, tmp_path, tasks) is None
+    assert provider.is_symlink()
+    assert not (root / "replay-archive.json").exists()
+
+
+def test_focused_dev_replay_requires_unchanged_result(tmp_path):
+    name = retention.DEV18[0]
+    root = tmp_path / "agent-eval" / "dev"
+    make_inputs(root, name)
+    report = root / "replay_report.json"
+    data = dict(tasks=[dict(task=name, status="ran")])
+    for changed in (0, 1):
+        report.write_text(json.dumps(dict(data, tasks_diverged=changed)))
+        assert bool(retention._closed_panel(report, tmp_path)) == (not changed)
+
+
+def test_partially_written_report_does_not_block_other_rounds(tmp_path):
+    root = tmp_path / "agent-eval" / "active"
+    root.mkdir(parents=True)
+    report = root / "replay_report.json"
+    report.write_text('{"tasks":')
+    assert retention.rotate(tmp_path, apply=True) == {"unreadable_kept": 1}
+    assert report.read_text() == '{"tasks":'

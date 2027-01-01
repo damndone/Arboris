@@ -18,12 +18,18 @@ from collections.abc import Iterable
 import numpy as np
 import pandas as pd
 
+from ..contracts.model.result_versions import fit_policy
 from ..data_v2 import stable_groups, sylvester_weights
 from .design import SurveyDesign
 from .errors import SurveyEngineError
 
 
 ReplicateColumns = tuple[Iterable[np.ndarray], list[float]]
+
+BOOTSTRAP_REPLICATES = 2000
+"""A bootstrap standard error has a random error of its own, about 1.7% with 2,000 replicates and 3.5% with 500."""
+BOOTSTRAP_SEED = 20260805
+"""Fixed so that a rerun gives the same numbers. The result records it."""
 
 
 def build_replicates(
@@ -77,6 +83,9 @@ def _provided(design: SurveyDesign) -> tuple[np.ndarray, list[float]]:
         raise SurveyEngineError(
             "SURVEY_REPLICATE_WEIGHTS_MISSING", f"missing columns: {', '.join(missing)}"
         )
+    if fit_policy() >= 2:
+        for name in columns:
+            design.check_weights(name, replicate=True)
     weights = design.frame[columns].to_numpy(dtype=float)
     # Published replicate weights are combined weights (the sampling weight is
     # already folded in), which is the NHANES/CPS convention.
@@ -173,20 +182,42 @@ def _brr(design: SurveyDesign) -> ReplicateColumns:
     return columns(), [1.0 / order] * order
 
 
-def _bootstrap(design: SurveyDesign, replicates: int = 500, seed: int = 20260805) -> ReplicateColumns:
-    """Rao-Wu rescaling bootstrap: resample PSUs within strata with replacement."""
+def _bootstrap(design: SurveyDesign) -> ReplicateColumns:
+    """Draw n_h - 1 of the n_h PSUs of each stratum with replacement (Rao and Wu 1988; R's subbootstrap).
+
+    A PSU drawn r times carries r * n_h / (n_h - 1) times its weight, so none is negative and the weights keep their
+    expected value. Named PSUs are drawn in the order of their names, so the order of the rows does not matter.
+    """
+    design.refuse_missing_values()
     groups = _psu_index(design)
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(BOOTSTRAP_SEED)
     base = design.weights
+    names = design.frame[design.psu].to_numpy() if design.psu is not None else None
+    if fit_policy() < 7:
+        names = design._psu_key.to_numpy()
+
+    def order(rows):
+        value = names[rows[0]]
+        return str(value), type(value).__name__
+
+    strata = []
+    for stratum in sorted(groups):
+        _, units = groups[stratum]
+        if len(units) < 2:
+            raise SurveyEngineError(
+                "SURVEY_LONELY_PSU",
+                f"stratum {stratum!r} has a single PSU; the bootstrap needs at least two",
+                strata=[stratum],
+            )
+        strata.append(units if isinstance(units, np.ndarray) else sorted(units, key=order))
 
     def columns():
-        for _ in range(replicates):
+        for _ in range(BOOTSTRAP_REPLICATES):
             w = np.zeros_like(base)
-            for _, units in groups.values():
+            for units in strata:
                 n_h = len(units)
-                drawn = rng.choice(n_h, size=n_h - 1, replace=True)
-                counts = np.bincount(drawn, minlength=n_h)
-                factor = 1.0 + np.sqrt(n_h / (n_h - 1)) * (counts * n_h / (n_h - 1) - 1.0)
+                counts = np.bincount(rng.integers(n_h, size=n_h - 1), minlength=n_h)
+                factor = counts * (n_h / (n_h - 1))
                 if isinstance(units, np.ndarray):
                     w[units] = base[units] * factor
                 else:
@@ -194,4 +225,4 @@ def _bootstrap(design: SurveyDesign, replicates: int = 500, seed: int = 20260805
                         w[rows] = base[rows] * f
             yield w
 
-    return columns(), [1.0 / replicates] * replicates
+    return columns(), [1.0 / BOOTSTRAP_REPLICATES] * BOOTSTRAP_REPLICATES

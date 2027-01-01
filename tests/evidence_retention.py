@@ -11,6 +11,9 @@ keeps its ``KEEP`` newest runs. A run is never removed when it is marked:
 * its stamp names another process that is still running -- a concurrent
   session (one shard of a sharded suite) is still writing into it.
 
+``WORKBENCH_TEST_EVIDENCE_BATCH`` puts new evidence in separate categories
+under the same root, with the same retention rules, without touching earlier batches.
+
 Only directories whose names are run stamps, directly inside a category of
 ``local/test-evidence``, are ever removed; symlinks, other names and anything
 outside that root are left alone. This is the one bounded exception to the
@@ -59,22 +62,33 @@ def _current_test() -> str | None:
 
 
 class EvidenceStore:
-    def __init__(self, root: Path, *, stamp: str | None = None) -> None:
+    def __init__(self, root: Path, *, stamp: str | None = None, batch: str = "") -> None:
+        if batch and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", batch):
+            raise ValueError(f"invalid evidence batch {batch!r}")
         self.root = Path(root)
         self.stamp = stamp or _stamp()
+        self.batch = batch
+        target = os.environ.get("WORKBENCH_PRESERVE_EVIDENCE_ROOT")
+        self.preserve = bool(target) and self.root.resolve() == Path(target) / "test-evidence"
         self._writers: dict[str, set[str]] = {}
+
+    def _directory(self, category: str) -> Path:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", category):
+            raise ValueError(f"invalid evidence category {category!r}")
+        return self.root / (f"{category}.{self.batch}" if self.batch else category)
 
     def run_dir(self, category: str) -> Path:
         """This session's evidence directory for a category, created on first use."""
 
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", category):
-            raise ValueError(f"invalid evidence category {category!r}")
-        path = self.root / category / self.stamp
+        path = self._directory(category) / self.stamp
+        if path.parent.is_symlink() or path.is_symlink():
+            raise ValueError("Use the checkout's own evidence directories")
         if not path.is_dir():
             path.mkdir(parents=True, mode=0o700, exist_ok=True)
             path.chmod(0o700)
-            if os.environ.get("WORKBENCH_KEEP_EVIDENCE") == "1":
-                (path / ".keep").write_text("WORKBENCH_KEEP_EVIDENCE=1\n")
+            if self.preserve or os.environ.get("WORKBENCH_KEEP_EVIDENCE") == "1":
+                (path / ".keep").write_text("WORKBENCH_PRESERVE_EVIDENCE_ROOT\n" if self.preserve
+                                            else "WORKBENCH_KEEP_EVIDENCE=1\n")
         test = _current_test()
         writers = self._writers.setdefault(category, set())
         if test:
@@ -82,7 +96,7 @@ class EvidenceStore:
         return path
 
     def mark_failed(self, category: str, test: str) -> None:
-        path = self.root / category / self.stamp
+        path = self._directory(category) / self.stamp
         if path.is_dir():
             with (path / ".failed").open("a", encoding="utf-8") as handle:
                 handle.write(test + "\n")
@@ -95,9 +109,11 @@ class EvidenceStore:
                 self.mark_failed(category, test)
 
     def prune(self, keep: int = KEEP) -> list[Path]:
+        if self.preserve:
+            return []
         removed: list[Path] = []
         for category in sorted(self._writers):
-            directory = self.root / category
+            directory = self._directory(category)
             if directory.is_symlink() or not directory.is_dir():
                 continue
             runs = sorted(
@@ -115,7 +131,7 @@ class EvidenceStore:
         return removed
 
 
-STORE = EvidenceStore(REPO / "local" / "test-evidence")
+STORE = EvidenceStore(REPO / "local" / "test-evidence", batch=os.environ.get("WORKBENCH_TEST_EVIDENCE_BATCH", ""))
 
 
 def run_dir(category: str) -> Path:

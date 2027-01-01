@@ -203,6 +203,13 @@ def remaining_operations(step: PlanStep, covered: tuple[str, ...] | None = None)
     return needed - Counter(step.completed_operation_ids if covered is None else covered)
 
 
+def _carrying_workflow(outstanding: Counter, received: Counter) -> Counter:
+    """The workflow around a step's operations has no receipt of its own; it ran once all of them have one."""
+    from ..contracts.workflow.contracts import WORKFLOW_OPERATION_ID
+
+    return outstanding if received and outstanding.keys() == {WORKFLOW_OPERATION_ID} else Counter()
+
+
 def _verified_done(step: PlanStep) -> bool:
     return step.status == "done" and not remaining_operations(step)
 
@@ -251,6 +258,29 @@ def _ready_step_index(plan: Plan, operation_ids: list[str], proposal_ref: PlanPr
 next_unprepared_operations = Plan.next_unprepared_operations
 
 
+def _mismatch_reason(plan, ref, operations):
+    done = verified_step_ids(plan.steps)
+    for step in plan.steps:
+        bound = step.proposal_ref
+        if bound and ref and bound.proposal_id == ref.proposal_id:
+            if bound.revision != ref.revision:
+                return f"Step {step.step_id} requires proposal revision {bound.revision}."
+            if bound.fingerprint != ref.fingerprint:
+                return f"The proposal fingerprint differs from step {step.step_id}."
+            if not step.matches_bound_operations(operations):
+                return f"The operation list differs from step {step.step_id}."
+            if step.status not in OPEN_STATES | {"running"}:
+                return f"Step {step.step_id} is already {step.status}."
+        elif not step.matches_bound_operations(operations) or step.status not in OPEN_STATES:
+            continue
+        missing = set(step.depends_on) - done
+        if missing:
+            return f"Step {step.step_id} requires successful receipts for {', '.join(sorted(missing))}."
+        if bound and ref and bound.proposal_id != ref.proposal_id:
+            return f"Step {step.step_id} is bound to a different proposal."
+    return None
+
+
 def scope_for(plan: Plan | None, operation_ids: list[str], *, executed_steps: int = 0,
               proposal_ref: PlanProposalRef | None = None, bound_preflight_ready: bool = False) -> dict[str, Any]:
     """What the permission engine needs to know about a request and the approved plan."""
@@ -262,8 +292,10 @@ def scope_for(plan: Plan | None, operation_ids: list[str], *, executed_steps: in
             for step in plan.steps if step.status == "done" and not _verified_done(step)]
     in_plan = plan.status == "approved" and _ready_step_index(plan, operation_ids, proposal_ref,
                                                               bound_preflight_ready=bound_preflight_ready) is not None
+    reason = None if in_plan or plan.status != "approved" else _mismatch_reason(plan, proposal_ref, operation_ids)
     max_steps = int(plan.budget.get("steps") or 0)
     return {"in_plan": in_plan, "allowed_classes": list(plan.allowed_classes),
+            **({"mismatch_reason": reason} if reason else {}),
             "within_budget": not max_steps or executed_steps < max_steps,
             "plan_id": plan.plan_id, "plan_version": plan.version,
             **({"plan_recovery": {"code": "PLAN_EXECUTION_COVERAGE_UNVERIFIED", "steps": gaps,
@@ -292,6 +324,7 @@ def _with_receipt(step: PlanStep, operation_ids: list[str], status: str) -> Plan
         return step
     remaining = remaining_operations(step)
     received = remaining & Counter(operation_ids)
+    received += _carrying_workflow(remaining - received, received)
     covered = tuple(sorted((*step.completed_operation_ids, *received.elements())))
     return replace(step, completed_operation_ids=covered,
                    status="done" if received == remaining else step.status)
@@ -312,6 +345,27 @@ def _finished(steps) -> bool:
     return all(step.status == "skipped" or step.step_id in done for step in steps)
 
 
+def _work_ended(plan):
+    """In Ask mode each step may be confirmed on its own, so a plan can be finished without a plan approval."""
+    return plan.status == "completed" or (plan.status in {"draft", "approved"} and _finished(plan.steps)
+                                          and any(step.status == "done" for step in plan.steps))
+
+
+def awaits_approval(plan):
+    """A plan with work left that the person has not approved as it stands."""
+    return plan.status in {"draft", "needs_approval"} and plan.approved_version != plan.version and not _work_ended(plan)
+
+
+def finished_at(history, plan):
+    """When the work of this plan ended, or None while some of it is still open."""
+    ended = None
+    for row in reversed(history):
+        if row.plan_id != plan.plan_id or not _work_ended(row):
+            break
+        ended = row.updated_at
+    return ended
+
+
 def mark_executed(plan: Plan, operation_ids: list[str], status: str, *, proposal_ref: PlanProposalRef | None = None) -> Plan:
     """Mark the same ready covering step that can supply plan authority."""
 
@@ -323,10 +377,10 @@ def mark_covered(plan: Plan, operation_ids: list[str], status: str, *, proposal_
     return _apply_receipt(plan, operation_ids, status, proposal_ref, confirmed=True)
 
 
-def _apply_receipt(plan, operation_ids, status, proposal_ref, *, confirmed):
+def _apply_receipt(plan, operation_ids, status, proposal_ref, *, confirmed, one_step=True):
     if status not in {"completed", "failed"} or plan.status in {"completed", "abandoned"}:
         return plan
-    selected = _ready_step_index(plan, operation_ids, proposal_ref)
+    selected = _ready_step_index(plan, operation_ids, proposal_ref) if one_step else None
     steps = list(plan.steps)
     if selected is not None:
         steps[selected] = _record_step_receipt(plan, selected, operation_ids, status, proposal_ref)
@@ -339,13 +393,17 @@ def _apply_receipt(plan, operation_ids, status, proposal_ref, *, confirmed):
             for index, step in enumerate(steps):
                 needed = remaining_operations(step)
                 if (step.proposal_ref is None and step.status in {"pending", "running", "awaiting"} and needed
-                        and needed <= unused
+                        and not (missing := needed - unused) - _carrying_workflow(missing, needed & unused)
                         and all(item in done for item in step.depends_on)):
                     steps[index] = _with_receipt(step, list(needed.elements()), status)
                     unused -= needed
                     progressed = status == "completed"
                     if progressed:
                         break
+    return _with_steps(plan, steps, operation_ids, status, confirmed=confirmed)
+
+
+def _with_steps(plan, steps, operation_ids, status, *, confirmed):
     if tuple(steps) == plan.steps:
         return plan
     owner = "agent.plan.mark_covered" if confirmed else "agent.plan.mark_executed"
@@ -353,6 +411,25 @@ def _apply_receipt(plan, operation_ids, status, proposal_ref, *, confirmed):
                    updated_at=identity_value(owner=owner, slot="updated_at",
                                              inputs={"previous": plan.to_dict(), "operation_ids": operation_ids,
                                                      "status": status}, create=plan_timestamp))
+
+
+def _give_named(plan, waiting, status, ref):
+    """Give each step in ``waiting`` its operations once its prerequisites are done; the rest stay in ``waiting``."""
+    steps, ahead = list(plan.steps), OPEN_STATES | {"running"}
+    while True:
+        done = verified_step_ids(steps)
+        index = next((index for index, step in enumerate(steps)
+                      if step.step_id in waiting and all(item in done for item in step.depends_on)), None)
+        if index is None:
+            return _with_steps(plan, steps, [op for step in steps for op in step.completed_operation_ids], status, confirmed=True)
+        step = steps[index]
+        received = _with_receipt(replace(step, status="pending", proposal_ref=ref), waiting.pop(step.step_id), status)
+        if received.status in {"done", "failed"} or step.status in ahead and step.proposal_ref is None:
+            steps[index] = received
+
+
+def _specs_by_step(record):
+    return {(step["step_id"], step["operation_id"]): step.get("spec") or {} for step in record.changes.get("steps") or ()}
 
 
 PREPARED = "plan_step_prepared"
@@ -609,6 +686,103 @@ class PlanStore:
         with self._writer(session_id) as publish:
             return self._append((session_id, self._current_row(session_id, writing=True), publish), plan)
 
+    def _verified_replacement(self, plan, record, operations, ref):
+        """Match an already confirmed fit under the receipt lock, never during authorization."""
+        from ..research_contracts import same_request
+        from .operation_records import OperationRecord
+        from .proposals import ProposalStore
+
+        if (not isinstance(record, OperationRecord) or record.status != "completed"
+                or not record.execution.get("confirmed_plan") or plan.status not in {"approved", "draft"}
+                or any(step.proposal_ref == ref for step in plan.steps)):
+            return plan
+        candidates = [s for s in plan.steps if s.status == "failed" and s.proposal_ref
+                      and Counter(s.operation_ids) == Counter(operations) and not s.completed_operation_ids]
+        if not candidates:
+            return plan
+        store = ProposalStore(self.root.parent, create=False)
+        matches = []
+        try:
+            actual = store.latest_revision(ref.proposal_id)
+            record.require_verified_result(actual)
+            for step in candidates:
+                failed = store.latest_revision(step.proposal_ref.proposal_id)
+                if (PlanProposalRef.of(failed) == step.proposal_ref and failed.has_valid_fingerprint()
+                        and all(same_request(getattr(failed, k), getattr(actual, k)) for k in (
+                            "session_id", "chain_id", "operation_id", "operation_version",
+                            "target", "preconditions", "changes"))):
+                    matches.append(step)
+        except (KeyError, OSError, ValueError, TypeError):
+            return plan
+        if len(matches) != 1:
+            return plan
+        reopened = replace(matches[0], status="pending", proposal_ref=ref)
+        candidate = replace(plan, steps=tuple(reopened if s == matches[0] else s for s in plan.steps))
+        updated = mark_covered(candidate, operations, "completed", proposal_ref=ref)
+        return updated if reopened.step_id in verified_step_ids(updated.steps) else plan
+
+    def _prior_specs(self, session_id, steps, proposals):
+        """The settings each step was last tried or offered with: its own card, or else a failure counted for this plan."""
+        from .operation_records import OperationRecordStore
+
+        records, specs = OperationRecordStore(self.root.parent, create=False), {}
+        for record_id in (self._current_row(session_id) or {}).get("covered_operation_records", ()):
+            record = records.get(record_id)
+            if record.status == "failed":
+                specs.update(_specs_by_step(record))
+        for step in steps:
+            if step.proposal_ref is not None:
+                card = _specs_by_step(proposals.latest_revision(step.proposal_ref.proposal_id))
+                for op in step.operation_ids:
+                    offered = [key for key in card if key[1] == op]
+                    if key := next((key for key in offered if key[0] == step.step_id or len(offered) == 1), None):
+                        specs[step.step_id, op] = card[key]
+        return specs
+
+    def _named_in_draft(self, session_id, plan, record, operations, ref):
+        """Give confirmed work to the steps of a never approved plan that it names, or return None when it names none.
+
+        Such a plan grants nothing and each step is confirmed on its own card, so a failed, declined or edited card binds
+        nothing here. An approved plan keeps its binding, because other settings are not the work that was approved.
+        """
+        from ..contracts.workflow.contracts import WORKFLOW_OPERATION_ID
+        from ..contracts.workflow.graph import declared_outcomes
+        from .operation_records import OperationRecord
+        from .proposals import ProposalStore
+
+        if (not isinstance(record, OperationRecord) or plan.status != "draft" or plan.approved_version is not None
+                or not record.execution.get("confirmed_plan") or any(step.proposal_ref == ref for step in plan.steps)):
+            return None
+        ran = _specs_by_step(record)
+        named = {step.step_id: keys for step in plan.steps
+                 if (keys := [key for op in dict.fromkeys(step.operation_ids) if (key := (step.step_id, op)) in ran])}
+        if not named:
+            return None
+        other = list((Counter(operations) - Counter(op for keys in named.values() for _, op in keys)).elements())
+        other = other if set(other) - {WORKFLOW_OPERATION_ID} else []
+        completed, ahead = record.status == "completed", OPEN_STATES | {"running"}
+        steps = [step for step in plan.steps if step.step_id in named
+                 and (step.status in ahead and (completed or step.proposal_ref is None)
+                      or completed and step.status == "failed" and not step.completed_operation_ids)]
+        if completed and steps:
+            proposals = ProposalStore(self.root.parent, create=False)
+            try:
+                record.require_verified_result(proposals.latest_revision(ref.proposal_id))
+                prior = self._prior_specs(session_id, steps, proposals)
+            except (KeyError, OSError, ValueError, TypeError):
+                return plan
+            steps = [step for step in steps
+                     if step.status in ahead and step.proposal_ref is None
+                     or any(key in prior and declared_outcomes(prior[key]) == declared_outcomes(ran[key])
+                            for key in named[step.step_id])]
+        bound = ref if len(steps) == 1 and steps[0].matches_bound_operations(operations) else None
+        waiting = {step.step_id: operations if bound else [op for _, op in named[step.step_id]] for step in steps}
+        after = _give_named(plan, waiting, record.status, bound)
+        if other and not bound:
+            after = _apply_receipt(after, other, record.status, ref, confirmed=True, one_step=False)
+            after = _give_named(after, waiting, record.status, None)
+        return after
+
     def apply_receipt(self, session_id, record, *, approved_plan=None, proposal=None):
         """Consume the durable execution once, under the same lock as plan edits."""
         from .proposals import operation_ids
@@ -631,8 +805,12 @@ class PlanStore:
             operations = operation_ids(record)
             if proposal is not None and operations != operation_ids(proposal):
                 raise PlanError("execution receipt has different operations")
-            mark = mark_executed if approved_plan is not None else mark_covered
-            after = mark(current, operations, record.status, proposal_ref=ref)
+            after = self._named_in_draft(session_id, current, record, operations, ref)
+            if after is None:
+                mark = mark_executed if approved_plan is not None else mark_covered
+                after = mark(current, operations, record.status, proposal_ref=ref)
+            if after is current and approved_plan is None:
+                after = self._verified_replacement(current, record, operations, ref)
             changed.extend(new.step_id for old, new in zip(current.steps, after.steps) if old.status != new.status)
             return after
 

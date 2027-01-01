@@ -8,6 +8,11 @@ from .fit_support import (
     _ensure_numeric_y,
     _ensure_numeric_x,
     _add_engine,
+    least_squares,
+    linear_sample,
+    restore_linear,
+    record_linear_origins,
+    refuse_out_of_range,
 )
 from typing import Any
 import pandas as pd
@@ -15,6 +20,7 @@ import statsmodels.formula.api as smf
 from .normalize import normalize_statsmodels_result
 from .optional_deps import require_optional_dependency
 from .iv_tests import prime_robust_iv_tests
+from .panel_inference import restore_panel
 from .panel_design import formula_free_columns, panel_ols_model
 from .ols_contract import _linearmodels_term, _normalize_linearmodels_result
 
@@ -34,8 +40,12 @@ def run_fixed_effects(
     terms.append(f"C({_formula_term(entity)})")
     if time is not None:
         terms.append(f"C({_formula_term(time)})")
-    fitted = smf.ols(formula=_ols_formula(y, terms), data=frame).fit()
+    frame, origins = linear_sample(frame, [y, *(col for col in x if col not in cat)],
+                                   [*x, entity, *([time] if time else [])])
+    fitted = least_squares(smf.ols(formula=_ols_formula(y, terms), data=frame))
+    fitted = restore_linear(fitted, origins, y)
     result = normalize_statsmodels_result(fitted, model_id)
+    record_linear_origins(result, origins)
     result["model_type"] = "fixed_effects"
     return _add_engine(result), fitted
 
@@ -172,6 +182,7 @@ def run_panel_ols(
         time = "_panel_time"
         data[time] = range(len(data))
     index_cols.append(time)
+    data, origins = linear_sample(data, [y, *x])
     data = data.set_index(index_cols, drop=False)
 
     model = panel_ols_model(panel_module, data, y=y, regressors=list(x),
@@ -186,6 +197,7 @@ def run_panel_ols(
         )
     else:
         fitted = model.fit(cov_type=covariance)
+    fitted = restore_panel(fitted, origins, y)
     return (
         _normalize_linearmodels_result(
             fitted,
@@ -239,6 +251,7 @@ def run_iv_2sls(
     estimation_engine: str = "reference",
 ) -> tuple[dict[str, Any], Any]:
     from ..estimation_engine import FAST, FAST_ENGINE_NAME, normalize_engine_choice
+    from ..contracts.model.term_names import require_unique_terms
     covariance = "kernel" if covariance == "hac" else covariance
 
     if not endog or not instruments:
@@ -246,6 +259,8 @@ def run_iv_2sls(
             "IV_SPEC_INCOMPLETE: IV2SLS requires endogenous variables and instruments."
         )
 
+    require_unique_terms(["Intercept", *exog, *endog])
+    require_unique_terms(["Intercept", *exog, *instruments])
     iv_module = require_optional_dependency(
         "linearmodels.iv",
         extra="panel",
@@ -255,6 +270,7 @@ def run_iv_2sls(
     data = _ensure_numeric_y(frame.copy(), y)
     data = _ensure_numeric_x(data, [*exog, *endog, *instruments])
 
+    data, origins = linear_sample(data, [y, *exog, *endog, *instruments])
     gaps = [column for column in (y, *endog, *instruments) if column in data.columns and data[column].isna().any()]
     listwise = _listwise_note(data, [y, *exog, *endog, *instruments]) if gaps else None
     selection = None
@@ -264,6 +280,7 @@ def run_iv_2sls(
         fast, selection = fast_iv_2sls(data, y=y, exog=exog, endog=endog, instruments=instruments,
                                        covariance=covariance)
         if fast is not None:
+            fast = restore_panel(fast, origins, y)
             result = _normalize_linearmodels_result(fast, model_id, "iv_2sls", warnings=[listwise] if listwise else None)
             result["engine"] = FAST_ENGINE_NAME
             result["engine_selection"] = selection.to_dict()
@@ -277,18 +294,25 @@ def run_iv_2sls(
         f"{_linearmodels_term(y)} ~ {' + '.join(rhs_terms)} "
         f"[{iv_terms} ~ {instrument_terms}]"
     )
-    if gaps and _all_numeric(data, [y, *exog, *endog, *instruments]):
-        fitted = _iv_2sls_without_incomplete_rows(iv_module, data, y, exog, endog, instruments).fit(cov_type=covariance)
-    elif formula_free_columns(data, [y, *exog, *endog, *instruments]):
-        model = _iv_2sls_without_incomplete_rows(iv_module, data, y, exog, endog, instruments)
-        model.formula = formula
-        fitted = model.fit(cov_type=covariance)
-    else:
-        fitted = iv_module.IV2SLS.from_formula(formula, data=data).fit(
-            cov_type=covariance
-        )
+    try:
+        if gaps and _all_numeric(data, [y, *exog, *endog, *instruments]):
+            fitted = _iv_2sls_without_incomplete_rows(iv_module, data, y, exog, endog, instruments).fit(cov_type=covariance)
+        elif formula_free_columns(data, [y, *exog, *endog, *instruments]):
+            model = _iv_2sls_without_incomplete_rows(iv_module, data, y, exog, endog, instruments)
+            model.formula = formula
+            fitted = model.fit(cov_type=covariance)
+        else:
+            fitted = iv_module.IV2SLS.from_formula(formula, data=data).fit(
+                cov_type=covariance
+            )
+    except ValueError as error:
+        if "full column rank" in str(error):
+            for block in ([*exog, *endog], [*exog, *instruments]):
+                refuse_out_of_range(data, block)
+        raise
     if str(fitted.cov_type) in {"robust", "heteroskedastic"}:
         prime_robust_iv_tests(fitted)  # the robust checks and diagnostics read them; same bits, less memory
+    fitted = restore_panel(fitted, origins, y)
     result = _normalize_linearmodels_result(fitted, model_id, "iv_2sls", warnings=[listwise] if listwise else None)
     if selection is not None:
         result["engine_selection"] = selection.to_dict()

@@ -61,12 +61,13 @@ def _prepare(project_root, run_id, target, language, require_native, *, approved
             files[name] = raw
     exported = export_script(built.plan, language, require_native=require_native, result_snapshots=references)
     files[exported.filename] = exported.text.encode()
-    files['README.md'] = replication_readme(built.plan, exported)
+    files['README.md'] = replication_readme(built.plan, exported, built.model_versions)
     files['plan.json'] = _json(built.plan.to_dict())
     coverage = [{'step_id': item.step_id, 'operation': item.operation, 'status': item.status, 'note': item.note} for item in exported.coverage]
     summary = {'run_id': run_id, 'target': target, 'language': language, 'fully_native': exported.fully_native,
         'coverage': coverage, 'required_packages': list(exported.required_packages), 'lineage_hash': built.plan.lineage_hash}
-    files['manifest.json'] = _json({**summary, 'files': {name: hashlib.sha256(raw).hexdigest() for name, raw in sorted(files.items())}})
+    files['manifest.json'] = _json({**summary, 'exporter': built.plan.workbench_version,
+        'script_format': built.plan.schema_version, 'model_versions': dict(built.model_versions), 'files': {name: hashlib.sha256(raw).hexdigest() for name, raw in sorted(files.items())}})
     columns = sorted(set(built.source_columns) | {column for step in built.plan.steps if step.snapshot for column in step.snapshot.columns})
     return files, summary, columns
 

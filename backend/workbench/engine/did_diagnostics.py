@@ -6,8 +6,11 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from ..contracts.model.result_versions import fit_policy
 from ..econometrics.runner import run_event_study
-from .goodman_bacon import goodman_bacon_decompose
+from ..econometrics.normalize import reported_probability
+from ..econometrics.panel_inference import coefficient_probabilities
+from .goodman_bacon import goodman_bacon_decompose, cell_locations
 from .did_spec import NormalizedDID
 
 
@@ -19,16 +22,52 @@ def _att_from_fitted(fitted) -> dict:
         )
     est = float(fitted.params["_did_D"])
     se = float(fitted.std_errors["_did_D"])
-    p = float(fitted.pvalues["_did_D"])
+    tails = {}
+    p = float(coefficient_probabilities(fitted, details=tails)["_did_D"])
     ci = fitted.conf_int().loc["_did_D"]
-    return {"estimate": est, "std_error": se, "pvalue": round(p, 6),
+    return {"estimate": est, "std_error": se, "pvalue": reported_probability(p) if np.isfinite(p) else None,
+            **tails.get("_did_D", {}),
             "ci": [float(ci.iloc[0]), float(ci.iloc[1])], "spec": "twfe"}
 
 
-def prepare_did_att(fitted: Any) -> dict[str, Any] | ValueError:
+def _comparison(fitted, norm, frame, cluster, controls=None):
+    """Check the fit while it is live. Retain neither its data nor its index."""
+    from ..econometrics.fit_support import relative_frame
+
+    native = fitted.model
+    extras = [term for term in native.exog.vars if term not in {"Intercept", "_did_D"}]
+    x = list(controls) if controls is not None else extras
+    if extras or x:
+        return x, f"Plain 2x2 comparisons omit controls {', '.join(x or extras)}."
+    if not native.entity_effects or not native.time_effects or not np.all(native.weights.values2d == 1):
+        return x, "Plain 2x2 comparisons require equal weights and both unit and time effects."
+    if fitted.nobs != len(frame):
+        for column in (norm.y, cluster):
+            if column and frame[column].hasnans:
+                bad = frame[column].isna()
+                cells = cell_locations(frame, norm.entity, norm.time, bad)
+                return x, f"The balanced panel is missing {int(bad.sum())} {column} values including {cells}."
+        return x, f"The {norm.y} fit retained {fitted.nobs} of {len(frame)} rows."
+    index = native.dependent.index
+    for level, name in enumerate((norm.entity, norm.time)):
+        if not index.get_level_values(level).equals(pd.Index(frame[name])):
+            return x, f"The fitted {name} keys differ from the comparison grid."
+    outcome = relative_frame(frame, getattr(fitted, "linear_origins", {}))[norm.y]
+    if not np.array_equal(outcome.to_numpy(), native.dependent.values2d[:, 0]):
+        return x, f"The fitted {norm.y} values differ from the comparison grid."
+    treatment = (frame[norm.time] >= frame["_did_cohort"]).fillna(False)
+    if not np.array_equal(treatment, native.exog.dataframe["_did_D"]):
+        return x, f"The fitted treatment for {norm.time} differs from the adoption grid."
+    return x, None
+
+
+def prepare_did_att(fitted: Any, norm=None, *, cluster=None, controls=None) -> dict[str, Any] | ValueError:
     """Capture the ATT or its diagnostic error without retaining the fit."""
     try:
-        return _att_from_fitted(fitted)
+        att = _att_from_fitted(fitted)
+        if norm is not None and fit_policy() >= 6:
+            att["_comparison"] = _comparison(fitted, norm, norm.frame, cluster, controls)
+        return att
     except Exception as exc:  # noqa: BLE001 - diagnostics publish the error message
         return ValueError(str(exc))
 
@@ -63,7 +102,7 @@ def _parallel_trends(event_study: dict) -> dict:
     df1 = q
     verdict = "rejected" if pvalue < 0.05 else "not_rejected"
     return {"test": "joint_pre_leads_f" if df_den else "joint_pre_leads_wald", "statistic": f_stat if df_den else f_stat*q,
-            "pvalue": round(pvalue, 6), "n_pre_leads": df1, "verdict": verdict,
+            "pvalue": reported_probability(pvalue), "n_pre_leads": df1, "verdict": verdict,
             "df_num": q, "df_den": df_den,
             "distribution": "F" if df_den else "chi2",
             "statistic_definition": "wald_over_q" if df_den else "wald_chi_square",
@@ -79,6 +118,17 @@ def build_did_diagnostics(fitted: Any, norm: NormalizedDID, frame, *,
                           covariance: str = "clustered", cluster_col: str | None = None,
                           prepared_att: dict[str, Any] | ValueError | None = None) -> dict:
     """Build DID diagnostics using the fitted ATT or its prepared summary."""
+    strict = fit_policy() >= 6
+    if isinstance(prepared_att, ValueError):
+        raise prepared_att
+    att = _att_from_fitted(fitted) if prepared_att is None else prepared_att.copy()
+    controls, mismatch = [], None
+    if strict:
+        prepared = att.pop("_comparison", ([], "The fitted comparison could not be verified."))
+        if fitted is not None:
+            controls, mismatch = _comparison(fitted, norm, frame, cluster_col)
+        else:
+            controls, mismatch = prepared
     # The event study is unidentified for a single treatment cohort (event-time
     # indicators collinear with the time fixed effects). Skip it gracefully — the
     # ATT is still valid — exactly as Bacon is skipped on an unbalanced panel.
@@ -101,23 +151,29 @@ def build_did_diagnostics(fitted: Any, norm: NormalizedDID, frame, *,
         es = {"applicable": False, "message": str(exc), "event_time": [],
               "coef": [], "se": [], "ci_lower": [], "ci_upper": [], "ref_period": -1}
 
-    if isinstance(prepared_att, ValueError):
-        raise prepared_att
-    att = _att_from_fitted(fitted) if prepared_att is None else prepared_att.copy()
     att["covariance"] = covariance
     pt = _parallel_trends(es)
+    if controls and es["applicable"]:
+        es["excluded_controls"] = controls
+        es["message"] = f"Unadjusted event study omits {', '.join(controls)} and uses {es['nobs']} observations."
+        pt["message"] = f"This test covers the unadjusted event study only. {pt['message']}"
 
     # Goodman-Bacon requires a balanced panel; skip gracefully if it can't run.
     try:
+        if mismatch:
+            raise ValueError(f"DID_BACON_UNSUPPORTED: {mismatch}")
         bacon = goodman_bacon_decompose(frame, y=norm.y, entity=norm.entity,
-                                        time=norm.time, cohort="_did_cohort")
+                                        time=norm.time, cohort="_did_cohort", normalized=strict)
+        if strict and not np.isclose(bacon["weighted_avg"], att["estimate"], rtol=1e-12, atol=1e-12):
+            raise ValueError("DID_BACON_UNSUPPORTED: the decomposition does not reconstruct the fitted coefficient.")
         bacon["applicable"] = True
     except ValueError as exc:
         # Only the panel-shape contract errors mean "skip Bacon"; any other
         # ValueError is a real bug and must propagate, not be mislabeled.
-        if not str(exc).startswith(("DID_UNBALANCED_PANEL", "DID_BACON_EMPTY_CELL")):
+        if not str(exc).startswith(("DID_UNBALANCED_PANEL", "DID_BACON_EMPTY_CELL", "DID_BACON_UNSUPPORTED")):
             raise
-        bacon = {"applicable": False, "message": str(exc),
+        message = f"{exc} Use the fitted TWFE coefficient directly." if strict else str(exc)
+        bacon = {"applicable": False, "message": message,
                  "components": [], "weighted_avg": None, "forbidden_weight": None}
 
     out = {
@@ -135,4 +191,9 @@ def build_did_diagnostics(fitted: Any, norm: NormalizedDID, frame, *,
             f"'forbidden' comparisons{fw_txt}. For staggered designs prefer a "
             "modern estimator — see Layer 2 (Callaway-Sant'Anna)."
         )
+        if strict and not bacon["applicable"]:
+            out["interpretation_restriction"] = (
+                "Staggered adoption detected. Comparison weights are unavailable. "
+                "Review the fitted TWFE specification or consider Layer 2 (Callaway-Sant'Anna)."
+            )
     return out

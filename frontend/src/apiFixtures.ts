@@ -569,7 +569,7 @@ type FetchInit = { status?: number; ok?: boolean };
 
 export function jsonResponse(body: unknown, init: FetchInit | number = {}): Response {
   const { status = 200, ok } = typeof init === "number" ? { status: init, ok: undefined } : init;
-  return { ok: ok ?? (status >= 200 && status < 300), status, json: () => Promise.resolve(body) } as Response;
+  return { ok: ok ?? (status >= 200 && status < 300), status, json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body)) } as Response;
 }
 
 export function runResponse(run_id: string, overrides: Record<string, unknown> = {}) {

@@ -3,7 +3,6 @@
 .appearance-settings {
   display: grid;
   gap: var(--space-6);
-  max-width: 36rem;
 }
 
 .appearance-settings__group {

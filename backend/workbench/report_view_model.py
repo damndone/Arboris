@@ -7,12 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from .artifacts import read_json, read_model_result_without_sample_rows
-from .contracts.model.result_versions import POISSON_HC0_POLICY, ResultVersionError, ResultVersions, VERSION_FIELDS, VERSIONS_KEY
+from .column_types import version_facts
+from .contracts.model.presentation import coefficient_cell, comparison_probability, parameter_key, parameter_label, parameter_roles, reported_label, sample_metadata, tail_fields
+from .contracts.model.result_versions import LEGACY_POLICY, ResultVersionError, ResultVersions, VERSION_FIELDS, VERSIONS_KEY, method_facts
 from .formula_terms import categorical_level, interaction_factors, public_term
 from .narrative.render import render_template
 
 
-_DEFAULT_SIGNIFICANCE_LEVELS: dict[str, float] = {
+DEFAULT_SIGNIFICANCE_LEVELS: dict[str, float] = {
     "***": 0.01,
     "**": 0.05,
     "*": 0.1,
@@ -29,7 +31,7 @@ def additive_count_terms(terms):
 
 def _count_ratio_view(model):
     receipt = model.get(VERSIONS_KEY)
-    if (not isinstance(receipt, Mapping) or receipt.get("inference_policy_version") != POISSON_HC0_POLICY
+    if (not isinstance(receipt, Mapping) or receipt.get("inference_policy_version") in (None, LEGACY_POLICY)
             or model.get("confidence_level") not in (None, .95, 95)):
         return {}
     try:
@@ -81,10 +83,7 @@ def fit_settings(result: Mapping[str, Any]) -> dict[str, Any]:
     nobs = result.get("nobs")
     if type(nobs) in (int, float) and nobs > 0 and (type(nobs) is int or nobs.is_integer()):
         settings["nobs"] = nobs
-    if result.get("nobs_basis") == "units":
-        settings["nobs_basis"] = "units"
-        if type(result.get("n_rows")) is int and result["n_rows"] > 0:
-            settings["n_rows"] = result["n_rows"]
+    settings.update(sample_metadata(result))
     for key in ("covariance", "covariance_estimator", "confidence_level"):
         values = [part[key] for part in evidence if part.get(key) is not None]
         if key == "confidence_level":
@@ -104,6 +103,9 @@ def fit_settings(result: Mapping[str, Any]) -> dict[str, Any]:
         except ResultVersionError:
             return settings
         settings.update(versions)
+    settings.update(method_facts(result))
+    if "fit_policy_version" in result:
+        settings["fit_policy_version"] = result["fit_policy_version"]
     return settings
 
 
@@ -155,7 +157,7 @@ def build_regression_table(
     from .term_labels import TermLabeler
 
     labeler = TermLabeler(variable_labels=variable_labels, value_labels=value_labels)
-    cutoffs = dict(significance_levels or _DEFAULT_SIGNIFICANCE_LEVELS)
+    cutoffs = dict(significance_levels or DEFAULT_SIGNIFICANCE_LEVELS)
     ordered_cutoffs = sorted(
         ((str(marker), float(cutoff)) for marker, cutoff in cutoffs.items()),
         key=lambda item: item[1],
@@ -164,7 +166,7 @@ def build_regression_table(
     model_views: list[dict[str, Any]] = []
     first_fit: dict[tuple[str, ...], int] = {}
     first_inference: dict[tuple[str, ...], int] = {}
-    rows_by_term: dict[str, dict[str, Any]] = {}
+    rows_by_term: dict[tuple[str, str], dict[str, Any]] = {}
     identities = set()
     for model_id, model_result in model_results:
         model_key = str(model_id)
@@ -175,13 +177,14 @@ def build_regression_table(
             {
                 "id": model_key,
                 "label": _group_label(
-                    model_result.get("model_label") or model_result.get("model_type") or model_key,
+                    model_result.get("model_label") or reported_label(model_result) or model_result.get("model_type") or model_key,
                     model_result.get("by_group"),
                 ),
                 "model_type": model_result.get("model_type"),
                 **fit_settings(model_result),
                 "r_squared": model_result.get("r_squared"),
-                "adjusted_r_squared": model_result.get("adjusted_r_squared"),
+                "adjusted_r_squared": model_result.get("r_squared_adj"),
+                **({"pseudo_r2": model_result["pseudo_r2"]} if model_result.get("pseudo_r2") is not None else {}),
                 # The terms every standard error in this column is conditional
                 # on. A table pasted into a paper without them reports a
                 # precision the analysis did not have.
@@ -213,31 +216,38 @@ def build_regression_table(
         coefficients = model_result.get("coefficients", {})
         if not isinstance(coefficients, Mapping):
             continue
+        roles = parameter_roles(model_result, comparison=len(model_results) > 1)
         for term_number, (term, values) in enumerate(coefficients.items(), start=1):
             if not isinstance(values, Mapping):
                 continue
             term_key = str(term)
+            role = roles.get(term, "")
             row = rows_by_term.setdefault(
-                term_key,
+                parameter_key(term_key, role, model_result),
                 {
                     "term": term_key,
-                    "label": labeler.label(term_key),
+                    "label": parameter_label(labeler.label(term_key) if role in ("", "slope") else term_key, role, model_result),
                     "models": {},
                 },
             )
-            cell = dict(values)
+            cell = coefficient_cell(model_result, term, values)
+            if role:
+                cell["parameter_role"] = role
             if cell.get("source_id"):
                 cell["report_source_anchor"] = f"coefficient-{len(model_views)}-{term_number}"
             cell["significance"] = _regression_significance_marker(
-                values.get("p_value"), ordered_cutoffs
+                comparison_probability(values), ordered_cutoffs
             )
             row["models"][model_key] = cell
+
+    from .econometrics.criteria import criteria_comparison
 
     _compare_columns(model_results, rows_by_term.values())
     return {
         "payload_schema": "workbench.regression-table",
         "schema_version": 1,
         "models": model_views,
+        **criteria_comparison([model for _, model in model_results]),
         "rows": [
             {
                 **row,
@@ -273,11 +283,17 @@ def _regression_significance_marker(
     return ""
 
 
+def _export_fields(model):
+    recorded = ("r_squared", "adjusted_r_squared", "pseudo_r2", "method_version", "method_notice", "always_treated_excluded",
+                "fit_policy_version")
+    return (*_FIT_FIELDS, *(key for key in recorded if model.get(key) is not None))
+
+
 def coefficient_export_rows(table: Mapping[str, Any]) -> list[dict[str, Any]]:
     rows = []
     for model in table["models"]:
         model_id = model["id"]
-        settings = {field: model.get(field) for field in _FIT_FIELDS}
+        settings = {field: model.get(field) for field in _export_fields(model)}
         for term in table["rows"]:
             cell = term["models"].get(model_id)
             if cell is None:
@@ -313,7 +329,7 @@ def regression_table_export_rows(
             model_id = str(model.get("id", ""))
             if model.get("survey_design"):
                 export_row[f"{model_id} survey design"] = model["survey_design"]
-            for key in _FIT_FIELDS:
+            for key in _export_fields(model):
                 export_row[f"{model_id} {key}"] = model.get(key)
             cell = cells.get(model_id) if isinstance(cells, Mapping) else None
             for field in (
@@ -324,6 +340,7 @@ def regression_table_export_rows(
                 "ci_upper",
                 "p_value",
                 "p_value_display",
+                *(("log_p_value",) if isinstance(cell, Mapping) and "log_p_value" in cell else ()),
                 "significance",
                 "source_id",
             ):
@@ -337,7 +354,8 @@ def regression_table_export_rows(
 def marginal_effect_table(result, source, model_source):
     """Use the verified response-scale estimates unchanged across report formats."""
     rows = [[item["variable"], item["estimate"], item["std_error"], *item["ci"],
-             item.get("statistic"), item.get("p_value")] for item in result["effects"]]
+             item.get("statistic"), tail_fields(item).get("p_value_display", item.get("p_value"))]
+            for item in result["effects"]]
     distribution = result["distribution"]
     if result["df"] is not None:
         distribution += f"({result['df']:g})"
@@ -423,7 +441,11 @@ def build_report_view_model(
         elif tk in ("coef_continuous_association",) and row.get("level"):
             # Has a level → likely categorical, don't use continuous text
             tk = "coef_categorical"
-        if is_logit:
+        if row.get("interpretation_text"):
+            text = row["interpretation_text"]
+            if guide == "warn_joint":
+                text += " Interpret this term jointly with its related predictor."
+        elif is_logit:
             term = row.get("variable", "")
             estimate = _format_estimate(row.get("estimate"))
             column, level = effects.get(term, (None, None))
@@ -515,7 +537,7 @@ def build_report_view_model(
 
     return {
         "title": summary.get("model_identity", {}).get("model_label", "Econometrics Report"),
-        "facts": _build_facts_list(summary) + _survey_design_facts(run_root),
+        "facts": _build_facts_list(summary) + version_facts(run_root) + _survey_design_facts(run_root),
         "critical_errors": critical_errors,
         "warnings": _render_issues(diagnostics.get("warnings", [])),
         "cautions": _render_issues(diagnostics.get("cautions", [])),
@@ -641,12 +663,18 @@ def _survey_design_facts(run_root: Path) -> list[str]:
             continue
 
         facts = [
-            "Standard errors are design-based, not the usual independent-sample "
-            f"kind: {design.get('variance_method', 'linearization')} over "
+            f"Design-based standard errors use {_design_variance(design)} over "
             f"{design.get('n_strata', 0)} strata and {design.get('n_psu', 0)} PSUs "
-            f"(strata = {design.get('strata_column')}, PSU = {design.get('psu_column')})",
+            f"(strata = {design.get('strata_column') or 'one'}, PSU = {design.get('psu_column') or 'observation'})",
             _design_df_fact(design),
         ]
+        if design.get("weight_column"):
+            facts.append(f"Survey weights from {design['weight_column']}.")
+        if design.get("link"):
+            information = " with observed information" if design.get("information") else ""
+            facts.append(f"Survey fit v{payload['fit_policy_version']} uses the {design['link']} link{information}.")
+        if payload.get("diagnostics_unavailable"):
+            facts.append(payload["diagnostics_unavailable"])
         if isinstance(design.get("fpc"), dict):
             fpc = design["fpc"]
             facts.append(f"Finite population correction: single-stage {fpc.get('units')} "
@@ -660,6 +688,10 @@ def _survey_design_facts(run_root: Path) -> list[str]:
                 )
         deff = design.get("design_effect")
         n_eff = design.get("effective_sample_size")
+        if design.get("equal_weights"):
+            facts.append("Equal sampling weights.")
+        if design.get("design_effect_unavailable"):
+            facts.append(design["design_effect_unavailable"])
         if deff is not None and n_eff is not None:
             facts.append(
                 f"Design effect {float(deff):.2f}; effective sample size "
@@ -672,6 +704,15 @@ def _survey_design_facts(run_root: Path) -> list[str]:
             )
         return facts
     return []
+
+
+def _design_variance(design: Mapping[str, Any]) -> str:
+    """Name the variance method. A random one can only be repeated from its number of draws and its seed."""
+    if design.get("replicate_seed") is None:
+        if design.get("replicate_type") and design.get("replicates_attempted"):
+            return f"{design['replicate_type']} ({design['replicates_attempted']:,} replicates)"
+        return str(design.get("variance_method", "linearization"))
+    return f"{design['replicate_type']} ({design['replicates_attempted']:,} replicates, seed {design['replicate_seed']})"
 
 
 def _design_df_fact(design: Mapping[str, Any]) -> str:
@@ -701,12 +742,20 @@ def _design_summary(design: Any) -> str:
     from .survey.design import recorded_df_convention
 
     parts = [
-        f"{design.get('variance_method', 'linearization')} design-based SE",
+        f"{_design_variance(design)} design-based SE",
         f"strata={design.get('strata_column')}",
         f"PSU={design.get('psu_column')}",
         f"degf={design.get('degf')}",
         "t df={1} ({0})".format(*recorded_df_convention(design)),
     ]
+    if design.get("equal_weights"):
+        parts.append("equal weights")
+    if design.get("weight_column"):
+        parts.append(f"weight={design['weight_column']}")
+    if design.get("link"):
+        parts.append(f"{design['link']} link")
+    if design.get("subpopulation"):
+        parts.append(f"subpopulation={design['subpopulation']}")
     deff = design.get("design_effect")
     if isinstance(design.get("fpc"), dict):
         parts.append(f"FPC={design['fpc'].get('column')} ({design['fpc'].get('units')}, single-stage)")

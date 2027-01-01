@@ -104,7 +104,7 @@ describe("ProjectSwitcher (T11)", () => {
     (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,
-      json: () => Promise.resolve({ project_root: "/tmp/fresh" }),
+      text: async () => JSON.stringify({ project_root: "/tmp/fresh" }),
     } as unknown as Response);
     renderSwitcher("/tmp/当前项目");
 

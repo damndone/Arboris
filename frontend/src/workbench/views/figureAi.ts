@@ -33,8 +33,6 @@ export async function fetchFigureAiContext(
 export async function askAiAboutFigure(
   context: FigureAiPacket,
   question: string,
-  /** G2 step 2: only set after the user explicitly opted into sending the PNG. */
-  imageDataUrl?: string,
   /** The project whose data-sharing policy governs the send. */
   projectRoot?: string | null,
 ): Promise<FigureAiAnswer> {
@@ -43,7 +41,6 @@ export async function askAiAboutFigure(
     question,
     packet: context,
     response_guardrails: context.response_guardrails,
-    ...(imageDataUrl ? { image_data_url: imageDataUrl } : {}),
     ...(projectRoot ? { project_root: projectRoot } : {}),
   } satisfies RequestOf<"/llm/chat", "post">));
   if (!response.ok) {
@@ -52,19 +49,13 @@ export async function askAiAboutFigure(
   return response.json() as Promise<FigureAiAnswer>;
 }
 
-/** Read a rendered figure as a PNG data URL. Only called on explicit opt-in. */
-export async function figureAsDataUrl(url: string): Promise<string> {
+/** The rendered figure, to attach to a question. Only called on explicit opt-in. */
+export async function fetchFigureImage(url: string): Promise<Blob> {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Could not read the figure image (${response.status})`);
   }
-  const blob = await response.blob();
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not encode the figure image"));
-    reader.onload = () => resolve(String(reader.result));
-    reader.readAsDataURL(blob);
-  });
+  return await response.blob();
 }
 
 async function extractError(response: Response): Promise<string> {

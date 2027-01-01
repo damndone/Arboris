@@ -161,7 +161,8 @@ def test_no_correction_for_ambiguous_or_incomplete_requests(text):
 
 @pytest.mark.parametrize("options,offered", [
     ('"covariance": "clustered", "model_options": {"cluster": "classroom"}', True),
-    ('"model_options": {"covariance": "clustered", "cluster": "classroom"}', False),
+    ('"model_options": {"covariance": "clustered", "cluster": "classroom"}', True),
+    ('"covariance": "robust", "model_options": {"covariance": "clustered", "cluster": "classroom"}', False),
 ])
 def test_a_family_step_left_open_gets_the_closed_object_checked_as_the_call_would_be(options, offered):
     """Live explore7 cluster_rct on 3485a27b0: nine closed model.ols workflows got no correction and a misleading oneOf.

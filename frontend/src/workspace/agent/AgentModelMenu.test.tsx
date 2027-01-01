@@ -11,6 +11,19 @@ const hy3 = llmModelFixture({ display_name: "Hy3", request_model: "workbuddy-ai/
 const plain = llmModelFixture(modelFields("Plain", "plain", null));
 
 describe("AgentModelMenu", () => {
+  test.each([
+    { top: 700, side: "above" },
+    { top: 300, side: "below" },
+  ])("a button $top px from the top opens its menu $side", ({ top, side }) => {
+    vi.stubGlobal("innerHeight", 800);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top, 100, 26));
+    render(<AgentModelMenu model={hy3.request_model} options={[hy3]} onSelect={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Model: Hy3" }));
+    expect(screen.getByRole("dialog")).toHaveAttribute("data-side", side);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
   test("shows the model and its thinking; switching model, saving effort and the limit", () => {
     const onSelect = vi.fn(), onSettings = vi.fn();
     render(<AgentModelMenu model={flash.request_model} options={[flash, hy3]} onSelect={onSelect} onSettings={onSettings} />);

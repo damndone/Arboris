@@ -623,7 +623,7 @@ def test_an_outcome_given_once_on_the_step_is_every_branchs(branches, outcomes):
     ("ols", {"model_options": {"cluster": "classroom"}}, {}, "clustered"),
     ("ols", {"model_options": {"cluster": "classroom"}, "covariance": "robust"}, {}, "robust"),
     ("ols", {"model_options": {"cluster": "classroom"}}, {"covariance": "robust"}, None),
-    ("ols", {}, {}, None),
+    ("ols", {}, {}, "hc3"),
 ])
 def test_a_cluster_column_with_no_covariance_names_clustered_covariance(family, step_fields, branch_fields, covariance):
     """Replay of dev18 cluster_rct on 375ebe71f: model_options.cluster with no covariance has one valid reading."""

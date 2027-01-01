@@ -454,7 +454,7 @@ function DataNodeModelRunner({
   );
   const [y, setY] = useState(numericColumns[0] ?? "");
   const [x, setX] = useState(numericColumns.slice(1));
-  const [covariance, setCovariance] = useState<"" | "unadjusted" | "robust" | "clustered">("robust");
+  const [covariance, setCovariance] = useState<"hc3" | "unadjusted" | "robust" | "clustered">("hc3");
   const [status, setStatus] = useState<"idle" | "submitting" | "complete" | "error">("idle");
   const [result, setResult] = useState<DataModelRunResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -523,9 +523,10 @@ function DataNodeModelRunner({
         </label>
         <label>
           Covariance <select aria-label="Model covariance" value={covariance} onChange={(event) => setCovariance(event.target.value as typeof covariance)}>
-            <option value="robust">robust</option>
-            <option value="unadjusted">unadjusted</option>
-            <option value="clustered">clustered</option>
+            <option value="hc3">Robust (HC3)</option>
+            <option value="robust">Robust (HC1)</option>
+            <option value="unadjusted">Unadjusted</option>
+            <option value="clustered">Clustered</option>
           </select>
         </label>
       </div>

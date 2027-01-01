@@ -38,6 +38,42 @@ export function formatInterval(
   lower: number | null | undefined,
   upper: number | null | undefined,
 ): string {
-  if (!finite(lower) || !finite(upper)) return MISSING;
+  if (!finite(lower) || !finite(upper) || lower > upper) return MISSING;
   return `[${formatEstimate(lower)}, ${formatEstimate(upper)}]`;
+}
+
+export function intervalBounds(pair: unknown): [number, number] | null {
+  if (!Array.isArray(pair) || pair.length !== 2) return null;
+  const [lower, upper] = pair;
+  return finite(lower) && finite(upper) && lower <= upper ? [lower, upper] : null;
+}
+
+export function coefficientLimits(row: {ci_lower?: unknown; ci_upper?: unknown; confidence_interval?: unknown}) {
+  const fields = "ci_lower" in row || "ci_upper" in row;
+  const pair = fields ? intervalBounds([row.ci_lower, row.ci_upper]) : intervalBounds(row.confidence_interval);
+  if (fields && row.confidence_interval != null) {
+    const other = intervalBounds(row.confidence_interval);
+    if (!other || pair?.[0] !== other[0] || pair[1] !== other[1]) return null;
+  }
+  return pair;
+}
+
+export function intervalLabel(model: object, label = "CI", fallback: number | null = .95) {
+  const record = model as Record<string, unknown>;
+  const levels = [record, record.inference_config, record.covariance_evidence]
+    .map((entry) => (entry as {confidence_level?: unknown} | null)?.confidence_level)
+    .filter((v) => v != null)
+    .map((v) => typeof v === "number" && v > 0 && v !== 1 && v < 100 ? (v > 1 ? v / 100 : v) : NaN);
+  const level = levels.length ? levels[0] : fallback;
+  return level && levels.every((v) => v === level) ? `${Number((level * 100).toPrecision(12))}% ${label}` : label;
+}
+
+export function reportedProbability(row: Record<string, unknown>) {
+  const {log_p_value: log, p_value_display: display, p_value: raw} = row;
+  const parts = typeof display === 'string' && /^(\d\.\d{6})e(-\d+)$/.exec(display);
+  const matched = typeof log === 'number' && Number.isFinite(log) && Math.exp(log) === (raw ?? 0)
+    && (raw === null ? display === '< 5e-324'
+      : typeof raw === 'number' && raw > 0 && raw < 2 ** -1022 && parts
+        && Math.exp(log - Number(parts[2]) * Math.LN10).toFixed(6) === parts[1]);
+  return matched ? display : raw;
 }

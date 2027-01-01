@@ -196,28 +196,24 @@ def too_small(nobs: int, parameters: int, *, events: int | None = None) -> str |
     return None
 
 
+def _group_adjustments(p_values):
+    from ..stats_v2 import adjust_probabilities
+
+    eligible = [i for i, p in enumerate(p_values) if p is not None and math.isfinite(p)]
+    adjusted = [(None, None)] * len(p_values)
+    if eligible:
+        holm, bh = adjust_probabilities([p_values[i] for i in eligible], "holm_bh")
+        for i, h, b in zip(eligible, holm, bh, strict=True):
+            adjusted[i] = (float(h), float(b))
+    return adjusted, len(eligible)
+
+
 def adjust_p_values(p_values: Sequence[float | None], method: str) -> list[float | None]:
     """Holm (step-down) or Benjamini-Hochberg adjusted p-values; None stays None."""
     if method not in {"holm", "bh"}:
         raise ByGroupRefusal("UNKNOWN_ADJUSTMENT", "adjustment must be holm or bh")
-    indexed = [(i, p) for i, p in enumerate(p_values) if p is not None and math.isfinite(p)]
-    m = len(indexed)
-    adjusted: list[float | None] = [None] * len(p_values)
-    if not m:
-        return adjusted
-    order = sorted(indexed, key=lambda item: item[1])
-    if method == "holm":
-        running = 0.0
-        for rank, (i, p) in enumerate(order):
-            running = max(running, min(1.0, (m - rank) * p))
-            adjusted[i] = running
-    else:
-        running = 1.0
-        for rank in range(m - 1, -1, -1):
-            i, p = order[rank]
-            running = min(running, min(1.0, p * m / (rank + 1)))
-            adjusted[i] = running
-    return adjusted
+    adjusted, _ = _group_adjustments(p_values)
+    return [holm if method == "holm" else bh for holm, bh in adjusted]
 
 
 def group_member(group: Group, *, status: str, result_ref: str | None = None,
@@ -260,13 +256,12 @@ def adjust_across_groups(rows: list[dict[str, Any]], *, identity: str = "test_id
     by_test: dict[Any, list[dict[str, Any]]] = {}
     for row in rows:
         by_test.setdefault(row.get(identity), []).append(row)
+    from ..statistical_test_values import adjust_test_family
+
     for members in by_test.values():
-        p_values = [row.get("p_value") if isinstance(row.get("p_value"), (int, float)) else None for row in members]
-        for method, field in (("holm", "p_value_holm_across_groups"), ("bh", "p_value_bh_across_groups")):
-            for row, adjusted in zip(members, adjust_p_values(p_values, method)):
-                row[field] = adjusted
-            for row in members:
-                row["groups_in_adjustment"] = sum(value is not None for value in p_values)
+        count = adjust_test_family(members, across_groups=True)
+        for row in members:
+            row["groups_in_adjustment"] = count
 
 
 def run_test_by_group(frame: pd.DataFrame, column: str, capability: str, run_one: Any) -> dict[str, Any]:

@@ -80,7 +80,29 @@ def require_run_root(project_root: str, run_id: str) -> Path:
 _resolve_run_root = require_run_root
 
 
-def _summarize_manifest(manifest: dict, *, run_id: str | None = None) -> dict:
+def _declared_run_roles(inputs, x) -> dict:
+    from ..lineage.role_layer import canonicalize_focal_x
+    from ..run_request import parse_column_selector
+
+    form = inputs.get("form") if isinstance(inputs, dict) else None
+    if not isinstance(form, dict):
+        return {}
+    roles = {}
+    for key in ("focal_x", "iv_endog"):
+        raw = form.get(key)
+        try:
+            columns = parse_column_selector(raw, key) if isinstance(raw, str) else raw
+        except ValueError:
+            continue
+        if not isinstance(columns, list) or not all(isinstance(name, str) and name.strip() for name in columns):
+            continue
+        values = canonicalize_focal_x(columns, x if isinstance(x, list) and all(isinstance(c, str) for c in x) else []) if key == "focal_x" else list(dict.fromkeys(columns))
+        if values:
+            roles[key] = values
+    return roles
+
+
+def _summarize_manifest(manifest: dict, *, run_id: str | None = None, inputs: dict | None = None) -> dict:
     """Summarize one run manifest for the run list.
 
     The run directory name IS the run id (`runs/<run_id>/`), so a manifest that
@@ -96,6 +118,7 @@ def _summarize_manifest(manifest: dict, *, run_id: str | None = None) -> dict:
         "started_at": manifest.get("started_at"),
         "y": manifest.get("y"),
         "x": manifest.get("x"),
+        **_declared_run_roles(inputs, manifest.get("x")),
     }
 
 

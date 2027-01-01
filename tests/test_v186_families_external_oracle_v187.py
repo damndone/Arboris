@@ -25,7 +25,6 @@ Claiming "matches R exactly" for the last three would be false.
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 
 import pandas as pd
@@ -138,15 +137,8 @@ def test_ordinal_logit_matches_r_polr_within_solver_tolerance(tmp_path):
         ), term
 
 
-def test_ordinal_thresholds_match_r_after_undoing_the_increment_parameterisation(tmp_path):
-    """The two engines report cutpoints differently, and the difference is not a sign.
-
-    `polr` reports both cutpoints on the response scale. statsmodels reports the
-    first that way and every later one as the **log of the increment** from its
-    predecessor. Comparing them term by term would show the first agreeing and
-    the second wildly off (0.163 against 0.999) and invite the conclusion that
-    the model is wrong. The cumulative values are what the two agree on.
-    """
+def test_ordinal_cut_points_match_r(tmp_path):
+    """`polr` and method version 2 both report every cut point on the response scale."""
     oracle = _oracle()["ordinal_logit"]["thresholds"]
     result = _run(
         tmp_path, "ordthr", model_type="ordinal_logit", y="rating", x=X,
@@ -154,12 +146,8 @@ def test_ordinal_thresholds_match_r_after_undoing_the_increment_parameterisation
     )
 
     coefficients = result["coefficients"]
-    first = coefficients["low/mid"]["estimate"]
-    increment = coefficients["mid/high"]["estimate"]
-    cumulative = first + math.exp(increment)
-
-    assert first == pytest.approx(oracle["low|mid"], abs=1e-4)
-    assert cumulative == pytest.approx(oracle["mid|high"], abs=1e-4)
+    assert coefficients["low/mid"]["estimate"] == pytest.approx(oracle["low|mid"], abs=1e-4)
+    assert coefficients["mid/high"]["estimate"] == pytest.approx(oracle["mid|high"], abs=1e-4)
 
 
 def test_ordinal_logit_orders_levels_alphabetically_when_none_is_declared(tmp_path):

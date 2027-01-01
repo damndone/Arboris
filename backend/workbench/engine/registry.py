@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Tuple, TYPE_CHECKING
 
-from ..model_options import ModelOptionsContract
+from ..model_options import ModelOptionsContract, OptionHint
 
 if TYPE_CHECKING:
     from .context import ModelingContext, RunEnv
@@ -31,6 +31,7 @@ class ModelOptionsValidationError(ValueError):
     ) -> None:
         super().__init__(message)
         self.error_code = error_code
+        self.hint = message if isinstance(message, OptionHint) else None
         self.evidence = dict(evidence or {})
 
 

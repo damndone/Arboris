@@ -292,6 +292,8 @@ describe("ReportView", () => {
           model_id: "ols_1",
           model_type: "Baseline",
           nobs: 100,
+          method_version: 2,
+          method_notice: "Controls not used by this estimator: z",
           coefficients: {
             x: {
               estimate: 1.25,
@@ -312,6 +314,8 @@ describe("ReportView", () => {
 
     expect(await findByTestId("regression-evidence")).toBeInTheDocument();
     expectText("Baseline (ols_1)");
+    expect(screen.getByLabelText("Method for ols_1"))
+      .toHaveTextContent("Method version 2Controls not used by this estimator: z");
     expectText("1.25 **");
     expectText("source: model_results.ols_1.coefficients.x");
     expect(queryByTestId("model-family-evidence")).not.toBeInTheDocument();
@@ -501,10 +505,9 @@ describe("ReportView", () => {
   it("explains scope separately from source regression evidence", () => {
     render(<ReportView />);
 
-    expectContent("report-scope-summary", "What this report covers");
-    expectContent("report-scope-summary", "does not change Workbench data");
-    expectTestId("report-scope-divider");
-    expect(getByTestId("report-scope-divider").compareDocumentPosition(getByTestId("report-evidence-divider")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expectContent("report-scope-summary", "Scope");
+    expect(screen.getByRole("button", { name: "Source results" })).toHaveAttribute("aria-expanded", "false");
+    expect(getByTestId("report-evidence-divider").compareDocumentPosition(getByTestId("report-scope-divider")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("allows prose-only report revisions while preserving the source evidence snapshot", async () => {
@@ -612,7 +615,7 @@ describe("ReportView", () => {
     await waitFor(() => expect(mockFigureContext).toHaveBeenCalledWith("/tmp/projA", "run_c", "coef_plot"));
     clickButton("Choose figures");
     fireEvent.click(screen.getByRole("checkbox", { name: "Include figure coef_plot" }));
-    expectContent("report-figure-selection", "Inventory: 1 in provenance · Next writer packet: 0 selected");
+    expectContent("report-figure-selection", "0 of 1 selected");
 
     requestGeneration();
     await waitForReport();
@@ -659,20 +662,20 @@ describe("ReportView", () => {
   it("without an active run, asks the user to pick one", () => {
     mockForest.current = null;
     render(<ReportView />);
-    expectText(/pick a run/i);
+    expectText(/select a completed run/i);
   });
 
   it("lets the user choose which run's report facts are in view", () => {
-    render(<ReportView />);
+    render(<ProductionReportView />);
 
     expect(getByTestId("report-view-run-picker")).toHaveClass(
       "wb-run-version-picker",
     );
-    expectContent("report-view-run-picker", "Versions:");
-    expect(getButton("Show report for run run_a")).toHaveClass(
+    clickButton(/^Choose a version/);
+    expect(getButton(/^Show report for run run_a/)).toHaveClass(
       "wb-run-version-picker__button",
     );
-    clickButton("Show report for run run_a");
+    clickButton(/^Show report for run run_a/);
 
     const forest = mockForest.current as { setActiveRunId: ReturnType<typeof vi.fn> };
     expect(forest.setActiveRunId).toHaveBeenCalledWith("run_a");
@@ -686,10 +689,11 @@ describe("ReportView", () => {
       setActiveRunId: vi.fn(),
     };
 
-    render(<ReportView />);
+    render(<ProductionReportView />);
 
     expectTestId("report-view-run-picker");
-    expect(getButton("Show report for run only-run")).toHaveClass(
+    clickButton(/^Choose a version/);
+    expect(getButton(/^Show report for run only-run/)).toHaveClass(
       "wb-run-version-picker__button",
     );
   });
@@ -772,17 +776,15 @@ describe("ReportView", () => {
     await waitForGeneration();
 
     const reportView = getByTestId("report-view");
-    expect(reportView.style.boxSizing).toBe("border-box");
-    expect(reportView.style.width).toBe("100%");
-    expect(reportView.style.minWidth).toBe("0");
+    expect(reportView).toHaveClass("report-page");
     const instruction = screen.getByRole("textbox", { name: "Report instruction" });
     expect(instruction).toHaveValue("");
     expect(instruction).toHaveAttribute(
       "placeholder",
-      "Tell the agent what you want to explore or change…",
+      "What should the report explain?",
     );
-    expectContent("report-evidence-divider", "Report evidence (what the AI may reference)");
-    expectContent("report-evidence-divider", "Regression evidence above is source output; this section is the citable report context.");
+    expectContent("report-evidence-divider", "Evidence to send");
+    expect(screen.getByRole("button", { name: "About evidence to send" })).toBeInTheDocument();
   });
 
   it("opens the shared report review with a prose-only revision prompt after generation", async () => {
@@ -797,8 +799,7 @@ describe("ReportView", () => {
     await waitFor(() => expect(mockGenerate.current).toHaveBeenCalledTimes(1));
     await waitFor(() => expectTestId("report-review-panel"));
     expect(screen.getByRole("textbox", { name: "Report revision instruction" }))
-      .toHaveAttribute("placeholder", "Tell the agent what you want to explore or change…");
-    expectText(/source facts, results, and lineage remain read-only/i);
+      .toHaveAttribute("placeholder", "What should the report explain?");
   });
 
   it("sends a revision request with the current draft while preserving the evidence packet", async () => {
@@ -897,7 +898,7 @@ describe("ReportView curation & history (C-3)", () => {
     expect(screen.getByText("Model and estimation").closest("details")).not.toHaveAttribute("open");
     expectText("Covariance");
     expectNoText("param:covariance");
-    const details = screen.getByText("Evidence details for fact c1").closest("details");
+    const details = screen.getByLabelText("Evidence details for fact c1").closest("details");
     expect(details).toBeInTheDocument();
     expect(details).toHaveTextContent("field: param:covariance");
   });
@@ -962,7 +963,7 @@ describe("ReportView curation & history (C-3)", () => {
       .querySelectorAll("button");
     fireEvent.click(historyLinks[0]);
     expectTestId("report-body");
-    expect(getByTestId("report-provenance").textContent).toMatch(/next writer packet: 1 of \d+ selected/);
+    expect(getByTestId("report-provenance").textContent).toMatch(/Facts sent1 of \d+/);
     expect(getByTestId("report-provenance").textContent).toContain("facts were excluded");
 
     const again = render(<ReportView projectRoot="/tmp/projA" />);

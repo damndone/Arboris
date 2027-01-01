@@ -10,6 +10,16 @@ export interface DIDRoleValue {
   status: string;
 }
 
+const MODE_ROLES: Record<DIDMode, ("cohort" | "treat" | "post" | "status")[]> = {
+  cohort: ["cohort"],
+  two_by_two: ["treat", "post"],
+  status: ["status"],
+};
+
+export function didRolesComplete(value: DIDRoleValue): boolean {
+  return Boolean(value.entity && value.time && MODE_ROLES[value.mode].every((role) => value[role]));
+}
+
 function ColumnSelect(props: {
   label: string; aria: string; columns: string[]; value: string;
   onChange: (v: string) => void;

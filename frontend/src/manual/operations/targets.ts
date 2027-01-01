@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchDatasetPage, listDatasets } from "../../dataView/dataViewApi";
+import { namedAsInGraph } from "../../lineage/runRail/runFormat";
+import { useForest } from "../../workbench/ForestContext";
 import { catalog, type Target } from "../manualApi";
 
 export type ModelChoice = { runId: string; nodeId: string; label: string };
@@ -36,16 +38,24 @@ function useLookup<T>(load: (() => Promise<T>) | undefined) {
   return result?.load === load ? result : undefined;
 }
 
+/** The last value read for this key, so a form keeps its shape while the same source is read again. */
+export function useLast<T>(key: string, value: T | undefined): T | undefined {
+  const last = useRef<{ key: string; value: T }>();
+  if (value !== undefined) last.current = { key, value };
+  return last.current?.key === key ? last.current.value : undefined;
+}
+
 export function useTargetChoices(root: string, run: string, models: ModelChoice[], revision: number) {
   const index = useLookup(useMemo(() => () => run ? listDatasets(root, run) : Promise.resolve([]), [root, run, revision]));
+  const forest = useForest()?.forest;
   const choices = useMemo(() => index && [
-    ...numbered((index.value ?? []).map(node => ({
+    ...numbered(namedAsInGraph(index.value ?? [], run, forest).map(node => ({
       kind: "Data", label: node.label, target: { kind: "dataset_node" as const, run_id: run, node_id: node.node_id },
     }))),
     ...numbered(models.map(model => ({
       kind: "Model", label: model.label, target: { kind: "model_node" as const, run_id: model.runId, node_id: model.nodeId },
     }))),
-  ], [index, models, run]);
+  ], [forest, index, models, run]);
   return { choices, error: index?.error };
 }
 
@@ -62,11 +72,11 @@ export function useSelectedTarget(root: string, selected: AnalysisTarget | null 
       return { target: { ...selected, artifact_id: result.artifact_id }, columns: result.columns };
     };
   }, [root, selected, revision]));
-  if (selected?.kind !== "dataset_node") return { target: selected ?? undefined, columns: [], loading: false, error: undefined };
+  if (selected?.kind !== "dataset_node") return { target: selected ?? undefined, columns: undefined, loading: false, error: undefined };
   return { target: page?.value?.target, columns: page?.value?.columns, loading: !page, error: page?.error };
 }
 
 export function useOperationCatalog(root: string, target: Target | undefined, ready: boolean) {
   const result = useLookup(useMemo(() => ready ? () => catalog(root, target) : undefined, [root, target, ready]));
-  return { operations: result?.value?.operations ?? [], error: result?.error, available: Boolean(result?.value) };
+  return { operations: result?.value?.operations, modelColumns: result?.value?.model_columns, error: result?.error, available: Boolean(result?.value) };
 }

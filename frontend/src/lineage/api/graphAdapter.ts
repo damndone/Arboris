@@ -32,6 +32,7 @@ import type {
   Stage,
   Trust,
 } from "./graphViewTypes";
+import { kindLabel } from "./graphViewTypes";
 
 // ───────────────────────────────────────────────────────────────
 // Error class
@@ -142,6 +143,12 @@ function displayTitle(
   return stage === "report" && isTerminal ? "Result" : raw.display_label;
 }
 
+/** A result is summed up by its estimate, not by the file format it was saved in. */
+function displaySummary(raw: { summary?: string | null; card_preview?: GraphViewNode["cardPreview"] | null }, stage: Stage): string | undefined {
+  if (stage === "report") return raw.card_preview?.lines?.join(" · ") || undefined;
+  return raw.summary ?? undefined;
+}
+
 function adaptNode(
   raw: LineageNode & { stage?: string | null },
   stageSource: "v2" | "v3",
@@ -149,7 +156,7 @@ function adaptNode(
 ): GraphViewNode {
   const stage: Stage =
     stageSource === "v2" ? "unknown" : coerceStage(raw.stage);
-  const subtitle = stage !== "unknown" ? `${stage} · ${raw.kind}` : undefined;
+  const subtitle = stage !== "unknown" ? `${stage} · ${kindLabel(raw.kind)}` : undefined;
 
   // Defensive coalesce (REV-3 #4): if a future backend ever stamps v3 but
   // omits decision_points entirely, fall back to [] instead of crashing on
@@ -165,7 +172,7 @@ function adaptNode(
     kind: raw.kind,
     title: displayTitle(raw, stage, isTerminal),
     subtitle,
-    summary: raw.summary ?? undefined,
+    summary: displaySummary(raw, stage),
     parentStageId: raw.parent_stage_id ?? null,
     trust: normalizeTrust(raw.trust as BackendTrust),
     trustReason: raw.trust_reason ?? undefined,
@@ -270,8 +277,8 @@ function adaptHeadSetNodeWithRunProvenance(
     stage,
     kind: raw.kind,
     title: displayTitle(raw, stage, isTerminal),
-    subtitle: stage !== "unknown" ? `${stage} · ${raw.kind}` : undefined,
-    summary: raw.summary ?? undefined,
+    subtitle: stage !== "unknown" ? `${stage} · ${kindLabel(raw.kind)}` : undefined,
+    summary: displaySummary(raw, stage),
     cardPreview: raw.card_preview,
     parentStageId: raw.parent_stage_id ?? null,
     trust: normalizeTrust(raw.trust as BackendTrust),

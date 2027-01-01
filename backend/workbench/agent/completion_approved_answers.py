@@ -48,16 +48,27 @@ def _counts(product, public, step, state, source, zh):
     return f"按 {_label(column)} 分组的样本数：{frequencies}。" if zh else f"Sample counts by {_label(column)}: {frequencies}."
 
 
+def _probability(row, key):
+    from ..contracts.model.presentation import checked_probability
+
+    value = checked_probability(row, key)
+    if value is None:
+        return None
+    return value if isinstance(value, str) else f"= {_number(value)}"
+
+
 def _test_row(row, columns, zh):
     test = _label(row["test_type"].replace("_", " "))
-    if row.get("warnings") or type(row["nobs"]) is not int or row["nobs"] <= 0 or not 0 <= row["p_value"] <= 1:
+    probability = _probability(row, "p_value")
+    if row.get("warnings") or type(row["nobs"]) is not int or row["nobs"] <= 0 or probability is None:
         return None
-    inference = f"{test}, n = {row['nobs']}, p = {_number(row['p_value'])}"
+    inference = f"{test}, n = {row['nobs']}, p {probability}"
     if "p_value_corrected" in row:
-        if not 0 <= row["p_value_corrected"] <= 1:
+        adjusted = _probability(row, "p_value_corrected")
+        if adjusted is None:
             return None
         method = _label(row["correction_method"].replace("_", "-")).upper()
-        inference += (f"，{method} 校正 p" if zh else f", {method} adjusted p") + f" = {_number(row['p_value_corrected'])}"
+        inference += (f"，{method} 校正 p " if zh else f", {method} adjusted p ") + adjusted
     effect = row.get("effect") or {}
     if "outcome" in row and "group" in row:
         if set(columns) != {row["outcome"], row["group"]}:

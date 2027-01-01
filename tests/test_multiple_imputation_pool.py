@@ -23,11 +23,14 @@ from workbench.projects import create_project
 FIXTURES = Path(__file__).parent / "fixtures" / "multiple_imputation"
 ORACLE = json.loads((FIXTURES / "oracle.json").read_text())
 M = ORACLE["meta"]["m"]
+ORACLE["cases"]["ols_hc3"] = json.loads(
+    (FIXTURES.parent / "ols_hc3" / "reference_postestimation_r.json").read_text())["pooling"]
 
 # oracle case -> (model_type, outcome, run arguments)
 CASES = {
     "ols": ("ols", "y", {"covariance": "unadjusted"}),
-    "ols_robust": ("ols", "y", {}),
+    "ols_robust": ("ols", "y", {"covariance": "robust"}),
+    "ols_hc3": ("ols", "y", {}),
     "ols_cluster": ("ols", "y", {"covariance": "clustered", "entity_col": "g"}),
     "logit": ("logit", "yb", {}),
 }
@@ -89,11 +92,11 @@ def test_pooled_results_match_mice_pool(kernels, case: str) -> None:
 
 
 def test_an_unvalidated_covariance_is_refused_and_told_what_is_offered(kernels) -> None:
-    kernel = dict(kernels("ols")[0], covariance_estimator="HC3")
+    kernel = dict(kernels("ols")[0], covariance_estimator="HC2")
     with pytest.raises(MultipleImputationRefusal) as caught:
         require_poolable("ols", kernel)
     assert caught.value.code == "NOT_YET_VALIDATED"
-    assert "ols with covariance unadjusted, robust or clustered" in caught.value.message
+    assert "ols with covariance unadjusted, robust, hc3 or clustered" in caught.value.message
 
 
 def test_a_family_without_a_covariance_matrix_is_refused() -> None:

@@ -59,7 +59,7 @@ def _persist_exploration_result(
 
 def _percentile_step(root, draft, lineage, frame, step, previous, step_input, dependency_graph):
     from math import isfinite
-    from ...data_v2 import threshold_flags
+    from ...data_v2 import decimal_literal, threshold_flags
     from ...statistical_exploration import FilterSpec, STATA_QUANTILE_METHOD
 
     detail, source, fingerprint = _detail_result(previous, step.depends_on, dependency_graph)
@@ -75,13 +75,15 @@ def _percentile_step(root, draft, lineage, frame, step, previous, step_input, de
             raise WorkflowExecutionError("The saved percentile evidence changed.")
     if not fingerprint:
         raise WorkflowExecutionError(f"{source} detail result fingerprint is unavailable")
+    version = detail.get("numerical_version", 1)
     grouped = "groups" in step.spec
     artifacts, counts, digests = [], {}, {}
     for recipe in step.spec["groups" if grouped else "recipes"]:
         column, name = recipe["source_column"], recipe["output_name"]
         key = f"p{recipe['percentile']}"
         threshold = detail.get("variables", {}).get(column, {}).get("percentiles", {}).get(key)
-        if type(threshold) not in (int, float) or not isfinite(threshold):
+        if not ((type(threshold) in (int, float) and isfinite(threshold)) or (
+                version >= 2 and isinstance(threshold, str) and decimal_literal(threshold) is not None)):
             raise WorkflowExecutionError(f"{source} has no {key} for {column}")
         if name in frame.columns:
             raise WorkflowExecutionError(f"{step.step_id} output column already exists: {name}")
@@ -91,6 +93,7 @@ def _percentile_step(root, draft, lineage, frame, step, previous, step_input, de
             target[name], _ = threshold_flags(frame[column], threshold, at_least=recipe["comparison"] == "gte")
             spec = ExplorationSpec(
                 operation="summarize", selected_columns=tuple(step.spec["summarize_columns"]),
+                numerical_version=version,
                 filters=(FilterSpec(column=name, operator="eq", value=True),),
                 derived_definitions=({**recipe, "threshold": threshold, "detail_fingerprint": fingerprint},))
             result = execute_exploration(target, spec)
@@ -98,11 +101,15 @@ def _percentile_step(root, draft, lineage, frame, step, previous, step_input, de
             if not counts[name]:
                 raise WorkflowExecutionError(f"{step.step_id} empty derived group: {name}")
         else:
-            spec = ExplorationSpec(operation="derive_boolean", selected_columns=(column,),
+            spec = ExplorationSpec(operation="derive_boolean", selected_columns=(column,), numerical_version=version,
                                    options={**recipe, "quantile_method": STATA_QUANTILE_METHOD})
             result = execute_exploration(target, spec)
             actual = result.get("derived", {}).get("threshold")
-            if actual is None or not isfinite(actual) or abs(float(actual) - float(threshold)) > 1e-12:
+            if version >= 2:
+                matches = decimal_literal(actual) == decimal_literal(threshold)
+            else:
+                matches = actual is not None and isfinite(actual) and abs(float(actual) - float(threshold)) <= 1e-12
+            if not matches:
                 raise WorkflowExecutionError(f"{step.step_id} threshold for {name} is not sourced from {source}")
             counts[name] = int(result["source_row_count"])
         record, digest = _persist_workflow_exploration(root, draft, lineage, spec=spec, result=result, frame=target)
@@ -159,13 +166,16 @@ def _persist_data_management_step(
     else:
         from ...data_operation_registry import get_data_operation
 
-        parameters = get_data_operation(operation).parameters_of(step.spec)
+        declaration = get_data_operation(operation)
+        version = getattr(step, "operation_version", "v1")
+        declaration.executor_for(version)
         typed_spec = DataTransformSpecV1(
             source_run_id=source_run_id,
             source_node_id=source_node_id,
             source_artifact_id=source_artifact_id,
             operation=operation,
-            parameters=parameters,
+            operation_version=version,
+            parameters=declaration.parameters_of(step.spec),
             secondary_run_id=step.spec.get("secondary_run_id"),
             secondary_node_id=step.spec.get("secondary_node_id"),
             secondary_artifact_id=step.spec.get("secondary_artifact_id"),

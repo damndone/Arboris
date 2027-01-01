@@ -18,6 +18,7 @@ from .contracts.workflow.registry import WORKFLOW_STEP_SPEC_CONTRACTS as STEPS
 from .contracts.common.errors import OperationValidationError, WorkflowExecutionError
 from .contracts.common.list_form import list_form_hint
 from .contracts.model.family import MODEL_FAMILY_CONTRACTS
+from .contracts.model.genesis_schema import project_model_fields
 from .services.operation_catalog import dedicated_bindings, research_contract, research_requirements
 from .services.operation_presentation import present, review_step
 from .services.workflow_capability_registry import validation_only_reason
@@ -48,7 +49,6 @@ COMPOSE_SCHEMA = {
                                     "items": {"type": "integer", "minimum": 1}}}}}},
 }
 _ROUTES = dedicated_bindings()
-_MODEL_CONTEXT = frozenset(key for family in MODEL_FAMILY_CONTRACTS.values() for key in family.context_spec_fields)
 _BRANCH_ONLY = FROZEN_BRANCH_FIELDS - FROZEN_STEP_FIELDS
 
 
@@ -149,57 +149,7 @@ def _binding_schema(method):
         for key in _BRANCH_ONLY:
             props.pop(key, None)
     if name != operation:
-        family = MODEL_FAMILY_CONTRACTS[name[6:]]
-        excluded = _MODEL_CONTEXT.difference(family.context_spec_fields)
-        for key in ("branches", "model_family", *family.forbidden_spec_fields, *excluded):
-            props.pop(key, None)
-            required.discard(key)
-        for key, supported in (("categorical", family.allows_categorical_terms),
-                               ("polynomials", family.allows_polynomial_terms),
-                               ("model_options", family.model_options_fields),
-                               ("covariance", family.allows_covariance)):
-            if not supported:
-                props.pop(key, None)
-        column = {"type": "string", "minLength": 1, "x-column": True}
-        if family.allows_covariance:
-            props["covariance"]["enum"] = list(family.genesis_covariances)
-            if family.clustered_rerun and "clustered" not in family.genesis_covariances:
-                props["covariance"]["description"] = (
-                    "For clustered inference inspect model.rerun on a conventional fit. "
-                    "Adding fixed effects changes the specification."
-                )
-            elif not family.supports_clustering:
-                props["covariance"]["description"] = "No cluster column is supported. Preserve the requested inference."
-        for key in family.column_spec_fields:
-            if key in family.required_column_lists:
-                props[key].update(type="array", minItems=1, items=column, uniqueItems=True)
-                required.add(key)
-            else:
-                props[key].update(column)
-            if key in family.fixed_effect_fields:
-                props[key]["description"] = "Adds fixed effects. Predictors must vary within these groups."
-        if family.column_variants:
-            field, variants = family.column_variants
-            required.add(field)
-            schema["oneOf"] = [{"properties": {field: {"const": value}}, "required": list(keys)}
-                               for value, keys in variants]
-        if family.model_options_fields:
-            options = props["model_options"]
-            options["properties"] = {k: column if k in family.model_options_column_fields else {}
-                                     for k in family.model_options_fields}
-            if family.model_option_schema:
-                options["properties"].update(family.model_option_schema())
-            options["additionalProperties"] = False
-            if family.model_options_required_fields:
-                options["required"] = list(family.model_options_required_fields)
-                required.add("model_options")
-        props.update(outcome=column, predictors={"type": "array", "items": column,
-                     "uniqueItems": True, "minItems": int(family.requires_nonempty_predictors)})
-        required.update(("outcome", "predictors"))
-        if family.required_spec_field_mode == "all":
-            required.update(family.required_spec_fields)
-        elif family.required_spec_fields:
-            schema["anyOf"] = [{"required": [key]} for key in family.required_spec_fields]
+        project_model_fields(schema, MODEL_FAMILY_CONTRACTS[name[6:]], required)
     if len(contract.field_enums.get("input_mode", ())) == 1:
         props.pop("input_mode")
         required.discard("input_mode")
@@ -394,6 +344,7 @@ def family_step(operation_id, spec, label, *, path="spec"):
         return None
     fields = {key: deepcopy(value) for key, value in spec.items() if key != "source"}
     schema = _binding_schema(method)
+    _lift_declared_fields(schema, fields, label)
     try:
         validate_bindings(schema, fields, path=path)
     except OperationValidationError as exc:
@@ -402,6 +353,26 @@ def family_step(operation_id, spec, label, *, path="spec"):
     if "source" in spec:
         compiled["source"] = deepcopy(spec["source"])
     return FAMILY_STEP_TARGET, compiled
+
+
+def _lift_declared_fields(schema, fields, label):
+    """Move a field written inside a closed object of the spec, such as model_options, to the spec that declares it.
+
+    Only when that object does not declare the name, the spec does and does not already give it, and the value is
+    valid there: one reading. Anything else stays where it is for validation to refuse.
+    """
+    from .research_contracts import binding_note
+
+    declared = schema["properties"]
+    for holder, rule in declared.items():
+        nested = fields.get(holder)
+        if not isinstance(nested, dict) or not isinstance(rule.get("properties"), dict) \
+                or rule.get("additionalProperties") is not False:
+            continue
+        for name in [name for name in nested if name in declared and name not in rule["properties"] and name not in fields]:
+            if Draft202012Validator({**declared[name], "$defs": schema.get("$defs", {})}).is_valid(nested[name]):
+                fields[name] = nested.pop(name)
+                binding_note(f"step {label}: {name} is a field of the step itself, not of {holder}; moved there.")
 
 
 def _takes(schema):
@@ -583,9 +554,11 @@ def review_operation(intent, steps, frame, *, project_root, target, assumptions=
     from .research_contracts import reject_blocked_inputs
     from .services.operation_catalog import check_workflow_inputs
 
+    from .contracts.model.execution_profile import with_new_analysis_defaults
     from .services.pack_registry import bind_source_options
 
-    normalized = validate_workflow_steps(bind_source_options(steps, frame), available_columns=list(frame.columns))
+    normalized = validate_workflow_steps(with_new_analysis_defaults(bind_source_options(steps, frame)),
+                                         available_columns=list(frame.columns))
     checks = []
     columns = check_workflow_inputs([SimpleNamespace(**s) for s in normalized], frame, checks,
                                     project_root=project_root, target=target, require_sample=require_sample)

@@ -21,6 +21,14 @@ def _letters(text: str) -> str:
     return re.sub(r"[^0-9a-z]+", "", text.lower())
 
 
+def _only_lists_values(steps, columns: set[str]) -> bool:
+    """Every step tabulates nothing but these columns: a look at how a value is spelled, not an analysis."""
+    return all(isinstance(step, dict) and step.get("operation_id") == "statistical.explore"
+               and isinstance(spec := step.get("spec"), dict) and spec.get("operation") == "tabulate"
+               and not spec.get("options") and spec.get("selected_columns")
+               and set(map(str, spec["selected_columns"])) <= columns for step in steps)
+
+
 class OrchestrationProposals(ProposalLifecycle):
     def _operation_chain(self, session_id: str, target: dict[str, Any]) -> str:
         """Bind Main operations to a project-owned source without changing its role."""
@@ -115,7 +123,8 @@ class OrchestrationProposals(ProposalLifecycle):
         without Palm Beach county") and the answer again claimed the exclusion: the prompt's 68
         counties against 67 rows led the model to believe the row was already gone.
         Only a plan with no filtering step at all is refused, so an exclusion written by row
-        position or by another column still passes.
+        position or by another column still passes, and so does a plan that only lists the values of the
+        column the exclusion names, which is how the stored spelling is found.
         """
 
         texts = [str(text) for text in arguments.get("expected_effect") or () if isinstance(text, str)]
@@ -157,6 +166,9 @@ class OrchestrationProposals(ProposalLifecycle):
                 key = _letters(value)
                 if len(key) >= 3 and key in wanted:
                     values.setdefault(key, (str(column), str(value)))
+        named = {column for spoken, _ in mentions for key, (column, _) in values.items() if key in spoken}
+        if _only_lists_values(steps, named):
+            return
         for spoken, said in mentions:
             for key, (column, value) in values.items():
                 if key in spoken:

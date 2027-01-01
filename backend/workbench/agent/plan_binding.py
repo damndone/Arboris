@@ -39,13 +39,37 @@ def matches_request(proposal, arguments):
     return not request_differences(proposal, arguments)
 
 
+_DESCRIPTIONS = ("expected_effect", "risks")
+
+
+def _work_of(changes):
+    """The steps as they run: the names given to outputs and an empty dependency list change nothing."""
+    if not isinstance(changes, dict) or not isinstance(changes.get("steps"), list):
+        return changes
+    return {**changes, "steps": [
+        {key: value for key, value in step.items() if key != "expected_artifacts" and (key != "depends_on" or value)}
+        if isinstance(step, dict) else step for step in changes["steps"]]}
+
+
+def _wording(request):
+    steps = request["changes"].get("steps") or ()
+    return [list(request[key]) for key in _DESCRIPTIONS], [step.get("expected_artifacts") or [] for step in steps]
+
+
+def described_differently(proposal, arguments):
+    """The request for the prepared work words its effects, risks or outputs in another way."""
+    return _wording(proposal.to_dict()) != _wording(arguments)
+
+
 def request_differences(proposal, arguments):
-    """The request fields that differ from the prepared proposal, by name."""
+    """The request fields that do other work than the prepared proposal, by name. Descriptions do no work."""
     expected = vars(OperationRequest.from_arguments(proposal.to_dict()))
     supplied = vars(arguments if isinstance(arguments, OperationRequest) else OperationRequest.from_arguments(arguments))
     server_fields = {"source_artifact_fingerprint", "data_input_bindings"} - supplied["preconditions"].keys()
     expected["preconditions"] = {k: v for k, v in expected["preconditions"].items() if k not in server_fields}
-    return sorted(key for key in expected if json.dumps(expected[key], sort_keys=True, allow_nan=False)
+    expected["changes"], supplied = _work_of(expected["changes"]), {**supplied, "changes": _work_of(supplied["changes"])}
+    return sorted(key for key in expected.keys() - {*_DESCRIPTIONS}
+                  if json.dumps(expected[key], sort_keys=True, allow_nan=False)
                   != json.dumps(supplied[key], sort_keys=True, allow_nan=False))
 
 
@@ -112,11 +136,22 @@ def bind_steps(steps, proposals, *, source=None, excluded=(), existing_ids=()):
                 if steps[index].step_id not in existing_ids:
                     bound[index] = replace(steps[index], proposal_ref=PlanProposalRef.of(proposal))
             continue
-        if len(matches) == 1:
+        if len(matches) == 1 and not _names_closed_step(steps, matches[0]):
             index = unique_open_step(steps, operations, excluded=excluded)
             if index is not None and steps[index].step_id not in existing_ids:
                 bound[index] = replace(steps[index], proposal_ref=PlanProposalRef.of(matches[0]))
     return tuple(bound)
+
+
+def _carried_step_ids(proposal):
+    changes = proposal.changes if isinstance(getattr(proposal, "changes", None), dict) else {}
+    return {step.get("step_id") for step in changes.get("steps") or () if isinstance(step, dict)}
+
+
+def _names_closed_step(steps, proposal):
+    """Work that names a finished or failed step is that step's work, not another open step's."""
+    carried = _carried_step_ids(proposal)
+    return any(step.step_id in carried and step.status not in _OPEN for step in steps)
 
 
 def named_open_step(steps, proposal, operations, *, excluded=()):
@@ -125,8 +160,7 @@ def named_open_step(steps, proposal, operations, *, excluded=()):
     Live explore7 did_2x2 on 99e0f8691: a prepared workflow step desc_stats_by_period and the plan step of that
     id stayed unbound because two open plan steps ran statistical.explore; plan_step_id was then refused twice.
     """
-    changes = proposal.changes if isinstance(getattr(proposal, "changes", None), dict) else {}
-    carried = {step.get("step_id") for step in changes.get("steps") or () if isinstance(step, dict)}
+    carried = _carried_step_ids(proposal)
     matches = [index for index, step in enumerate(steps)
                if step.step_id in carried and step.status in _OPEN and step.proposal_ref is None
                and not step.completed_operation_ids and step.step_id not in excluded

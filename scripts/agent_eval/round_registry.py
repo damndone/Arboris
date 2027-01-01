@@ -27,9 +27,9 @@ import time
 from pathlib import Path
 
 try:
-    from .retest_panels import check_panel_round
+    from .retest_panels import QR_CERTIFIED, check_panel_round
 except ImportError:
-    from retest_panels import check_panel_round
+    from retest_panels import QR_CERTIFIED, check_panel_round
 
 REGISTRY = Path("local/agent-eval/ROUND_REGISTRY.jsonl")
 MIN_REASON = 20
@@ -38,6 +38,17 @@ IDENTITY = ("product_tree", "product_diff", "tasks", "mode", "suite", "model", "
 
 class RegistrationRefused(ValueError):
     pass
+
+
+def admitted(task: str) -> bool:
+    """QR55 remains readable for historical scoring only. Other suites are independent."""
+    return not task.startswith("qrdata.") or task in QR_CERTIFIED
+
+
+def require_certified(tasks, panel=""):
+    excluded = [task for task in tasks if not admitted(task)]
+    if panel.strip() == "qr55-ask" or excluded:
+        raise RegistrationRefused(f"Use qr-certified-ask. Historical or uncertified QR tasks: {excluded}")
 
 
 def add_registry_arguments(parser: argparse.ArgumentParser) -> None:
@@ -94,6 +105,9 @@ def has_result(checkout: Path, entry: dict) -> bool:
     if not str(out).strip() or str(out) == ".":
         return True
     out = out if out.is_absolute() else checkout / out
+    if out.parent.name == "ask" and out.parent.parent.name == "qrdata40":
+        if (out.parents[2] / "replay-archive.json").is_file():
+            return True
     return any(out.glob("tasks/*/record.json")) or any(out.glob("*/tasks/*/record.json"))
 
 
@@ -130,6 +144,7 @@ def register(checkout: Path, entry: dict, *, reason: str, compare_round: str,
             "paid rounds need --paid-approval quoting the user's request with its date; the default is the free "
             "NVIDIA route (--nvidia-free-ledger)")
     panel_fields = _panel_fields(entry, panel, panel_round, exploratory_reason)
+    require_certified(entry.get('tasks') or (), panel)
     registry = checkout / REGISTRY
     identity = {key: entry.get(key) for key in IDENTITY}
     earlier = [item for item in _entries(registry)

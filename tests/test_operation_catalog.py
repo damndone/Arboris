@@ -379,3 +379,33 @@ def test_workflow_and_manual_proposals_preserve_distinct_binding_rules():
     key = next(iter(changes["properties"]))
     changes["properties"][key].clear()
     assert registry.require("data.merge").editable_schema["properties"][key], "Detach nested field contracts"
+
+
+def test_manual_model_form_uses_registered_estimators_and_bound_columns():
+    from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
+    entries = operation_catalog()["operations"]
+    fields = next(item for item in entries if item["id"] == "model.genesis")["spec_schema"]["properties"]
+    estimators = fields["model_family"]
+    assert set(estimators["enum"]) == set(MODEL_FAMILY_CONTRACTS) - {"auto"}
+    assert set(estimators["x-enum-labels"]) == set(estimators["enum"])
+    from workbench.engine.capabilities import build_capabilities
+    menu = {entry["key"]: entry["label"] for entry in build_capabilities()["model_types"]}
+    assert estimators["x-enum-labels"] == {key: menu[key] for key in estimators["enum"]}
+    branch = fields["branches"]["items"]
+    assert set(branch["required"]) == {"branch_id", "outcome", "predictors"}
+    assert branch["properties"]["outcome"]["x-column"]
+    assert branch["properties"]["predictors"]["items"]["x-column"]
+    forms = estimators["x-model-forms"]
+    assert set(forms) == set(estimators["enum"])
+    for name, form in forms.items():
+        family = MODEL_FAMILY_CONTRACTS[name]
+        assert form["x-min-predictors"] == int(family.requires_nonempty_predictors)
+        assert set(family.required_column_lists) <= set(form["required"])
+        assert ("covariance" in form["properties"]) == family.allows_covariance
+        assert set(form["properties"]).isdisjoint(family.forbidden_spec_fields)
+    assert "v2" in forms["ols"]["properties"]["estimation_engine"]["enum"]
+    assert "v2" not in forms["iv_2sls"]["properties"]["estimation_engine"]["enum"]
+    assert forms["iv_2sls"]["properties"]["iv_endog"]["items"]["x-column"]
+    assert "iv_endog" not in forms["ols"]["properties"]
+    assert len(forms["did"]["oneOf"]) == 3
+    assert len(forms["panel_ols"]["anyOf"]) == 2

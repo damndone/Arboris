@@ -1,12 +1,12 @@
 /* frontend/src/manual/operations/operations.css — v1.9.0 Analyze. */
 
-.op-editor {
+.manual-panel.op-editor {
   container: operation-editor / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-4) var(--space-5) var(--space-6);
-  background: var(--bg-card);
+  background: var(--bg-grouped);
   font-size: var(--text-ui);
 }
 
@@ -118,6 +118,17 @@
   font-size: var(--text-small);
 }
 
+/* Preview sits below the last step, so its answer has to stay in sight from there. */
+.op-editor > [role="alert"] {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex: none;
+  max-height: 30vh;
+  overflow-y: auto;
+  background: linear-gradient(var(--status-fails-bg) 0 0) var(--bg-card);
+}
+
 /* Picker: search on top, group rail beside the list. */
 .op-picker {
   flex: none;
@@ -192,15 +203,16 @@
   font-variant-numeric: tabular-nums;
 }
 
-.op-editor .op-groups__item:hover:not(:disabled) {
-  background: var(--bg-elev);
+.op-editor .op-groups__item:hover:not(:disabled, [aria-pressed="true"]) {
+  background: var(--bg-pressed);
   color: var(--label);
 }
 
 .op-editor .op-groups__item[aria-pressed="true"] {
-  background: var(--tint-bg);
-  color: var(--tint-label);
+  background: var(--bg-raised);
+  color: var(--label);
   font-weight: 600;
+  box-shadow: var(--shadow-1);
 }
 
 .op-editor .op-groups__item:disabled {
@@ -208,24 +220,34 @@
   cursor: default;
 }
 
+.op-list {
+  min-width: 0;
+}
+
 .op-list ul {
   margin: 0;
   padding: 0;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
   list-style: none;
+  overflow: hidden;
+}
+
+.op-list li + li {
+  border-top: var(--hairline) solid var(--separator);
 }
 
 .op-list section + section {
-  margin-top: var(--space-4);
+  margin-top: var(--space-5);
 }
 
 .op-list__heading {
-  margin: 0 0 var(--space-1);
-  padding: 0 var(--space-2);
-  color: var(--label-tertiary);
-  font-size: var(--text-caption);
+  margin: 0 0 var(--space-2);
+  padding: 0 var(--space-3);
+  color: var(--label-secondary);
+  font-size: var(--text-small);
   font-weight: 600;
-  letter-spacing: var(--tracking-key);
-  text-transform: uppercase;
 }
 
 .op-editor .op-row {
@@ -234,9 +256,9 @@
   gap: 1px var(--space-3);
   width: 100%;
   min-height: 0;
-  padding: 7px var(--space-2);
+  padding: 9px var(--space-3);
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 0;
   background: transparent;
   color: var(--label);
   text-align: left;
@@ -264,7 +286,12 @@
   grid-row: 1;
   align-self: center;
   color: var(--label-tertiary);
-  font-size: var(--text-caption);
+  line-height: 0;
+}
+
+.op-row__tag svg {
+  width: 14px;
+  height: 14px;
 }
 
 .op-row__blurb {
@@ -319,7 +346,6 @@
     overflow-x: auto;
   }
   .op-groups__item { flex: none; }
-  .op-row__tag { grid-area: auto / 1 / auto / -1; }
   .op-row__blurb { white-space: normal; overflow-wrap: anywhere; }
 }
 
@@ -404,7 +430,12 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-3) 0;
-  background: linear-gradient(to bottom, transparent, var(--bg-card) 30%);
+  background: linear-gradient(to bottom, transparent, var(--bg-grouped) 30%);
+}
+
+/* The folded Agent rests in this corner: keep Preview clear of it. */
+body:has(.ws-agent[data-mode="bubble"][data-corner-x="right"][data-corner-y="bottom"]) .op-bar {
+  padding-right: 48px;
 }
 
 .op-bar__spacer {
@@ -449,6 +480,7 @@
 
 /* Preview and results */
 .op-outcome {
+  scroll-margin-block: 56px var(--space-3);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -514,7 +546,8 @@
   font-weight: 600;
 }
 
-.op-chip[data-status="completed"] {
+.op-chip[data-status="completed"],
+.op-chip[data-status="computed"] {
   background: var(--status-holds-bg);
   color: var(--status-holds-fg);
 }
@@ -522,6 +555,17 @@
 .op-chip[data-status="failed"] {
   background: var(--status-fails-bg);
   color: var(--status-fails-fg);
+}
+
+.op-chip[data-status="not_applicable"],
+.op-chip[data-status="refused"],
+.op-chip[data-status="partial"] {
+  background: var(--status-caution-bg);
+  color: var(--status-caution-fg);
+}
+
+.op-outcome > .op-secondary {
+  align-self: flex-start;
 }
 
 .op-outcome__actions {
@@ -682,23 +726,7 @@
 }
 
 .op-mode {
-  display: flex;
   align-self: flex-start;
-  padding: 3px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-card-2);
-}
-
-.op-editor .op-mode button {
-  background: transparent;
-  border: 0;
-}
-
-.op-editor .op-mode button[aria-pressed="true"] {
-  background: var(--bg-card);
-  color: var(--label);
-  box-shadow: var(--shadow-1);
-  opacity: 1;
 }
 
 .research-header {

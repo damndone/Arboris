@@ -247,7 +247,7 @@ describe("DetailHeader", () => {
     expect(header).not.toBeNull();
     expect(
       within(header as HTMLElement).getByTestId("resolver-failure-state"),
-    ).toHaveTextContent("ambiguous_owner_run");
+    ).toHaveAttribute("title", expect.stringContaining("ambiguous_owner_run"));
     fireEvent.click(screen.getByRole("button", { name: /node actions/i }));
     expect(screen.getByText("Rerun from here").closest("button")).toBeDisabled();
   });

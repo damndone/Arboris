@@ -1,0 +1,205 @@
+{
+  "branch": "workbench-v1.9.2-r2",
+  "worktree": ".worktrees/workbench-v1.9.2",
+  "worktree_relative_to": "primary_git_worktree",
+  "owner": "Codex. Approved continuation on the same local v1.9.2 main line, one writer.",
+  "rules": [
+    "The user approves these tasks by giving the prompt to Codex. Changed numbers apply to new analyses only and carry a method version.",
+    "No tolerance of a test or of an optimiser is relaxed. A difference from R or Stata is explained before anything else.",
+    "A general rule only. No dataset, variable, model name or number of one case is written into shared code.",
+    "What cannot be computed is refused with its cause and the alternatives.",
+    "Targeted tests per change, one full run at the end of the round.",
+    "Preserve existing evidence, historical versions and frozen evaluations. No release actions."
+  ],
+  "handoff_id": "2026-12-31-v192-safeguards",
+  "base_commit": "3c98717eb3434e80b0c89e4f26289b79346d6038",
+  "readme": "docs/superpowers/handoffs/2026-12-31-v192-safeguards-handoff.md",
+  "order_reason": "Keep wide values exact before bounding event support and securing the transport clock. Storage preflight Z6 is verified separately.",
+  "always_allowed": [
+    ".agent/devlines/v1-9-2/*",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/handoffs/2026-12-31-v192-safeguards-handoff.md",
+    "docs/superpowers/evaluations/2026-12-31-v192-safeguards.md",
+    "docs/releases/v1.9.2-release-notes.md"
+  ],
+  "evidence_only_paths": [
+    ".agent/devlines/v1-9-2/*",
+    "docs/superpowers/*",
+    "docs/releases/v1.9.2-release-notes.md"
+  ],
+  "forbidden_paths": [
+    "AGENTS.md",
+    "backend/workbench/estimation_v2/*",
+    "backend/workbench/inference/*",
+    "docs/superpowers/handoffs/2026-12-2[3-8]-*",
+    "evaluations/v1.9.2/live-acceptance/*",
+    "local/STORAGE_BUDGET.json",
+    "scripts/gate.sh",
+    "scripts/handoff_check.py",
+    "scripts/perf_host.py",
+    "scripts/agent_eval/runner.py",
+    "scripts/agent_eval/judge.py",
+    "scripts/agent_eval/retest_panels.py",
+    "scripts/agent_eval/tasks.py",
+    "scripts/agent_eval/dgps.py",
+    "scripts/agent_eval/external.py",
+    "scripts/agent_eval/heldout.py",
+    "docs/superpowers/handoffs/2026-12-29-*",
+    "docs/superpowers/handoffs/2026-12-30-*",
+    "docs/superpowers/handoffs/2026-12-31-v192-storage-tasks.json",
+    "scripts/repo_evidence*",
+    "scripts/storage_guard.py",
+    "scripts/lint_rules.py",
+    "scripts/lint_baselines/*",
+    "tests/test_honest_did_adversarial.py",
+    "tests/test_honest_did_sd_adversarial.py"
+  ],
+  "tasks": [
+    {
+      "id": "Y67",
+      "priority": "P0",
+      "title": "Keep exact integers across masks and memory layouts",
+      "goal": "Detect inexact promotion in all buffer layouts and without the native helper. Preserve integer data or name the column and remedy. Version new behavior and keep saved reads and reruns stable.",
+      "acceptance": [
+        "Prove both endpoints with aligned, strided and nullable inputs, masks and real data operations. Test historical inputs. Compare with R and Stata without rounding the reference.",
+        "Check the previous integer export and recode fixes and list affected users and checks in the GitHub release draft."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/safeguards/*",
+        "native/data_core/src/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_integer_promotion.py tests/test_v192_export_integers.py tests/test_v192_recode_types.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y68",
+      "priority": "P1",
+      "title": "Bound sensitivity checks by observed event times",
+      "goal": "Find gaps without enumerating the time span. Retain old numerical results and refusal text for saved analyses, preserve identified effects and distinguish the new diagnostics.",
+      "acceptance": [
+        "Check both restrictions, short and huge gaps, empty and ordinary panels, invalid labels, and saved method behavior. Compare independently with R and Stata.",
+        "Verify the previous sensitivity fix and include the historical risk, affected releases and practical review steps."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/safeguards/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_event_span.py tests/test_v192_cs_event_time.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y69",
+      "priority": "P2",
+      "title": "Enforce pacing at transport dispatch",
+      "goal": "Enforce the same minimum interval after delayed registration. Keep admission limits, stop handling, unknown reservations, the frozen runner and grader intact.",
+      "acceptance": [
+        "Prove the scheduling issue offline and exercise independent processes, delayed and cancelled sends. No live requests or timing threshold changes.",
+        "Report browser checks for the user-facing operations, independent references and exact scope, include the release draft, verify the ledger and leave a clean local commit."
+      ],
+      "allowed_paths": [
+        "scripts/agent_eval/nvidia_serial.py",
+        "scripts/agent_eval/budget.py",
+        "scripts/agent_eval/recorder.py",
+        "scripts/agent_eval/dispatch_timing.py",
+        "tests/*",
+        "evaluations/v1.9.2/safeguards/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_serial_dispatch.py tests/test_agent_eval_nvidia_serial.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        },
+        {
+          "kind": "command",
+          "run": "{python} -B -c \"from pathlib import Path; assert all(Path(p).stat().st_size > 1500 for p in ('docs/superpowers/evaluations/2026-12-31-v192-safeguards.md','docs/releases/v1.9.2-release-notes.md'))\""
+        }
+      ]
+    }
+  ],
+  "progress": {
+    "Y67": {
+      "status": "done",
+      "notes": "Registered column rule 3 and versioned promotions. Verified exact membership, two generations of saved runs, R and Stata, direct exports and the user-visible alternatives. Checked Y64 and Y66 again. Full batch on 31ec7ac34. Preserved the first failed batch and verified the corrected label reader and full-width missing codes before the authorized repeat.",
+      "test_changes": [
+        {
+          "path": "tests/test_api_capabilities.py",
+          "reason": "Require all three explicit column rules, keeping the two previous choices in the same order."
+        },
+        {
+          "path": "tests/test_v192_column_types.py",
+          "reason": "Continue to assert the original v1 to v2 and back change. Also check v3, its report and equality of unaffected coefficients."
+        },
+        {
+          "path": "tests/test_v192_integer_promotion.py",
+          "reason": "Add checks for visible dataset export alternatives and identify the Python-only format. Keep all prior exactness and refusal checks."
+        }
+      ],
+      "commits": [
+        "82c9db952",
+        "1cff8708c",
+        "31ec7ac34"
+      ]
+    },
+    "Y68": {
+      "status": "done",
+      "notes": "Verified two interval refusals and unaffected estimates across six event axes against R and Stata. Rechecked the CS grid and interval endpoints. Preserved historical diagnostics and verified Tables and Report in the browser. Full batch on 31ec7ac34.",
+      "commits": [
+        "4f67965f0",
+        "95f823270"
+      ],
+      "test_changes": [
+        {
+          "path": "tests/test_v192_event_span.py",
+          "reason": "Add a browser regression for both primary result readers, retaining control warnings, a single sensitivity explanation and the original primary packet."
+        }
+      ]
+    },
+    "Y69": {
+      "status": "done",
+      "notes": "Kept timing and admission limits. Verified independent processes, late stops, journal ownership and restart behavior offline. Retained all earlier evidence and documented user checks in the release draft. Full batch on 31ec7ac34.",
+      "commits": [
+        "bbbf26241"
+      ]
+    }
+  }
+}

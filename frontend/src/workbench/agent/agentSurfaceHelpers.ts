@@ -11,11 +11,30 @@ export interface AgentProgress {
   liveResponseText: string;
   liveThought: string;
   preparingTool: string;
+  /** The proposal each confirmed operation record came from. */
+  confirmedRecords: Record<string, string>;
+  /** Why the operation of a confirmed proposal did not complete, by proposal. */
+  failedProposals: Record<string, string>;
 }
 
 export const emptyProgress: AgentProgress = {
   eventCursor: 0, providerSteps: [], lastEventType: null, activeToolCalls: [], liveResponseText: "", liveThought: "", preparingTool: "",
+  confirmedRecords: {}, failedProposals: {},
 };
+
+function recordOutcome(progress: AgentProgress, { event_type, payload }: AgentEvent) {
+  if (event_type === "proposal_confirmed" && typeof payload.operation_record_id === "string" && typeof payload.proposal_id === "string") {
+    progress.confirmedRecords = { ...progress.confirmedRecords, [payload.operation_record_id]: payload.proposal_id };
+  }
+  const proposalId = typeof payload.record_id === "string" ? progress.confirmedRecords[payload.record_id] : undefined;
+  if (!proposalId) return;
+  if (event_type === "operation_failed") {
+    progress.failedProposals = { ...progress.failedProposals, [proposalId]: recordedFailure(payload.error) ?? "No cause was recorded." };
+  } else if (event_type === "operation_completed") {
+    const { [proposalId]: _settled, ...others } = progress.failedProposals;
+    progress.failedProposals = others;
+  }
+}
 
 export function createAgentFeed() {
   let current = emptyProgress;
@@ -49,6 +68,7 @@ export function createAgentFeed() {
           continue;
         }
         next.lastEventType = event.event_type;
+        recordOutcome(next, event);
         if (event.event_type === "message_update") {
           if (typeof event.payload.delta === "string") next.liveResponseText += event.payload.delta;
         } else if (["message_start", "message_end", "aborted", "error"].includes(event.event_type)) {
@@ -78,6 +98,8 @@ export interface AgentOperationStatus {
   proposal?: { proposal_id: string; session_id: string; revision: number; fingerprint: string };
   operation_id: string;
   status: string;
+  /** Why the operation did not complete, as the server recorded it. */
+  failure?: string;
   target_run_id: string | null;
   /** Program output captured from a sandboxed operation (code.execute). */
   stdout: string | null;
@@ -87,9 +109,17 @@ export interface AgentOperationStatus {
    * that prompted it unanswered, so the transcript carries the numbers it
    * produced. */
   postEstimationResults: PostEstimationResult[];
+  /** What each step's calculation came to, as the server read it from the saved results. */
+  calculation?: AgentOperationRecord["calculation"];
   diff_ref: Record<string, unknown> | null;
   verification: Record<string, unknown>;
   diffFocused: boolean;
+}
+
+function recordedFailure(error: unknown): string | undefined {
+  if (typeof error === "string") return error || undefined;
+  const message = error && typeof error === "object" ? (error as { message?: unknown }).message : undefined;
+  return typeof message === "string" && message ? message : undefined;
 }
 
 export function toOperationStatus(
@@ -119,6 +149,8 @@ export function toOperationStatus(
     } : undefined,
     operation_id: record.operation_id,
     status: record.status,
+    failure: recordedFailure(record.error),
+    calculation: record.calculation,
     target_run_id: typeof target === "string" ? target : null,
     stdout: typeof stdout === "string" && stdout.length > 0 ? stdout : null,
     postEstimationResults: Array.isArray(rawResults)

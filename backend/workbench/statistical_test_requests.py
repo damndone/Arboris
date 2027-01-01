@@ -13,7 +13,9 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from .contracts.common.field_semantics import CONFIDENCE, level_schema
+from .contracts.common.field_semantics import CONFIDENCE, level_kind, level_problem, level_schema
+from .contracts.model.result_versions import CURRENT_FIT_POLICY, FIT_POLICY_KEY, recorded_fit_policy
+from .statistical_test_values import StatisticalTestContractError
 
 
 @dataclass(frozen=True)
@@ -24,9 +26,22 @@ class TestParameter:
     column_role: str | None = None
     automatic_argument: str | None = None
     named_only: bool = False
+    default: Any = None
+
+    def checked(self, path: str, value):
+        if value is None:
+            return self.default
+        if not Draft202012Validator(self.schema).is_valid(value):
+            raise StatisticalTestContractError(f"{path} does not match its declared {self.field_type}")
+        kind = level_kind(self.schema)
+        if kind and (problem := level_problem(path, kind, value)):
+            raise StatisticalTestContractError(problem)
+        return value
 
 
 DEFAULT_TEST_PARAMETERS = {
+    FIT_POLICY_KEY: TestParameter("Inference policy recorded on the approved step.", "integer",
+                                  {"type": "integer", "minimum": 1, "maximum": CURRENT_FIT_POLICY}),
     "reference_means": TestParameter(
         "Optional column-to-population-mean declarations for the evidence family.",
         "object", {"type":"object"}, column_role="mapping_keys"),
@@ -37,6 +52,32 @@ DEFAULT_TEST_PARAMETERS = {
 
 
 _COLUMN = {"type": "string", "minLength": 1}
+
+
+def graph_parameters(*, seed: int, focus: str, confidence: str) -> dict[str, TestParameter]:
+    replications, level = 100, 0.95
+    return {
+        "focus": TestParameter(
+            focus, "list", {"type": "array", "minItems": 2, "maxItems": 2, "items": _COLUMN},
+            column_role="columns"),
+        "bootstrap_replications": TestParameter(
+            f"Bootstrap resamples for how often each outcome recurs, default {replications}.",
+            "number", {"type": "integer", "minimum": 50, "maximum": 1000}, default=replications),
+        "seed": TestParameter(
+            f"Bootstrap seed, default {seed}; the same seed and data give the same result.",
+            "number", {"type": "integer", "minimum": 0}, default=seed),
+        "confidence_level": TestParameter(
+            f"{confidence}, default {level}.", "number",
+            {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, **level_schema(CONFIDENCE)}, default=level),
+    }
+
+
+def graph_settings(parameters, options) -> tuple[int, int, float]:
+    replications, seed, level = (parameters[name].checked(name, options.get(name))
+                                 for name in ("bootstrap_replications", "seed", "confidence_level"))
+    return int(replications), int(seed), float(level)
+
+
 PROPORTION_PARAMETERS = {
     "group_column": TestParameter(
         "Column with the two groups compared. With counted rows (events_column) and exactly two rows it may be "
@@ -76,8 +117,7 @@ class StatisticalTestRequest:
         for name, parameter in self.parameters.items():
             if name in DEFAULT_TEST_PARAMETERS or name not in values or values[name] is None:
                 continue
-            if not Draft202012Validator(parameter.schema).is_valid(values[name]):
-                raise ValueError(f"{operation_id} {name} does not match its declared {parameter.field_type}")
+            parameter.checked(f"{operation_id} {name}", values[name])
 
     @staticmethod
     def _parameter_columns(parameter, value):
@@ -102,7 +142,7 @@ class StatisticalTestRequest:
         arguments = {
             (name if named else parameter.automatic_argument or name): values.get(name)
             for name, parameter in self.parameters.items()
-            if name in values or name in DEFAULT_TEST_PARAMETERS
+            if name != FIT_POLICY_KEY and (name in values or name in DEFAULT_TEST_PARAMETERS)
         }
         if named:
             for name, parameter in self.parameters.items():
@@ -111,6 +151,11 @@ class StatisticalTestRequest:
         return arguments
 
     def validate_options(self, operation_id, columns, options):
+        if FIT_POLICY_KEY in options:
+            try:
+                recorded_fit_policy(options)
+            except ValueError as exc:
+                raise ValueError(f"{operation_id} {FIT_POLICY_KEY}: {exc}") from exc
         reference_means = options.get("reference_means")
         if reference_means is not None:
             if not isinstance(reference_means, Mapping):

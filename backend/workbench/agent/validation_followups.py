@@ -78,6 +78,23 @@ def earlier_step_note(message: str, revisions: Sequence[Any], status_of: Callabl
 _MISSING_COLUMNS = re.compile(r"workflow step \S+ references missing column\(s\): (.+?)\. Columns it can read")
 
 
+def labelled_column_note(message: str, project_root: Any, target: Any) -> str | None:
+    """Name the column behind each missing name that is the label of exactly one column of the target run."""
+    from .context_tools_support.coefficients import _run_declared_labels
+
+    match = _MISSING_COLUMNS.search(message)
+    run_id = target.get("run_id") if isinstance(target, dict) else None
+    if match is None or project_root is None or not isinstance(run_id, str) or not run_id or "/" in run_id:
+        return None
+    labels = _run_declared_labels(project_root / "runs" / run_id).get("variable_labels")
+    named: dict[str, list[str]] = {}
+    for column, label in (labels.items() if isinstance(labels, dict) else ()):
+        named.setdefault(str(label), []).append(str(column))
+    pairs = [f"{name} is the label of {named[name][0]}" for part in match.group(1).split(",")
+             if len(named.get(name := part.strip(), ())) == 1]
+    return f"A step takes the column name, not its label: {'; '.join(pairs)}." if pairs else None
+
+
 def _columns_made_by(step: dict[str, Any]) -> set[str]:
     from .workflow_contract_parts.graph import _data_output_columns
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import math
+import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -92,6 +93,29 @@ def _identity(kernel: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _test_probability(kernel, p, statistic, distribution, df, denominator=None):
+    import sys
+
+    row = {"p_value": p}
+    policy = kernel.get("fit_policy_version", 1)
+    if policy >= 7 and p < sys.float_info.min:
+        from ..econometrics.normalize import log_tail, log_joint_tail, store_log_tail
+
+        row["fit_policy_version"] = policy
+        if not math.isfinite(statistic) or not statistic:
+            raise PostestimationRefusal("UNDEFINED_STATISTIC",
+                f"Cannot evaluate the test for {kernel['model_id']}. Check the units or rescale the contrast.")
+        if distribution in ("t", "z"):
+            logged = log_tail(abs(statistic), df)
+        else:
+            logged = log_joint_tail(statistic, df, denominator)
+        if not math.isfinite(logged) or logged >= 0:
+            raise PostestimationRefusal("UNDEFINED_TAIL",
+                f"Cannot verify the {distribution} tail for {kernel['model_id']}. Check the units and degrees of freedom.")
+        store_log_tail(row, logged)
+    return row
+
+
 def single_inference(kernel: Mapping[str, Any], estimate: float, std_error: float, level: float) -> dict[str, Any]:
     """Compute a scalar Wald test and interval using the fitted kernel's reference distribution."""
     if not 0 < level < 1:
@@ -117,7 +141,7 @@ def single_inference(kernel: Mapping[str, Any], estimate: float, std_error: floa
         "statistic": float(statistic),
         "distribution": distribution,
         "df": df,
-        "p_value": p_value,
+        **_test_probability(kernel, p_value, statistic, distribution, df),
         "level": level,
         "ci": [float(estimate - critical * std_error), float(estimate + critical * std_error)],
     }
@@ -126,14 +150,57 @@ def single_inference(kernel: Mapping[str, Any], estimate: float, std_error: floa
 _single_inference = single_inference
 
 
-def _terms(terms: Any, operation: str) -> dict[str, float]:
+def _restriction_variance(kernel, names, restriction, covariance):
+    projected = restriction @ covariance @ restriction.T
+    if kernel.get("fit_policy_version", 1) >= 7:
+        weights = np.atleast_2d(np.abs(restriction))
+        magnitude = np.sum((weights @ np.abs(covariance)) * weights, axis=1)
+        variance = np.atleast_2d(projected).diagonal()
+        if (not np.isfinite(projected).all() or not np.isfinite(magnitude).all()
+                or np.any((magnitude > 0) & (variance <= math.sqrt(math.ulp(1.)) * magnitude))):
+            raise PostestimationRefusal(
+                "UNRESOLVED_VARIANCE",
+                f"The variance of the contrast on {', '.join(names)} loses precision. "
+                "Subtract a common origin from each large variable and refit before testing.",
+            )
+    return projected
+
+
+def _contrast_coordinates(kernel):
+    from ..contracts.model.inference_kernel import centered_parameters
+    from .coordinates import ContrastCoordinates
+
+    if "linear_basis" not in kernel:
+        return kernel, None
+    intercept, shifts, origin, beta, matrix = centered_parameters(kernel)
+    fit = dict(kernel, params=beta, vcov=matrix)
+    del fit["linear_basis"]
+    return fit, ContrastCoordinates(intercept, shifts, origin)
+
+
+def _finite_weight(value):
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and -sys.float_info.max <= value <= sys.float_info.max)
+
+
+def _linear_weights(basis, terms, constant):
+    if basis:
+        try:
+            return basis.linear(terms, constant)
+        except (ArithmeticError, ValueError) as error:
+            raise PostestimationRefusal("INVALID_SPEC", f"The contrast on {', '.join(terms)} is out of range. "
+                                       "Use finite weights or rescale the variables before fitting.") from error
+    return terms, constant
+
+
+def _terms(terms: Any, operation: str, *, exact=False) -> dict[str, float]:
     if not isinstance(terms, Mapping) or not terms:
         raise PostestimationRefusal("INVALID_SPEC", f"{operation} needs at least one parameter with a weight")
     out: dict[str, float] = {}
     for name, weight in terms.items():
-        if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight):
+        if not _finite_weight(weight):
             raise PostestimationRefusal("INVALID_SPEC", f"the weight of {name} must be a finite number")
-        out[str(name)] = float(weight)
+        out[str(name)] = weight if exact else float(weight)
     return out
 
 
@@ -141,18 +208,21 @@ def wald_test(kernel: Mapping[str, Any], constraints: Sequence[Mapping[str, Any]
     """Test the linear restrictions ``sum(terms[j] * b_j) = value``, jointly."""
     if not isinstance(constraints, Sequence) or isinstance(constraints, (str, bytes)) or not constraints:
         raise PostestimationRefusal("INVALID_SPEC", "a Wald test needs at least one constraint")
+    working, basis = _contrast_coordinates(kernel)
     parsed = []
     for constraint in constraints:
         if not isinstance(constraint, Mapping):
             raise PostestimationRefusal("INVALID_SPEC", "each constraint must be an object")
         value = constraint.get("value", 0.0)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        if not _finite_weight(value):
             raise PostestimationRefusal("INVALID_SPEC", "a constraint's value must be a finite number")
-        parsed.append((_terms(constraint.get("terms"), "a Wald constraint"), float(value)))
-    names = list(dict.fromkeys(name for terms, _ in parsed for name in terms))
-    beta, vcov = coefficient_covariance_block(kernel, names, "a Wald test")
-    restriction = np.array([[terms.get(name, 0.0) for name in names] for terms, _ in parsed])
-    target = np.array([value for _, value in parsed])
+        terms = _terms(constraint.get("terms"), "a Wald constraint", exact=basis is not None)
+        parsed.append((terms, value if basis else float(value)))
+    tests = [_linear_weights(basis, terms, -target) for terms, target in parsed]
+    names = list(dict.fromkeys(name for terms, _ in tests for name in terms))
+    beta, vcov = coefficient_covariance_block(working, names, "a Wald test")
+    restriction = np.array([[terms.get(name, 0.0) for name in names] for terms, _ in tests])
+    target = np.array([-value for _, value in tests])
     q = len(parsed)
     # numpy's default tolerance is relative to the largest singular value, so
     # the check does not depend on the units the coefficients are measured in.
@@ -161,7 +231,7 @@ def wald_test(kernel: Mapping[str, Any], constraints: Sequence[Mapping[str, Any]
             "DEPENDENT_CONSTRAINTS",
             "the constraints are not linearly independent; remove the redundant ones",
         )
-    middle = restriction @ vcov @ restriction.T
+    middle = _restriction_variance(kernel, names, restriction, vcov)
     if np.linalg.matrix_rank(middle) < q:
         raise PostestimationRefusal(
             "SINGULAR_COVARIANCE",
@@ -205,7 +275,7 @@ def wald_test(kernel: Mapping[str, Any], constraints: Sequence[Mapping[str, Any]
         "statistic": statistic,
         "df_num": q,
         "df_den": df_den,
-        "p_value": p_value,
+        **_test_probability(kernel, p_value, statistic, distribution, q, df_den),
         **({"adjustment": adjustment} if adjustment else {}),
     }
 
@@ -214,19 +284,21 @@ def lincom(
     kernel: Mapping[str, Any], terms: Mapping[str, Any], *, constant: float = 0.0, level: float = 0.95
 ) -> dict[str, Any]:
     """A linear combination ``sum(terms[j] * b_j) + constant`` with its inference."""
-    weights = _terms(terms, "lincom")
-    if isinstance(constant, bool) or not isinstance(constant, (int, float)) or not math.isfinite(constant):
+    working, basis = _contrast_coordinates(kernel)
+    weights = _terms(terms, "lincom", exact=basis is not None)
+    if not _finite_weight(constant):
         raise PostestimationRefusal("INVALID_SPEC", "the constant must be a finite number")
-    names = list(weights)
-    beta, vcov = coefficient_covariance_block(kernel, names, "lincom")
-    vector = np.array([weights[name] for name in names])
-    estimate = float(vector @ beta + constant)
-    std_error = float(math.sqrt(max(float(vector @ vcov @ vector), 0.0)))
+    coefficients, shift = _linear_weights(basis, weights, constant)
+    names = list(coefficients)
+    beta, vcov = coefficient_covariance_block(working, names, "lincom")
+    vector = np.array([coefficients[name] for name in names])
+    estimate = float(vector @ beta + shift)
+    std_error = math.sqrt(max(float(_restriction_variance(kernel, names, vector, vcov)), 0.0))
     return {
         "operation": "lincom",
         **_identity(kernel),
         "terms": weights,
-        "constant": float(constant),
+        "constant": constant if basis else float(constant),
         **single_inference(kernel, estimate, std_error, level),
     }
 
@@ -325,7 +397,23 @@ def nlcom(kernel: Mapping[str, Any], expression: str, *, level: float = 0.95) ->
     parsed = _Expression(expression, list(kernel.get("param_names") or []))
     if not parsed.used:
         raise PostestimationRefusal("INVALID_EXPRESSION", "the expression does not use any parameter")
-    beta, vcov = coefficient_covariance_block(kernel, parsed.used, "nlcom")
+    working, basis = _contrast_coordinates(kernel)
+    if kernel.get("fit_policy_version", 1) >= 7:
+        from .coordinates import ContrastCoordinates
+
+        try:
+            adjusted = (basis or ContrastCoordinates("",{},0)).expression(parsed.tree.body, expression.strip())
+        except (ValueError, ArithmeticError) as error:
+            raise PostestimationRefusal("UNDEFINED_AT_ESTIMATE",
+                                       f"Check the units of {', '.join(parsed.used)} and rescale the expression.") from error
+        if isinstance(adjusted, tuple):
+            terms, constant = adjusted
+            result = lincom(working, terms, constant=constant, level=level)
+            del result["terms"], result["constant"]
+            return dict(result, operation="nlcom", expression=expression.strip(), warnings=[])
+        if basis:
+            parsed = _Expression(adjusted, working["param_names"])
+    beta, vcov = coefficient_covariance_block(working, parsed.used, "nlcom")
     point = dict(zip(parsed.used, beta))
     estimate = parsed.evaluate(point)
     if not math.isfinite(estimate):
@@ -342,7 +430,7 @@ def nlcom(kernel: Mapping[str, Any], expression: str, *, level: float = 0.95) ->
                 "UNDEFINED_AT_ESTIMATE", "the expression is not differentiable at the estimates"
             )
         gradient[index] = (upper - lower) / (2 * step)
-    std_error = float(math.sqrt(max(float(gradient @ vcov @ gradient), 0.0)))
+    std_error = math.sqrt(max(float(_restriction_variance(kernel, parsed.used, gradient, vcov)), 0.0))
     result = {
         "operation": "nlcom",
         **_identity(kernel),
@@ -376,7 +464,8 @@ def lr_test(full: Mapping[str, Any], restricted: Mapping[str, Any]) -> dict[str,
             raise PostestimationRefusal(
                 "NOT_MODEL_BASED_VARIANCE",
                 f"{label} uses a {estimator or 'non-model-based'} covariance; a likelihood-ratio test "
-                "assumes the likelihood describes the variance, so use a Wald test instead",
+                "assumes the likelihood describes the variance, so use a Wald test instead, or refit both models "
+                "with model-based variance (covariance unadjusted for OLS)",
             )
         if kernel.get("weights") == "sampling":
             raise PostestimationRefusal(
@@ -392,6 +481,9 @@ def lr_test(full: Mapping[str, Any], restricted: Mapping[str, Any]) -> dict[str,
         )
     if full.get("weights") != restricted.get("weights"):
         raise PostestimationRefusal("DIFFERENT_WEIGHTS", "the two models weight their samples differently")
+    if full.get("likelihood_definition") != restricted.get("likelihood_definition"):
+        raise PostestimationRefusal("DIFFERENT_LIKELIHOODS",
+                                    "Use the same link, outcome levels and fit policy for both models.")
     full_sample = full.get("estimation_sample_fingerprint")
     restricted_sample = restricted.get("estimation_sample_fingerprint")
     if not full_sample or not restricted_sample:
@@ -430,7 +522,7 @@ def lr_test(full: Mapping[str, Any], restricted: Mapping[str, Any]) -> dict[str,
         "distribution": "chi2",
         "statistic": statistic,
         "df": difference,
-        "p_value": float(stats.chi2.sf(statistic, difference)),
+        **_test_probability(full, float(stats.chi2.sf(statistic, difference)), statistic, "chi2", difference),
         "loglik_full": float(full["loglik"]),
         "loglik_restricted": float(restricted["loglik"]),
     }

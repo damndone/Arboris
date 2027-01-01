@@ -10,17 +10,20 @@
 // Probe captures the current `state` and `dispatch` into a ref so each
 // `act(() => ref.current.dispatch.foo())` can be followed by ref reads.
 
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useRef, useState } from "react";
 import { describe, expect, it } from "vitest";
 import {
   MemoryRouter,
   Route,
   Routes,
   useLocation,
+  useNavigate,
 } from "react-router-dom";
 import {
   WorkbenchStateProvider,
   useWorkbench,
+  type DocumentPanelMemory,
   type WorkbenchContextValue,
 } from "./WorkbenchStateProvider";
 import { REPORT_REVIEW_TAB_ID } from "./state/tabsSchema";
@@ -57,6 +60,23 @@ function renderAt(initialPath: string, validNodeKeys?: ReadonlySet<string>) {
       </Routes>
     </MemoryRouter>,
   );
+}
+
+function renderLeavable(path: string) {
+  function Owner() {
+    const memory = useRef<DocumentPanelMemory | null>(null);
+    const [settings, setSettings] = useState(false);
+    const navigate = useNavigate();
+    return (
+      <>
+        <button type="button" onClick={() => setSettings(!settings)}>Settings</button>
+        <button type="button" onClick={() => navigate("/?view=table&tabs=n1,n2&active=n1")}>Other node</button>
+        {!settings && <WorkbenchStateProvider runId="r1" documentPanelMemory={memory}><Probe /></WorkbenchStateProvider>}
+      </>
+    );
+  }
+  render(<MemoryRouter initialEntries={[path]}><Owner /></MemoryRouter>);
+  return (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 }
 
 function state() {
@@ -290,6 +310,25 @@ describe("View / panel / search dispatch", () => {
     expect(state().documentPanelCollapsed).toBe(false);
   });
 
+  it.each([true, false])("keeps the details panel as it was left after Settings (folded: %s)", (folded) => {
+    const press = renderLeavable("/?view=table&tabs=n1,n2&active=n2");
+    act(() => dispatch().setDocumentPanelCollapsed(folded));
+    press("Settings");
+    press("Settings");
+    expect(state().activeTabId).toBe("n2");
+    expect(state().documentPanelCollapsed).toBe(folded);
+  });
+
+  it("still opens a link to another node after the workspace was away", () => {
+    const press = renderLeavable("/?view=table&tabs=n1,n2&active=n2");
+    act(() => dispatch().setDocumentPanelCollapsed(true));
+    press("Settings");
+    press("Other node");
+    press("Settings");
+    expect(state().activeTabId).toBe("n1");
+    expect(state().documentPanelCollapsed).toBe(false);
+  });
+
   it("preserves an explicitly selected node when leaving Report in the same action", () => {
     renderAt("/?tabs=n1,n2&active=n2&focus=n2");
     act(() => dispatch().setView("report"));
@@ -340,6 +379,16 @@ describe("View / panel / search dispatch", () => {
       "n2",
       REPORT_REVIEW_TAB_ID,
     ]);
+  });
+
+  it("leaving Report with nothing else open shows the map, not an empty review", () => {
+    renderAt("/");
+    act(() => dispatch().setView("report"));
+    expect(state().activeTabId).toBe("report:review");
+    act(() => dispatch().setView("graph"));
+    expect(state().activeTabId).toBeNull();
+    act(() => dispatch().setView("report"));
+    expect(state().activeTabId).toBe("report:review");
   });
 
   it("activating Report review directly does not pass it into node focus", () => {

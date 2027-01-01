@@ -64,8 +64,8 @@ def test_sibling_models_and_value_backfill(monkeypatch, tmp_path: Path) -> None:
     assert child_inputs["form"]["covariance"] == "unadjusted"
     assert child_model["editable_schema_source"] == "run_inputs"
     assert _covariance_value(child_model) == "unadjusted"
-    # Parent run never set covariance (auto) -> capabilities default preserved.
-    assert _covariance_value(parent_model_view) == "robust"
+    # Parent run named no covariance -> the new-analysis default it was given.
+    assert _covariance_value(parent_model_view) == "hc3"
 
 
 def test_legacy_per_run_graph_schema_unchanged(tmp_path: Path) -> None:

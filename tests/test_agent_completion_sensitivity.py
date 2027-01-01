@@ -339,3 +339,24 @@ def test_an_unreadable_refit_sample_adds_no_requirement(fitted, tmp_path, monkey
     monkeypatch.setattr(completion_sensitivity, '_model_frame', unreadable_refit)
     checked, _ = _check(project, contract)
     assert 'ols:sensitivity:influence_sample_comparison' not in checked['missing'], checked['missing']
+
+@pytest.mark.parametrize("key", ["fit_policy_version", "sampling_weight", "undeclared_setting"])
+def test_sensitivity_copies_only_reproducible_form_settings(fitted, key):
+    from workbench.contracts.model.result_versions import CURRENT_FIT_POLICY, FIT_POLICY_KEY
+
+    project, run_id, _ = fitted
+    saved = project / "runs" / run_id / "run_inputs.json"
+    before = saved.read_bytes()
+    assert json.loads(before)["form"][FIT_POLICY_KEY] == CURRENT_FIT_POLICY
+    copied = primary_specification(project, run_id)
+    assert copied is not None, "Recognize the current fit policy before checking for uncopied settings"
+    spec, _ = copied
+    assert FIT_POLICY_KEY not in spec and spec["covariance"] == "robust"
+    assert saved.read_bytes() == before
+    values = ("population",) if key != FIT_POLICY_KEY else (
+        None, False, 0, "0", [], CURRENT_FIT_POLICY - 1, CURRENT_FIT_POLICY + 1,
+        str(CURRENT_FIT_POLICY), float(CURRENT_FIT_POLICY),
+    )
+    for value in values:
+        _write_form(project, run_id, **{key: value})
+        assert primary_specification(project, run_id) is None, "Refuse settings that cannot be copied exactly"

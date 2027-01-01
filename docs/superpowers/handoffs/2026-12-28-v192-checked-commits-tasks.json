@@ -1,0 +1,76 @@
+{
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "readme": "docs/superpowers/followups/BACKLOG.md",
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "branch": "workbench-v1.9.2-r2",
+ "handoff_id": "2026-12-28-v192-checked-commits",
+ "base_commit": "8f2da7c3157476ed69f5407618f3ab3efb7fef36",
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/*"
+ ],
+ "rules": [
+  "The check keeps every verdict it gives today. No path, tag or test rule is relaxed, and no commit, task or handoff is named in the code.",
+  "The rules for a commit are written once and used both before the commit and at the end.",
+  "No push."
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "backend/*",
+  "native/*",
+  "frontend/*",
+  "scripts/agent_eval/*",
+  "scripts/agent_live_eval.py",
+  "scripts/gate.sh",
+  "scripts/lint_baselines/*",
+  "scripts/perf_host.py",
+  "local/STORAGE_BUDGET.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-reading-and-estimates-tasks.json"
+ ],
+ "tasks": [
+  {
+   "id": "Y39",
+   "priority": "P1",
+   "title": "Judge a commit by the handoff rules before it is made",
+   "allowed_paths": [
+    "scripts/handoff_check.py",
+    "tests/test_handoff_check.py",
+    "docs/superpowers/README.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "The check ran only at the end, when a wrong subject or a commit that mixes a task's files with outside files could only be corrected by rewriting history. `handoff_check.py commit` applies the same rules to the staged files and commits only what passes. `check --at` judges a closed handoff at the commit that closed it, since later work makes it fail.",
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "tests",
+     "must_match": " passed",
+     "must_not_match": " failed"
+    },
+    {
+     "kind": "command",
+     "run": "{python} -B scripts/lint_rules.py"
+    },
+    {
+     "kind": "command",
+     "run": "{python} scripts/handoff_check.py check docs/superpowers/handoffs/2026-12-28-v192-reading-and-estimates-tasks.json --at 8f2da7c3157476ed69f5407618f3ab3efb7fef36"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y39": {
+   "status": "done",
+   "commits": [
+    "5d480628cef300d7d6d556725eab15ee7b8a254c"
+   ],
+   "notes": "The old and the new check give the same verdicts on all 146 ledgers, 111,510 problems compared one by one. The change was committed with the new command, after it refused the same files under a wrong subject. 227 tests of the check and its users pass; the full suites last ran on 4d423aa2e, before this change."
+  }
+ }
+}

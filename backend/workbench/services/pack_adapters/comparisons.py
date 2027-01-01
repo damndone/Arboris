@@ -9,8 +9,12 @@ from types import MappingProxyType
 import numpy as np
 import pandas as pd
 
+from ...contracts.model.result_versions import recorded_fit_policy
+from ...econometrics.fit_support import linear_origins, relative_frame, relative_groups
+from ...statistical_test_values import group_labels, normalized_groups, require_real_values
 from .base import (
-    FrameRequestValidator, P7PackAdapterError, Request, Result, _binding, _binding_columns, _finite_series,
+    FrameRequestValidator, P7PackAdapterError, Request, Result, _binding, _binding_columns,
+    _columns_for_request, _finite_series,
     _frame, _option, _request_parts, _require_columns, _values, validate_finite_roles,
 )
 
@@ -18,23 +22,32 @@ from .base import (
 _GROUP_VALUE_CHECK = partial(validate_finite_roles, roles=("value",))
 
 
-def _groups(source: pd.DataFrame, bindings: Mapping[str, object]) -> dict[str, np.ndarray]:
+def _groups(source: pd.DataFrame, bindings: Mapping[str, object], *, typed=False) -> dict[str, np.ndarray]:
     group_column = _binding(bindings, "group")
     value_column = _binding(bindings, "value")
-    groups: dict[str, np.ndarray] = {}
+    keys, samples = [], []
     for label, series in source.groupby(group_column, sort=True, dropna=False)[value_column]:
-        groups[str(label)] = _finite_series(series, "P7 group values contain non-finite values")
-    return groups
+        keys.append(label)
+        message = "P7 group values contain non-finite values"
+        if typed:
+            message += f" for {value_column} by {group_column}. Check missing measurements."
+        samples.append(_finite_series(series, message))
+    return dict(zip(group_labels(keys) if typed else map(str, keys), samples, strict=True))
 
 
 def execute_multiple_comparisons(frame: pd.DataFrame | None, request: Request) -> Result:
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
     _require_columns(source, bindings)
-    groups = _groups(source, bindings)
+    policy = recorded_fit_policy(options)
+    if policy >= 7:
+        value = _binding(bindings, "value")
+        require_real_values(source[value], value, P7PackAdapterError)
+        source = relative_frame(source, linear_origins(source, [value]))
+    groups = _groups(source, bindings, typed=policy >= 7)
     alpha = float(_option(options, "alpha", 0.05))
     try:
-        return _MULTIPLE_COMPARISON_EXECUTORS[operation_id](groups, alpha)
+        return _MULTIPLE_COMPARISON_EXECUTORS[operation_id](groups, alpha, policy)
     except KeyError as exc:
         raise P7PackAdapterError(
             f"multiple-comparisons adapter received unsupported operation: {operation_id}"
@@ -42,21 +55,21 @@ def execute_multiple_comparisons(frame: pd.DataFrame | None, request: Request) -
 
 
 def _execute_games_howell(
-    groups: dict[str, np.ndarray], alpha: float
+    groups: dict[str, np.ndarray], alpha: float, policy: int
 ) -> Result:
     from workbench.engine.packs.multiple_comparisons import run_games_howell
 
-    return run_games_howell(groups, alpha=alpha)
+    return run_games_howell(groups, alpha=alpha, fit_policy_version=policy)
 
 
-def _execute_scheffe(groups: dict[str, np.ndarray], alpha: float) -> Result:
+def _execute_scheffe(groups: dict[str, np.ndarray], alpha: float, policy: int) -> Result:
     from workbench.engine.packs.multiple_comparisons import run_scheffe
 
-    return run_scheffe(groups, alpha=alpha)
+    return run_scheffe(groups, alpha=alpha, fit_policy_version=policy)
 
 
 _MULTIPLE_COMPARISON_EXECUTORS: Mapping[
-    str, Callable[[dict[str, np.ndarray], float], Result]
+    str, Callable[[dict[str, np.ndarray], float, int], Result]
 ] = MappingProxyType(
     {
         "multiple_comparisons.games_howell": _execute_games_howell,
@@ -71,26 +84,58 @@ def check_nonparametric(operation_id, bindings, options):
 
 
 def execute_nonparametric(frame: pd.DataFrame | None, request: Request) -> Result:
+    from workbench.engine.packs.nonparametric.common import NonparametricPackError
+
     source = _frame(frame)
     operation_id, bindings, options = _request_parts(request)
     _require_columns(source, bindings)
     try:
         return _NONPARAMETRIC_EXECUTORS[operation_id](source, bindings, options)
+    except NonparametricPackError as exc:
+        if recorded_fit_policy(options) < 7:
+            raise
+        names = ", ".join(_columns_for_request(request))
+        detail = str(exc).removeprefix(exc.reason_code + ": ")
+        raise NonparametricPackError(exc.reason_code, f"{operation_id} on {names}. {detail}") from exc
     except KeyError as exc:
         raise P7PackAdapterError(
             f"nonparametric adapter received unsupported operation: {operation_id}"
         ) from exc
 
 
-def _friedman_values(source, bindings):
+def _rank_inputs(source, names, *, independent=False):
+    if not len(source):
+        raise P7PackAdapterError(f"No observations for {', '.join(names)}. Check the sample and filters.")
+    inputs = {}
+    for name in names:
+        require_real_values(source[name], name, P7PackAdapterError)
+        inputs[name] = source[name].to_numpy(copy=False)
+    if independent:
+        return {k: relative_groups({k: v})[k] for k, v in inputs.items()}
+    return normalized_groups(relative_groups(inputs))[0]
+
+
+def _friedman_values(source, bindings, options):
     _require_columns(source, bindings)
-    return source.loc[:, list(_binding_columns(bindings, "columns"))].to_numpy(dtype=float).T
+    names = list(_binding_columns(bindings, "columns"))
+    if recorded_fit_policy(options) < 7:
+        return source.loc[:, names].to_numpy(dtype=float).T
+    inputs = _rank_inputs(source, names)
+    values = np.column_stack([inputs[name] for name in names])
+    if len(names) < 3 or len(values) < 2:
+        raise P7PackAdapterError(f"Friedman on {', '.join(names)} needs at least two rows and three distinct conditions.")
+    if not np.isfinite(values).all():
+        raise P7PackAdapterError(f"Friedman on {', '.join(names)} needs finite values. Resolve missing measurements.")
+    if np.all(values == values[:, :1]):
+        raise P7PackAdapterError(f"Friedman on {', '.join(names)} needs variation within a row. Check the condition columns.")
+    return values
 
 
 def validate_friedman_inputs(frame, request):
     from workbench.engine.packs.nonparametric.common import matrix_clean
 
-    values = matrix_clean(_friedman_values(frame, _request_parts(request)[1]), "values")
+    _, bindings, options = _request_parts(request)
+    values = matrix_clean(_friedman_values(frame, bindings, options), "values")
     if values.shape[1] < 3:
         raise P7PackAdapterError("Friedman requires at least three conditions in the bound matrix.")
 
@@ -100,7 +145,7 @@ def _execute_nonparametric_friedman(
 ) -> Result:
     from workbench.engine.packs.nonparametric import run_friedman
 
-    values = _friedman_values(source, bindings)
+    values = _friedman_values(source, bindings, options)
     return run_friedman(values, **dict(options))
 
 
@@ -109,7 +154,12 @@ def _execute_nonparametric_kruskal(
 ) -> Result:
     from workbench.engine.packs.nonparametric import run_kruskal_wallis
 
-    return run_kruskal_wallis(_groups(source, bindings), **dict(options))
+    current = recorded_fit_policy(options) >= 7
+    if current:
+        value = _binding(bindings, "value")
+        require_real_values(source[value], value, P7PackAdapterError)
+        source = relative_frame(source, linear_origins(source, [value]))
+    return run_kruskal_wallis(_groups(source, bindings, typed=current), **dict(options))
 
 
 def _execute_nonparametric_robust(
@@ -125,9 +175,15 @@ def _execute_nonparametric_pair(
     bindings: Mapping[str, object],
     options: Mapping[str, object],
     function: Callable[[np.ndarray, np.ndarray], Result],
+    *,
+    independent=False,
 ) -> Result:
-    x = _values(source, _binding(bindings, "x"))
-    y = _values(source, _binding(bindings, "y"))
+    left, right = _binding(bindings, "x"), _binding(bindings, "y")
+    if recorded_fit_policy(options) >= 7:
+        inputs = _rank_inputs(source, (left, right), independent=independent)
+        x, y = inputs[left], inputs[right]
+    else:
+        x, y = _values(source, left), _values(source, right)
     return function(x, y, **dict(options))
 
 
@@ -152,7 +208,7 @@ def _execute_nonparametric_spearman(
 ) -> Result:
     from workbench.engine.packs.nonparametric import run_spearman
 
-    return _execute_nonparametric_pair(source, bindings, options, run_spearman)
+    return _execute_nonparametric_pair(source, bindings, options, run_spearman, independent=True)
 
 
 def _execute_nonparametric_kendall(
@@ -160,7 +216,7 @@ def _execute_nonparametric_kendall(
 ) -> Result:
     from workbench.engine.packs.nonparametric import run_kendall
 
-    return _execute_nonparametric_pair(source, bindings, options, run_kendall)
+    return _execute_nonparametric_pair(source, bindings, options, run_kendall, independent=True)
 
 
 _SampleExecutor = Callable[[pd.DataFrame, Mapping[str, object], Mapping[str, object]], Result]

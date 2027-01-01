@@ -185,3 +185,86 @@ def test_llm_chat_accepts_figure_mode(tmp_path: Path) -> None:
     assert resp.status_code != 422
     if resp.status_code not in (200, 503, 502):  # pragma: no cover
         raise AssertionError(f"unexpected status {resp.status_code}: {resp.text}")
+
+
+def _wide_run(tmp_path: Path) -> tuple[Path, str]:
+    project, run_id = _run_with_figures(tmp_path)
+    run_root = project / "runs" / run_id
+    names = [f"measure_{number:02d}" for number in range(19)]
+    write_json(run_root / "staged" / "data_profile.json", {
+        "row_count": 3908, "column_count": 19,
+        "columns": {name: {"dtype": "float64", "missing_rate": 0.0, "unique_count": 469, "mean": 24.217998976458546,
+                           "std": 14.425540305042208, "min": 1.46, "skewness": 1.2475373727397403} for name in names},
+        "correlations": {name: {other: 0.1234567890123 for other in names} for name in names},
+    })
+    write_json(run_root / "model_results" / "ols_1.json", {
+        "model_id": "ols_1", "r_squared": 0.7,
+        "coefficients": {name: {"estimate": 0.5, "std_error": 0.1, "p_value": 0.01, "ci_lower": 0.3, "ci_upper": 0.7,
+                                "source_id": f"model_results.ols_1.coefficients.{name}"} for name in names},
+        "residuals": [0.98765] * 3908, "fitted_values": [1.23456] * 3908,
+    })
+    return project, run_id
+
+
+def test_a_figures_numbers_are_not_cut_by_the_rest_of_its_artifact(tmp_path: Path) -> None:
+    from workbench.figure_context import resolve_figure_ai_context
+
+    project, run_id = _wide_run(tmp_path)
+    for artifact_id, key in (("histograms", "columns"), ("coef_plot", "coefficients")):
+        source = resolve_figure_ai_context(project, run_id=run_id, artifact_id=artifact_id)["source"]
+        assert not source["preview_truncated"]
+        assert len(json.loads(source["preview_json"])[key]) == 19
+        assert "0.98765" not in source["preview_json"]
+
+
+def test_the_agent_reads_the_numbers_behind_any_figure_with_a_saved_source(tmp_path: Path) -> None:
+    from workbench.agent.context_tools import NodeOperationContextProvider as ContextProvider
+    from workbench.agent.context_tools_support.requests import InspectProjectModelFigureEvidenceRequest
+
+    project, run_id = _wide_run(tmp_path)
+    figures = tuple({"run_id": run_id, "artifact_id": name} for name in ("histograms", "coef_plot"))
+    histograms, coefficients = ContextProvider(project).inspect_project_model_figure_evidence(
+        InspectProjectModelFigureEvidenceRequest(figures=figures))["figures"]
+    assert len(histograms["numeric_source"]["columns"]) == 19
+    assert histograms["evidence_ref"] == {"run_id": run_id, "artifact_id": "histograms"}
+    assert coefficients["numeric_source"]["coefficients"]["measure_18"]["estimate"] == 0.5
+    assert "0.98765" not in json.dumps(coefficients)
+
+
+def test_a_time_trends_rows_stay_on_this_computer_when_the_agent_reads_it(tmp_path: Path, monkeypatch) -> None:
+    import pandas as pd
+
+    from workbench.agent.context_tools import NodeOperationContextProvider as ContextProvider
+    from workbench.agent.context_tools_support.requests import InspectProjectModelFigureEvidenceRequest
+    from workbench.egress import egress_project, guard_outgoing_messages
+
+    monkeypatch.setenv("WORKBENCH_EGRESS_AUDIT_DIR", str(tmp_path / "audit"))
+    project, run_id = _run_with_figures(tmp_path)
+    run_root = project / "runs" / run_id
+    (run_root / "processed").mkdir()
+    pd.DataFrame({"year": [1, 2, 3], "outcome": [10.5, 20.25, 61.125]}).to_parquet(
+        run_root / "processed" / "cleaned_dataset.parquet", index=False)
+    write_json(run_root / "run_inputs.json", {"form": {"time_col": "year"}})
+    index = read_json(run_root / "artifacts_index.json")
+    index["artifacts"].extend([
+        {"artifact_id": "time_trend", "path": "figures/time_trend.png", "artifact_type": "figure", "sha256": "g", "inputs": []},
+        {"artifact_id": "cleaned_dataset", "path": "processed/cleaned_dataset.parquet", "artifact_type": "dataset", "sha256": "h", "inputs": []},
+    ])
+    write_json(run_root / "artifacts_index.json", index)
+
+    output = ContextProvider(project).inspect_project_model_figure_evidence(
+        InspectProjectModelFigureEvidenceRequest(figures=({"run_id": run_id, "artifact_id": "time_trend"},)))
+    assert output["figures"][0]["numeric_source"]["rows"]["observations"]["rows"]
+
+    tool = "inspect_project_model_figure_evidence"
+    messages = [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call-1", "type": "function", "function": {"name": tool, "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call-1", "name": tool, "content": json.dumps({"ok": True, "output": output})},
+    ]
+    with egress_project(project):
+        sent = guard_outgoing_messages(messages, base_url="https://remote.example.com/v1")[-1]["content"]
+    source = json.loads(sent)["output"]["figures"][0]["numeric_source"]
+    assert "rows" not in source["rows"]["observations"]
+    assert source["rows"]["observations"]["egress_withheld"] is True
+    assert source["summary"]["observations"]["series"]["outcome"]["n"] == 3

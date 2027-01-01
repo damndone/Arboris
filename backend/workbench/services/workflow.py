@@ -18,9 +18,21 @@ from ..native_research import NATIVE_RESEARCH_OPERATIONS
 from ..contracts.workflow.contracts import WORKFLOW_TEMPLATE
 from ..contracts.workflow.graph import validate_workflow_steps
 from ..refusals import refuse
+from .calculation_outcome import refused_failure
 
 if TYPE_CHECKING:
     from .workflow_timing import WorkflowTiming
+
+
+class StepComputationFailed(WorkflowExecutionError):
+    """A terminal computation failure with no uncertain publication or authorization.
+
+    ``refused`` says the fit recorded why it could not be computed, rather than stopping for a technical reason.
+    """
+
+    def __init__(self, message: str, *, refused: bool = False) -> None:
+        super().__init__(message)
+        self.refused = refused
 
 
 class WorkflowExecutor:
@@ -89,7 +101,7 @@ class WorkflowExecutor:
         prepared = {}
         for index, step in enumerate(draft.steps):
             current = states[step.step_id]
-            if current.status == "completed":
+            if current.status in {"completed", "blocked"}:
                 continue
             dependency_states = [states[dependency] for dependency in step.depends_on]
             if any(item.status != "completed" for item in dependency_states):
@@ -118,16 +130,21 @@ class WorkflowExecutor:
             except asyncio.CancelledError as exc:
                 self._stop(store, log, draft, states, step, "cancelled", str(exc))
                 raise
+            except StepComputationFailed as exc:
+                self._stop(store, log, draft, states, step, "failed", str(exc), continuing=True,
+                           calculation=refused_failure(exc))
+                continue
             except Exception as exc:
-                return self._stop(store, log, draft, states, step, "failed", str(exc))
+                return self._stop(store, log, draft, states, step, "failed", str(exc), calculation=refused_failure(exc))
             states[step.step_id] = finished
             completed_results[step.step_id] = result
             self._persist_state(store, draft, states, "running")
             self._log_transition(log, draft, step, finished, states)
-        return self._persist_state(store, draft, states, "completed")
+        complete = all(item.status == "completed" for item in states.values())
+        return self._persist_state(store, draft, states, "completed" if complete else "failed")
 
-    def _stop(self, store, log, draft, states, step, status, error):
-        stopped = WorkflowStepState(step.step_id, step.fingerprint, status, error=error)
+    def _stop(self, store, log, draft, states, step, status, error, *, continuing=False, calculation=None):
+        stopped = WorkflowStepState(step.step_id, step.fingerprint, status, error=error, calculation=calculation)
         states[step.step_id] = stopped
         transitions = [(step, stopped)]
         for following in draft.steps:
@@ -143,7 +160,7 @@ class WorkflowExecutor:
                 continue
             states[following.step_id] = pending
             transitions.append((following, pending))
-        state = self._persist_state(store, draft, states, status)
+        state = self._persist_state(store, draft, states, "running" if continuing else status)
         for item, checkpoint in transitions:
             self._log_transition(log, draft, item, checkpoint, states)
         return state
@@ -202,13 +219,23 @@ def _make_step(
     depends_on: tuple[WorkflowStep, ...],
     spec: dict[str, Any],
     expected_artifacts: tuple[str, ...],
+    operation_version: str | None = None,
 ) -> WorkflowStep:
+    from ..data_operation_registry import get_data_operation
+
+    declaration = get_data_operation(operation_id) if operation_id.startswith("data.") else None
+    if operation_version is None:
+        operation_version = declaration.operation_version if declaration else "v1"
+    elif declaration:
+        declaration.executor_for(operation_version)
+    elif operation_version != "v1":
+        raise ValueError(f"Unknown version of {operation_id}.")
     dependency_ids = tuple(step.step_id for step in depends_on)
     identity = {
         "schema_version": WORKFLOW_SCHEMA_VERSION,
         "step_id": step_id,
         "operation_id": operation_id,
-        "operation_version": "v1",
+        "operation_version": operation_version,
         "depends_on": list(dependency_ids),
         "dependency_fingerprints": [step.fingerprint for step in depends_on],
         "spec": spec,
@@ -217,7 +244,7 @@ def _make_step(
     return WorkflowStep(
         step_id=step_id,
         operation_id=operation_id,
-        operation_version="v1",
+        operation_version=operation_version,
         depends_on=dependency_ids,
         spec=spec,
         expected_artifacts=expected_artifacts,
@@ -238,6 +265,7 @@ def frozen_workflow(snapshot):
         steps = {}
         for entry in snapshot["steps"]:
             step = _make_step(step_id=entry["step_id"], operation_id=entry["operation_id"],
+                operation_version=entry["operation_version"],
                 depends_on=tuple(steps[name] for name in entry["depends_on"]), spec=entry["spec"],
                 expected_artifacts=tuple(entry["expected_artifacts"]))
             if step.step_id in steps or not step.step_id or entry != step.to_dict():
@@ -253,6 +281,33 @@ def frozen_workflow(snapshot):
         return draft
     except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
         raise WorkflowExecutionError("The frozen workflow or its step identities changed.") from error
+
+
+def recorded_step_spec(root, ref, artifact) -> dict[str, Any] | None:
+    """The frozen request of the completed step that wrote this result; None when any part of the record differs."""
+    from ..artifacts import read_json
+
+    try:
+        owner = artifact.payload["source"]
+        workflow_id, step_id = owner["workflow_id"], owner["workflow_step_id"]
+        store = WorkflowStateStore(root, workflow_id, create=False)
+        path = store.path.with_suffix(".plan.json")
+        if path.is_symlink() or path.stat().st_size > 2_000_000:
+            return None
+        workflow = frozen_workflow(read_json(path)["draft"])
+        definition, = [step for step in workflow.steps if step.step_id == step_id]
+        state = store.current(workflow)
+        step = state.steps[step_id]
+        named = {ref["artifact_id"], f"{ref['run_id']}:{ref['artifact_id']}"}
+        if (step.status != "completed" or not named & set(step.artifact_ids)
+                or artifact.sha256 not in (step.product_sha256, step.result_fingerprint)
+                or definition.fingerprint != owner["workflow_step_fingerprint"]
+                or definition.operation_id != owner["operation_id"]
+                or workflow.target["run_id"] != owner["run_id"]):
+            return None
+        return definition.spec
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, WorkflowExecutionError):
+        return None
 
 
 def compile_workflow(

@@ -5,8 +5,9 @@
 // of names is edited as chips, with the dataset's columns one click away.
 // Numerical validation stays with the server.
 
-import { useId, useState, type KeyboardEvent } from "react";
-import { resolveSchema, seedValue, validateValue, valueType, variants, type JsonSchema } from "./schemaModel";
+import { useState, type KeyboardEvent } from "react";
+import { ChoiceInput } from "../settings/ChoiceInput";
+import { caption, resolveSchema, seedValue, validateValue, valueType, variants, type JsonSchema } from "./schemaModel";
 export { initialValue, type JsonSchema } from "./schemaModel";
 
 type Props = {
@@ -40,14 +41,6 @@ const TYPE_NAMES: Record<string, string> = {
   array: "List",
   object: "Fields",
 };
-
-/** "Step 1.column_bindings" → "Column bindings"; "Step 1.rules[2]" → "Rules 2". */
-export function caption(label: string, schema: JsonSchema): string {
-  if (schema.title) return schema.title;
-  const last = label.split(".").pop() ?? label;
-  const words = last.replace(/\[(\d+)\]/g, " $1").replace(/_/g, " ").trim();
-  return words ? words[0].toUpperCase() + words.slice(1) : label;
-}
 
 const mark = (required?: boolean) => (required ? " *" : "");
 
@@ -108,8 +101,9 @@ function ObjectField(props: Props) {
   const present = (key: string) => Object.prototype.hasOwnProperty.call(record, key);
   const update = (key: string, next: unknown) => onChange({ ...record, [key]: next });
   const remove = (key: string) => onChange(Object.fromEntries(Object.entries(record).filter(([name]) => name !== key)));
-  const optional = Object.keys(properties).filter((key) => !schema.required?.includes(key) && !present(key));
-  const keys = [...new Set([...(schema.required ?? []), ...Object.keys(record)])].filter(
+  const visible = Object.keys(properties).filter((key) => properties[key]["x-visible"]);
+  const optional = Object.keys(properties).filter((key) => !schema.required?.includes(key) && !present(key) && !visible.includes(key));
+  const keys = [...new Set([...(schema.required ?? []), ...visible, ...Object.keys(record)])].filter(
     (key) => !(known(key) && schema.required?.includes(key) && settled(resolveSchema(properties[key], root))),
   );
   const extraSchema = typeof schema.additionalProperties === "object" ? schema.additionalProperties : {};
@@ -125,10 +119,10 @@ function ObjectField(props: Props) {
             schema={known(key) ? properties[key] : extraSchema}
             value={record[key]}
             label={`${label}.${key}`}
-            required
-            onChange={(next) => update(key, next)}
+            required={!visible.includes(key) || schema.required?.includes(key)}
+            onChange={(next) => next === undefined && visible.includes(key) ? remove(key) : update(key, next)}
           />
-          {!schema.required?.includes(key) && (
+          {!schema.required?.includes(key) && !visible.includes(key) && (
             <button type="button" className="manual-remove" onClick={() => remove(key)} aria-label={`Remove ${label}.${key}`}>
               Remove field
             </button>
@@ -188,7 +182,6 @@ function ObjectField(props: Props) {
 /** A list of names (columns, levels, labels) as chips. */
 function ChipsField(props: Props) {
   const { schema, value, onChange, label, columns = [] } = props;
-  const id = useId();
   const items = Array.isArray(value) ? (value as string[]) : [];
   const [draft, setDraft] = useState("");
   const full = schema.maxItems !== undefined && items.length >= schema.maxItems;
@@ -219,21 +212,17 @@ function ChipsField(props: Props) {
             </button>
           </span>
         ))}
-        <input
+        <ChoiceInput
           aria-label={`${label} new item`}
-          list={columns.length ? id : undefined}
+          choices={columns.filter((column) => !items.includes(column)).map((value) => ({ value }))}
           value={draft}
           disabled={full}
           placeholder={items.length ? "" : columns.length ? "Type or pick a column" : "Type a value, then Enter"}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={setDraft}
+          onPick={(choice) => add(choice.value)}
           onKeyDown={onKey}
           onBlur={() => add(draft)}
         />
-        {columns.length > 0 && (
-          <datalist id={id}>
-            {columns.map((column) => <option key={column} value={column} />)}
-          </datalist>
-        )}
       </div>
       {schema.minItems !== undefined && schema.minItems > 0 && <small>At least {schema.minItems}</small>}
       {columns.length > 0 && columns.length <= 40 && (
@@ -305,12 +294,23 @@ function isNameList(schema: JsonSchema, root: JsonSchema): boolean {
 
 function FieldControl(props: Props) {
   const { schema: s, value, onChange, label, required, columns = [] } = props;
-  const id = useId();
   const root = props.root ?? s;
   const name = caption(label, s);
   const branches = variants(s);
   if (branches) return <VariantField {...props} branches={branches} />;
   if (s.const !== undefined) return <p>{name}: <strong>{String(s.const)}</strong></p>;
+  if (s["x-column"] && !s.enum && columns.length && s.type === "string") {
+    return (
+      <label className="manual-field">
+        {name}{mark(required)}
+        <select aria-label={label} required={required} value={String(value ?? "")}
+          onChange={event => onChange(event.target.value || undefined)}>
+          <option value="">Choose a column…</option>
+          {columns.map(column => <option key={column} value={column}>{column}</option>)}
+        </select>
+      </label>
+    );
+  }
   if (s.enum) {
     return (
       <label className="manual-field">
@@ -321,8 +321,8 @@ function FieldControl(props: Props) {
           value={value === undefined ? "" : JSON.stringify(value)}
           onChange={(event) => onChange(event.target.value === "" ? undefined : JSON.parse(event.target.value))}
         >
-          <option value="">Choose…</option>
-          {s.enum.map((v) => <option key={JSON.stringify(v)} value={JSON.stringify(v)}>{String(v)}</option>)}
+          <option value="">{s["x-placeholder"] ?? "Choose…"}</option>
+          {s.enum.map((v) => <option key={JSON.stringify(v)} value={JSON.stringify(v)}>{s["x-enum-labels"]?.[String(v)] ?? String(v)}</option>)}
         </select>
       </label>
     );
@@ -369,16 +369,15 @@ function FieldControl(props: Props) {
     return (
       <label className="manual-field">
         {name}{mark(required)}
-        <input
+        <ChoiceInput
           aria-label={label}
           required={required}
           minLength={s.minLength}
           maxLength={s.maxLength}
           value={String(value ?? "")}
-          list={columns.length ? id : undefined}
-          onChange={(event) => onChange(event.target.value)}
+          choices={columns.map((column) => ({ value: column }))}
+          onChange={onChange}
         />
-        {columns.length > 0 && <datalist id={id}>{columns.map((c) => <option key={c} value={c} />)}</datalist>}
       </label>
     );
   }

@@ -27,19 +27,19 @@ from ...combinators.multiple_imputation import (
     require_poolable,
 )
 from ...contracts.model.inference_kernel import resolve_inference_kernel, unavailable_inference_kernel
+from ...econometrics.normalize import refresh_inference
 from ..inference_kernels import record_inference_kernel
 
 #: Packet fields that describe one dataset's fit, never the pooled result.
 SINGLE_FIT_FIELDS = (
     "r_squared", "r_squared_adj", "adjusted_r_squared", "pseudo_r2", "pseudo_r_squared",
-    "aic", "bic", "llf", "loglik", "log_likelihood", "llnull", "llr", "llr_pvalue",
+    "information_criteria", "criteria_unavailable", "aic", "bic", "llf", "loglik", "log_likelihood", "llnull", "llr", "llr_pvalue",
     "f_statistic", "f_p_value", "f_pvalue", "df_model", "df_resid", "rmse", "ssr",
     "fitted_values", "residuals", "fitted_values_preview", "residuals_preview",
+    "linear_predictor", "linear_predictor_preview", "fitted_row_mask", "fitted_source_rows", "fitted_values_scale",
     "analysis_sample", "dataset_snapshot_fingerprint", "analysis_sample_fingerprint",
     "point_estimation_fingerprint", "inference_config_fingerprint",
 )
-#: Coefficient fields computed from one dataset that the pooled values replace.
-_STALE_COEFFICIENT_FIELDS = ("p_value_display", "display_estimate", "t_value", "z_value", "statistic")
 
 
 def fit_multiply_imputed(handler: Any, ctx: Any, env: Any, handles: list[Any], *, kernel_for) -> tuple[str, dict, None]:
@@ -78,7 +78,8 @@ def fit_multiply_imputed(handler: Any, ctx: Any, env: Any, handles: list[Any], *
     coefficients: dict[str, dict[str, Any]] = {}
     for term, entry in first_primary["coefficients"].items():
         pooled_term = pooled["terms"][term]
-        updated = {key: value for key, value in dict(entry).items() if key not in _STALE_COEFFICIENT_FIELDS}
+        #: Coefficient fields computed from one dataset that the pooled values replace.
+        updated = dict(entry)
         updated.update(
             estimate=pooled_term["estimate"],
             std_error=pooled_term["std_error"],
@@ -89,6 +90,7 @@ def fit_multiply_imputed(handler: Any, ctx: Any, env: Any, handles: list[Any], *
             fmi=pooled_term["fmi"],
             riv=pooled_term["riv"],
         )
+        refresh_inference(updated, df=updated["df"])
         coefficients[term] = updated
     packet["coefficients"] = coefficients
     # The single fit's inference description named its own t(N - K); the pooled

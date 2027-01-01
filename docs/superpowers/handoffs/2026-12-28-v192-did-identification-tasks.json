@@ -1,0 +1,154 @@
+{
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "readme": "docs/superpowers/followups/BACKLOG.md",
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md",
+  "docs/superpowers/evaluations/2026-12-28-v192-did-identification.md"
+ ],
+ "handoff_id": "2026-12-28-v192-did-identification",
+ "base_commit": "c039d4e9bb2e195b3fcf5a60ae589980fb5bb5a7",
+ "rules": [
+  "A reported cohort-by-period effect is identified by the design: no other choice of the omitted cells changes it. Any other effect is left out, named and explained, never reported as a number.",
+  "Identification is decided from which units are observed when, exactly, and not from a numerical tolerance.",
+  "Method version 1 and every stored result stay byte-identical. Method version 2 stays byte-identical wherever every effect is identified.",
+  "Identified effects agree with fixest and the identification rule agrees with exact rational arithmetic.",
+  "No tolerance, golden value, grading rule or dependency changes. No push."
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "backend/workbench/data_v2/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-comparisons-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-delivery-note-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-model-labels-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-notices-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-outputs-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-steps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-prepared-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-recorded-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-replaced-documents-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-restated-percentages-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-sentence-owners-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-share-differences-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-suggested-targets-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-corrected-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-fit-changes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-named-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-written-after-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-predictor-figures-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-rust-merge-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-rust-operations-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-silent-data-errors-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-wide-integers-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-first-fit-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-notices-and-refusals-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "local/STORAGE_BUDGET.json",
+  "native/*",
+  "scripts/agent_eval/*",
+  "scripts/gate.sh",
+  "scripts/handoff_check.py",
+  "scripts/perf_host.py"
+ ],
+ "tasks": [
+  {
+   "id": "Y31",
+   "priority": "P0",
+   "title": "Report only the Sun-Abraham effects the design identifies",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "In method version 2 an effect whose units and period are not linked through untreated observations is left out of the cells and of every average, and is listed with its reason. Today a cohort without its reference year reports the opposite sign, a year seen only by treated cohorts reports differences between cohorts, and a year seen by one cohort reports zero.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_sa_identification.py tests/test_study_sa_v2.py tests/test_sa_attgt.py tests/test_run_sa_did.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y32",
+   "priority": "P1",
+   "title": "Do not run Honest-DiD across a missing event time",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "Its restrictions compare neighbouring event times, so with a gap a method version 2 result says the sensitivity analysis is not available and names the gap.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_sa_identification.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y31": {
+   "status": "done",
+   "commits": [
+    "b0efd3cc1f8667bc741ee86eea3d6c45a7c3b817",
+    "9a9591e9b4590d06e46ba382769021844c406a79",
+    "eac99eabcf9c6cfab7e9bb4a52656c88a24f538d",
+    "56a406583f2a87d580e8dd5ba195e68f41e52e7e"
+   ],
+   "notes": "The Rust session found that the first form refused panels made of separate blocks; the last commit fixes it. Seven gap patterns agree with fixest fitted in two column orders and 250 random panels, a third of them in separate blocks, agree with rational elimination. Version 1, and version 2 without gaps, are byte-identical including influence functions. Full suites on 56a406583: backend 21,341 passed and none failed, frontend 2,764 passed, replay unchanged.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_sa_identification.py",
+     "reason": "This file is new in this handoff. One warning per cohort and cause replaced a line per cell, so its two wording assertions follow. The exact comparison now counts redundant effect columns and includes panels in separate blocks, because the first count accepted a formula that refused such panels."
+    }
+   ]
+  },
+  "Y32": {
+   "status": "done",
+   "commits": [
+    "b0efd3cc1f8667bc741ee86eea3d6c45a7c3b817"
+   ],
+   "notes": "Only method version 2 asks for consecutive event times; the same gap in cs_did is R-HONEST-GAP-CS. Full suites on 56a406583: backend 21,341 passed and none failed, frontend 2,764 passed, replay unchanged. One full run covers both tasks, so their logs are the same file."
+  }
+ }
+}

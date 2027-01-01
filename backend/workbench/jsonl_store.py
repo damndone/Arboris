@@ -16,6 +16,9 @@ from .canonical import load_request_json
 from .native_research_runtime import journal
 
 
+REOPEN_LIMIT = 32
+
+
 def journal_generation(info):
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError("Use a private regular file for the journal")
@@ -175,13 +178,31 @@ def journal_version(path):
     return journal_generation(path.lstat())
 
 
+def _open_published(folder, name, flags):
+    """Open the published file, again when a writer replaced it between opening and checking it.
+
+    A replaced file has no link left. Any other link count than one is still refused.
+    """
+    for _ in range(REOPEN_LIMIT):
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        try:
+            info = os.fstat(fd)
+            if info.st_nlink:
+                journal_generation(info)
+                return fd
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+    raise JournalChangedError("The document kept changing while it was opened")
+
+
 @contextmanager
 def journal_file(path, *, mode="rb"):
     flags = os.O_RDWR if "+" in mode else os.O_RDONLY
     with journal_directory(path.parent) as folder:
-        fd = os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        fd = _open_published(folder, path.name, flags)
         with os.fdopen(fd, mode, encoding=None if "b" in mode else "utf-8") as stream:
-            journal_generation(os.fstat(fd))
             yield stream
 
 

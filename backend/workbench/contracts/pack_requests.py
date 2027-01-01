@@ -180,7 +180,7 @@ def _diagnostics(add: Callable[..., None]) -> None:
 def _multivariate(add: Callable[..., None]) -> None:
     add(
         MULTIPLE_COMPARISONS_OPERATION_IDS, ("group", "value"),
-        option_shapes={"alpha": "number"},
+        option_shapes={"alpha": "number", "fit_policy_version": "integer"},
         option_levels={"alpha": SIGNIFICANCE},
     )
     add(
@@ -295,26 +295,26 @@ def _multivariate(add: Callable[..., None]) -> None:
 def _nonparametric(add: Callable[..., None]) -> None:
     usual = {"missing_policy": "string", "alpha": "number"}
     levels = {"alpha": SIGNIFICANCE}
+    ranks = {**usual, "fit_policy_version": "integer"}
     pair = {"alternative": "string", "method": "string"}
     add(
         "nonparametric.mann_whitney", ("x", "y"), nullable_options=("n_resamples", "seed"),
-        option_shapes={**pair, "missing_policy": "string", "n_resamples": "integer",
-                       "seed": "integer", "alpha": "number"},
+        option_shapes={**ranks, **pair, "n_resamples": "integer", "seed": "integer"},
         option_levels=levels,
     )
     add(
         "nonparametric.wilcoxon_signed_rank", ("x", "y"),
-        option_shapes={**pair, "zero_method": "string", **usual}, option_levels=levels,
+        option_shapes={**pair, "zero_method": "string", **ranks}, option_levels=levels,
     )
-    add("nonparametric.spearman", ("x", "y"), option_shapes=usual, option_levels=levels)
-    add("nonparametric.kendall", ("x", "y"), option_shapes={"variant": "string", **usual}, option_levels=levels)
+    add("nonparametric.spearman", ("x", "y"), option_shapes=ranks, option_levels=levels)
+    add("nonparametric.kendall", ("x", "y"), option_shapes={"variant": "string", **ranks}, option_levels=levels)
     add(
         "nonparametric.kruskal_wallis", ("group", "value"),
-        option_shapes={"method": "string", **usual}, option_levels=levels,
+        option_shapes={"method": "string", **ranks}, option_levels=levels,
     )
     add(
         "nonparametric.friedman", ("columns",), binding_shapes={"columns": "columns"},
-        option_shapes={"method": "string", "alpha": "number"}, option_levels=levels,
+        option_shapes={"method": "string", "alpha": "number", "fit_policy_version": "integer"}, option_levels=levels,
     )
     add(
         "nonparametric.robust_summary", ("values",),

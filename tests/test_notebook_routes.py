@@ -1303,7 +1303,7 @@ def test_real_planner_uses_builtin_artifact_vocabulary_for_native_family(
     }
     assert planner.capability_catalog["ols"]["model_options_vocabulary"][
         "fields"
-    ]["covariance"]["allowed_values"] == ["robust", "clustered", "unadjusted", "hac"]
+    ]["covariance"]["allowed_values"] == ["robust", "hc3", "clustered", "unadjusted", "hac"]
 
 
 def test_real_planner_binds_recipe_source_before_owner_validation(
@@ -1647,15 +1647,20 @@ def test_notebook_route_uses_server_planner_when_drafts_are_omitted(
     }
 
 
+@pytest.mark.parametrize("failed", [False, True])
 def test_notebook_route_returns_typed_planning_refusal_without_persisting_options(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, failed
 ) -> None:
+    from workbench.notebook.evidence import InspectionRequest, compile_evidence_pack, RunSource
+
     project, client, notebook = _new_notebook(tmp_path)
+    evidence = compile_evidence_pack(project, source=RunSource("run_001"), requests=(
+        InspectionRequest("profile.v1", "run:active", {"max_rows": 0}),)) if failed else DataEvidencePackV1("run:run_001", ())
     refusal = PlanningRefusal(
         reason_code="unsafe_instruction",
         message="I cannot turn that request into a safe executable plan.",
         inspection_requests=(),
-        evidence_pack=DataEvidencePackV1("run:run_001", ()),
+        evidence_pack=evidence,
         rounds=1,
     )
 
@@ -1683,7 +1688,8 @@ def test_notebook_route_returns_typed_planning_refusal_without_persisting_option
     assert terminal[-1]["payload"] == {
         "code": "NOTEBOOK_PLAN_REFUSED",
         "fatal": False,
-        "detail": "planner refused: unsafe_instruction",
+        "detail": "planner refused: unsafe_instruction" + (
+            f" (profile.v1={evidence.records[0].failure_code})" if failed else ""),
     }
     snapshot = client.post(
         f"/notebooks/{notebook['notebook_id']}/options",

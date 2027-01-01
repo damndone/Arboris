@@ -1,11 +1,68 @@
 //! Finite f64 samples, non-overlapping caller-owned buffers, deterministic serial reductions.
 mod contingency;
 mod correlation;
+mod moments;
 use std::slice;
 
 #[no_mangle]
 pub extern "C" fn arboris_stats_core_abi() -> i32 {
     1
+}
+
+/// Holm, empirical-CDF BH or both group adjustments in one ordering.
+///
+/// # Safety
+/// Input has n doubles. Output is disjoint and has n doubles, or 2*n for grouped tests.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_adjust_probabilities(
+    data: *const f64,
+    n: usize,
+    method: u8,
+    out: *mut f64,
+) -> i32 {
+    const HOLM: u8 = 0;
+    const FDR_BH: u8 = 1;
+    const GROUPED: u8 = 2;
+    if data.is_null() || out.is_null() || method > GROUPED || n > isize::MAX as usize / 16 {
+        return 1;
+    }
+    let p = slice::from_raw_parts(data, n);
+    if !p.iter().all(|x| (0.0..=1.0).contains(x)) {
+        return 1;
+    }
+    let mut order: Vec<_> = (0..n).collect();
+    order.sort_unstable_by(|&a, &b| {
+        if p[a] == p[b] {
+            a.cmp(&b)
+        } else {
+            p[a].total_cmp(&p[b])
+        }
+    });
+    let result = slice::from_raw_parts_mut(out, if method == GROUPED { 2 * n } else { n });
+    if method != FDR_BH {
+        let mut previous = 0.0_f64;
+        for (rank, &i) in order.iter().enumerate() {
+            previous = previous.max((n - rank) as f64 * p[i]).min(1.0);
+            result[i] = previous;
+        }
+    }
+    if method != HOLM {
+        let offset = if method == GROUPED { n } else { 0 };
+        let mut previous = 1.0_f64;
+        for (rank, &i) in order.iter().enumerate().rev() {
+            let position = (rank + 1) as f64;
+            let adjusted = if method == GROUPED {
+                p[i] * n as f64 / position
+            } else {
+                p[i] / (position / n as f64)
+            };
+            if adjusted < previous {
+                previous = adjusted;
+            }
+            result[offset + i] = previous;
+        }
+    }
+    0
 }
 
 /// # Safety

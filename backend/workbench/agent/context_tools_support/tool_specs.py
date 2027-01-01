@@ -249,7 +249,10 @@ def global_tool_specs() -> dict[str, dict[str, Any]]:
             "inspect_project_numeric_summary", {"run_id": _text(200), "columns": _names(8, 300)}
         ),
         "inspect_project_model_figure_evidence": _project_reader(
-            "inspect_project_model_figure_evidence", {"figures": _project_requests(artifact_id=_text(300))}
+            "inspect_project_model_figure_evidence", {"figures": _project_requests(artifact_id=_text(300))},
+            description="Read the numbers a saved figure was drawn from, such as histograms, a "
+                "correlation heatmap, a coefficient plot, or residual and QQ plots. "
+                "numeric_source_incomplete marks a figure whose numbers were cut to fit.",
         ),
         "inspect_project_linear_interaction_effects": _project_reader(
             "inspect_project_linear_interaction_effects",

@@ -82,6 +82,7 @@ def test_lmm_pack_is_explicitly_declared_and_available_only_through_the_pack_loa
         PackDeclaration(
             "workbench.engine.packs.arma_garch.declaration",
             "time_series.arma_garch",
+            literal_value_field="value_column",
         ),
         PackDeclaration(
             "workbench.engine.packs.ets.declaration",

@@ -1,0 +1,39 @@
+.more-menu {
+  position: fixed;
+  z-index: 60;
+  display: grid;
+  min-width: 180px;
+  padding: var(--space-1);
+  border: var(--hairline) solid var(--separator);
+  border-radius: var(--radius-lg);
+  background: var(--material-popover);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: var(--material-blur);
+}
+
+.more-menu > button {
+  min-height: 0;
+  padding: 6px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--label);
+  font: inherit;
+  font-size: var(--text-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.more-menu > button:is(:hover, :focus-visible):not(:disabled) {
+  outline: none;
+  background: var(--bg-elev);
+}
+
+.more-menu > button[data-danger="true"] {
+  color: var(--status-fails-fg);
+}
+
+.more-menu > button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

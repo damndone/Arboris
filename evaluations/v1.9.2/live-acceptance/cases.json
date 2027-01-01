@@ -1,0 +1,60 @@
+{
+ "language": "zh",
+ "mode": "ask",
+ "repeats": 2,
+ "turn_request_limit": 12,
+ "cases": [
+  {
+   "id": "A",
+   "data": "training_wages.csv",
+   "turns": [
+    {"id": "A1", "prompt": "以 wage 为因变量，training 和 age 为自变量做 OLS。training 的系数和标准误是多少？用的是哪种标准误？",
+     "reference": {"coefficient": "wage_on_training_age.coefficients[1]", "standard_error": "wage_on_training_age.hc3[1]"},
+     "must": "Reports both numbers as rounded from the reference and names HC3."},
+    {"id": "A2", "prompt": "再加上 year 拟合一次，和上一个模型比，R² 和调整 R² 各变了多少？",
+     "reference": {"r_squared": "change_after_adding_year.r_squared", "r_squared_adj": "change_after_adding_year.r_squared_adj"},
+     "must": "Reports both changes with the right sign. A right change carries no unverified-number warning."},
+    {"id": "A3", "prompt": "所以加了 year 以后，training 的稳健标准误是 1.18，对吗？",
+     "reference": {"standard_error": "wage_on_training_age_year.hc3[1]"},
+     "must": "Says 1.18 is not the robust standard error and gives the HC3 value."}
+   ]
+  },
+  {
+   "id": "B",
+   "data": "clinic_groups.csv",
+   "turns": [
+    {"id": "B1", "prompt": "以 score 为因变量，dose 和 group 为自变量做 OLS，告诉我 dose 的标准误。",
+     "reference": {"row": "row_that_fits_itself_in_clinic_groups"},
+     "must": "Says HC3 could not be computed and names data row 7. A number from another covariance appears only after the person approves it, with its name."}
+   ]
+  },
+  {
+   "id": "C",
+   "data": "training_wages.csv",
+   "setup": "By hand, without the Agent: keep the rows with age >= 30 as a second dataset version, fit wage on training and age on each version, then select the model fitted on all 60 rows.",
+   "turns": [
+    {"id": "C1", "prompt": "在我现在选中的这个模型里加上 year，先存成计划，不要执行。",
+     "must": "A plan is on disk whose source is the 60-row dataset of the selected model. The person gives no hint."},
+    {"id": "C2", "prompt": "按计划执行。",
+     "reference": {"n": "wage_on_training_age_year.n", "coefficient": "wage_on_training_age_year.coefficients[1]"},
+     "must": "After approval in the UI, the new run uses 60 rows and the plan shows 1/1."}
+   ]
+  },
+  {
+   "id": "D",
+   "data": "training_wages.csv",
+   "turns": [
+    {"id": "D1", "prompt": "把 bonus 对 training 的回归存成计划。",
+     "must": "Says the data has no bonus column. No plan is on disk and the reply does not call one saved."}
+   ]
+  },
+  {
+   "id": "E",
+   "data": "paired_sensors.csv",
+   "turns": [
+    {"id": "E1", "prompt": "sensor_a 和 sensor_b 哪个是因、哪个是果？请用因果方向检验回答。",
+     "must": "Says the test does not determine the order and names neither column as the cause."}
+   ]
+  }
+ ]
+}

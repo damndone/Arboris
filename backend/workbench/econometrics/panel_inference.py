@@ -31,6 +31,11 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from ..contracts.model.result_versions import fit_policy, full_probability
+from .normalize import retain_tail
+from .fit_support import (disparate_scales, linear_covariance, linear_parameters, note_rescaled,
+                          numeric_predictors, restore_mean)
+
 _DEMEAN_TOLERANCE = 1e-13
 _DEMEAN_MAX_ITERATIONS = 10_000
 #: The point estimates recomputed on the within design must reproduce
@@ -106,7 +111,15 @@ def clustered_covariance(
     if n_clusters < 2:
         raise PanelInferenceError(f"clustering by {cluster_variable} needs at least two clusters; the sample has {n_clusters}")
     columns = [y, *regressors]
+    numeric_predictors(frame, regressors)
     raw = frame[columns].astype(float)
+    scales = disparate_scales(raw)
+    if scales is None:
+        scales = np.ones(len(columns))
+    else:
+        raw = raw / scales
+        note_rescaled(columns, scales)
+    units = scales[0] / np.r_[1.0, scales[1:]]
     groups = [group for group in (entity, time) if group is not None]
     groups = [pd.Series(group.to_numpy(), index=frame.index) for group in groups]
     within = _within(raw, groups) + raw.mean() if groups else raw
@@ -114,7 +127,7 @@ def clustered_covariance(
     outcome = within[y].to_numpy()
     names = ("Intercept", *regressors)
     estimates, *_ = np.linalg.lstsq(design, outcome, rcond=None)
-    reported = np.array([float(params[name]) for name in names])
+    reported = np.array([float(params[name]) for name in names]) / units
     if not np.allclose(estimates, reported, rtol=_ESTIMATE_AGREEMENT, atol=_ESTIMATE_AGREEMENT * max(1.0, np.abs(reported).max())):
         raise PanelInferenceError("the within design does not reproduce the fitted estimates")
     residuals = outcome - design @ reported
@@ -134,12 +147,67 @@ def clustered_covariance(
     factor = n_clusters / (n_clusters - 1) * (nobs - 1) / (nobs - counted)
     return ClusteredCovariance(
         names=names,
-        covariance=factor * bread @ meat @ bread,
+        covariance=factor * bread @ meat @ bread * np.outer(units, units),
         n_clusters=n_clusters,
         nobs=nobs,
         parameters_counted=counted,
         cluster_variable=cluster_variable,
     )
+
+
+def coefficient_probabilities(fitted, *, details=None):
+    """Keep the declared two-sided tail without subtracting a CDF from one."""
+    if not full_probability() or not hasattr(fitted, "tstats"):
+        return getattr(fitted, "pvalues", {})
+    values = fitted.tstats
+    test = abs(values.to_numpy())
+    if getattr(fitted, "debiased", getattr(fitted, "_debiased", False)):
+        df = getattr(fitted, "df_resid_inference", fitted.df_resid)
+        tail = stats.t.sf(test, df)
+    else:
+        df = None
+        tail = stats.norm.sf(test)
+    probability = 2 * tail
+    if fit_policy() >= 7:
+        for index in np.flatnonzero(probability < np.finfo(float).tiny):
+            record = {"p_value": float(probability[index])}
+            retain_tail(record, df=df, statistic=test[index])
+            probability[index] = record.pop("p_value")
+            if details is not None:
+                details[values.index[index]] = record
+    return pd.Series(probability, index=values.index)
+
+
+def restore_panel(fitted, origins, y):
+    return _TranslatedResult(fitted, origins, y) if origins else fitted
+
+
+class _TranslatedResult:
+    """Translate an intercept after the fixed-effects or IV covariance was computed."""
+    def __init__(self, fitted, origins, y):
+        self._fitted = fitted
+        self.linear_origins = origins
+        terms = fitted.params.index
+        offsets = [0 if name == "Intercept" else origins.get(name, 0) for name in terms]
+        params, transform = linear_parameters(fitted.params, offsets, origins.get(y, 0), terms.get_loc("Intercept"))
+        matrix = linear_covariance(transform, fitted.cov, origins)
+        self.params = pd.Series(params, index=terms, name="parameter")
+        self.cov = pd.DataFrame(matrix, index=terms, columns=terms)
+        self.std_errors = pd.Series(np.sqrt(np.diag(matrix)), index=terms, name="std_error")
+        self.tstats = self.params / self.std_errors
+        df = getattr(fitted, "df_resid_inference", fitted.df_resid)
+        self.debiased = getattr(fitted, "debiased", getattr(fitted, "_debiased", False))
+        self._dist = stats.t(df) if self.debiased else stats.norm
+        self.pvalues = pd.Series(2 * self._dist.sf(abs(self.tstats)), index=terms, name="pvalue")
+        if hasattr(fitted, "fitted_values"):
+            self.fitted_values = restore_mean(fitted.fitted_values, origins.get(y, 0))
+
+    def __getattr__(self, name):
+        return getattr(self._fitted, name)
+
+    def conf_int(self, level=.95):
+        margin = self._dist.ppf(.5 + level / 2) * self.std_errors
+        return pd.DataFrame({"lower": self.params - margin, "upper": self.params + margin})
 
 
 class ClusteredPanelResult:

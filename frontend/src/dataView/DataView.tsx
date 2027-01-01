@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { isRunPublished, isRunTerminal, fetchRunDetail } from "../api";
+import { namedAsInGraph } from "../lineage/runRail/runFormat";
 import { useForest } from "../workbench/ForestContext";
 import { DataGrid } from "./DataGrid";
 import {
@@ -13,6 +14,7 @@ import { DatasetExportPanel } from "../workbench/views/DatasetExportPanel";
 import { SharingPanel } from "./SharingPanel";
 import { TransformPanel } from "./TransformPanel";
 import { VariableView } from "./VariableView";
+import { useWorkspaceCommands } from "../workspace/workspaceCommands";
 import { useWorkbenchOptional } from "../workbench/WorkbenchStateProvider";
 import { ExportIcon, ShieldIcon, TransformIcon } from "../workspace/icons";
 import "./dataView.css";
@@ -36,8 +38,10 @@ function RunData({ projectRoot, runId, saved, setSaved }: {
 }) {
   const forest = useForest();
   const [tab, setTab] = useState<Tab>("data");
-  const [datasets, setDatasets] = useState<DatasetNode[]>([]);
+  const [listed, setDatasets] = useState<DatasetNode[]>([]);
+  const datasets = namedAsInGraph(listed, runId, forest?.forest);
   const workbench = useWorkbenchOptional();
+  const fitModel = useWorkspaceCommands()?.fitModel;
   const selected = forest?.forest.nodes?.find(node => node.nodeKey === workbench?.state.selectedKey && node.runs.includes(runId));
   const [nodeId, setNodeId] = useState(() => selected?.kind === "dataset_stage" ? selected.opNodeId : "stage:raw");
   const [variables, setVariables] = useState<DatasetVariables | null>(null);
@@ -46,6 +50,8 @@ function RunData({ projectRoot, runId, saved, setSaved }: {
   const [sharingOpen, setSharingOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [datasetsVersion, setDatasetsVersion] = useState(0);
+  const refresh = useRef(forest?.refetch);
+  refresh.current = forest?.refetch;
   const [runStatus, setRunStatus] = useState<string | null>(null);
 
   // The Agent is about the dataset this page shows (agent/focus.ts): a
@@ -69,6 +75,7 @@ function RunData({ projectRoot, runId, saved, setSaved }: {
           if (cancelled) return;
           const status = String(detail.status ?? "");
           setRunStatus(status);
+          if (saved && isRunPublished(status)) refresh.current?.();
           if (status === "PERSISTENCE_INCOMPLETE") setError("This run has an incomplete execution record.");
           if (!isRunTerminal(status)) timer = setTimeout(poll, POLL_MS);
         })
@@ -81,7 +88,7 @@ function RunData({ projectRoot, runId, saved, setSaved }: {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [projectRoot, runId]);
+  }, [projectRoot, runId, saved]);
 
   const ready = isRunPublished(runStatus);
 
@@ -131,7 +138,6 @@ function RunData({ projectRoot, runId, saved, setSaved }: {
 
   function onSaved(newRunId: string) {
     setSaved(newRunId);
-    forest?.refetch?.();
     forest?.setActiveRunId(newRunId);
   }
 
@@ -164,6 +170,14 @@ function RunData({ projectRoot, runId, saved, setSaved }: {
             </option>
           ))}
         </select>
+        {fitModel && (
+          <button type="button" className="ws-button ws-button--primary"
+            title="Fit a model using the dataset shown here"
+            disabled={!ready || variables?.node_id !== nodeId || variables.run_id !== runId || !variables.artifact_id}
+            onClick={() => variables && fitModel({ kind: "dataset_node", run_id: runId, node_id: nodeId, artifact_id: variables.artifact_id })}>
+            Run a model
+          </button>
+        )}
         <span className="dv-spacer" />
         <button
           type="button"
@@ -197,7 +211,6 @@ function RunData({ projectRoot, runId, saved, setSaved }: {
           <ShieldIcon />
           AI sharing
         </button>
-        <span className="dv-run" title={runId}>run {runId.slice(-8)}</span>
       </div>
       {saved && (
         <p data-testid="data-view-saved" className="dv-note">

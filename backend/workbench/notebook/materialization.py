@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pandas as pd
 
-from ..tabular_io import STATISTICAL_FORMATS, read_table
+from ..tabular_io import TABULAR_SUFFIXES, read_upload
 from ..contracts.agent.notebook_option import (
     NotebookOptionRevisionV11,
     OptionMaterialization,
@@ -532,7 +532,7 @@ class NotebookOptionMaterializer:
         if family and family.builds_native_params:
             branch = spec["branches"][0]
             model_params = family.build_model_params(
-                spec, branch, list(branch["predictors"]), str(spec.get("covariance") or family.default_covariance)
+                spec, branch, list(branch["predictors"]), str(spec.get("covariance") or family.new_analysis_covariance or family.default_covariance)
             )
         model_params = {key: value for key, value in model_params.items() if key not in run_level}
         model_params.update(genesis_run_params(run_level))
@@ -586,20 +586,9 @@ class NotebookOptionMaterializer:
             columns = list(dict.fromkeys(recipe_contract.source_columns(model_params)))
             suffix = Path(getattr(source, "filename", "") or "").suffix.lower()
             read_limit = MAX_SOURCE_ROWS + 1
-            if suffix == ".csv":
-                frame = pd.read_csv(path, usecols=columns, nrows=read_limit)
-            elif suffix in {".xlsx", ".xls"}:
-                with pd.ExcelFile(path) as workbook:
-                    sheet_names = tuple(getattr(source, "sheet_names", ()) or ())
-                    sheet = sheet_names[0] if sheet_names else workbook.sheet_names[0]
-                    frame = pd.read_excel(
-                        workbook,
-                        sheet_name=sheet,
-                        usecols=columns,
-                        nrows=read_limit,
-                    )
-            elif suffix in STATISTICAL_FORMATS:
-                frame = read_table(path, suffix=suffix, nrows=read_limit, usecols=columns)
+            if suffix in TABULAR_SUFFIXES:
+                frame = read_upload(path, suffix=suffix, nrows=read_limit, usecols=columns,
+                                    sheet_name=next(iter(getattr(source, "sheet_names", ()) or ()), None))
             else:
                 raise ValueError(f"unsupported dataset upload type: {suffix or 'unknown'}")
         except RecipeValidationError:

@@ -20,7 +20,7 @@ describe("WorkbenchHomeView", () => {
     (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,
-      json: () => Promise.resolve({
+      text: async () => JSON.stringify({
         configured: true,
         provider_name: "DeepSeek",
         model: "deepseek-chat",
@@ -49,7 +49,10 @@ describe("WorkbenchHomeView", () => {
     expect(screen.queryByText("LLM settings")).not.toBeInTheDocument();
 
     expect(await screen.findByTestId("workbench-home-llm-ready")).toHaveTextContent("1.0M tokens");
-    expect(screen.getByTestId("workbench-home-llm-ready")).toHaveTextContent("Supported");
+    expect(screen.getByTestId("workbench-home-llm-ready")).toHaveTextContent("DeepSeek · deepseek-chat");
+    expect(screen.queryByTestId("workbench-home-recent-/tmp/current")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+    expect(onOpenSettings).toHaveBeenCalledWith("providers");
   });
 
   it("has an explicit zero-recents state and handles LLM errors without spinning forever", async () => {
@@ -66,7 +69,7 @@ describe("WorkbenchHomeView", () => {
     (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,
-      json: () => Promise.resolve({ configured: false, supports_1m: false }),
+      text: async () => JSON.stringify({ configured: false, supports_1m: false }),
     });
     const onOpenProject = vi.fn();
     render(<WorkbenchHomeView onOpenProject={onOpenProject} />);
@@ -85,7 +88,7 @@ describe("WorkbenchHomeView", () => {
         return Promise.resolve({
           ok: false,
           status: 404,
-          json: () => Promise.resolve({
+          text: async () => JSON.stringify({
             error: { code: "PROJECT_NOT_FOUND", message: "Project not found", details: {} },
           }),
         });
@@ -94,13 +97,13 @@ describe("WorkbenchHomeView", () => {
         return Promise.resolve({
           ok: true,
           status: 200,
-          json: () => Promise.resolve({ runs: [] }),
+          text: async () => JSON.stringify({ runs: [] }),
         });
       }
       return Promise.resolve({
         ok: true,
         status: 200,
-        json: () => Promise.resolve({ configured: false, supports_1m: false }),
+        text: async () => JSON.stringify({ configured: false, supports_1m: false }),
       });
     });
     const onOpenProject = vi.fn();
@@ -113,7 +116,7 @@ describe("WorkbenchHomeView", () => {
 
     await waitFor(() => {
       expect(screen.queryByTestId("workbench-home-recent-/gone/project")).not.toBeInTheDocument();
-      expect(screen.getByTestId("workbench-home-recent-/tmp/current")).toBeInTheDocument();
+      expect(screen.getByTestId("workbench-home-current-project")).toHaveTextContent("current");
     });
     expect(listRecents().map((recent) => recent.root)).toEqual(["/tmp/current"]);
     expect(onOpenProject).not.toHaveBeenCalled();
@@ -130,13 +133,13 @@ describe("WorkbenchHomeView", () => {
           return Promise.resolve({
             ok: true,
             status: 200,
-            json: () => Promise.resolve({ runs: [] }),
+            text: async () => JSON.stringify({ runs: [] }),
           });
         }
         return Promise.resolve({
           ok: false,
           status: 404,
-          json: () => Promise.resolve({
+          text: async () => JSON.stringify({
             error: { code: "PROJECT_NOT_FOUND", message: "Project not found", details: {} },
           }),
         });
@@ -144,7 +147,7 @@ describe("WorkbenchHomeView", () => {
       return Promise.resolve({
         ok: true,
         status: 200,
-        json: () => Promise.resolve({ configured: false, supports_1m: false }),
+        text: async () => JSON.stringify({ configured: false, supports_1m: false }),
       });
     });
     const onOpenProject = vi.fn();

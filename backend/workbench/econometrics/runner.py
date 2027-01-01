@@ -6,6 +6,12 @@ from .fit_support import (
     _ensure_numeric_y,
     _ensure_numeric_x,
     _add_engine,
+    least_squares,
+    linear_sample,
+    record_linear_origins,
+    restore_linear,
+    ordinary_formula,
+    with_small_columns_rescaled,
 )
 # Callers import every estimator from this module: the binary/count packs, the panel and IV
 # estimators, and the OLS row helpers are re-exported here (F401 by design).
@@ -19,9 +25,13 @@ import numpy as np
 import pandas as pd
 import statsmodels.formula.api as smf
 
+from ..contracts.model.ols import OLS_COVARIANCE_VALUES
+from ..contracts.model.result_versions import FIT_POLICY_KEY, fit_policy
+from ..contracts.model.term_names import require_unique_terms
 from .collinearity import dependent_columns, unidentified_columns, whole_terms
 from .normalize import _json_safe_float, _public_term, normalize_statsmodels_result
 from .optional_deps import require_optional_dependency
+from .panel_inference import restore_panel
 from .panel_design import panel_ols_model
 from .ols_contract import (
     _linearmodels_term,
@@ -68,14 +78,26 @@ HONEST_DID_WORKERS = max(1, min(4, os.cpu_count() or 1))
 MAX_OLS_INDICATOR_COLUMNS = 1_000
 
 
-def _refuse_oversized_dummies(frame: pd.DataFrame, x: list[str], categorical: set[str]) -> None:
+def check_indicator_columns(frame: pd.DataFrame, x: list[str], categorical: set[str], *,
+                            require_contrasts: bool = False) -> None:
     levels = {
         column: int(frame[column].nunique())
         for column in x
         if column in frame.columns and (column in categorical or not pd.api.types.is_numeric_dtype(frame[column]))
     }
+    if require_contrasts:
+        constant = [name for name, count in levels.items() if count < 2]
+        if constant:
+            raise ValueError(f"{', '.join(constant)}: only one level among {len(frame):,} complete rows. "
+                             "Remove the constant predictor or check missing values before fitting.")
+        for name in levels:
+            if isinstance(frame[name].dtype, pd.CategoricalDtype):
+                levels[name] = len(frame[name].cat.categories)
     if sum(levels.values()) > MAX_OLS_INDICATOR_COLUMNS:
         named = ", ".join(f"{column} ({count})" for column, count in sorted(levels.items(), key=lambda item: -item[1]))
+        if require_contrasts:
+            raise ValueError(f"TOO_MANY_CATEGORY_LEVELS: {named}. The total of {sum(levels.values()):,} levels "
+                             f"exceeds the limit of {MAX_OLS_INDICATOR_COLUMNS:,}. Remove an identifier or group rare levels first.")
         raise ValueError(
             f"OLS_TOO_MANY_CATEGORY_LEVELS: these predictors would add {sum(levels.values())} indicator columns, above the "
             f"limit of {MAX_OLS_INDICATOR_COLUMNS}: {named}. Drop the column, group rare levels first, or absorb it as a panel fixed effect."
@@ -91,13 +113,14 @@ def _columns_the_fit_reads(frame: pd.DataFrame, y: str, x: list[str], *optional:
     return [column for column in frame.columns if column in wanted]
 
 
-def _fit_ols_formula(formula: str, data: pd.DataFrame, weight_kind: str | None, weight_column: str | None) -> Any:
+def _fit_ols_formula(formula: str, data: pd.DataFrame, weight_kind: str | None, weight_column: str | None,
+                     *, native_fit=None, expected_columns=None) -> Any:
     if weight_kind == "sampling":
         # A sampling weight means "this row represents w population units", so
         # the point estimate is weighted least squares -- the same arithmetic an
         # analysis weight produces.  What differs is the variance (see run_ols).
         sampling_weights = pd.to_numeric(data[weight_column], errors="coerce")
-        return smf.wls(formula=formula, data=data, weights=sampling_weights).fit()
+        return least_squares(smf.wls(formula=formula, data=data, weights=sampling_weights))
     if weight_kind == "analysis":
         # An analysis weight stays weighted least squares: it rescales each
         # row's contribution without claiming the row was observed more than
@@ -107,11 +130,16 @@ def _fit_ols_formula(formula: str, data: pd.DataFrame, weight_kind: str | None, 
             # Keep the unweighted numerical path byte-for-byte stable for the
             # identity case while still exposing that the declared weight was
             # validated and executed.
-            return smf.ols(formula=formula, data=data).fit()
-        return smf.wls(formula=formula, data=data, weights=analysis_weights).fit()
+            return least_squares(smf.ols(formula=formula, data=data))
+        return least_squares(smf.wls(formula=formula, data=data, weights=analysis_weights))
     # Unweighted, or a frequency weight already executed by expanding the
     # analysis rows.
-    return smf.ols(formula=formula, data=data).fit()
+    model = smf.ols(formula=formula, data=data)
+    if native_fit is None:
+        return least_squares(model)
+    if model.exog.shape[1] != expected_columns:
+        raise ValueError("Native OLS requires a numeric design without expansion")
+    return native_fit(model)
 
 
 def run_ols(
@@ -133,11 +161,14 @@ def run_ols(
     fitted_sink: Any = None,
     hac_time_order: str | None = None,
     hac_lags: int | None = None,
+    native_fit: Any = None,
 ) -> tuple[dict[str, Any], Any]:
+    if fit_policy() >= 2 and intercept is not True:
+        raise ValueError(f"OLS does not support intercept={intercept!r}. Use the default intercept=True.")
     frame = _ensure_numeric_y(frame, y)
     frame = _ensure_numeric_x(frame, x)
     cat = categorical_x or set()
-    _refuse_oversized_dummies(frame, x, cat)
+    check_indicator_columns(frame, x, cat)
     weight_kind, weight_column, weight_values = _normalize_ols_weight_spec(frame, weights)
     frequency_counts: Any = None
     if weight_kind == "frequency":
@@ -167,7 +198,7 @@ def run_ols(
             covariance_explicit = cluster_col is not None
     else:
         covariance = covariance.strip().lower()
-        if covariance not in {"robust", "unadjusted", "clustered", "hac"}:
+        if covariance not in OLS_COVARIANCE_VALUES:
             raise ValueError(f"OLS_COVARIANCE_UNSUPPORTED: unsupported covariance {covariance!r}.")
         if covariance_explicit is None:
             covariance_explicit = True
@@ -190,7 +221,7 @@ def run_ols(
         _require_hac_time_order(frame, hac_time_order, y, x, weight_kind)
     if covariance == "clustered":
         robust = False
-    formula = _ols_formula(y, [_formula_term(column, column in cat) for column in x])
+    formula = ordinary_formula(frame, y, x, cat)
     if covariance == "clustered":
         _validate_cluster_group_values(frame[cluster_col])
     model_frame = frame.loc[:, _columns_the_fit_reads(frame, y, x, weight_column, hac_time_order)].copy()
@@ -214,9 +245,22 @@ def run_ols(
         # The design-variance engine owns a sampling weight's variance, because
         # getting it right needs the strata and PSU structure this function never sees.
         normalized_weights["variance_owner"] = "survey_design_engine"
-    original = _fit_ols_formula(formula, model_frame, weight_kind, weight_column)
+    model_frame, origins = linear_sample(model_frame, [y, *(col for col in x if col not in cat)], x)
+    engine = "statsmodels"
+    if native_fit is None:
+        original = _fit_ols_formula(formula, model_frame, weight_kind, weight_column)
+    else:
+        if covariance != "robust" or weight_kind or set(x).intersection(cat) or not intercept:
+            raise ValueError("Native OLS requires unweighted numeric predictors and robust covariance")
+        original, reported = _fit_ols_formula(formula, model_frame, weight_kind, weight_column,
+                                              native_fit=native_fit, expected_columns=len(x) + 1)
+        engine = "arboris-estimation"
+        solver_options = {"engine": engine, "method": "ols-qr-v2"}
+    require_unique_terms(_public_term(name) for name in original.model.exog_names)
     omitted_terms, not_identified_terms = [], []
     dependent = dependent_columns(original.model)
+    if dependent and native_fit:
+        raise ValueError("Native OLS requires full column rank without omitted terms")
     if dependent:
         # Stata's rule: a term that adds nothing to the terms before it is
         # omitted and the rest is fitted on the same rows, instead of printing
@@ -238,7 +282,13 @@ def run_ols(
                 y, [_formula_term(column, column in cat) for column in x if column not in omitted] or ["1"]
             )
             original = _fit_ols_formula(formula, model_frame.loc[rows], weight_kind, weight_column)
-    if dependent is None or dependent_columns(original.model):
+            dependent = dependent_columns(original.model)
+    if dependent or dependent is None:
+        if fit_policy() >= 5:
+            from ..checks.fit_checks import require_identifiable
+
+            require_identifiable("The linear model", original.model)
+            raise ValueError(f"Cannot verify the rank of {', '.join(x)}. Center or rescale the predictors and refit.")
         # What is left is a set of category levels that other terms determine;
         # Stata omits one level, which a formula term cannot, so every
         # coefficient the rows cannot pin down is named instead.
@@ -270,16 +320,25 @@ def run_ols(
         hac = _hac_plan(original, model_frame, hac_time_order, hac_lags)
         fitted = apply_ols_covariance(original, "hac", hac_lags=hac["lags"])
         model_type = "ols_hac"
+    elif covariance == "hc3":
+        fitted = apply_ols_covariance(original, "hc3", row_ids=row_ids if weight_kind == "frequency" else None)
+        model_type = "ols_robust"
     elif robust:
-        fitted = apply_ols_covariance(original, "robust")
+        fitted = reported if native_fit else apply_ols_covariance(original, "robust")
         model_type = "ols_robust"
     else:
         fitted = original
         model_type = "ols"
+    if origins:
+        original = restore_linear(original, origins, y)
+        fitted = restore_linear(fitted, origins, y)
     result = normalize_statsmodels_result(fitted, model_id)
+    record_linear_origins(result, origins)
     result["model_type"] = model_type
     if omitted_terms:
         result["omitted_terms"] = omitted_terms
+        if fit_policy() >= 5:
+            result[FIT_POLICY_KEY] = fit_policy()
     if not_identified_terms:
         result["not_identified_terms"] = not_identified_terms
     result = _attach_ols_result_contract(
@@ -305,6 +364,7 @@ def run_ols(
         intercept=intercept,
         missing_policy=missing_policy,
         solver_options=solver_options or {"engine": "statsmodels", "method": "ols"},
+        engine=engine,
     )
     if fitted_sink is not None:
         # The caller keeps receiving the plain fit (diagnostics need it); the
@@ -312,7 +372,7 @@ def run_ols(
         # inference kernel, so post-estimation uses the same variance as the
         # standard errors on screen.
         fitted_sink(fitted)
-    return _add_engine(result), original
+    return _add_engine(result, engine=engine), original
 
 
 def run_did(
@@ -338,6 +398,7 @@ def run_did(
     cluster_source = cluster_col or entity
     if covariance == "clustered":
         data = _panel_estimation_rows(data, [y, "_did_D", *x], cluster_source)
+    data, origins = linear_sample(data, [y, *x], ["_did_D"])
     data = data.set_index([entity, time])
 
     model = panel_ols_model(panel_module, data, y=y, regressors=["_did_D", *x],
@@ -350,6 +411,7 @@ def run_did(
         )
     else:
         fitted = model.fit(cov_type=covariance)
+    fitted = restore_panel(fitted, origins, y)
     return _normalize_linearmodels_result(
         fitted, model_id, "did", y_column=y, covariance=covariance, entity_col=entity, time_col=time,
         inference=getattr(fitted, "inference", None), warnings=_panel_covariance_warnings(covariance),
@@ -394,6 +456,7 @@ def run_event_study(
     cluster_source = cluster_col or entity
     if covariance == "clustered":
         data = _panel_estimation_rows(data, [y, *dummy_terms, *x], cluster_source)
+    data, _ = linear_sample(data, [y, *x])
     data = data.set_index([entity, time])
     try:
         fitted = panel_ols_model(panel_module, data, y=y, regressors=[*dummy_terms, *x],
@@ -421,7 +484,8 @@ def run_event_study(
         raise
 
     coef, se, ci_lo, ci_hi = [], [], [], []
-    conf = fitted.conf_int()
+    level = .95
+    conf = fitted.conf_int(level=level) if fit_policy() >= 5 else fitted.conf_int()
     for k in event_values:
         col = f"_evt_{'m' if k < 0 else 'p'}{abs(k)}"
         coef.append(_json_safe_float(fitted.params.get(col)))
@@ -432,6 +496,8 @@ def run_event_study(
     inference = getattr(fitted, "inference", None)
     return {
         "event_time": event_values,
+        **({"nobs": int(fitted.nobs)} if fit_policy() >= 6 else {}),
+        **({"confidence_level": level} if fit_policy() >= 5 else {}),
         "coef": coef, "se": se, "ci_lower": ci_lo, "ci_upper": ci_hi,
         "ref_period": ref_period,
         "covariance": covariance,
@@ -450,7 +516,8 @@ def run_event_study(
     }
 
 
-def _finalize_did_bundle(bundle, *, seed, B, alpha, honest_did, extra_metadata, progress=None):
+def _finalize_did_bundle(bundle, *, outcome, seed, B, alpha, honest_did, extra_metadata, progress=None,
+                         omission_warnings=None, sensitivity_input=None):
     """Estimator-agnostic downstream for a DID EffectEstimateBundle: att_gt cell
     table, four aggregations + multiplier-bootstrap sup-t bands, warnings,
     metadata, opt-in honest-DID (ΔRM + ΔSD/FLCI), and the assembled result dict.
@@ -465,11 +532,27 @@ def _finalize_did_bundle(bundle, *, seed, B, alpha, honest_did, extra_metadata, 
     row_cluster = bundle.aux["row_cluster"]
     n_clusters = int(np.unique(row_cluster).size)
 
+    variance_warning = (f"The sampling variance for {outcome} cannot be represented at this scale or "
+                        "with these clusters. Rescale the outcome or check the independent comparison units.")
+
+    def check_variance(error, influence):
+        if error is None or fit_policy() < 6:
+            return
+        variance = float(error) * float(error)
+        if not np.isfinite(variance) or (variance == 0 and np.any(influence)):
+            raise ValueError(variance_warning)
+
     # --- per-cell att_gt table (se from the cell's IF column for valid cells) ---
     att_gt = []
     for k, m in enumerate(bundle.cell_metadata):
         col = bundle.influence_func[:, k]
-        se = float(_se(col, row_cluster, G)) if m["valid"] else None
+        supported = m["valid"] and not bundle.diagnostics.get("exact_fit") and not m.get("exact_contrast")
+        try:
+            with np.errstate(over="raise" if fit_policy() >= 6 else None):
+                se = float(_se(col, row_cluster, G)) if supported else None
+        except FloatingPointError as exc:
+            raise ValueError(variance_warning) from exc
+        check_variance(se, col)
         att_gt.append({"g": float(m["g"]), "t": float(m["t"]),
             "event_time": float(m["event_time"]), "att": (float(bundle.estimates[k])
             if m["valid"] else None), "se": se, "n_treated": m["n_treated"],
@@ -482,6 +565,10 @@ def _finalize_did_bundle(bundle, *, seed, B, alpha, honest_did, extra_metadata, 
     for kind in ("simple", "dynamic", "group", "calendar"):
         agg = aggregate(bundle, kind)
         agg_by_kind[kind] = agg
+        check_variance(agg["overall_se"], agg["overall_if"])
+        for j, error in enumerate(agg["se"]):
+            if error is not None:
+                check_variance(error, agg["component_if"][:, j])
         out = {"overall": agg["overall"], "overall_se": agg["overall_se"]}
         # overall band (single component)
         if agg["overall"] is not None and agg["overall_if"] is not None:
@@ -493,17 +580,24 @@ def _finalize_did_bundle(bundle, *, seed, B, alpha, honest_did, extra_metadata, 
         # per-label estimates + simultaneous band over the labels
         labels = [float(x) for x in agg["label"]]
         if labels:
-            lb = multiplier_bootstrap(agg["component_if"], B=B, alpha=alpha, seed=seed,
-                estimates=np.asarray(agg["estimate"], dtype=float), clusters=row_cluster)
+            errors = agg["se"]
+            lb = None
+            if any(se is not None for se in errors):
+                lb = multiplier_bootstrap(agg["component_if"], B=B, alpha=alpha, seed=seed,
+                    estimates=np.asarray(agg["estimate"], dtype=float), clusters=row_cluster)
+
+            def limits(name):
+                return [lb[name][j].tolist() if se is not None else None for j, se in enumerate(errors)]
             out.update({
                 "label_kind": {"simple": "none", "dynamic": "event_time",
                     "group": "cohort", "calendar": "period"}[kind],
                 ("event_time" if kind == "dynamic" else "label"): labels,
                 "estimate": [float(x) for x in agg["estimate"]],
-                "se": [float(x) for x in agg["se"]],
-                "pointwise_ci": lb["pointwise_ci"].tolist(),
-                "uniform_band": lb["uniform_band"].tolist(),
-                "uniform_crit": lb["uniform_crit"]})
+                "se": [float(x) if x is not None else None for x in errors],
+                **({"confidence_level": 1 - alpha} if fit_policy() >= 5 else {}),
+                "pointwise_ci": limits("pointwise_ci"),
+                "uniform_band": limits("uniform_band"),
+                "uniform_crit": lb["uniform_crit"] if lb else None})
         else:
             out.update({"label_kind": "none", "label": [], "estimate": [], "se": []})
         aggregations[kind] = out
@@ -521,8 +615,13 @@ def _finalize_did_bundle(bundle, *, seed, B, alpha, honest_did, extra_metadata, 
         ]
 
     # --- warnings ---
-    warnings = []
-    for oc in bundle.diagnostics.get("omitted_cells", []):
+        if extra_metadata.get("aggregation_weight") == "cohort_size":
+            aggregations["simple"]["interpretation_restrictions"] = [
+                "Overall ATT weights each event cell by cohort size. These cohort-size weights can differ from observed counts per event time."
+            ]
+
+    warnings = list(omission_warnings or ())
+    for oc in bundle.diagnostics.get("omitted_cells", []) if omission_warnings is None else ():
         warnings.append(f"Cell (g={oc['g']}, t={oc['t']}) omitted: {oc.get('warning')}")
     # single-cohort event times in the dynamic aggregation (thin support)
     dyn = agg_by_kind["dynamic"]
@@ -540,17 +639,40 @@ def _finalize_did_bundle(bundle, *, seed, B, alpha, honest_did, extra_metadata, 
         "n_cells": len(bundle.cell_metadata), "B": B, "alpha": alpha, "seed": seed,
         "confidence_level": 1 - alpha, "band_type": "simultaneous"}
 
+    if any(row["valid"] and row["se"] is None for row in att_gt):
+        supported = any(row["se"] is not None for row in att_gt) or any(
+            a["overall_se"] is not None or any(s is not None for s in a["se"]) for a in aggregations.values())
+        reason = ("the model fits the outcome exactly" if bundle.diagnostics.get("exact_fit")
+                  else "some comparisons have no variation within treatment groups")
+        notice = (f"Inference unavailable for {'some effects on ' if supported else ''}{outcome} because {reason}. "
+                  "Check the outcome and treatment timing, or report the affected point estimates alone.")
+        warnings.insert(0, notice)
+        metadata.update(inference_status="partial" if supported else "unavailable",
+                        inference_notice=notice, fit_policy_version=fit_policy())
+        if not supported:
+            metadata["band_type"] = None
+            metadata.pop("standard_error", None)
+
     # --- honest-DID (Rambachan-Roth ΔRM) sensitivity: opt-in, degrade-not-fail ---
     result_honest = None
     if honest_did:
-        from ..engine.honest_did_adapter import honest_did_from_cs_dynamic
+        from ..engine.honest_did_adapter import HonestDiDError, honest_did_from_cs_dynamic
         try:
+            dynamic = agg_by_kind["dynamic"]
+            if sensitivity_input is not None:
+                dynamic = sensitivity_input(dynamic)
+            if any(se is None for se in dynamic["se"]):
+                raise HonestDiDError(f"HONEST_DEGENERATE_SIGMA: HonestDiD requires inference at every event time. "
+                                     f"Check {outcome} "
+                                     "for comparisons without variation or report point estimates only.")
             hd = honest_did_from_cs_dynamic(
-                agg_by_kind["dynamic"], row_cluster=row_cluster, n_total=G,
+                dynamic, row_cluster=row_cluster, n_total=G,
                 mbar_grid=HONEST_MBAR_GRID, alpha=alpha,
                 grid_points=HONEST_GRID_POINTS,
                 m_mult=HONEST_SD_M_MULT, scale_floor=HONEST_SD_SCALE_FLOOR,
                 progress=progress, workers=HONEST_DID_WORKERS)
+        except HonestDiDError as exc:
+            hd = {track: {"status": "not_available", "reason": str(exc)} for track in ("rm", "sd")}
         except Exception as exc:            # honest-DID must NEVER fail the run
             reason = f"HONEST_INTERNAL_ERROR: {exc}"
             hd = {"rm": {"status": "degraded", "reason": reason},
@@ -565,12 +687,15 @@ def _finalize_did_bundle(bundle, *, seed, B, alpha, honest_did, extra_metadata, 
 
 def run_cs_did(norm, *, covariates, control_group, est_method, base_period,
                anticipation, cluster_var, seed=20260615, B=1000, alpha=0.05,
-               honest_did=False, progress=None):
+               honest_did=False, progress=None, method_version=2, combined_metadata=False):
     """Callaway-Sant'Anna group-time ATT end to end. Returns a structured dict:
     att_gt cell table, four aggregations (each with point estimates + analytical SE +
     multiplier-bootstrap pointwise/uniform bands), diagnostics, warnings, metadata.
     Pure (no I/O). Seed-deterministic."""
-    from ..engine.cs_attgt import estimate_att_gt
+    from ..engine.cs_attgt import CSSpecError, estimate_att_gt
+
+    if type(method_version) is not int or method_version not in (1, 2):
+        raise CSSpecError("CS_UNKNOWN_METHOD_VERSION: select a supported Callaway-Sant'Anna method version.")
 
     # v1.5.6 hardening — Fix #2: coerce/validate the outcome to numeric, mirroring
     # the other runners' `_ensure_numeric_y`. A string/object y otherwise reaches
@@ -578,29 +703,88 @@ def run_cs_did(norm, *, covariates, control_group, est_method, base_period,
     # to WORKFLOW_FAILED; this raises the structured numeric-y ValueError instead
     # (caught by the estimation stage → MODEL_FIT_FAILED).
     norm.frame = _ensure_numeric_y(norm.frame, norm.y)
+    norm.frame = with_small_columns_rescaled(norm.frame, covariates or [])
 
-    bundle = estimate_att_gt(norm, control_group=control_group, est_method=est_method,
-        base_period=base_period, anticipation=anticipation,
-        covariates=list(covariates), cluster_var=cluster_var)
-    md = {"control_group": control_group, "est_method": est_method,
-          "base_period": base_period, "anticipation": anticipation,
-          "covariates": list(covariates), "cluster_var": cluster_var}
-    return _finalize_did_bundle(bundle, seed=seed, B=B, alpha=alpha,
-                                honest_did=honest_did, extra_metadata=md,
-                                progress=progress)
+    settings = {"control_group": control_group, "est_method": est_method,
+                "base_period": base_period, "anticipation": anticipation,
+                "covariates": list(covariates), "cluster_var": cluster_var}
+    bundle = estimate_att_gt(norm, **settings)
+
+    def common_reference(dynamic):
+        from ..engine.cs_aggregate import aggregate
+        from ..engine.honest_did_adapter import HonestDiDError, event_time_problem
+
+        if anticipation:
+            raise HonestDiDError(f"HONEST_REFERENCE_PERIOD: anticipation moves the reference to event time "
+                                 f"{-1-anticipation}. HonestDiD requires a reference at -1.")
+        if problem := event_time_problem(dynamic["label"]):
+            raise HonestDiDError(problem)
+        if base_period == "universal":
+            return dynamic
+        try:
+            anchored = estimate_att_gt(norm, **{**settings, "base_period": "universal"})
+        except CSSpecError as exc:
+            raise HonestDiDError(f"HONEST_REFERENCE_PERIOD: no common reference at event time -1. {exc}") from exc
+        anchored_dynamic = aggregate(anchored, "dynamic")
+        if problem := event_time_problem(anchored_dynamic["label"]):
+            raise HonestDiDError(problem)
+        return anchored_dynamic
+
+    current = method_version == 2
+    sensitivity = dict(method_version=method_version, sensitivity_base_period="universal")
+    metadata = {**settings, **sensitivity} if current and combined_metadata else settings
+    result = _finalize_did_bundle(bundle, outcome=norm.y, seed=seed, B=B, alpha=alpha, honest_did=honest_did, extra_metadata=metadata,
+                                  progress=progress, sensitivity_input=common_reference if current else None)
+    if current and honest_did:
+        if not combined_metadata:
+            for track in result["honest_did"].values():
+                track.update(sensitivity)
+        describe_event_support(result, norm)
+    return result
 
 
-def run_sa_did(norm, *, cluster_var, seed=20260615, B=1000, alpha=0.05,
-               honest_did=False, progress=None):
+def describe_event_support(result, norm, *, version=None):
+    tracks = result.get("honest_did") or {}
+    reason = tracks.get("rm", {}).get("reason") or ""
+    if reason.startswith(("HONEST_EVENT_TIME_", "HONEST_REFERENCE_PERIOD")):
+        cause = reason.split(": ", 1)[-1]
+        notice = (
+            f"HonestDiD intervals unavailable. {cause[0].upper()}{cause[1:]} Check {norm.time} and {norm.y} "
+            f"for consecutive periods with treated and comparison units in {norm.entity}, or report the ATT alone.")
+        for track in tracks.values():
+            track["notice"] = notice
+            if version is not None:
+                track["event_time_format"] = version
+
+
+def run_sa_did(norm, *, cluster_var, method_version=1, seed=20260615, B=1000, alpha=0.05,
+               honest_did=False, progress=None, saved_support=None):
     """Sun-Abraham interaction-weighted event study end to end. Constructs the SA
     bundle then defers ENTIRELY to _finalize_did_bundle (estimator-slot validation)."""
-    from ..engine.sa_attgt import estimate_sa
+    from ..engine.sa_attgt import estimate_sa, omission_warnings
+    from ..engine.honest_did_adapter import RecordedEventSupport
+
+    if saved_support is not None and not isinstance(saved_support, RecordedEventSupport):
+        raise ValueError("Replay requires verified event times from a saved analysis.")
     norm.frame = _ensure_numeric_y(norm.frame, norm.y)
-    bundle = estimate_sa(norm, cluster_var=cluster_var)
+    bundle = estimate_sa(norm, cluster_var=cluster_var, method_version=method_version)
     md = {"estimator": "sun_abraham", "cluster_var": cluster_var}
-    return _finalize_did_bundle(bundle, seed=seed, B=B, alpha=alpha,
+    if method_version == 2:
+        md.update(method_version=method_version, aggregation_weight="cohort_size",
+                  standard_error="Includes uncertainty in estimated cohort shares.")
+
+    def supported(dynamic):
+        from ..engine.honest_did_adapter import HonestDiDError, event_time_problem
+
+        problem = event_time_problem(dynamic["label"], list_short_gaps=True, saved=saved_support)
+        if problem:
+            raise HonestDiDError(problem)
+        return dynamic
+
+    return _finalize_did_bundle(bundle, outcome=norm.y, seed=seed, B=B, alpha=alpha,
                                 honest_did=honest_did, extra_metadata=md,
-                                progress=progress)
+                                progress=progress, sensitivity_input=supported if method_version == 2 else None,
+                                omission_warnings=omission_warnings(bundle.diagnostics.get("omitted_cells", ())))
 
 
 def _json_safe_dcdh(obj):
@@ -642,6 +826,7 @@ def run_dcdh(norm, *, cluster_var, seed=20260622, B=1000, alpha=0.05):
         "event_time": ev,
         "estimate": [float(x) for x in est],
         "se": se,
+        **({"confidence_level": 1 - boot["alpha"]} if fit_policy() >= 5 else {}),
         "pointwise_ci": boot["pointwise_ci"].tolist(),
         "uniform_band": boot["uniform_band"].tolist(),
         "uniform_crit": boot["uniform_crit"],
@@ -653,7 +838,7 @@ def run_dcdh(norm, *, cluster_var, seed=20260622, B=1000, alpha=0.05):
     if eff_idx:
         w = np.array([b.n_switchers[k] for k in eff_idx], dtype=float)
         w = w / w.sum() if w.sum() else np.full(len(eff_idx), 1.0 / len(eff_idx))
-        overall = float(np.dot(w, est[eff_idx]))
+        overall = float(est[eff_idx].mean()) if norm.method_version == 2 else float(np.dot(w, est[eff_idx]))
         overall_if = b.influence_func[:, eff_idx] @ w
         overall_se = float(_se(overall_if, row_cluster, N))
     else:
@@ -674,6 +859,17 @@ def run_dcdh(norm, *, cluster_var, seed=20260622, B=1000, alpha=0.05):
         "warnings": [],
         "metadata": {"n_units": N, "estimator": "dcdh", "cluster_var": cluster_var},
     }
+    if norm.method_version == 2:
+        result["metadata"].update(method_version=2, same_switchers=True, period_step=b.diagnostics["sample"]["period_step"])
+        removed = b.diagnostics["exclusions"]
+        for row in removed[:4]:
+            result["warnings"].append(f"Cohort {row['cohort']}: {row['count']} switchers excluded ({row['reason']}).")
+        if len(removed) > 4:
+            result["warnings"].append(f"See diagnostics for {len(removed) - 4} further exclusions.")
+        if any(cohort.get("pooled") for row in b.diagnostics["risk_set_by_ell"] for cohort in row["cohorts"]):
+            result["warnings"].append("Variance for groups with one independent cluster uses the pooled comparison mean.")
+        if len(ev) < 5:
+            result["warnings"].append("Some placebo periods have no supported comparisons. Check pre-treatment observations.")
     return _json_safe_dcdh(result)
 
 

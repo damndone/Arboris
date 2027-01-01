@@ -8,6 +8,8 @@ import numpy as np
 import pandas as pd
 from .ols_contract import _python_scalar
 
+_LEVERAGE_ROUNDING = 1e-10
+
 
 def _require_hac_time_order(
     frame: pd.DataFrame, time_order: str | None, y: str, x: list[str], weight_kind: str | None
@@ -104,7 +106,51 @@ def _repeated_period_message(column: str) -> str:
     )
 
 
-def apply_ols_covariance(original: Any, covariance: str, *, groups: Any = None, hac_lags: int | None = None) -> Any:
+def _hc3_results(original: Any, row_ids: Any) -> Any:
+    """The fit with HC3 standard errors and t(N - K), as Stata's `regress, vce(hc3)`.
+
+    Each residual is divided by one minus its leverage and the influences on the
+    coefficients are squared (MacKinnon and White 1985). Leverage comes from the
+    fit's own projection: forming it from (X'X)^-1, as statsmodels does, loses
+    about eight digits when predictors are nearly collinear. A row whose leverage is
+    1 up to rounding fits itself, and its HC3 residual does not exist.
+    """
+    from ..inference import hc_covariance_from_projection
+
+    projection = np.require(original.model.pinv_wexog, dtype=np.float64, requirements=["C", "A"])
+    leverage = np.einsum("ij,ji->i", original.model.wexog, projection)
+    undefined = np.flatnonzero(1.0 - leverage <= _LEVERAGE_ROUNDING)
+    if undefined.size:
+        raise ValueError(_undefined_hc3_message(original, undefined, row_ids))
+    adjusted = np.require(original.wresid / (1.0 - leverage), dtype=np.float64, requirements=["C", "A"])
+    fitted = original.get_robustcov_results(cov_type="HC1", use_t=True)
+    results = getattr(fitted, "_results", fitted)
+    results.cov_type = "HC3"
+    results.cov_kwds = {"use_t": True, "description": "HC3 with residual degrees of freedom"}
+    results.cov_params_default = hc_covariance_from_projection(projection, adjusted, "HC0")
+    return fitted
+
+
+def _data_row(label: Any, row_ids: Any) -> str:
+    """The row as a reader counts it: a zero-based position becomes a data row number."""
+    name = str(_python_scalar(label) if row_ids is None else row_ids[int(label)]).split("#frequency:")[0]
+    return str(int(name) + 1) if name.isdecimal() else name
+
+
+def _undefined_hc3_message(original: Any, rows: Any, row_ids: Any) -> str:
+    labels = getattr(original.model.data, "row_labels", None)
+    names = [_data_row(labels[row] if labels is not None else int(row), row_ids) for row in rows[:5]]
+    more = f" and {rows.size - 5} more" if rows.size > 5 else ""
+    return (
+        f"OLS_HC3_UNDEFINED: HC3 standard errors do not exist for this model, because {rows.size} "
+        f"observation(s) fit themselves exactly (leverage 1): data row {', '.join(names)}{more}. "
+        "This happens when one observation alone determines a coefficient, such as a category with a "
+        "single row. Merge that category, or choose covariance robust (HC1) or unadjusted."
+    )
+
+
+def apply_ols_covariance(original: Any, covariance: str, *, groups: Any = None, hac_lags: int | None = None,
+                         row_ids: Any = None) -> Any:
     """Return the fit carrying `covariance`, from a plain OLS fit.
 
     Single source for how a covariance estimator is applied to OLS, so a
@@ -129,6 +175,8 @@ def apply_ols_covariance(original: Any, covariance: str, *, groups: Any = None, 
     if covariance == "robust":
         # HC1 with t(N - K), as Stata's `regress, vce(robust)`.
         return original.get_robustcov_results(cov_type="HC1", use_t=True)
+    if covariance == "hc3":
+        return _hc3_results(original, row_ids)
     if covariance == "hac":
         if hac_lags is None:
             raise ValueError("HAC covariance requires its lag truncation")

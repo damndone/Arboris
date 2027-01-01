@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+import re
 from ...artifacts import artifact_record, sha256_file
 from ...contracts.common.errors import WorkflowExecutionError
 from ..pinned_run_directory import PinnedRunError
@@ -46,9 +47,18 @@ def register_workflow_artifact(run_root, *, artifact_id, path, artifact_type, st
 
 
 def workflow_product_id(workflow_id, step, kind):
+    return product_address(workflow_id, step.operation_id, step.fingerprint, kind)
+
+
+def addressed_by_workflow(key, kind):
+    return (isinstance(key, str) and key.startswith(_RESULT_PREFIX[kind] + "_")
+            and re.search(r"_[0-9a-f]{16}_[0-9a-f]{24}\Z", key) is not None)
+
+
+def product_address(workflow_id, operation_id, step_fingerprint, kind):
     workflow = hashlib.sha256(workflow_id.encode("utf-8")).hexdigest()[:16]
-    operation = str(step.operation_id).replace(".", "_")
-    fingerprint = str(step.fingerprint).removeprefix("sha256:")[:24]
+    operation = str(operation_id).replace(".", "_")
+    fingerprint = str(step_fingerprint).removeprefix("sha256:")[:24]
     return f"{_RESULT_PREFIX[kind]}_{operation}_{workflow}_{fingerprint}"
 
 
@@ -127,7 +137,8 @@ def publish_result(run_root, entries, key, path, kind, step, inputs, raw):
     if previous or path.exists():
         existing = previous or record
         if path.suffix == ".json":
-            stored = read_workflow_product(run_root, existing, lookup=lambda name: indexed_records(entries).get(name))
+            stored = read_workflow_product(run_root, existing, lookup=lambda name: indexed_records(entries).get(name),
+                                           publishing_digest=digest)
             if existing.get("sha256") != digest:
                 from ...research_contracts import same_request
 

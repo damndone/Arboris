@@ -13,6 +13,10 @@ TIME_TOKENS = ("date", "time", "timestamp", "year", "month", "quarter")
 ID_TOKENS = ("id", "code", "key", "gvkey", "permno", "firm", "user", "store")
 
 
+def named_as_time(name: str) -> bool:
+    return any(token in name.lower() for token in TIME_TOKENS)
+
+
 def infer_schema(
     dataset_id: str, frames: dict[str, pd.DataFrame], run_root: Path
 ) -> DatasetSchema:
@@ -31,7 +35,7 @@ def infer_schema(
             if pd.api.types.is_numeric_dtype(series):
                 role = "numeric_measure"
                 confidence = 0.7
-            if any(token in normalized for token in TIME_TOKENS):
+            if named_as_time(normalized):
                 role = "time"
                 confidence = 0.85
                 time_candidates.setdefault(str(name), None)

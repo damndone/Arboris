@@ -10,7 +10,7 @@ it("exports immutable run tables without an AI report or provider",async()=>{
  const timer=vi.spyOn(globalThis,"setTimeout");
  const click=vi.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{});
  render(<ResultTableExport projectRoot="/project" runId="run-1"/>);
- fireEvent.click(screen.getByRole('button',{name:'Export result tables (XLSX)'}));
+ fireEvent.click(screen.getByRole('button',{name:'Export tables (.xlsx)'}));
  await waitFor(()=>expect(click).toHaveBeenCalledOnce());
  expect(exportTable).toHaveBeenCalledWith({projectRoot:'/project',runId:'run-1'});
  const release=timer.mock.calls.filter(call=>call[1]===1000).slice(-1)[0]?.[0];

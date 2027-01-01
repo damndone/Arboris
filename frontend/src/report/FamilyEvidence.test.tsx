@@ -1,5 +1,5 @@
 import { expectContent } from "../fixtures/testControls";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
   FamilyEvidence,
@@ -163,4 +163,98 @@ describe("FamilyEvidence", () => {
     expectContent("family-evidence-survival_cox_1", "Survival evidence unavailable");
     expectContent("family-evidence-survival_cox_1", "generic coefficient table remains available");
   });
+});
+
+it("shows the joint method, standard error and reason for a missing comparison", () => {
+  const result = {
+    ...quantileResult,
+    fits: {
+      "0.25": { comparison_to_next: { hours: { upper_quantile: .5, bootstrap_interval: [.1, .6] } } },
+      "0.5": { inference_method: "Joint Gaussian kernel sandwich", comparison_to_next: {
+        hours: { upper_quantile: .75, inference_unavailable_reason: "Insufficient residual variation for hours." },
+      } },
+    },
+    cross_quantile_comparisons: [
+      { term: "hours", lower_quantile: .25, upper_quantile: .5, difference: .4, std_error: .1681, p_value: .017 },
+      { term: "hours", lower_quantile: .5, upper_quantile: .75, difference: .3, std_error: null, p_value: null },
+    ],
+  } as unknown as FamilyModelResult;
+  render(<FamilyEvidence modelResults={[result]} artifacts={{}} />);
+  for (const text of ["Joint Gaussian kernel sandwich", "Std. error", "0.1681", "Paired bootstrap", "[0.1, 0.6]", "Insufficient residual variation for hours."]) {
+    expectContent("family-evidence-quantile_regression_1", text);
+  }
+});
+
+it("shows the saved probability bound for a test below numeric range", () => {
+  const log_rank = { status: "computed", statistic: 1737.8494, p_value: null, log_p_value: -872.88127, p_value_display: "< 5e-324" };
+  render(<FamilyEvidence modelResults={[survivalResult]} artifacts={{ survival_evidence: { ...survivalEvidence, log_rank } }} />);
+  expectContent("family-evidence-survival_cox_1", "< 5e-324");
+});
+
+
+it("preserves all origin digits and distinguishes centered intercepts in reopened results", () => {
+  const origin = "36028797018963971";
+  const nominal = {
+    ...multinomialResult, linear_origins: { hours: origin },
+    coefficients: { "red:const": { estimate: -1e16, centered_intercept: .375 } },
+    relative_risk_ratios: { "red:const": { relative_risk_ratio: null, unavailable_reason: "Rebase hours." } },
+  };
+  const quantile = {
+    ...quantileResult, linear_origins: { wages: origin },
+    fits: { "0.5": { coefficients: { const: { estimate: 3.6e16, centered_intercept: 0 } } } },
+  };
+  render(<FamilyEvidence modelResults={[nominal, quantile] as unknown as FamilyModelResult[]} />);
+  for (const value of [origin, "Centered intercept", "0.375", "Rebase hours."]) {
+    expectContent("family-evidence-multinomial_logit_1", value);
+  }
+  for (const value of [origin, "Centered intercept", "0.5 · const"]) {
+    expectContent("family-evidence-quantile_regression_1", value);
+  }
+});
+
+it("formats results to table precision without rounding requested quantiles", () => {
+  const result = {
+    ...quantileResult, quantiles: [0.501234,0.51],
+    fits: {"0.501234": { coefficients: {hours: { estimate: .5062360403466464,
+      ci_lower: .21920017, ci_upper: .7932719 }} }},
+    cross_quantile_comparisons: [{term:"hours",lower_quantile:.501234,upper_quantile:.51,
+      difference:.006236040346, std_error:.02914467947, p_value:.8305717020137}],
+  };
+  const {container} = render(<FamilyEvidence modelResults={[result] as unknown as FamilyModelResult[]} />);
+  for (const value of ["0.501234", "0.5062", "[0.2192, 0.7933]", "0.006236", "0.02914", "0.831"]) {
+    expectContent("family-evidence-quantile_regression_1", value);
+  }
+  expect(container.innerText ?? container.textContent).not.toContain("0.02914467947");
+});
+
+it("the comparison displays a supported tail only and preserves full numbers for inspection", () => {
+  const result = {
+    ...quantileResult,
+    cross_quantile_comparisons: [
+      {term: "first", lower_quantile: .05, upper_quantile: .5, difference: 1.6234044,
+       p_value: 0.43212, p_value_display: "< 5e-324", log_p_value: -800},
+      {term: "second", lower_quantile: .05, upper_quantile: .5,
+       p_value: 5.7708567e-316, p_value_display: "5.770857e-316", log_p_value: -725.8640688382604},
+    ],
+  };
+  const {container} = render(<FamilyEvidence modelResults={[result] as unknown as FamilyModelResult[]} />);
+  expect(container.querySelector('[title="1.6234044"]')).toHaveTextContent("1.623");
+  expectContent("family-evidence-quantile_regression_1", "0.432");
+  expectContent("family-evidence-quantile_regression_1", "5.770857e-316");
+  expect(container.textContent).not.toContain("< 5e-324");
+});
+
+it("separates the fitted and paired bootstrap uncertainty without printing nested data", () => {
+  const result = {
+    ...quantileResult,
+    fits: { "0.25": { comparison_to_next: {
+      education: { upper_quantile: .75, bootstrap_interval: [.11822443, .67384292], bootstrap_std_error: .14329423 },
+    } } },
+  };
+  render(<FamilyEvidence modelResults={[result] as unknown as FamilyModelResult[]} />);
+  const pane = screen.getByTestId("family-evidence-quantile_regression_1");
+  for (const text of ["Quantile 0.5", "96 of 100", "Seed 7", "[0.35, 0.88]", "0.16", "0.1433", "[0.1182, 0.6738]"]) {
+    expect(pane).toHaveTextContent(text);
+  }
+  expect(pane.textContent).not.toMatch(/\{|successful_repetitions/);
 });

@@ -14,7 +14,7 @@
 
 import { createPortal } from "react-dom";
 import "../tokens/lineage.css";
-import type { GraphViewNode, Trust } from "../api/graphViewTypes";
+import { kindLabel, type GraphViewNode, type Trust } from "../api/graphViewTypes";
 
 export interface GraphTooltipProps {
   node: GraphViewNode | null;
@@ -49,7 +49,7 @@ export function GraphTooltip({ node, x, y }: GraphTooltipProps) {
       style={{ left: x + 18, top: y + 14 }}
     >
       <div className="ln-graph-tooltip__title">{node.title}</div>
-      <div className="ln-graph-tooltip__sub">{node.kind}</div>
+      <div className="ln-graph-tooltip__sub">{kindLabel(node.kind)}</div>
       <div className="ln-graph-tooltip__row">
         <span className="ln-graph-tooltip__k">id</span>
         <span className="ln-graph-tooltip__v">{node.id}</span>

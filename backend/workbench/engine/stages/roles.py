@@ -19,7 +19,9 @@ class RoleInferenceStage:
         normalized_x = ctx.artifacts["_normalized_x"]
         y_type = ctx.y_type
 
-        variable_roles = infer_variable_roles(cleaned, normalized_x, y_type=y_type)
+        from ...contracts.model.result_versions import fit_policy
+
+        variable_roles = infer_variable_roles(cleaned, normalized_x, y_type=y_type, defer_nonfinite=fit_policy() >= 2)
 
         ctx.roles = variable_roles
         return ctx

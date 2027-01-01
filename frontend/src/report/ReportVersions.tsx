@@ -82,7 +82,7 @@ export function SavedVersionBody({ version, projectRoot, runId }: { version: Exc
       <div data-testid="report-body" className="report-review-panel__body">
         <h3>{version.record.title}</h3>
         <a href={reportExportUrl(projectRoot, runId, version.record.id, "html")} download>
-          Download report HTML
+          Download (.html)
         </a>
         <ReportReadingView text={version.record.text} facts={version.record.facts} />
       </div>

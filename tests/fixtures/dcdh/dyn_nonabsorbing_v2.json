@@ -1,0 +1,8 @@
+{
+  "method_version": 2,
+  "fixture": "nonabsorbing",
+  "source": "DIDmultiplegtDYN 2.3.4 and Stata, evaluations/v1.9.2/accuracy/support.{R,do}",
+  "effect_estimate": [0.8584090204704827, 0.8618156387981906, 0.6678264075046086],
+  "effect_se": [0.058708292036495004, 0.06097614131672798, 0.06851975954911135],
+  "effect_n": [72, 72, 72]
+}

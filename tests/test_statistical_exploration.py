@@ -52,7 +52,7 @@ def test_exploration_spec_preserves_filter_order_and_validates_selected_columns(
         ),
     )
 
-    assert spec.to_dict() == {
+    legacy = {
         "schema_version": "statistical-exploration.v1",
         "operation": "summarize",
         "selected_columns": ["bdsnew", "pfl"],
@@ -63,6 +63,8 @@ def test_exploration_spec_preserves_filter_order_and_validates_selected_columns(
         "options": {},
         "derived_definitions": [],
     }
+    assert ExplorationSpec.from_dict(legacy).to_dict() == legacy
+    assert spec.to_dict() == {**legacy, "numerical_version": 2}
 
 
 def test_exploration_fingerprint_is_stable_for_mapping_insertion_order() -> None:

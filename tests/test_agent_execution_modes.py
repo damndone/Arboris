@@ -200,7 +200,7 @@ def test_explicit_review_keeps_the_specific_inferential_budget_count(tmp_path, m
 
 @pytest.mark.parametrize("case,reason", [
     ("outside", "not in the approved plan"),
-    ("failed_dependency", "not in the approved plan"),
+    ("failed_dependency", "Step next requires successful receipts for prepare."),
     ("unapproved_derive", "does not allow this kind of step"),
     ("project_ask", "a project rule asks"),
     ("spent_budget", "approved plan's budget is spent"),
@@ -218,4 +218,6 @@ def test_auto_required_ask_reasons_are_not_replaced_by_the_review_policy(tmp_pat
     result = fixture.propose([_recode()] if case == "unapproved_derive" else [_explore("tab", "region")])
     assert result["requires_confirmation"]
     assert reason in result["confirmation_reason"]
+    if case == "failed_dependency":
+        assert "not in the approved plan" not in result["confirmation_reason"]
     assert analysis_ledger.read(fixture.project_root) == []

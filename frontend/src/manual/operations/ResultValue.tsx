@@ -2,7 +2,8 @@
 // objects become labelled lists, numbers keep six significant digits. The
 // exact JSON stays one click away for anyone who needs it verbatim.
 
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { TestResults, testRecords } from "../../workspace/result/PostEstimationResults";
 import { ResearchCurve, type ResearchPoint } from "./ResearchCurve";
 import "./operations.css";
 
@@ -15,9 +16,25 @@ const numberFormat = new Intl.NumberFormat("en", { maximumSignificantDigits: 6 }
 const isRecord = (value: Json): value is { [key: string]: Json } => typeof value === "object" && value !== null && !Array.isArray(value);
 const isScalar = (value: Json) => value === null || typeof value !== "object";
 
+const ABBREVIATION = /\b(?:vif|gvif|aic|bic|acf|pacf|sse|mse|rmse|mae)\b/g;
+
 export function label(key: string): string {
-  const words = key.replace(/[_.]+/g, " ").trim();
+  const words = key.replace(/[_.]+/g, " ").trim().replace(ABBREVIATION, (word) => word.toUpperCase());
   return words ? words[0].toUpperCase() + words.slice(1) : key;
+}
+
+/** Names a result lists, such as its variables. They are the reader's own data, so a field keyed by one keeps its spelling. */
+function listedNames(value: Json, names = new Set<string>()): Set<string> {
+  if (Array.isArray(value)) value.forEach((item) => typeof item === "string" ? names.add(item) : listedNames(item, names));
+  else if (isRecord(value)) Object.values(value).forEach((item) => listedNames(item, names));
+  return names;
+}
+
+const ListedNames = createContext<ReadonlySet<string>>(new Set());
+
+function useFieldLabel(): (key: string) => string {
+  const names = useContext(ListedNames);
+  return (key) => names.has(key) ? key : label(key);
 }
 
 const smallFormat = new Intl.NumberFormat("en", { notation: "scientific", maximumSignificantDigits: 3 });
@@ -48,15 +65,25 @@ function flatRow(row: Json): { [key: string]: Json } | null {
   return flat;
 }
 
+/** A map of named estimates, such as the coefficients of one part of a model: one row for each name. */
+function estimateRows(value: { [key: string]: Json }): Array<{ [key: string]: Json }> | null {
+  const rows = Object.entries(value).map(([term, record]) => {
+    const flat = flatRow(record);
+    return flat && "estimate" in flat ? { term, ...flat } : null;
+  });
+  return rows.length > 0 && rows.every((row) => row !== null) ? rows : null;
+}
+
 const empty = (value: Json | undefined) => value === undefined || value === null || value === "";
 
 function Table({ rows }: { rows: Array<{ [key: string]: Json }> }) {
+  const fieldLabel = useFieldLabel();
   const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((column) => rows.some((row) => !empty(row[column])));
   return (
     <div className="op-result__table">
       <table>
         <thead>
-          <tr>{columns.map((column) => <th key={column} scope="col">{label(column)}</th>)}</tr>
+          <tr>{columns.map((column) => <th key={column} scope="col">{fieldLabel(column)}</th>)}</tr>
         </thead>
         <tbody>
           {rows.slice(0, MAX_ROWS).map((row, index) => (
@@ -74,19 +101,23 @@ function Table({ rows }: { rows: Array<{ [key: string]: Json }> }) {
 }
 
 function Value({ value, depth }: { value: Json; depth: number }): ReactNode {
+  const fieldLabel = useFieldLabel();
   if (isScalar(value)) return <span data-numeric={typeof value === "number" || undefined}>{formatScalar(value)}</span>;
-  if (depth >= MAX_DEPTH) return <code>{JSON.stringify(value)}</code>;
   if (Array.isArray(value)) {
     if (value.length === 0) return <span className="op-result__none">None</span>;
     if (value.every(isScalar)) return <span>{value.map(formatScalar).join(", ")}</span>;
     const rows = value.map(flatRow);
     if (rows.every((row) => row !== null)) return <Table rows={rows as Array<{ [key: string]: Json }>} />;
+    if (depth >= MAX_DEPTH) return <code>{JSON.stringify(value)}</code>;
     return (
       <ol className="op-result__list">
         {value.slice(0, MAX_ROWS).map((item, index) => <li key={index}><Value value={item} depth={depth + 1} /></li>)}
       </ol>
     );
   }
+  const estimates = estimateRows(value);
+  if (estimates) return <Table rows={estimates} />;
+  if (depth >= MAX_DEPTH) return <code>{JSON.stringify(value)}</code>;
   // What was computed reads before how it was computed.
   const entries = Object.entries(value).sort(([a], [b]) => Number(/^results?$/.test(b)) - Number(/^results?$/.test(a)));
   if (entries.length === 0) return <span className="op-result__none">None</span>;
@@ -94,7 +125,7 @@ function Value({ value, depth }: { value: Json; depth: number }): ReactNode {
     <dl className="op-result__fields">
       {entries.map(([key, item]) => (
         <div key={key} data-block={!isScalar(item) || undefined}>
-          <dt>{label(key)}</dt>
+          <dt>{fieldLabel(key)}</dt>
           <dd><Value value={item} depth={depth + 1} /></dd>
         </div>
       ))}
@@ -719,18 +750,21 @@ function researchSummary(result: { [key: string]: Json }): Json | null {
 
 export function ResultValue({ value }: { value: unknown }) {
   const json = value as Json;
+  const names = useMemo(() => listedNames(json), [json]);
   // A saved result is an envelope: the result, plus where it came from
   // (source, request, fingerprints). The result comes first.
   const envelope = isRecord(json) && isRecord(json.result) ? json : null;
   const local = envelope?.local_detail;
   const result = envelope ? envelope.result : json;
   const headline = isRecord(result) ? researchSummary(result) : null;
+  const tests = headline ? null : testRecords(result);
   const provenance = envelope ? Object.fromEntries(Object.entries(envelope).filter(([key]) => key !== "result" && key !== "local_detail")) : null;
   return (
+    <ListedNames.Provider value={names}>
     <div className="op-result" aria-label="Analysis result">
-      <Value value={headline ?? result} depth={0} />
+      {tests ? <TestResults records={tests} /> : <Value value={headline ?? result} depth={0} />}
       {local && isRecord(local) && <LocalDetail value={local} result={result} />}
-      {headline && <DeferredDetails title="Method and full results">{() => <Value value={result} depth={0} />}</DeferredDetails>}
+      {(headline || tests) && <DeferredDetails title="Method and full results">{() => <Value value={result} depth={0} />}</DeferredDetails>}
       {provenance && Object.keys(provenance).length > 0 && (
         <details className="op-result__raw">
           <summary>Provenance</summary>
@@ -739,5 +773,6 @@ export function ResultValue({ value }: { value: unknown }) {
       )}
       <DeferredDetails title="Exact JSON">{() => <pre>{JSON.stringify(value, null, 2)}</pre>}</DeferredDetails>
     </div>
+    </ListedNames.Provider>
   );
 }

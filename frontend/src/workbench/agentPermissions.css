@@ -46,9 +46,13 @@
   min-width: 0;
   border: var(--hairline) solid var(--separator);
   border-radius: var(--radius-sm);
-  background: var(--field-bg);
+  background-color: var(--field-bg);
   color: var(--label);
   font: inherit;
+}
+
+.agent-permissions-panel select {
+  padding-right: 28px;
 }
 
 .agent-permissions-panel :is(input, select, button):focus-visible {

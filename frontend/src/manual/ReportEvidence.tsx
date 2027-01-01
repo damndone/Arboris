@@ -20,6 +20,8 @@ const labels: Record<string, string> = {
   n_observations: "Observations",
   r_squared: "R²",
   adjusted_r_squared: "Adjusted R²",
+  pseudo_r2: "Pseudo R²",
+  p_value_corrected: "Adjusted p-value",
   estimate: "Estimate",
 };
 

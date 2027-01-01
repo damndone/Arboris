@@ -260,35 +260,14 @@ pub(super) struct Funding {
     pub(super) adjustment: f64,
 }
 
-fn exact_overweight(weights: &[f64]) -> bool {
+fn exact_overweight(weights: &[f64]) -> Result<bool, i32> {
     // Error-free partials keep the sign when ordinary compensation cancels.
-    let mut partials = [0.0_f64; MAX_ASSETS + 1];
-    let mut used = 0;
-    for mut term in [1.0]
+    let terms = [1.0]
         .into_iter()
-        .chain(weights.iter().map(|weight| -weight))
-    {
-        let mut kept = 0;
-        for index in 0..used {
-            let mut prior = partials[index];
-            if term.abs() < prior.abs() {
-                std::mem::swap(&mut term, &mut prior);
-            }
-            let rounded = term + prior;
-            let residual = prior - (rounded - term);
-            if residual != 0.0 {
-                partials[kept] = residual;
-                kept += 1;
-            }
-            term = rounded;
-        }
-        if term != 0.0 {
-            partials[kept] = term;
-            kept += 1;
-        }
-        used = kept;
-    }
-    partials[..used].last().is_some_and(|value| *value < 0.0)
+        .chain(weights.iter().map(|weight| -weight));
+    let mut scratch = [0.0_f64; MAX_ASSETS + 1];
+    let parts = super::partials::partials(terms, &mut scratch).ok_or(NUMERICAL)?;
+    Ok(parts.last().is_some_and(|value| *value < 0.0))
 }
 
 pub(super) fn fund_weights(weights: &mut [f64]) -> Result<Funding, i32> {
@@ -299,7 +278,7 @@ pub(super) fn fund_weights(weights: &mut [f64]) -> Result<Funding, i32> {
     if residual.abs() > PRIMAL_TOL {
         return Err(NONCONVERGENCE);
     }
-    if residual == 0.0 && !exact_overweight(weights) {
+    if residual == 0.0 && !exact_overweight(weights)? {
         return Ok(Funding::default());
     }
     let mut largest = 0;
@@ -320,12 +299,14 @@ pub(super) fn fund_weights(weights: &mut [f64]) -> Result<Funding, i32> {
         return Err(NONCONVERGENCE);
     }
     weights[largest] = remaining;
-    if residual_cash_weight(weights) < 0.0 || exact_overweight(weights) {
+    if residual_cash_weight(weights) < 0.0 || exact_overweight(weights)? {
         weights[largest] = f64::from_bits(remaining.to_bits() - 1);
     }
     let cash = residual_cash_weight(weights);
     let adjustment = (weights[largest] - original).abs();
-    if !(0.0..=f64::EPSILON).contains(&cash) || exact_overweight(weights) || adjustment > PRIMAL_TOL
+    if !(0.0..=f64::EPSILON).contains(&cash)
+        || exact_overweight(weights)?
+        || adjustment > PRIMAL_TOL
     {
         return Err(NONCONVERGENCE);
     }

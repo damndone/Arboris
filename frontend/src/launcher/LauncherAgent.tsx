@@ -1,11 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
-import { ApiError, createProject } from "../api";
-import { fetchLlmConfig } from "../llm/llmApi";
+import { createProject } from "../api";
 import type { LlmConfigInfo } from "../llm/llmTypes";
-import { FolderIcon, SendIcon, StopIcon } from "../workspace/icons";
+import { FolderIcon, LockIcon, SendIcon, StopIcon } from "../workspace/icons";
+import { AgentModelMenu } from "../workspace/agent/AgentModelMenu";
+import { ContextUsageRing } from "../workbench/agent/ContextUsageRing";
 import { sendLauncherTurn } from "./launcherAgentApi";
-import type { LauncherMessage, LauncherProjectProposal } from "./launcherAgentApi";
+import type { LauncherAgentReply, LauncherMessage, LauncherProjectProposal } from "./launcherAgentApi";
+import { startContext } from "./startContext";
+import { errorText } from "./startScreen";
+import { useStartModel } from "./useStartModel";
+import "../workspace/agent/composerMenu.css";
 import "./launcher.css";
 
 const MAX_HISTORY_MESSAGES = 40;
@@ -22,27 +27,26 @@ interface ProposalEntry {
 
 type Entry =
   | { kind: "user"; text: string }
-  | { kind: "assistant"; text: string; proposal: ProposalEntry | null }
+  | { kind: "assistant"; text: string; proposal: ProposalEntry | null; tokens: string | null }
   | { kind: "stopped" }
   | { kind: "error"; text: string };
 
 interface LauncherAgentProps {
-  onOpenSettings: () => void;
+  config: LlmConfigInfo | null;
+  configError: string | null;
+  onConnect: () => void;
   onProjectCreated: (projectRoot: string) => void;
 }
 
-function errorText(error: unknown): string {
-  if (error instanceof ApiError) return `[HTTP ${error.status}] ${error.message}`;
-  if (error instanceof Error) return error.message;
-  return "The request failed";
+function usageLabel({ usage, usage_status: status }: LauncherAgentReply): string | null {
+  if (!status) return null;
+  if (status !== "reported") return "Token usage " + status;
+  if (!usage) return "Token usage unavailable";
+  return [usage.prompt_tokens + " in", usage.completion_tokens + " out", usage.total_tokens + " tokens"].join(" · ");
 }
 
 function isAbort(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
-}
-
-function modelLabel(model: string | null | undefined): string {
-  return (model ?? "").split("/").filter(Boolean).pop() ?? "";
 }
 
 function launcherHistory(entries: Entry[]): LauncherMessage[] {
@@ -60,9 +64,7 @@ function launcherHistory(entries: Entry[]): LauncherMessage[] {
   return history.slice(-MAX_HISTORY_MESSAGES);
 }
 
-export function LauncherAgent({ onOpenSettings, onProjectCreated }: LauncherAgentProps) {
-  const [config, setConfig] = useState<LlmConfigInfo | null>(null);
-  const [configError, setConfigError] = useState<string | null>(null);
+export function LauncherAgent({ config, configError, onConnect, onProjectCreated }: LauncherAgentProps) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -70,16 +72,7 @@ export function LauncherAgent({ onOpenSettings, onProjectCreated }: LauncherAgen
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const transcriptEndRef = useRef<HTMLLIElement | null>(null);
 
-  useEffect(() => {
-    let live = true;
-    fetchLlmConfig()
-      .then((info) => live && setConfig(info))
-      .catch((error: unknown) => live && setConfigError(errorText(error)));
-    return () => {
-      live = false;
-      abortRef.current?.abort();
-    };
-  }, []);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   useLayoutEffect(() => {
     const field = composerRef.current;
@@ -93,6 +86,8 @@ export function LauncherAgent({ onOpenSettings, onProjectCreated }: LauncherAgen
   }, [entries.length, busy]);
 
   const ready = Boolean(config?.configured);
+  const startModel = useStartModel(config);
+  const context = startContext(startModel.current, launcherHistory(entries), draft);
 
   function updateProposal(index: number, change: Partial<ProposalEntry>) {
     setEntries((current) => current.map((entry, position) => (
@@ -123,6 +118,7 @@ export function LauncherAgent({ onOpenSettings, onProjectCreated }: LauncherAgen
       const reply = await sendLauncherTurn(launcherHistory(next), controller.signal);
       setEntries((current) => [...current, {
         kind: "assistant",
+        tokens: usageLabel(reply),
         text: reply.reply,
         proposal: reply.proposal
           ? { proposal: reply.proposal, parent: reply.proposal.parent, state: "pending", error: null }
@@ -162,6 +158,7 @@ export function LauncherAgent({ onOpenSettings, onProjectCreated }: LauncherAgen
           {entries.map((entry, index) => (
             <li key={index} className={`launcher-thread__entry launcher-thread__entry--${entry.kind}`}>
               {(entry.kind === "user" || entry.kind === "assistant") && entry.text ? <p>{entry.text}</p> : null}
+              {entry.kind === "assistant" && entry.tokens && <small>{entry.tokens}</small>}
               {entry.kind === "stopped" ? <p role="status">Stopped</p> : null}
               {entry.kind === "error" ? <p className="launcher-notice" role="alert">{entry.text}</p> : null}
               {entry.kind === "assistant" && entry.proposal ? (
@@ -195,27 +192,37 @@ export function LauncherAgent({ onOpenSettings, onProjectCreated }: LauncherAgen
           onKeyDown={onComposerKey}
         />
         <div className="launcher-composer__bar">
-          {config && ready ? (
-            <button type="button" className="launcher-composer__model" title={config.model ?? undefined} onClick={onOpenSettings}>
-              {modelLabel(config.model)}
+          {ready ? (
+            <>
+              <ContextUsageRing {...context} />
+              <AgentModelMenu
+                model={startModel.model}
+                options={startModel.options}
+                onSelect={startModel.select}
+                onSettings={startModel.changeSettings}
+              />
+            </>
+          ) : (
+            <button type="button" className="launcher-composer__setup" onClick={onConnect}>
+              Connect an API
             </button>
-          ) : config || configError ? (
-            <button type="button" className="launcher-composer__model launcher-composer__model--setup" onClick={onOpenSettings}>
-              Set up a model
+          )}
+          {!ready ? (
+            <button type="button" className="launcher-composer__send" aria-label="Unlock the Agent" title="Locked while you work offline. Connect an API to unlock." onClick={onConnect}>
+              <LockIcon />
             </button>
-          ) : <span />}
-          {busy ? (
+          ) : busy ? (
             <button type="button" className="launcher-composer__send" aria-label="Stop" title="Stop" onClick={() => abortRef.current?.abort()}>
               <StopIcon />
             </button>
           ) : (
-            <button type="submit" className="launcher-composer__send" aria-label="Send" title="Send" disabled={!ready || !draft.trim()}>
+            <button type="submit" className="launcher-composer__send" aria-label="Send" title="Send" disabled={!draft.trim()}>
               <SendIcon />
             </button>
           )}
         </div>
       </form>
-      {configError ? <p className="launcher-notice" role="alert">{configError}</p> : null}
+      {configError ?? startModel.error ? <p className="launcher-notice" role="alert">{configError ?? startModel.error}</p> : null}
     </section>
   );
 }

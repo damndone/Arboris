@@ -1,0 +1,85 @@
+{
+ "handoff_id": "2026-12-25-v192-acceptance-leftovers",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "cddb01916a1c2f35cdaabc3dd2410f3e95ca31c0",
+ "readme": "docs/superpowers/evaluations/2026-12-25-v192-acceptance-leftovers.md",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "rules": [
+  "The user deferred S02 and the full gate on 2026-12-25 because the host never met the start condition. No threshold changes.",
+  "No estimate, standard error, p-value, default covariance, approval lifetime or permission changes."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "scripts/lint_baselines/*",
+  "frontend/src/generated/*",
+  "docs/manual/*"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-25-v192-acceptance-leftovers.md",
+  "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md",
+  "docs/superpowers/decisions.md"
+ ],
+ "tasks": [
+  {
+   "id": "M01",
+   "priority": "P1",
+   "title": "Fix the product defects the v1.9.2 acceptance left open",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "scripts/run_local_demo.py",
+    "tests/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/evaluations/2026-12-25-v192-acceptance-leftovers.md",
+    "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "Six of the seven open defects are fixed at their cause. The default standard error of Add step waits for the user.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_run_local_demo_ports.py tests/test_reporting_exports.py tests/test_v192_report_research.py tests/test_manual_operations.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    },
+    {
+     "kind": "log",
+     "name": "browser"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "M01": {
+   "status": "done",
+   "commits": [
+    "a489c18e62817b6a7f18ac005dec3eaa19e24c37"
+   ],
+   "notes": "Six of seven defects fixed. The default standard error of Add step is unchanged and waits for the user.",
+   "test_changes": [
+    {
+     "path": "frontend/src/workspace/WorkbenchWorkspace.analyze.test.tsx",
+     "reason": "The import line also names fireEvent for the new tests. Every earlier assertion is unchanged."
+    }
+   ]
+  }
+ }
+}

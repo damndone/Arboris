@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 import numbers
+import operator
 
 import numpy as np
 import pandas as pd
 
 from .contracts import ContractError, FeatureRecipeV1
-from ..data_v2 import numeric_interval_labels
+from ..data_v2 import integer_arithmetic, numeric_interval_labels
 
 
 def _require_column(frame: pd.DataFrame, column: str) -> None:
@@ -76,6 +77,38 @@ def _integer_key_recode(source: pd.Series, mapping: dict) -> pd.Series | None:
     return None if labels is None else pd.Series(labels, index=source.index, copy=False)
 
 
+def _computed(frame: pd.DataFrame, left: str, right: str, operation) -> pd.Series:
+    try:
+        return integer_arithmetic(*(pd.to_numeric(frame[name], errors="coerce") for name in (left, right)), operation)
+    except ValueError as error:
+        raise ContractError("PREDICTION_FEATURE_RECIPE_DOMAIN_INVALID", f"{left} and {right}: {error}") from error
+
+
+_SIGNS = {"add": "+", "subtract": "−", "multiply": "×"}
+
+
+def feature_recipe_formula(operation_id: str, inputs, parameters: dict, *, name=str, zh: bool = False) -> str | None:
+    """The right-hand side a person can check: what ``apply_feature_recipe`` computes from these fields."""
+    if operation_id == "derived_variable" and len(inputs) == 2 and parameters.get("operator") in _SIGNS:
+        return f"{name(inputs[0])} {_SIGNS[parameters['operator']]} {name(inputs[1])}"
+    if operation_id == "interaction" and {"left", "right"} <= parameters.keys():
+        return f"{name(parameters['left'])} × {name(parameters['right'])}"
+    if operation_id == "ratio" and {"numerator", "denominator"} <= parameters.keys():
+        return f"{name(parameters['numerator'])} ÷ {name(parameters['denominator'])}"
+    if operation_id == "log" and "input" in parameters:
+        base = parameters.get("base", "e")
+        return f"ln({name(parameters['input'])})" if base == "e" else f"log base {base} of {name(parameters['input'])}"
+    if operation_id == "recode" and "input" in parameters and isinstance(parameters.get("mapping"), dict):
+        mapping = parameters["mapping"]
+        rules = [f"{key} → {value}" for key, value in list(mapping.items())[:10]]
+        if len(mapping) > 10:
+            rules.append(f"…（共 {len(mapping)} 条）" if zh else f"… ({len(mapping)} rules)")
+        if parameters.get("default") is not None:
+            rules.append(f"{'其他（含缺失）' if zh else 'else, missing included'} → {parameters['default']}")
+        return f"{name(parameters['input'])}{'，规则 ' if zh else ' recoded '}{', '.join(rules)}"
+    return None
+
+
 def apply_feature_recipe(frame: pd.DataFrame, recipe: FeatureRecipeV1) -> pd.DataFrame:
     recipe.validate()
     result = frame.copy()
@@ -94,7 +127,7 @@ def apply_feature_recipe(frame: pd.DataFrame, recipe: FeatureRecipeV1) -> pd.Dat
         right = str(parameters.get("right", ""))
         _require_column(result, left)
         _require_column(result, right)
-        result[output] = pd.to_numeric(result[left], errors="coerce") * pd.to_numeric(result[right], errors="coerce")
+        result[output] = _computed(result, left, right, operator.mul)
     elif recipe.operation_id == "log":
         source = str(parameters.get("input", ""))
         _require_column(result, source)
@@ -146,17 +179,10 @@ def apply_feature_recipe(frame: pd.DataFrame, recipe: FeatureRecipeV1) -> pd.Dat
             recoded = recoded.fillna(parameters["default"])
         result[output] = recoded
     elif recipe.operation_id == "derived_variable":
-        operator = parameters.get("operator")
-        if len(recipe.inputs) != 2 or operator not in {"add", "subtract", "multiply"}:
+        operation = {"add": operator.add, "subtract": operator.sub, "multiply": operator.mul}.get(parameters.get("operator"))
+        if len(recipe.inputs) != 2 or operation is None:
             raise ContractError("PREDICTION_FEATURE_RECIPE_PARAMETERS_INVALID", "derived_variable requires two inputs and a registered operator")
-        left = pd.to_numeric(result[recipe.inputs[0]], errors="coerce")
-        right = pd.to_numeric(result[recipe.inputs[1]], errors="coerce")
-        if operator == "add":
-            result[output] = left + right
-        elif operator == "subtract":
-            result[output] = left - right
-        else:
-            result[output] = left * right
+        result[output] = _computed(result, *recipe.inputs, operation)
     else:
         raise ContractError("PREDICTION_FEATURE_RECIPE_UNKNOWN_OPERATION", recipe.operation_id)
     return result

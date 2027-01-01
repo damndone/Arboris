@@ -13,6 +13,77 @@
   padding: clamp(var(--space-8), 14vh, 9rem) var(--space-6) var(--space-10);
 }
 
+.launcher__hello {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.launcher__greeting {
+  min-height: 1.25em;
+  margin: 0;
+  color: var(--label);
+  font-family: var(--font-serif);
+  font-size: clamp(1.75rem, 5vw, 2.25rem);
+  font-weight: 400;
+  letter-spacing: var(--tracking-tight);
+  line-height: 1.25;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.launcher__greeting:not(:empty) {
+  animation: launcher-rise var(--duration-spring) var(--ease-spring) both;
+}
+
+.launcher__hello:has(.launcher-agent[data-active]) .launcher__greeting {
+  display: none;
+}
+
+.launcher-choice {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.launcher-choice__card {
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: var(--space-1);
+  padding: var(--space-5);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-1);
+  color: var(--label-secondary);
+  font-size: var(--text-ui);
+  font-weight: 400;
+  line-height: var(--leading-ui);
+  text-align: left;
+  text-wrap: balance;
+}
+
+.launcher-choice__card:hover:not(:disabled) {
+  border-color: var(--tint);
+  background: var(--tint-bg);
+}
+
+.launcher-choice__card strong {
+  color: var(--label);
+  font-size: var(--text-section);
+  font-weight: 600;
+}
+
+.launcher-choice__icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--tint-bg);
+  color: var(--tint);
+}
+
 .launcher-agent {
   display: flex;
   flex-direction: column;
@@ -93,6 +164,11 @@
   transition: border-color var(--duration-fade) var(--ease-standard), box-shadow var(--duration-fade) var(--ease-standard);
 }
 
+.launcher-composer[data-disabled] {
+  background: var(--bg-elev);
+  box-shadow: none;
+}
+
 .launcher-composer:focus-within {
   border-color: var(--focus-ring);
   box-shadow: var(--shadow-2), 0 0 0 3px var(--tint-bg);
@@ -125,41 +201,38 @@
 }
 
 .launcher-composer__bar {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--space-2);
 }
 
-.launcher-composer__model {
+.launcher-composer__setup {
   min-height: 26px;
-  max-width: 70%;
-  padding: 0 var(--space-2);
-  overflow: hidden;
+  margin-right: auto;
+  padding: 0 var(--space-3);
   border: 0;
   border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--label-secondary);
+  background: var(--tint-bg);
+  color: var(--tint-label);
   font-size: var(--text-small);
   font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.launcher-composer__model:hover:not(:disabled) {
+.launcher-composer__setup:hover:not(:disabled) {
   border: 0;
-  background: var(--bg-elev);
-  color: var(--label);
-}
-
-.launcher-composer__model--setup,
-.launcher-composer__model--setup:hover:not(:disabled) {
   background: var(--tint-bg);
   color: var(--tint-label);
 }
 
+.launcher-composer__bar .ws-menu {
+  position: static;
+}
+
 .launcher-composer__send {
   display: inline-grid;
+  flex: none;
   place-items: center;
   width: 32px;
   min-height: 32px;
@@ -174,6 +247,16 @@
 .launcher-composer__send:hover:not(:disabled) {
   border: 0;
   background: var(--label-secondary);
+}
+
+.launcher-composer[data-disabled] .launcher-composer__send {
+  background: var(--bg-pressed);
+  color: var(--label-secondary);
+}
+
+.launcher-composer[data-disabled] .launcher-composer__send:hover {
+  background: var(--tint-bg);
+  color: var(--tint-label);
 }
 
 .launcher-composer__send:disabled {
@@ -589,6 +672,10 @@
     padding: var(--space-6) var(--space-4) var(--space-8);
   }
 
+  .launcher-choice {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .launcher-recent__remove {
     opacity: 1;
   }
@@ -603,6 +690,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .launcher__greeting:not(:empty),
   .launcher-thread__entry,
   .launcher-dialog,
   .launcher-dialog-backdrop {

@@ -1,9 +1,10 @@
 import type { Operation, Target } from "../manual/manualApi";
 import { createContext, useContext } from "react";
-import type { AnalysisReplay } from "../manual/OperationsPanel";
+import type { AnalysisReplay, AnalysisTarget } from "../manual/OperationsPanel";
 
 export interface WorkspaceCommands {
   analyze(search?: string, replay?: AnalysisReplay): void;
+  fitModel?(target: Extract<AnalysisTarget, { kind: "dataset_node" }>): void;
   showAgent(): void;
   dedicated?(op: Operation, target?: Target): Promise<string | null>;
 }

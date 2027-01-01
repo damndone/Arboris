@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 import math
 from types import MappingProxyType
@@ -14,7 +14,8 @@ import numpy as np
 import pandas as pd
 
 from workbench.native_io import canonical_frame_sha256
-from workbench.data_v2 import finite_series
+from workbench.data_v2 import checked_numbers, finite_series
+from workbench.contracts.model.result_versions import fit_policy
 from workbench.contracts.model.arma_garch import ArmaGarchAnalysisContract
 from workbench.engine.packs.arma_garch.errors import (
     ArmaGarchDiagnostic,
@@ -99,8 +100,30 @@ class PreparedArmaGarchInput:
         return self.transform_profiles[self.contract.transform]
 
 
+def _checked_values(raw, column):
+    if raw.dtype.kind not in "iuf":
+        raw = raw.mask(raw.eq("").fillna(False))
+    parsed = checked_numbers(raw)
+    failed = (raw.notna() & parsed.isna()).to_numpy(dtype=bool)
+    infinite = np.isinf(parsed.to_numpy(dtype=float, na_value=np.nan))
+    bad = failed | infinite
+    issue = None
+    if bad.any():
+        rows = (np.flatnonzero(bad)[:8] + 1).tolist()
+        issue = diagnostic(
+            "VALUE_PARSE_FAILED" if failed.any() else "NONFINITE_VALUES",
+            f"Column {column!r} has {int(bad.sum())} invalid or nonfinite values at source rows "
+            f"{', '.join(map(str, rows))}. Correct these values or explicitly declare missing codes before fitting.",
+            evidence={"column": column, "source_rows": rows, "source_row_count": len(raw),
+                      "numeric_parse_failure_count": int(failed.sum()), "missing_value_count": int(raw.isna().sum()),
+                      "nonfinite_value_count": int(infinite.sum())},
+            impact="Skipping an invalid observation would change the returns and the volatility estimate.",
+        )
+    return raw, parsed, issue
+
+
 def audit_time_value_input(
-    source: pd.DataFrame, contract: ArmaGarchAnalysisContract
+    source: pd.DataFrame, contract: ArmaGarchAnalysisContract, *, declared_count: int = 0
 ) -> AuditedAnalysisInput:
     """Audit a source frame and return a sorted copy with stable row lineage."""
 
@@ -141,7 +164,22 @@ def audit_time_value_input(
     parsed_time, time_kind, timezone = _parse_time(
         raw_time, contract.time_index_semantics
     )
-    parsed_value = pd.to_numeric(raw_value, errors="coerce")
+    strict = fit_policy() >= 6
+    issue = None
+    if strict:
+        raw_value, parsed_value, issue = _checked_values(raw_value, contract.value_column)
+        invalid_time = raw_time.notna() & parsed_time.isna()
+        if issue is None and invalid_time.any():
+            rows = (np.flatnonzero(invalid_time)[:8] + 1).tolist()
+            issue = diagnostic(
+                "TIME_PARSE_FAILED",
+                f"Correct column {contract.time_column!r} at source rows {', '.join(map(str, rows))} before fitting.",
+                evidence={"source_rows": rows, "invalid_time_count": int(invalid_time.sum()),
+                          "missing_time_count": int(raw_time.isna().sum())},
+                impact="An invalid time cannot locate an observation or a gap.",
+            )
+    else:
+        parsed_value = pd.to_numeric(raw_value, errors="coerce")
     # Stable source-row identity is assigned before any exclusion so the
     # analysis view still traces back to the original rows.
     row_ids = pd.Series(
@@ -153,10 +191,17 @@ def audit_time_value_input(
     # missing`). This removes non-observations only; it never fills,
     # interpolates, back-fills a calendar, or aggregates.
     excluded_missing_count = 0
+    exclusions = {}
     if contract.missing_value_policy == "drop_missing_confirmed":
-        keep = parsed_value.notna()
+        keep = raw_value.notna() if strict else parsed_value.notna()
         excluded_missing_count = int((~keep).sum())
         if excluded_missing_count:
+            if strict:
+                ordered = keep.iloc[parsed_time.reset_index(drop=True).sort_values(kind="stable").index].to_numpy()
+                gaps = np.diff(np.flatnonzero(ordered)) > 1
+                exclusions = {"source_row_count": len(source), "analysis_row_count": len(source) - excluded_missing_count,
+                              "excluded_blank_count": excluded_missing_count - declared_count,
+                              "excluded_declared_count": declared_count, "bridged_gaps": int(gaps.sum())}
             raw_time = raw_time[keep]
             raw_value = raw_value[keep]
             parsed_time = parsed_time[keep]
@@ -174,7 +219,11 @@ def audit_time_value_input(
         raw_time, parsed_time, time_kind, timezone, contract
     )
     quality_audit = _build_quality_audit(raw_value, parsed_value, contract)
-    diagnostics = _build_diagnostics(time_audit, quality_audit)
+    diagnostics = _build_diagnostics(time_audit, quality_audit, len(raw_value))
+    if issue is not None:
+        diagnostics = (issue, *(d for d in diagnostics if d.code != issue.code))
+    if exclusions:
+        time_audit = replace(time_audit, original_row_count=len(source))
     if excluded_missing_count:
         diagnostics = (
             *diagnostics,
@@ -183,6 +232,7 @@ def audit_time_value_input(
                 "missing observations were excluded as confirmed by the analysis contract",
                 evidence={
                     "excluded_missing_count": excluded_missing_count,
+                    **exclusions,
                     "policy": contract.missing_value_policy,
                 },
                 impact=(
@@ -208,11 +258,11 @@ def audit_time_value_input(
 
 
 def prepare_arma_garch_input(
-    source: pd.DataFrame, contract: ArmaGarchAnalysisContract
+    source: pd.DataFrame, contract: ArmaGarchAnalysisContract, *, declared_count: int = 0
 ) -> PreparedArmaGarchInput:
     """Apply all blocking gates, then materialize only the confirmed transform."""
 
-    audited = audit_time_value_input(source, contract)
+    audited = audit_time_value_input(source, contract, declared_count=declared_count)
     blocking = next(
         (item for item in audited.diagnostics if item.severity == "blocking"), None
     )
@@ -228,11 +278,20 @@ def prepare_arma_garch_input(
     profiles = build_transform_profiles(analysis_view)
     selected = profiles[contract.transform]
     if not selected.eligible:
+        details = {}
+        message = f"confirmed transform {contract.transform!r} is not eligible"
+        if fit_policy() >= 6 and selected.ineligibility_code == "LOG_REQUIRES_POSITIVE_VALUES":
+            bad = analysis_view[PARSED_VALUE_COLUMN] <= 0
+            rows = [int(row.split(":")[-1]) + 1 for row in analysis_view.loc[bad, ROW_ID_COLUMN].head(8)]
+            details = {"column": contract.value_column, "source_rows": rows}
+            message = (f"Column {contract.value_column!r} is not positive at source rows {', '.join(map(str, rows))}. "
+                       "Correct those values or choose a transform without logs.")
         raise ArmaGarchInputError(
             diagnostic(
                 selected.ineligibility_code or "INSUFFICIENT_OBSERVATIONS",
-                f"confirmed transform {contract.transform!r} is not eligible",
+                message,
                 evidence={
+                    **details,
                     "transform": contract.transform,
                     "zero_value_count": audited.data_quality.zero_value_count,
                     "negative_value_count": audited.data_quality.negative_value_count,
@@ -437,7 +496,7 @@ def _build_quality_audit(
 
 
 def _build_diagnostics(
-    time: TimeIndexAudit, quality: DataQualityAudit
+    time: TimeIndexAudit, quality: DataQualityAudit, observations: int
 ) -> tuple[ArmaGarchDiagnostic, ...]:
     items: list[ArmaGarchDiagnostic] = []
     if time.timezone is not None and time.timezone.startswith("mixed["):
@@ -483,8 +542,8 @@ def _build_diagnostics(
                         "operation": "model.rerun",
                         "patch": {"missing_value_policy": "drop_missing_confirmed"},
                         "reason": (
-                            "Exclude the missing rows as non-observations "
-                            "(no filling or interpolation)."
+                            f"Exclude the {quality.missing_value_count} blank rows of {observations} as "
+                            "non-observations (no filling or interpolation)."
                         ),
                     },
                 ),

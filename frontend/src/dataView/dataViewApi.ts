@@ -71,6 +71,19 @@ export async function fetchDatasetVariables(
   return readResponse<DatasetVariables>(response);
 }
 
+export type MissingPreview = ResponseOf<"/runs/{run_id}/datasets/missing-preview", "post">["matches"];
+
+export async function previewMissing(
+  projectRoot: string,
+  runId: string,
+  codes: Record<string, unknown>,
+  types: Record<string, string>,
+): Promise<MissingPreview> {
+  const url = runPath(runId, "/datasets/missing-preview");
+  const response = await fetch(apiUrl(`${url}?${query({ project_root: projectRoot })}`), jsonInit("POST", { codes, types }));
+  return (await readResponse<Schema<"MissingPreview">>(response)).matches;
+}
+
 export async function saveMetadata(
   projectRoot: string,
   runId: string,

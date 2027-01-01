@@ -69,6 +69,11 @@ export type LifecycleState =
   | "executed"
   | "failed";
 
+/** A stored kind in the words the product uses for it. */
+export function kindLabel(kind: string): string {
+  return kind.replace(/_/g, " ");
+}
+
 export interface GraphViewNode {
   // ── identity (V1.5.0 populated) ──
   id: string; // backend stable id; serves React Flow node.id
@@ -211,23 +216,4 @@ export interface ForestViewModel {
   heads: Head[];
   familyCount: number;
   familyRunCount: number;
-}
-
-/** Legacy resolver for old rerun / display paths only.
- *  UNSAFE for new node operations: it cannot represent ambiguous ownership,
- *  operation targets, node hashes, lineage paths, or context diagnostics.
- *
- *  New node operation consumers must use `resolveNodeOperationContext`.
- *
- *  Resolve which run owns a (possibly deduped) forest node for a rerun / display.
- *  A node shared across runs (`runs.length > 1`) has no single owner, so prefer the
- *  active head when it's one of them — that's the version the user is viewing and the
- *  parent whose form the rerun must fork from. Otherwise fall back to the first run
- *  that owns the node. Returns undefined only when `runs` is empty/absent. */
-export function resolveOwnerRun(
-  runs: string[] | undefined,
-  activeRunId: string | undefined,
-): string | undefined {
-  if (activeRunId && runs?.includes(activeRunId)) return activeRunId;
-  return runs?.[0];
 }

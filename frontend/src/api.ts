@@ -1,4 +1,5 @@
 import { connectRunEvents, isRunTerminal, type RunProgressEvent } from "./apiGraph";
+import { parseExactJson, summaryValue } from "./exactIntegers";
 import type { ResponseOf, Schema } from "./apiTypes";
 import type { GraphResponse } from "./lineage/types";
 import type { HeadSetResponse } from "./lineage/api/graphViewTypes";
@@ -81,7 +82,7 @@ export type ColumnPreview = {
   dtype: ColumnDtype;
   missingRate: number;
   uniqueCount: number;
-  mean?: number;
+  mean?: number | string;
   std?: number;
   suggestedRole: ColumnRole;
 };
@@ -96,6 +97,7 @@ export type FilePreview = {
   sheetNames: string[];
   selectedSheet: string;
   rowCount: number;
+  sampleRows?: number;
   columnCount: number;
   columns: ColumnPreview[];
   previewRows: Record<string, unknown>[];
@@ -160,6 +162,15 @@ function formatValidationItem(item: FastApiValidationItem): string {
   return msg;
 }
 
+/** What a structured refusal says can be done about it. */
+function offeredActions(detail: object): string[] {
+  const { recommended_actions } = detail as { recommended_actions?: unknown };
+  if (!Array.isArray(recommended_actions)) return [];
+  return recommended_actions
+    .map((action) => (action as { reason?: unknown } | null)?.reason)
+    .filter((reason): reason is string => typeof reason === "string" && reason.trim() !== "");
+}
+
 function extractDetailMessage(detail: unknown): string | null {
   if (typeof detail === "string" && detail.trim() !== "") {
     return detail;
@@ -167,7 +178,7 @@ function extractDetailMessage(detail: unknown): string | null {
   if (detail && typeof detail === "object") {
     const message = (detail as { message?: unknown }).message;
     if (typeof message === "string" && message.trim() !== "") {
-      return message;
+      return [message, ...offeredActions(detail)].join(". ");
     }
   }
   if (Array.isArray(detail) && detail.length > 0) {
@@ -185,16 +196,17 @@ function isEnvelope(body: unknown): body is { error: ApiErrorEnvelope } {
 
 export async function readResponse<T>(response: Response): Promise<T> {
   if (response.ok) {
-    return response.json() as Promise<T>;
+    return parseExactJson(await response.text()) as T;
   }
   let detail: unknown;
   let parsedMessage: string | null = null;
   let code: string | null = null;
   try {
-    const body = await response.json();
+    const body = parseExactJson(await response.text());
     if (isEnvelope(body)) {
       detail = body.error.details;
-      parsedMessage = body.error.message;
+      const { reader_message } = (detail ?? {}) as { reader_message?: unknown };
+      parsedMessage = typeof reader_message === "string" ? reader_message : body.error.message;
       code = body.error.code;
     } else if (body && typeof body === "object" && "detail" in body) {
       detail = (body as { detail: unknown }).detail;
@@ -428,20 +440,9 @@ function asNumber(value: unknown): number | null {
   return null;
 }
 
-function isDateLike(value: unknown): boolean {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) return true;
-  if (typeof value !== "string" || value.trim() === "") return false;
-  return !Number.isNaN(Date.parse(value));
-}
-
-function inferDtype(values: unknown[]): ColumnDtype {
-  const present = values.filter((value) => !isMissing(value));
-  if (present.length === 0) return "other";
-  if (present.every((value) => asNumber(value) !== null)) return "numeric";
-  if (present.every(isDateLike)) return "datetime";
-  if (present.every((value) => typeof value === "string")) return "string";
-  return "other";
-}
+const DTYPE_BY_TYPE: Record<UploadPreview["column_types"][string], ColumnDtype> = {
+  number: "numeric", date: "datetime", text: "string",
+};
 
 function _isDateLike(value: unknown): boolean {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return true;
@@ -449,7 +450,7 @@ function _isDateLike(value: unknown): boolean {
   return false;
 }
 
-function inferRole(name: string, dtype: ColumnDtype, uniqueCount: number, totalCount: number, values: unknown[]): ColumnRole {
+function inferRole(name: string, dtype: ColumnDtype, uniqueCount: number, values: unknown[]): ColumnRole {
   const lower = name.toLowerCase();
   const strongTimePattern = /(^|_)(date|timestamp)(_|$)/.test(lower);
   const weakTimePattern = /(^|_|\b)(time|year|month)(_|$|\b)/.test(lower);
@@ -463,7 +464,6 @@ function inferRole(name: string, dtype: ColumnDtype, uniqueCount: number, totalC
   // Data can override weak name hints
   const isNumeric = dtype === "numeric";
   const diverseNumeric = isNumeric && uniqueCount > 20;
-  const allUnique = uniqueCount === totalCount && totalCount > 0;
 
   // Strong time names + actual date-like data → time
   if (strongTimePattern && values.some(_isDateLike)) return "time";
@@ -472,8 +472,7 @@ function inferRole(name: string, dtype: ColumnDtype, uniqueCount: number, totalC
   // Strong time names but diverse numeric → predictor
   if (strongTimePattern && diverseNumeric) return "x";
 
-  // _id suffix + truly unique per row → id
-  if (idNamePattern && allUnique) return "id";
+  if (idNamePattern) return "id";
   // code/region/category names → categorical candidate (still usable as x)
   if (codeNamePattern) return "x";
 
@@ -481,10 +480,26 @@ function inferRole(name: string, dtype: ColumnDtype, uniqueCount: number, totalC
   return "ignore";
 }
 
-function columnStats(name: string, rows: Record<string, unknown>[]): ColumnPreview {
-  const values = rows.map((row) => row[name]);
-  const present = values.filter((value) => !isMissing(value));
-  const dtype = inferDtype(values);
+function columnStats(name: string, type: UploadPreview["column_types"][string], rows: Record<string, unknown>[],
+                     summary?: UploadPreview["sample_summary"][string]): ColumnPreview {
+  const present = rows.map((row) => row[name]).filter((value) => !isMissing(value));
+  if (summary) {
+    const dtype = summary.obs === 0 ? "other" : DTYPE_BY_TYPE[type];
+    const mean = summaryValue(summary.mean);
+    if (dtype === "numeric" && (mean == null || (summary.obs > 1 && !Number.isFinite(summary.std)))) {
+      throw new Error(`${name}: incomplete numeric summary. Check the column's range and reopen the file.`);
+    }
+    return {
+      name, dtype, uniqueCount: summary.unique,
+      missingRate: rows.length ? (rows.length - summary.obs) / rows.length : 0,
+      mean: mean ?? undefined, std: summary.std ?? undefined,
+      suggestedRole: inferRole(name, dtype, summary.unique, present),
+    };
+  }
+  if (type === "number" && present.some((value) => Math.abs(Number(value)) * present.length >= Number.MAX_SAFE_INTEGER)) {
+    throw new Error(`${name}: an exact sample summary is required. Update the local server and reopen the file.`);
+  }
+  const dtype: ColumnDtype = present.length === 0 ? "other" : DTYPE_BY_TYPE[type];
   const uniqueCount = new Set(present.map((value) => String(value))).size;
   const numeric = present
     .map(asNumber)
@@ -502,11 +517,11 @@ function columnStats(name: string, rows: Record<string, unknown>[]): ColumnPrevi
   return {
     name,
     dtype,
-    missingRate: values.length === 0 ? 0 : (values.length - present.length) / values.length,
+    missingRate: rows.length === 0 ? 0 : (rows.length - present.length) / rows.length,
     uniqueCount,
     mean,
     std: variance === undefined ? undefined : Math.sqrt(variance),
-    suggestedRole: inferRole(name, dtype, uniqueCount, values.length, present),
+    suggestedRole: inferRole(name, dtype, uniqueCount, present),
   };
 }
 
@@ -589,16 +604,9 @@ export async function previewFile(
   const declaredMissing: unknown = server.labels.user_missing_values;
   const columnNames = rows.length > 0 ? Object.keys(rows[0]) : headerNames;
   const statisticsRows = withoutDeclaredMissing(rows, declaredMissing);
-  const columns = columnNames.map((name) => columnStats(String(name), statisticsRows));
+  const columns = columnNames.map((name) => columnStats(name, server.column_types[name], statisticsRows, server.sample_summary?.[name]));
   const suggestedY =
-    columns.find((column) => column.suggestedRole === "y" && column.dtype === "numeric")?.name ??
-    columns.find(
-      (column) =>
-        column.dtype === "numeric" &&
-        column.suggestedRole !== "id" &&
-        column.suggestedRole !== "time",
-    )?.name ??
-    null;
+    columns.find((column) => column.suggestedRole === "y" && column.dtype === "numeric")?.name ?? null;
   function isOutcomeCandidate(name: string): boolean {
     const lower = name.toLowerCase();
     return /_y$|_outcome$|_target$|_label$|_response$|_dependent$/.test(lower);
@@ -607,6 +615,7 @@ export async function previewFile(
   const suggestedX = columns
     .filter(
       (column) =>
+        suggestedY !== null &&
         column.dtype === "numeric" &&
         column.name !== suggestedY &&
         !isOutcomeCandidate(column.name) &&
@@ -642,6 +651,7 @@ export async function previewFile(
     selectedSheet,
     // A server preview samples the first rows; the count is the whole file.
     rowCount: totalRows ?? rows.length,
+    sampleRows: rows.length,
     columnCount: columns.length,
     columns,
     previewRows: rows.slice(0, 10),

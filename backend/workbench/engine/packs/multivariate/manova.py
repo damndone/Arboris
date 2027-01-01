@@ -12,6 +12,7 @@ from patsy import PatsyError, dmatrices
 from statsmodels.multivariate.manova import MANOVA
 
 from workbench.contracts.model.multivariate import make_result_envelope
+from workbench.contracts.model.term_names import require_unique_terms
 from workbench.data_v2 import all_finite, complete_case_mask
 from workbench.data_v2.bitmaps import mask_summary
 
@@ -479,6 +480,7 @@ def fit_manova(
     )
     public_term_ids = [public_term for public_term, _ in terms]
     if len(set(public_term_ids)) != len(public_term_ids):
+        require_unique_terms(public_term_ids, error=lambda message: _error("MULTIVARIATE_INVALID_OPTION", message))
         raise _error(
             "MULTIVARIATE_INVALID_OPTION",
             "declared terms produce ambiguous public term IDs",

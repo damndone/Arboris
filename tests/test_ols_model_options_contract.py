@@ -75,6 +75,7 @@ def test_ols_agent_vocabulary_is_bounded_to_covariance() -> None:
     assert vocabulary["version"] == "ols-model-options/v2"
     assert vocabulary["fields"]["covariance"]["allowed_values"] == [
         "robust",
+        "hc3",
         "clustered",
         "unadjusted",
         "hac",

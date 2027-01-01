@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..contracts.model.result_versions import fit_policy
 from ..data_v2 import all_nonnegative_integers, stable_groups
 from .errors import SurveyEngineError
 from .estimator import VARIANCE_METHOD_REQUIREMENTS, EstimatorSpec, missing_capabilities
@@ -44,7 +45,7 @@ def recorded_df_convention(packet: Mapping[str, Any]) -> tuple[str, Any]:
 
 @dataclass(frozen=True)
 class DesignEffects:
-    deff: float
+    deff: float | None
     kish_n_eff: float
     n_obs: int
     mean: float
@@ -54,7 +55,7 @@ class DesignEffects:
 @dataclass
 class SurveyDesign:
     frame: pd.DataFrame
-    weight: str
+    weight: str | None
     strata: str | None = None
     psu: str | None = None
     fpc: str | None = None
@@ -86,7 +87,8 @@ class SurveyDesign:
         for column in filter(None, (self.weight, self.strata, self.psu, self.fpc)):
             if column not in self.frame.columns:
                 raise SurveyEngineError(
-                    "SURVEY_DESIGN_COLUMN_MISSING", f"column {column!r} is not in the frame"
+                    "SURVEY_DESIGN_COLUMN_MISSING",
+                    f"Design column {column!r} is missing. Check the column name or select an existing column."
                 )
         if self.replicate_type == "provided" and not self.replicate_weight_columns:
             raise SurveyEngineError(
@@ -147,23 +149,60 @@ class SurveyDesign:
             result[str(stratum)] = value if fractions else n_h / value
         return result
 
+    def refuse_missing_values(self) -> None:
+        """Every row needs a stratum, a unit and a weight. A blank one would count as a unit of its own."""
+        for column in dict.fromkeys(filter(None, (self.strata, self.psu, self.weight))):
+            values = self.frame[column]
+            blank = [value for value in values.dropna().unique() if isinstance(value, str) and not value.strip()]
+            if missing := int((values.isna() | values.isin(blank)).sum()):
+                raise SurveyEngineError(
+                    "SURVEY_DESIGN_VALUES_MISSING",
+                    f"{missing} {'row has' if missing == 1 else 'rows have'} no value in {column!r}, and the design needs one "
+                    "in every row; fill it in or leave out the rows without one",
+                    column=column, rows=missing,
+                )
+
+    def check_weights(self, name: str, *, replicate: bool = False) -> None:
+        values = pd.to_numeric(self.frame[name], errors="coerce").to_numpy(dtype=float)
+        invalid = ~np.isfinite(values) | (values < 0 if replicate else values <= 0)
+        if invalid.any() or not (values > 0).any():
+            rule = "nonnegative with at least one positive value" if replicate else "positive"
+            count = int(invalid.sum()) or len(values)
+            raise SurveyEngineError(
+                "SURVEY_WEIGHT_INVALID",
+                f"Weight {name!r} must be finite and {rule}. Check {count} {'row' if count == 1 else 'rows'} "
+                "and use the corresponding sampling or replicate weights.",
+                column=name,
+            )
+
     # -- structure ---------------------------------------------------------
 
     @property
     def weights(self) -> np.ndarray:
+        if self.weight is None:
+            return np.ones(len(self.frame), dtype=float)
         return self.frame[self.weight].to_numpy(dtype=float)
 
     @property
     def _stratum_key(self) -> pd.Series:
         if self.strata is None:
             return pd.Series(["__all__"] * len(self.frame), index=self.frame.index)
-        return self.frame[self.strata].astype(str)
+        values = self.frame[self.strata]
+        labels = values.astype(str)
+        if fit_policy() >= 7 and values.dtype.kind == "O" and values.nunique() > labels.nunique():
+            raise SurveyEngineError("SURVEY_STRATUM_AMBIGUOUS",
+                                    f"Stratum {self.strata!r} has ambiguous labels. "
+                                    "Recode them to distinct text or numeric values.")
+        return labels
 
     @property
     def _psu_key(self) -> pd.Series:
         if self.psu is None:
             # No clustering: every observation is its own PSU.
             return pd.Series([f"__obs{i}" for i in range(len(self.frame))], index=self.frame.index)
+        if fit_policy() >= 7:
+            units = self.frame[self.psu]
+            return units.groupby([self._stratum_key, units], observed=True, dropna=False, sort=True).ngroup()
         return self._stratum_key + "||" + self.frame[self.psu].astype(str)
 
     @property
@@ -202,8 +241,9 @@ class SurveyDesign:
     def subpop_mask(self) -> np.ndarray:
         if not self.subpop:
             return np.ones(len(self.frame), dtype=bool)
-        mask = self.frame.eval(self.subpop)
-        return np.asarray(mask, dtype=bool)
+        from .domain import domain_mask
+
+        return domain_mask(self.subpop, self.frame)
 
     # -- design effect -----------------------------------------------------
 
@@ -249,7 +289,7 @@ class SurveyDesign:
         n_eff = float(total**2 / (w**2).sum())
 
         return DesignEffects(
-            deff=var_design / var_srs,
+            deff=var_design / var_srs if var_srs > 0 or fit_policy() < 2 else None,
             kish_n_eff=n_eff,
             n_obs=int(mask.sum()),
             mean=mean,
@@ -301,7 +341,8 @@ class SurveyDesign:
         if lonely and self.lonely_psu == "fail":
             raise SurveyEngineError(
                 "SURVEY_LONELY_PSU",
-                f"single-PSU stratum: {', '.join(sorted(lonely))}",
+                f"single-PSU stratum: {', '.join(sorted(lonely))}. Check the stratum and PSU columns "
+                "or choose a survey_lonely_psu policy appropriate for the design.",
                 strata=sorted(lonely),
                 policies=[policy for policy in LONELY_PSU_POLICIES if policy != "fail"],
             )

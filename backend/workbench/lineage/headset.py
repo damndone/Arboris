@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 from ..artifacts import read_json
 from ..graph_model import Node
 from ..graph_store import GraphStore, graph_to_json
+from ..contracts.model.presentation import sample_label
 from .card_preview import build_card_previews
 from .family import Family
 from .node_index import read_node_index
@@ -285,6 +286,7 @@ def build_headset(
     # corrected after its original result was cached).  Keep that presentation
     # in the serve-time projection rather than rewriting historical evidence.
     presentation_created_at: dict[str, str] = {}
+    sample_labels = {}
     edges: list[dict] = []
     edge_seen: set[tuple[str, str]] = set()
     heads: list[dict] = []
@@ -312,9 +314,10 @@ def build_headset(
 
         # id -> dedup key for this run's nodes
         keymap = _run_node_keys(run_id, graph["nodes"], node_index)
+        samples = {}
         card_previews = build_card_previews(
             runs_dir / run_id, graph, manifest, inputs,
-            [nid for nid, key in keymap.items() if key not in nodes],
+            [nid for nid, key in keymap.items() if key not in nodes], samples=samples,
         ) if include_card_previews else {}
         # Only well-formed provenance is served (older runs also used the key
         # for dataset bridges and context-less Agent reruns).
@@ -354,6 +357,11 @@ def build_headset(
                 if dataset_artifacts:
                     view["artifacts"] = dataset_artifacts
                 model_stats = _model_stats(runs_dir, run_id, nid)
+                if nid in samples:
+                    family_label, counts = samples[nid]
+                    model_stats = {**(model_stats or {}), **counts}
+                    if family_label:
+                        sample_labels[key] = family_label, sample_label(counts)
                 if model_stats:
                     view["stats"] = model_stats
                 if annotate is not None:
@@ -414,6 +422,12 @@ def build_headset(
         node = nodes.get(produced_key)
         if node is not None and node.get("runs") == [run_id]:
             node["produced_by_rerun_request_id"] = request_id
+
+    for key, (family_label, label) in sample_labels.items():
+        summary = str(nodes[key].get("summary"))
+        prefix = f"{family_label} (n="
+        if summary.startswith(prefix) and summary.endswith(")") and summary[len(prefix):-1].isdigit():
+            nodes[key]["summary"] = f"{family_label} ({label})"
 
     return {
         "nodes": nodes,

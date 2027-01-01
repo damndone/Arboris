@@ -15,6 +15,7 @@
 //   - nothing selected    → every run in the project forest, newest first.
 
 import type { ForestViewModel } from "../../lineage/api/graphViewTypes";
+import { ownerRunOf } from "../../lineage/runRail/runFormat";
 
 export interface TableRunScopeInput {
   forest: ForestViewModel | null | undefined;
@@ -34,19 +35,6 @@ function byNewestFirst(
     if (left === right) return b.localeCompare(a);
     return right.localeCompare(left);
   });
-}
-
-/** The run that owns a (possibly deduplicated) node.
- *
- *  A node shared across runs has no single owner, so anchor on the run the user
- *  is looking at when it is one of them — the same rule the rerun path uses. */
-function ownerRunOf(
-  runs: readonly string[],
-  activeRunId: string | null | undefined,
-): string | null {
-  if (runs.length === 0) return null;
-  if (activeRunId && runs.includes(activeRunId)) return activeRunId;
-  return runs[0] ?? null;
 }
 
 export function resolveTableRunScope({
@@ -75,7 +63,7 @@ export function resolveTableRunScope({
     return byNewestFirst(all, createdAt);
   }
 
-  const owner = ownerRunOf(selectedNode.runs ?? [], activeRunId);
+  const owner = ownerRunOf(selectedNode.runs, forest.heads ?? [], activeRunId);
   if (!owner) return fallbackRunId ? [fallbackRunId] : [];
 
   // Walk to the chain root. `seen` is not defensive decoration: a malformed or

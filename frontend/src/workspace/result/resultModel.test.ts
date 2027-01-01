@@ -67,3 +67,27 @@ describe("result model", () => {
     ])).toEqual(["Model type"]);
   });
 });
+
+test("likelihood evidence includes the LR test against a constant model and its tail probability", () => {
+  const stats = fitStats({ nobs: 100, llf: -90, llnull: -95, llr: 10, df_model: 2, llr_pvalue: 0.00674 } as never);
+  expect(stats.map(({label, value}) => [label, value])).toEqual([
+    ["n", 100], ["Log likelihood", -90], ["Null log likelihood", -95], ["LR χ²(2)", 10], ["LR p-value", 0.00674],
+  ]);
+});
+
+test("an explicit regressor retains its slope role when it shares a conventional intercept alias", () => {
+  const rows = coefficientRows({ ...result, intercept: true, x_columns: ["const"],
+    coefficients: {Intercept: {estimate: 2}, const: {estimate: 3}} } as never, {});
+  expect(rows.map((row) => row.intercept)).toEqual([true, false]);
+  expect(keyCoefficient(rows, null)?.term).toBe("const");
+});
+
+test("identify the likelihood convention and the fitted parameter count", () => {
+  const prior = { ...result, model_type: "future" };
+  const fitted = { ...prior, information_criteria: {basis: "full_log_likelihood", parameter_count: 3, nobs: 40} };
+  const stats = fitStats(fitted);
+  expect(stats).toContainEqual({label: "BIC (log likelihood)", value: fitted.bic});
+  expect(stats).toContainEqual({label: "AIC (log likelihood)", value: fitted.aic});
+  expect(stats).toContainEqual({label: "Free parameters", value: 3});
+  expect(fitStats(prior)).toContainEqual({label: "BIC", value: result.bic});
+});

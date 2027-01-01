@@ -41,10 +41,14 @@ def _library():
         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_size_t,
         _DOUBLE, _DOUBLE, _DOUBLE, _INT64, _DOUBLE,
     ]
-    lib.arboris_inference_hc0_from_design.argtypes = [
-        ctypes.c_size_t, ctypes.c_size_t, _DOUBLE, _DOUBLE, _DOUBLE, _DOUBLE,
+    lib.arboris_inference_hc_from_design.argtypes = [
+        ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint32, _DOUBLE, _DOUBLE, _DOUBLE, _DOUBLE,
     ]
-    lib.arboris_inference_hc0_from_design.restype = ctypes.c_int32
+    lib.arboris_inference_hc_from_design.restype = ctypes.c_int32
+    lib.arboris_inference_hc_from_projection.argtypes = [
+        ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint32, _DOUBLE, _DOUBLE, _DOUBLE,
+    ]
+    lib.arboris_inference_hc_from_projection.restype = ctypes.c_int32
     lib.arboris_inference_covariance.restype = ctypes.c_int32
     lib.arboris_inference_cluster_qr.argtypes = [
         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int32,
@@ -134,23 +138,60 @@ def sandwich_covariance(scores, inverse_bread, method, *, leverage=None, cluster
 
 
 def hc0_covariance_from_design(design, residuals, inverse_bread):
-    """HC0 for score_i = residual_i * x_i, in the fit's original row order.
+    return hc_covariance_from_design(design, residuals, inverse_bread, "HC0")
+
+
+def _require_native_storage(values, name):
+    if not (isinstance(values, np.ndarray) and values.dtype == np.float64
+            and values.flags.c_contiguous and values.flags.aligned):
+        raise ValueError(f"{name} requires aligned C-contiguous float64 storage")
+
+
+def hc_covariance_from_projection(projection, residuals, method):
+    """HC0 or HC1 from (X'X)^-1 X' with shape (k,n) and the fit's n residuals.
+
+    Squaring each row's influence avoids the cancellation of a bread-meat-bread
+    product on nearly collinear designs.
+    """
+    if method not in ("HC0", "HC1"):
+        raise ValueError("projection covariance requires HC0 or HC1")
+    _require_native_storage(projection, "projection")
+    _require_native_storage(residuals, "residuals")
+    if projection.ndim != 2:
+        raise ValueError("projection must be a parameter-by-observation matrix")
+    k, n = projection.shape
+    if not 0 < k < n or residuals.shape != (n,):
+        raise ValueError("inconsistent projection or residual dimensions")
+    result = np.empty((k, k))
+    status = _library().arboris_inference_hc_from_projection(
+        n, k, _METHODS[method], projection.ctypes.data_as(_DOUBLE), residuals.ctypes.data_as(_DOUBLE),
+        result.ctypes.data_as(_DOUBLE))
+    if status:
+        raise ValueError({
+            1: "invalid dimensions or nonfinite projection or residual",
+            5: "projection covariance produced a nonfinite result",
+        }.get(status, "unknown inference error"))
+    return result
+
+
+def hc_covariance_from_design(design, residuals, inverse_bread, method):
+    """HC0 or HC1 for score_i = residual_i * x_i, in the fit's original row order.
 
     Supply aligned, C-contiguous float64 arrays with shapes (k,n), (n,) and
     (k,k). Each design row is one fitted parameter's observation vector.
     """
+    if method not in ("HC0", "HC1"):
+        raise ValueError("design-only covariance requires HC0 or HC1")
     for values, name in ((design, "design"), (residuals, "residuals"), (inverse_bread, "inverse bread")):
-        if not (isinstance(values, np.ndarray) and values.dtype == np.float64
-                and values.flags.c_contiguous and values.flags.aligned):
-            raise ValueError(f"{name} requires aligned C-contiguous float64 storage")
+        _require_native_storage(values, name)
     if design.ndim != 2:
         raise ValueError("design must be a parameter-by-observation matrix")
     k, n = design.shape
     if not 0 < k < n or residuals.shape != (n,) or inverse_bread.shape != (k, k):
         raise ValueError("inconsistent design, residual or inverse bread dimensions")
     result = np.empty((k, k))
-    status = _library().arboris_inference_hc0_from_design(
-        n, k, design.ctypes.data_as(_DOUBLE), residuals.ctypes.data_as(_DOUBLE),
+    status = _library().arboris_inference_hc_from_design(
+        n, k, _METHODS[method], design.ctypes.data_as(_DOUBLE), residuals.ctypes.data_as(_DOUBLE),
         inverse_bread.ctypes.data_as(_DOUBLE), result.ctypes.data_as(_DOUBLE),
     )
     if status:

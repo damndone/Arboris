@@ -218,3 +218,40 @@ def test_group_tests_send_paired_columns_to_the_paired_test() -> None:
     operation = workflow_capability_registry().require("test.t_tests")
     with pytest.raises(ValueError, match="Use operation_id test.evidence"):
         _validate_frame(operation, {"columns": ["x", "y"]}, {"paired_columns": [["x", "y"]]})
+
+
+def test_explicit_execution_follows_the_registered_role_not_the_family_name(monkeypatch):
+    from workbench import statistical_tests as tests
+
+    frame = pd.DataFrame({"arm": [0, 0, 1, 1, 1], "y": [1., 2., 3., 5., 6.]})
+    options = {"group_column": "arm"}
+    reference = tests.run_named_statistical_test(frame, family="t_tests", analysis_columns=list(frame), **options)
+    monkeypatch.setitem(tests.TEST_FAMILIES, "registered", tests.TEST_FAMILIES["t_tests"])
+    actual = tests.run_named_statistical_test(frame, family="registered", analysis_columns=list(frame), **options)
+    assert actual["results"] == reference["results"]
+    assert actual["correction_scope"] == "named:registered"
+    with pytest.raises(ValueError, match="test.evidence"):
+        tests.run_named_statistical_test(frame, family="registered", analysis_columns=list(frame),
+                                         reference_means={"y": 1}, **options)
+
+
+def test_named_adapter_reuses_exact_input_and_projects_extra_columns(monkeypatch):
+    from workbench import statistical_tests
+
+    operation = workflow_capability_registry().require("test.t_tests")
+    frame = pd.DataFrame({"arm": [0, 0, 1, 1], "y": [1., 2., 3., 5.]})
+    before = frame.copy()
+    request = _validate_frame(operation, {"columns": list(frame)}, {"group_column": "arm"})
+    original = statistical_tests.run_named_statistical_test
+    inputs = []
+
+    def observe(data, **kwargs):
+        inputs.append(data)
+        return original(data, **kwargs)
+
+    monkeypatch.setattr(statistical_tests, "run_named_statistical_test", observe)
+    for source in (frame, frame.assign(unselected=range(4)), frame[["y", "arm"]]):
+        operation.validate_result(operation.execute(source, request))
+        pd.testing.assert_frame_equal(inputs[-1], before)
+    assert inputs[0] is frame
+    pd.testing.assert_frame_equal(frame, before)

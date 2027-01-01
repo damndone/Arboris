@@ -3,12 +3,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from .family import MODEL_FAMILY_CONTRACTS
+from .family import MODEL_FAMILY_CONTRACTS, ModelFamilyContract
+
+_MODEL_CONTEXT = frozenset(key for family in MODEL_FAMILY_CONTRACTS.values() for key in family.context_spec_fields)
+
+
+def workflow_executable_families() -> list[str]:
+    return sorted(key for key in MODEL_FAMILY_CONTRACTS if key != "auto")
 
 
 def _workflow_executable_family_sentence() -> str:
     """The families an Agent may name, derived from the registry."""
-    families = sorted(key for key in MODEL_FAMILY_CONTRACTS if key != "auto")
+    families = workflow_executable_families()
     return (
         "Registered workflow-executable model family: "
         + ", ".join(families)
@@ -62,8 +68,8 @@ def _genesis_survey_fields() -> dict[str, str]:
         for spec in DESIGN_FIELD_SPECS
     }
     described["sampling_weight"] = (
-        "Column holding the sampling weight. A survey design requires one, and a "
-        "sampling weight without a declared design is refused -- give both or neither."
+        "Sampling weight column. Declare survey_strata_col or survey_psu_col with a sampling weight. "
+        "A design without this column uses equal weights."
     )
     return described
 
@@ -82,7 +88,9 @@ def model_genesis_parameters() -> dict[str, Any]:
             # failed, because prose does not fail.
             "model_family": _workflow_executable_family_sentence(),
             "estimation_engine": (
-                "Optional run-level engine shared by all branches: reference (default) or fast. "
+                "One engine for all branches. Omit to keep defaults. Explicit v1 preserves the legacy path. "
+                "Experimental v2 requires unweighted numeric OLS with robust HC1 covariance on every branch. "
+                "It never falls back. "
                 "Fast is experimental; resource acceptance pending. It is offered for numeric "
                 "iv_2sls with robust HC0 or unadjusted covariance and is not bit-identical to "
                 "reference. Uncovered IV inputs use reference with a recorded reason. Built-engine "
@@ -94,7 +102,8 @@ def model_genesis_parameters() -> dict[str, Any]:
                 "omitted (CR1, t(G-1), as Stata's xtreg, fe vce(robust)); to cluster at the level "
                 "where treatment was assigned, name that column in model_options.cluster. robust "
                 "(not clustered) is inconsistent with a fixed number of periods; offer it only to "
-                "reproduce earlier work. ols clusters only by the column named in model_options.cluster."
+                "reproduce earlier work. A new ols step without covariance gets hc3 (robust standard errors "
+                "that stay reliable in small samples); robust is HC1, unadjusted the conventional errors. ols clusters only by the column named in model_options.cluster."
             ),
             "model_options": (
                 "Family-owned JSON options. Only the selected model family's declared "
@@ -145,6 +154,7 @@ def model_genesis_parameters() -> dict[str, Any]:
                 "implicitly — list the column in `predictors` as well when the "
                 "model should contain it."
             ),
+            "focal_x": "Explicit focal predictors shared by every branch. Omit when no focus was declared.",
             "context_columns": "Extra columns to carry into the model context.",
             "multiple_imputations": _multiple_imputation_sentence(),
             "by_group": _by_group_sentence(),
@@ -152,6 +162,7 @@ def model_genesis_parameters() -> dict[str, Any]:
         required=("model_family", "branches"),
         field_types={
             "model_family": "string",
+            "focal_x": "list",
             "estimation_engine": "string",
             "covariance": "string",
             "model_options": "object",
@@ -174,5 +185,64 @@ def model_genesis_parameters() -> dict[str, Any]:
             "by_group": "string",
         },
         field_schemas={},
-        field_enums={"estimation_engine": ("reference", "fast")},
+        field_enums={"estimation_engine": ("reference", "fast", "v1", "v2")},
     )
+
+
+def project_model_fields(schema: dict, family: ModelFamilyContract, required: set[str]) -> None:
+    """Project a workflow declaration into the shared manual and research roles."""
+    props = schema["properties"]
+    excluded = _MODEL_CONTEXT.difference(family.context_spec_fields)
+    for key in ("branches", "model_family", *family.forbidden_spec_fields, *excluded):
+        props.pop(key, None)
+        required.discard(key)
+    for key, supported in (("categorical", family.allows_categorical_terms),
+                           ("polynomials", family.allows_polynomial_terms),
+                           ("model_options", family.model_options_fields),
+                           ("covariance", family.allows_covariance)):
+        if not supported:
+            props.pop(key, None)
+    column = {"type": "string", "minLength": 1, "x-column": True}
+    if family.allows_covariance:
+        props["covariance"]["enum"] = list(family.genesis_covariances)
+        if family.clustered_rerun and "clustered" not in family.genesis_covariances:
+            props["covariance"]["description"] = (
+                "For clustered inference inspect model.rerun on a conventional fit. "
+                "Adding fixed effects changes the specification."
+            )
+        elif not family.supports_clustering:
+            props["covariance"]["description"] = "No cluster column is supported. Preserve the requested inference."
+    for key in family.column_spec_fields:
+        if key in family.required_column_lists:
+            props[key].update(type="array", minItems=1, items=column, uniqueItems=True)
+            required.add(key)
+        else:
+            props[key].update(column)
+        if key in family.fixed_effect_fields:
+            props[key]["description"] = "Adds fixed effects. Predictors must vary within these groups."
+    if family.column_variants:
+        field, variants = family.column_variants
+        required.add(field)
+        schema["oneOf"] = [{"properties": {field: {"const": value}}, "required": list(keys)}
+                           for value, keys in variants]
+    if family.model_options_fields:
+        options = props["model_options"]
+        options["properties"] = {k: column if k in family.model_options_column_fields else {}
+                                 for k in family.model_options_fields}
+        if family.model_option_schema:
+            options["properties"].update(family.model_option_schema())
+        options["additionalProperties"] = False
+        if family.model_options_required_fields:
+            options["required"] = list(family.model_options_required_fields)
+            required.add("model_options")
+    props.update(outcome=column, predictors={"type": "array", "items": column,
+                 "uniqueItems": True, "minItems": int(family.requires_nonempty_predictors)})
+    required.update(("outcome", "predictors"))
+    if family.required_spec_field_mode == "all":
+        required.update(family.required_spec_fields)
+    elif family.required_spec_fields:
+        schema["anyOf"] = [{"required": [key]} for key in family.required_spec_fields]
+    if family.genesis_engines:
+        props["estimation_engine"]["enum"] = list(family.genesis_engines)
+    else:
+        props.pop("estimation_engine", None)

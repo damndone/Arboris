@@ -163,7 +163,7 @@ describe("usePendingRun", () => {
     "clears the draft wait when the run reaches %s", async status => {
       const observer = draftObserver(status);
       await vi.advanceTimersByTimeAsync(1000);
-      expect(observer.onFailed).toHaveBeenCalledWith("d1");
+      expect(observer.onFailed).toHaveBeenCalledWith("d1", expect.objectContaining({ status }));
       expect(observer.update()).toBeNull();
     },
   );

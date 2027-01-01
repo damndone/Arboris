@@ -12,6 +12,7 @@ describe("DomainMemoryReviewQueue", () => {
     const onReview = vi.fn();
     render(
       <DomainMemoryReviewQueue
+        heading="Review memory candidates"
         candidates={[lessonFixture("candidate-1", 2, "Inspect the registered assumption.")]}
         onReview={onReview}
       />,

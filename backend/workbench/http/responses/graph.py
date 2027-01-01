@@ -53,6 +53,7 @@ class GraphReportInterval(TypedDict):
 
 class GraphReportCoefficient(TypedDict):
     term: str
+    parameter_role: NotRequired[str]
     label: str
     estimate: float | None
     p_value: float | None

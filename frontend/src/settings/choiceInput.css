@@ -1,0 +1,70 @@
+.choice-input {
+  position: relative;
+  min-width: 0;
+}
+
+.choice-input > .choice-input__field[role="combobox"]:not([type="number"]) {
+  padding-right: var(--space-8);
+  text-overflow: ellipsis;
+}
+
+.choice-input__toggle {
+  position: absolute;
+  inset: 1px 1px 1px auto;
+  display: grid;
+  place-items: center;
+  width: var(--space-8);
+  color: var(--label-tertiary);
+  cursor: pointer;
+}
+
+.choice-input__toggle[data-passive="true"] {
+  pointer-events: none;
+}
+
+.choice-input__toggle:hover {
+  color: var(--label);
+}
+
+.choice-input__list {
+  position: fixed;
+  z-index: 60;
+  margin: 0;
+  padding: var(--space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: var(--hairline) solid var(--separator);
+  border-radius: var(--radius-lg);
+  background: var(--material-popover);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: var(--material-blur);
+  color: var(--label);
+  font-size: var(--text-ui);
+  list-style: none;
+}
+
+.choice-input__list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.choice-input__list > li[data-active="true"] {
+  background: var(--bg-elev);
+}
+
+.choice-input__list > li[aria-selected="true"] > span {
+  color: var(--tint-label);
+  font-weight: 600;
+}
+
+.choice-input__list small {
+  color: var(--label-tertiary);
+  font-size: var(--text-small);
+}

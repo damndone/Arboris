@@ -406,3 +406,24 @@ def test_an_unreadable_formula_keeps_the_recorded_text():
     assert _specification_sentence(_model_id(), _formula("wage"), False) is None
     assert _specification_sentence(_model_id(), _formula("~ educ"), False) is None
 
+
+def test_the_draft_shows_the_adjusted_p_value_of_each_test_and_how_it_was_adjusted(report_case):
+    _, _, run, _ = report_case
+    row = {"test_type": "cohens_d", "test_version": 1, "nobs": 24, "statistic": 2.1, "effect_size": .7,
+           "assumptions": [], "warnings": [], "correction_method": "fdr_bh"}
+    packet = build_statistics_evidence_packet(
+        [dict(row, test_id="pair_a", p_value=.031, p_value_corrected=.093),
+         dict(row, test_id="pair_b", p_value=.44, p_value_corrected=.47)],
+        dataset_sha256="a" * 64, lineage_parent="stage:raw")
+    packet["multiple_comparison_policy"] = "Benjamini-Hochberg within this family."
+    path = run.root / "statistical_tests/evidence.json"
+    write_json(path, packet)
+    register_artifact(run.root, "statistics_evidence", path, "statistical_test", "statistical_tests", [])
+    snapshot = draft(report_case)
+    body = render_values(snapshot["text"], {f["id"]: f for f in snapshot["facts"]}).split("### Registered statistical tests")[1]
+    assert "Adjusted p: Benjamini-Hochberg within this family." in body
+    header = next(line for line in body.splitlines() if line.startswith("| Comparison"))
+    column = [cell.strip() for cell in header.split("|")].index("Adjusted p")
+    for name, adjusted in (("pair_a", "0.093"), ("pair_b", "0.470")):
+        cells = next(line for line in body.splitlines() if line.startswith(f"| {name} ")).split("|")
+        assert cells[column].strip() == adjusted, "Show the adjusted p-value beside the raw one, as Tables does"

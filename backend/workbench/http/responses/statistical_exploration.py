@@ -24,6 +24,8 @@ class ExplorationFilter(TypedDict):
 
 class ExplorationSpecView(TypedDict):
     schema_version: str
+    numerical_version: NotRequired[int]
+    predicate_version: NotRequired[int]
     operation: ExplorationOperation
     selected_columns: list[str]
     filters: list[ExplorationFilter]
@@ -81,7 +83,7 @@ class DerivedVariable(TypedDict):
     artifact_path: str
     recipe_artifact_id: str
     recipe_path: str
-    threshold: float
+    threshold: int | float | str
     output_name: str
 
 

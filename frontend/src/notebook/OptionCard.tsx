@@ -122,33 +122,6 @@ export function OptionCard({
         </ul>
       </div>
 
-      <div className="nb-option-pins" data-testid="option-pins">
-        <span>{`option ${option.option_id} rev ${option.option_revision}`}</span>
-        <span>{` · proposal ${option.typed_proposal_id} rev ${option.typed_proposal_revision}`}</span>
-        <span>{` · context ${option.generation_context_id}`}</span>
-        {option.supersedes_option_revision !== null ? (
-          <span>{` · supersedes rev ${option.supersedes_option_revision}`}</span>
-        ) : null}
-      </div>
-
-      <section className="nb-option-contract">
-        <span className="nb-label">Expected artifacts</span>
-        <ul>
-          {contract.expected.map((item) => (
-            <li key={item.artifact_id} data-testid={`option-expected-${item.artifact_id}`}>
-              {`${item.artifact_id} · ${item.artifact_type} · ${
-                item.required ? "required" : "optional"
-              } · count ${item.count}${item.step ? ` · step ${item.step}` : ""}`}
-            </li>
-          ))}
-        </ul>
-        <p className="nb-option-dimensions" data-testid="option-contract-dimensions">
-          {`Checked: ${contract.checked_dimensions.join(", ")}`}
-          <br />
-          {`Not checked: ${contract.not_evaluated_dimensions.join(", ")}`}
-        </p>
-      </section>
-
       {option.capability_resolution_binding_ref ? (
         <p data-testid="option-capability-binding" className="nb-option-capability-binding">
           {experimental
@@ -205,6 +178,36 @@ export function OptionCard({
           </p>
         </section>
       ) : null}
+
+      <details className="nb-option-technical">
+        <summary>Outputs and identifiers</summary>
+      <div className="nb-option-pins" data-testid="option-pins">
+        <span>{`option ${option.option_id} rev ${option.option_revision}`}</span>
+        <span>{` · proposal ${option.typed_proposal_id} rev ${option.typed_proposal_revision}`}</span>
+        <span>{` · context ${option.generation_context_id}`}</span>
+        {option.supersedes_option_revision !== null ? (
+          <span>{` · supersedes rev ${option.supersedes_option_revision}`}</span>
+        ) : null}
+      </div>
+
+      <section className="nb-option-contract">
+        <span className="nb-label">Expected artifacts</span>
+        <ul>
+          {contract.expected.map((item) => (
+            <li key={item.artifact_id} data-testid={`option-expected-${item.artifact_id}`}>
+              {`${item.artifact_id} · ${item.artifact_type} · ${
+                item.required ? "required" : "optional"
+              } · count ${item.count}${item.step ? ` · step ${item.step}` : ""}`}
+            </li>
+          ))}
+        </ul>
+        <p className="nb-option-dimensions" data-testid="option-contract-dimensions">
+          {`Checked: ${contract.checked_dimensions.join(", ")}`}
+          <br />
+          {`Not checked: ${contract.not_evaluated_dimensions.join(", ")}`}
+        </p>
+      </section>
+      </details>
 
       {gate.blockedReason ? (
         <p className="nb-option-blocked" data-testid="option-blocked-reason">

@@ -564,7 +564,23 @@ def _root_operation_ids(schema: dict[str, Any]) -> set[str]:
     return values
 
 
-def _plan_retry(details):
+def _plan_retry(details, failures):
+    groups = {}
+    for error, prefix in failures:
+        if error.validator == "required":
+            parsed = _format_validation_error(error, prefix=prefix)
+            if fields := tuple(parsed.get("missing_fields", ())):
+                groups.setdefault(fields, set()).add(parsed["path"])
+    if groups:
+        missing = {", ".join(fields): sorted(paths) for fields, paths in groups.items()}
+        hint = "Resend the whole plan with all steps and corrections together. A new plan needs question and steps."
+        _offer(details, guidance=hint, missing_by_field=missing)
+        if "guidance" not in details[0]:
+            summary = {"path": "<root>", "message": hint, "missing_by_field": missing}
+            if len(json.dumps(summary)) < MAX_VALIDATION_DETAIL_CHARS:
+                details[-1] = summary
+            else:
+                _offer(details, guidance=hint)
     for detail in details:
         if (detail.get("constraint") == "additionalProperties"
                 and re.fullmatch(r"steps\.\d+", detail.get("path", ""))
@@ -694,6 +710,6 @@ def explain_rejection(registry, definition, tool_call, submitted, arguments, fai
     if not details:
         return [{"path": "<root>", "message": "Correct the submitted arguments against the current schema."}]
     if tool_id == "update_plan":
-        _plan_retry(details)
+        _plan_retry(details, failures)
     details = _explain_text_values(details, definition, arguments, submitted, tool_id)
     return _offer_examples(details, schema, arguments, failures, tool_id)

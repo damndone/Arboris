@@ -257,6 +257,11 @@ def _read_verified_run(root: Path, run_id: str, packet: dict) -> dict:
         raise ValueError(f"actual result family mismatch: {actual_family}")
     if expected_family.startswith("glm:") and (model.get("glm_family") != expected_family.split(":", 1)[1]):
         raise ValueError("GLM actual family mismatch")
+    from workbench.contracts.model.result_versions import VERSIONS_KEY, method_facts
+
+    facts = method_facts(model)
+    if facts and facts["method_version"] != inputs.get(VERSIONS_KEY, {}).get(model_id, {}).get("method_version", 1):
+        raise ValueError("run and artifact method versions differ")
     comparison_assets = {}
     for relative in sorted({field["artifact"] for field in packet["comparisons"] if field.get("artifact")}):
         data, record = _verified_artifact(run_root, index, relative)
@@ -282,12 +287,33 @@ def _pointer(payload, tokens):
     return payload
 
 
+_METHOD_ORACLES = {
+    ("bcb348d317971461531ccee5e1ba1d3009a839f9da607c00cbab2a39ee25dcd1", 2):
+        "0d8ba4366b9703c58585baf3e7f27091fc17f3b44dd89f06752e4c03c8f0ede7",
+    ("346c45a4dafa934df1bd0ead22be46efc6413507831cb3f00de0adc5fd910e0b", 2):
+        "d2167843786053e50119053fa9214170421d88da4978ede3ae5dd0d9e66dd6f0",
+    ("30dbea51f144a42a18340ac62e3f283b8ac62a708f0f54993b5547af2ef183fb", 2):
+        "2c70995a7919a80fa0c508a17cd23a01af731d5d82b443db8f2ed456e05aba56",
+}
+
+
 def _native_diffs(evidence: dict, packet: dict) -> list[dict]:
+    from workbench.contracts.model.result_versions import method_facts
+
     repository = Path(__file__).resolve().parents[1]
     oracle_path = repository / packet["oracle_path"]
     if _sha(oracle_path) != packet["oracle_sha256"]:
         raise ValueError("native oracle SHA mismatch")
+    version = method_facts(evidence["model"]).get("method_version", 1)
+    digest = packet["oracle_sha256"]
+    if version != 1:
+        digest = _METHOD_ORACLES.get((digest, version))
+        oracle_path = oracle_path.with_stem(f"{oracle_path.stem}_v{version}")
+        if not digest or _sha(oracle_path) != digest:
+            raise ValueError("versioned native oracle SHA mismatch")
     oracle = json.loads(oracle_path.read_text())
+    if oracle.get("method_version", 1) != version:
+        raise ValueError("native oracle method version mismatch")
     differences = []
     for field in packet["comparisons"]:
         actual_source = evidence["comparison_assets"][field["artifact"]]["payload"] if field.get("artifact") else evidence["model"]
@@ -297,6 +323,7 @@ def _native_diffs(evidence: dict, packet: dict) -> list[dict]:
             raise ValueError(f"actual native comparison is not finite: {field['actual']}")
         tolerance = max(field.get("abs", 0.0), field.get("rel", 0.0) * abs(expected))
         differences.append({"field": field["actual"], "actual": actual, "native": expected,
+                            **({"method_version": version, "oracle_sha256": digest} if version != 1 else {}),
                             "difference": actual - expected, "tolerance": tolerance,
                             "passed": abs(actual - expected) <= tolerance})
     if not differences:

@@ -17,7 +17,9 @@ from typing import Any
 from ..canonical import sha256_canonical
 from ..services.report_reviews import review_plan_basis_sha256
 from .bounds import head, listed
+from .plan_criteria import ASKED_RESULT_MISSING
 from .completion_outcome import NOT_SERVED, not_served_step
+from .completion_present import REPORT_COVERAGE_STEP
 
 DIGEST_FIELDS = ("status", "missing", "next_step", "repair_steps", "compose_report", "sensitivity_options", "primary_candidates",
                  "dropped_references", "disclosures", "verified_artifacts", "scientific_validity",
@@ -38,18 +40,23 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
     """
     from .completion import _Products, derive_evidence, evaluate
     from .task_requirements import enforce
-    from .plan_criteria import verify
+    from .plan_criteria import planned_fits, recorded_proofs, verify
 
     products = _Products(project_root)
+    records = {}
+    recorded = recorded_proofs(Path(project_root), plan, products, records)
     evidence, bound = derive_evidence(project_root, plan.completion if plan else None,
                                       plan.completion_evidence if plan else None, _products=products,
-                                      session_id=session_id)
+                                      session_id=session_id,
+                                      planned=planned_fits(Path(project_root), plan, recorded, records))
     bound_requirements = plan.task_requirements if plan is not None else requirements
     request = DeliveryRequest(project_root, session_id, bound_requirements)
     selected_primaries = []
     target_source = (plan.task_requirements or {}).get('target_source') if plan else None
     result = evaluate(project_root, plan.completion if plan else None, evidence, suggest=suggest, options=True,
                       _products=products, _selected_primaries=selected_primaries, target_source=target_source)
+    if result.get('sensitivity_options') and request.selected_run:
+        result['sensitivity_options'] = [_on_selected_run(option, request) for option in result['sensitivity_options']]
     focused = None
     if ((plan is None or (plan.status == 'completed' and not plan.criteria
                           and all(step.status == 'done' for step in plan.steps)))
@@ -76,7 +83,7 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         latest = request.latest
         if latest and latest[0]['sha256'] == plan.delivery_request_sha256:
             answer_steps = []
-    checked = verify(project_root, plan, products, evidence, answer_steps=answer_steps)
+    checked = verify(project_root, plan, products, evidence, answer_steps=answer_steps, recorded=recorded)
     result['criteria_verification'] = checked
     missing_steps = checked.get('missing_plan_steps') or []
     if checked['status'] == 'partial':
@@ -107,6 +114,10 @@ def delivery_state(project_root, plan, *, suggest=False, session_id=None, requir
         from .completion_saved_report import question_report
         if report := question_report(project_root, session_id, plan, evidence, products, request=request):
             result['saved_question_report'] = report
+    elif session_id and plan and result['status'] == 'partial':
+        from .completion_saved_report import interim_report
+        if report := interim_report(project_root, session_id, plan, products, request=request):
+            result['interim_report'] = report
     if answer_steps and result['status'] == 'requirements_met' and not result.get('missing'):
         from .completion_approved_answers import render
         if answer := render(project_root, plan, answer_steps, products, checked):
@@ -121,6 +132,12 @@ def _next_step(result, bound, products, analysis_missing, probability_gap, focus
         result.setdefault('repair_steps', []).insert(0, {
             'reason': 'sample_fit_exists_not_named', 'sensitivity': bound['unnamed_sample_fits'],
             'action': UNNAMED_SAMPLE_FIT_STEP})
+        result.setdefault('present', {})['ols:sensitivity:influence_sample_comparison'] = {'state': 'not_named'}
+    if bound.get('report_present') and 'report:registered_nonempty' in result['missing']:
+        result.setdefault('present', {})['report:registered_nonempty'] = bound['report_present']
+        for step in result.get('repair_steps', []):
+            if step.get('reason') == 'unregistered_or_empty_report' and bound['report_present']['state'] == 'report_lacks':
+                step.update(reason='report_does_not_cover_selected_evidence', action=REPORT_COVERAGE_STEP)
     unfitted, unsearched = _unfitted_playbooks(products, result)
     for step in result.get('repair_steps', []):
         if step.get('family') in unfitted and step.get('reason') == 'no_eligible_primary':
@@ -235,6 +252,12 @@ def _recovery(result, plan, request, products, evidence, checked, missing_steps,
                                    'the current permissions. Preserve completed work.')
             result.update(recovery_action='inspect_and_repair', recovery_scope='plan_steps',
                           recovery_question_sha256=sha256_canonical(plan.question))
+    elif checked['status'] == 'partial' and (lacking := [
+            f"{row['id']} ({row['reason'].removeprefix(ASKED_RESULT_MISSING)})" for row in checked['requirements']
+            if row['reason'].startswith(ASKED_RESULT_MISSING)]):
+        result['next_step'] = ((result['next_step'] + ' ') if result.get('next_step') else '') + (
+            f'The person asked for results that the finished work does not report: {listed(lacking, 6)}. Propose the '
+            'calculation that reports them as a visible plan change, or say in the answer that they were not delivered.')
     elif checked['status'] == 'partial':
         criteria_guidance = ('A plan marked needs_approval still requires approval; otherwise an executed result '
             'contradicts an approved definition (see criteria_verification): revise the plan visibly rather than refit.')
@@ -406,6 +429,21 @@ def _focused_question_result(request, products):
     return result
 
 
+def _on_selected_run(option, request):
+    """Offer a fit where the project conversation may change data: the selected run, when it holds the same data."""
+    from ..lineage.model_inputs import same_dataset_in
+
+    target = option['workflow']['target']
+    selected = request.selected_run
+    if target['run_id'] == selected:
+        return option
+    node = same_dataset_in(request.project_root, target['run_id'], target['node_ref'], selected)
+    if node is None:
+        return {**option, 'needs': f"The selected run {selected} is not known to hold this data. Unless the person's latest "
+                                   f"message names {target['run_id']}, ask them to select it or write its id first."}
+    return {**option, 'workflow': {**option['workflow'], 'target': {'run_id': selected, 'node_ref': node}}}
+
+
 @dataclass(frozen=True)
 class DeliveryRequest:
     """One read-only delivery decision on a server-bound request."""
@@ -418,6 +456,20 @@ class DeliveryRequest:
     def repository(self):
         from .session import JsonlSessionRepository
         return JsonlSessionRepository(Path(self.project_root) / 'workbench', create=False)
+
+    @cached_property
+    def selected_run(self):
+        """The run a project conversation has selected. A conversation bound to one chain has none."""
+        from .context import latest_focus
+
+        if not self.session_id:
+            return None
+        try:
+            if self.repository.get_metadata(self.session_id).get('role') != 'main':
+                return None
+            return (latest_focus(self.repository, self.session_id) or {}).get('run_id')
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     @cached_property
     def latest(self):

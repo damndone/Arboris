@@ -83,6 +83,7 @@ class WorkflowStepResult:
     payload: dict[str, Any] = field(default_factory=dict)
     restored_from_state: bool = False
     product_sha256: str | None = None
+    calculation: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,7 @@ class WorkflowStepState:
     produced_dataset: dict[str, Any] | None = None
     model_branches: list[dict[str, Any]] | None = None
     product_sha256: str | None = None
+    calculation: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +110,7 @@ class WorkflowStepState:
             "error": self.error,
             "result_fingerprint": self.result_fingerprint,
             **({"product_sha256": self.product_sha256} if self.product_sha256 is not None else {}),
+            **({"calculation": dict(self.calculation)} if self.calculation is not None else {}),
             PERSISTED_STEP_OUTPUT: (
                 dict(self.produced_dataset) if self.produced_dataset is not None else None
             ),
@@ -162,6 +165,7 @@ class WorkflowStepState:
             artifact_ids=tuple(result.artifact_ids), row_counts=dict(result.row_counts),
             result_fingerprint=result.result_fingerprint or step.fingerprint,
             produced_dataset=produced, model_branches=branches, product_sha256=result.product_sha256,
+            calculation=result.calculation,
         )
 
     def restore(self) -> WorkflowStepResult:
@@ -173,7 +177,7 @@ class WorkflowStepState:
         return WorkflowStepResult(
             artifact_ids=list(self.artifact_ids), row_counts=dict(self.row_counts),
             result_fingerprint=self.result_fingerprint or self.fingerprint, payload=payload,
-            restored_from_state=True, product_sha256=self.product_sha256,
+            restored_from_state=True, product_sha256=self.product_sha256, calculation=self.calculation,
         )
 
     @classmethod
@@ -190,6 +194,7 @@ class WorkflowStepState:
             error=value.get("error"),
             result_fingerprint=value.get("result_fingerprint"),
             product_sha256=value.get("product_sha256"),
+            calculation=dict(value["calculation"]) if isinstance(value.get("calculation"), Mapping) else None,
             produced_dataset=produced,
             model_branches=branches,
         )
@@ -237,6 +242,9 @@ class WorkflowStateStore:
         self.path = Path(project_root) / "workbench" / "workflows" / f"{workflow_id}.jsonl"
         if create:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def executing(self):
+        return self.path.resolve() in (_EXECUTING.get() or {})
 
     def first_execution(self):
         return (_EXECUTING.get() or {}).get(self.path.resolve(), False)

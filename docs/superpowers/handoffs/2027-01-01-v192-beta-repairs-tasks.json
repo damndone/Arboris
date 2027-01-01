@@ -1,0 +1,45 @@
+{
+  "branch": "workbench-v1.9.2-r2",
+  "worktree": ".worktrees/workbench-v1.9.2",
+  "worktree_relative_to": "primary_git_worktree",
+  "handoff_id": "2027-01-01-v192-beta-repairs",
+  "base_commit": "fab575a0448814ed13ad089056645a7063f1764c",
+  "readme": "docs/superpowers/evaluations/2027-01-01-v192-beta-repairs.md",
+  "rules": ["Only verified performance blockers under the original feature freeze. No full gate rerun, publication or threshold change. Keep Y93 and Y94 admission independent.", "Reproduce first. Compare repaired and pre-repair results exactly, retain both failures and successful evidence. Keep versioned inference and parsing."],
+  "always_allowed": [".agent/devlines/v1-9-2/*","docs/superpowers/decisions.md","docs/superpowers/followups/BACKLOG.md","docs/superpowers/evaluations/2027-01-01-v192-beta-repairs.md"],
+  "evidence_only_paths": [".agent/devlines/v1-9-2/*",".agent/devlines/v1-8-8-final-integration/RETROSPECTIVE.md","docs/superpowers/decisions.md","docs/superpowers/followups/BACKLOG.md","docs/superpowers/evaluations/2027-01-01-v192-beta-repairs.md","docs/releases/v1.9.2.2-release-notes.md"],
+  "forbidden_paths": ["AGENTS.md","local/STORAGE_BUDGET.json","scripts/*","evaluations/*","frontend/*"],
+  "tasks": [
+    {"id":"Y96","priority":"P0","title":"Read complete numeric tables once without losing decimal or integer precision","allowed_paths":[".agent/devlines/v1-8-8-final-integration/RETROSPECTIVE.md","backend/workbench/tabular_io.py","backend/workbench/data_v2/bitmaps.py","native/data_core/src/lib.rs","native/data_core/src/numeric_csv.rs","tests/test_beta_csv_numbers.py"],"acceptance":["Verify exact report reconstruction before reclaiming space. Test the actual reader first.","Preserve byte-exact values and types, irregular and incomplete inputs, identifiers and old modes. Verify the native build and the absent-component path."],"done_when":[{"kind":"log","name":"csv","must_match":"passed"}]},
+    {"id":"Y97","priority":"P0","title":"Calculate the required Tukey tail once per comparison","allowed_paths":["backend/workbench/statistical_test_kernels.py","backend/workbench/native_studentized_range.py","tests/test_beta_tukey_work.py"],"acceptance":["Demonstrate duplicate probability work, preserve all precision and underflow evidence, verify old and new methods with R and Stata."],"done_when":[{"kind":"log","name":"tukey","must_match":"passed"}]},
+    {"id":"Y98","priority":"P0","title":"Reuse observed panel support to establish identification","allowed_paths":["backend/workbench/engine/sa_attgt.py","backend/workbench/engine/sa_spec.py","tests/test_beta_sa_work.py"],"acceptance":["Keep identification exact for irregular samples, omissions, disconnected blocks and missing references. Match the old arrays and both independent estimators."],"done_when":[{"kind":"log","name":"panel","must_match":"passed"}]},
+    {"id":"Y99","priority":"P1","title":"Verify the repaired paths and state the limits of release evidence","allowed_paths":["docs/releases/v1.9.2.2-release-notes.md"],"acceptance":["Verify receipts, real archived runs and offline replay. Retain all busy-host and failed comparisons. Report actual pre/post differences and outstanding blocks without recertifying a changed revision. Retire only the authorized baseline."],"done_when":[{"kind":"log","name":"receipts","must_match":"Verified repair evidence"},{"kind":"command","run":"test -s docs/releases/v1.9.2.2-release-notes.md && git diff --check 7497c988a HEAD && git diff --exit-code 8b9125d86 HEAD -- scripts AGENTS.md frontend evaluations"}]}
+  ],
+  "progress": {
+    "Y96": {
+      "status": "done",
+      "commits": [
+        "7b863ecc3"
+      ],
+      "evidence": "962 checks. Verified 1473 reader inputs, native binary identity, export contents and same-rule file hashes."
+    },
+    "Y97": {
+      "status": "done",
+      "commits": [
+        "7b863ecc3"
+      ],
+      "evidence": "403 checks. Confirmed 18 pairwise comparisons against R and Stata, exact old outputs and underflow."
+    },
+    "Y98": {
+      "status": "done",
+      "commits": [
+        "7b863ecc3"
+      ],
+      "evidence": "268 checks. Confirmed 53 estimates and standard errors in R and Stata, plus exact legacy arrays."
+    },
+    "Y99": {
+      "status": "done",
+      "evidence": "Verified repair receipts, shipped projects, replay and removal of the authorized comparison checkout. Y93 and Y94 remain blocked."
+    }
+  }
+}

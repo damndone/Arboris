@@ -54,9 +54,9 @@ it("chooses the report coefficient and confidence level while keeping the saved 
 });
 
 describe("BasicInfoSection", () => {
-  it("renders heading 'Basic info'", () => {
+  it("renders heading 'Info'", () => {
     render(<BasicInfoSection node={node()} />);
-    expect(screen.getByText("Basic info")).toBeInTheDocument();
+    expect(screen.getByText("Info")).toBeInTheDocument();
   });
 
   it("renders exactly 3 K/V rows (Kind / Stage / Created)", () => {

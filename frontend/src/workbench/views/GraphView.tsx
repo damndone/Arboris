@@ -20,6 +20,8 @@
 // reads URL params disjoint from the lineage tab params, so the two
 // stay consistent.
 
+import { resolveTableRunScope } from "./tableRunScope";
+import { RunVersionPicker } from "../RunVersionPicker";
 import { useEffect, useMemo, useState } from "react";
 import { useCompareOptional } from "../../lineage/compare/CompareContext";
 import { GraphCanvas } from "../../lineage/graph/GraphCanvas";
@@ -252,33 +254,19 @@ function ForestHeadBar({
   const keyForHead = (headNodeHash: string | null) =>
     forest.nodes.find((n) => n.nodeHash === headNodeHash)?.id ?? null;
   return (
-    <div
-      className="wb-run-version-picker"
-      data-testid="forest-heads"
-      role="group"
-      aria-label="Run versions (active head)"
-    >
-      <span className="wb-run-version-picker__label">
-        Versions:
-      </span>
-      {forest.heads.map((h) => {
-        const isActive = h.runId === activeRunId;
-        return (
-          <button
-            key={h.runId}
-            type="button"
-            className="wb-run-version-picker__button"
-            data-testid={`forest-head-${h.runId}`}
-            aria-pressed={isActive}
-            title={h.rerunOf ? `rerun of ${h.rerunOf}` : "original run"}
-            onClick={() => onPickHead(h.runId, keyForHead(h.headNodeHash))}
-          >
-            {h.rerunOf ? "↳ " : ""}
-            {h.runId.slice(-8)}
-          </button>
-        );
-      })}
-    </div>
+    <RunVersionPicker
+      forest={forest}
+      runIds={resolveTableRunScope({ forest, activeRunId, selectedKey: null, fallbackRunId: activeRunId })}
+      activeRunId={activeRunId}
+      label="Run versions"
+      subject="graph"
+      testId="forest-heads"
+      itemTestId={(runId) => `forest-head-${runId}`}
+      onPick={(runId) => {
+        const head = forest.heads.find((item) => item.runId === runId);
+        if (head) onPickHead(runId, keyForHead(head.headNodeHash));
+      }}
+    />
   );
 }
 
@@ -337,7 +325,7 @@ function LegacyBanner() {
         No lineage data for this run
       </div>
       <div>
-        This run predates V1.4. Lineage tracking became available with V1.4.0.
+        Lineage tracking became available with V1.4.0.
       </div>
     </div>
   );

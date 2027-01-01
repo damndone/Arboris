@@ -20,7 +20,7 @@ Everything Workbench can run, as registered. The Agent reaches the same list: an
 | `model.logit` | Logistic regression for binary outcomes. |
 | `model.multinomial_logit` | Nominal categorical outcome with probabilities, relative-risk ratios, and marginal effects. |
 | `model.negative_binomial` | For overdispersed count outcomes. |
-| `model.ols` | Ordinary Least Squares with HC1 robust SE. |
+| `model.ols` | Ordinary Least Squares with HC3 robust SE. |
 | `model.ordinal_logit` | Ordered categorical outcome with logit or probit link, probabilities, odds ratios where applicable, marginal effects, and a parallel-lines diagnostic. |
 | `model.panel_ols` | Fixed/random effects panel OLS. |
 | `model.poisson` | Poisson regression for count outcomes. |

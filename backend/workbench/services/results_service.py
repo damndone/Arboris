@@ -14,15 +14,16 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
-from ..artifacts import read_json
-from ..contracts.model.result_versions import VERSIONS_KEY, ResultVersions
+from ..contracts.model.result_versions import VERSIONS_KEY, ResultVersions, method_facts
 from ..domain import GuardrailIssue, Severity
 from ..estimation_engine import engine_provenance
 from ..research_contracts import same_request
 from ..term_parser import is_q_quoted_dummy, parse_term
+from .effect_evidence import recorded_design
 from .lmm_result_adapter import VersionedResultReadError, read_lmm_public_results
 from .pinned_run_directory import PinnedRunError
-from .server_run_artifacts import read_completion_dataset_source, read_model_sources
+from .saved_fit_review import review_saved_fits
+from .server_run_artifacts import matches_step_receipt, read_completion_dataset_source, read_model_sources, read_saved_run_inputs
 from .research_history import ResearchProducts, registered_workflow_source
 
 
@@ -108,15 +109,21 @@ def _models(run_root, *, include_sample_rows, for_evidence):
         code = exc.code if isinstance(exc, PinnedRunError) else "MODEL_RESULT_SOURCE_INVALID"
         raise VersionedResultReadError(code, None) from None
     results = [data if include_sample_rows else ModelEvidence(data, run_root, digest) for data, digest in sources]
+    inputs = read_saved_run_inputs(run_root) if results else {}
     companion = {}
-    if any(VERSIONS_KEY not in result for result in results) and (run_root / "run_inputs.json").is_file():
-        companion = read_json(run_root / "run_inputs.json").get(VERSIONS_KEY, {})
+    if any(VERSIONS_KEY not in result for result in results):
+        if inputs is None:
+            raise ValueError("RESULT_VERSIONS_INVALID: the saved request is unreadable.")
+        companion = inputs.get(VERSIONS_KEY, {})
         if not isinstance(companion, dict):
             raise ValueError("RESULT_VERSIONS_INVALID: model receipts must be an object.")
     for result in results:
         versions = result.get(VERSIONS_KEY, companion.get(result.get("model_id")))
         if versions is not None:
             result.update(ResultVersions.for_result(versions, result).as_dict())
+        result.update(method_facts(result))
+        result.update(recorded_design(run_root, result))
+    review_saved_fits(run_root, results, inputs)
     if versioned:
         packets = read_lmm_public_results(run_root)
         ids = {result["model_id"] for result in results}
@@ -267,8 +274,23 @@ def valid_marginal_effects(spec, result):
                 or not interval[0] <= row["estimate"] <= interval[1]):
             return False
         if row["std_error"] == 0 and row.get("statistic") is None and row.get("p_value") is None:
+            if "log_p_value" in row or "p_value_display" in row:
+                return False
             continue
-        if not _numeric(row.get("statistic")) or not _numeric(row.get("p_value")) or not 0 <= row["p_value"] <= 1:
+        if not _numeric(row.get("statistic")):
+            return False
+        if "log_p_value" in row or "p_value_display" in row:
+            from ..contracts.model.presentation import tail_fields
+            from ..contracts.model.result_versions import CURRENT_FIT_POLICY
+            from ..econometrics.normalize import log_tail
+
+            policy, tail = row.get("fit_policy_version"), tail_fields(row)
+            if (not row["std_error"] or not row["statistic"] or type(policy) is not int or not 7 <= policy <= CURRENT_FIT_POLICY
+                    or row["statistic"] != row["estimate"]/row["std_error"]
+                    or not tail or row.get("p_value_display") != tail["p_value_display"]
+                    or row["log_p_value"] != log_tail(abs(row["statistic"]), df)):
+                return False
+        elif not _numeric(row.get("p_value")) or not 0 <= row["p_value"] <= 1:
             return False
     return True
 
@@ -302,6 +324,7 @@ def _cells(registry, source, design, states):
 
 
 def _branch_model(registry, source, record, step, state, outcome, predictors, *, derived=None):
+    from ..contracts.model.execution_profile import source_eligible_covariances
     from ..contracts.model.inference_kernel import validate_inference_kernel
 
     if step["operation_id"] != "model.genesis" or len(state["model_branches"]) != 1:
@@ -312,9 +335,12 @@ def _branch_model(registry, source, record, step, state, outcome, predictors, *,
         {"branch_id": branch["branch_id"], "outcome": outcome, "predictors": predictors}]}
     if derived is not None and "source" in step["spec"]:
         spec["source"] = {"from_step": "did_interaction", "output": "produced_dataset"}
-    if (not same_request(step["spec"], spec)
+    covariance = branch["branch_spec"].get("covariance")
+    if "covariance" in step["spec"]:
+        spec["covariance"] = covariance
+    if (not same_request(step["spec"], spec) or covariance not in source_eligible_covariances("ols")
             or branch["branch_spec"] != {"model_family": "ols", "outcome": outcome, "predictors": predictors,
-                                         "covariance": "unadjusted", "categorical": [], "polynomials": []}
+                                         "covariance": covariance, "categorical": [], "polynomials": []}
             or f"{run_id}:{model_id}" not in state["artifact_ids"] or model_id not in branch["artifact_ids"]):
         return None
     model = registry.entry(run_id, model_id)
@@ -343,7 +369,7 @@ def _branch_model(registry, source, record, step, state, outcome, predictors, *,
     facts = lineage["contract_summary"]
     if (clean["artifact_type"] != "processed_data" or raw["artifact_type"] != "raw_data"
             or raw["sha256"] != lineage["upload_sha256"] or facts["model_type"] != "ols"
-            or facts["y"] != outcome or facts["x"] != predictors or facts["covariance"] != "unadjusted"):
+            or facts["y"] != outcome or facts["x"] != predictors or facts["covariance"] != covariance):
         return None
     return ({"run_id": run_id, "artifact_id": model_id, "sha256": model["sha256"]},
             {**kernel_ref, "sha256": kernel.sha256}, kernel.payload["params"][-1], kernel.payload["nobs"])
@@ -459,11 +485,20 @@ def verified_fit(registry, source, record, states, *, outcome=None, term=None, d
 
 def single_capability_result(root, record, step, *, pack_family=None):
     """Return a registered result only for the specified one-step research workflow."""
+    from ..contracts.model.execution_profile import declares_fit_policy
+    from ..contracts.model.result_versions import FIT_POLICY_KEY, recorded_fit_policy
+
     source = {**record.target, "sha256": record.preconditions["source_artifact_fingerprint"]}
     workflow = record.outputs["workflow_state"]
     key = step["step_id"]
     state = workflow["steps"][key]
     saved, = record.changes["steps"]
+    if declares_fit_policy(step["operation_id"]):
+        settings = saved["spec"].get("options", {})
+        options = step["spec"].get("options", {})
+        if FIT_POLICY_KEY in settings and FIT_POLICY_KEY not in options:
+            options = {**options, FIT_POLICY_KEY: recorded_fit_policy(settings)}
+            step = {**step, "spec": {**step["spec"], "options": options}}
     declared = {"depends_on": [], "expected_artifacts": [], **step}
     if (not same_request({"depends_on": [], "expected_artifacts": [], **saved}, declared)
             or list(workflow["steps"]) != [key]
@@ -480,7 +515,7 @@ def single_capability_result(root, record, step, *, pack_family=None):
                     workflow_step_fingerprint=state["fingerprint"], operation_id=operation)
     if pack_family:
         expected["pack_family"] = pack_family
-    if (not artifact or artifact.payload["source"] != expected
+    if (not matches_step_receipt(state, artifact) or artifact.payload["source"] != expected
             or artifact.payload["result"]["operation_id"] != operation):
         raise ValueError("unverified capability result")
     if pack_family:
@@ -526,7 +561,9 @@ def two_period_results(root, record, design):
         add("OLS interaction", fitted["estimate"], [fitted["model"], fitted["kernel"]])
         kernel = registry.small_json(fitted["kernel"], "inference_kernel").payload
         if kernel["vcov"] is not None:
-            add("Unadjusted standard error", math.sqrt(kernel["vcov"][-1][-1]), [fitted["kernel"]])
+            estimator = kernel["covariance_estimator"]
+            add("Unadjusted standard error" if estimator == "nonrobust" else f"{estimator} standard error",
+                math.sqrt(kernel["vcov"][-1][-1]), [fitted["kernel"]])
         else:
             results.append({"label": "Standard error", "value": "No covariance matrix was recorded.", "refs": []})
     return results, min(cell["n"] for cell in cells), fitted is not None

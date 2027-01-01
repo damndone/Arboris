@@ -199,6 +199,9 @@ def _attach_influence(bundle, out) -> None:
     Task 9 (multiplier bootstrap) draws on component_if / overall_if directly.
     """
     kind = out["kind"]
+    if bundle.diagnostics.get("exact_fit"):
+        out.update(component_if=None, overall_if=None, overall_se=None, se=[None] * len(out["label"]))
+        return
     IF = bundle.influence_func                       # (N, K) entity rows
     att = bundle.estimates
     N = int(bundle.aux["n_total"])
@@ -212,6 +215,13 @@ def _attach_influence(bundle, out) -> None:
 
     def cohorts_of(ks):
         return [cell_g[k] for k in ks]
+
+    def no_variation(ks, influence):
+        if not all(bundle.cell_metadata[k].get("exact_contrast") for k in ks):
+            return False
+        total = sum(pg[cell_g[k]] for k in ks)
+        bound = np.finfo(float).eps * (len(ks) + 2) * np.sum(np.abs(att[ks])) / total
+        return np.max(np.abs(influence)) <= bound + sum(bundle.cell_metadata[k]["contrast_error"] for k in ks) / total
 
     # ----- per-label component IFs --------------------------------------------
     comp_cols, se_list = [], []
@@ -232,8 +242,11 @@ def _attach_influence(bundle, out) -> None:
                 # those shares are estimated -> include R's wif term.
                 wif = _wif(cohorts_of(ks), pg, row_cohort)
             comp = _agg_inf_func(IF, ks, w, att, wif)
+            missing = no_variation(ks, comp)
+            if missing:
+                comp.fill(0)
             comp_cols.append(comp)
-            se_list.append(_se(comp, row_cluster, N, partition=partition))
+            se_list.append(None if missing else _se(comp, row_cluster, N, partition=partition))
         out["component_if"] = (np.column_stack(comp_cols) if comp_cols
                                else np.zeros((N, 0)))
         out["se"] = se_list
@@ -273,8 +286,11 @@ def _attach_influence(bundle, out) -> None:
         lab_idx = {lab: i for i, lab in enumerate(out["label"])}
         overall_if = sum(lw[j] * out["component_if"][:, lab_idx[lab]]
                          for j, lab in enumerate(labs))
-    out["overall_if"] = overall_if
-    out["overall_se"] = _se(overall_if, row_cluster, N, partition=partition)
+    if kind != "simple":
+        ks = [k for label in ow.get("groups", ow.get("labels")) for k in out["weights_used"][label]["cells"]]
+    missing = no_variation(ks, overall_if)
+    out["overall_if"] = None if missing else overall_if
+    out["overall_se"] = None if missing else _se(overall_if, row_cluster, N, partition=partition)
 
 
 def _simple(cells, n_g) -> dict:

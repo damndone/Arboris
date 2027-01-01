@@ -15,8 +15,8 @@
 //
 // Spec §8.2.
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { DetailSlotsContext } from "./detailSlots";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { DetailNavigationContext, DetailSlotsContext, type DetailGroup } from "./detailSlots";
 import { DetailHeader, DETAIL_HEADER_TITLE_ID } from "../header/DetailHeader";
 import { useLineage } from "../LineageContext";
 import type { GraphViewNode } from "../api/graphViewTypes";
@@ -47,6 +47,8 @@ interface DetailDrawerProps {
   /** Keep the node header visible while hiding the detail body in a floating panel. */
   collapsed?: boolean;
 }
+
+const NO_GROUPS: readonly DetailGroup[] = [];
 
 const MIN_DRAWER_WIDTH = 320;
 const DEFAULT_DRAWER_WIDTH = 460;
@@ -99,6 +101,27 @@ export function DetailDrawer({
       .sort((a, b) => a.order - b.order);
   }, [resolved, slots.hiddenSections]);
 
+  const groups = resolved ? slots.groups?.(resolved) ?? NO_GROUPS : NO_GROUPS;
+  const [openGroups, setOpenGroups] = useState<Record<string, string>>({});
+  const [revealed, setRevealed] = useState<{ section: string } | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const kind = resolved?.kind ?? "";
+  const named = new Set(groups.flatMap((group) => group.sections));
+  const sectionsOf = (group: DetailGroup, index: number) =>
+    visibleSections.filter((section) => section.id !== "trust" && (group.sections.includes(section.id) || (index === 0 && !named.has(section.id))))
+      .sort((a, b) => group.sections.indexOf(a.id) - group.sections.indexOf(b.id));
+  const shownGroups = groups.filter((group, index) => index === 0 || sectionsOf(group, index).length > 0);
+  const openGroup = shownGroups.find((group) => group.id === openGroups[kind]) ?? shownGroups[0];
+  const reveal = useCallback((section: string) => {
+    const owner = groups.find((group) => group.sections.includes(section)) ?? groups[0];
+    if (owner) setOpenGroups((current) => ({ ...current, [kind]: owner.id }));
+    setRevealed({ section });
+  }, [groups, kind]);
+  useEffect(() => {
+    if (revealed) bodyRef.current?.querySelector(`[data-section="${revealed.section}"]`)?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, [revealed]);
+  const trust = visibleSections.find((section) => section.id === "trust");
+
   const widthStorageKey = `workbench:detailDrawerWidth:${projectRoot ?? "default"}`;
   const [drawerWidth, setDrawerWidth] = useState(() => readDrawerWidth(widthStorageKey));
   const dragStart = useRef<{ x: number; width: number; pointerId: number } | null>(null);
@@ -137,6 +160,16 @@ export function DetailDrawer({
 
   if (resolved === null) return null;
 
+  const onGroupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const at = shownGroups.indexOf(openGroup) + step + shownGroups.length;
+    const next = shownGroups[at % shownGroups.length];
+    setOpenGroups((current) => ({ ...current, [kind]: next.id }));
+    event.currentTarget.querySelector<HTMLElement>(`#detail-group-tab-${next.id}`)?.focus();
+  };
+
   return (
     <aside
       role="dialog"
@@ -151,7 +184,6 @@ export function DetailDrawer({
         height: embedded ? "100%" : undefined,
         position: "relative",
         borderLeft: embedded ? 0 : "1px solid var(--separator)",
-        padding: 22,
         overflowY: "auto",
         background: "var(--bg-canvas)",
       }}
@@ -201,10 +233,54 @@ export function DetailDrawer({
           windowControls={windowControls}
           windowDragHandle={windowDragHandle}
         />
-        {!collapsed && slots.lead?.(resolved)}
-        {!collapsed && visibleSections.map((s) => (
+        {!collapsed && !openGroup && slots.lead?.(resolved)}
+        {!collapsed && !openGroup && visibleSections.map((s) => (
           <s.Component key={s.id} node={resolved} />
         ))}
+        {!collapsed && openGroup && (
+          <DetailNavigationContext.Provider value={reveal}>
+            {trust && <trust.Component node={resolved} />}
+            {shownGroups.length > 1 && (
+              <div className="detail-groups" role="tablist" aria-label="Details" onKeyDown={onGroupKeyDown}>
+                {shownGroups.map((group) => (
+                  <button
+                    key={group.id}
+                    type="button"
+                    role="tab"
+                    id={`detail-group-tab-${group.id}`}
+                    aria-controls={`detail-group-${group.id}`}
+                    aria-selected={group === openGroup}
+                    tabIndex={group === openGroup ? 0 : -1}
+                    onClick={() => setOpenGroups((current) => ({ ...current, [kind]: group.id }))}
+                  >
+                    {group.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div ref={bodyRef} className="detail-body">
+              {shownGroups.map((group) => {
+                const index = groups.indexOf(group);
+                return (
+                  <div
+                    key={group.id}
+                    id={`detail-group-${group.id}`}
+                    className="detail-group"
+                    {...(shownGroups.length > 1 ? { role: "tabpanel", "aria-labelledby": `detail-group-tab-${group.id}` } : {})}
+                    hidden={group !== openGroup}
+                  >
+                    {index === 0 && slots.lead?.(resolved)}
+                    {sectionsOf(group, index).map((s) => (
+                      <div key={s.id} className="detail-section" data-section={s.id}>
+                        <s.Component node={resolved} />
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          </DetailNavigationContext.Provider>
+        )}
       </NodeOperationContextProvider>
     </aside>
   );

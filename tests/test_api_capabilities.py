@@ -38,19 +38,37 @@ def test_covariance_choices_do_not_leak_between_families():
     for family in ("iv_2sls", "ols", "panel_ols"):
         _, controls = genesis_model_editor_schema(family, ("y", "x", "z"))
         options = next(p["options"] for p in controls if p["key"] == "covariance")
-        assert ("clustered" in options) == (family != "iv_2sls")
+        values = [option["value"] if isinstance(option, dict) else option for option in options]
+        assert ("clustered" in values) == (family != "iv_2sls")
+        assert ("hc3" in values) == (family == "ols")
 
 
-def test_rerun_models_add_one_optional_version_control_without_changing_initial_forms():
+def test_rerun_models_separate_method_upgrades_from_engine_controls_without_changing_initial_forms():
     initial = build_capabilities()["model_types"]
     rerun = {model["key"]: model for model in build_capabilities(for_rerun=True)["model_types"]}
     control = {
         "key": "numerical_engine_version", "kind": "select", "label": "Numerical engine version",
         "required": False, "options": ["v1", "v2"],
     }
+    typing = {
+        "key": "column_types_version", "kind": "select", "label": "Column type rule",
+        "required": False, "options": ["1", "2", "3", "4"],
+    }
+    from workbench import column_types
+
+    assert tuple(typing["options"]) == column_types.CHOICES
+    assert typing["options"][-1] == str(column_types.CURRENT)
     assert set(rerun) == {model["key"] for model in initial}
     for model in initial:
-        expected = {**model, "params": [*model["params"], control]} if "params" in model else model
+        assert not any(item["key"] in {"method_version", "numerical_engine_version", "column_types_version"} for item in model.get("params", ()))
+        method = [{"key": "method_version", "kind": "select", "label": "Upgrade method version",
+                   "required": False, "options": ["2"]}] if model["key"] in {"sa_did", "ordinal_logit", "cs_did", "dcdh"} else []
+        if model["key"] == "auto":
+            assert "params" not in rerun["auto"]
+            continue
+        saved = [{**item, "value": "robust"} if item["key"] == "covariance" and item["value"] == "hc3" else item
+                 for item in model.get("params", ())]
+        expected = {**model, "params": [*saved, *method, control, typing]} if "params" in model else model
         assert rerun[model["key"]] == expected
     assert build_capabilities()["model_types"] == initial
 

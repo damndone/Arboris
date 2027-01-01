@@ -1,0 +1,256 @@
+{
+ "handoff_id": "2026-12-26-v192-small-gaps",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "188bce851",
+ "readme": "docs/superpowers/evaluations/2026-12-26-v192-small-gaps.md",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "rules": [
+  "The user approved on 2026-12-26 closing the four gaps left in the backlog, then rerunning live stage 1 with the free NVIDIA model within the 76 requests left, fixing what it finds and continuing.",
+  "Stage 1 keeps the cases, pass conditions, stop conditions and request limits approved on 2026-12-25. Finished questions are not asked again.",
+  "No arboris-learning branch is merged or picked from. Other branches are compared by content only.",
+  "No tolerance, threshold, golden value, grading rule or approval requirement changes."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-26-v192-small-gaps.md",
+  "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "tasks": [
+  {
+   "id": "Y01",
+   "priority": "P1",
+   "title": "Verify a recorded exploration so a later plan can reuse it",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-small-gaps.md",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "A statistical.explore result is checked against its approved request, source, published record and execution digest; a later plan reuses it instead of running it again.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_agent_plan_criteria.py tests/test_v192_agent_followup_plan.py -k exploration"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y02",
+   "priority": "P2",
+   "title": "Name Auto mode in the collapsed plan bar",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-small-gaps.md",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "While approval is pending in Auto mode the bar says so and says which steps still ask.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "cd frontend && npx vitest run src/workbench/agent/AgentPlanPanel.test.tsx"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y03",
+   "priority": "P2",
+   "title": "Show recorded refusals in English",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-small-gaps.md",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "The interface shows English whatever the page or browser language.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "cd frontend && npx vitest run src/workbench/agent/recordedRefusals.test.ts"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y04",
+   "priority": "P1",
+   "title": "Check each interval and robustness check the person asked for by name",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-small-gaps.md",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "A plan requirement can declare them; the delivery check reports each as delivered or missing and a missing one keeps the analysis partial.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_agent_plan_criteria.py -k 'named or stated_interval'"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y05",
+   "priority": "P0",
+   "title": "Fix what live stage 1 finds",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-small-gaps.md",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+    "scripts/lint_baselines/refusal_actions.json"
+   ],
+   "goal": "Every product defect the live round shows is reproduced offline, fixed by a general rule and covered by a test.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_agent_plan_criteria.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y01": {
+   "status": "done",
+   "commits": [
+    "a558e242da425de2cc0b0674edb484cec1963cd1"
+   ],
+   "notes": "An exploration of a column recomputed from an earlier transform is still reported as having no verifier.",
+   "test_changes": []
+  },
+  "Y02": {
+   "status": "done",
+   "commits": [
+    "a558e242da425de2cc0b0674edb484cec1963cd1"
+   ],
+   "notes": "Checked in the real interface with a scripted conversation. The bar says Auto mode only; the tooltip names the steps that still ask.",
+   "test_changes": []
+  },
+  "Y03": {
+   "status": "done",
+   "commits": [
+    "a558e242da425de2cc0b0674edb484cec1963cd1"
+   ],
+   "notes": "Checked by tests.",
+   "test_changes": [
+    {
+     "path": "frontend/src/workbench/agent/recordedRefusals.test.ts",
+     "reason": "The zh-CN cases now expect English, as the user approved. Every refusal is still checked."
+    }
+   ]
+  },
+  "Y04": {
+   "status": "done",
+   "commits": [
+    "a558e242da425de2cc0b0674edb484cec1963cd1"
+   ],
+   "notes": "Only declared items are checked; wording is never guessed. Checked in the real interface with a scripted conversation.",
+   "test_changes": []
+  },
+  "Y05": {
+   "status": "done",
+   "commits": [
+    "9887352668ae9a03adf766d36bb78764115b50ff",
+    "a19c0f77db2a537a0266ec0e610d3dd256505aa7",
+    "21d3d62cd39965d8d030d2408c4970a4437693a6",
+    "48023d4074fdbd2f9c2b84e32a8dc9f630caed2f",
+    "064da107fdbba712ac3b51489591496c036bc313",
+    "53ddfefeff16df8b8078d67fd49df088194e0ffa"
+   ],
+   "notes": "Defects 6 to 11. Stage 1: the first pass passed all 8 questions on 48023d407 with 26 requests. The second pass stopped at A2 after 6 requests on defect 11, fixed in the last two commits and not yet checked with a live model. Stage 1 is not passed.",
+   "test_changes": []
+  }
+ }
+}

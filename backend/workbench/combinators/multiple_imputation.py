@@ -44,6 +44,7 @@ MAX_IMPUTATIONS = 100
 MI_VALIDATED: Mapping[tuple[str, str], tuple[str, ...]] = {
     ("ols", "nonrobust"): ("ols",),
     ("ols", "HC1"): ("ols_robust",),
+    ("ols", "HC3"): ("ols_hc3",),
     ("ols", "cluster"): ("ols_cluster",),
     ("logit", "nonrobust"): ("logit",),
 }
@@ -56,7 +57,7 @@ _MUST_AGREE = ("model_type", "param_names", "reference_distribution", "df_method
 #: Kernel covariance estimator -> the `covariance` value a run request uses for
 #: it. The offer is written in the request's words: "default" would be read as
 #: the product's OLS default, which is robust.
-_COVARIANCE_REQUEST_VALUES = {"nonrobust": "unadjusted", "HC1": "robust", "cluster": "clustered"}
+_COVARIANCE_REQUEST_VALUES = {"nonrobust": "unadjusted", "HC1": "robust", "HC3": "hc3", "cluster": "clustered"}
 
 
 def _covariance_words(covariance: str) -> str:

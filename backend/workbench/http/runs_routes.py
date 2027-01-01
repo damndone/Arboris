@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from ..egress import EgressPolicyError, authorize_export
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,6 +33,7 @@ from ..api_errors import (
 from ..services.family_evidence import bounded_model_family_evidence
 from ..services.research_history import post_estimation_page
 from ..services.operation_presentation import operation_title
+from ..services.calculation_outcome import public_calculation, result_calculation
 from ..native_research import native_result_operation, read_native_result_bytes
 from ..config import load_config
 from ..diagnostic_preview import build_diagnostic_summary_preview, read_diagnostic_summary
@@ -60,6 +61,7 @@ from ..report_contract import ReportContractError, validate_report_packet
 from ..report_quality import validate_report_response_quality
 from ..report_view_model import build_regression_table, coefficient_export_rows, regression_table_export_rows
 from ..figure_plans import ensure_figures
+from ..narrative.coefficients import presented_result
 from ..report_store import AiReportRecordRequest, list_ai_reports, save_ai_report
 from ..services.lmm_result_adapter import VersionedResultReadError
 from ..services.results_service import _model_results, _normalize_issue_stream, read_model_coefficient_view
@@ -67,6 +69,7 @@ from ..predictive_research.consumer_projection import (
     read_prediction_evidence_from_run_root,
 )
 from ..predictive_research.schema import PayloadContractError
+from ..services.server_run_artifacts import read_saved_run_inputs
 from ..services.run_deletion import RunDeletionConfirmationError, RunDeletionService
 from ..services.run_lifecycle import follow_run, observed_manifest, read_run_manifest
 from ..services.run_service import (
@@ -150,6 +153,7 @@ async def arma_garch_transform_preflight(
     file: UploadFile = File(...),
     sheet_name: str = Form(""),
     transpose: str = Form("false"),
+    labels: str = Form(""),
 ) -> TransformPreflight:
     """Profile all supported transforms on the same full analysis view as a run."""
 
@@ -159,6 +163,8 @@ async def arma_garch_transform_preflight(
     from ..contracts.model.arma_garch import ArmaGarchAnalysisContract
     from ..engine.packs.arma_garch.errors import ArmaGarchInputError
     from ..engine.packs.arma_garch.input import audit_time_value_input
+    from ..services.run_service import preview_upload_labels
+    from ..user_missing import apply_user_missing
     from ..engine.packs.arma_garch.transforms import build_transform_profiles
 
     _resolve_project_runs_dir(project_root)
@@ -175,7 +181,10 @@ async def arma_garch_transform_preflight(
                 config,
                 sheet_name or None,
                 transpose == "true",
+                literal_column=value_column,
             )
+            declared = preview_upload_labels(source_path, filename, labels)
+            frame, applied = apply_user_missing(frame, declared.get("user_missing_values", {}))
         contract = ArmaGarchAnalysisContract.from_dict(
             {
                 "dataset_ref": f"preflight:upload:{filename}",
@@ -188,7 +197,8 @@ async def arma_garch_transform_preflight(
                 "validation": {},
             }
         )
-        audited = audit_time_value_input(frame, contract)
+        count = applied["columns"].get(value_column, {}).get("converted", 0)
+        audited = audit_time_value_input(frame, contract, declared_count=count)
         blocking = next(
             (item for item in audited.diagnostics if item.severity == "blocking"),
             None,
@@ -221,6 +231,23 @@ async def arma_garch_transform_preflight(
         await file.close()
 
 
+async def _check_run_fields(request, endpoint):
+    from ..run_request import validate_submission
+
+    submitted = await request.form()
+    allowed = set(inspect.signature(endpoint).parameters) - {"request"}
+    unused = set(submitted) - allowed
+    if unused:
+        raise HTTPException(status_code=422, detail=f"Remove unknown run fields: {', '.join(sorted(unused))}.")
+    repeated = sorted(name for name in submitted if len(submitted.getlist(name)) > 1)
+    if repeated:
+        raise HTTPException(status_code=422, detail=f"Supply each field once: {', '.join(repeated)}.")
+    try:
+        validate_submission(submitted)
+    except RunRequestError as exc:
+        raise HTTPException(status_code=422, detail=exc.detail) from exc
+
+
 async def run_endpoint(**values: Any) -> RunSubmitted:
     """Submit a run. The form fields are ``run_request.RUN_REQUEST_FIELDS``
     (the signature below is built from them; `workbench run` uses the same
@@ -228,6 +255,7 @@ async def run_endpoint(**values: Any) -> RunSubmitted:
 
     project_root: str = values.pop("project_root")
     file: UploadFile = values.pop("file")
+    await _check_run_fields(values.pop("request"), run_endpoint)
     _resolve_project_runs_dir(project_root)  # 404 PROJECT_NOT_FOUND for bogus roots
     root = Path(project_root)
     config = load_config(root / "config.yml")
@@ -255,7 +283,7 @@ async def run_endpoint(**values: Any) -> RunSubmitted:
                 started_at=started_at, rerun_reason="initial",
             )
         except ModelOptionsError as exc:
-            raise HTTPException(status_code=422, detail=exc.code) from exc
+            raise HTTPException(status_code=422, detail=exc.public_detail) from exc
         except ValueError as exc:  # bad imputation / iv request — no run created yet
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         run_id_for_cleanup = result["run_id"]
@@ -282,6 +310,7 @@ def _run_endpoint_signature() -> inspect.Signature:
         default = Form(..., description=field.help) if field.required else Form(field.default, description=field.help)
         parameters.append(inspect.Parameter(field.name, keyword, default=default, annotation=field.annotation))
     parameters.append(inspect.Parameter("file", keyword, default=File(...), annotation=UploadFile))
+    parameters.append(inspect.Parameter("request", keyword, annotation=Request))
     return inspect.Signature(parameters, return_annotation=RunSubmitted)
 
 
@@ -291,6 +320,7 @@ router.post("/runs")(run_endpoint)
 
 @router.post("/runs/batch")
 async def batch_run_endpoint(
+    request: Request,
     project_root: str = Form(...),
     mode: str = Form("auto"),
     y_list: str = Form(...),
@@ -316,10 +346,13 @@ async def batch_run_endpoint(
     survey_df: str = Form(""),           # design (default) | design_minus_p
 ) -> BatchRunSubmitted:
     _resolve_project_runs_dir(project_root)  # 404 PROJECT_NOT_FOUND for bogus roots
-    if sheet_name or transpose == "true":
+    await _check_run_fields(request, batch_run_endpoint)
+    if mode == "import":
+        raise HTTPException(status_code=422, detail="Batch mode requires auto or explicit. Import the data separately.")
+    if sheet_name or transpose.strip().lower() in {"true", "1", "yes", "on"}:
         raise HTTPException(
             status_code=400,
-            detail="Batch runs currently support raw CSV/Excel orientation only.",
+            detail="Batch runs use raw CSV/Excel orientation. Clear sheet_name and transpose.",
         )
     root = Path(project_root)
     config = load_config(root / "config.yml")
@@ -394,7 +427,7 @@ def list_runs_endpoint(project_root: str) -> RunList:
             manifest = observed_manifest(entry)
         except WorkbenchAPIError:
             continue
-        summaries.append(_summarize_manifest(manifest, run_id=entry.name))
+        summaries.append(_summarize_manifest(manifest, run_id=entry.name, inputs=read_saved_run_inputs(entry)))
     return {"runs": summaries}
 
 
@@ -407,14 +440,32 @@ def _result_models(run_root, *, export_id=None):
         else:
             message = "The versioned model result cannot be read."
             details = {"artifact_path": exc.artifact_path} if exc.artifact_path is not None else {}
+        if exc.code == "PINNED_RUN_JSON_INVALID":
+            message = ("Invalid saved JSON. Check for non-finite statistics or duplicate fields. "
+                       "Keep the original and start a new analysis after verifying the predictors.")
         raise WorkbenchAPIError(422, exc.code, message, details=details) from exc
+
+
+def _browser_hypothesis(result: dict[str, Any]) -> dict[str, Any]:
+    def exact(value):
+        if type(value) is int and abs(value) >= 2**53:
+            return str(value)
+        if isinstance(value, dict):
+            return {key: exact(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [exact(item) for item in value]
+        return value
+
+    return {key: exact(value) if key in {"constraints", "terms", "constant"} else value
+            for key, value in result.items()}
 
 
 @router.get("/runs/{run_id}")
 def get_run_endpoint(run_id: str, project_root: str) -> RunDetail:
     run_root = _resolve_run_root(project_root, run_id)
     manifest = observed_manifest(run_root)
-    summary = _summarize_manifest(manifest, run_id=run_id)
+    inputs = read_saved_run_inputs(run_root)
+    summary = _summarize_manifest(manifest, run_id=run_id, inputs=inputs)
     errors = {"issues": _read_errors(run_root) or []}
     pending = manifest.get("status") in UNPUBLISHED_RUN_STATUSES
     model_results = [] if pending else _result_models(run_root)
@@ -463,7 +514,7 @@ def get_run_endpoint(run_id: str, project_root: str) -> RunDetail:
         "lineage": manifest.get("lineage", []),
         "artifact_counts": _artifact_counts(run_root),
         "errors": errors,
-        "model_results": model_results,
+        "model_results": [presented_result(model, inputs) for model in model_results],
         "diagnostic_summary_preview": preview,
         "table_1": diagnostic_summary.get("table_1", []),
         "statistical_evidence": diagnostic_summary.get("statistical_evidence"),
@@ -481,7 +532,8 @@ def get_run_endpoint(run_id: str, project_root: str) -> RunDetail:
         # post-estimation step answers a question, and this is what lets the
         # run surface show that answer instead of leaving it in an artifact.
         "post_estimation_results": [
-            {**item, "title": operation_title(item["operation_id"])}
+            {**item, "result": _browser_hypothesis(item["result"]), "title": operation_title(item["operation_id"]),
+             "calculation": public_calculation(result_calculation(item["result"]))}
             for item in post
         ],
         "post_estimation_results_total": total,

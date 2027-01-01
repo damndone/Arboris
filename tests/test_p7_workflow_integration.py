@@ -343,9 +343,6 @@ def test_every_registered_p7_operation_completes_through_compiled_workflow(tmp_p
     cases = _cases()
     operation_ids = set(p7_pack_registry.operation_ids())
     assert {key for key in cases if ":" not in key} == operation_ids
-    expected_fixture_failures = {
-        "glm.hurdle_negative_binomial": "GLM_NONCONVERGENCE",
-    }
     failures: list[str] = []
     for operation_id in sorted(operation_ids):
         frame, request = cases[operation_id]
@@ -377,14 +374,6 @@ def test_every_registered_p7_operation_completes_through_compiled_workflow(tmp_p
                 build_workflow_step_executor(project, draft),
             )
             step_state = state.steps[step_id]
-            expected_reason = expected_fixture_failures.get(operation_id)
-            if expected_reason is not None:
-                assert state.status == "failed", step_state.error
-                assert step_state.status == "failed"
-                assert expected_reason in (step_state.error or "")
-                assert not step_state.artifact_ids
-                assert collect_post_estimation_results(project, run_id) == []
-                continue
             assert state.status == "completed", step_state.error
             assert step_state.artifact_ids
             index = json.loads(
@@ -411,10 +400,41 @@ def test_every_registered_p7_operation_completes_through_compiled_workflow(tmp_p
     assert not failures, "P7 compiled workflow calls failed:\n" + "\n".join(failures)
 
 
+def test_an_operation_without_an_estimate_fails_its_step_and_leaves_no_result(tmp_path) -> None:
+    """Counts that vary less than a Poisson have no dispersion to estimate."""
+
+    counts = [0, 0, 2, 3, 2, 3, 3, 2, 0, 2, 3, 3, 2, 2, 0, 3, 2, 3, 2, 3]
+    frame = pd.DataFrame({"y": counts, "x": [float(index % 7) for index in range(len(counts))]})
+    _, request = _hurdle_negative_binomial_success_case()
+    project, run_id, artifact_id = _source_project(tmp_path, frame)
+    draft = compile_workflow(
+        workflow_id="wf-p7-no-estimate",
+        target={"run_id": run_id, "node_ref": "stage:source", "artifact_id": artifact_id},
+        preconditions=node_conditions(
+            "node-operation-context/v1", "sha256:p7-no-estimate", run_id, "single_candidate",
+        ),
+        steps=[
+            workflow_step("no_estimate", request["operation_id"], {
+                "input_mode": request["input_mode"],
+                "column_bindings": request["column_bindings"],
+                "options": request["options"],
+            })
+        ],
+        available_columns=list(frame.columns),
+    )
+
+    state = WorkflowExecutor(project).execute(draft, build_workflow_step_executor(project, draft))
+
+    assert state.status == state.steps["no_estimate"].status == "failed"
+    assert "GLM_NOT_OVERDISPERSED" in state.steps["no_estimate"].error
+    assert not state.steps["no_estimate"].artifact_ids
+    assert collect_post_estimation_results(project, run_id) == []
+
+
 def test_hurdle_negative_binomial_success_fixture_completes_generic_workflow(
     tmp_path,
 ) -> None:
-    """The Hurdle NB operation has a verified success path as well as its failure fixture."""
+    """The Hurdle NB operation completes and states how its standard errors were made."""
 
     from workbench.agent.p7_pack_registry import p7_pack_registry
 
@@ -452,9 +472,9 @@ def test_hurdle_negative_binomial_success_fixture_completes_generic_workflow(
     operation.validate_result(result)
     assert result["result"]["status"] == "completed"
     assert result["result"]["inference"]["positive_count"] == {
-        "standard_error_method": "bfgs_inverse_hessian_approximation",
-        "p_value_method": "normal_wald_approximation",
-        "p_value_status": "approximate",
+        "standard_error_method": "observed_information",
+        "p_value_method": "normal_wald",
+        "p_value_status": "asymptotic",
     }
 
 

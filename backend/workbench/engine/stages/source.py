@@ -23,8 +23,15 @@ class SourceStage:
         config = ctx.artifacts["_config"]
         sheet_name = ctx.artifacts["_sheet_name"]
         transpose = ctx.artifacts["_transpose"]
+        if sheet_name and ctx.artifacts.get("_submitted_settings"):
+            from ...tabular_io import MULTI_TABLE_SUFFIXES
+            if any(Path(path).suffix.lower() not in MULTI_TABLE_SUFFIXES for path in input_files):
+                raise ValueError("sheet_name requires an Excel workbook or SQLite database. Clear it for this file.")
 
         env.step("ingestion", "start", "Ingesting files...")
+        from ...contracts.model.result_versions import fit_policy
+        from ..packs.builtin_declarations import literal_input
+
         frames = ingest_files(
             [Path(path) for path in input_files],
             env.run_root,
@@ -32,6 +39,7 @@ class SourceStage:
             sheet_name,
             transpose,
             expected_upload_sha=ctx.artifacts.get("_upload_hash") or None,
+            **literal_input(ctx.requested_model_type, ctx.artifacts.get("_model_options"), fit_policy()),
         )
         env.step("ingestion", "complete", f"Ingested {len(frames)} file(s)")
 

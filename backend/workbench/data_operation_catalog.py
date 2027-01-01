@@ -14,6 +14,7 @@ metadata below was moved here from the Agent's workflow contracts unchanged.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import Any
 
 from .contracts.common import closed_object
@@ -340,52 +341,83 @@ _FILTER_WORDS = {
 }
 
 
-def _filter(item: Mapping[str, Any], labels: Labels) -> str:
+def _filter(item: Mapping[str, Any], labels: Labels, zh: bool) -> str:
     column, op = _name(item["column"], labels), item["op"]
     value = item.get("value")
     if op in _FILTER_WORDS:
         return f"{column} {_FILTER_WORDS[op]} {_value(value)}"
     if op == "between":
+        if zh:
+            return f"{column} 介于 {_value(value[0])} 和 {_value(value[1])} 之间"
         return f"{column} is between {_value(value[0])} and {_value(value[1])}"
     if op in {"in", "not_in"}:
         values = ", ".join(_value(item) for item in value)
+        if zh:
+            return f"{column} {'不在' if op == 'not_in' else '在'}以下值中（{values}）"
         return f"{column} is {'not ' if op == 'not_in' else ''}one of {values}"
+    if zh:
+        return f"{column} {'非缺失' if op == 'not_missing' else '缺失'}"
     return f"{column} is {'not ' if op == 'not_missing' else ''}missing"
 
 
-def _describe_subset(spec: Mapping[str, Any], labels: Labels) -> str:
-    conditions = [_filter(item, labels) for item in spec.get("filters") or ()]
+def _describe_subset(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
+    conditions = [_filter(item, labels, zh) for item in spec.get("filters") or ()]
     conditions += [f"{_name(column, labels)} = {_value(value)}" for column, value in (spec.get("equals") or {}).items()]
-    parts = [f"Keep rows where {' and '.join(conditions)}" if conditions else "Keep all rows"]
-    if spec.get("row_indices") is not None:
-        parts = [f"Keep rows {', '.join(str(index) for index in spec['row_indices'][:10])}"]
-    elif spec.get("row_index_range") or spec.get("row_range"):
-        span = spec.get("row_index_range") or spec.get("row_range")
-        parts = [f"Keep rows {span.get('start', 0)} to {span.get('stop', 'end')}"]
+    parts = []
+    if conditions:
+        parts.append(f"保留满足 {' 且 '.join(conditions)} 的行" if zh else f"Keep rows where {' and '.join(conditions)}")
+    span = spec.get("row_index_range") or spec.get("row_range")
+    if span is not None:
+        start, stop = (span["start"], span["stop"]) if isinstance(span, Mapping) else span
+        parts.append(("保留行号范围 " if zh else "Keep row indices ") + f"[{start}, {stop})")
+    for field, verb in (("row_indices", "保留行号" if zh else "Keep row indices"),
+                        ("exclude_row_indices", "排除行号" if zh else "Exclude row indices")):
+        indices = spec.get(field)
+        if indices is not None:
+            shown = ", ".join(map(str, indices[:10]))
+            if len(indices) > 10:
+                shown += f"…（共 {len(indices)} 行）" if zh else f"… ({len(indices)} total)"
+            parts.append(f"{verb} {shown}")
+    if not parts:
+        parts.append("保留全部行" if zh else "Keep all rows")
     if spec.get("columns"):
-        parts.append(f"columns {_names(spec['columns'], labels)}")
-    return "; ".join(parts)
+        parts.append(("保留列 " if zh else "columns ") + _names(spec["columns"], labels))
+    return ("，" if zh else "; ").join(parts)
 
 
-def _describe_merge(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_merge(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
     text = (
         f"Merge with {spec.get('secondary_node_id')} of run {spec.get('secondary_run_id')} "
         f"on {_names(spec.get('keys') or (), labels)} ({spec.get('how', 'left')} join)"
     )
+    if zh:
+        text = (f"按 {_names(spec.get('keys') or (), labels)} 与运行 {spec.get('secondary_run_id')} 的节点 "
+                f"{spec.get('secondary_node_id')} 合并（{spec.get('how', 'left')}）")
     if spec.get("indicator") is not None:
-        text += f", marking each row's source in {'_merge' if spec['indicator'] is True else spec['indicator']}"
+        text += ("，来源标记列 " if zh else ", marking each row's source in ") + str(
+            "_merge" if spec["indicator"] is True else spec["indicator"])
     return text
 
 
-def _describe_append(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_append(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
     policy = spec.get("schema_policy", "exact")
+    if zh:
+        return (f"追加运行 {spec.get('secondary_run_id')} 的节点 {spec.get('secondary_node_id')} 中的行"
+                + ("（列必须完全一致）" if policy == "exact" else "（列取并集，缺少的列填为缺失值）"))
     return (
         f"Append the rows of {spec.get('secondary_node_id')} of run {spec.get('secondary_run_id')} "
         + ("(columns must match exactly)" if policy == "exact" else "(union of columns; absent ones are missing)")
     )
 
 
-def _describe_reshape(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_reshape(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
+    if zh:
+        if spec.get("direction") == "wide_to_long":
+            return (f"宽表转长表，按 {_names(spec.get('id_columns') or (), labels)} 将 "
+                    f"{_names(spec.get('value_columns') or (), labels)} 堆叠为 "
+                    f"{spec.get('var_name', 'variable')} 和 {spec.get('value_name', 'value')}")
+        return (f"长表转宽表，按 {_names(spec.get('index') or (), labels)} 分行，"
+                f"按 {_name(spec.get('columns'), labels)} 分列，填入 {_name(spec.get('values'), labels)}")
     if spec.get("direction") == "wide_to_long":
         return (
             f"Reshape wide to long: stack {_names(spec.get('value_columns') or (), labels)} into "
@@ -398,32 +430,42 @@ def _describe_reshape(spec: Mapping[str, Any], labels: Labels) -> str:
     )
 
 
-def _describe_dedupe(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_dedupe(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
+    if zh:
+        keep = {"first": "第一条", "last": "最后一条"}.get(spec.get("keep"), spec.get("keep"))
+        return f"按 {_names(spec.get('columns') or (), labels)} 去重，保留{keep}"
     return f"Drop rows that repeat {_names(spec.get('columns') or (), labels)}, keeping the {spec.get('keep')} one"
 
 
-def _describe_rename(spec: Mapping[str, Any], labels: Labels) -> str:
-    return "Rename " + ", ".join(f"{_name(old, labels)} → {new}" for old, new in (spec.get("mapping") or {}).items())
+def _describe_rename(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
+    return ("重命名 " if zh else "Rename ") + ", ".join(f"{_name(old, labels)} → {new}" for old, new in (spec.get("mapping") or {}).items())
 
 
-def _describe_aggregate(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_aggregate(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
     parts = [
-        f"{item['func']}({_name(item['column'], labels)}) as {item['output']}"
+        f"{item['func']}({_name(item['column'], labels)})" + (" → " if zh else " as ") + str(item['output'])
         for item in spec.get("aggregations") or ()
     ]
+    if zh:
+        return f"按 {_names(spec.get('group_by') or (), labels)} 分组汇总，" + "，".join(parts)
     return f"One row per {_names(spec.get('group_by') or (), labels)} with " + ", ".join(parts)
 
 
-def _describe_fill_missing(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_fill_missing(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
     parts = []
     for item in spec.get("strategies") or ():
         column, strategy = _name(item["column"], labels), item["strategy"]
-        if strategy == "drop_rows":
+        if zh:
+            value = _value(item.get("value")) if strategy == "constant" else strategy
+            parts.append(f"删除 {column} 缺失的行" if strategy == "drop_rows" else f"用 {value} 填补 {column}")
+        elif strategy == "drop_rows":
             parts.append(f"drop rows missing {column}")
         elif strategy == "constant":
             parts.append(f"fill {column} with {_value(item.get('value'))}")
         else:
             parts.append(f"fill {column} with its {strategy}")
+    if zh:
+        return (f"按 {_names(spec['group_by'], labels)} 分组，" if spec.get("group_by") else "") + "，".join(parts)
     grouping = f" within each {_names(spec['group_by'], labels)} group" if spec.get("group_by") else ""
     return "Missing values: " + "; ".join(parts) + grouping
 
@@ -431,36 +473,50 @@ def _describe_fill_missing(spec: Mapping[str, Any], labels: Labels) -> str:
 _FREQUENCY_WORDS = {"D": "daily", "W": "weekly", "M": "monthly", "Q": "quarterly", "Y": "yearly"}
 
 
-def _describe_tsset(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_tsset(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
     text = f"Declare {_FREQUENCY_WORDS.get(spec.get('frequency'), spec.get('frequency'))} time series on {_name(spec.get('time_column'), labels)}"
+    if zh:
+        text = f"以 {_name(spec.get('time_column'), labels)} 声明时间序列，频率 {spec.get('frequency')}"
     if spec.get("panel_id_column"):
-        text += f", panels by {_name(spec['panel_id_column'], labels)}"
+        text += ("，面板个体 " if zh else ", panels by ") + _name(spec["panel_id_column"], labels)
     return text
 
 
 
-def _describe_row_index(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_row_index(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
+    if zh:
+        return f"按当前顺序从 {spec.get('start', 1)} 起编号，保存为 {spec.get('output')}"
     return f"Add {spec.get('output')}: each row's position in the current order, from {spec.get('start', 1)}"
 
 
-def _describe_lag(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_lag(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
     lags = ", ".join(str(lag) for lag in spec.get("lags") or ())
     difference = spec.get("difference", 0)
+    if zh:
+        base = f"{difference} 期差分的" if difference else ""
+        return f"添加 {_names(spec.get('columns') or (), labels)} 的{base}滞后项（{lags}）"
     base = f"{difference}-period differences of " if difference else ""
     return f"Add lag{'s' if len(spec.get('lags') or ()) > 1 else ''} {lags} of {base}{_names(spec.get('columns') or (), labels)}"
 
 
-def _rule_source(value: Any) -> str:
+def _rule_source(value: Any, zh: bool) -> str:
     if isinstance(value, Mapping):
         return f"{_value(value['low'])}–{_value(value['high'])}"
+    if zh and value in {"missing", "else"}:
+        return "缺失" if value == "missing" else "其他"
     return str(value) if value in {"missing", "else"} else _value(value)
 
 
-def _describe_recode(spec: Mapping[str, Any], labels: Labels) -> str:
+def _describe_recode(spec: Mapping[str, Any], labels: Labels, zh: bool = False) -> str:
+    from .data_v2.rows import recode_label
+
+    missing = "缺失" if zh else "missing"
     rules = ", ".join(
-        f"{_rule_source(rule['from'])} → {'missing' if rule['to'] is None else _value(rule['to'])}"
+        f"{_rule_source(rule['from'], zh)} → {missing if rule['to'] is None else _value(recode_label(rule['to']))}"
         for rule in spec.get("rules") or ()
     )
+    if zh:
+        return f"将 {_name(spec.get('column'), labels)} 重新编码为 {spec.get('output')}（{rules}）"
     return f"Recode {_name(spec.get('column'), labels)} into new variable {spec.get('output')}: {rules}"
 
 
@@ -548,8 +604,12 @@ def _validate_subset(spec: Mapping[str, Any]) -> None:
             value = item.get("value")
             if not isinstance(value, list) or len(value) != 2:
                 raise ValueError(f"filters[{index}] between requires two bounds")
+            from .data_operations.common import decimal_literal
+
+            numeric = [decimal_literal(bound) for bound in value]
+            low, high = value if None in numeric else numeric
             try:
-                if value[0] > value[1]:
+                if low > high:
                     raise ValueError(f"filters[{index}] lower bound exceeds upper bound")
             except TypeError as exc:
                 raise ValueError(f"filters[{index}] bounds are not comparable") from exc
@@ -725,12 +785,23 @@ def _frame(**columns: Any):
     return create
 
 
-def _executor(name: str):
+def _executor(name: str, *, checked_integers: bool | None = None):
     """Resolve calculation code only when this declaration is executed."""
     def execute(*args, **kwargs):
         from . import data_operations
-        return getattr(data_operations, name)(*args, **kwargs)
+        run = getattr(data_operations, name)
+        if checked_integers is None:
+            return run(*args, **kwargs)
+        from .column_types import integer_promotion
+
+        with integer_promotion(checked_integers):
+            return run(*args, **kwargs)
     return execute
+
+
+def _promoting(name: str):
+    return dict(execute=_executor(name, checked_integers=True), operation_version="v2",
+                previous_versions={"v1": _executor(name, checked_integers=False)})
 
 
 
@@ -758,7 +829,7 @@ _declare(
     output_columns=_merge_outputs,
     validate=_validate_merge,
     check_input=_source_check("merge"),
-    execute=_executor("_execute_merge"),
+    **_promoting("_execute_merge"),
     describe=_describe_merge,
     secondary_input=True,
     binding_fields=tuple(_SECONDARY),
@@ -772,7 +843,7 @@ _declare(
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_append,
     check_input=_source_check("append"),
-    execute=_executor("_execute_append"),
+    **_promoting("_execute_append"),
     describe=_describe_append,
     secondary_input=True,
     binding_fields=tuple(_SECONDARY),
@@ -786,7 +857,7 @@ _declare(
     output_columns=_reshape_outputs,
     validate=_validate_reshape,
     check_input=_source_check("reshape"),
-    execute=_executor("_execute_reshape"),
+    **_promoting("_execute_reshape"),
     describe=_describe_reshape,
     example={"direction": "wide_to_long", "id_columns": ["id"], "value_columns": ["y2020", "y2021"],
              "var_name": "year", "value_name": "income"},
@@ -798,6 +869,9 @@ _declare(
     output_columns=lambda spec, visible: set(visible) if spec.get("columns") is None else _strs(spec.get("columns")),
     validate=_validate_subset,
     execute=_executor("_execute_subset"),
+    selects_input_rows=True,
+    operation_version="v2",
+    previous_versions={"v1": partial(_executor("_execute_subset"), exact=False)},
     describe=_describe_subset,
     example={"columns": ["id", "age"], "filters": [{"column": "age", "op": "between", "value": [25, 55]}]},
     example_frame=_frame(id=[1, 2, 3], age=[20.0, 30.0, 60.0], x=[1.0, 2.0, 3.0]),
@@ -843,7 +917,10 @@ _declare(
     output_columns=lambda spec, visible: set(visible),
     validate=_validate_fill_missing,
     impact=_impact("fill_missing"),
-    execute=_executor("_execute_fill_missing"),
+    execute=_executor("_execute_fill_missing", checked_integers=True),
+    operation_version="v3",
+    previous_versions={version: partial(_executor("_execute_fill_missing", checked_integers=checked), exact=False)
+                       for version, checked in (("v1", False), ("v2", True))},
     describe=_describe_fill_missing,
     example={"strategies": [{"column": "hours", "strategy": "median"}]},
     example_frame=_frame(id=[1, 2, 3], hours=[40.0, None, 38.0]),
@@ -865,7 +942,7 @@ _declare(
     output_columns=lambda spec, visible: {*visible, *(f"{column}_lag{lag}" for column in spec.get("columns", []) for lag in spec.get("lags", []))},
     validate=_validate_lag,
     check_input=_source_check("lag"),
-    execute=_executor("_execute_lag"),
+    **_promoting("_execute_lag"),
     describe=_describe_lag,
     example={"columns": ["gdp"], "lags": [1]},
     example_frame=_frame(year=[2020, 2021, 2022], gdp=[1.0, 1.1, 1.2]),
@@ -884,7 +961,9 @@ _declare(
 
 
 def _declare_recode() -> None:
-    code = {"anyOf": [{"type": "number"}, {"type": "string", "minLength": 1}, {"type": "null"}]}
+    whole = {"type": "object", "additionalProperties": False, "required": ["integer"],
+             "properties": {"integer": {"type": "string", "pattern": "^-?(0|[1-9][0-9]{0,19})$"}}}
+    code = {"anyOf": [{"type": "number"}, {"type": "string", "minLength": 1}, whole, {"type": "null"}]}
     _declare(
         "recode",
         _contract(
@@ -935,6 +1014,9 @@ def _declare_recode() -> None:
         validate=lambda spec: _executor("_recode_static_check")(spec) and None,
         impact=_impact("recode"),
         execute=_executor("_recode_into_new_column"),
+        records_column_types=True,
+        operation_version="v2",
+        previous_versions={"v1": partial(_executor("_recode_into_new_column", checked_integers=False), version=1)},
         describe=_describe_recode,
         example={
             "column": "age",

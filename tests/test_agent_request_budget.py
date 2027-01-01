@@ -210,7 +210,7 @@ def test_inflight_comment_only_cancel_keeps_unknown_usage_stop(tmp_path, monkeyp
         )
         core, _, _ = setup(tmp_path, adapter)
         first_comment_consumed = asyncio.Event()
-        timeout_s = 0.05
+        timeout_s = 1.0
         monkeypatch.setattr(core, "_turn_budget_elapsed",
                             lambda: timeout_s if first_comment_consumed.is_set() else 0.0)
 

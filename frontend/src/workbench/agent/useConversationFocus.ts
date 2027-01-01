@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ForestViewModel } from "../../lineage/api/graphViewTypes";
-import { ownerRunOf, resolveFocus, type FocusRef } from "./focus";
+import { ownerRunOf } from "../../lineage/runRail/runFormat";
+import { resolveFocus, type FocusRef } from "./focus";
 
 type Selection = { projectRoot: string; runId: string; selectedKey: string | null };
 type Binding = Selection & { view: string; focus: FocusRef | null; retained?: boolean };
@@ -43,11 +44,11 @@ export function useConversationFocus({
     }
     for (const node of forest.nodes) {
       if (!node.runs?.length || !node.nodeKey || node.isDraft) continue;
-      const owner = ownerRunOf(node, forest, runId);
+      const owner = ownerRunOf(node.runs, forest.heads, runId);
       if (!owner) continue;
-      const prefix = owner === runId ? "" : "Run " + owner.slice(-8) + " · ";
-      entries.push({ key: "node:" + node.nodeKey, label: prefix + node.title,
-        focus: { kind: "node", id: node.nodeKey, runId: owner } });
+      const step: FocusRef = { kind: "node", id: node.nodeKey, runId: owner };
+      entries.push({ key: "node:" + node.nodeKey,
+        label: resolveFocus(step, { projectRoot, activeRunId: runId, forest }).label, focus: step });
     }
     return entries;
   }, [forest, projectRoot, runId, declared]);

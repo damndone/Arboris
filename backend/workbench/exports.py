@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import base64
 import io
+from sys import float_info
 import textwrap
 import json
 from datetime import datetime
@@ -277,6 +278,8 @@ def _pdf_text(value: object, length: int) -> str:
 def _number(value: Any) -> str:
     # A one-row column has no standard deviation; the PDF said so by failing the whole step (QRData 403,
     # 3724e8b2 round: "unsupported format string passed to NoneType.__format__").
+    if isinstance(value, str) or type(value) is int and abs(value) >= 2**52:
+        return str(value)
     return "n/a" if value is None else f"{value:.4f}"
 
 
@@ -330,6 +333,8 @@ def _value_labels_text(value_labels: object) -> str:
 
 def _excel_value(value: Any) -> Any:
     """Convert structured metadata into a lossless, Excel-safe scalar."""
+    if type(value) is float and 0 < abs(value) < float_info.min:
+        return str(value)
     if isinstance(value, (Mapping, list, tuple)):
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return value
@@ -384,9 +389,12 @@ def _draw_regression_table(pdf, table, y):
         line("  |  ".join(details), bold=True)
         versions = [f"{title} {model[k]}" for k, title in (
             ("requested_engine_version", "Requested"), ("numerical_engine_version", "Engine"),
-            ("inference_policy_version", "Policy")) if model.get(k)]
+            ("inference_policy_version", "Policy"), ("method_version", "Method version"),
+            ("always_treated_excluded", "Always-treated units excluded")) if model.get(k) is not None]
         if versions:
             line("  |  ".join(versions), size=9, muted=True)
+        if model.get("method_notice"):
+            line(model["method_notice"], size=9, muted=True)
         if model.get("engine_fallback_reason"):
             line(model["engine_fallback_reason"], size=9, muted=True)
         if ":" in str(model.get("id")):

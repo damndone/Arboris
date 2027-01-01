@@ -1,4 +1,4 @@
-"""Preview a CSV or Excel upload with the reader the run imports it with.
+"""Preview a CSV, Excel, Parquet or SQLite upload with the reader the run imports it with.
 
 The browser once parsed these itself with a spreadsheet library that had known
 vulnerabilities, on its main thread, and typed and transposed them differently
@@ -13,8 +13,10 @@ import multiprocessing
 from pathlib import Path
 from typing import Any
 
+from .tabular_io import TYPED_SUFFIXES, WORKBOOK_SUFFIXES, read_table, refuse_transpose, table_names, upload_row_count
+
 PREVIEW_TIMEOUT_S = 60.0
-TABULAR_SUFFIXES = frozenset({".csv", ".xlsx", ".xls"})
+TABULAR_SUFFIXES = frozenset({".csv", *WORKBOOK_SUFFIXES, *TYPED_SUFFIXES})
 
 
 class PreviewTimeout(Exception):
@@ -41,6 +43,28 @@ def json_rows(frame) -> list[dict[str, Any]]:
             for record in frame.astype(object).where(frame.notna(), None).to_dict(orient="records")]
 
 
+def preview_columns(frame, missing=None):
+    """Summarize the same typed preview rows without replacing codes in the raw table."""
+    from .cleaning import read_column
+    from .metadata import named_as_time
+    from .profiling import numeric_summary
+    from .user_missing import code_mask
+
+    types, summaries = {}, {}
+    for position, key in enumerate(frame.columns):
+        name = str(key)
+        raw = frame.iloc[:, position]
+        column = read_column(raw, named_as_date=named_as_time(name))
+        types[name] = column.kind
+        codes = (missing or {}).get(name)
+        sample = column.values[~code_mask(raw, codes)] if codes else column.values
+        observed = sample.dropna()
+        stats = numeric_summary(observed) if column.kind == "number" and len(observed) else {}
+        summaries[name] = {"obs": len(observed), "unique": int(observed.nunique()),
+                           "mean": stats.get("mean"), "std": stats.get("std")}
+    return {"column_types": types, "sample_summary": summaries}
+
+
 def preview_table(path: str, *, sheet_name: str | None, transpose: bool, row_limit: int,
                   max_rows: int, max_sheets: int) -> dict[str, Any]:
     import pandas as pd
@@ -49,14 +73,12 @@ def preview_table(path: str, *, sheet_name: str | None, transpose: bool, row_lim
 
     source = Path(path)
     suffix = source.suffix.lower()
-    sheet_names: list[str] = []
-    if suffix in {".xlsx", ".xls"}:
-        if suffix == ".xlsx":
-            check_spreadsheet_archive(source)
-        with pd.ExcelFile(source) as excel:
-            sheet_names = [str(name) for name in excel.sheet_names]
+    if suffix == ".xlsx":
+        check_spreadsheet_archive(source)
+    sheet_names = table_names(source)
     selected = (sheet_name or sheet_names[0]) if sheet_names else None
     if transpose:
+        refuse_transpose(suffix)
         # The import transposes the whole table; so does its preview.
         frame, truncated = read_frame_bounded(source, max_rows=max_rows, max_excel_sheets=max_sheets,
                                               sheet_name=selected)
@@ -69,11 +91,11 @@ def preview_table(path: str, *, sheet_name: str | None, transpose: bool, row_lim
         frame, truncated = read_frame_bounded(source, max_rows=row_limit, max_excel_sheets=max_sheets,
                                               sheet_name=selected)
         total_rows = len(frame)
-        if truncated:
-            counted = (pd.read_csv(source, usecols=[0]) if suffix == ".csv"
-                       else pd.read_excel(source, sheet_name=selected, usecols=[0]))
-            total_rows = len(counted)
-    return {"columns": [str(column) for column in frame.columns], "rows": json_rows(frame),
+        if truncated and suffix in TYPED_SUFFIXES:
+            total_rows = upload_row_count(source, sheet_name=selected)
+        elif truncated:
+            total_rows = len(read_table(source, suffix=suffix, sheet_name=selected, usecols=[0]))
+    return {"columns": [str(column) for column in frame.columns], **preview_columns(frame), "rows": json_rows(frame),
             "total_rows": int(total_rows), "sheet_names": sheet_names, "selected_sheet": selected}
 
 

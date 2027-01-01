@@ -13,6 +13,10 @@ from typing import Any
 
 import numpy as np
 
+from ..checks.fit_checks import clearly_independent, comparable_design
+from ..contracts.model.result_versions import fit_policy
+from .fit_support import rescaled_design
+
 #: A column whose part not explained by the columns before it is below this
 #: share of its length adds nothing to them.
 _DEPENDENT_SHARE = 1e-9
@@ -22,14 +26,27 @@ def dependent_columns(model: Any) -> list[int] | None:
     """Design columns that are exact combinations of the columns before them.
 
     Read left to right like Stata: of x and 2x, 2x is the one that adds nothing.
-    Empty for a full-rank design, which reads only the rank statsmodels already
-    computed. None when the rank deficit cannot be pinned to particular columns.
+    Empty for a full-rank design. None when the rank deficit cannot be pinned
+    to particular columns.
     """
-    exog = np.asarray(model.wexog, dtype=float)
+    exog = rescaled_design(model)
     columns = exog.shape[1]
     if model.rank is None:
         model.df_model  # statsmodels computes the rank on first read
     deficit = columns - int(model.rank)
+    if fit_policy() >= 5:
+        if not deficit and clearly_independent(exog):
+            return []
+        exog = comparable_design(np.asarray(model.exog, dtype=float), False)
+        constants = np.flatnonzero((np.ptp(exog, axis=0) == 0) & (exog[0] != 0))
+        exog[:, constants[1:]] = 0
+        sizes = np.linalg.svd(exog, compute_uv=False)
+        floor = sizes[0] * np.finfo(float).eps
+        deficit = columns - int(np.count_nonzero(sizes > max(exog.shape) * floor))
+        if np.count_nonzero(sizes > columns * floor) > columns - deficit:
+            return None
+        if not deficit and model.rank < columns:
+            return None
     if deficit <= 0:
         return []
     norms = np.linalg.norm(exog, axis=0)
@@ -66,7 +83,7 @@ def unidentified_columns(model: Any) -> list[int]:
     other terms determine, every level in the set is unidentified, not only
     the one Stata would omit.
     """
-    exog = np.asarray(model.wexog, dtype=float)
+    exog = rescaled_design(model)
     if model.rank is None:
         model.df_model  # statsmodels computes the rank on first read
     deficit = exog.shape[1] - int(model.rank)

@@ -170,7 +170,7 @@ class WorkbenchContextProvider(Protocol):
 _FOREST_NODE_KEY = re.compile(r"[0-9a-f]{64}::(?P<node>.+)")
 
 
-def _run_local_node_id(node_id: str) -> str:
+def run_local_node_id(node_id: str) -> str:
     """``stage:raw`` from either ``stage:raw`` or the forest key
     ``<node_hash>::stage:raw`` the Main Agent sees in its project context.
     The run is named separately, so the hash adds nothing here."""

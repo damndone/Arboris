@@ -3,7 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .contracts.model.presentation import comparison_probability, reported_label, sample_counts
 from .formula_terms import categorical_level
+from .narrative.coefficients import coefficient_readings, significance_label
 
 
 def build_diagnostic_summary(
@@ -44,6 +46,7 @@ def build_diagnostic_summary(
     if not isinstance(coefficients, Mapping):
         coefficients = {}
 
+    readings = coefficient_readings(primary_result)
     coeff_rows: list[dict] = []
     treatment_roles = _get_confirmed_roles(variable_roles, "treatment")
     proxy_vars = _get_candidate_roles(variable_roles, "proxy")
@@ -56,7 +59,7 @@ def build_diagnostic_summary(
         if est is None:
             continue
         std_err = coef.get("std_error")
-        p_label = _significance_label(p)
+        p_label = significance_label(comparison_probability(coef))
         interpretation_guide = "standard"
         template_key = "coef_continuous_association"
         linked_issues: list[str] = []
@@ -77,17 +80,23 @@ def build_diagnostic_summary(
                 interpretation_guide = "treatment_direct"
                 template_key = "coef_binary_association"
 
+        numbers = ({field: coef[field] for field in ("estimate", "std_error", "p_value", "p_value_display", "log_p_value",
+                                                        "ci_lower", "ci_upper") if field in coef}
+                   if term in readings or primary_result.get("fit_policy_version",1) >= 6 else {
+                       "estimate": round(float(est), 4),
+                       "std_error": round(float(std_err), 4) if std_err is not None else None,
+                       "p_value": round(float(p), 4) if p is not None else None,
+                   })
         coeff_rows.append({
             "variable": term,
             "display_name": term_base,
             "level": cat_level or "",
-            "estimate": round(float(est), 4),
-            "std_error": round(float(std_err), 4) if std_err is not None else None,
-            "p_value": round(float(p), 4) if p is not None else None,
+            **numbers,
             "significance_label": p_label,
             "interpretation_guide": interpretation_guide,
             "linked_issues": linked_issues,
-            "template_key": template_key,
+            "template_key": "" if term in readings else template_key,
+            **readings.get(term, {}),
         })
 
     encoded_cat = [
@@ -113,8 +122,9 @@ def build_diagnostic_summary(
     if has_categorical:
         required_mentions.append("categorical auto-encoding")
 
+    primary_label = reported_label(primary_result) or _model_label(primary_type)
     narrative_contract = {
-        "summary": f"{_model_label(primary_type)} with {'categorical auto-encoding and ' if has_categorical else ''}{'treatment-proxy correlation detected.' if has_treatment_proxy else 'no major diagnostic concerns.'}",
+        "summary": f"{primary_label} with {'categorical auto-encoding and ' if has_categorical else ''}{'treatment-proxy correlation detected.' if has_treatment_proxy else 'no major diagnostic concerns.'}",
         "constraints": {
             "causal_language_allowed": False,
             "allowed_effect_language": "association_only",
@@ -143,6 +153,8 @@ def build_diagnostic_summary(
         val = primary_result.get(key)
         if val is not None:
             metrics[key] = val
+    from .econometrics.criteria import criteria_summary
+
     primary_keys = _primary_metric_keys(y_type, metrics)
 
     return {
@@ -159,10 +171,10 @@ def build_diagnostic_summary(
         },
         "model_identity": {
             "model_family": primary_type,
-            "model_label": _model_label(primary_type),
+            "model_label": primary_label,
             "y_variable": normalized_y,
             "x_variables": normalized_x,
-            "n_observations": profile.get("row_count", 0),
+            **(sample_counts(primary_result) or {"n_observations": profile.get("row_count", 0)}),
             "n_predictors_original": n_original,
             "n_predictors_after_encoding": n_after,
             "dataset_kind": routing.get("kind", "unknown"),
@@ -195,6 +207,7 @@ def build_diagnostic_summary(
             ),
         },
         "model_quality": {
+            **criteria_summary(primary_result),
             "metrics": metrics,
             "primary_metric_keys": primary_keys,
             "metric_notes": [],
@@ -262,18 +275,6 @@ def _model_label(primary_type: str) -> str:
         "poisson_rate": "Poisson rate model",
     }
     return labels.get(primary_type, primary_type)
-
-
-def _significance_label(p: float | None) -> str:
-    if p is None:
-        return "not reported"
-    if p < 0.01:
-        return "significant at the 1% level"
-    if p < 0.05:
-        return "significant at the 5% level"
-    if p < 0.10:
-        return "marginally significant"
-    return "not statistically significant at conventional levels"
 
 
 def _get_confirmed_roles(roles: dict, role_name: str) -> set[str]:

@@ -1,10 +1,4 @@
-"""OpenAI-compatible Chat Completions client (httpx, zero vendor SDKs).
-
-Every supported vendor (DeepSeek, Zhipu GLM, Moonshot, Qwen, OpenAI; Anthropic
-via its compatibility endpoint) speaks this wire shape, so this is the single
-adapter. Error detail is sanitized: upstream response bodies never appear in
-anything raised from here.
-"""
+"""HTTP transport and guarded requests for configured language model providers."""
 from __future__ import annotations
 
 import asyncio
@@ -21,9 +15,10 @@ import httpx
 
 from ..canonical import load_request_json
 from ..egress import EgressPolicyError, guard_outgoing_messages
-from .gemini import GeminiToolContinuation, collect_signature
+from . import anthropic
+from .gemini import ScopedToolContinuation, collect_signature
 from .config import LLMConfig
-from .provider_store import REASONING_EFFORTS, default_efforts, takes_reasoning_effort
+from .provider_store import REASONING_EFFORTS, default_efforts, default_named_choice, takes_reasoning_effort
 
 # Test seam: monkeypatch to inject httpx.MockTransport-backed clients.
 _client_factory: Callable[[LLMConfig], httpx.Client] = lambda config: httpx.Client(
@@ -134,6 +129,15 @@ class LLMUpstreamError(Exception):
         self.context_overflow = context_overflow
 
     @property
+    def model_error_details(self) -> dict[str, Any]:
+        reason = {404: "model_unavailable", 410: "model_retired"}.get(self.upstream_status)
+        return {"upstream_status": self.upstream_status, **({"reason": reason} if reason else {})}
+
+    @property
+    def read_timeout(self) -> bool:
+        return isinstance(self.__cause__, (httpx.ReadTimeout, TimeoutError))
+
+    @property
     def transport_failure(self) -> bool:
         return isinstance(self.__cause__, (httpx.TransportError, TimeoutError))
 
@@ -199,6 +203,11 @@ def is_nvidia_ultra(config: LLMConfig) -> bool:
             and config.model == "nvidia/nemotron-3-ultra-550b-a55b")
 
 
+def accepts_named_choice(config: LLMConfig) -> bool:
+    return (config.supports_named_tool_choice is not False
+            and default_named_choice(config.model))
+
+
 def provider_stream_wait_s(config: LLMConfig, *, default_s: float) -> float:
     """Honor NVIDIA's configured queue wait at both streaming boundaries."""
     if urlparse(config.base_url).hostname == "integrate.api.nvidia.com":
@@ -226,6 +235,16 @@ def reported_capabilities(raw_model: Mapping[str, Any]) -> dict[str, Any]:
     provider does not report is left out, so nothing is guessed."""
 
     found: dict[str, Any] = {}
+    name = raw_model.get("display_name") or raw_model.get("name")
+    if isinstance(name, str) and name.strip():
+        found["display_name"] = name.strip()
+    capabilities = raw_model.get("capabilities")
+    capabilities = capabilities if isinstance(capabilities, Mapping) else {}
+    for source, target in (("image_input", "supports_vision"), ("named_tool_choice", "supports_named_tool_choice")):
+        value = capabilities.get(source)
+        flag = value.get("supported") if isinstance(value, Mapping) else raw_model.get(target)
+        if type(flag) is bool:
+            found[target] = flag
     window = next((_positive_int(raw_model.get(key)) for key in ("context_length", "context_window", "max_input_tokens")
                    if _positive_int(raw_model.get(key))), None)
     if window:
@@ -234,14 +253,41 @@ def reported_capabilities(raw_model: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(levels, list):
         supported = raw_model.get("supported_reasoning_levels")
         levels = [item.get("effort") for item in supported if isinstance(item, Mapping)] if isinstance(supported, list) else None
+    effort = capabilities.get("effort")
+    if not isinstance(levels, list) and isinstance(effort, Mapping):
+        levels = [k for k, v in effort.items() if isinstance(v, Mapping) and v.get("supported") is True
+                  and effort.get("supported") is not False]
     if isinstance(levels, list):
         found["reasoning_efforts"] = [level for level in REASONING_EFFORTS if level in levels]
     elif raw_model.get("reasoning") is False:
         found["reasoning_efforts"] = []
     modalities = raw_model.get("modalities")
-    if isinstance(modalities, Mapping) and isinstance(modalities.get("input"), list):
-        found["supports_vision"] = "image" in modalities["input"]
+    architecture = raw_model.get("architecture")
+    inputs = modalities.get("input") if isinstance(modalities, Mapping) else raw_model.get("input_modalities")
+    if inputs is None and isinstance(architecture, Mapping):
+        inputs = architecture.get("input_modalities")
+    if isinstance(inputs, list):
+        found["supports_vision"] = "image" in inputs and found.get("supports_vision", True)
     return found
+
+
+def _headers(config):
+    if config.messages_api:
+        return {"x-api-key": config.api_key, "anthropic-version": "2023-06-01"}
+    return {"Authorization": f"Bearer {config.api_key}"}
+
+
+def _endpoint(config):
+    return config.base_url.rstrip("/") + ("/messages" if config.messages_api else "/chat/completions")
+
+
+def _wire_payload(payload, config, continuation=None):
+    if not config.messages_api:
+        return payload
+    try:
+        return anthropic.request(payload, config, continuation)
+    except (LookupError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+        raise LLMUpstreamError("Invalid Messages request") from exc
 
 
 def fetch_models(config: LLMConfig) -> list[dict[str, Any]]:
@@ -252,7 +298,7 @@ def fetch_models(config: LLMConfig) -> list[dict[str, Any]]:
         with _client_factory(config) as client:
             response = client.get(
                 f"{config.base_url.rstrip('/')}/models",
-                headers={"Authorization": f"Bearer {config.api_key}"},
+                headers=_headers(config),
                 timeout=config.timeout_s,
             )
     except httpx.TransportError as exc:
@@ -313,12 +359,9 @@ def chat_completion(
     try:
         with _client_factory(config) as client:
             response = client.post(
-                f"{config.base_url.rstrip('/')}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {config.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=request_payload,
+                _endpoint(config),
+                headers={**_headers(config), "Content-Type": "application/json"},
+                json=_wire_payload(request_payload, config),
                 timeout=config.timeout_s,
             )
     except httpx.TransportError as exc:
@@ -347,12 +390,9 @@ async def async_chat_completion(
     try:
         async with _async_client_factory(config) as client:
             response = await client.post(
-                f"{config.base_url.rstrip('/')}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {config.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=request_payload,
+                _endpoint(config),
+                headers={**_headers(config), "Content-Type": "application/json"},
+                json=_wire_payload(request_payload, config),
                 timeout=config.timeout_s,
             )
     except httpx.TransportError as exc:
@@ -374,7 +414,7 @@ def metered_output_limit(remaining_s: float | None) -> int:
     return max(1, 32 * (int(seconds) // 16 * 16 if seconds >= 16 else int(seconds)))
 
 
-def _valid_stream_usage(usage: Any) -> bool:
+def valid_token_usage(usage: Any) -> bool:
     return isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0
                                            for k in ("prompt_tokens", "completion_tokens"))
 
@@ -385,9 +425,10 @@ async def async_stream_chat_completion(
     *,
     tools: list[dict[str, Any]] | None = None,
     model_config: Mapping[str, Any] | None = None,
-    tool_continuation: GeminiToolContinuation | None = None,
+    tool_continuation: ScopedToolContinuation | None = None,
     check_request_budget: Callable[[], None] | None = None,
     on_request_start: Callable[[], None] | None = None,
+    accept_text_json: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield normalized public Chat Completions SSE events.
 
@@ -404,7 +445,7 @@ async def async_stream_chat_completion(
         if tool_continuation.config is not config or client_factory is not _product_async_client_factory:
             tool_continuation.clear()
             tool_continuation = None
-        else:
+        elif not config.messages_api:
             messages = tool_continuation.project(messages)
     remaining_signature_bytes = (tool_continuation.max_signature_bytes - tool_continuation.signature_bytes
                                  if tool_continuation is not None else 0)
@@ -412,6 +453,7 @@ async def async_stream_chat_completion(
 
     with column_scope() as visible:
         request_payload = _chat_request_payload(messages, config, tools, model_config=model_config, stream=True)
+    native = anthropic.Stream() if config.messages_api else None
     tool_fragments: dict[int, dict[str, Any]] = {}
     model = config.model
     finish_reason: str | None = None
@@ -430,12 +472,9 @@ async def async_stream_chat_completion(
                 check_request_budget()
             async with client.stream(
                 "POST",
-                f"{config.base_url.rstrip('/')}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {config.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=request_payload,
+                _endpoint(config),
+                headers={**_headers(config), "Content-Type": "application/json"},
+                json=_wire_payload(request_payload, config, tool_continuation),
                 timeout=_stream_timeout(config),
                 extensions={
                     "workbench_check_request_budget": check_request_budget,
@@ -453,6 +492,17 @@ async def async_stream_chat_completion(
                     )
                 from ..agent.prefetch_design import acknowledge_design_delivery
                 acknowledge_design_delivery(request_payload["messages"])
+                if (accept_text_json and not tools and tool_continuation is None
+                        and response.headers.get("content-type", "").partition(";")[0].strip().lower() == "application/json"):
+                    await response.aread()
+                    reply = _normalize_chat_completion_response(response, config, text_only=True)
+                    if reply.get("tool_calls") or not reply["text"]:
+                        raise LLMUpstreamError("Expected a text response")
+                    if metered and not valid_token_usage(reply.get("usage")):
+                        raise LLMUpstreamError("Response ended without valid token usage")
+                    yield {"type": "text_delta", "delta": reply.pop("text")}
+                    yield {"type": "done", "finish_reason": "stop", **reply}
+                    return
                 lines = response.aiter_lines()
                 while True:
                     try:
@@ -477,12 +527,16 @@ async def async_stream_chat_completion(
                         payload = load_request_json(raw_data)
                         if not isinstance(payload, dict) or "error" in payload:
                             raise TypeError
+                        if native is not None:
+                            payload = native.consume(payload)
+                            if payload is None:
+                                continue
                         if isinstance(payload.get("id"), str) and payload["id"]:
                             provider_request_id = payload["id"]
                         usage = payload.get("usage")
                         incomplete_receipt = False
                         if metered and payload.get("choices") == [] and isinstance(usage, dict):
-                            incomplete_receipt = _valid_stream_usage(usage)
+                            incomplete_receipt = valid_token_usage(usage)
                             if finish_reason is not None:
                                 if completed_usage is not None and completed_usage != usage:
                                     raise LLMUpstreamError("Conflicting final token usage")
@@ -496,7 +550,7 @@ async def async_stream_chat_completion(
                         delta = choice.get("delta") or {}
                         if not isinstance(delta, dict):
                             raise TypeError
-                    except (ValueError, LookupError, TypeError, RecursionError) as exc:
+                    except (ValueError, LookupError, TypeError, AttributeError, RecursionError) as exc:
                         raise LLMUpstreamError(
                             "LLM provider returned an unexpected streaming response shape"
                         ) from exc
@@ -555,7 +609,7 @@ async def async_stream_chat_completion(
                         if not isinstance(finish_reason, str) or not finish_reason:
                             raise LLMUpstreamError("Invalid streaming finish reason")
                         completed_usage = usage if isinstance(usage, dict) else None
-                        if not metered:
+                        if not metered or native is not None:
                             break
                         tail_deadline = asyncio.get_running_loop().time() + config.timeout_s
     except LLMUpstreamError:
@@ -567,15 +621,21 @@ async def async_stream_chat_completion(
         ) from exc
     if finish_reason is None:
         raise LLMUpstreamError("LLM provider ended the stream without a completion", retryable=incomplete_receipt)
-    if metered and not _valid_stream_usage(completed_usage):
+    if metered and not valid_token_usage(completed_usage):
         raise LLMUpstreamError("Stream ended without valid token usage")
-    calls = [] if metered and finish_reason == "length" else _complete_stream_tool_calls(tool_fragments)
+    if native and (finish_reason == "tool_calls" and not tool_fragments or finish_reason == "stop" and tool_fragments):
+        raise LLMUpstreamError("Inconsistent tool stop reason")
+    discard = (native and finish_reason != "tool_calls") or (metered and finish_reason == "length")
+    calls = [] if discard else _complete_stream_tool_calls(tool_fragments)
     if calls and visible:
         bind_visible_columns(calls, visible)
     if tool_continuation is not None:
         if calls and finish_reason == "stop":
             finish_reason = "tool_calls"
-        tool_continuation.remember(calls, tool_fragments if finish_reason == "tool_calls" else {})
+        if native and calls and native.signed:
+            tool_continuation.remember_group(calls, (json.dumps(native.signed, ensure_ascii=False),))
+        elif not native:
+            tool_continuation.remember(calls, tool_fragments if finish_reason == "tool_calls" else {})
     for call in calls:
         yield {"type": "tool_call", "tool_call": call}
     yield {"type": "done", "finish_reason": finish_reason, "model": model,
@@ -638,6 +698,9 @@ def _chat_request_payload(
         for key in ("tool_choice", "thinking", "reasoning_effort", "max_tokens"):
             if key in model_config:
                 payload[key] = model_config[key]
+    choice = payload.get("tool_choice")
+    if choice not in (None, "none", "auto") and not accepts_named_choice(config):
+        payload.pop("tool_choice")
     efforts = config.reasoning_efforts if config.reasoning_efforts is not None else default_efforts(config.model)
     if efforts and "thinking" not in payload and "reasoning_effort" not in payload:
         # The effort is always stated: a gateway serving the same model
@@ -763,6 +826,8 @@ def _verified_calls(calls):
 def _normalize_chat_completion_response(
     response: httpx.Response,
     config: LLMConfig,
+    *,
+    text_only: bool = False,
 ) -> dict[str, Any]:
     if response.status_code < 200 or response.status_code >= 300:
         raise LLMUpstreamError(
@@ -772,7 +837,21 @@ def _normalize_chat_completion_response(
         )
     try:
         payload = load_request_json(response.content)
-        message = payload["choices"][0]["message"]
+        if config.messages_api:
+            reason = anthropic.finish(payload["stop_reason"])
+            if reason not in ("stop", "tool_calls"):
+                raise LLMUpstreamError("provider_" + reason)
+            blocks = payload["content"]
+            text = "".join(b["text"] for b in blocks if b["type"] == "text")
+            calls = _verified_calls((b["id"], b["name"], b["input"]) for b in blocks if b["type"] == "tool_use")
+            if bool(calls) != (reason == "tool_calls"):
+                raise TypeError
+            return {"text": text, "model": payload.get("model") or config.model,
+                    "usage": anthropic.usage(payload["usage"]), **({"tool_calls": calls} if calls else {})}
+        choice = payload["choices"][0]
+        if text_only and (not isinstance(choice, dict) or choice.get("finish_reason", "stop") != "stop"):
+            raise LLMUpstreamError("Provider did not complete its text response")
+        message = choice["message"]
         if not isinstance(message, dict):
             raise TypeError
         text = message.get("content") or ""
@@ -796,6 +875,8 @@ def _normalize_chat_completion_response(
     if not isinstance(model, str) or not model:
         model = config.model
     result = {"text": text, "model": model}
+    if "usage" in payload:
+        result["usage"] = payload["usage"]
     if tool_calls:
         result["tool_calls"] = tool_calls
     return result

@@ -409,6 +409,10 @@ class OperationApprovalError(ValueError):
     """An operation has no usable approval for the requested execution."""
 
 
+class OperationApprovalExpired(OperationApprovalError):
+    """The approval ran out before any execution claimed it, so nothing ran."""
+
+
 class OperationApprovalStore:
     def __init__(self, root, *, clock=None):
         self.root = Path(root)
@@ -479,7 +483,7 @@ class OperationApprovalStore:
             if current["status"] != "claimed" or current["execution_key"] != execution_key:
                 raise OperationApprovalError("operation approval belongs to another execution")
         elif current["status"] != "approved" or self.clock() >= datetime.fromisoformat(current["expires_at"]):
-            raise OperationApprovalError("operation approval expired before execution")
+            raise OperationApprovalExpired("operation approval expired before execution")
 
     @contextmanager
     def preparation_permit(self, confirmation, approval_id):

@@ -102,6 +102,15 @@ class WorkflowCapabilityAdapterError(ValueError):
     """A request or result violated one adapter's typed boundary."""
 
 
+class NoEstimableResult(WorkflowCapabilityAdapterError):
+    """The method took a valid request and these columns give it nothing to estimate."""
+
+    def __init__(self, message: str, *, reason: str, alternatives: list[str]) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.alternatives = alternatives
+
+
 def check_frame_size(frame: pd.DataFrame, operation_id: str) -> None:
     import pandas as pd
 

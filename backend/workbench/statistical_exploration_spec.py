@@ -49,6 +49,7 @@ class FilterSpec:
     column: str
     operator: str
     value: Any
+    predicate_version: int = 2
 
     OPERATORS: ClassVar[frozenset[str]] = frozenset(get_args(FilterOperator))
 
@@ -86,6 +87,8 @@ class ExplorationSpec:
     filters: tuple[FilterSpec, ...] = ()
     options: Mapping[str, Any] = field(default_factory=dict)
     derived_definitions: tuple[Mapping[str, Any], ...] = ()
+    predicate_version: int = 2
+    numerical_version: int = 2
 
     OPERATIONS: ClassVar[frozenset[str]] = frozenset(get_args(ExplorationOperation))
     READ_ONLY: ClassVar = GROUPABLE_OPERATIONS | {"corr", "scatter"}
@@ -95,6 +98,9 @@ class ExplorationSpec:
         for key in ("filters", "selected_columns", "derived_definitions"):
             if key in request and not isinstance(request[key], (tuple, list)):
                 raise StatisticalExplorationValidationError(f"{key} must be a list")
+        version = request.get("predicate_version", 1 if "schema_version" in request else 2)
+        if type(version) is not int or version not in (1, 2):
+            raise StatisticalExplorationValidationError("Unknown filter version. Start a new exploration.")
         filters = []
         for index, item in enumerate(request.get("filters", ())):
             fields = set(item) if isinstance(item, Mapping) else set()
@@ -102,7 +108,7 @@ class ExplorationSpec:
                 raise StatisticalExplorationValidationError(
                     f"statistical.explore filters[{index}] takes column, operator and value; "
                     f"it has {', '.join(sorted(map(str, fields))) or 'no fields'}.")
-            filters.append(FilterSpec(**item))
+            filters.append(FilterSpec(**item, predicate_version=version))
         options = request.get("options", {})
         if not isinstance(options, Mapping):
             raise StatisticalExplorationValidationError("options must be a mapping")
@@ -112,12 +118,19 @@ class ExplorationSpec:
             if options.setdefault("missing_policy", policy) != policy:
                 raise StatisticalExplorationValidationError("Conflicting missing_policy declarations")
         return cls(operation=request["operation"], selected_columns=tuple(request.get("selected_columns") or ()),
-                   filters=tuple(filters), options=options,
+                   filters=tuple(filters), options=options, predicate_version=version,
+                   numerical_version=request.get("numerical_version", 1 if "schema_version" in request else 2),
                    derived_definitions=tuple(request.get("derived_definitions") or ()))
 
     @property
     def missing_policy(self) -> str:
         return {"corr": "listwise", "scatter": "complete_case_for_plot"}.get(self.operation, "variablewise")
+
+    @property
+    def numerical_fields(self):
+        if self.numerical_version >= 2 and self.operation in {"corr", "derive_boolean", "summarize", "summarize_detail"}:
+            return {"numerical_version": self.numerical_version}
+        return {}
 
     def validate_policy(self):
         if self.options.get("missing_policy", self.missing_policy) != self.missing_policy:
@@ -139,6 +152,8 @@ class ExplorationSpec:
             quantile_method(self.options)
 
     def __post_init__(self) -> None:
+        if type(self.numerical_version) is not int or self.numerical_version not in (1, 2):
+            raise StatisticalExplorationValidationError("Unknown numerical version. Start a new exploration.")
         if not isinstance(self.operation, str) or self.operation not in self.OPERATIONS:
             raise StatisticalExplorationValidationError(
                 f"exploration operation is unsupported: {self.operation}"
@@ -179,12 +194,22 @@ class ExplorationSpec:
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": SCHEMA_VERSION,
+            **self.numerical_fields,
+            **({"predicate_version": self.predicate_version} if self.predicate_version >= 2 and (
+                any(_needs_decimal(item.value) for item in self.filters) or _needs_decimal(self.options.get("group_values"))
+            ) else {}),
             "operation": self.operation,
             "selected_columns": list(self.selected_columns),
             "filters": [item.to_dict() for item in self.filters],
             "options": _canonical_value(self.options),
             "derived_definitions": _canonical_value(self.derived_definitions),
         }
+
+
+def _needs_decimal(value):
+    if isinstance(value, (tuple, list)):
+        return any(_needs_decimal(entry) for entry in value)
+    return isinstance(value, str) or (isinstance(value, (float, int)) and abs(value) > 2**53)
 
 
 def derived_definition(options, selected=()) -> tuple[str, float, str, str]:

@@ -13,6 +13,7 @@ from .result_payloads import numeric_sources
 
 V, C, U = "VERIFIED", "CONTRADICTED", "INSUFFICIENT_EVIDENCE"
 _UNIT = re.compile(r"[^\S\r\n]*(%|％|percent(?:age points?)?|pp\b|个百分点|‰)", re.I)
+_COVERAGE = re.compile(r"\s*[%％]\s*\**(?:CI\b|置信|confidence|credible)", re.I)
 _OBJECT = re.compile(r"\b(?:report|give|show|calculate|what is|estimate|provide)\s+(?:the\s+)?"
                      r"(?P<role>[a-z][a-z -]{0,55})\s+(?:of|for)\s+(?P<field>[^\W\d][\w.-]{0,79})",re.I)
 _LINK = re.compile(r"[\s*:：=≈|，,()]*(?:is|equals?|was|为|是|约为)?\s*(?:exactly|精确为)?[\s*:：=≈|]*$", re.I)
@@ -39,6 +40,7 @@ class Claim:
     reason: str
     source: str = ""
     edit: tuple[int, int, str] | None = None
+    ambiguous: bool = False
 
     @property
     def claim_id(self):
@@ -158,6 +160,8 @@ def _direct(text, question, facts, disable):
         if not labels:
             continue
         field, role = labels
+        if role != "confidence level" and _COVERAGE.match(text,end):
+            continue
         seen.add(labels)
         observed = match["number"]
         value = _reply_value(match)
@@ -171,12 +175,14 @@ def _direct(text, question, facts, disable):
                 claims.append(Claim(start,end,field,role,observed,None,C,"Citation refers to another statistic",cited))
                 continue
             candidates = [s for s in candidates if s.id==cited]
-        if re.search(r"\b(?:different|other|previous|unrelated|hypothetical|prior|another)\s+(?:sample|group|population|year|model|dataset|period)|另一(?:个|份)?(?:样本|模型|总体)",prefix,re.I):
+        elsewhere = re.search(r"\b(?:different|other|previous|unrelated|hypothetical|prior|another)\s+(?:sample|group|population|year|model|dataset|period)|另一(?:个|份)?(?:样本|模型|总体)",prefix,re.I)
+        if elsewhere:
             candidates = []
         if re.search(r"\b(?:whole|full|entire|original|unfiltered)[ -](?:sample|population|data(?:set)?)\b|全样本|全部数据",prefix,re.I):
             candidates = [s for s in candidates if not s.source["filters"]]
         if len(candidates)!=1 or value is None:
-            claims.append(Claim(start,end,field,role,observed,None,U,f"Need one cited {role} for {field}"))
+            claims.append(Claim(start,end,field,role,observed,None,U,f"Need one cited {role} for {field}",
+                                ambiguous=not (cites or elsewhere)))
             continue
         stat = candidates[0]
         expected = Decimal(str(stat.value))
@@ -224,6 +230,9 @@ def _analyze(text, sources, disable):
             facts[stat.id] = stat
     claims, missing = _direct(text,question,facts,disable) if disable!="binding" else ([],())
     claims = list(claims)
+    if disable != "binding":
+        from .numeric_grounding_bindings import binding_claims
+        claims.extend(binding_claims(text,sources,claims))
     for claim in tuple(claims):
         if claim.status!=V or claim.role not in ("p value","adjusted p value","correlation"):
             continue
@@ -302,7 +311,7 @@ def checked_draft(text, evidence, *, disable=None):
     return audit, findings, remaining
 
 
-def checked_delivery(agent, text, evidence, command_id):
+def checked_delivery(agent, text, evidence, command_id, *, revision_suffix=""):
     from dataclasses import asdict
 
     audit, _, findings = checked_draft(text,evidence)
@@ -313,6 +322,6 @@ def checked_delivery(agent, text, evidence, command_id):
             "graphs":{key:dict(graph,nodes=list(map(list,graph["nodes"]))) for key,graph in audit.graphs.items()},
             "claims":[dict(asdict(c),claim_id=c.claim_id,edit=list(c.edit) if revised and c.edit else None)
                       for c in audit.claims],
-            **({"content":text,"revision":audit.text} if revised else {}),
+            **({"content":text,"revision":audit.text + revision_suffix} if revised else {}),
         },key=command_id,stage=f"statistics:{agent._steps_used}")
     return audit.text,findings

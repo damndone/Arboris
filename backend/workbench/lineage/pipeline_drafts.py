@@ -333,7 +333,13 @@ class PipelineDraftStore:
             model_node = next((n for n in _nodes_by_type(draft, "model") if n.get("node_id") == model_node_id), None)
             if model_node is None:
                 raise ValueError("MISSING_MODEL_NODE")
-            apply_model_params(model_node, params)
+            if _is_genesis(draft):
+                table = next(iter(_nodes_by_type(draft, "table")), {})
+                _edit_model(model_node, params, draft, replace=True)
+                _refresh_editor(draft, model_node, table, model_node["model_type"], validate=True)
+                model_node["status"] = "configured"
+            else:
+                apply_model_params(model_node, params)
             return self._save_edit(draft_id, draft)
 
     _PATCHABLE: ClassVar[frozenset[str]] = frozenset({"table", "model"})
@@ -349,7 +355,7 @@ class PipelineDraftStore:
         """Merge explicit fields. Selecting a different model resets family-specific parameters."""
         with self._editing(draft_id, params) as stored:
             draft = stored.draft
-            if (draft.get("created_from") or {}).get("source_type") != "genesis":
+            if not _is_genesis(draft):
                 raise DraftNodePatchConflict("NODE_PATCH_GENESIS_ONLY")
             node = next(
                 (n for n in draft["graph"]["nodes"] if n.get("node_id") == node_id),
@@ -531,13 +537,19 @@ def _draft_model_type(model):
     return str(model.get("params", {}).get("model_type") or model.get("model_type") or "auto")
 
 
-def _edit_model(model, params, draft):
+def _is_genesis(draft):
+    return (draft.get("created_from") or {}).get("source_type") == "genesis"
+
+
+def _edit_model(model, params, draft, *, replace=False):
+    """Merge a partial edit, or replace every field with the full editor's values."""
     from .op_contract import bind_genesis_recipe_server_owned_options
 
     current = _draft_model_type(model)
     selected = str(params.get("model_type") or current)
     changed = selected != current
-    merged = dict(params) if changed else {**model.get("params", {}), **params}
+    merged = {"model_type": selected, **params} if replace else (
+        dict(params) if changed else {**model.get("params", {}), **params})
     if "model_options" in merged:
         try:
             merged["model_options"] = bind_genesis_recipe_server_owned_options(
@@ -554,6 +566,8 @@ def _table_columns(table):
 
 
 def _refresh_editor(draft, model, table, selected, *, validate):
+    from ..run_request import DESIGN_FIELDS
+
     columns = _table_columns(table)
     bind_genesis_editor(model, selected, columns)
     if validate:
@@ -561,10 +575,14 @@ def _refresh_editor(draft, model, table, selected, *, validate):
             model, server_owned_values=_genesis_server_owned_values(draft),
         )
         if checks:
-            raise DraftValidationFailure(", ".join(
+            reasons = [
                 item["message"] if item["code"].startswith("ESTIMATION_ENGINE_") else item["code"]
                 for item in checks
-            ))
+            ]
+            unsupported = set(DESIGN_FIELDS).intersection(model["params"]).difference(_editable_controls(model))
+            if unsupported:
+                reasons.append(f"Remove {', '.join(sorted(unsupported))} or choose a model supporting those settings.")
+            raise DraftValidationFailure(", ".join(reasons))
 
 
 def _editable_controls(model):

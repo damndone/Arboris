@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { expect, test } from "vitest";
 
 const stylesheet = readFileSync("src/styles.css", "utf8");
@@ -16,9 +16,9 @@ test("checkboxes do not inherit text-field dimensions from the global input rule
 
 test("details use one centered, compact tab treatment and leave the version picker independent", () => {
   expect(lineageStylesheet).not.toContain(".workbench-shell .wb-run-version-picker");
-  expect(stylesheet).toMatch(
-    /\.wb-run-version-picker \{[^\n]*flex-wrap: wrap;[^\n]*padding: 6px 12px;/,
-  );
+  const picker = readFileSync("src/workbench/runVersionPicker.css", "utf8").match(/\.wb-run-version-picker \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  expect(picker).toContain("min-height: 44px;");
+  expect(picker).not.toContain("flex-wrap");
   const strip = lineageStylesheet.match(/\.detail-tabs__strip--compact \{([\s\S]*?)\n\}/)?.[1] ?? "";
   expect(strip).toContain("block-size: 40px;");
   const controls = lineageStylesheet.match(/\.detail-tabs__strip--compact \.detail-tabs__close \{([\s\S]*?)\n\}/)?.[1] ?? "";
@@ -86,4 +86,14 @@ test("floating node chrome uses compact square controls and four resize corners"
       `.node-panel-floating__resize-handle--${corner}`,
     );
   }
+});
+
+test("every drop-down keeps the shared chevron: set background-color on a select, not background", () => {
+  const sheets = readdirSync("src", { recursive: true, encoding: "utf8" }).filter((path) => path.endsWith(".css"));
+  const offenders = sheets.flatMap((path) => [...readFileSync(`src/${path}`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, selector, body]) => /(?<![\w-])select(?![\w-])/.test(selector.replace(/:has\([^)]*\)|::picker\(select\)/g, "")) && !/\boption\b/.test(selector) && /(?:^|[;\s])background\s*:/.test(body))
+    .map(([, selector]) => `${path}: ${selector.trim()}`));
+  expect(offenders).toEqual([]);
+  expect(stylesheet).toContain("background-image: var(--select-chevron);");
+  expect(stylesheet).toContain("@supports (appearance: base-select)");
 });

@@ -13,22 +13,7 @@ export function CompareWithSourceSection(_props: { node?: GraphViewNode }) {
   const resolved = useResolvedNodeOperationContext();
   if (!resolved || !resolved.ok) return null;
   const gate = getCompareWithSourceGate(resolved.context);
-  if (!gate.ok) {
-    return (
-      <section
-        aria-label="Compare with source"
-        data-testid="compare-with-source-section"
-        style={{ marginTop: 18 }}
-      >
-        <div className="ln-section-label" style={{ marginBottom: 6 }}>
-          Compare with source
-        </div>
-        <div style={{ fontSize: 12, color: "var(--label-tertiary)" }}>
-          No rerun source recorded for this node.
-        </div>
-      </section>
-    );
-  }
+  if (!gate.ok) return null;
   const sourceNode = forest?.forest.nodes.find(node => node.runs.includes(gate.rerun_from.owner_run_id) && node.opNodeId === gate.rerun_from.op_node_id && node.nodeHash === gate.rerun_from.node_hash);
   const source = sourceNode && forest ? resolveNodeOperationContext({ forest: forest.forest, selected_forest_node_key: sourceNode.nodeKey, active_head_run_id: forest.activeRunId, selected_run_hint: gate.rerun_from.owner_run_id, selected_run_hint_source: "manual_candidate_selection" }) : null;
   return (

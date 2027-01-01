@@ -1,0 +1,142 @@
+.wb-run-version-picker {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 6px var(--space-3);
+  border-bottom: var(--hairline) solid var(--separator);
+  background: var(--bg-card);
+}
+
+.wb-run-version-picker__control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+
+.wb-run-version-picker :is(.wb-run-version-picker__step, .wb-run-version-picker__trigger, .wb-run-version-picker__button) {
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  color: var(--label);
+  cursor: pointer;
+}
+
+.wb-run-version-picker svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+}
+
+.wb-run-version-picker .wb-run-version-picker__step {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  color: var(--label-tertiary);
+}
+
+.wb-run-version-picker .wb-run-version-picker__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  height: 30px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+}
+
+.wb-run-version-picker__step:hover:not(:disabled),
+.wb-run-version-picker__trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--bg-elev);
+  color: var(--label);
+}
+
+.wb-run-version-picker__step:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.wb-run-version-picker__name {
+  overflow: hidden;
+  font-size: var(--text-ui);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-run-version-picker__time,
+.wb-run-version-picker__count {
+  flex: 0 0 auto;
+  color: var(--label-tertiary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.wb-run-version-picker__menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 28px;
+  width: 320px;
+  max-width: calc(100vw - 48px);
+  max-height: min(420px, 60vh);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: var(--hairline) solid var(--separator);
+  border-radius: var(--radius-lg);
+  background: var(--material-popover);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: var(--material-blur);
+}
+
+.wb-run-version-picker__menu[hidden] {
+  display: none;
+}
+
+.wb-run-version-picker .wb-run-version-picker__button {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+
+.wb-run-version-picker__button .wb-run-version-picker__name {
+  font-weight: 500;
+}
+
+.wb-run-version-picker__button:is(:hover, :focus-visible) {
+  outline: none;
+  background: var(--bg-elev);
+}
+
+.wb-run-version-picker__button[aria-pressed="true"] {
+  background: var(--tint-bg);
+  color: var(--tint-label);
+}
+
+@media (max-width: 620px) {
+  .wb-run-version-picker {
+    flex-wrap: wrap;
+  }
+}

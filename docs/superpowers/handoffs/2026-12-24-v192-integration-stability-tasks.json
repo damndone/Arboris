@@ -1,0 +1,519 @@
+{
+ "handoff_id": "2026-12-24-v192-integration-stability",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "0aa4f4f276c7cf9870bf558ffe9b9c519c7c3c0d",
+ "readme": "docs/superpowers/plans/2026-12-22-arboris-benchmark-learning.md",
+ "handoff_resources": {
+  "parallel": "docs/superpowers/specs/2026-07-18-adr-pd-001-parallel-development-protocol.md",
+  "merge_acceptance": "docs/superpowers/evaluations/2026-12-23-v192-manual-flow-ux.md"
+ },
+ "owner": "Claude Code. One writer in the v1.9.2 worktree. No push, pull request, merge, tag, release, dependency installation, paid API or live model call.",
+ "rules": [
+  "Write a failing test before each fix. Fill only progress here and put the task id in each commit subject.",
+  "Earlier ledgers and evidence stay unchanged.",
+  "End with the output of scripts/handoff_check.py check on this ledger."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "scripts/lint_baselines/*",
+  "frontend/src/generated/*",
+  "docs/manual/*"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md",
+  "docs/superpowers/plans/2026-12-22-arboris-benchmark-learning.md"
+ ],
+ "tasks": [
+  {
+   "id": "I501",
+   "priority": "P0",
+   "title": "Bind what the product says about an operation to its persisted receipt",
+   "depends_on": [],
+   "acceptance": [
+    "A rejected plan save shows no plan ID, version, approval control or saved state, in the turn, after a reload and after a restart.",
+    "A turn that ends without the model reading a refusal states the refusal from the stored receipt. The original refusal stays in the record.",
+    "Covers plans, fits, workflows, exports and reports, including a model that claims success after a failure.",
+    "Uses recorded receipts only. No scan or rewrite of the model's prose, no extra model call, no repeated operation after recovery."
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/repository/*",
+    "backend/workbench/contracts/*",
+    "frontend/src/workbench/*",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_operation_receipt_status.py"
+    }
+   ]
+  },
+  {
+   "id": "I502",
+   "priority": "P0",
+   "title": "Resolve research targets through registered identities",
+   "depends_on": [
+    "I501"
+   ],
+   "acceptance": [
+    "Every place that asks the model for a dataset identity either shows the registered one or accepts any registered name of the same dataset in the same run.",
+    "Ambiguous, stale, cross-project and cross-session targets are refused with the legal next choice. Nothing is inferred from the shape of a string.",
+    "Requests stay bound to the run selected now (PR 44). An approval never moves to another data source.",
+    "Replay the recorded calls of the Local focus study offline and count refused calls, retries and human hints before and after."
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/repository/*",
+    "backend/workbench/contracts/*",
+    "backend/workbench/services/*",
+    "backend/workbench/data_operations/*",
+    "backend/workbench/lineage/*",
+    "backend/workbench/operation_context/*",
+    "backend/workbench/*.py",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_research_target_identity.py"
+    }
+   ]
+  },
+  {
+   "id": "I503",
+   "priority": "P0",
+   "title": "Verify derived statistics from declared sources",
+   "depends_on": [],
+   "acceptance": [
+    "Differences, percent changes, percentage points and ratios between the same statistic of two named models verify with their source run, model, statistic, direction, unit and precision.",
+    "Correct and incorrect pairs cover direction, raw against adjusted R squared, swapped models, percent against points, rounding, near values with another meaning, missing evidence and a zero denominator.",
+    "No tolerance widens. No pairwise search over all numbers. Report false alarms, detected errors, misses and undecided before and after on the independent evaluation sets."
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "tests/*",
+    "evaluations/v1.9.2/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_derived_statistic_grounding.py"
+    }
+   ]
+  },
+  {
+   "id": "I504",
+   "priority": "P0",
+   "title": "Export scripts for models fitted on filtered and derived data",
+   "depends_on": [],
+   "acceptance": [
+    "Plan and export scripts from an upload, cleaned, filtered, transformed and multi-step derived data, including saved notebook_source records.",
+    "Check a source-only run against its own identity contract. A changed file, form, artifact, owner or lineage is still refused.",
+    "Run the exported script where the language is installed and compare the numbers."
+   ],
+   "allowed_paths": [
+    "backend/workbench/lineage/*",
+    "backend/workbench/script_export/*",
+    "backend/workbench/services/*",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_script_export_source_identity.py"
+    }
+   ]
+  },
+  {
+   "id": "I505",
+   "priority": "P1",
+   "title": "Show a refused calculation as refused everywhere",
+   "depends_on": [],
+   "acceptance": [
+    "Separate request handled, computed, not applicable, refused, partial, blocked, cancelled and retryable failure through one shared contract.",
+    "Workflow, manual result, Agent result, report and completion agree. Independent steps keep their results (S05).",
+    "A refused method names its alternatives and yields no estimate."
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/*",
+    "backend/workbench/services/*",
+    "backend/workbench/contracts/*",
+    "backend/workbench/routes/*",
+    "backend/workbench/*.py",
+    "frontend/src/*",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_calculation_outcome.py"
+    }
+   ]
+  },
+  {
+   "id": "I506",
+   "priority": "P1",
+   "title": "Name the method version and sample in every report entry",
+   "depends_on": [],
+   "acceptance": [
+    "Manual draft, HTML report, Tables and exports read one verified record: method and version, version notice, excluded units, sample size, rows and units, focus and recorded limits.",
+    "Edited text is never overwritten. Results without a version follow the existing compatibility rule."
+   ],
+   "allowed_paths": [
+    "backend/workbench/services/*",
+    "backend/workbench/report*.py",
+    "backend/workbench/templates/*",
+    "backend/workbench/contracts/*",
+    "backend/workbench/exports.py",
+    "frontend/src/manual/*",
+    "frontend/src/report/*",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_report_method_record.py"
+    }
+   ]
+  },
+  {
+   "id": "I507",
+   "priority": "P1",
+   "title": "Tell model versions apart and keep focus in step",
+   "depends_on": [],
+   "acceptance": [
+    "Models that share a label carry a short run identity in the focus chip, graph, details and the target sent to the Agent.",
+    "Changing pages keeps the working conversation. Changing focus never moves an approval. Finished runs refresh the lists that show them."
+   ],
+   "allowed_paths": [
+    "frontend/src/*",
+    "backend/workbench/agent/*",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "npm --prefix frontend run test -- --maxWorkers=3 src/lineage src/workbench/agent"
+    }
+   ]
+  },
+  {
+   "id": "I508",
+   "priority": "P1",
+   "title": "Finish the manual study acceptance",
+   "depends_on": [
+    "I501",
+    "I502",
+    "I504",
+    "I505",
+    "I506",
+    "I507"
+   ],
+   "acceptance": [
+    "One continuous browser session from an empty project to export and reopen, with AI off, on the new candidate.",
+    "Every main control is pressed and its effect observed, at 1440x940 and 390x844, light and dark.",
+    "Required fields and refusals say in English what to do next. No unexplained console or network error."
+   ],
+   "allowed_paths": [
+    "frontend/*",
+    "backend/workbench/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "browser"
+    },
+    {
+     "kind": "command",
+     "run": "npm --prefix frontend run typecheck"
+    },
+    {
+     "kind": "command",
+     "run": "npm --prefix frontend run lint"
+    }
+   ]
+  },
+  {
+   "id": "I509",
+   "priority": "P1",
+   "title": "Keep Workbench independent of the Agent and remove duplicates met on the way",
+   "depends_on": [],
+   "acceptance": [
+    "The manual path imports and runs with no Agent module on the changed surfaces.",
+    "Record the callers and owner of each duplicate that is merged. Retire nothing whose callers, parity, reruns or limits are not all checked."
+   ],
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} scripts/lint_rules.py"
+    }
+   ]
+  },
+  {
+   "id": "I510",
+   "priority": "P1",
+   "title": "Separate product defects from ledger scope after the merge",
+   "depends_on": [],
+   "acceptance": [
+    "Keep the raw output of both earlier ledgers. Classify each problem as product defect, failed test, unfinished task, merged history outside the ledger or missing evidence.",
+    "Do not change the checker, the earlier definitions or history."
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md",
+    "docs/superpowers/plans/2026-12-22-arboris-benchmark-learning.md"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "ledger-s"
+    },
+    {
+     "kind": "log",
+     "name": "ledger-u"
+    }
+   ]
+  },
+  {
+   "id": "I511",
+   "priority": "P0",
+   "title": "Close the engineering gates on one clean commit",
+   "depends_on": [
+    "I501",
+    "I502",
+    "I503",
+    "I504",
+    "I505",
+    "I506",
+    "I507",
+    "I508",
+    "I509",
+    "I510"
+   ],
+   "acceptance": [
+    "Full backend and frontend suites, types, lint, native identity, manual, evidence budget, devline, golden, invariant, snapshot and saved version 1 reruns.",
+    "Measure S02 and run the full gate only when scripts/perf_host.py allows it. A refusal is recorded as not run."
+   ],
+   "allowed_paths": [
+    "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md",
+    "tests/*"
+   ],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    },
+    {
+     "kind": "log",
+     "name": "numerics"
+    },
+    {
+     "kind": "log",
+     "name": "perf-s02"
+    },
+    {
+     "kind": "log",
+     "name": "gate"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "I501": {
+   "status": "done",
+   "commits": [
+    "66edd5a00"
+   ],
+   "evidence": "13 failed, 31 passed before; 44 passed after. No reply text is scanned or rewritten.",
+   "test_changes": [
+    {
+     "path": "frontend/src/workbench/agent/ReplyVerification.test.tsx",
+     "reason": "Import line only: two added helpers. No assertion was removed."
+    }
+   ]
+  },
+  "I502": {
+   "status": "done",
+   "commits": [
+    "7e01bd765",
+    "f68eb03db",
+    "80abac007"
+   ],
+   "evidence": "11 failed, 4 passed before; 19 passed after. Scripted replay: 3 refused calls and 1 human hint became 0 and 0. Not measured with a live model.",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_context_tools.py",
+     "reason": "The same five hash cases now go through the public lookup, because the private helper they called was replaced by it."
+    },
+    {
+     "path": "tests/test_v192_agent_refusal_paths.py",
+     "reason": "A step field written inside a closed object now has one reading, so a correction is offered. The conflicting form was added and still gets none."
+    },
+    {
+     "path": "tests/test_agent_continue_route.py",
+     "reason": "The focus message names the node_id argument the tools take."
+    }
+   ]
+  },
+  "I503": {
+   "status": "done",
+   "commits": [
+    "134447996"
+   ],
+   "evidence": "Synthetic bank: right statements flagged 643 to 6 of 661; wrong statements detected 2824 to 2876 of 2879; 45 of 3540 undecided. 0 of 1448 historical answers changed. Tolerances unchanged."
+  },
+  "I504": {
+   "status": "done",
+   "commits": [
+    "7e01bd765"
+   ],
+   "evidence": "21 failed, 12 passed, 3 errors before; 36 passed after. Records that do not match their run are still refused."
+  },
+  "I505": {
+   "status": "done",
+   "commits": [
+    "d8fcc9859",
+    "88a25df0a"
+   ],
+   "evidence": "30 tests. The outcome is separate from step status in every reader and reruns read the saved result.",
+   "test_changes": [
+    {
+     "path": "tests/test_calculation_outcome.py",
+     "reason": "The shared input gained a three-level column for new cases. Old assertions stay."
+    },
+    {
+     "path": "frontend/src/manual/operations/CalculationOutcome.test.tsx",
+     "reason": "The helper takes an error argument. Old assertions stay."
+    }
+   ]
+  },
+  "I506": {
+   "status": "done",
+   "commits": [
+    "01fc3203c"
+   ],
+   "evidence": "Draft, HTML, PDF, coefficient table, AI view and cross-run table read one record of the fit."
+  },
+  "I507": {
+   "status": "done",
+   "commits": [
+    "ebac108b9"
+   ],
+   "evidence": "Graph, tabs, focus, approvals, conversations and Tables share one owner rule and one short run name.",
+   "test_changes": [
+    {
+     "path": "frontend/src/lineage/api/graphViewTypes.test.ts",
+     "reason": "The owner rule and its tests moved to runRail/runFormat.test.ts with the same cases."
+    },
+    {
+     "path": "frontend/src/lineage/graph/GraphNode.test.tsx",
+     "reason": "The badge names the run by the short id used elsewhere; the time was not an identity."
+    },
+    {
+     "path": "frontend/src/workbench/ModelNodeBadge.test.tsx",
+     "reason": "Private shorteners were replaced by the shared short run name, tested in runFormat.test.ts."
+    },
+    {
+     "path": "frontend/src/workbench/WorkbenchRouteContainer.test.tsx",
+     "reason": "The label now names the run (short id, latest marker) where it said only the model or 'Current chain'. The assertion checks the new, more specific text."
+    },
+    {
+     "path": "frontend/src/workbench/agent/AgentSurfaceContext.test.tsx",
+     "reason": "The label now names the run (short id, latest marker) where it said only the model or 'Current chain'. The assertion checks the new, more specific text."
+    },
+    {
+     "path": "frontend/src/workspace/agent/AgentColumnComposer.test.tsx",
+     "reason": "The label now names the run (short id, latest marker) where it said only the model or 'Current chain'. The assertion checks the new, more specific text."
+    }
+   ]
+  },
+  "I508": {
+   "status": "done",
+   "commits": [
+    "88a25df0a",
+    "5e808d776",
+    "ea0da9d8d"
+   ],
+   "evidence": "Agent off, installed Chrome, 27 steps in each of four layouts, 131 controls pressed in each, every exported number recomputed. docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md",
+   "test_changes": [
+    {
+     "path": "frontend/src/App.test.tsx",
+     "reason": "Import line only."
+    },
+    {
+     "path": "frontend/src/dataView/DataView.test.tsx",
+     "reason": "The fake forest carries the nodes list the view now reads. Assertions stay."
+    },
+    {
+     "path": "frontend/src/lineage/runRail/runFormat.test.ts",
+     "reason": "Import line only."
+    },
+    {
+     "path": "frontend/src/manual/ResearchIntent.test.tsx",
+     "reason": "Stricter: the whole message with the form's own names, not the raw path."
+    },
+    {
+     "path": "frontend/src/manual/operations/StepCard.savedModel.test.tsx",
+     "reason": "Stricter: the exact message, not one word of it."
+    },
+    {
+     "path": "frontend/src/theme/designTokens.test.ts",
+     "reason": "The inline-style ceiling went down from 439 to 438."
+    },
+    {
+     "path": "frontend/src/workbench/WorkbenchNotebookMount.notebook.test.tsx",
+     "reason": "The tab that opens analysis plans is named Plans."
+    },
+    {
+     "path": "frontend/src/workspace/WorkspaceTopbar.test.tsx",
+     "reason": "The tab that opens analysis plans is named Plans."
+    }
+   ]
+  },
+  "I509": {
+   "status": "done",
+   "commits": [
+    "66edd5a00",
+    "f68eb03db",
+    "d8fcc9859",
+    "01fc3203c",
+    "ebac108b9",
+    "88a25df0a",
+    "5e808d776"
+   ],
+   "evidence": "The full manual flow runs with the Agent disabled. Merged and kept duplicates with their callers: docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md"
+  },
+  "I510": {
+   "status": "done",
+   "evidence": "Raw output and classes are in the ledger-s and ledger-u logs and in docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md"
+  },
+  "I511": {
+   "status": "in_progress",
+   "evidence": "Batch, frontend and numerics recorded on ea0da9d8d. S02 and the full gate were not run: scripts/perf_host.py refused. See docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md"
+  }
+ }
+}

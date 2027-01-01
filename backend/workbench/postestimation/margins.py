@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
-from .core import PostestimationRefusal
+from .core import PostestimationRefusal, _test_probability
 
 #: For each inverse link F: its derivative f = F' and second derivative f'.
 def _identity(eta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -163,7 +163,7 @@ def marginal_effects(
             "estimate": float(estimate),
             "std_error": float(std_error),
             "statistic": float(statistic),
-            "p_value": p_value,
+            **_test_probability(kernel, p_value, statistic, "t" if use_t else "z", df),
             "ci": [float(estimate - critical * std_error), float(estimate + critical * std_error)],
         })
     from ..contracts.model.result_envelope_registry import declaration_for

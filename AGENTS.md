@@ -99,10 +99,12 @@ not copy these rules into user-level or system-level instruction files.
 - Default-path numbers are bit-identical across releases (coefficients,
   standard errors, test statistics; golden, invariant and snapshot suites at
   zero drift). Never widen a reference tolerance. A faster engine that is not
-  bit-identical is not connected to the default path. Two approved exceptions
-  apply only to new analyses and always carry a version label: a versioned
-  inference policy (such as HC1 to HC3), and numerical engine v2 (Rust) as the
-  default for new analyses with engine v1 (the v1.9.1 Python path) unchanged.
+  bit-identical is not connected to the default path. Three approved
+  exceptions apply only to new analyses and always carry a version label: a
+  versioned inference policy (such as HC1 to HC3); numerical engine v2 (Rust) as
+  the default for new analyses with engine v1 (the v1.9.1 Python path)
+  unchanged; and a versioned column-type rule and a versioned rescaled fit, for
+  new analyses only.
   Saved results and reruns on the old version stay bit-identical; the new
   version has its own golden suite, rests on external evidence (NIST,
   high-precision references, Stata and R, simulation), is named in the UI and

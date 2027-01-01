@@ -58,7 +58,14 @@ function Row({ op, target, busy, onPick }: { op: Operation; target?: Target; bus
         onClick={() => onPick(op)}
       >
         <span id={`${id}t`} className="op-row__title">{op.name}</span>
-        {!reason && op.execution.kind === "dedicated" && <span className="op-row__tag">Opens its own view</span>}
+        {!reason && op.execution.kind === "dedicated" && (
+          <span className="op-row__tag" title="Opens its own view">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M6 3.5h6.5V10M12.5 3.5 4 12" />
+            </svg>
+            <span className="ws-visually-hidden">Opens its own view</span>
+          </span>
+        )}
         <span id={`${id}d`} className="op-row__blurb" title={reason}>{reason ?? blurbOf(op)}</span>
       </button>
     </li>

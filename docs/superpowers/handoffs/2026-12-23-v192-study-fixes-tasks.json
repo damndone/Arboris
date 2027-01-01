@@ -1,0 +1,573 @@
+{
+ "handoff_id": "2026-12-23-v192-study-fixes",
+ "branch": "codex/v192-study-fixes",
+ "worktree": ".worktrees/v192-study-fixes",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "fadf70de82bed8f102e35a0fa824aac9f85c7877",
+ "readme": "docs/superpowers/handoffs/2026-12-23-v192-study-fixes.md",
+ "handoff_resources": {
+  "parallel": "docs/superpowers/specs/2026-07-18-adr-pd-001-parallel-development-protocol.md"
+ },
+ "owner": "Codex. Rust, Python, backend contracts and evaluation. The UI lane owns frontend/src except the files listed in S03, S11, S12 and S14 to S16.",
+ "rules": [
+  "Do S01 to S03 first, in order. Tasks that share a file run one after another.",
+  "Not authorized: push, merge, tag, dependency installation, paid API calls, looser permissions, tolerances or thresholds, deletion of evidence, or edits to AGENTS.md.",
+  "Write a failing test before each fix. Fill only progress in this file and put the task id in each commit subject.",
+  "End with the output of scripts/handoff_check.py check on this ledger."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "scripts/lint_baselines/*"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "evaluations/*",
+  "scripts/agent_eval/*",
+  "frontend/src/workbench/agent/*",
+  "frontend/src/workspace/*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*"
+ ],
+ "tasks": [
+  {
+   "id": "S01",
+   "priority": "P0",
+   "title": "Correct the Sun-Abraham reference values",
+   "depends_on": [],
+   "acceptance": [
+    "Generate version 2 oracles with never-treated units coded outside the sample period. Keep the current files unchanged as the version 1 oracles.",
+    "Add the panel with always-treated, late and never-treated units from the brief. Its oracle leaves out always-treated units.",
+    "Confirm every cell with a second implementation: Stata regress with indicators, which needs no package, or the closed form plus an all-rows dummy regression. Record which one ran.",
+    "Compare the correct estimates with the known simulated effects, so a wrong oracle cannot pass again."
+   ],
+   "allowed_paths": [
+    "tests/fixtures/sa_did/*",
+    "tests/test_study_sa_oracle.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_sa_oracle.py"
+    }
+   ]
+  },
+  {
+   "id": "S02",
+   "priority": "P0",
+   "title": "Add version 2 of the Sun-Abraham estimator",
+   "depends_on": [
+    "S01"
+   ],
+   "acceptance": [
+    "Follow the rules for the new version in the brief. Coefficients match the oracle within 1e-8 and cell standard errors within 1e-6.",
+    "On a balanced panel the overall ATT and SE equal Callaway-Sant'Anna with never-treated controls and a universal base period within 1e-10.",
+    "Version 1 output is bit-identical, including honest-DID, and its tests stay.",
+    "Report the number of always-treated units left out. Report time and memory for both versions on the same input."
+   ],
+   "allowed_paths": [
+    "backend/workbench/engine/sa_attgt.py",
+    "backend/workbench/engine/sa_spec.py",
+    "backend/workbench/econometrics/runner.py",
+    "tests/test_sa_attgt.py",
+    "tests/test_run_sa_did.py",
+    "tests/test_sa_did_qa_edge.py",
+    "tests/test_study_sa_v2.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_sa_v2.py tests/test_sa_attgt.py tests/test_run_sa_did.py tests/test_sa_did_qa_edge.py"
+    }
+   ]
+  },
+  {
+   "id": "S03",
+   "priority": "P0",
+   "title": "Record, show and pin the method version",
+   "depends_on": [
+    "S02"
+   ],
+   "acceptance": [
+    "Families declare method versions; shared code has no family names. Families with one version save exactly the bytes they save today.",
+    "New analyses use version 2. A saved result without a version is version 1, and its rerun is bit-identical. The user can rerun it with version 2.",
+    "The API, HTML report, exports and the Agent's result reading name the version. Version 1 results carry a notice that never-treated units were left out.",
+    "Existing golden files stay as version 1 evidence; version 2 has its own golden files.",
+    "Controls sent to a family that does not use them are refused or disclosed in the result."
+   ],
+   "allowed_paths": [
+    "backend/workbench/contracts/model/*",
+    "backend/workbench/estimation_engine/*",
+    "backend/workbench/engine/stages/*",
+    "backend/workbench/engine/capabilities.py",
+    "backend/workbench/engine/estimation_identity.py",
+    "backend/workbench/services/results_service.py",
+    "backend/workbench/services/rerun_service.py",
+    "backend/workbench/services/run_service.py",
+    "backend/workbench/report_view_model.py",
+    "backend/workbench/templates/report.html.j2",
+    "backend/workbench/exports.py",
+    "backend/workbench/admission.py",
+    "backend/workbench/design_advisor/*",
+    "frontend/src/generated/api-schema.ts",
+    "docs/architecture/v1.5.8-IMPL-NOTES.md",
+    "docs/manual/*",
+    "tests/golden/sa_did_*",
+    "tests/test_engine_golden.py",
+    "tests/test_inference_kernel.py",
+    "tests/test_did_wiring.py",
+    "tests/test_study_method_versions.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_method_versions.py tests/test_engine_golden.py tests/test_inference_kernel.py tests/test_did_wiring.py"
+    }
+   ]
+  },
+  {
+   "id": "S04",
+   "priority": "P1",
+   "title": "Make the negative binomial independent of a regressor's origin and unit",
+   "depends_on": [],
+   "acceptance": [
+    "year and year minus 2016 give the same slopes and standard errors within reference tolerance.",
+    "Every fit that converges today is bit-identical. The convergence tolerance is not loosened.",
+    "A fit that still cannot converge is refused, naming the column and a change that would help."
+   ],
+   "allowed_paths": [
+    "backend/workbench/econometrics/count_models.py",
+    "tests/test_study_nb_scale.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_nb_scale.py"
+    }
+   ]
+  },
+  {
+   "id": "S05",
+   "priority": "P1",
+   "title": "Keep the results of independent steps when one fails",
+   "depends_on": [],
+   "acceptance": [
+    "Only the failed step and steps that depend on it are marked failed. The others keep their results and lineage.",
+    "The message names what completed and what did not, and matches what is on disk."
+   ],
+   "allowed_paths": [
+    "backend/workbench/services/workflow_*",
+    "backend/workbench/contracts/workflow/*",
+    "backend/workbench/agent/operation_outcome.py",
+    "tests/test_study_partial_workflow.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_partial_workflow.py"
+    }
+   ]
+  },
+  {
+   "id": "S06",
+   "priority": "P1",
+   "title": "Draw a meaningful time trend for repeated times",
+   "depends_on": [],
+   "acceptance": [
+    "When a time value repeats, plot a named summary per period, such as the mean, and say so on the axis.",
+    "Data with one row per time value gives the same figure as before. The Agent's figure context reads the plotted series."
+   ],
+   "allowed_paths": [
+    "backend/workbench/visualization.py",
+    "backend/workbench/figure_context.py",
+    "tests/test_study_time_trend.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_time_trend.py"
+    }
+   ]
+  },
+  {
+   "id": "S07",
+   "priority": "P1",
+   "title": "Invalidate a model only when its own data changed",
+   "depends_on": [],
+   "acceptance": [
+    "Deriving a new table leaves existing models exportable when they were not fitted on it.",
+    "A change to data that a model was fitted on still requires a rerun."
+   ],
+   "allowed_paths": [
+    "backend/workbench/data_operations/*",
+    "backend/workbench/services/data_effects.py",
+    "tests/test_study_model_invalidation.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_model_invalidation.py"
+    }
+   ]
+  },
+  {
+   "id": "S08",
+   "priority": "P1",
+   "title": "Write report drafts with readable terms and the study's focus first",
+   "depends_on": [
+    "S03"
+   ],
+   "acceptance": [
+    "Drafts use the same term labels as Tables.",
+    "The abstract opens with the declared focus. Models submitted by the Agent record the focus as the GUI does. With no focus, the draft says so and does not pick the first indicator."
+   ],
+   "allowed_paths": [
+    "backend/workbench/report_research.py",
+    "backend/workbench/lineage/role_*",
+    "backend/workbench/agent/orchestration_proposals.py",
+    "tests/test_study_report_draft.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_report_draft.py"
+    }
+   ]
+  },
+  {
+   "id": "S09",
+   "priority": "P1",
+   "title": "Bind approved plan steps and record their progress",
+   "depends_on": [
+    "S05"
+   ],
+   "acceptance": [
+    "A step that matches the approved plan exactly runs without a second confirmation. Anything that differs still asks, and the reason names the difference.",
+    "A failed step whose work is later completed by a replacement shows as completed by that replacement. The failure stays in history."
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/plan_*",
+    "backend/workbench/agent/plans.py",
+    "backend/workbench/agent/orchestration_permissions.py",
+    "tests/test_study_plan_progress.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_plan_progress.py"
+    }
+   ]
+  },
+  {
+   "id": "S10",
+   "priority": "P1",
+   "title": "Do not present an unrecorded warning as recorded",
+   "depends_on": [],
+   "acceptance": [
+    "When an answer says the product issued a warning, it resolves to a recorded one or is marked not verified.",
+    "Apply a general rule, not one for this warning. Do not add an answer-correction check of the kind removed on 2026-12-17; if no general rule fits, report that and stop."
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/numeric_grounding.py",
+    "backend/workbench/agent/delivery.py",
+    "tests/test_study_cited_warnings.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_cited_warnings.py"
+    }
+   ]
+  },
+  {
+   "id": "S11",
+   "priority": "P1",
+   "title": "Make refusals say what to change",
+   "depends_on": [
+    "S02",
+    "S09"
+   ],
+   "acceptance": [
+    "Rank failures name the columns and never suggest switching the check off.",
+    "update_plan lists every missing field at once and says that the whole plan is needed.",
+    "Provider errors carry separate machine-readable reasons for a retired model and a model this account cannot use.",
+    "Fixed reply texts follow the language of the conversation."
+   ],
+   "allowed_paths": [
+    "backend/workbench/econometrics/panel_*",
+    "backend/workbench/econometrics/runner.py",
+    "backend/workbench/agent/plan_control.py",
+    "backend/workbench/agent/plans.py",
+    "backend/workbench/agent/orchestration*",
+    "backend/workbench/llm/*",
+    "backend/workbench/http/*",
+    "frontend/src/generated/api-schema.ts",
+    "tests/test_study_refusal_messages.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_refusal_messages.py"
+    }
+   ]
+  },
+  {
+   "id": "S12",
+   "priority": "P1",
+   "title": "Launcher default folder and token usage",
+   "depends_on": [
+    "S11"
+   ],
+   "acceptance": [
+    "The default project folder is never a source checkout. Existing projects do not move.",
+    "The launcher reply returns the provider's token usage when it is reported, and says when it is not."
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/launcher.py",
+    "backend/workbench/http/agent_launcher_routes.py",
+    "backend/workbench/http/responses/agent.py",
+    "frontend/src/generated/api-schema.ts",
+    "tests/test_study_launcher.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_launcher.py"
+    }
+   ]
+  },
+  {
+   "id": "S13",
+   "priority": "P1",
+   "title": "Declare forced tool choice as a model property",
+   "depends_on": [
+    "S11"
+   ],
+   "acceptance": [
+    "Models that reject a forced tool get automatic choice. Shared code matches no model names.",
+    "Check with recorded or scripted responses. No paid call."
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/model.py",
+    "backend/workbench/llm/*",
+    "tests/test_study_tool_choice.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_tool_choice.py"
+    }
+   ]
+  },
+  {
+   "id": "S14",
+   "priority": "P2",
+   "title": "Add api_format and the Anthropic Messages adapter",
+   "depends_on": [
+    "S12",
+    "S13"
+   ],
+   "acceptance": [
+    "Stored providers read as openai-chat-completions and behave as before.",
+    "Scripted turns cover streaming, tools, images, thinking blocks, refusal, schema_enforcement_failed, usage and the egress checkpoint.",
+    "No live or paid request and no new dependency without the user's approval; state what was not checked live."
+   ],
+   "allowed_paths": [
+    "backend/workbench/agent/model.py",
+    "backend/workbench/llm/*",
+    "backend/workbench/http/*",
+    "frontend/src/generated/api-schema.ts",
+    "tests/test_study_anthropic_messages.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_anthropic_messages.py"
+    }
+   ]
+  },
+  {
+   "id": "S15",
+   "priority": "P2",
+   "title": "Return what a provider reports about its models",
+   "depends_on": [
+    "S14"
+   ],
+   "acceptance": [
+    "Discovery returns the display name, context window, image support and effort levels when reported, and leaves them empty otherwise."
+   ],
+   "allowed_paths": [
+    "backend/workbench/llm/*",
+    "backend/workbench/http/*",
+    "frontend/src/generated/api-schema.ts",
+    "tests/test_study_model_discovery.py"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts {python} -B -m pytest -q -p no:cacheprovider tests/test_study_model_discovery.py"
+    }
+   ]
+  },
+  {
+   "id": "S16",
+   "priority": "P2",
+   "title": "Remove the duplicate Memory heading",
+   "depends_on": [],
+   "acceptance": [
+    "MemorySettingsPanel shows one Memory heading."
+   ],
+   "allowed_paths": [
+    "frontend/src/workbench/MemorySettingsPanel.tsx",
+    "frontend/src/workbench/MemorySettingsPanel.test.tsx"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "npm --prefix frontend run typecheck"
+    }
+   ]
+  },
+  {
+   "id": "S17",
+   "priority": "P0",
+   "title": "Verify the batch",
+   "depends_on": [
+    "S01",
+    "S02",
+    "S03"
+   ],
+   "acceptance": [
+    "Run scripts/verify_batch.py once on the final commit. Golden, invariant and snapshot suites show no drift outside Sun-Abraham version 2.",
+    "Rerun a saved version 1 result and compare it byte by byte."
+   ],
+   "allowed_paths": [],
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "verify-batch"
+    },
+    {
+     "kind": "log",
+     "name": "saved-v1-rerun"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "S01": {
+   "status": "done",
+   "evidence": "4/4 cases passed. Reproduce with .venv/bin/python tests/test_study_sa_oracle.py | Rscript --vanilla tests/fixtures/sa_did/generate_oracle.R --v2. fixest 0.14.1, full indicator OLS and cluster sandwich for all 65 cells, plus balanced-panel differences and simulation checks. v1 fixtures unchanged. local/test-evidence/study-fixes/S01-{red,green,generate}.log"
+  },
+  "S02": {
+   "status": "in_progress",
+   "evidence": "5 red then 36 passed. Four panel cell oracles pass and balanced ATT and SE match independent CS within 1e-10. PYTHONPATH=backend:scripts .venv/bin/python -B tests/test_study_sa_v2.py checks the fixed input and reuses monitored workers, alternating pairs and bootstrap intervals.",
+   "pending": "After the 42ca1af09 batch and loopback shutdown, host preflight still refused: compressor 7.3 GiB > 2 GiB and swap 5.8 GiB > 4 GiB. Time and peak RSS are not certified. See local/test-evidence/study-fixes/sa-resource-245557bb9-nyRQJP."
+  },
+  "S03": {
+   "status": "done",
+   "evidence": "Two red tests. Required 68 passed and extended 90 passed. Original ordinary and Honest DID reruns both reproduced sa_did.json and model_results/sa_did_1.json byte for byte (S03-cold2.log). Separate v2 goldens and rerun upgrade. Existing v1 golden bytes unchanged. Public owner checks now select an independently pinned oracle by verified method version. Frozen packets and tolerances unchanged. 126 tests passed.",
+   "test_changes": [
+    {
+     "path": "tests/test_engine_golden.py",
+     "reason": "Run both existing unmodified v1 golden assertions and new v2 checks on the same generated panels."
+    },
+    {
+     "path": "tests/test_api_capabilities.py",
+     "reason": "Exact rerun control set, including the separate method upgrade only when available."
+    }
+   ]
+  },
+  "S04": {
+   "status": "done",
+   "evidence": "3 reproductions failed first. 84 passed across NB1, NB2, fixed and estimated dispersion and count references. Shifted and rescaled slopes and standard errors match within 1e-6 relative, unscaled natural score verified at unchanged 1e-8. First-attempt successes never refit. Initial statsmodels failure warnings are retained."
+  },
+  "S05": {
+   "status": "done",
+   "evidence": "Red outcome contradiction. 32 passed including real independent fits before and after one refused dispatch, a blocked dependency, persisted lineage and retry of only two steps. Cancellation, unknown effects and integrity errors still stop. Explicitly approved workflow.py change recorded separately in 42b16066d."
+  },
+  "S06": {
+   "status": "done",
+   "evidence": "Red repeated-time fixture. 69 passed, 1 skipped including provider row gating. New panel figures mark mean aggregation and selected column positions. Existing unmarked series retain their original per-row protocol, unique time points retain coordinates. Native and single-row/period agreement checks 29 passed.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_data_native_categorical.py",
+     "reason": "Verify named period means, single-observation order, no boxing and bounded cardinality."
+    }
+   ]
+  },
+  "S07": {
+   "status": "done",
+   "evidence": "Red original OLS invalidated by independent aggregation. 78 passed across branch persistence, direct casts, lineage and script export. Child-linked transforms leave source data intact, export verifies original data and refuses tampering."
+  },
+  "S08": {
+   "status": "done",
+   "evidence": "Workflow, label, report and source checks including the formerly blocked high-scale White test 78 passed. The shared validator names focal_x and asks for an explicit choice without making one. Unrelated Pearson source failure repaired in cdbbfc96d. Regenerated focal_x reference, 6 tests passed."
+  },
+  "S09": {
+   "status": "done",
+   "evidence": "Two red tests. 178 passed across scope, preflight, real automatic dispatch, dependencies, concurrent approval and replacement. Reconciles only a verified same-source and same-request confirmation, preserves failed history. Unbound, modified, deferred, ambiguous or stale references grant no new authority. 25 passes require the exact missing receipt without authority changes.",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_execution_modes.py",
+     "reason": "Assert precise missing-dependency reason, confirmation and absence of execution."
+    }
+   ]
+  },
+  "S10": {
+   "status": "done",
+   "evidence": "Two initial failures. Numeric grounding suite 75 passed, delivery regression 111 passed. Show only digest-bound warning entries and explicitly qualify other claims, without parsing or rewriting answer text. Approved final assembly in separate outside-handoff commit. 91 passes including byte-equal displayed revision and audit after source attribution."
+  },
+  "S11": {
+   "status": "done",
+   "evidence": "Six initial and six extended failures reproduced. Panel, plans, provider and presentation regressions 299 passed. Rechecked 50 Agent chain and proposal tests. Approved extra feedback, language and bilingual test commits retain strict rank, role and approval checks. 125 passed, 2 skipped after preserving filter bounds, explicit role and parameter changes in both languages from shared declarations.",
+   "test_changes": [
+    {
+     "path": "tests/test_proposal_text.py",
+     "reason": "Preserve the English deduplication assertion and separately require equivalent Chinese criteria instead of embedded English."
+    },
+    {
+     "path": "tests/test_agent_routes.py",
+     "reason": "Require actual parameter values before and after in both languages."
+    },
+    {
+     "path": "tests/test_agent_turn_messages.py",
+     "reason": "Assert unchanged English, Chinese conditions and separate recheck paragraph."
+    }
+   ]
+  },
+  "S12": {
+   "status": "done",
+   "evidence": "5 failures first, 85 launcher and HTTP tests, then 291 provider and launcher regressions passed. The same adapter validates token counts across protocols. Generated API types current, rules sync passes and 34 lint rules clear. Unknown calls never contribute to an invented total.",
+   "test_changes": [
+    {
+     "path": "tests/test_llm_chat.py",
+     "reason": "Keep the exact launcher reply expectation and require the new explicit unavailable usage fields."
+    }
+   ]
+  },
+  "S13": {
+   "status": "done",
+   "evidence": "11 initial failures, 485 provider and planner regressions green with S14. Stored model declarations and exact documented restrictions also apply behind gateways. Unreported support stays absent on the wire. No live calls."
+  },
+  "S14": {
+   "status": "done",
+   "evidence": "Initial seven failures, 485 provider regressions including scoped continuations and stop receipts, then 258 store/provider checks and TypeScript pass. Legacy read views may lack api_format. New responses specify the protocol. No vendor SDK or live call."
+  },
+  "S15": {
+   "status": "done",
+   "evidence": "2 failing discovery paths, then 251 tests passed. Explicit names, image support, context and advertised effort levels from both formats share the detector. With no declaration the ID stays as the label, window is null, efforts are empty and images disabled. No credential writes or live calls."
+  },
+  "S16": {
+   "status": "done",
+   "evidence": "Reproduced duplicate visual heading before the change. 28 panel and manager tests passed plus tsc. Local Chromium rendered Arboris with an isolated synthetic project at 390, 1024 and 1440 px. One semantic heading clipped to 1x1, selected tab visible, global memory off. The embedded browser helper was unavailable."
+  },
+  "S17": {
+   "status": "done",
+   "evidence": "Clean 42ca1af09 including F10-F13. verify_batch.py ran once (708 s): 19148 passed, 60 skipped, 0 failed. All 29 certified offline replays ran, 7 recording divergences, 0 newly refused, 0 newly accepted and 0 moved against 52af5aeb7. Ordinary and Honest DID v1 each reproduced both saved JSON results byte for byte. Logs retained by SHA in local/handoff/2026-12-23-v192-study-fixes/S17 (3a7b69d9a with 11 failures, 52af5aeb7 passed, 42ca1af09 passed). UI study input copies in local/test-evidence/study-fixes/observed-fixture-42ca: original NB 3796, CS 500 units / 3908 rows, declared IV role and bounded planning evidence verified. Transport and export checks offline only."
+  }
+ }
+}

@@ -10,6 +10,7 @@ import { agentTurnActive, stopAgentTurn } from "../../workbench/agent/AgentRunCo
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAgentSurfaceOptional } from "../../workbench/agent/AgentSurfaceContext";
 import { AgentCapabilityPopover } from "../../workbench/agent/AgentCapabilityPopover";
+import { AgentAttachmentLink } from "../../workbench/agent/AgentFileViewer";
 import type { AgentMessage } from "../../workbench/agent/agentTypes";
 import { ContextUsageRing } from "../../workbench/agent/ContextUsageRing";
 import { SendIcon, StopIcon } from "../icons";
@@ -25,7 +26,7 @@ const MAX_TEXT_HEIGHT = 200;
 /** The focus label in reader terms: the whole project, or the step in view. */
 export function focusChipText(label: string): string {
   if (label.startsWith("Global Agent")) return "Whole project";
-  return label.replace(/^Current chain · /, "").replace(/^Project · /, "Project · ");
+  return label;
 }
 
 export function AgentColumnComposer() {
@@ -171,10 +172,8 @@ export function AgentColumnComposer() {
           <div className="ws-composer__attachments" data-testid="agent-composer-attachments">
             {attached.map((item) => (
               <span key={item.attachment_id} className="ws-composer__attachment" title={`Sent to the model with your message: ${item.name}`}>
-                {item.kind === "image" && agent.attachmentUrl
-                  ? <img src={agent.attachmentUrl(item.attachment_id)} alt="" />
-                  : null}
-                <span>{item.name}</span>
+                <AgentAttachmentLink attachment={item} url={agent.attachmentUrl?.(item.attachment_id)} />
+                {item.kind === "image" && <span>{item.name}</span>}
                 <button type="button" aria-label={`Remove ${item.name}`} onClick={() => setAttached((current) => current.filter((other) => other !== item))}>×</button>
               </span>
             ))}

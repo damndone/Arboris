@@ -10,6 +10,9 @@ from ..services.workflow_operations import missing_workflow_step
 from .plan_criteria import _human_confirmation, _validated_record
 from .playbook_chains import fit_reference
 from .task_requirements import FULL_ANALYSIS
+from ..tabular_io import TABULAR_SUFFIXES
+
+_DATA_FILE = re.compile(rf"(?<![\w.-])([\w.-]+(?:{'|'.join(map(re.escape, sorted(TABULAR_SUFFIXES)))}))\b", re.I)
 
 
 _DESIGN = "two_group_two_period"
@@ -146,7 +149,7 @@ def fit_delivery(project_root, question_text, entries, products):
                 source = {**record.target, "sha256": record.preconditions["source_artifact_fingerprint"]}
                 if registered_workflow_source(project_root, record.target).view() != source:
                     continue
-                files = re.findall(r"(?<![\w.-])([\w.-]+\.(?:csv|parquet|dta|xlsx))\b", question_text, re.I)
+                files = _DATA_FILE.findall(question_text)
                 if files:
                     from ..lineage.run_inputs import read_run_inputs
                     if set(files) != {read_run_inputs(products.runs / source["run_id"])["upload"]["filename"]}:

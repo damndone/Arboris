@@ -4,6 +4,8 @@ from typing import Any
 
 import numpy as np
 
+from ..contracts.model.result_versions import fit_policy
+from .fit_support import rescaled_design
 from .normalize import _json_safe_float
 
 _ZERO_RATE_HINT_THRESHOLD = 0.5
@@ -18,7 +20,7 @@ def compute_diagnostics(
     resid = getattr(fitted, "resid", None)
     if resid is None:
         resid = getattr(fitted, "resid_response", None)
-    if resid is None:
+    if resid is None and fit_policy() < 4:
         resid = getattr(fitted, "fittedvalues", None)  # fallback: won't work for diagnostics but prevents crash
     n = int(fitted.nobs)
 
@@ -27,6 +29,8 @@ def compute_diagnostics(
     # VIF is computed by the check library on the design matrix
     # (collinearity.gvif); the raw-column version here missed factor terms.
     if model_family in ("ols", "fixed_effects"):
+        if resid is None:
+            raise ValueError(f"No residuals for {model_id}. Check the estimation sample and refit before diagnostics.")
         _compute_breusch_pagan(fitted, resid, diag)
         _compute_durbin_watson(resid, diag)
         _compute_jarque_bera(resid, n, diag)
@@ -42,7 +46,7 @@ def _compute_breusch_pagan(fitted: Any, resid: Any, diag: dict[str, Any]) -> Non
     try:
         from statsmodels.stats.diagnostic import het_breuschpagan
 
-        bp_stat, bp_p, _, _ = het_breuschpagan(resid, fitted.model.exog)
+        bp_stat, bp_p, _, _ = het_breuschpagan(resid, rescaled_design(fitted.model))
         diag["breusch_pagan"] = {
             "lm": _json_safe_float(bp_stat),
             "p_value": _json_safe_float(bp_p),

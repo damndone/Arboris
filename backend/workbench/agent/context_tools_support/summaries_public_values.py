@@ -46,6 +46,11 @@ _PUBLIC_RESULT_DENIED_KEYS = frozenset(
         "source_rows",
         "row_ids",
         "fitted_values",
+        "fitted_values_preview",
+        "residuals_preview",
+        "linear_predictor",
+        "linear_predictor_preview",
+        "fitted_row_mask",
         "values",
     }
 )

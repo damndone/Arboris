@@ -553,3 +553,101 @@ def test_model_reader_cannot_certify_scientific_fields_missing_from_producer_bin
         _model_output(_Products(runtime.project_root), {'operation': declaration}, record,
             record.outputs['workflow_state']['steps']['fit'], [refs['fit']],
             {'run_id': runtime.run_id, 'artifact_id': runtime.artifact_id, 'sha256': digest}, operations)
+
+
+def exploration_ref(record):
+    state = record.outputs['workflow_state']['steps']['explore']
+    return next(name for name in state['artifact_ids'] if name.startswith('statistical_exploration_')
+                and 'transcript' not in name and not name.endswith(('_html', '_pdf', '_xlsx')))
+
+
+def exploration_plan(products, change=None):
+    runtime, record, _, _ = products
+
+    def only_exploration(contract, evidence):
+        step = next(item for item in record.changes['steps'] if item['step_id'] == 'explore')
+        contract['requirements'] = [{**requirement({k: deepcopy(step[k]) for k in ['step_id', 'operation_id', 'spec']}),
+                                     'id': 'explore'}]
+        evidence['requirements'] = [{'requirement_id': 'explore', 'operation_record_id': record.record_id,
+                                     'workflow_step_id': 'explore', 'artifacts': [
+                                         {'run_id': runtime.run_id, 'artifact_id': exploration_ref(record)}]}]
+        if change:
+            change(contract, evidence)
+    return symbolic_plan(products, only_exploration)
+
+
+def checked_row(products, plan):
+    return delivery_check(products[0].project_root, plan)['criteria_verification']['requirements'][0]
+
+
+def test_a_recorded_exploration_is_verified_against_its_request_source_and_receipt(symbolic_products):
+    row = checked_row(symbolic_products, exploration_plan(symbolic_products))
+    assert row['status'] == 'verified', row
+    assert [item['artifact_id'] for item in row['verified_artifacts']] == [exploration_ref(symbolic_products[1])]
+
+
+@pytest.mark.parametrize('change,reason', [
+    (lambda c, e: c['requirements'][0]['operation']['spec'].update(selected_columns=['x']), 'scientific_spec_changed'),
+    (lambda c, e: e['requirements'][0]['artifacts'][0].update(artifact_id='source_data'), 'exploration_result_unverified'),
+    (lambda c, e: e['requirements'][0]['artifacts'].append(
+        {**e['requirements'][0]['artifacts'][0], 'artifact_id': e['requirements'][0]['artifacts'][0]['artifact_id'] + '_html'}),
+     'exploration_result_unverified'),
+])
+def test_an_exploration_proof_rejects_another_request_or_artifact(symbolic_products, change, reason):
+    row = checked_row(symbolic_products, exploration_plan(symbolic_products, change))
+    assert row['status'] == 'unverified' and reason in row['reason'], row
+
+
+def test_an_edited_exploration_result_no_longer_counts(symbolic_products):
+    runtime, record, _, _ = symbolic_products
+    plan = exploration_plan(symbolic_products)
+    folder = runtime.project_root / 'runs' / runtime.run_id / 'artifacts' / 'statistical_exploration'
+    path, = folder.glob(exploration_ref(record).rpartition('_')[2] + '*.json')
+    original = path.read_bytes()
+    try:
+        path.write_bytes(original.replace(b'"mean"', b'"mode"'))
+        assert checked_row(symbolic_products, plan)['status'] == 'unverified'
+    finally:
+        path.write_bytes(original)
+
+
+def asked(*names, on='fit'):
+    def change(contract, evidence):
+        next(item for item in contract['requirements'] if item['id'] == on)['delivers'] = list(names)
+    return change
+
+
+def test_a_named_interval_and_robustness_check_are_reported_item_by_item(actual_panel, symbolic_products):
+    plan = symbolic_plan(symbolic_products, asked('confidence_interval', 'robustness_check'))
+    checked = delivery_check(symbolic_products[0].project_root, plan)
+    row = next(item for item in checked['criteria_verification']['requirements'] if item['id'] == 'fit')
+    assert row['status'] == 'verified' and [item['status'] for item in row['delivers']] == ['delivered'] * 2
+
+    alone = panel_plan(actual_panel, change=asked('confidence_interval', 'robustness_check'))
+    checked = delivery_check(actual_panel[0].project_root, alone)
+    row, = checked['criteria_verification']['requirements']
+    assert row['delivers'] == [{'result': 'confidence_interval', 'status': 'delivered'},
+                               {'result': 'robustness_check', 'status': 'missing'}]
+    assert row['reason'] == 'asked_result_missing: robustness_check'
+    assert checked['status'] == 'partial' and 'fit (robustness_check)' in checked['next_step']
+
+
+@pytest.mark.parametrize('name,on,words', [('confidence_interval', 'joint', 'reports no confidence interval'),
+                                           ('robustness_check', 'joint', 'refits the model')])
+def test_a_named_result_on_an_operation_that_cannot_give_it_is_refused_when_planned(symbolic_products, name, on, words):
+    with pytest.raises(plans.PlanError, match=words):
+        symbolic_plan(symbolic_products, asked(name, on=on))
+
+
+@pytest.mark.parametrize('result,stated', [
+    ({'coefficients': {'x': {'ci_lower': -1.0, 'ci_upper': 2.0}}}, True),
+    ({'results': [{'effect': {'confidence_interval': [0.1, 0.4]}}]}, True),
+    ({'confidence_interval': {'lower': 0.1, 'upper': None}}, True),
+    ({'confidence_intervals': {'x': [1, 2]}}, True),
+    ({'coefficients': {'x': {'ci_lower': None, 'ci_upper': None}}}, False),
+    ({'bounds': {'lower': 0, 'upper': 1}, 'confidence_level': .95, 'range': [0, 1]}, False),
+    ({'confidence_interval': [float('nan'), float('inf')]}, False),
+])
+def test_only_a_stated_interval_with_a_finite_bound_counts(result, stated):
+    from workbench.services.model_evidence import reports_interval
+    assert reports_interval(result) is stated

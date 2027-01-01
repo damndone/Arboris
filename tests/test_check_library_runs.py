@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from workbench.artifacts import read_json
+from workbench.column_types import LOSSY
 from workbench.contracts.model.inference_kernel import kernel_relative_path
 from workbench.orchestrator import run_workflow
 from workbench.postestimation import PostestimationRefusal, wald_test
@@ -64,7 +65,16 @@ def test_a_factor_gets_a_generalized_vif(tmp_path) -> None:
     assert terms["region"]["df"] == 2 and terms["region"]["gvif"] == pytest.approx(1.04, abs=0.01)
 
 
-def test_a_separated_probit_is_named(tmp_path) -> None:
+@pytest.mark.parametrize("family", ["logit", "probit", "glm:binomial"])
+def test_a_separated_fit_is_refused_by_name(tmp_path, family) -> None:
+    outcome, run_root = _run(tmp_path, "refused", SEPARATION, model_type=family, y="complete", x=["x1", "x2"])
+    assert outcome["status"] == "failed"
+    messages = [issue["message"] for issue in read_json(run_root / "errors.json")["issues"]]
+    assert any("separated by x1" in message and "Firth" in message for message in messages), messages
+
+
+def test_a_separated_probit_under_the_first_rule_keeps_its_result_without_inference(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("workbench.column_types.run_version", lambda _: LOSSY)
     outcome, run_root = _run(tmp_path, "probit", SEPARATION, model_type="probit", y="complete", x=["x1", "x2"])
     assert outcome["status"] == "completed"
     separation = _checks(run_root, "probit_1")["fit.separation"]

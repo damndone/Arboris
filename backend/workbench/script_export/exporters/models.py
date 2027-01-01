@@ -3,7 +3,10 @@ from __future__ import annotations
 import re
 import math
 from workbench.contracts.common.envelope import thaw_json
+from workbench.contracts.model.ols import OLS_COVARIANCE_ESTIMATORS, OLS_COVARIANCE_VALUES
 from ..syntax import identifier,literal,refuse
+from ..coordinates import model_helper, prepare_coordinates, repost_coordinates
+from ..log_probabilities import check_tail, checked_logs
 
 PY_MODEL_HELPER = '''import ast
 import statsmodels.formula.api as smf
@@ -20,33 +23,33 @@ def wb_public(name):
             return column
     return name
 
-def wb_model(fit, names=None, df=None, distribution=None, link="identity"):
+def wb_model(fit, names=None, df=None, distribution=None, link="identity"@arguments@):
     names = names or list(fit.model.exog_names)
     beta = np.asarray(fit.params)
     covariance = np.asarray(fit.cov_params())
     names = [wb_public(str(n)) for n in names]
-    df = getattr(fit, 'df_resid_inference', fit.df_resid) if df is None else df
+@restore@    df = getattr(fit, 'df_resid_inference', fit.df_resid) if df is None else df
     distribution = distribution or ('t' if getattr(fit, 'use_t',False) else 'z')
     se = np.sqrt(np.diag(covariance))
     statistic = beta/se
     p = 2*(stats.t.sf(np.abs(statistic),df) if distribution=='t' else stats.norm.sf(np.abs(statistic)))
     return dict(beta=dict(zip(names,beta)), se=dict(zip(names,se)), statistic=dict(zip(names,statistic)),
                 p=dict(zip(names,p)), covariance=covariance, names=names, df=df if distribution=='t' else None,
-                distribution=distribution, nobs=float(fit.nobs), fit=fit, loglik=getattr(fit,'llf',None), link=link, design=fit.model.exog, sample=list(fit.model.data.row_labels))
+                distribution=distribution, nobs=float(fit.nobs), fit=fit, loglik=getattr(fit,'llf',None), link=link, design=@design@, sample=list(fit.model.data.row_labels))
 '''
 
-R_MODEL_HELPER = '''wb_model <- function(fit, covariance=vcov(fit), df=NULL, distribution="z", aliases=NULL, likelihood=TRUE) {
+R_MODEL_HELPER = '''wb_model <- function(fit, covariance=vcov(fit), df=NULL, distribution="z", aliases=NULL, likelihood=TRUE@arguments@) {
   beta <- coef(fit)
   names <- names(beta)
   if (!is.null(aliases)) names <- vapply(names, function(n) if (n %in% names(aliases)) aliases[[n]] else n, character(1))
   names <- gsub("`", "", names, fixed=TRUE)
   names[names=="(Intercept)"] <- "Intercept"
   names(beta) <- names
-  se <- sqrt(diag(covariance)); names(se) <- names
+@restore@  se <- sqrt(diag(covariance)); names(se) <- names
   statistic <- beta/se
   p <- if (distribution=="t") 2*pt(-abs(statistic),df) else 2*pnorm(-abs(statistic))
   list(beta=beta,se=se,statistic=statistic,p=p,covariance=covariance,names=names,df=df,
-       distribution=distribution,nobs=nobs(fit),fit=fit,loglik=if(likelihood) as.numeric(logLik(fit)) else NULL,link=if(is.null(fit$family$link)) "identity" else fit$family$link, design=model.matrix(fit),sample=rownames(model.frame(fit)))
+       distribution=distribution,nobs=nobs(fit),fit=fit,loglik=if(likelihood) as.numeric(logLik(fit)) else NULL,link=if(is.null(fit$family$link)) "identity" else fit$family$link, design=@design@,sample=rownames(model.frame(fit)))
 }
 '''
 
@@ -58,10 +61,10 @@ def prepare(step,ctx):
     d=ctx.ref(step.inputs[0]);result=f'results[{step.step_id!r}]' if l=='python' else f'results[[{literal(step.step_id,l)}]]'
     lines=[]
     if l=='python':
-        if 'statsmodels' not in ctx.packages:lines.append(PY_MODEL_HELPER)
+        if 'statsmodels' not in ctx.packages:lines.append(model_helper(ctx, PY_MODEL_HELPER))
         ctx.packages.update(('statsmodels','numpy','pandas','scipy'))
     elif l=='r':
-        if 'stats' not in ctx.packages:lines.append(R_MODEL_HELPER)
+        if 'stats' not in ctx.packages:lines.append(model_helper(ctx, R_MODEL_HELPER))
         ctx.packages.add('stats')
         local_frame=f'wb_model_frame{ctx.index}'
         lines.append(f'{local_frame} <- {d}')
@@ -84,7 +87,6 @@ def prepare(step,ctx):
             macro=f'wb_category_{ctx.index}_{i}'
             p['stata_categories'][c]=f"`{macro}'"
             lines += [f'tempvar {macro}',f'egen long `{macro}\' = group({c})']
-    ctx.model_parameters[step.step_id]=p
     return p,d,result,lines
 
 
@@ -96,8 +98,11 @@ def formula(p,l):
 
 
 def stata_term(term,p):
+    if term in p.get('x',[]):
+        if term == '_cons':
+            refuse("Rename the predictor _cons before exporting to Stata. It names the intercept in Stata.")
+        return identifier(term),[]
     if term in {'Intercept','const','_cons'}:return '_cons',[]
-    if term in p.get('x',[]):return identifier(term),[]
     match=re.fullmatch(r'C\(Q\([\'\"]([A-Za-z_][A-Za-z0-9_]*)[\'\"]\)\)\[T\.(.+)\]',term)
     if match and match[1] in p.get('categorical_x',[]):
         c=match[1];level=match[2]
@@ -110,6 +115,7 @@ def stata_term(term,p):
 
 
 def model_checks(step,ctx,p,result):
+    ctx.model_parameters[step.step_id]=p
     l=ctx.language;lines=[];expected=step.expected
     distribution=ctx.distributions[step.step_id]
     for stat in expected.get('statistics',{}).values():
@@ -123,9 +129,14 @@ def model_checks(step,ctx,p,result):
                 name,setup=stata_term(term,p);lines +=setup;expression=f'_{"b" if kind=="coefficients" else "se"}[{name}]'
             else:expression=f'{result}[{("beta" if kind=="coefficients" else "se")!r}][{term!r}]' if l=='python' else f'{result}[[{literal("beta" if kind=="coefficients" else "se",l)}]][[{literal(term,l)}]]'
             lines+=ctx.numeric_check(step,kind,expression,value)
+            units = p.get('linear_coordinates', {}).get('units', {})
+            if term in units:
+                factor = units[term]
+                lines += ctx.numeric_check(step,kind,f'({expression})*{literal(factor,l)}',value*factor)
     if 'nobs' in expected:
         expression='e(N)' if l=='stata' else (f'{result}["nobs"]' if l=='python' else f'{result}$nobs')
         lines+=ctx.numeric_check(step,'nobs',expression,expected['nobs'])
+    logs = checked_logs(step)
     for name,stat in expected.get('statistics',{}).items():
         if l=='stata':
             term,setup=stata_term(name,p);lines+=setup
@@ -140,6 +151,8 @@ def model_checks(step,ctx,p,result):
             if stat.get('distribution'):
                 test=f'{access("distribution")} == {literal(stat["distribution"],l)}'
                 lines.append('assert '+test if l=='python' else f'stopifnot({test})')
+        if name in logs:
+            lines += check_tail(step, ctx, result, name, logs[name], distribution, expressions)
         for field in ('value','p_value','df'):
             if stat.get(field) is not None:lines+=ctx.numeric_check(step,'statistics.'+field,expressions[field],stat[field])
     unknown=set(expected)-{'coefficients','std_errors','nobs','statistics'}
@@ -150,7 +163,8 @@ def model_checks(step,ctx,p,result):
 def ols(step,ctx):
     ctx.distributions[step.step_id]='t'
     p,d,result,lines=prepare(step,ctx);l=ctx.language;cov=p.get('covariance','unadjusted');weight=p.get('weights');options=p.get('model_options',{})
-    if cov not in {'unadjusted','robust','clustered','hac'}:refuse('Unsupported OLS covariance')
+    if cov not in OLS_COVARIANCE_VALUES:refuse('Unsupported OLS covariance')
+    hc=OLS_COVARIANCE_ESTIMATORS[cov]
     if weight and weight['kind']=='sampling':refuse('Sampling-weight export needs the full survey design, absent from the normalized plan', 'SURVEY_DESIGN_REQUIRED')
     if l=='python':
         lines += [f'wb_frame = {d}.copy()']
@@ -160,26 +174,32 @@ def ols(step,ctx):
             elif kind!='analysis':refuse('Unsupported OLS weight kind')
         if cov=='hac':
             t=identifier(options.get('time_order') or p.get('time'));lines.append(f'wb_frame = wb_frame.sort_values({t!r}, kind="mergesort")')
+        settings = prepare_coordinates(p, ctx, lines)
         fit=f'smf.wls({formula(p,l)!r}, data=wb_frame, weights=wb_frame[{weight["column"]!r}]).fit()' if weight and weight['kind']=='analysis' else f'smf.ols({formula(p,l)!r}, data=wb_frame).fit()'
         lines.append('wb_fit = '+fit)
-        if cov=='robust':lines.append('wb_fit = wb_fit.get_robustcov_results(cov_type="HC1", use_t=True)')
+        if cov in {'robust','hc3'}:lines.append(f'wb_fit = wb_fit.get_robustcov_results(cov_type="{hc}", use_t=True)')
         elif cov=='clustered':
             cluster=identifier(p['cluster']);lines.append(f'wb_groups = wb_frame.loc[wb_fit.model.data.row_labels, {cluster!r}]')
             lines.append('wb_fit = wb_fit.get_robustcov_results(cov_type="cluster", groups=wb_groups, use_correction=True, df_correction=True, use_t=True)')
         elif cov=='hac':lines.append(f'wb_fit = wb_fit.get_robustcov_results(cov_type="HAC", maxlags={int(p["hac_lags"])}, kernel="bartlett", use_correction=True, use_t=True)')
-        lines.append(f'{result} = wb_model(wb_fit)')
+        if settings:
+            lines.append(f'wb_basis{ctx.index} = wb_model(wb_fit)')
+        lines.append(f'{result} = wb_model(wb_fit{settings})')
     elif l=='r':
         lines += [f'wb_frame <- {d}']
         if weight and weight['kind']=='frequency':lines.append(f'wb_frame <- wb_frame[rep(seq_len(nrow(wb_frame)), wb_frame[[{literal(identifier(weight["column"]),l)}]]),,drop=FALSE]')
         if cov=='hac':lines.append(f'wb_frame <- wb_frame[order(wb_frame[[{literal(identifier(options.get("time_order") or p.get("time")),l)}]]),,drop=FALSE]')
         weight_arg=f', weights=wb_frame[[{literal(identifier(weight["column"]),l)}]]' if weight and weight['kind']=='analysis' else ''
+        settings = prepare_coordinates(p, ctx, lines)
         lines += [f'wb_fit <- lm({formula(p,l)}, data=wb_frame{weight_arg})','wb_cov <- vcov(wb_fit)','wb_df <- df.residual(wb_fit)']
         if cov!='unadjusted':ctx.packages.add('sandwich')
-        if cov=='robust':lines.append('wb_cov <- sandwich::vcovHC(wb_fit, type="HC1")')
+        if cov in {'robust','hc3'}:lines.append(f'wb_cov <- sandwich::vcovHC(wb_fit, type="{hc}")')
         elif cov=='clustered':
             col=identifier(p['cluster']);lines += [f'wb_groups <- wb_frame[rownames(model.frame(wb_fit)), {literal(col,l)}]', 'wb_cov <- sandwich::vcovCL(wb_fit, cluster=wb_groups, type="HC1", cadjust=TRUE)','wb_df <- length(unique(wb_groups))-1']
         elif cov=='hac':lines.append(f'wb_cov <- sandwich::NeweyWest(wb_fit, lag={int(p["hac_lags"])}, prewhite=FALSE, adjust=TRUE)')
-        lines.append(f'{result} <- wb_model(wb_fit,wb_cov,wb_df,"t",wb_aliases)')
+        if settings:
+            lines.append(f'wb_basis{ctx.index} <- wb_model(wb_fit,wb_cov,wb_df,"t",wb_aliases)')
+        lines.append(f'{result} <- wb_model(wb_fit,wb_cov,wb_df,"t",wb_aliases{settings})')
     else:
         weight_arg=''
         if weight:
@@ -188,11 +208,15 @@ def ols(step,ctx):
             # Frequency expansion aligns listwise deletion and nobs with Workbench.
             if kind=='fw':lines.append(f'expand {col}')
             else:weight_arg=f' [aw={col}]'
-        suffix={'unadjusted':'','robust':', vce(robust)','clustered':', vce(cluster '+identifier(p['cluster'])+')' if p.get('cluster') else ', vce(cluster INVALID)','hac':', lag('+str(p.get('hac_lags'))+')'}[cov]
+        prefix = prepare_coordinates(p, ctx, lines)
+        suffix={'unadjusted':'','robust':', vce(robust)','hc3':', vce(hc3)','clustered':', vce(cluster '+identifier(p['cluster'])+')' if p.get('cluster') else ', vce(cluster INVALID)','hac':', lag('+str(p.get('hac_lags'))+')'}[cov]
         if cov=='hac':
             time=identifier(options.get('time_order') or p.get('time'))
-            lines += ['tempvar wb_hac_time',f'capture confirm string variable {time}','if !_rc {',f'    generate double `wb_hac_time\' = clock({time},"YMDhms")',f'    replace `wb_hac_time\' = clock({time},"YMD") if missing(`wb_hac_time\')','    assert !missing(`wb_hac_time\')','    sort `wb_hac_time\'','    tempvar wb_hac_difference','    generate double `wb_hac_difference\' = `wb_hac_time\' - `wb_hac_time\'[_n-1]','    quietly summarize `wb_hac_difference\', meanonly','    assert r(min) > 0 & r(min) == r(max)','    scalar wb_hac_delta = r(min)',"    scalar wb_hac_start = `wb_hac_time'[1]",'    replace `wb_hac_time\' = (`wb_hac_time\' - scalar(wb_hac_start)) / scalar(wb_hac_delta)','}','else {',f'    generate double `wb_hac_time\' = {time}','}',"tsset `wb_hac_time'",f'newey {formula(p,l)}{weight_arg}{suffix}']
-        else:lines.append(f'regress {formula(p,l)}{weight_arg}{suffix}')
+            lines += ['tempvar wb_hac_time',f'capture confirm string variable {time}','if !_rc {',f'    generate double `wb_hac_time\' = clock({time},"YMDhms")',f'    replace `wb_hac_time\' = clock({time},"YMD") if missing(`wb_hac_time\')','    assert !missing(`wb_hac_time\')','    sort `wb_hac_time\'','    tempvar wb_hac_difference','    generate double `wb_hac_difference\' = `wb_hac_time\' - `wb_hac_time\'[_n-1]','    quietly summarize `wb_hac_difference\', meanonly','    assert r(min) > 0 & r(min) == r(max)','    scalar wb_hac_delta = r(min)',"    scalar wb_hac_start = `wb_hac_time'[1]",'    replace `wb_hac_time\' = (`wb_hac_time\' - scalar(wb_hac_start)) / scalar(wb_hac_delta)','}','else {',f'    generate double `wb_hac_time\' = {time}','}',"tsset `wb_hac_time'",f'{prefix}newey {formula(p,l)}{weight_arg}{suffix}']
+        else:lines.append(f'{prefix}regress {formula(p,l)}{weight_arg}{suffix}')
+        if prefix:
+            lines.append(f'estimates store wb_basis{ctx.index}')
+            repost_coordinates(p, lines)
     return lines+model_checks(step,ctx,p,result)
 
 

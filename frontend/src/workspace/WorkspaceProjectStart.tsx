@@ -10,6 +10,7 @@ import { rootToSlug } from "../workbench/projectSlug";
 import type { ViewMode } from "../workbench/state/urlSchema";
 import { PlusIcon } from "./icons";
 import { WorkspaceTopbar } from "./WorkspaceTopbar";
+import type { OpenSettings } from "../settings/settingsSection";
 
 const NEEDS_DATA = "Import data first";
 
@@ -20,7 +21,7 @@ export interface WorkspaceProjectStartProps {
   legacyFamilyCount: number;
   legacyRunCount: number;
   onOpenWizard: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: OpenSettings;
   notebookActiveRunId: string | null;
   onMaterializedDraft: (response: NotebookMaterializationResponse) => void;
 }
@@ -67,7 +68,7 @@ export function WorkspaceProjectStart({
             <ComparePlansView
               projectRoot={projectRoot}
               activeRunId={notebookActiveRunId}
-              onOpenMemorySettings={onOpenSettings}
+              onOpenMemorySettings={() => onOpenSettings("memory")}
               onMaterializedDraft={onMaterializedDraft}
             />
           </LazyView>
@@ -75,7 +76,7 @@ export function WorkspaceProjectStart({
           <section className="ws-start" aria-labelledby="ws-start-title">
             <h1 id="ws-start-title" className="ws-start__title">Start with your data</h1>
             <p className="ws-start__lead">
-              Import a CSV, SPSS or Stata file. Every step after that, from cleaning to models and tests, appears on the map.
+              Import a CSV, Excel, Parquet, SQLite, SPSS or Stata file. Every step after that, from cleaning to models and tests, appears on the map.
             </p>
             <div className="ws-start__actions">
               <button type="button" className="ws-button ws-button--primary ws-start__primary" data-testid="genesis-cta" onClick={onOpenWizard}>

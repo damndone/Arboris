@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
+from ...contracts.model.presentation import sample_metadata
 from ...services.model_evidence import model_evidence_ref
 from ..context_compiler import read_context_run_manifest
 from ..bounds import _public_stat_number, head
@@ -75,11 +76,14 @@ def _bounded_persisted_model_facts(
         projected.append(
             {
                 "model_id": model_id,
+                "outcome": result.get("y_column") if isinstance(result.get("y_column"), str) else None,
                 **({"evidence_ref": model_evidence_ref(run_root, result, run_id=run_root.name)} if run_root is not None else {}),
                 # What n counts: rows, or units for estimators that aggregate
                 # over units (v1.8.10: CS reported 12 units beside 120 rows).
                 "nobs": result.get("nobs") if isinstance(result.get("nobs"), int) else None,
-                "nobs_basis": result.get("nobs_basis") or "rows",
+                **sample_metadata(result, explicit=True),
+                **({"method_notice": notice} if isinstance(notice := result.get("method_notice"), str) else {}),
+                **({"fit_review": result["fit_review"]} if result.get("fit_review") else {}),
                 **_fit_statistics(result),
                 "inference": _bounded_inference(result),
                 # The estimator that ran, from the kernel; a requested default

@@ -246,13 +246,22 @@ def run_workflow(
     from ..lineage.upload_store import store_upload_bytes, store_upload_file
     from ..services.execution_profile import require_lmm_containment
     from ..services.pinned_run_directory import run_writer
+    from ..column_types import record_version
+    from ..contracts.model.result_versions import record_fit_policy
     from ..run_request import bind_run_model, direct_submission, execution_evidence, normalize_labels, normalize_statistical_tests, workflow_options
     from ..estimation_engine import stored_choice
+    from ..run_request import validate_submission
 
+    validate_submission(locals())
+    if mode == "import":
+        from ..contracts.model.setting_use import setting_use
+        setting_use(model_type, locals())
     project_root = Path(project_root).resolve()
     estimation_engine = stored_choice(estimation_engine)
     execution_profile = require_lmm_containment(model_type)
-    resolved = bind_run_model(model_type, covariance, {} if model_options is None else model_options)
+    resolved = bind_run_model(model_type, covariance, {} if model_options is None else model_options, new_analysis=locals())
+    if not resolved.explicit:
+        covariance = resolved.covariance
     model_options, model_options_binding = resolved.options, resolved.binding
     labels = normalize_labels(labels)
     statistical_tests = normalize_statistical_tests(statistical_tests)
@@ -268,6 +277,8 @@ def run_workflow(
     started_at = datetime.now(timezone.utc).isoformat()
     options = workflow_options(locals(), statistical_tests=statistical_tests)
     direct_form = direct_submission(mode, y, x, options, resolved.covariance)
+    record_version(direct_form, new_analysis=True)
+    record_fit_policy(direct_form, new_analysis=True)
     upload_path = input_files[0] if input_files else None
     upload_filename = upload_path.name if upload_path is not None else None
     upload_sha = (
@@ -472,6 +483,8 @@ def _run_workflow(
     — this function only assembles inputs, drives the loop, and returns the
     final status.
     """
+    from ..column_types import applying, run_version
+    from ..contracts.model.result_versions import applying_fit_policy
     from ..engine.stages import PIPELINE
     from ..model_options import canonicalize_model_options
     from ..run_request import normalize_labels, stage_options
@@ -510,7 +523,9 @@ def _run_workflow(
     )
     covariance = effective_covariance
     by_group = parse_by_group_request(by_group)
-    artifacts, form = stage_options(locals(), statistical_tests=statistical_tests)
+    column_types_version = run_version(run_root)
+    with applying(column_types_version):
+        artifacts, form = stage_options(locals(), statistical_tests=statistical_tests)
     ctx.artifacts.update(artifacts, _input_files=input_files, _config=config, _started_at=started_at)
 
     from .. import flags
@@ -534,11 +549,12 @@ def _run_workflow(
     # Import is the same ingestion/cleaning/profile path, with no prerequisite
     # regression or model-sample validation. It creates data evidence, not a fit.
     pipeline = [stage for stage in PIPELINE if stage.name in {'source', 'cleaning', 'profiling'}] if mode == 'import' else PIPELINE
-    ctx = run_pipeline_traced(
-        pipeline, ctx, env, form=form, config=cfg,
-        force_full=flags.force_full_recompute() or not flags.incremental_cache(),
-        upload_hash=upload_hash,
-    )
+    with applying(column_types_version), applying_fit_policy(form):
+        ctx = run_pipeline_traced(
+            pipeline, ctx, env, form=form, config=cfg,
+            force_full=flags.force_full_recompute() or not flags.incremental_cache(),
+            upload_hash=upload_hash,
+        )
     if mode == 'import':
         from ..graph_model import Stage
 

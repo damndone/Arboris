@@ -8,11 +8,16 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..context import ModelingContext, RunEnv
-from ...contracts.model.result_versions import V1, V2, ResultVersions
-from ...estimation_engine.versions import select_handler, versions_after_fit
-from ..inference_kernels import recorded_inference_kernel
+from ...contracts.model.execution_profile import new_analysis_covariance
+from ...combinators.by_group import capability_for
+from ...run_request import DESIGN_FIELDS, PREDICTION_MODEL_TYPES
+from ...contracts.model.presentation import result_presentation
+from ...contracts.model.result_versions import FIT_POLICY_KEY, V1, V2, ResultVersions, bind_engine_request
+from ...estimation_engine.versions import covariance_version, select_handler, select_method, versions_after_fit
+from ..inference_kernels import InconsistentInference, recorded_inference_kernel, verify_final_inference
 from ..pack import AnalysisPack, RerunAction, register_pack
 from ...contracts.model.inference_kernel import resolve_inference_kernel
+from ...econometrics.fit_support import noting_rescaled_terms
 from ...econometrics.normalize import _public_term
 from ..registry import (
     ModelHandler,
@@ -31,7 +36,8 @@ from ...contracts.model.count_models import (
     validate_negative_binomial_model_options,
     validate_glm_model_options,
 )
-from .estimation_survey import _apply_survey_design_variance, _check_survey_composition
+from .estimation_survey import _apply_survey_design_variance, _check_survey_composition, survey_handler
+from ...survey.errors import SurveyEngineError
 from .estimation_fits import (
     _fit_pooled,
     _fit_groups,
@@ -136,11 +142,28 @@ register_pack(CORE_PACK)
 # Prediction model types are dispatched by DiagnosticsStage as a supplementary
 # step (sklearn-backed). For the primary estimation, they fall through to the
 # y_type default, identical to legacy behavior.
-_PREDICTION_PASSTHROUGH = {
-    "prediction_lasso",
-    "prediction_ridge",
-    "prediction_random_forest",
-}
+_PREDICTION_PASSTHROUGH = PREDICTION_MODEL_TYPES
+
+
+def _with_date_units(result: dict[str, Any], dates: list[str] | None) -> dict[str, Any]:
+    """State on the result itself that a date predictor's effect is per day."""
+    if not dates:
+        return result
+    notice = f"Dates are counted in days, so an effect of {', '.join(dates)} is per day."
+    return {**result, "method_notice": " ".join(filter(None, (result.get("method_notice"), notice)))}
+
+
+def _disclose_rescaling(ctx: ModelingContext, env: RunEnv, columns: list[str]) -> None:
+    from ...artifacts import write_json
+    from ...domain import GuardrailIssue, Severity
+
+    issues = ctx.artifacts["_issue_dicts"]
+    issues.append(GuardrailIssue(
+        Severity.INFO, "COLUMNS_RESCALED_FOR_FIT",
+        f"The model was solved with {', '.join(columns)} rescaled, because the size of the values cost the plain fit "
+        "accuracy. Every reported number is in the original units.",
+        {"columns": columns}).to_dict())
+    write_json(env.run_root / "errors.json", {"issues": issues})
 
 
 class EstimationStage:
@@ -151,6 +174,13 @@ class EstimationStage:
     name = "estimation"
 
     def run(self, ctx: ModelingContext, env: RunEnv) -> ModelingContext:
+        with noting_rescaled_terms() as rescaled:
+            ctx = self._estimate(ctx, env)
+        if rescaled and ctx.terminal_status is None:
+            _disclose_rescaling(ctx, env, sorted(map(_public_term, rescaled)))
+        return ctx
+
+    def _estimate(self, ctx: ModelingContext, env: RunEnv) -> ModelingContext:
         # Future model packs are declared explicitly and loaded idempotently.
         # Keep this immediately before handler resolution rather than relying on
         # process import order (the capability endpoint bootstraps separately).
@@ -260,11 +290,19 @@ class EstimationStage:
         model_versions = {}
         versions = None
         requested_engine = ctx.artifacts.get("_estimation_engine", "")
+        from ...contracts.model.result_versions import fit_policy
+        from ...contracts.model.setting_use import SettingError, setting_use
+
+        submitted = ctx.artifacts.get("_submitted_settings") if fit_policy() >= 2 else None
+        uses = None
         try:
             handler = resolve(resolve_ctx)
             family = model_type if model_type.startswith("glm:") else handler.model_type
             requested_covariance = ctx.artifacts.get("_covariance")
+            ctx.artifacts["_covariance_version"] = covariance_version(family, requested_covariance, run_root)
             handler, versions = select_handler(handler, family, requested_engine, ctx)
+            versions = select_method(versions, family, run_root, artifacts=ctx.artifacts)
+            bind_engine_request(versions)
             ctx.artifacts["_result_versions"] = versions
             frequency_weight = str(ctx.artifacts.get("_frequency_weight") or "").strip()
             analysis_weight = str(ctx.artifacts.get("_analysis_weight") or "").strip()
@@ -284,22 +322,15 @@ class EstimationStage:
             # weight-support gate so an incoherent pairing is reported as such,
             # rather than as a family that has not been wired up yet.
             _check_survey_composition(ctx, handler.model_type, sampling_weight)
+            setting_family = capability_for(family) if submitted else handler.model_type
             try:
                 _validate_model_family_weights(
-                    handler.model_type,
+                    setting_family,
                     frequency_weight=frequency_weight,
                     analysis_weight=analysis_weight,
                     sampling_weight=sampling_weight,
                 )
             except ValueError as exc:
-                if sampling_weight and handler.model_type == "ols":
-                    raise WorkflowValidationError(
-                        "OLS_SAMPLING_WEIGHT_UNSUPPORTED",
-                        "sampling_weight requires a declared strata/PSU design; "
-                        "declare strata/PSU through the existing entity_col + "
-                        "covariance=clustered channel",
-                        {"model_type": handler.model_type, "sampling_weight": sampling_weight},
-                    ) from exc
                 raise WorkflowValidationError(
                     "MODEL_WEIGHT_UNSUPPORTED",
                     str(exc),
@@ -365,6 +396,21 @@ class EstimationStage:
             if handler.model_type == "linear_mixed_effects":
                 if env.lmm_execution_admission is None:
                     raise ModelOptionsValidationError("LMM_EXECUTION_BINDING_REQUIRED", "LMM requires a live admission.")
+            if submitted:
+                try:
+                    if missing := ctx.artifacts.get("_missing_roles"):
+                        raise ValueError("Choose existing columns or clear " + ", ".join(
+                            f"{key} ({submitted[key]!r})" for key in missing) + ".")
+                    uses = setting_use(setting_family, submitted,
+                        accepts_options=handler.validate_model_options is not None,
+                        prediction_enabled=getattr(ctx.artifacts.get("_config"), "prediction_enabled", False),
+                        explicit_covariance=ctx.artifacts["_covariance_explicit"])
+                    handler = survey_handler(ctx, handler, setting_family)
+                except ValueError as exc:
+                    code = exc.code if isinstance(exc, SettingError) else "SETTING_NOT_APPLICABLE"
+                    raise ModelOptionsValidationError(code, str(exc), {
+                        "model_type": setting_family, "settings": list(getattr(exc, "fields", ())),
+                    }) from exc
             pending_completion = {}
             if versions.requested == V2:
                 ctx.artifacts["_pending_fit_completion"] = pending_completion
@@ -394,13 +440,42 @@ class EstimationStage:
                     env.checkpoint()
                 # LMM's registered PacketEnvelope is its sole model-result source;
                 # never create a competing legacy ``model_results/*.json`` copy.
-                if handler.model_type != "linear_mixed_effects":
+                separate_result = handler.model_type != "linear_mixed_effects"
+                configured = "inference_config" in _kernel_source_packet(primary)
+                if separate_result:
                     result_versions = versions_after_fit(
                         versions, primary, family=handler.model_type, covariance=requested_covariance,
                         kernel=recorded_inference_kernel(ctx, model_id),
                     )
                     fit_packet = primary
-                    primary = result_versions.stamp(fit_packet)
+                    primary = _with_date_units(
+                        result_versions.stamp(fit_packet), ctx.artifacts.get("_date_predictors"))
+                    if fit_policy() >= 4 and result_versions.used == V2 and fitted is not None:
+                        from ...econometrics.normalize import bind_native_predictions
+
+                        bind_native_predictions(primary, fitted, ctx.data.frame, normalized_y, normalized_x,
+                                                recorded_inference_kernel(ctx, model_id))
+                    if primary.get("fitted_values_scale") == "response":
+                        primary.setdefault("y_column", normalized_y)
+                        primary.setdefault("x_columns", [key for key in normalized_x if key != primary.get("exposure_col")])
+                    presentation = result_presentation(primary.get("model_type"))
+                    if fit_policy() >= 5 and (presentation.aggregate_label or presentation.treatment_term):
+                        primary[FIT_POLICY_KEY] = fit_policy()
+                kernel = resolve_inference_kernel(
+                    model_id=model_id,
+                    # The packet may refine the handler's family (a Poisson fit
+                    # with an exposure is `poisson_rate`); the kernel names
+                    # what the packet names.
+                    model_type=str(
+                        primary.get("kernel_family") or primary.get("model_type") or handler.model_type
+                    ),
+                    primary=_kernel_source_packet(primary),
+                    fitted=fitted,
+                    recorded=recorded_inference_kernel(ctx, model_id),
+                    public_name=_public_term,
+                )
+                verify_final_inference(_kernel_source_packet(primary), kernel, configured=configured)
+                if separate_result:
                     _write_model_result(run_root, model_id, primary, inputs=model_input_ids)
                     evidence = pending_completion.pop(model_id, None)
                     if evidence is not None and evidence.fit_packet is fit_packet:
@@ -412,22 +487,10 @@ class EstimationStage:
                     env.checkpoint()
                 _write_inference_kernel(
                     run_root,
-                    resolve_inference_kernel(
-                        model_id=model_id,
-                        # The packet may refine the handler's family (a Poisson fit
-                        # with an exposure is `poisson_rate`); the kernel names
-                        # what the packet names.
-                        model_type=str(
-                            primary.get("kernel_family") or primary.get("model_type") or handler.model_type
-                        ),
-                        primary=_kernel_source_packet(primary),
-                        fitted=fitted,
-                        recorded=recorded_inference_kernel(ctx, model_id),
-                        public_name=_public_term,
-                    ),
-                    inputs=[model_id] if handler.model_type != "linear_mixed_effects" else list(model_input_ids),
+                    kernel,
+                    inputs=[model_id] if separate_result else list(model_input_ids),
                 )
-                if handler.model_type != "linear_mixed_effects":
+                if separate_result:
                     if ctx.artifacts.get("_estimation_engine") == "fast":
                         env.checkpoint()
                     _persist_model_options_execution_binding(
@@ -465,12 +528,12 @@ class EstimationStage:
             # The admitted worker owns the private lifecycle sink.  This stage
             # must never use generic errors.json/manifest fallback.
             raise
-        except ValueError as exc:
+        except (ValueError, SurveyEngineError) as exc:
             # NB: WorkflowValidationError IS-A ValueError but we raised the only
             # pre-check above the try, so any ValueError here is a real fit failure.
             is_model_options_error = isinstance(exc, ModelOptionsValidationError)
             structured_code = getattr(exc, "code", None)
-            structured_evidence = getattr(exc, "evidence", None)
+            structured_evidence = exc.context if isinstance(exc, SurveyEngineError) else getattr(exc, "evidence", None)
             is_structured_model_error = (
                 isinstance(structured_code, str)
                 and bool(structured_code)
@@ -526,8 +589,10 @@ class EstimationStage:
                 issue_code = "MODEL_FIT_FAILED"
 
             fail_run = (
-                model_type != "auto" or is_model_options_error or mi_pooling_attempted
+                model_type != "auto" or isinstance(exc, InconsistentInference) or is_model_options_error or mi_pooling_attempted
                 or by_group_attempted or (versions is not None and versions.used == V2)
+                or bool(submitted and (isinstance(exc, WorkflowValidationError)
+                                        or any(submitted.get(key) for key in DESIGN_FIELDS)))
             )
             issue_dicts.append(GuardrailIssue(
                 Severity.BLOCKER if fail_run else Severity.WARNING,
@@ -563,20 +628,33 @@ class EstimationStage:
             # Auto fallback: OLS.
             # Clear the auto model_type DP since it no longer applies.
             ctx.artifacts["_model_type_dp"] = None
+            default = new_analysis_covariance("ols")
             try:
+                covariance_fits = []
                 ols_result, ols_fitted = _orch().run_ols(
                     ctx.data.frame,
                     y=normalized_y,
                     x=normalized_x,
                     robust=True,
+                    covariance=default if ctx.artifacts.get("_covariance") == default else None,
                     model_id="ols_1",
                     categorical_x=ctx.artifacts.get("_categorical_vars"),
+                    fitted_sink=covariance_fits.append if fit_policy() >= 7 else None,
                     weights=_ols_weight_spec(ctx),
                     dataset_snapshot={
                         "upload_sha256": ctx.artifacts.get("_upload_hash", ""),
                         "model_input_artifact": ctx.data.artifact_id,
                     },
                 )
+                kernel = resolve_inference_kernel(
+                    model_id="ols_1",
+                    model_type="ols",
+                    primary=ols_result,
+                    fitted=covariance_fits[0] if covariance_fits else ols_fitted,
+                    recorded=None,
+                    public_name=_public_term,
+                )
+                verify_final_inference(ols_result, kernel)
             except ValueError as ols_exc:
                 # OLS fallback itself failed.
                 fallback_evidence = _model_failure_details(
@@ -593,7 +671,7 @@ class EstimationStage:
                 )
                 issue_dicts.append(GuardrailIssue(
                     Severity.BLOCKER,
-                    "MODEL_FIT_FAILED",
+                    ols_exc.code if isinstance(ols_exc, InconsistentInference) else "MODEL_FIT_FAILED",
                     f"OLS fallback also failed: {ols_exc}",
                     fallback_evidence,
                 ).to_dict())
@@ -625,14 +703,7 @@ class EstimationStage:
             model_versions["ols_1"] = fallback_versions
             _write_inference_kernel(
                 run_root,
-                resolve_inference_kernel(
-                    model_id="ols_1",
-                    model_type="ols",
-                    primary=ols_result,
-                    fitted=ols_fitted,
-                    recorded=None,
-                    public_name=_public_term,
-                ),
+                kernel,
                 inputs=["ols_1"],
             )
             _persist_ols_contract_metadata(run_root, ols_result)
@@ -646,7 +717,7 @@ class EstimationStage:
         if model_versions:
             ctx.artifacts["_model_versions"] = model_versions
             if handler.model_type != "linear_mixed_effects":
-                persist_result_versions(run_root, model_versions)
+                persist_result_versions(run_root, model_versions, setting_use=uses)
         _write_design_precheck(ctx, env, model_results)
         return ctx
 

@@ -140,43 +140,72 @@ button:disabled {
 /* V1.5.1 T6 — segmented theme toggle. Token-only colours so it adapts
  * automatically when the user flips between dark and light. */
 .theme-toggle {
-  display: inline-flex;
-  background: var(--bg-card-2);
-  border: 1px solid var(--separator);
-  border-radius: 999px;
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(3, 34px);
   padding: 2px;
-  gap: 0;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elev);
 }
-.theme-toggle__btn {
-  background: transparent;
-  border: 0;
-  color: var(--label-tertiary);
-  cursor: pointer;
-  border-radius: 999px;
-  font-size: 13px;
-  line-height: 1;
-  min-height: 26px;
-  padding: 3px 9px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.theme-toggle__btn:hover {
-  color: var(--label);
-}
-.theme-toggle__btn[data-active="true"] {
+.theme-toggle__thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: 34px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
   background: var(--panel-bg);
-  color: var(--label);
-  box-shadow:
-    var(--shadow-1),
-    inset 0 0 0 1px color-mix(in oklch, var(--tint) 42%, transparent);
+  box-shadow: var(--shadow-1), 0 0 0 1px var(--separator-faint);
+  transition: transform var(--duration-slide) var(--ease-spring);
 }
+.theme-toggle[data-choice="system"] .theme-toggle__thumb { transform: translateX(100%); }
+.theme-toggle[data-choice="dark"] .theme-toggle__thumb { transform: translateX(200%); }
+.theme-toggle__sky,
+.theme-toggle__night {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity var(--duration-slide) var(--ease-standard);
+}
+.theme-toggle__sky { background: var(--sky-day); }
+.theme-toggle__night { background: var(--sky-night); }
+.theme-toggle[data-choice="light"] .theme-toggle__sky,
+.theme-toggle[data-choice="dark"] .theme-toggle__night { opacity: 1; }
+.theme-toggle__btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--label-tertiary);
+  line-height: 1;
+  cursor: pointer;
+  transition: color var(--duration-slide) var(--ease-standard);
+}
+.theme-toggle__btn:hover:not(:disabled) {
+  border: 0;
+  background: transparent;
+  color: var(--label);
+}
+.theme-toggle__btn[data-active="true"],
+.theme-toggle__btn[data-active="true"]:hover { color: var(--label); }
+.theme-toggle[data-choice="light"] .theme-toggle__btn[data-active="true"] { color: var(--sky-sun); }
+.theme-toggle[data-choice="dark"] .theme-toggle__btn[data-active="true"] { color: var(--sky-moon); }
 .theme-toggle__btn:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
+.theme-toggle__glyph {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
 .theme-toggle__auto {
-  min-width: 28px;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -450,13 +479,110 @@ label {
 
 input:not([type="checkbox"]):not([type="radio"]),
 select {
-  background: var(--field-bg);
+  background-color: var(--field-bg);
   border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   color: var(--label);
   min-height: 36px;
   padding: 6px 9px;
   width: 100%;
+}
+
+/* One drop-down everywhere: the same chevron, and the same list where the
+ * browser lets a page style it. Others open their own list. A component sets
+ * background-color, not background, so the chevron stays. */
+select {
+  appearance: none;
+  background-image: var(--select-chevron);
+  background-position: right 8px center;
+  background-repeat: no-repeat;
+  background-size: 12px 12px;
+  cursor: pointer;
+  padding-right: 28px;
+  text-overflow: ellipsis;
+}
+
+select:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+@supports (appearance: base-select) {
+  select,
+  ::picker(select) {
+    appearance: base-select;
+  }
+
+  select {
+    align-items: center;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  select::picker-icon {
+    display: none;
+  }
+
+  ::picker(select) {
+    box-sizing: border-box;
+    min-width: max(anchor-size(width), 140px);
+    max-width: min(420px, calc(100vw - 24px));
+    max-height: min(380px, 60vh);
+    margin-block: 4px;
+    padding: var(--space-1);
+    border: var(--hairline) solid var(--separator);
+    border-radius: var(--radius-lg);
+    background: var(--material-popover);
+    backdrop-filter: var(--material-blur);
+    box-shadow: var(--shadow-pop);
+    color: var(--label);
+    font-family: var(--font-sans);
+    font-size: var(--text-ui);
+    font-weight: 400;
+    overscroll-behavior: contain;
+  }
+
+  select option {
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 30px;
+    padding: 5px var(--space-2);
+    border-radius: var(--radius-sm);
+    color: var(--label);
+  }
+
+  select option:is(:hover, :focus-visible):not(:disabled) {
+    outline: none;
+    background: var(--bg-elev);
+  }
+
+  select option:checked {
+    background: var(--tint-bg);
+    color: var(--tint-label);
+    font-weight: 500;
+  }
+
+  select option:disabled {
+    color: var(--label-tertiary);
+  }
+
+  select option::checkmark {
+    order: 1;
+    margin-left: auto;
+    color: var(--tint-label);
+  }
+
+  select optgroup {
+    padding-block-start: var(--space-1);
+    color: var(--label-tertiary);
+    font-size: var(--text-small);
+    font-weight: 600;
+  }
+
+  select optgroup option {
+    font-size: var(--text-ui);
+    font-weight: 400;
+  }
 }
 
 /* Choice controls are not text fields. Keep the native affordance compact;
@@ -474,7 +600,7 @@ select {
 
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"])[aria-invalid="true"],
 select[aria-invalid="true"] {
-  background: var(--field-invalid-bg);
+  background-color: var(--field-invalid-bg);
   border-color: var(--red);
 }
 
@@ -822,7 +948,7 @@ dd {
 .statistical-ols-outcome select {
   min-width: 150px;
   min-height: 28px;
-  padding: 3px 7px;
+  padding: 3px 28px 3px 7px;
   font-size: 12px;
 }
 
@@ -1063,18 +1189,13 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .statistical-plot-editor-dialog__fields { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .statistical-plot-editor-dialog__fields label { display: grid; gap: 6px; }
 .wb-result-table-scroll { box-sizing: border-box; display: block; inline-size: 100%; max-inline-size: 100%; min-inline-size: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-inline: contain; }
-.wb-result-table { inline-size: max-content; min-inline-size: 100%; }
-.wb-run-version-picker { align-items: center; border-bottom: 1px solid var(--separator); display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px; }
-.wb-run-version-picker__label { color: var(--label-tertiary); flex: 0 0 auto; font-size: 11px; margin-right: 4px; white-space: nowrap; }
-.wb-run-version-picker__button { align-items: center; background: transparent; block-size: 36px; border: 1px solid var(--separator); border-radius: 6px; box-sizing: border-box; color: var(--label-secondary); cursor: pointer; display: inline-flex; font-family: var(--font-mono, monospace); font-size: 11px; justify-content: center; line-height: 1.2; padding: 4px 9px; }
-.wb-run-version-picker__button[aria-pressed="true"] { background: var(--tint-fill); border-color: var(--tint-fill); color: var(--on-tint); }
 .wb-result-artifact-scroll { box-sizing: border-box; display: block; inline-size: 100%; max-inline-size: 100%; min-inline-size: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-inline: contain; }
 .wb-result-artifact-scroll__content { inline-size: max-content; min-inline-size: 100%; }
-.wb-chart-context-menu { background: var(--panel-bg); border: 1px solid var(--separator); border-radius: 8px; box-shadow: var(--shadow-pop); display: grid; gap: 2px; min-width: 145px; padding: 5px; position: absolute; z-index: 20; }
+.wb-chart-context-menu { background: var(--material-popover); backdrop-filter: var(--material-blur); border: var(--hairline) solid var(--separator); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); display: grid; gap: 2px; min-width: 145px; padding: 5px; position: absolute; z-index: 20; }
 .wb-chart-context-menu a, .wb-chart-context-menu button { background: transparent; border: 0; border-radius: 5px; color: var(--label); cursor: pointer; font: inherit; padding: 6px 8px; text-align: left; text-decoration: none; }
 .wb-figure-caption { align-items: center; color: var(--label-secondary); display: flex; font-size: 12px; gap: 8px; justify-content: space-between; margin-top: 4px; min-height: 26px; }
 .wb-figure-caption__actions { display: inline-flex; flex: 0 0 auto; gap: 2px; }
-.wb-figure-icon { align-items: center; background: transparent; border: 0; border-radius: 7px; color: var(--label-tertiary); cursor: pointer; display: inline-flex; height: 26px; justify-content: center; padding: 0; position: relative; width: 26px; }
+.wb-figure-icon { align-items: center; box-sizing: border-box; min-height: 0; background: transparent; border: 0; border-radius: 7px; color: var(--label-tertiary); cursor: pointer; display: inline-flex; height: 26px; justify-content: center; padding: 0; position: relative; width: 26px; }
 .wb-figure-icon svg { fill: none; height: 15px; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.4; width: 15px; }
 .wb-figure-icon:hover, .wb-figure-icon:focus-visible { background: var(--bg-pressed); color: var(--label); }
 .wb-figure-icon[data-on] { color: var(--tint-label); }
@@ -1082,6 +1203,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .wb-figure-icon[aria-busy] svg { animation: wb-figure-pulse 1s ease-in-out infinite; }
 .wb-figure-icon__check { cursor: pointer; height: 100%; inset: 0; margin: 0; opacity: 0; position: absolute; width: 100%; }
 .wb-figure-note { color: var(--label-tertiary); font-size: 11px; margin-top: 2px; }
+.wb-figure-note--error { color: var(--status-fails-fg); }
 @keyframes wb-figure-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .wb-figure-icon[aria-busy] svg { animation: none; } }
 .wb-chart-context-menu a:hover, .wb-chart-context-menu button:hover { background: var(--bg-card-2); }

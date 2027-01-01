@@ -6,17 +6,45 @@ from pathlib import Path
 from typing import Any, Mapping
 import numpy as np
 import pandas as pd
-from ..data_v2 import duplicate_count
-from ..graph_model import NodeKind
+from ..column_types import applying, run_version
+from ..data_v2 import duplicate_count, holds_wide_integer, is_wide, stacked_integers
 from .specs import WorkflowInput, require_data_preview, AGGREGATE_FUNCTIONS, DataColumnCastValidationError, DataTransformPreview, DataTransformSpecV1, FeatureRecipeEffect, TSSET_FREQUENCIES
-from .frames import _read_frame, _schema_fingerprint, write_derived_artifact
-from .common import _prepare_recode, _recode_into_new_column, _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask
+from .frames import date_storage, _read_frame, _schema_fingerprint, write_derived_artifact
+from .common import numeric_target, difference as exact_difference, keep_large_integers, refuse_wrapped_sums, _prepare_recode, _recode_into_new_column, _enforce_growth_policy, _growth_policy, _reject_unknown_parameters, _require_columns_exist, _require_nested_keys, _require_non_empty_string, _require_string_list, _schema_signature, _subset_filter_mask
 from .graph import _commit_data_transform_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
 
 
 def _execute_append(left, parameters, right=None):
     _prepare_append(left, parameters, right)
+    if left.columns.is_unique and right.columns.is_unique:
+        left, right = _room_for_integers(left, right)
     return pd.concat([left, right], ignore_index=True, sort=False)
+
+
+def _one_integer_type(operation, name, parts):
+    """The same columns, held as integers when their common decimal type would round them."""
+    exact = stacked_integers(parts)
+    if exact is None:
+        raise DataColumnCastValidationError(
+            f"{operation}: {name} holds integers that a decimal cannot hold beside values that need one. "
+            "Convert the column to the same type on both sides first."
+        )
+    return exact
+
+
+def _room_for_integers(left, right):
+    first, second = {}, {}
+    for name in left.columns:
+        if name not in right.columns:
+            first[name] = keep_large_integers(left[name]) if len(right) else left[name]
+            continue
+        pair = [left[name], right[name]]
+        exact = _one_integer_type("append", name, pair)
+        if any(new is not old for new, old in zip(exact, pair)):
+            first[name], second[name] = exact
+    for name in right.columns.difference(left.columns, sort=False):
+        second[name] = keep_large_integers(right[name]) if len(left) else right[name]
+    return left.assign(**first), right.assign(**second)
 
 
 def _prepare_append(left, parameters, right=None):
@@ -107,8 +135,14 @@ def _execute_merge(
     right: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     keys, how, indicator_name = _prepare_merge(left, parameters, right)
-    try:
-        merged = left.merge(
+    for key in keys:
+        if left[key].dtype != right[key].dtype:
+            first, second = _one_integer_type("merge key", key, [left[key], right[key]])
+            if first is not left[key]:
+                left, right = left.assign(**{key: first}), right.assign(**{key: second})
+
+    def joined():
+        return left.merge(
             right,
             on=keys,
             how=how,
@@ -116,6 +150,18 @@ def _execute_merge(
             validate="many_to_one",
             indicator=indicator_name,
         )
+
+    try:
+        merged = joined()
+        exact = [{}, {}]
+        sources = [(0, name) for name in left.columns] + [(1, name) for name in right.columns if name not in keys]
+        for place, (side, name) in enumerate(sources):
+            source = (left, right)[side][name]
+            if merged.dtypes.iloc[place] == np.float64 and (kept := keep_large_integers(source)) is not source:
+                exact[side][name] = kept
+        if any(exact):
+            left, right = left.assign(**exact[0]), right.assign(**exact[1])
+            merged = joined()
     except (pd.errors.MergeError, ValueError) as exc:
         raise DataColumnCastValidationError(f"merge key contract rejected: {exc}") from exc
     _enforce_growth_policy(
@@ -176,6 +222,10 @@ def _execute_reshape(
             parameters.get("value_name", "value"), "reshape.value_name"
         )
         _prepare_reshape(left, parameters)
+        parts = [left[name] for name in value_columns]
+        exact = _one_integer_type("wide_to_long", ", ".join(value_columns), parts)
+        if any(new is not old for new, old in zip(exact, parts)):
+            left = left.assign(**dict(zip(value_columns, exact)))
         return left.melt(
             id_vars=id_columns,
             value_vars=value_columns,
@@ -188,7 +238,10 @@ def _execute_reshape(
         values = _require_non_empty_string(parameters.get("values"), "reshape.values")
         _require_columns_exist(left, [*index, columns, values], "reshape")
         try:
-            return left.pivot(index=index, columns=columns, values=values).reset_index()
+            wide = left.pivot(index=index, columns=columns, values=values)
+            if (kept := keep_large_integers(left[values])) is not left[values] and wide.isna().any(axis=None):
+                wide = left.assign(**{values: kept}).pivot(index=index, columns=columns, values=values)
+            return wide.reset_index()
         except (ValueError, KeyError) as exc:
             raise DataColumnCastValidationError(
                 f"long_to_wide has duplicate or missing keys: {exc}"
@@ -200,6 +253,7 @@ def _execute_subset(
     left: pd.DataFrame,
     parameters: Mapping[str, Any],
     right: pd.DataFrame | None = None,
+    *, exact=True, preserve_positions=False,
 ) -> pd.DataFrame:
     parameters = dict(parameters)
     _reject_unknown_parameters(
@@ -235,7 +289,7 @@ def _execute_subset(
         )
         filter_columns.append(filter_column)
         _require_columns_exist(left, [filter_column], "subset.filters")
-        mask &= _subset_filter_mask(left[filter_column], parsed, f"subset.filters[{index}]")
+        mask &= _subset_filter_mask(left[filter_column], parsed, f"subset.filters[{index}]", exact=exact)
     overlap = set(legacy_equals) & set(filter_columns)
     if overlap:
         raise DataColumnCastValidationError(
@@ -243,7 +297,8 @@ def _execute_subset(
             + ", ".join(sorted(overlap))
         )
     for column, value in legacy_equals.items():
-        mask &= left[column].eq(value).fillna(False)
+        target = numeric_target(left[column], value) if exact else value
+        mask &= left[column].eq(target).fillna(False)
     result = left.loc[:, columns]
     if mask is not None:
         result = result.loc[mask]
@@ -315,7 +370,7 @@ def _execute_subset(
         keep = np.ones(len(result), dtype=bool)
         keep[excluded] = False
         result = result.iloc[keep]
-    return result.reset_index(drop=True)
+    return result if preserve_positions else result.reset_index(drop=True)
 
 
 def _prepare_dedupe(left, parameters, right=None):
@@ -425,9 +480,11 @@ def _execute_aggregate(
 ) -> pd.DataFrame:
     group_by, named = _prepare_aggregate(left, parameters, right)
     try:
-        return left.groupby(group_by, dropna=False, sort=False).agg(**named).reset_index()
+        result = left.groupby(group_by, dropna=False, sort=False).agg(**named).reset_index()
     except (TypeError, ValueError, KeyError) as exc:
         raise DataColumnCastValidationError(f"aggregate failed: {exc}") from exc
+    refuse_wrapped_sums(left, group_by, named, result)
+    return result
 
 
 def _prepare_fill_missing(left, parameters):
@@ -476,7 +533,21 @@ def _grouped_fill(series, strategy, codes):
     return series.fillna(values)
 
 
-def _execute_fill_missing(left, parameters, right=None):
+def _refuse_rounded_fill(series, strategy, value):
+    if not series.hasnans:
+        return
+    if strategy in {"mean", "median"} and holds_wide_integer(series):
+        raise DataColumnCastValidationError(
+            f"fill_missing: {series.name} holds integers that a decimal cannot hold, so its {strategy} would round them. "
+            "Fill with the mode or a constant, drop the rows, or rescale the column first."
+        )
+    if strategy == "constant" and is_wide(value) and pd.api.types.is_float_dtype(series.dtype):
+        raise DataColumnCastValidationError(
+            f"fill_missing: the decimal column {series.name} cannot hold {value} exactly. Choose a shorter value."
+        )
+
+
+def _execute_fill_missing(left, parameters, right=None, *, exact=True):
     codes = _prepare_fill_missing(left, parameters)
     result = left.copy()
     for item in parameters["strategies"]:
@@ -485,9 +556,19 @@ def _execute_fill_missing(left, parameters, right=None):
             result = result.dropna(subset=[column])
             continue
         series = result[column]
+        value = item.get("value")
+        if exact and strategy == "constant":
+            value = numeric_target(series, value)
+            if pd.api.types.is_integer_dtype(series):
+                limits = np.iinfo(getattr(series.dtype, "numpy_dtype", series.dtype))
+                if type(value) is not int or not int(limits.min) <= value <= int(limits.max):
+                    raise DataColumnCastValidationError(
+                        f"Cannot fill {column!r} exactly. Choose an integer in {limits.min} to {limits.max} or convert the column."
+                    )
+        _refuse_rounded_fill(series, strategy, value)
         try:
             if strategy == "constant":
-                result[column] = series.fillna(item["value"])
+                result[column] = series.fillna(value)
             elif codes is not None:
                 result[column] = _grouped_fill(series, strategy, codes)
             else:
@@ -635,7 +716,7 @@ def _execute_lag(
     columns, lags, difference = _prepare_lag(left, parameters, right)
     result = left.copy()
     for column in columns:
-        base = result[column].diff(difference) if difference else result[column]
+        base = exact_difference(result[column], difference) if difference else keep_large_integers(result[column])
         for lag in lags:
             result[f"{column}_lag{lag}"] = base.shift(lag)
     return result
@@ -676,7 +757,7 @@ def _execute_data_transform(
         raise DataColumnCastValidationError(f"unsupported data operation: {spec.operation}")
     if declaration.secondary_input and right is None:
         raise DataColumnCastValidationError(f"{spec.operation} requires a secondary frame")
-    return declaration.run(left, dict(spec.parameters), right)
+    return declaration.run(left, dict(spec.parameters), right, version=spec.operation_version)
 
 
 def preview_data_transform(project_root: Path | str, spec: DataTransformSpecV1) -> DataTransformPreview:
@@ -737,7 +818,8 @@ def _prepare_data_transform(
     secondary_sha = secondary.digest if secondary else None
     from ..data_operation_registry import get_data_operation
 
-    output = _execute_data_transform(left, spec, right)
+    with applying(run_version(Path(project_root) / "runs" / spec.source_run_id)):
+        output = _execute_data_transform(left, spec, right)
     declaration = get_data_operation(spec.operation)
     impact = declaration.impact(left, spec.parameters, output) if declaration.impact else {}
     warning = _unit_warning(graph, spec, output)
@@ -750,6 +832,7 @@ def _prepare_data_transform(
         "schema_before": before,
         "schema_after": after,
         "row_count_after": len(output),
+        **date_storage(output.dtypes),
     }
     fingerprint = preview_fingerprint(identity, source, secondary)
     return DataTransformPreview(
@@ -766,9 +849,6 @@ def _prepare_data_transform(
         schema_fingerprint_before=before,
         schema_fingerprint_after=after,
         fingerprint=fingerprint,
-        downstream_invalidation=tuple(
-            node_id for node_id, candidate in graph.nodes.items() if candidate.kind == NodeKind.MODEL
-        ),
     ), output, source, secondary
 
 

@@ -10,8 +10,14 @@ import numpy as np
 import pandas as pd
 
 from .data_v2 import all_finite
-from .statistical_test_values import StatisticalTestContractError
-from .statistical_test_kernels import _GroupSummary, _cohens_d_from, _evidence_result, _welch_from, _welch_t_statistics, cohens_d, eta_squared, omega_squared, one_sample_t_test, paired_t_test, posthoc_anova, variance_and_normality_tests, wilcoxon_signed_rank
+from .econometrics.fit_support import linear_origins, relative_frame, restore_mean
+from .contracts.model.result_versions import fit_policy
+from .statistical_test_values import StatisticalTestContractError, incomplete_groups
+from .statistical_test_kernels import (
+    _GroupSummary, _cohens_d_from, _evidence_result, attach_t_probability, cohens_d, eta_squared,
+    omega_squared, one_sample_t_test, paired_t_test, posthoc_anova, variance_and_normality_tests,
+    welch_inference, wilcoxon_signed_rank,
+)
 from .statistical_test_pairs import _PreparedGroups, _anova, _pairwise
 
 
@@ -93,6 +99,17 @@ def _build_advanced_evidence_results(
                 del prepared
                 continue
             labels, arrays = grouped
+            if fit_policy() >= 7 and len(labels) != len(prepared.labels):
+                excluded = [key for key in prepared.display_labels if key not in labels]
+                reason = incomplete_groups(f"{outcome} by {group}", excluded)
+                row = _evidence_result(test_id=f"anova_posthoc:{outcome}:{group}", test_type="anova_posthoc",
+                                       nobs=len(prepared.pair), statistic=None, p_value=None, effect_size=None,
+                                       assumptions=["two or more observations per group"], warnings=[reason])
+                row.update(inference_unavailable_reason=reason, comparisons=[],
+                           source_id=f"statistical_tests.evidence.anova_posthoc.{outcome}.{group}")
+                evidence.append(row)
+                del prepared
+                continue
             group_map = dict(zip(labels, arrays, strict=True))
             summaries = [_GroupSummary(values) for values in arrays]
             for left_index, right_index in combinations(range(len(arrays)), 2):
@@ -116,7 +133,7 @@ def _build_advanced_evidence_results(
                 check_cancel()
             if len(arrays) >= 3:
                 try:
-                    posthoc = posthoc_anova(group_map, correction="tukey")
+                    posthoc = posthoc_anova(group_map, correction="tukey", label=f"{outcome} by {group}")
                     posthoc["test_id"] = f"anova_posthoc:{outcome}:{group}"
                     posthoc["source_id"] = f"statistical_tests.evidence.anova_posthoc.{outcome}.{group}"
                     evidence.append(posthoc)
@@ -125,8 +142,7 @@ def _build_advanced_evidence_results(
                         _effect_evidence(
                             eta_squared(group_map),
                             test_id=f"eta_squared:{outcome}:{group}",
-                            statistic=anova.get("statistic") if anova else None,
-                            p_value=anova.get("p_value") if anova else None,
+                            inference=anova or {},
                             assumptions=["independent observations", "group membership is declared"],
                         )
                     )
@@ -134,8 +150,7 @@ def _build_advanced_evidence_results(
                         _effect_evidence(
                             omega_squared(group_map),
                             test_id=f"omega_squared:{outcome}:{group}",
-                            statistic=anova.get("statistic") if anova else None,
-                            p_value=anova.get("p_value") if anova else None,
+                            inference=anova or {},
                             assumptions=["independent observations", "group membership is declared"],
                         )
                     )
@@ -152,11 +167,24 @@ def _build_advanced_evidence_results(
             check_cancel()
         if column not in numeric:
             continue
-        observations = _observations(frame[column])
+        origins = linear_origins(frame, [column])
+        origin = origins.get(column, 0)
+        observations = _observations(relative_frame(frame, origins)[column])
         if observations is None:
             continue
         try:
-            result = one_sample_t_test(observations, population_mean=float(population_mean))
+            target = float(population_mean)
+            if origin:
+                from fractions import Fraction
+
+                target = float(Fraction(str(population_mean)) - Fraction(origin))
+            result = one_sample_t_test(observations, population_mean=target)
+            if origin and (ci := result.get("confidence_interval")):
+                for key in ("estimate", "lower", "upper"):
+                    ci[key] = restore_mean(ci[key], origin)
+                if ci["lower"] == ci["upper"]:
+                    result["warnings"].append(f"Rebase {column} to display an interval in a smaller unit.")
+                    ci["lower"] = ci["upper"] = None
         except (TypeError, ValueError):
             continue
         result["test_id"] = f"one_sample_t_test:{column}"
@@ -174,6 +202,9 @@ def _build_advanced_evidence_results(
         if left not in numeric or right not in numeric or left == right:
             continue
         paired = _pairwise(frame, [left, right])
+        origin = next(iter(linear_origins(paired, [left, right]).values()), 0)
+        if origin:
+            paired = relative_frame(paired, {left: origin, right: origin})
         left_values = _observations(paired[left])
         right_values = _observations(paired[right])
         if left_values is None or right_values is None or len(left_values) != len(right_values):
@@ -193,8 +224,8 @@ def _build_advanced_evidence_results(
             # Name the direction and give both means, as Stata's ttest a == b prints them: QRData 109
             # (3724e8b2 round) read a negative 1948-minus-2018 difference as fewer days in 2018.
             result["difference"] = f"{left} minus {right}"
-            result["means"] = {left: math.fsum(left_values) / len(left_values),
-                               right: math.fsum(right_values) / len(right_values)}
+            result["means"] = {left: restore_mean(math.fsum(left_values) / len(left_values), origin),
+                               right: restore_mean(math.fsum(right_values) / len(right_values), origin)}
             evidence.append(result)
     if check_cancel is not None:
         check_cancel()
@@ -211,9 +242,9 @@ def _finite_groups(
 ) -> tuple[list[str], list[np.ndarray]] | None:
     if prepared is None:
         prepared = _PreparedGroups(frame, outcome, group)
-    if prepared.group_series is None:
+    if prepared.group_series is None or prepared.issue:
         return None
-    labels = prepared.labels
+    labels = prepared.display_labels
     valid_labels: list[str] = []
     arrays: list[np.ndarray] = []
     for index, label in enumerate(labels):
@@ -238,13 +269,12 @@ def _cohens_d_evidence(
     if isinstance(left, _GroupSummary):
         # Groups from _finite_groups: finite floats, at least two each.
         effect = _cohens_d_from(left, right)
-        statistic, p_value, warning_codes = _welch_from(left, right)
         nobs = left.n + right.n
     else:
         effect = cohens_d(left, right)
-        statistic, p_value, warning_codes = _welch_t_statistics(left, right)
         nobs = len(left) + len(right)
-    return _evidence_result(
+    statistic, p_value, warning_codes, df = welch_inference(left, right)
+    row = _evidence_result(
         test_id=test_id,
         test_type="cohens_d",
         nobs=nobs,
@@ -257,25 +287,28 @@ def _cohens_d_evidence(
         ],
         warnings=warning_codes,
     )
+    return attach_t_probability(row, df)
 
 
 def _effect_evidence(
     effect: dict[str, Any],
     *,
     test_id: str,
-    statistic: float | None,
-    p_value: float | None,
+    inference: dict[str, Any],
     assumptions: list[str],
 ) -> dict[str, Any]:
-    return _evidence_result(
+    row = _evidence_result(
         test_id=test_id,
         test_type=str(effect["effect_size_name"]),
         nobs=int(effect["nobs"]),
-        statistic=statistic,
-        p_value=p_value,
+        statistic=inference.get("statistic"),
+        p_value=inference.get("p_value"),
         effect_size=effect,
         assumptions=assumptions,
+        warnings=inference.get("warnings"),
     )
+    row.update({k: inference[k] for k in ("inference_unavailable_reason", "p_value_display", "log_p_value") if k in inference})
+    return row
 
 
 def _safe_variance_evidence(

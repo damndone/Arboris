@@ -8,9 +8,12 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 
 from .artifacts import register_artifact
+from .column_types import LOSSY, version_in_force
 from .config import WorkbenchConfig
+from .lineage.recorded_inputs import holds_uploaded_file
 from .lineage.upload_store import UploadHashMismatch, copy_upload
-from .tabular_io import STATISTICAL_FORMATS, read_table
+from .tabular_io import (PARQUET_SUFFIXES, STATISTICAL_FORMATS, TYPED_SUFFIXES,
+                         keep_codes, read_upload, refuse_transpose, restore_numeric, workbook_frame)
 
 
 def _ensure_unique_basenames(paths: list[Path]) -> None:
@@ -33,6 +36,8 @@ _NUMERIC_HINT_TOKENS = frozenset({
 
 
 def _coerce_datetime_to_numeric(frame: pd.DataFrame) -> None:
+    if version_in_force() != LOSSY:
+        return
     for col in frame.columns:
         if not pd.api.types.is_datetime64_any_dtype(frame[col]):
             continue
@@ -85,16 +90,20 @@ def _read_frame(
     config: WorkbenchConfig,
     sheet_name: str | None = None,
     transpose: bool = False,
+    *, literal_column: str | None = None,
 ) -> pd.DataFrame:
+    if transpose:
+        refuse_transpose(path.suffix)
     frame, truncated = read_frame_bounded(
         path,
         max_rows=config.max_rows,
         max_excel_sheets=config.max_excel_sheets,
         sheet_name=sheet_name,
+        **({"literal_column": literal_column, "transposed": transpose} if literal_column else {}),
     )
     if truncated:
         raise ValueError(f"row count exceeds limit: {path.name}")
-    return transposed_upload(frame) if transpose else frame
+    return restore_numeric(transposed_upload(frame), literal_column) if transpose else frame
 
 
 def read_frame_bounded(
@@ -104,6 +113,8 @@ def read_frame_bounded(
     max_excel_sheets: int = 32,
     sheet_name: str | None = None,
     file_suffix: str | None = None,
+    literal_column: str | None = None,
+    transposed: bool = False,
 ) -> tuple[pd.DataFrame, bool]:
     """Read a supported tabular source with an explicit, observable row cap.
 
@@ -118,7 +129,8 @@ def read_frame_bounded(
         raise ValueError("max_excel_sheets must be a positive integer")
     suffix = (file_suffix or path.suffix).lower()
     if suffix == ".csv":
-        frame = pd.read_csv(path, nrows=max_rows + 1)
+        options = {"literal_column": literal_column, "transposed": transposed} if literal_column else {}
+        frame = read_upload(path, suffix=suffix, nrows=max_rows + 1, **options)
     elif suffix in {".xlsx", ".xls"}:
         if suffix == ".xlsx":
             check_spreadsheet_archive(path)
@@ -126,56 +138,82 @@ def read_frame_bounded(
             if len(excel.sheet_names) > max_excel_sheets:
                 raise ValueError(f"excel sheet count exceeds limit: {path.name}")
             target_sheet = sheet_name if sheet_name else excel.sheet_names[0]
-            frame = pd.read_excel(excel, sheet_name=target_sheet, nrows=max_rows + 1)
+            frame = workbook_frame(excel, target_sheet, max_rows + 1, literal_column, transposed)
+            frame = keep_codes(frame, path, suffix=suffix, nrows=max_rows + 1, sheet_name=target_sheet, workbook=excel)
+            if literal_column and not transposed:
+                restore_numeric(frame, literal_column)
         _coerce_datetime_to_numeric(frame)
     elif suffix in STATISTICAL_FORMATS:
         # Labels are not read here: they already travel with the run as
         # declared labels (see run_service._statistical_file_labels).
-        frame = read_table(path, suffix=suffix, nrows=max_rows + 1)
+        frame = read_upload(path, suffix=suffix, nrows=max_rows + 1)
         _coerce_datetime_to_numeric(frame)
+    elif suffix in TYPED_SUFFIXES:
+        frame = read_upload(path, suffix=suffix, nrows=max_rows + 1, sheet_name=sheet_name)
     else:
         raise ValueError(f"unsupported file type: {path.suffix}")
     truncated = len(frame) > max_rows
     return frame.iloc[:max_rows].copy(), truncated
 
 
-def _read_verified_dataset_parquet(
-    path: Path, run_root: Path, config: WorkbenchConfig,
-) -> pd.DataFrame:
-    """Read only a server-bound, byte-identical selected dataset artifact.
+class VerifiedDatasetError(ValueError):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
 
-    Parquet remains outside the public upload reader. Internal model dispatch
-    may reuse a registered dataset without a lossy CSV conversion, but the
-    persisted lineage and upload must identify these exact bytes.
-    """
+
+def read_verified_dataset_parquet(
+    path: Path, run_root: Path, config: WorkbenchConfig, *, limit: int | None = None, raw_sha256: str | None = None,
+) -> tuple[pd.DataFrame, bool]:
+    """Read an internal run snapshot only through the matching registered dataset."""
     from pyarrow.parquet import ParquetFile
     from .artifacts import sha256_file
-    from .lineage.run_inputs import read_run_inputs
-    from .statistical_exploration import resolve_statistical_source
+    from .data_operations.frames import read_verified_parquet_head
+    from .data_operations.casts import read_verified_table
+    from .data_operations.graph import locate_source
+    from .services.server_run_artifacts import read_saved_run_inputs
 
-    inputs = read_run_inputs(run_root)
-    binding = inputs.get("dataset_source")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("max_rows must be a positive integer")
+    if path.stat().st_size > config.max_single_file_gb * 1024**3:
+        raise VerifiedDatasetError("PARQUET_BYTE_LIMIT", "file exceeds size limit")
+    inputs = read_saved_run_inputs(run_root)
+    binding = inputs.get("dataset_source") if isinstance(inputs, dict) else None
     if not isinstance(binding, dict):
-        raise ValueError("parquet input requires a verified dataset source")
+        raise VerifiedDatasetError("PARQUET_BINDING_INVALID", "parquet input requires a verified dataset source")
     digest = sha256_file(path)
-    if digest != (inputs.get("upload") or {}).get("sha256"):
-        raise ValueError("parquet input does not match the pinned run upload")
-    # Inspect metadata before the source resolver reads any rows.
-    if ParquetFile(path).metadata.num_rows > config.max_rows:
-        raise ValueError(f"row count exceeds limit: {path.name}")
-    source, frame = resolve_statistical_source(
-        run_root.parent.parent,
-        source_run_id=str(binding.get("source_run_id", "")),
-        source_node_id=str(binding.get("op_node_id", "")),
-        source_artifact_id=str(binding.get("source_artifact_id", "")),
-    )
-    if digest != source["source_sha256"] or (
-        binding.get("source_sha256") is not None and binding["source_sha256"] != digest
-    ):
-        raise ValueError("parquet input does not match its registered dataset source")
-    if len(frame) > config.max_rows:
-        raise ValueError(f"row count exceeds limit: {path.name}")
-    return frame
+    if raw_sha256 is not None and digest != raw_sha256:
+        raise VerifiedDatasetError("RAW_ARTIFACT_HASH_MISMATCH", "raw parquet artifact digest changed")
+    upload = inputs.get("upload")
+    if not isinstance(upload, dict) or digest != upload.get("sha256"):
+        raise VerifiedDatasetError("PARQUET_UPLOAD_MISMATCH", "parquet input does not match the pinned run upload")
+    try:
+        rows = ParquetFile(path).metadata.num_rows
+    except (OSError, ValueError) as exc:
+        raise VerifiedDatasetError("PARQUET_METADATA_INVALID", "cannot verify parquet metadata") from exc
+    if rows > config.max_rows:
+        raise VerifiedDatasetError("PARQUET_ROW_LIMIT", "row count exceeds limit")
+    truncated = limit is not None and rows > limit
+    try:
+        _, _, _, artifact, registered = locate_source(
+            run_root.parent.parent, str(binding.get("source_run_id", "")), str(binding.get("op_node_id", "")))
+        if artifact["artifact_id"] != binding.get("source_artifact_id"):
+            raise VerifiedDatasetError("PARQUET_BINDING_INVALID", "source artifact is not owned by the selected dataset node")
+        if artifact.get("sha256") != digest or binding.get("source_sha256", digest) != digest:
+            raise VerifiedDatasetError("PARQUET_BINDING_INVALID", "parquet input does not match its registered dataset source")
+        frame = (read_verified_parquet_head(registered, digest, limit) if truncated
+                 else read_verified_table(registered, digest)[1])
+    except VerifiedDatasetError:
+        raise
+    except (KeyError, ValueError, OSError, TypeError) as exc:
+        raise VerifiedDatasetError("PARQUET_BINDING_INVALID", "could not verify the registered dataset source") from exc
+    if len(frame) != (limit if truncated else rows):
+        raise VerifiedDatasetError("PARQUET_ROW_MISMATCH", "parquet row count does not match its metadata")
+    return frame, truncated
+
+
+def _read_verified_dataset_parquet(path: Path, run_root: Path, config: WorkbenchConfig) -> pd.DataFrame:
+    return read_verified_dataset_parquet(path, run_root, config)[0]
 
 
 def ingest_files(
@@ -186,6 +224,7 @@ def ingest_files(
     transpose: bool = False,
     *,
     expected_upload_sha: str | None = None,
+    literal_column: str | None = None,
 ) -> dict[str, pd.DataFrame]:
     if len(paths) > config.max_upload_files:
         raise ValueError(
@@ -211,12 +250,13 @@ def ingest_files(
             copy_upload(path, staged)
             if staged.stat().st_size > config.max_single_file_gb * 1024**3:
                 raise ValueError(f"file exceeds size limit: {path.name}")
-            if path.suffix.lower() == ".parquet":
+            if path.suffix.lower() in PARQUET_SUFFIXES and not holds_uploaded_file(run_root):
                 if transpose or sheet_name:
                     raise ValueError("verified dataset parquet cannot apply upload table transforms")
                 frame = _read_verified_dataset_parquet(staged, run_root, config)
             else:
-                frame = _read_frame(staged, config, sheet_name, transpose)
+                options = {"literal_column": literal_column} if literal_column else {}
+                frame = _read_frame(staged, config, sheet_name, transpose, **options)
             os.link(staged, target)
         record = register_artifact(
             run_root, f"raw_{path.name}", target, "raw_data", "ingestion", []

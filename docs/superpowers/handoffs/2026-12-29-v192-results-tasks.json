@@ -1,0 +1,474 @@
+{
+  "handoff_id": "2026-12-29-v192-results",
+  "branch": "workbench-v1.9.2-r2",
+  "worktree": ".worktrees/workbench-v1.9.2",
+  "worktree_relative_to": "primary_git_worktree",
+  "base_commit": "79852f87072238ca3eaea032e849a0b83ab19299",
+  "readme": "docs/superpowers/handoffs/2026-12-29-v192-results-handoff.md",
+  "owner": "Codex. Approved continuation on the same local v1.9.2 main line, one writer.",
+  "order_reason": "Prove the sample and identifiable terms before deriving effects, interpreting them, comparing fits, drawing intervals or reviewing legacy analyses.",
+  "rules": [
+    "The user approves these tasks by giving the prompt to Codex. Changed numbers apply to new analyses only and carry a method version.",
+    "No tolerance of a test or of an optimiser is relaxed. A difference from R or Stata is explained before anything else.",
+    "A general rule only. No dataset, variable, model name or number of one case is written into shared code.",
+    "What cannot be computed is refused with its cause and the alternatives.",
+    "Targeted tests per change, one full run at the end of the round.",
+    "Preserve existing evidence, historical versions and frozen evaluations. No release actions."
+  ],
+  "always_allowed": [
+    ".agent/devlines/v1-9-2/*",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/evaluations/2026-12-29-v192-results.md",
+    "docs/superpowers/evaluations/2026-12-29-v192-release-notes-draft.md",
+    "docs/superpowers/handoffs/2026-12-29-v192-results-handoff.md"
+  ],
+  "evidence_only_paths": [
+    ".agent/devlines/*",
+    "docs/superpowers/*"
+  ],
+  "forbidden_paths": [
+    "AGENTS.md",
+    "backend/workbench/estimation_v2/*",
+    "backend/workbench/inference/*",
+    "docs/superpowers/handoffs/2026-12-2[3-8]-*",
+    "evaluations/v1.9.2/live-acceptance/*",
+    "local/STORAGE_BUDGET.json",
+    "native/*",
+    "scripts/gate.sh",
+    "scripts/handoff_check.py",
+    "scripts/perf_host.py",
+    "scripts/agent_eval/runner.py",
+    "scripts/agent_eval/judge.py",
+    "scripts/agent_eval/retest_panels.py",
+    "scripts/agent_eval/tasks.py",
+    "scripts/agent_eval/dgps.py",
+    "scripts/agent_eval/external.py",
+    "scripts/agent_eval/heldout.py"
+  ],
+  "tasks": [
+    {
+      "id": "Y56",
+      "priority": "P0",
+      "title": "Validate the effective sample and identify dependent terms",
+      "goal": "Reject empty ordinary designs and nonidentifiable individual ML effects. Omit only defensible OLS aliases on exactly the same rows.",
+      "acceptance": [
+        "Test constants against the intercept, disjoint missingness, unsupported category contrasts, post-filter and multi-column dependencies, separation, unit changes and full-rank controls. Compare R and Stata.",
+        "Keep all existing thresholds and preserve earlier numerical policies."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/results/*",
+        "scripts/lint_baselines/comments.json"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_results_sample.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y57",
+      "priority": "P0",
+      "title": "Derive effect ratios from the link and a single unit",
+      "goal": "Use the actual link and coefficient roles for odds and rate ratios.",
+      "acceptance": [
+        "No exponentiated probit odds. A rate ratio and both bounds have one explicit common unit across result, export and consumers. Cover negative, small and nonsignificant estimates.",
+        "Keep all existing thresholds and preserve earlier numerical policies."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/results/*",
+        "scripts/lint_baselines/comments.json"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_results_ratios.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y58",
+      "priority": "P0",
+      "title": "Explain coefficients on their declared scales",
+      "goal": "Route narratives by parameter role, link and contrast instead of a universal outcome template.",
+      "acceptance": [
+        "Check automatic reports and downstream readers on binary, count, ordered, survey and treatment models. Do not infer a response difference without a computed contrast.",
+        "Keep all existing thresholds and preserve earlier numerical policies."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/results/*",
+        "scripts/lint_baselines/comments.json"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_results_interpretation.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y59",
+      "priority": "P1",
+      "title": "Make information criteria comparable",
+      "goal": "Use a declared likelihood basis and verified parameter count. Do not rank incompatible evidence.",
+      "acceptance": [
+        "Check equivalent discrete and GLM fits, exposure offsets and incompatible specifications against R and Stata. Preserve old criteria.",
+        "Keep all existing thresholds and preserve earlier numerical policies."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/results/*",
+        "scripts/lint_baselines/comments.json"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_results_criteria.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y60",
+      "priority": "P1",
+      "title": "Draw verified confidence limits",
+      "goal": "Render saved coefficient and event bounds, distinguish pointwise and simultaneous inference and do not invent missing limits.",
+      "acceptance": [
+        "Compare rendered coordinates with persisted endpoints including asymmetric intervals, clustered fits and absent bounds.",
+        "Keep all existing thresholds and preserve earlier numerical policies."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/results/*",
+        "scripts/lint_baselines/comments.json"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_results_intervals.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y61",
+      "priority": "P1",
+      "title": "Review historical results without rewriting them",
+      "goal": "Show relevant, evidence-based checks and next steps for old analyses. Preserve saved analyses, historical refits and their statistical outputs.",
+      "acceptance": [
+        "Check read-only old results, historical sample, fit and covariance risks, brand new analyses and bitwise reruns. Expose the same findings in manual workflows and shared result readers.",
+        "Keep all existing thresholds and preserve earlier numerical policies."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/results/*",
+        "scripts/lint_baselines/comments.json"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_results_history.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y62",
+      "priority": "P1",
+      "title": "Protect previous evidence during verification",
+      "goal": "Avoid rotating prior evidence in preservation runs. Keep complete large devline reviews verifiable within the per-file budget.",
+      "acceptance": [
+        "Exercise preservation and ordinary retention, deterministic complete reviews, validation and recovery. No changes to the frozen evaluation or storage limits.",
+        "Keep all existing thresholds and preserve earlier numerical policies."
+      ],
+      "allowed_paths": [
+        "backend/workbench/development_control/*",
+        "scripts/devline_control.py",
+        "scripts/agent_eval/replay_retention.py",
+        "evaluations/v1.9.2/main-line/main_line.py",
+        "scripts/lint_baselines/comments.json",
+        "tests/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_results_evidence.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y63",
+      "priority": "P1",
+      "title": "Verify the results and document affected releases",
+      "goal": "Exercise real browser scenarios and record independent references, historical impact, failures and exclusions.",
+      "acceptance": [
+        "Check narrow and desktop views, themes, errors, recovery, legacy warnings and normal analyses. Write the release notes draft and result report. No publication.",
+        "Keep all existing thresholds and preserve earlier numerical policies."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/results/*",
+        "scripts/lint_baselines/comments.json"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "{python} -B -c \"from pathlib import Path; assert all(Path(p).stat().st_size>1500 for p in ('docs/superpowers/evaluations/2026-12-29-v192-results.md','docs/superpowers/evaluations/2026-12-29-v192-release-notes-draft.md'))\""
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    }
+  ],
+  "progress": {
+    "Y56": {
+      "status": "done",
+      "notes": "Check the complete sample, estimability and the retained OLS design under fit policy 5. R and Stata verify the rank of all synthetic designs. The effective rank and row count matched 24 checks and three empty samples. The five-shard suite passed.",
+      "test_changes": [
+        {
+          "path": "tests/test_econometrics_engine.py",
+          "reason": "Keep the warning and fallback assertions for policy 4. New fits must reject invalid exposure explicitly, tested in test_v192_results_sample.py."
+        },
+        {
+          "path": "tests/test_ols_result_contract.py",
+          "reason": "Keep the full legacy partial-alias contract under policy 4 and separately require a named refusal before publishing any aliased category coefficient."
+        }
+      ],
+      "commits": [
+        "fc11a00079c9c1368e3f07852e6143d69762051f"
+      ]
+    },
+    "Y57": {
+      "status": "done",
+      "notes": "The fitted link fixes the scale. Apply the exponential once to a slope and both limits, preserve unrounded values and expose one-unit fields through the two coefficient projections. Preserve older ratios through policy 4. R and Stata and real XLSX exports checked. The final negative-binomial check uses matched information conventions. The one-unit ratios and exported limits agree with the independent references.",
+      "test_changes": [
+        {
+          "path": "tests/test_v192_fitted_values.py",
+          "reason": "Exercise the policy 3 to 4 transition with its original whole-result assertions. Also check the new outputs against 4, including kernels, vectors, category keys and every original inferential field."
+        },
+        {
+          "path": "tests/test_v192_estimation_poisson.py",
+          "reason": "Keep the exact rounded native contract at policy 4 and require full precision for every endpoint at policy 5."
+        },
+        {
+          "path": "tests/test_v192_estimation_poisson_workflow.py",
+          "reason": "Check the old rounded ratio and the new exact value in separate runs while retaining all numerical, script, diagnostic and workflow checks."
+        },
+        {
+          "path": "tests/test_v192_engine_requests.py",
+          "reason": "Pin the name-only synthetic fit to the historical caller that used that heuristic. Test that new results cannot infer a link from a model ID."
+        }
+      ],
+      "commits": [
+        "2c595c7fd5520ae185c7e71db97f399637503414"
+      ]
+    },
+    "Y58": {
+      "status": "done",
+      "notes": "15 end-to-end fit and report scenarios, 27 new Python cases, 45 focused UI tests and role-aware summary, claims and read-only result projections. R and Stata agree on ordinal estimates and cut points, with maximum absolute error 2.45e-15. The 11 audited ordinal tags also mislabelled fitted Probit as logistic. Browser checks include the fitted scale and manual report. See Y63 for the later fixes to titles and the equation.",
+      "test_changes": [
+        {
+          "path": "frontend/src/workspace/result/ModelResultView.test.tsx",
+          "reason": "Add rendering tests for response scales, treatment contrasts and threshold roles without changing prior checks."
+        },
+        {
+          "path": "frontend/src/workspace/result/resultModel.test.ts",
+          "reason": "Add role-aware checks that distinguish genuine predictors from intercept or cut-point labels."
+        }
+      ],
+      "commits": [
+        "dde23b315f5172194337dadde950ecc494d04cf1"
+      ]
+    },
+    "Y59": {
+      "status": "done",
+      "notes": "Full log likelihood (including response constants), free terms plus estimated dispersion, effective n, row and response identity. Ten equivalent, offset, fixed and estimated fits checked against R and Stata, discrepancies below 5e-11. A supplemental public fractional-response LR probe reproduced false inference in six tags from v1.8.11 through v1.9.2.1. New analyses retain coefficients and withhold unsupported likelihood inference. The public rate LR restriction remains. 285 targeted Python tests, 83 focused UI cases and host registry 89 passed. The ordinary Poisson and its equivalent GLM both have BIC 3903.514125.",
+      "test_changes": [
+        {
+          "path": "frontend/src/workspace/result/resultModel.test.ts",
+          "reason": "Add assertions for the likelihood basis, free parameters and unchanged legacy labels."
+        },
+        {
+          "path": "frontend/src/workspace/result/ModelResultView.test.tsx",
+          "reason": "Show why a model has no certified criterion even when other fit statistics are absent."
+        }
+      ],
+      "commits": [
+        "8cae8933290c1a3eba82be7b5a7002fe46ec6896"
+      ]
+    },
+    "Y60": {
+      "status": "done",
+      "notes": "Use saved endpoints for coefficient and event plots. Compare the real artists, missing and asymmetric limits, levels, bands and legacy plans. Independent clustered and event fits agree within 4.07e-14. Critical-value checks agree within 6.67e-16. Honor whole-fit suppression even with populated endpoints. The exact-fit golden passes unchanged and all 18 historical images match. New suppression cases and the unchanged OLS golden passed together, as did all 39 rendered endpoint records.",
+      "test_changes": [
+        {
+          "path": "frontend/src/format/numbers.test.ts",
+          "reason": "Add checks for recorded limits, confidence labels, missing evidence and rendered geometry. All previous checks stay in force."
+        },
+        {
+          "path": "frontend/src/report/RegressionTable.test.tsx",
+          "reason": "Add checks for recorded limits, confidence labels, missing evidence and rendered geometry. All previous checks stay in force."
+        },
+        {
+          "path": "frontend/src/runResult/CSDiagnosticsCard.test.tsx",
+          "reason": "Add checks for recorded limits, confidence labels, missing evidence and rendered geometry. All previous checks stay in force."
+        },
+        {
+          "path": "frontend/src/runResult/DCDHResultCard.test.tsx",
+          "reason": "Add checks for recorded limits, confidence labels, missing evidence and rendered geometry. All previous checks stay in force."
+        },
+        {
+          "path": "frontend/src/runResult/DIDDiagnosticsCard.test.tsx",
+          "reason": "Add checks for recorded limits, confidence labels, missing evidence and rendered geometry. All previous checks stay in force."
+        },
+        {
+          "path": "frontend/src/workbench/views/TableView.test.tsx",
+          "reason": "Add checks for recorded limits, confidence labels, missing evidence and rendered geometry. All previous checks stay in force."
+        },
+        {
+          "path": "frontend/src/workspace/result/ModelResultView.test.tsx",
+          "reason": "Add checks for recorded limits, confidence labels, missing evidence and rendered geometry. All previous checks stay in force."
+        },
+        {
+          "path": "tests/test_v192_predictor_figures.py",
+          "reason": "Preserve both complete historical checks and fixtures under policy 4, require named refusals for the same nested predictors today and repeat every drawing and privacy assertion on a full-rank permutation with unchanged category counts."
+        }
+      ],
+      "commits": [
+        "86e898859e6d1af346b7bed14b56896288cc2db5",
+        "3b54d856503a6b7ed0e7cb1c1e3a7e655803c2a6"
+      ]
+    },
+    "Y61": {
+      "status": "done",
+      "notes": "Read-only historical checks, preserved engine requests and verified reruns. 102/102 and 47/47 matching result files, 18/18 images. Verified 1,611 source hashes and retained one strict refusal for malformed historical JSON. Fixed invalid derivative output and readout, tested final offset inference while preserving old policies and point estimates. Matched R and Stata. All 115678 compared floats match bit for bit. Reproduction of the 149 result files improved from 111 to 149 identical files without rewriting the source.",
+      "test_changes": [
+        {
+          "path": "tests/test_v192_fitted_values.py",
+          "reason": "Keep the old fits and response vectors bit-exact. Check every estimate, SE, p-value and endpoint exactly against the historical fit under policy 4 and final information at those same coefficients under policy 5 for the offset GLM. Other comparisons are unchanged."
+        },
+        {
+          "path": "tests/test_v192_results_ratios.py",
+          "reason": "Preserve the identical checks on coefficient, SE, p-value and bounds with a separate exact reference for the corrected offset covariance, plus independent R and Stata evidence."
+        },
+        {
+          "path": "frontend/src/runResult/EngineProvenanceNotice.test.tsx",
+          "reason": "Add reviews without an engine receipt, unset and malformed states. Preserve every existing assertion."
+        },
+        {
+          "path": "frontend/src/workspace/result/ModelResultView.test.tsx",
+          "reason": "Add manual rendering of explicitly identified average derivatives without changing the coefficient checks."
+        }
+      ],
+      "commits": [
+        "acdc016fc8f21d1f218c2934666f78d7441f67a1"
+      ]
+    },
+    "Y62": {
+      "status": "done",
+      "notes": "A unique verification batch pins prior evidence and preserves earlier handoff logs without changing ordinary retention. Oversize retrospectives reconstruct and verify every part from the anchored history. 129 focused checks passed. A 776-event copy reconstructed all 536361 bytes. Verified all 477 earlier groups and both failed attempts. Reconstructed 547478 bytes from the final 789 events and checked every ID and hash. One success directory missing before this handoff remains unrecovered.",
+      "test_changes": [
+        {
+          "path": "tests/evidence_retention.py",
+          "reason": "A preservation root pins only the matching test store. Normal pruning, failure handling and explicit retention remain covered."
+        }
+      ],
+      "commits": [
+        "75cdc1f444bfd4698ffc625143012cc5e27d209e"
+      ]
+    },
+    "Y63": {
+      "status": "done",
+      "notes": "Checked synthetic cases in the local browser. Corrected fitted names, equations, reports, comparison identities, sample counts and method note layout. R and Stata independently verified 8,238 values each. Preserved 149 legacy JSON files and 18 figures byte for byte on rerun. Confirmed the suppression reason and ratio details in both themes after fixing the first batch failures. The user authorized one more shared run after each failure. Preserved the first at 9f4f44ad5 and the sleep-affected second at 3b54d8565. The unchanged code at 489830c36 passed with 22472 backend and 2863 frontend tests. Of 29 offline replays, seven still differ from the original recordings and none changed vs the previous baseline. See the report and release draft dated 2026-12-29. Current attribution checks flagged 15 entries in 13 historical ledgers, separate from this handoff. No release action.",
+      "commits": [
+        "9f4f44ad5298b021379cf93dddbad2d4476b7aa5",
+        "3b54d856503a6b7ed0e7cb1c1e3a7e655803c2a6",
+        "489830c366fbc2e2361e55b6d01da8860c0a6763"
+      ]
+    }
+  }
+}

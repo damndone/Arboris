@@ -37,6 +37,7 @@ from ..lineage.node_write_validation import (
 )
 from ..lineage.run_inputs import fit_contract_fields, redact_form
 from ..research_contracts import same_request
+from .effect_evidence import SensitivityEvidenceError, recorded_sensitivity
 from .server_run_artifacts import read_saved_run_inputs as read_run_inputs
 from ..lineage.upload_store import verify_upload
 from ..model_options import ModelOptionsError
@@ -254,6 +255,8 @@ def rerun_input_fingerprint(inputs: dict[str, Any]) -> str:
         evidence["implicit_covariance"] = [summary.get("model_type"), summary.get("covariance")]
     if VERSIONS_KEY in inputs:
         evidence[VERSIONS_KEY] = inputs[VERSIONS_KEY]
+    if "recorded_sensitivity" in inputs:
+        evidence["recorded_sensitivity"] = inputs["recorded_sensitivity"]
     return sha256_canonical(evidence)
 
 
@@ -272,6 +275,9 @@ def _saved_inputs(run_root):
     if (not isinstance(inputs, dict) or not isinstance(inputs.get("form"), dict)
             or inputs.get("upload") is not None and not isinstance(inputs["upload"], dict)):
         raise ValueError("Saved rerun inputs have an invalid form or upload record.")
+    inputs.pop("recorded_sensitivity", None)
+    if receipt := recorded_sensitivity(run_root, inputs):
+        inputs["recorded_sensitivity"] = receipt
     if inputs["form"].get("model_type") == LMM_MODEL_TYPE:
         from .lmm_result_adapter import read_lmm_public_results
 
@@ -387,11 +393,21 @@ def _review_checks(submission, original, request, child):
 
 def _fit_matches(root, inputs, submission):
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
+    from ..contracts.model.result_versions import VERSIONS_KEY
     from .results_service import read_verified_model_results
 
     confirmed = submission.evidence["confirmed_payload"]
     if submission.form.get("mode") != "import":
-        for result in read_verified_model_results(root, include_sample_rows=False):
+        results = read_verified_model_results(root, include_sample_rows=False)
+        pin = submission.evidence.get("rerun_inputs", {}).get("source_fit_versions")
+        if pin:
+            key = inputs["from_node"].removeprefix("model:")
+            if not same_request(inputs[VERSIONS_KEY][key], pin) or not any(
+                result.get("model_id") == key and all(same_request(result.get(k), v) for k, v in pin.items())
+                for result in results
+            ):
+                return False
+        for result in results:
             if "source_packet_digest" in result:
                 from .lmm_result_adapter import read_lmm_completion_product
 
@@ -552,6 +568,8 @@ class RerunService:
                 "missing_run_inputs",
                 "Parent run has no run_inputs.json (not rerunnable).",
             ) from exc
+        except SensitivityEvidenceError as exc:
+            raise RerunServiceError("invalid_run_inputs", str(exc)) from exc
         except (TypeError, ValueError) as exc:
             raise RerunServiceError("invalid_run_inputs", "The saved rerun inputs are invalid.") from exc
         if request.rerun_input_fingerprint is not None:

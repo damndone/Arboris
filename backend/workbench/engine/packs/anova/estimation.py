@@ -23,6 +23,7 @@ import pandas as pd
 import statsmodels.formula.api as smf
 from statsmodels.stats.anova import anova_lm
 
+from ....contracts.model.term_names import require_unique_terms
 from ....data_v2 import stable_groups
 from ....formula_terms import quote_column
 
@@ -127,6 +128,8 @@ def fit_anova(
     table = anova_lm(fitted, typ=ss_type)
 
     columns = [y, *x]
+    require_unique_terms(_public_term(name, columns) for name in fitted.params.index)
+    require_unique_terms(_public_term(label, columns) for label in table.index)
     rows: list[dict[str, Any]] = []
     residual_ss = float(table.loc["Residual", "sum_sq"]) if "Residual" in table.index else None
     for label, row in table.iterrows():
@@ -180,6 +183,8 @@ def _posthoc(frame: pd.DataFrame, *, y: str, categorical: list[str], correction:
     An omnibus F says something differs; it does not say which pair, and that
     is the question the user actually asked.
     """
+    from ....contracts.model.result_versions import fit_policy
+    from ....statistical_test_values import group_labels, incomplete_groups, require_real_values
     from ....statistical_tests import posthoc_anova
 
     comparisons: list[dict[str, Any]] = []
@@ -187,13 +192,24 @@ def _posthoc(frame: pd.DataFrame, *, y: str, categorical: list[str], correction:
         observed = np.flatnonzero(frame[factor].notna())
         levels = frame[factor].array.take(observed)
         groups = {}
-        for level, rows in sorted(stable_groups(levels), key=lambda item: str(item[0])):
+        ordered = sorted(stable_groups(levels), key=lambda item: str(item[0]))
+        names = [level for level, _ in ordered]
+        labels = group_labels(names) if fit_policy() >= 7 else map(str, names)
+        for label, (_, rows) in zip(labels, ordered, strict=True):
             sample = pd.to_numeric(frame[y].iloc[observed[rows]], errors="coerce").dropna()
-            groups[str(level)] = sample.to_numpy(dtype=object if sample.dtype.kind == "c" else None)
+            if fit_policy() >= 7:
+                require_real_values(sample, f"{y} by {factor}, group {label}")
+            groups[label] = sample.to_numpy(dtype=object if sample.dtype.kind == "c" else None)
+        if fit_policy() >= 7:
+            missing = [name for name, values in groups.items() if len(values) < 2 or not np.isfinite(values).all()]
+            if missing:
+                raise ValueError(incomplete_groups(f"{y} by {factor}", missing))
         groups = {k: v for k, v in groups.items() if len(v) >= 2}
         if len(groups) < 2:
             continue
-        outcome = posthoc_anova(groups, correction=correction)
+        outcome = posthoc_anova(groups, correction=correction, label=f"{y} by {factor}")
+        if outcome.get("inference_unavailable_reason"):
+            raise ValueError(outcome["inference_unavailable_reason"])
         for row in outcome.get("comparisons", []):
             comparisons.append({**row, "factor": factor})
     return {"correction": correction, "comparisons": comparisons}

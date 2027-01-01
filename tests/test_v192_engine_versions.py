@@ -60,8 +60,10 @@ def test_new_analysis_records_the_used_engine_and_separate_policy(analysis):
 
 def test_switch_to_v1_reproduces_the_complete_v191_packet(analysis):
     form = form_from_request({"y": "y", "estimation_engine": "v1"})
-    root = analysis(estimation_engine=form["estimation_engine"])
-    assert hashlib.sha256((root / "model_results/ols_1.json").read_bytes()).hexdigest() == V1_OLS_SHA256
+    root = analysis(estimation_engine=form["estimation_engine"], covariance="robust")
+    packet = (root / "model_results/ols_1.json").read_bytes()
+    named_no_covariance = packet.replace(b'"covariance_explicit": true', b'"covariance_explicit": false')
+    assert hashlib.sha256(named_no_covariance).hexdigest() == V1_OLS_SHA256
     public, = read_model_results(root)
     assert public["numerical_engine_version"] == public["requested_engine_version"] == "v1"
     assert public["inference_policy_version"] == "v1"
@@ -76,10 +78,12 @@ def test_explicit_v2_cannot_publish_a_legacy_estimate(analysis):
 
 
 def test_rerun_of_pre_versioned_evidence_pins_legacy_versions(analysis):
-    parent = analysis()
+    parent = analysis(covariance="robust")
     path = parent / "run_inputs.json"
     inputs = json.loads(path.read_bytes())
     inputs.pop("estimation_engine_versions", None)
+    inputs["form"]["covariance"] = ""
+    inputs["contract_summary"]["covariance_explicit"] = False
     path.write_text(json.dumps(inputs))
     packet_path = parent / "model_results/ols_1.json"
     original = _read(parent, "model_results/ols_1.json")
@@ -248,3 +252,51 @@ def test_post_runs_version_pin_reaches_the_http_result_envelope(tmp_path):
     result, = client.get(f"/runs/{run_id}", params={"project_root": str(project)}).json()["model_results"]
     assert result["requested_engine_version"] == result["numerical_engine_version"] == "v1"
     assert result["inference_policy_version"] == "v1"
+
+
+def test_opt_in_robust_ols_uses_one_native_fit_and_reruns_the_same_version(analysis, tmp_path):
+    from workbench.contracts.model.result_versions import PROJECTED_HC_POLICY
+    from workbench.estimation_v2.linear import fit_ols_inference_frame, fit_robust_ols
+    from workbench.inference import sandwich_covariance
+    import numpy as np
+    import pandas as pd
+    import statsmodels.api as sm
+
+    parent = analysis(estimation_engine="v2", covariance="robust")
+    assert _read(parent, "run_manifest.json")["status"] == "completed", _read(parent, "errors.json")
+    frame = pd.read_csv(tmp_path / "data.csv")
+    expected = fit_ols_inference_frame(frame, y="y", regressors=["x"])
+    model = sm.OLS(frame["y"].to_numpy(float), sm.add_constant(frame["x"].to_numpy(float)))
+    hc1 = fit_robust_ols(model, covariance_version=2)[1].cov_params()
+    np.testing.assert_allclose(hc1, sandwich_covariance(expected.scores, expected.inverse_bread, "HC1"), rtol=1e-12)
+    for run in (parent, _rerun(parent, {})):
+        result, = read_model_results(run)
+        assert result["engine"] == "arboris-estimation"
+        from workbench.estimation_engine import engine_provenance
+        assert engine_provenance(result)["used"] == "Rust v2"
+        assert result["numerical_engine_version"] == "v2"
+        assert result["inference_policy_version"] == PROJECTED_HC_POLICY
+        packet = _read(run, "model_results/ols_1.json")
+        assert packet["covariance_evidence"]["engine"] == result["engine"]
+        assert packet["covariance_estimator"] == "HC1"
+        assert packet["covariance_evidence"]["effective_df"] == 48
+        kernel = _read(run, "model_results/inference_kernels/ols_1.json")
+        assert kernel["reference_distribution"] == "t" and kernel["df_resid"] == 48
+        assert kernel["nobs"] == result["nobs"] == 50
+        np.testing.assert_array_equal(kernel["params"], expected.coefficients)
+        np.testing.assert_array_equal(kernel["vcov"], hc1)
+        assert packet["coefficients"]["x"]["std_error"] == np.sqrt(hc1[1, 1])
+        from workbench.contracts.model.result_versions import verify_native_ols, ResultVersionError
+        for change in ({"nobs": 49}, {"params": [0, 0]}, {"covariance_estimator": "HC3"}, {"df_resid": 49}):
+            with pytest.raises(ResultVersionError, match="INFERENCE_POLICY_EVIDENCE_MISMATCH"):
+                verify_native_ols(packet, {**kernel, **change})
+        assert "v2" in (run / "reports/report.html").read_text()
+    assert read_model_results(_rerun(parent, {"numerical_engine_version": "v1"}))[0]["numerical_engine_version"] == "v1"
+
+
+@pytest.mark.parametrize("options", [{"covariance": "unadjusted"}, {"covariance": "robust", "analysis_weight": "x"}])
+def test_ols_v2_never_substitutes_an_unavailable_fit(analysis, options):
+    path = analysis(estimation_engine="v2", **options)
+    assert _read(path, "run_manifest.json")["status"] == "failed"
+    assert "ENGINE_VERSION_UNAVAILABLE" in (path / "errors.json").read_text()
+    assert not (path / "model_results/ols_1.json").exists()

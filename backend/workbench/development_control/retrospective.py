@@ -5,20 +5,149 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 from typing import Any
 import uuid
 
-from .events import EventValidationError, read_verified_events, validate_line_id
+from .events import EventValidationError, read_verified_events, require_verified_incidents, validate_line_id
 
 
 _FAILURE_TYPES = frozenset({"FAILURE", "ERROR", "GAP"})
 _NON_EXECUTED_GATE_SUBTYPES = frozenset({"skipped"})
 _WITHDRAWN_REVIEW_SUBTYPES = frozenset({"withdrawn", "withdrawal"})
 _MAX_METADATA_BYTES = 2 * 1024 * 1024
+_REPORT = "RETROSPECTIVE.md"
+_PART = re.compile(r"RETROSPECTIVE\.(0|[1-9][0-9]{0,9})\.[1-9][0-9]{0,8}\.md")
+_LIMIT = 512 * 1024
+_INDEX = b"# Retrospective index\n"
+_SNAPSHOT = _INDEX + b"\nSnapshot of events 1 through "
+
+
+def is_report_part(name: str) -> bool:
+    return _PART.fullmatch(name) is not None
+
+
+def _split(data: bytes):
+    start = 0
+    while len(data) - start > _LIMIT:
+        end = data.rfind(b"\n", start, start + _LIMIT) + 1
+        if end <= start:
+            end = start + _LIMIT
+            while data[end] & 0xc0 == 0x80:
+                end -= 1
+        yield data[start:end]
+        start = end
+    yield data[start:]
+
+
+def _documents(line_id, goal, events, *, compact=False):
+    content = _render(line_id, goal, events, _metrics(events)).encode("utf-8")
+    if compact:
+        return {_REPORT: _snapshot_index(line_id, events, content)}
+    if len(content) <= _LIMIT:
+        return {_REPORT: content}
+    parts = {}
+    lines = [_INDEX.decode(), f"Development line `{line_id}` · {len(events)} events · {len(content)} bytes",
+             "", f"Full SHA-256 `{hashlib.sha256(content).hexdigest()}`", "",
+             "Read the parts in order or use `devline_control.py read-retrospective --line " + line_id + "`.", ""]
+    for number, block in enumerate(_split(content), 1):
+        name = f"RETROSPECTIVE.{len(events)}.{number}.md"
+        parts[name] = block
+        lines.append(f"- [Part {number}]({name}) · {len(block)} bytes · SHA-256 `{hashlib.sha256(block).hexdigest()}`")
+    index = ("\n".join(lines) + "\n").encode("utf-8")
+    if len(index) > _LIMIT:
+        raise EventValidationError("retrospective index exceeds the evidence budget")
+    return {**parts, _REPORT: index}
+
+
+def _snapshot_index(line_id, events, content):
+    return _SNAPSHOT + (
+        f"{len(events)} on `{line_id}` · {len(content)} bytes\n\n"
+        f"Last event SHA-256 `{events[-1]['event_sha256']}`\n\n"
+        f"Full SHA-256 `{hashlib.sha256(content).hexdigest()}`\n\n"
+        f"Restore from the verified event log with "
+        f"`.venv/bin/python scripts/devline_control.py read-retrospective --line {line_id} --snapshot`.\n"
+    ).encode()
+
+
+def _snapshot_content(index, line_id, goal, events, *, require_current=False):
+    count = re.match(rb"[1-9][0-9]{0,9} ", index[len(_SNAPSHOT):])
+    if not count or int(count[0]) > len(events):
+        raise EventValidationError("invalid retrospective snapshot extent")
+    prefix = events[:int(count[0])]
+    if require_current and len(prefix) != len(events):
+        raise EventValidationError("retrospective snapshot predates the latest events")
+    content = _render(line_id, goal, prefix, _metrics(prefix)).encode()
+    if index != _snapshot_index(line_id, prefix, content):
+        raise EventValidationError("retrospective snapshot does not match verified events")
+    return content
+
+
+def archive_retrospective(devlines_root, line_id, count):
+    """Deduplicate a single saved report only after reconstructing every byte."""
+    events = read_verified_events(devlines_root, line_id)
+    if not 1 <= count <= len(events):
+        raise EventValidationError("select an existing prefix of the event log")
+    goal = _read_goal(devlines_root, line_id)
+    index = _documents(line_id, goal, events[:count], compact=True)[_REPORT]
+    content = _snapshot_content(index, line_id, goal, events)
+    fd = _open_line_directory(devlines_root, line_id)
+    try:
+        saved = _read_child(fd, _REPORT, max_bytes=_LIMIT)
+        if saved != index:
+            if saved != content or any(is_report_part(name) for name in os.listdir(fd)):
+                raise EventValidationError("select the exact event count of the saved single-file report")
+            _atomic_write(fd, _REPORT, index)
+        _check_documents(fd, {_REPORT: index})
+    finally:
+        os.close(fd)
+    return {"events": count, "bytes": len(content), "index_bytes": len(index),
+            "sha256": hashlib.sha256(content).hexdigest()}
+
+
+def _check_documents(fd, documents):
+    for name, expected in documents.items():
+        try:
+            actual = _read_child(fd, name, max_bytes=_LIMIT)
+        except FileNotFoundError as exc:
+            raise EventValidationError(f"missing retrospective file {name}") from exc
+        if actual != expected:
+            raise EventValidationError(f"completed {name} does not match verified events")
+
+
+def verify_report_parts(devlines_root, line_id, events):
+    """Validate every preserved part against its own prefix of the anchored event stream."""
+    fd = _open_line_directory(devlines_root, line_id)
+    try:
+        groups = defaultdict(set)
+        for name in os.listdir(fd):
+            if match := _PART.fullmatch(name):
+                groups[int(match.group(1))].add(name)
+        current = _read_child(fd, _REPORT)
+        if not groups and not current.startswith(_INDEX):
+            return
+        goal = _read_goal(devlines_root, line_id)
+        if current.startswith(_SNAPSHOT) and not groups:
+            _snapshot_content(current, line_id, goal, events)
+            return
+        active = False
+        for count, names in groups.items():
+            if count > len(events):
+                raise EventValidationError("retrospective references events outside this log")
+            documents = _documents(line_id, goal, events[:count])
+            active |= documents.pop(_REPORT) == current
+            if names != documents.keys():
+                raise EventValidationError("unrecognized or missing retrospective part")
+            _check_documents(fd, documents)
+        if not active:
+            raise EventValidationError("retrospective index does not match verified parts")
+    finally:
+        os.close(fd)
 
 
 def generate_retrospective(devlines_root: Path, line_id: str) -> Path:
@@ -29,10 +158,26 @@ def generate_retrospective(devlines_root: Path, line_id: str) -> Path:
     replacement is atomic for consumers of the derived report.
     """
 
-    report = render_retrospective(devlines_root, line_id)
+    validate_line_id(line_id)
+    events = read_verified_events(devlines_root, line_id)
+    goal = _read_goal(devlines_root, line_id)
     line_fd = _open_line_directory(devlines_root, line_id)
     try:
-        _atomic_write(line_fd, "RETROSPECTIVE.md", report.encode("utf-8"))
+        try:
+            saved = _read_child(line_fd, _REPORT)
+        except FileNotFoundError:
+            saved = b""
+        compact = saved.startswith(_SNAPSHOT)
+        if compact:
+            _snapshot_content(saved, line_id, goal, events)
+        documents = _documents(line_id, goal, events, compact=compact)
+        for name, data in documents.items():
+            try:
+                if _read_child(line_fd, name) == data:
+                    continue
+            except FileNotFoundError:
+                pass
+            _atomic_write(line_fd, name, data)
     finally:
         os.close(line_fd)
     return devlines_root / line_id / "RETROSPECTIVE.md"
@@ -52,16 +197,34 @@ def verify_completed_retrospective(devlines_root: Path, line_id: str) -> None:
     """Require a completed line's derived report to match its verified log."""
 
     events = read_verified_events(devlines_root, line_id)
+    require_verified_incidents(devlines_root, events)
     if _final_state(events) not in {"COMPLETED", "CLOSED"}:
         return
-    expected = render_retrospective(devlines_root, line_id).encode("utf-8")
+    _verified_report(devlines_root, line_id, events)
+
+
+def read_verified_retrospective(devlines_root: Path, line_id: str, *, snapshot=False) -> bytes:
+    """Require the current log unless explicitly restoring a verified snapshot."""
+    events = read_verified_events(devlines_root, line_id)
+    return _verified_report(devlines_root, line_id, events, snapshot=snapshot)
+
+
+def _verified_report(devlines_root, line_id, events, *, snapshot=False):
+    goal = _read_goal(devlines_root, line_id)
     line_fd = _open_line_directory(devlines_root, line_id)
     try:
-        actual = _read_child(line_fd, "RETROSPECTIVE.md")
+        try:
+            saved = _read_child(line_fd, _REPORT, max_bytes=_LIMIT)
+        except FileNotFoundError as exc:
+            raise EventValidationError(f"missing retrospective file {_REPORT}") from exc
+        if saved.startswith(_SNAPSHOT):
+            return _snapshot_content(saved, line_id, goal, events, require_current=not snapshot)
+        documents = _documents(line_id, goal, events)
+        _check_documents(line_fd, documents)
     finally:
         os.close(line_fd)
-    if actual != expected:
-        raise EventValidationError("completed RETROSPECTIVE.md does not match verified events")
+    index = documents.pop(_REPORT)
+    return b"".join(documents.values()) if documents else index
 
 
 def _read_goal(devlines_root: Path, line_id: str) -> str:
@@ -112,7 +275,7 @@ def _open_line_directory(devlines_root: Path, line_id: str) -> int:
 
 def _read_child(line_fd: int, name: str, *, max_bytes: int | None = None) -> bytes:
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=line_fd)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=line_fd)
     except FileNotFoundError:
         raise
     except OSError as error:

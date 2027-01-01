@@ -3,13 +3,17 @@
 > 目的:这几类文档生命周期不同,混在一起会烂账。本文件定义约定,新对话/收尾时照此维护。
 > 2026-07-15 修订:补上 specs/plans/根目录会话文件的定位(此前缺失,导致"不知道看哪")。
 
-## 🧭 看这里(人类 owner 只需要这 3 个)
+## 当前开发入口
+
+**[Arboris 开发总计划](plans/2026-12-22-arboris-benchmark-learning.md)** 统一记录 v1.9.2 的进度、证据、手动建模流程、专业评测、自进化复验与 Rust 迁移顺序。[历史索引](archive/2026-12-22-v192-index.md)可查原始目标、路线、任务登记和已归档的计划及交接。旧路径上的符号链接服务于冻结记录，不另行更新。
+
+## 长期参考
 
 | 想知道什么 | 看哪个 |
 |---|---|
 | **产品方向、下个版本做什么** | `roadmap/2026-07-01-unified-graph-workbench-roadmap.md`(北极星)+ 同目录其他方向文档 |
 | **还欠什么债 / 开放问题** | `followups/BACKLOG.md`(唯一滚动清单,§1 一处看全) |
-| **现在做到哪、新会话怎么接手** | `handoffs/` 里唯一的最新一份 |
+| **现在做到哪、新会话怎么接手** | [当前开发总计划](plans/2026-12-22-arboris-benchmark-learning.md) |
 
 其余全部是 agent 的工作产物或已冻结历史,不需要主动读。
 
@@ -20,7 +24,7 @@
 | `roadmap/` | 长期产品/技术方向 + `architecture-debt.md` 架构债台账 | **人** | 长活 | 就地更新,不归档 |
 | `decisions.md` | 用户决定日志(日期、决定、落在哪);AGENTS.md 只写现行规则 | **人+agent** | 长活 | 只追加;被取代的行标注,不删 |
 | `followups/BACKLOG.md` | **唯一** live 滚动欠账清单(2026-07-15 定名,不再随版本改名) | **人** | 长活滚动 | 做完就删(git 留痕);版本收尾时复制快照进 `archive/followups/`,本体继续滚 |
-| `handoffs/` | 会话交接快照(现状+下一步+恢复协议) | **人+agent** | 最新即权威 | **只留最新一份**,旧的移 `archive/handoff/` |
+| `handoffs/` | 会话交接快照(现状+下一步+恢复协议) | **人+agent** | 最新即权威 | 人读的旧交接移至 `archive/handoff/`。校验器按首个提交查找任务 JSON，保留原路径和原定义。按清单干活时用 `scripts/handoff_check.py commit <清单> -m "…"` 提交，不合规的不会提交；已收尾的清单用 `check <清单> --at <收尾提交>` 复查 |
 | `specs/` | 每个 feature 一份设计文档(做什么/为什么/契约) | agent(实现者) | 写完即历史 | 只留**当前未发版**版本的;发版收尾移 `archive/specs/`。例外:accepted 的 ADR(如 `2026-07-18-adr-pd-001-parallel-development-protocol.md`)是长期工程约束,一直留在 `specs/`,不归档 |
 | `plans/` | 对应 spec 的任务清单(TDD 勾选框) | agent(实现者) | 写完即历史 | 同上,发版收尾移 `archive/plans/` |
 | 仓库根 `task_plan.md` / `findings.md` / `progress.md` | 当前开发线的会话草稿(计划/发现/流水账),跨会话恢复用 | agent | 随开发线 | 不是正式文档;开发线收尾**整份冻结进 `archive/session-scratch/`**(命名 `<日期>-<版本>-<原名>.md`),根目录不留过期草稿 |

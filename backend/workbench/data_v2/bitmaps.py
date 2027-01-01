@@ -21,6 +21,8 @@ def library():
     if lib.arboris_data_abi_version() != 1:
         raise NativeBuildError("unexpected registered data ABI")
     ptr, size = ctypes.c_void_p, ctypes.c_size_t
+    lib.arboris_data_csv_numbers.argtypes = [ptr, size, size, size, ptr, ptr, ptr, size]
+    lib.arboris_data_csv_numbers.restype = ctypes.c_int32
     lib.arboris_data_network_paths.argtypes = [ptr, size, ctypes.c_uint8, size, ptr, ptr]
     lib.arboris_data_network_paths.restype = ctypes.c_int32
     lib.arboris_data_weight_graph.argtypes = [ptr, size, ctypes.c_double, ptr]
@@ -96,6 +98,22 @@ def library():
     lib.arboris_data_selected_crosstab.restype = ctypes.c_int32
     lib.arboris_data_group_codes.argtypes = [ptr, size, size, ptr, ptr]
     lib.arboris_data_group_codes.restype = ctypes.c_int32
+    lib.arboris_data_row_order.argtypes = [ptr, ptr, size, size, ptr]
+    lib.arboris_data_row_order.restype = ctypes.c_int32
+    lib.arboris_data_row_groups.argtypes = [ptr, size, size, ptr, ptr]
+    lib.arboris_data_row_groups.restype = ctypes.c_int64
+    lib.arboris_data_match_rows.argtypes = [ptr, ptr, ptr, size, size, size, ctypes.c_uint8, ptr, ptr, ptr]
+    lib.arboris_data_match_rows.restype = ctypes.c_int32
+    lib.arboris_data_group_statistic.argtypes = [ptr, size, ptr, size, ctypes.c_uint8, ptr, ptr]
+    lib.arboris_data_group_statistic.restype = ctypes.c_int64
+    lib.arboris_data_group_extremes.argtypes = [ptr, size, ptr, size, ctypes.c_uint8, ptr]
+    lib.arboris_data_group_extremes.restype = ctypes.c_int32
+    lib.arboris_data_narrow_rows.argtypes = [ptr, size, ctypes.c_uint8, ptr, size, ptr, ptr]
+    lib.arboris_data_narrow_rows.restype = ctypes.c_int32
+    lib.arboris_data_group_modes.argtypes = [ptr, size, ptr, size, ptr]
+    lib.arboris_data_group_modes.restype = ctypes.c_int32
+    lib.arboris_data_differences.argtypes = [ptr, size, size, ptr, ptr]
+    lib.arboris_data_differences.restype = ctypes.c_int64
     lib.arboris_data_sylvester_weights.argtypes = [ptr, ptr, size, size, ptr]
     lib.arboris_data_sylvester_weights.restype = ctypes.c_int32
     return lib

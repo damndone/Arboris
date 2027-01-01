@@ -252,6 +252,25 @@ describe("StatisticalExplorationSection", () => {
       filters: Array<{ value: unknown }>;
     };
     expect(request.filters[0].value).toBe(true);
+    fireEvent.change(getByTestId("statistical-filter-column-0"), { target: { value: "year" } });
+    fireEvent.change(getByTestId("statistical-filter-value-0"), { target: { value: "9007199254740993" } });
+    clickByTestId("statistical-exploration-preview");
+    await waitFor(() => expect(previewMock.mock.calls[previewMock.mock.calls.length - 1]?.[1]).toMatchObject({
+      filters: [{ column: "year", value: "9007199254740993" }],
+    }));
+  });
+
+  it("keeps scientific notation exact and blocks an invalid comparison before preview", async () => {
+    render(<StatisticalExplorationSection node={node()} />);
+    await waitFor(() => expectTestId("statistical-exploration-section"));
+    clickByTestId("statistical-exploration-add-filter");
+    fireEvent.change(getByTestId("statistical-filter-value-0"), { target: { value: "9.007199254740993e15" } });
+    clickByTestId("statistical-exploration-preview");
+    await waitFor(() => expectTestId("statistical-exploration-result"));
+    expect(previewMock.mock.calls[previewMock.mock.calls.length - 1][1].filters[0].value).toBe("9007199254740993");
+    fireEvent.change(getByTestId("statistical-filter-value-0"), { target: { value: "1e-400" } });
+    expect(await screen.findByTestId("statistical-exploration-error")).toHaveTextContent(/year.*exact/i);
+    expect(getByTestId("statistical-exploration-preview")).toBeDisabled();
   });
 
   it("warns when a typed group value matched no row", async () => {

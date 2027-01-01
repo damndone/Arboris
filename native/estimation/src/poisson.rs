@@ -2,6 +2,8 @@ use super::{factor, inverse_bread, solve, INVALID, NUMERICAL_ERROR};
 use std::slice;
 
 const FINITE_MAXIMUM_UNCERTIFIED: i32 = 4;
+const NOT_CONVERGED: i32 = 5;
+const MEAN_OUT_OF_RANGE: i32 = 6;
 
 struct Information<'a> {
     scores: Option<&'a mut [f64]>,
@@ -32,7 +34,6 @@ fn fit(
             return Err(FINITE_MAXIMUM_UNCERTIFIED);
         }
     } else if has_zeros {
-
         let positive = y.iter().filter(|v| **v > 0.).count();
         if positive < k {
             return Err(FINITE_MAXIMUM_UNCERTIFIED);
@@ -60,14 +61,21 @@ fn fit(
             mu[i] = eta.exp();
             let root = mu[i].sqrt();
             if !root.is_finite() || root == 0. {
-                return Err(NUMERICAL_ERROR);
+                return Err(MEAN_OUT_OF_RANGE);
             }
             work[0][i] = (y[i] - mu[i]) / root;
             for j in 0..k {
                 design[j][i] = x[j * n + i] * root;
             }
         }
-        let (order, scales) = factor(&mut design, &mut work)?;
+        let uniform_weights = iteration == 1;
+        let (order, scales) = factor(&mut design, &mut work).map_err(|status| {
+            if uniform_weights {
+                status
+            } else {
+                NOT_CONVERGED
+            }
+        })?;
         let step = solve(&design, &order, &scales, &mut work[0]);
         for (i, d) in delta.iter_mut().enumerate() {
             *d = (0..k).map(|j| x[j * n + i] * step[j]).sum();
@@ -90,7 +98,7 @@ fn fit(
                 }
                 scale *= 0.5;
                 if scale < f64::EPSILON {
-                    return Err(NUMERICAL_ERROR);
+                    return Err(NOT_CONVERGED);
                 }
             }
         }
@@ -107,7 +115,7 @@ fn fit(
                     let mean = eta.exp();
                     let root = mean.sqrt();
                     if !mean.is_finite() || mean == 0. {
-                        return Err(NUMERICAL_ERROR);
+                        return Err(MEAN_OUT_OF_RANGE);
                     }
                     for j in 0..k {
                         let value = x[j * n + i];
@@ -125,7 +133,7 @@ fn fit(
                         }
                     }
                 }
-                let (order, scales) = factor(&mut design, &mut [])?;
+                let (order, scales) = factor(&mut design, &mut []).map_err(|_| NOT_CONVERGED)?;
                 inverse_bread(&design, &order, &scales, moments.inverse_bread);
                 if !moments.inverse_bread.iter().all(|v| v.is_finite()) {
                     return Err(NUMERICAL_ERROR);
@@ -134,7 +142,7 @@ fn fit(
             return Ok((beta, iteration));
         }
     }
-    Err(NUMERICAL_ERROR)
+    Err(NOT_CONVERGED)
 }
 
 /// # Safety

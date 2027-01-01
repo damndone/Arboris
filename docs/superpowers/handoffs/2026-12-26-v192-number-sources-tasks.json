@@ -1,0 +1,86 @@
+{
+ "handoff_id": "2026-12-26-v192-number-sources",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "base_commit": "9d14bdaff",
+ "readme": "docs/superpowers/evaluations/2026-12-26-v192-number-sources.md",
+ "rules": [
+  "The user asked on 2026-12-26 for the best and most scientific next improvement, chosen by the Agent. No live model request, no change to the Agent protocol text.",
+  "The real-reply benchmark is split by question. The second half is locked by SHA-256 before the first fix and scored once, old code against new.",
+  "No rule names a question, dataset, column, model or number. A rule that reports correct numbers in unaltered real replies is dropped, whatever it catches.",
+  "No tolerance, threshold, golden value, grading rule or approval requirement changes. No estimate changes. Existing tests keep their assertions."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-26-v192-number-sources.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "progress": {
+  "N01": {
+   "status": "done",
+   "commits": [
+    "3708494049404d4626972eedebbc98f8b0f3b2bc",
+    "095688652b7ba512311edd8cf8840872098503d5"
+   ],
+   "notes": "Locked half: false alarms 371 to 193 of 5,101; another column's number caught 22.1% to 55.5%, another row's 42.3% to 66.9%. The first scoring showed 91 new false alarms, fixed after reading 4 of its questions, so a further unseen set was locked and scored once: 16 to 12 of 310, none new.",
+   "test_changes": []
+  }
+ },
+ "tasks": [
+  {
+   "id": "N01",
+   "priority": "P1",
+   "title": "Bind numbers reported together to one result row",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-number-sources.md"
+   ],
+   "goal": "An estimate, its standard error, interval and p-value reported side by side come from one row; the number that does not is reported with the value that row holds. Correct numbers are flagged less often than before.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_number_sources.py tests/test_v192_number_check_generality.py tests/test_numeric_grounding.py tests/test_v192_statistic_evidence.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ]
+}

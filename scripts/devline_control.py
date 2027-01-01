@@ -39,7 +39,9 @@ from workbench.development_control.events import (
 )
 from workbench.development_control.promotion import promote
 from workbench.development_control.retrospective import (
+    archive_retrospective,
     generate_retrospective,
+    read_verified_retrospective,
     verify_completed_retrospective,
 )
 
@@ -130,6 +132,14 @@ def main(argv: list[str] | None = None) -> int:
             verify_context_pack(root, args.line)
             for event in read_verified_events(root / ".agent" / "devlines", args.line):
                 sys.stdout.buffer.write(canonical_event_bytes(event) + b"\n")
+        elif args.command == "archive-retrospective":
+            _verify_formal_line(root, args.line)
+            receipt = archive_retrospective(root / ".agent" / "devlines", args.line, args.events)
+            _emit({"line_id": args.line, **receipt})
+        elif args.command == "read-retrospective":
+            verify_context_pack(root, args.line)
+            sys.stdout.buffer.write(read_verified_retrospective(root / ".agent" / "devlines", args.line,
+                                                              snapshot=args.snapshot))
         elif args.command == "retrospective":
             output = generate_retrospective(root / ".agent" / "devlines", args.line)
             _emit({"line_id": args.line, "retrospective": output.relative_to(root).as_posix()})
@@ -197,6 +207,12 @@ def _parser() -> argparse.ArgumentParser:
     read.add_argument("--line", required=True)
     retrospective = commands.add_parser("retrospective", help="derive a retrospective from a formal event log")
     retrospective.add_argument("--line", required=True)
+    snapshot = commands.add_parser("archive-retrospective", help="deduplicate a verified single-file report")
+    snapshot.add_argument("--line", required=True)
+    snapshot.add_argument("--events", required=True, type=int)
+    full_report = commands.add_parser("read-retrospective", help="emit the complete verified retrospective")
+    full_report.add_argument("--line", required=True)
+    full_report.add_argument("--snapshot", action="store_true", help="restore the saved event prefix")
     promote_parser = commands.add_parser("promote", help="apply 1/2/3 promotion to all formal verified lines")
     promote_parser.add_argument("--all", action="store_true", required=True)
     index = commands.add_parser("index", help="rebuild the completed-line retrospective index from formal evidence")

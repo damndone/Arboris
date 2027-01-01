@@ -125,4 +125,34 @@ describe("SurveyDesignControls", () => {
       survey_df: "",
     });
   });
+
+  it("retains a partial design so that missing strata or PSUs can be explained", async () => {
+    const { hasSurveyDesign } = await import("./SurveyDesignControls");
+    expect(hasSurveyDesign(emptySurveyDesign())).toBe(false);
+    for (const [key, value] of Object.entries(emptySurveyDesign())) {
+      const field = Array.isArray(value) ? ["w1", "w2"] : "selection";
+      expect(hasSurveyDesign({ ...emptySurveyDesign(), [key]: field })).toBe(true);
+    }
+  });
+
+  it("can submit multiple provided replicate columns", () => {
+    const change = vi.fn();
+    render(<SurveyDesignControls columns={["w", "r1", "r2"]} capability={capability}
+      value={{...emptySurveyDesign(), survey_replicate_type: "provided"}} onChange={change}/>);
+    const list = screen.getByLabelText("Survey replicate weights") as HTMLSelectElement;
+    expect(list.multiple).toBe(true);
+    list.options[1].selected = list.options[2].selected = true;
+    fireEvent.change(list);
+    expect(change).toHaveBeenCalledWith(expect.objectContaining({survey_replicate_weights: ["r1", "r2"]}));
+  });
+
+  it("restores the full survey design from a draft using wire or list selectors", async () => {
+    const { savedSurveyDesign } = await import("./SurveyDesignControls");
+    const design = {
+      ...emptySurveyDesign(), survey_psu_col: "clinic", survey_subpop: "age >= 18", survey_df: "design",
+      survey_replicate_type: "provided", survey_replicate_weights: ["w1", "w2"],
+    };
+    expect(savedSurveyDesign(design)).toEqual(design);
+    expect(savedSurveyDesign({ ...design, survey_replicate_weights: '["w1", "w2"]' })).toEqual(design);
+  });
 });

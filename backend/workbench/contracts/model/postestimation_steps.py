@@ -21,6 +21,7 @@ MODEL_REF = (
 )
 MODEL_RUN = "Run that owns `model_ref`; omit it for the workflow's target run."
 LEVEL = "Confidence level, default 0.95."
+LIKELIHOOD_STEPS = frozenset({"postestimation.lr"})
 FIELD_SCHEMAS: Mapping[str, Mapping[str, object]] = {"level": {"type": "number", **level_schema(CONFIDENCE)}}
 
 # operation -> (summary, fields, required, field types)

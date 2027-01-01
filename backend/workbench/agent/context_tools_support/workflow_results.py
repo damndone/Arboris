@@ -16,6 +16,7 @@ from ...repository.operation_records import (
     ACTIVE, UNSUCCESSFUL, completed_steps, operation_artifact_ids, operation_evidence, workflow_step_states,
 )
 from .result_selection import MAX_VALUES, item_fields, omitted, select_items
+from ...services.calculation_outcome import UNSUPPORTED, public_calculation, record_calculations
 from ...jsonl_store import read_jsonl
 from ..bounds import Cut, head
 from ...refusals import refuse
@@ -361,6 +362,7 @@ class WorkflowResultsMixin:
         if record.status != "completed":
             return []
         state, sources = operation_evidence(record)
+        calculations = {key: item for key, item in record_calculations(record).items() if item["state"] in UNSUPPORTED}
         if state is None:
             return [{"step_id": key, "status": step["status"], "artifacts": []}
                     for key, step in workflow_step_states(record.outputs).items()
@@ -373,6 +375,7 @@ class WorkflowResultsMixin:
                 "step_id": step_id,
                 "operation_id": (steps.get(step_id) or {}).get("operation_id"),
                 "status": step_state.get("status"),
+                **({"calculation": public_calculation(calculations[step_id])} if step_id in calculations else {}),
                 "read_with": {
                     "owner_run_id": record.target.get("run_id"),
                     "op_node_id": record.target.get("node_ref"),

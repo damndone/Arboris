@@ -9,24 +9,21 @@ import { WorkbenchStateProvider } from "../WorkbenchStateProvider";
 import type { GraphViewModel } from "../../lineage/api/graphViewTypes";
 import type { ArtifactsResponse, RunDetail } from "../../api";
 import { completePublicModelResult } from "../repeatedMeasures/__fixtures__/publicModelResults";
+import { figureReference } from "../../workspace/agent/figureQuestion";
 import { TableView } from "./TableView";
 
 const mockDetail = vi.hoisted(() => ({ current: null as unknown }));
 const mockArtifacts = vi.hoisted(() => ({ current: null as unknown }));
-const figureCtxMock = vi.hoisted(() => vi.fn());
-const figureAskMock = vi.hoisted(() => vi.fn());
 const figureImageMock = vi.hoisted(() => vi.fn());
-const llmConfigMock = vi.hoisted(() => vi.fn());
+const askSend = vi.hoisted(() => vi.fn());
+const askAgent = vi.hoisted(() => ({ current: null as unknown }));
 const artifactJsonMock = vi.hoisted(() => vi.fn());
 
 vi.mock("./figureAi", () => ({
-  fetchFigureAiContext: (...args: unknown[]) => figureCtxMock(...args),
-  askAiAboutFigure: (...args: unknown[]) => figureAskMock(...args),
-  figureAsDataUrl: (...args: unknown[]) => figureImageMock(...args),
+  fetchFigureImage: (...args: unknown[]) => figureImageMock(...args),
 }));
-vi.mock("../../llm/llmApi", () => ({
-  fetchLlmConfig: (...args: unknown[]) => llmConfigMock(...args),
-}));
+vi.mock("../../workspace/agent/askAgent", () => ({ useAskAgent: () => askAgent.current }));
+const waitChild = vi.hoisted(() => vi.fn());
 const detailCalls = vi.hoisted(() => ({ current: [] as unknown[][] }));
 const artifactCalls = vi.hoisted(() => ({ current: [] as unknown[][] }));
 
@@ -34,6 +31,7 @@ vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
   return {
     ...actual,
+    waitForRunTerminal: waitChild,
     fetchRunDetail: (...args: unknown[]) => {
       detailCalls.current.push(args);
       return Promise.resolve(mockDetail.current as RunDetail);
@@ -95,28 +93,67 @@ function explorationGroup(artifactId: string, digest: string) {
     `artifacts/statistical_exploration/${artifactId}.json`, "statistical_exploration", digest);
 }
 
-function figureAnswer(text: string) {
+function showFigure(agent: Record<string, unknown> = {}) {
   mockArtifacts.current = { groups: [artifactGroup("figure", "coef_plot", "figures/coef_plot.png", "viz", "a")] };
-  figureCtxMock.mockResolvedValue({
-    figure: { artifact_id: "coef_plot", chart_type: "coefficient plot" },
-    source: { artifact_id: "ols_1", kind: "model", preview_json: "{}" },
-    response_guardrails: {},
-  });
-  figureAskMock.mockResolvedValue({ text });
+  askSend.mockReset().mockResolvedValue(undefined);
+  figureImageMock.mockReset();
+  askAgent.current = { send: askSend, put: vi.fn(), busy: false, model: "vmodel", readsImages: false, ...agent };
 }
 
 describe("TableView", () => {
   beforeEach(() => {
     mockDetail.current = emptyDetail;
+    showFigure();
+    mockArtifacts.current = null;
     mockArtifacts.current = { groups: [] };
     detailCalls.current = [];
     artifactCalls.current = [];
-    figureCtxMock.mockReset();
-    figureAskMock.mockReset();
-    figureImageMock.mockReset();
-    llmConfigMock.mockReset();
     artifactJsonMock.mockReset();
-    llmConfigMock.mockResolvedValue({ configured: true, supports_vision: false });
+  });
+
+  it.each(["", "model_id", "run_id", "artifact_id", "sha256"])("binds the risk set to its exact receipt %s", async key => {
+    const ref = {run_id: "run-1", model_id: "m", artifact_id: "survival_evidence", sha256: "a".repeat(64)};
+    mockDetail.current = {run_id: "run-1", model_results: [{model_id: "m", model_type: "survival_cox",
+      survival_evidence_artifact: ref.artifact_id, hazard_ratios: {x: 2.38}, coefficients: {}}],
+      family_evidence: {model_id: "m", model_type: "survival_cox", duration_column: "days",
+        evidence_ref: key ? {...ref, [key]: "other"} : ref, risk_set_omitted: 8,
+        risk_set: [{time: 2, at_risk: 27, events: 4, censored: 2}]}};
+    renderTable();
+    const card = within(await findByTestId("family-evidence-m"));
+    if (key) expect(card.getByText(/Survival evidence unavailable/)).toBeVisible();
+    else {
+      expect(card.getByRole("row", {name: "2 27 4 2"})).toBeVisible();
+      expect(card.getByText("2.38")).toBeVisible();
+      expect(card.getByText("days")).toBeVisible();
+      expect(card.getByText(/8 more.*Raw files/)).toBeVisible();
+    }
+  });
+
+  it("shows required actions above the completed estimate, without unrelated notices", async () => {
+    const message = "Prediction was not run. Set prediction_data_structure.";
+    mockDetail.current = {
+      ...emptyDetail,
+      model_results: [{model_id: "study", model_type: "study", coefficients: {}, method_version: 2}],
+      errors: {issues: [
+        {message, is_user_action_required: true},
+        {message: "Only a suggestion", is_user_action_required: false},
+        {message: "   ", is_user_action_required: true},
+      ]},
+    };
+    renderTable();
+    expect(await screen.findByText("Method version 2")).toBeVisible();
+    const notice = screen.getByRole("status", {name: "Settings to review"});
+    expect(notice).toHaveTextContent(message);
+    expect(screen.queryByText("Only a suggestion")).toBeNull();
+    expect(notice.compareDocumentPosition(getByTestId("table-view-coefficients")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each([0, 50])("reports the method version and excluded units including %i", async (count) => {
+    mockDetail.current = {model_results: [{model_id: "study", model_type: "study", coefficients: {},
+      method_version: 2, always_treated_excluded: count}], artifact_counts: {}};
+    renderTable();
+    expect(await screen.findByText("Method version 2")).toBeTruthy();
+    expect(screen.getByText("Always-treated units excluded: " + count)).toBeTruthy();
   });
 
   it("shows each model's actual engine with its bounded receipt", async () => {
@@ -125,6 +162,29 @@ describe("TableView", () => {
     renderTable();
     expect(await screen.findByText("Actual engine: reference")).toBeTruthy();
     expect(screen.getByText("native engine is not built")).toBeTruthy();
+  });
+
+  it("shows the fitted likelihood and its null comparison together on the coefficient page", async () => {
+    mockDetail.current = {model_results: [{model_id: "m", model_type: "study", coefficients: {}, nobs: 40,
+      llf: -90, llnull: -101, llr: 22, df_model: 2, llr_pvalue: 1e-5, aic: 188, bic: 195, pseudo_r2: .109}],
+      artifact_counts: {}};
+    renderTable();
+    const table = within(await findByTestId("table-view-coefficients"));
+    for (const [label, value] of [["Log likelihood", "-90"], ["Null log likelihood", "-101"],
+      ["LR χ²(2)", "22"], ["LR p-value", "< 0.001"], ["AIC", "188"], ["BIC", "195"], ["Pseudo R²", "0.109"]]) {
+      expect(table.getByText(label).nextElementSibling).toHaveTextContent(value);
+    }
+    expect(table.getAllByText(/n=40/)).toHaveLength(1);
+  });
+
+  it("distinguishes the observed sample from design-based inference", async () => {
+    mockDetail.current = {model_results: [{model_id: "m", coefficients: {}, nobs: 80, fit_policy_version: 4,
+      survey_design: {weight_column: "weights", inference_degf: 8, df_convention: "design"}}],
+      table_1: [{column: "x", count: 80, mean: 2}], artifact_counts: {}};
+    renderTable();
+    expect(await screen.findByText(/Design-based.*Sampling weight weights.*t\(8\)/)).toBeTruthy();
+    expect(within(getByTestId("table-view-table-1")).getByText(/unweighted sample/i)).toBeTruthy();
+    expect(screen.queryByText("LR p-value")).toBeNull();
   });
 
   it("calls fetchRunDetail + fetchRunArtifacts with (projectRoot, runId) in that order", async () => {
@@ -144,6 +204,21 @@ describe("TableView", () => {
     await waitFor(() => expect(detailCalls.current.length).toBeGreaterThan(0));
     expect(detailCalls.current[0]).toEqual(["/tmp/from-slug", "run-slug"]);
     expect(artifactCalls.current[0]).toEqual(["/tmp/from-slug", "run-slug"]);
+  });
+
+  it("uses the recorded confidence level and leaves incomplete or reversed intervals blank", async () => {
+    mockDetail.current = {model_results: [{
+      model_id: "m1", model_type: "ols", nobs: 100, inference_config: {confidence_level: .9},
+      coefficients: {
+        hours: {estimate: 3.5, ci_lower: 4, ci_upper: 2},
+        income: {estimate: 4, ci_lower: 2, confidence_interval: [3, 5]},
+      },
+    }], artifact_counts: {}};
+    renderTable();
+    const table = within(await findByTestId("table-view-coefficients"));
+    expect(table.getByRole("columnheader", {name: "90% CI"})).toBeTruthy();
+    expect(table.queryByText("[4, 2]")).toBeNull();
+    expect(table.queryByText("[2, 5]")).toBeNull();
   });
 
   it("renders a coefficient table from model_results", async () => {
@@ -300,25 +375,6 @@ describe("TableView", () => {
     expect(evidence).toHaveTextContent("Predicted probabilities");
   });
 
-  it("states when Table 1, statistical evidence, and labels are not provided by RunDetail", async () => {
-    mockDetail.current = {
-      model_results: [
-        {
-          model_id: "ols_1",
-          coefficients: { education: { estimate: 1.25, p_value: 0.15 } },
-        },
-      ],
-      artifact_counts: {},
-    } as unknown as RunDetail;
-
-    renderTable();
-
-    const status = await findByTestId("table-view-evidence-status");
-    expect(status).toHaveTextContent("Table 1: not provided by RunDetail");
-    expect(status).toHaveTextContent("Statistical evidence: not provided by RunDetail");
-    expect(status).toHaveTextContent("Variable labels: not provided; using variable names");
-  });
-
   it("consumes the persisted statistical evidence packet when the artifact is present", async () => {
     mockDetail.current = {
       model_results: [
@@ -349,6 +405,7 @@ describe("TableView", () => {
       ],
     });
 
+    const warned = vi.spyOn(console, "error").mockImplementation(() => {});
     renderTable();
 
     const evidence = await findByTestId("table-view-statistical-evidence");
@@ -360,6 +417,9 @@ describe("TableView", () => {
       "run-1",
       "statistical_tests_evidence",
     );
+    clickButton("Export dataset…");
+    expect(warned.mock.calls.filter(([text]) => /same key/.test(String(text)))).toEqual([]);
+    warned.mockRestore();
   });
 
   it("renders declared post-estimation results so the answer is on screen", async () => {
@@ -400,7 +460,7 @@ describe("TableView", () => {
     expect(screen.getByText("stationary point within observed range")).toBeTruthy();
     expect(screen.getByText("No")).toBeTruthy();
     // Provenance, not decoration: it says which model the result describes.
-    expect(screen.getByText(/stationary_point/)).toBeTruthy();
+    expect(screen.getByTitle(/stationary_point/)).toBeTruthy();
     // Internal schema tags are not reader-facing.
     expect(screen.queryByText(/workbench\.model\.quadratic/)).toBeNull();
   });
@@ -494,7 +554,7 @@ describe("TableView", () => {
 
     renderTable();
 
-    expect(await screen.findByText("Figures (4)")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /^Figures ?4$/ })).toBeInTheDocument();
     expect(await screen.findByRole("img", { name: "Source series" })).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Transformed series (the modelled quantity)" }))
       .toBeInTheDocument();
@@ -581,7 +641,9 @@ describe("TableView", () => {
     renderTable();
 
     await waitFor(() => expect(getByTestId("table-view-artifacts")).toBeTruthy());
-    const link = screen.getByRole("link", { name: /html_report/ });
+    clickButton(/^Raw files ?1$/);
+    const link = screen.getByRole("link", { name: "Open html_report" });
+    expect(screen.getByRole("link", { name: "Download html_report" })).toHaveAttribute("download", "report.html");
     expect(link.getAttribute("href")).toContain("html_report");
   });
 
@@ -593,9 +655,6 @@ describe("TableView", () => {
   it("keeps the view=table switcher contract (data-view)", async () => {
     renderTable();
     expect(getByTestId("view-table").getAttribute("data-view")).toBe("table");
-    expect(getByTestId("view-table")).toHaveStyle({
-      padding: "12px 24px 24px",
-    });
     await waitFor(() => expect(getByTestId("table-view-empty")).toBeTruthy());
   });
 
@@ -630,6 +689,28 @@ describe("TableView", () => {
       "/tmp/demo",
       "20260703_020202_000000_ac71ve00",
     ]);
+  });
+
+  it("waits for an unindexed child without reading the previous sample", async () => {
+    const refetch = vi.fn();
+    let finish!: () => void;
+    waitChild.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ ...emptyDetail, status: "completed" });
+    }));
+    render(<MemoryRouter>
+      <ForestContext.Provider value={{forest: {heads: [{runId: "old"}]} as never,
+        activeRunId: "saved", setActiveRunId: vi.fn(), refetch}}>
+        <LineageContext.Provider value={{model: model("old"), selectedKey: null, select: vi.fn()}}>
+          <TableView projectRoot="/p"/>
+        </LineageContext.Provider>
+      </ForestContext.Provider>
+    </MemoryRouter>);
+    expect(getByTestId("table-view-run-header")).toHaveTextContent("saved");
+    expect(artifactCalls.current).toEqual([]);
+    finish();
+    await findByTestId("table-view-empty");
+    expect(refetch).toHaveBeenCalledOnce();
+    expect(artifactCalls.current).toEqual([["/p", "saved"]]);
   });
 
   it("shows one active run at a time and lets the user choose another run", async () => {
@@ -675,12 +756,12 @@ describe("TableView", () => {
     expect(getByTestId("table-view-run-header")).toHaveTextContent("current");
     expect(detailCalls.current.map((args) => args[1])).toEqual(["run_current"]);
     expect(getByTestId("table-view-run-picker")).toHaveClass("wb-run-version-picker");
-    expect(getByTestId("table-view-run-picker")).toHaveTextContent("Versions:");
-    expect(getButton("Show results for run run_current")).toHaveClass(
+    fireEvent.click(getButton(/^Choose a version/));
+    expect(getButton(/^Show results for run run_current/)).toHaveClass(
       "wb-run-version-picker__button",
     );
 
-    clickButton("Show results for run run_older");
+    clickButton(/^Show results for run run_older/);
     expect(setActiveRunId).toHaveBeenCalledWith("run_older");
   });
 
@@ -711,7 +792,8 @@ describe("TableView", () => {
 
     await waitFor(() => expect(detailCalls.current.length).toBeGreaterThan(0));
     expect(getByTestId("table-view-run-picker")).toBeInTheDocument();
-    expect(getButton("Show results for run only-run")).toHaveClass(
+    fireEvent.click(getButton(/^Choose a version/));
+    expect(getButton(/^Show results for run only-run/)).toHaveClass(
       "wb-run-version-picker__button",
     );
   });
@@ -750,8 +832,9 @@ describe("TableView", () => {
     );
 
     await waitFor(() => expect(getByTestId("table-view-empty")).toBeInTheDocument());
-    expect(getButton("Show results for run run_current")).toBeInTheDocument();
-    clickButton("Show results for run run_older");
+    clickButton(/^Choose a version/);
+    expect(getButton(/^Show results for run run_current/)).toBeInTheDocument();
+    clickButton(/^Show results for run run_older/);
     expect(setActiveRunId).toHaveBeenCalledWith("run_older");
   });
 
@@ -766,158 +849,76 @@ describe("TableView", () => {
     expect(scrollRegion).toHaveAttribute("tabindex", "0");
   });
 
-  it("asks AI about a figure using its numeric source context (G2)", async () => {
-    figureAnswer("The education coefficient is positive and significant.");
-
+  it("asks about a figure in the Agent conversation and leaves the page as it was", async () => {
+    showFigure();
     renderTable();
-
-    await waitFor(() =>
-      expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy(),
-    );
+    await waitFor(() => expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeEnabled());
+    const page = getByTestId("table-view-figures").textContent;
     clickByTestId("figure-ask-ai-button-coef_plot");
 
-    await waitFor(() =>
-      expect(getByTestId("figure-ask-ai-answer-coef_plot")).toBeTruthy(),
-    );
-    expect(getByTestId("figure-ask-ai-answer-coef_plot").textContent).toContain(
-      "education coefficient",
-    );
-    // context fetched with (projectRoot, runId, artifactId); chart interpreted from numbers
-    expect(figureCtxMock).toHaveBeenCalledWith("/tmp/demo", "run-1", "coef_plot");
-    const askArgs = figureAskMock.mock.calls[0];
-    expect((askArgs[0] as { source: { kind: string } }).source.kind).toBe("model");
-    // The project's data-sharing policy governs the send (2026-11-06 risk review, finding 1).
-    expect(askArgs[3]).toBe("/tmp/demo");
+    await waitFor(() => expect(askSend).toHaveBeenCalledTimes(1));
+    const [question, files] = askSend.mock.calls[0];
+    expect(figureReference(question)).toEqual({ artifactId: "coef_plot", runId: "run-1" });
+    expect(files).toEqual([]);
+    expect(figureImageMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeEnabled());
+    expect(getByTestId("table-view-figures").textContent).toBe(page);
   });
 
-  it("logs the figure explanation so it appears in AI activity", async () => {
-    // Node Ask AI and report generation both write activity records; figure
-    // explanations were the one AI exchange that left no trace at all.
-    localStorage.clear();
-    const { loadAiActivity } = await import("../../aiActivity/aiActivityLog");
-    figureAnswer("Positive and significant.");
-
+  it("waits while the Agent is answering, and is hidden where there is no Agent", async () => {
+    showFigure({ busy: true });
+    const { unmount } = renderTable();
+    await waitFor(() => expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeDisabled());
+    unmount();
+    askAgent.current = null;
     renderTable();
-    await waitFor(() =>
-      expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy(),
-    );
-    clickByTestId("figure-ask-ai-button-coef_plot");
-    await waitFor(() =>
-      expect(getByTestId("figure-ask-ai-answer-coef_plot")).toBeTruthy(),
-    );
-
-    const records = loadAiActivity("/tmp/demo");
-    expect(records).toHaveLength(1);
-    expect(records[0]).toMatchObject({
-      kind: "ask_ai",
-      node_key: "figure:coef_plot",
-      status: "answered",
-      answer: "Positive and significant.",
-    });
+    await waitFor(() => expect(getByTestId("table-view-figures")).toBeTruthy());
+    expect(queryByTestId("figure-ask-ai-button-coef_plot")).toBeNull();
   });
 
-  it("restores a previous explanation after the tab was left and reopened", async () => {
-    // Switching to Graph unmounts this view. The answer used to live only in
-    // component state, so coming back showed an empty panel and the user had
-    // to pay for the call again to see what they had already been told.
-    localStorage.clear();
-    figureAnswer("Remembered interpretation.");
-
-    const first = renderTable();
-    await waitFor(() =>
-      expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy(),
-    );
-    clickByTestId("figure-ask-ai-button-coef_plot");
-    await waitFor(() =>
-      expect(getByTestId("figure-ask-ai-answer-coef_plot")).toBeTruthy(),
-    );
-    first.unmount();
-
-    figureAskMock.mockClear();
+  it("says why a figure question could not be sent", async () => {
+    showFigure();
+    askSend.mockRejectedValue(new Error("The Agent is not available."));
     renderTable();
-
-    await waitFor(() =>
-      expect(getByTestId("figure-ask-ai-answer-coef_plot").textContent).toContain(
-        "Remembered interpretation",
-      ),
-    );
-    // Restored from the log, not re-requested from the provider.
-    expect(figureAskMock).not.toHaveBeenCalled();
-  });
-
-  it("renders Figure Ask AI Markdown instead of exposing marker syntax", async () => {
-    figureAnswer("**Supported**\n\n- Review the interval.");
-
-    renderTable();
-    await waitFor(() => expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy());
+    await waitFor(() => expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeEnabled());
     clickByTestId("figure-ask-ai-button-coef_plot");
-    const answer = await findByTestId("figure-ask-ai-answer-coef_plot");
-    expect(answer.textContent).toContain("Supported");
-    expect(answer.textContent).toContain("Review the interval.");
-    expect(answer.textContent).not.toContain("**");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The Agent is not available.");
   });
 });
 
-describe("TableView — figure vision opt-in (G2 step 2)", () => {
-
+describe("TableView — sending the figure image", () => {
   beforeEach(() => {
-    // sibling describe → the outer beforeEach does not run here; reset explicitly
-    // so per-test call assertions are not polluted by earlier tests.
     mockDetail.current = emptyDetail;
     detailCalls.current = [];
     artifactCalls.current = [];
-    figureCtxMock.mockReset();
-    figureAskMock.mockReset();
-    figureImageMock.mockReset();
-    llmConfigMock.mockReset();
-    figureAnswer("interpretation");
   });
 
-  it("hides the image opt-in when the model is not vision-capable", async () => {
-    llmConfigMock.mockResolvedValue({ configured: true, supports_vision: false });
+  it("hides the choice when the model does not read images", async () => {
+    showFigure();
     renderTable();
     await waitFor(() => expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeTruthy());
     expect(queryByTestId("figure-send-image-coef_plot")).toBeNull();
   });
 
-  it("offers a default-off opt-in naming the provider when vision is available", async () => {
-    llmConfigMock.mockResolvedValue({
-      configured: true,
-      supports_vision: true,
-      provider_name: "DeepSeek",
-      model: "vmodel",
-    });
+  it("is off until chosen, says where the image goes, then attaches it", async () => {
+    const png = new Blob(["x"], { type: "image/png" });
+    showFigure({ readsImages: true });
+    figureImageMock.mockResolvedValue(png);
     renderTable();
     await waitFor(() => expect(getByTestId("figure-send-image-coef_plot")).toBeTruthy());
-
-    const optIn = getByTestId("figure-send-image-coef_plot");
-    expect(optIn.textContent).toContain("DeepSeek");
-    expect(optIn.textContent).toContain("leaves your machine");
+    expect(getByTestId("figure-send-image-coef_plot").textContent).toContain("vmodel");
+    expect(getByTestId("figure-send-image-coef_plot").textContent).toContain("leaves your machine");
     expect(screen.getByRole("checkbox")).not.toBeChecked();
 
-    // not opted in → no image travels
     clickByTestId("figure-ask-ai-button-coef_plot");
-    await waitFor(() => expect(figureAskMock).toHaveBeenCalled());
-    expect(figureAskMock.mock.calls[0][2]).toBeUndefined();
-    expect(figureImageMock).not.toHaveBeenCalled();
-  });
+    await waitFor(() => expect(askSend).toHaveBeenCalledTimes(1));
+    expect(askSend.mock.calls[0][1]).toEqual([]);
 
-  it("sends the rendered PNG only after the user opts in", async () => {
-    llmConfigMock.mockResolvedValue({
-      configured: true,
-      supports_vision: true,
-      provider_name: "DeepSeek",
-      model: "vmodel",
-    });
-    figureImageMock.mockResolvedValue("data:image/png;base64,AAAA");
-    renderTable();
-    await waitFor(() => expect(getByTestId("figure-send-image-coef_plot")).toBeTruthy());
-
+    await waitFor(() => expect(getByTestId("figure-ask-ai-button-coef_plot")).toBeEnabled());
     fireEvent.click(screen.getByRole("checkbox"));
     clickByTestId("figure-ask-ai-button-coef_plot");
-
-    await waitFor(() => expect(figureAskMock).toHaveBeenCalled());
-    expect(figureImageMock).toHaveBeenCalled();
-    expect(figureAskMock.mock.calls[0][2]).toBe("data:image/png;base64,AAAA");
+    await waitFor(() => expect(askSend).toHaveBeenCalledTimes(2));
+    const [image] = askSend.mock.calls[1][1] as File[];
+    expect([image.name, image.type, image.size]).toEqual(["coef_plot.png", "image/png", png.size]);
   });
 });

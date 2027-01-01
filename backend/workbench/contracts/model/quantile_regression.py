@@ -9,6 +9,9 @@ from typing import Any
 from ..common.envelope import ContractError
 
 
+JOINT_COVARIANCE = "Joint Gaussian kernel sandwich"
+
+
 @dataclass(frozen=True)
 class QuantileRegressionRequest:
     quantiles: tuple[float, ...] = (0.25, 0.5, 0.75)

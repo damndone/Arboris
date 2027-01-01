@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -46,7 +46,7 @@ def _commit_batch_graph_child(
         payload_ref=artifact_rel,
         summary=(
             f"{len(spec.casts)} columns cast ({columns_summary}); "
-            f"{preview.row_count} rows; downstream rerun required"
+            f"{preview.row_count} rows"
         ),
         annotations=(
             {
@@ -65,6 +65,7 @@ def _commit_batch_graph_child(
     nodes[child_node_id] = child
     nodes = _mark_downstream_invalidation(
         nodes,
+        affected=downstream_models(graph, spec.source_node_id),
         reason="data_columns_cast",
         source_node_id=spec.source_node_id,
         child_node_id=child_node_id,
@@ -289,22 +290,36 @@ def _ensure_node_index_entry(
     write_json(index_path, index)
 
 
+def downstream_models(graph, source_node_id):
+    """Only changes to an existing input affect the models that consume it."""
+    children = {}
+    for edge in graph.edges.values():
+        children.setdefault(edge.source_id, set()).add(edge.target_id)
+    for node in graph.nodes.values():
+        if node.parent_stage_id:
+            children.setdefault(node.parent_stage_id, set()).add(node.id)
+    seen, pending = set(), [source_node_id]
+    while pending:
+        key = pending.pop()
+        if key not in seen:
+            seen.add(key)
+            pending.extend(children.get(key, ()))
+    return tuple(key for key, node in graph.nodes.items() if key in seen and node.kind == NodeKind.MODEL)
+
+
 def _mark_downstream_invalidation(
     nodes: dict[str, Node],
     *,
     reason: str,
     source_node_id: str,
     child_node_id: str,
+    affected: tuple[str, ...] | None = None,
 ) -> dict[str, Node]:
-    """Flag every model node as needing a rerun after an upstream data operation.
-
-    Shared by every data operation that derives a new dataset child, so a new
-    operation cannot silently forget to invalidate what it invalidated.
-    """
+    """Preserve earlier warnings and flag only the affected fits."""
 
     updated = dict(nodes)
     for node_id, node in tuple(updated.items()):
-        if node_id == child_node_id or node.kind != NodeKind.MODEL:
+        if node_id == child_node_id or node.kind != NodeKind.MODEL or (affected is not None and node_id not in affected):
             continue
         annotations = tuple(node.annotations) + (
             {
@@ -315,22 +330,8 @@ def _mark_downstream_invalidation(
                 "rerun_required": True,
             },
         )
-        updated[node_id] = Node(
-            id=node.id,
-            kind=node.kind,
-            display_label=node.display_label,
-            created_at=node.created_at,
-            parent_stage_id=node.parent_stage_id,
-            branch_id=node.branch_id,
-            trust=Trust.CAUTION,
-            trust_reason="data source changed; rerun required",
-            archived=node.archived,
-            payload_ref=node.payload_ref,
-            decision_points=node.decision_points,
-            summary=node.summary,
-            annotations=annotations,
-            stage=node.stage,
-        )
+        updated[node_id] = replace(node, annotations=annotations, trust=Trust.CAUTION,
+                                    trust_reason="data source changed; rerun required")
     return updated
 
 
@@ -363,7 +364,7 @@ def _commit_graph_child(
         payload_ref=artifact_rel,
         summary=(
             f"{spec.column}: {preview.before_dtype} → {preview.after_dtype}; "
-            f"{preview.row_count} rows; downstream rerun required"
+            f"{preview.row_count} rows"
         ),
         annotations=(
             {
@@ -381,6 +382,7 @@ def _commit_graph_child(
     nodes[child_node_id] = child
     nodes = _mark_downstream_invalidation(
         nodes,
+        affected=downstream_models(graph, spec.source_node_id),
         reason="data_column_cast",
         source_node_id=spec.source_node_id,
         child_node_id=child_node_id,
@@ -439,7 +441,7 @@ def _commit_feature_recipe_graph_child(
         payload_ref=artifact_rel,
         summary=(
             f"{spec.recipe.operation_id} → {', '.join(spec.recipe.outputs)}; "
-            f"{preview.row_count} rows; downstream rerun required"
+            f"{preview.row_count} rows"
         ),
         annotations=(
             {
@@ -454,12 +456,7 @@ def _commit_feature_recipe_graph_child(
         stage=Stage.TRANSFORM,
         node_hash=node_hash,
     )
-    nodes = _mark_downstream_invalidation(
-        {**graph.nodes, child_node_id: child},
-        reason="feature_recipe",
-        source_node_id=spec.source_node_id,
-        child_node_id=child_node_id,
-    )
+    nodes = {**graph.nodes, child_node_id: child}
     edges = dict(graph.edges)
     edge_id = f"edge:{child_node_id}"
     edges[edge_id] = Edge(
@@ -515,8 +512,7 @@ def _commit_data_transform_graph_child(
         trust=Trust.OK,
         payload_ref=artifact_rel,
         summary=(
-            f"{spec.operation}: {preview.row_count_before} → {preview.row_count_after} rows; "
-            "downstream rerun required" + (f". {preview.reason}" if preview.reason else "")
+            f"{spec.operation}: {preview.row_count_before} → {preview.row_count_after} rows" + (f". {preview.reason}" if preview.reason else "")
         ),
         annotations=(
             {
@@ -573,12 +569,6 @@ def _commit_data_transform_graph_child(
                     node_hash=secondary_node.node_hash,
                 ),
             )
-    nodes = _mark_downstream_invalidation(
-        nodes,
-        reason=f"data_{spec.operation}",
-        source_node_id=spec.source_node_id,
-        child_node_id=child_node_id,
-    )
     edges = dict(graph.edges)
     edge_id = f"edge:{child_node_id}"
     edges[edge_id] = Edge(

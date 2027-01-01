@@ -3,7 +3,10 @@
 A missing focused proof resumes the evidence work in the originating command."""
 import asyncio
 import hashlib
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from fastapi.testclient import TestClient
 import pytest
 from scripts.agent_eval.runner import _confirm
@@ -26,6 +29,7 @@ from tests.test_v192_agent_completion_controller import (
     report_due,
 )
 from tests.test_v192_agent_completion_scope import interrupt_after_candidate
+from workbench.agent.completion_saved_report import published_report
 from workbench.agent.report_exploration_tables import exploration_table
 from tests.test_manual_reports import draft, report_case
 from tests.test_v192_agent_completion_report_intent import full_report, registry
@@ -36,19 +40,19 @@ from tests.test_agent_completion_recovery_wording import _core
 from workbench.agent.recovery import prepare_completion_recovery
 
 
-def test_confirmed_html_is_bound_to_the_exact_question_across_reopen(tmp_path):
+@contextmanager
+def confirmed_report(tmp_path, question, contract):
     root = create_project(tmp_path, "cohort").root
     fit = run_workflow(root, [Path(__file__).parent / "fixtures/postestimation/data.csv"], mode="auto",
                        model_type="logit", y="yb", x=["x1", "x2"],
                        labels={"variable_labels": {"x1": "收入（千元）", "yb": "住房"},
                                "value_labels": {"yb": {"0": "无住房", "1": "拥有住房"}}})
     run = fit["run_id"]
-    question = "请说明收入每增加 1 万元，拥有住房的概率变化多少。请保存报告。"
     context = NodeOperationContextProvider(root).inspect_node_context(InspectNodeContextRequest(
         request_id="source", owner_run_id=run, op_node_id="stage:cleaned", active_head_run_id=run))
     steps = [{"step_id": "contrast_report", "title": "Compare probabilities and save the report",
               "operation_ids": ["postestimation.discrete_change", "report.compose"]}]
-    plan = {"question": question, "steps": steps, "completion": {"scope": "question", "playbooks": [],
+    plan = {"question": question, "steps": steps, "completion": {**contract,
             "source": {"run_id": run, "artifact_id": "cleaned_dataset"}}}
     operation = {"operation_id": "operation.multi_step", "target": {"run_id": run, "node_ref": "stage:cleaned"},
                  "preconditions": {k: context[k] for k in ("active_head_run_id", "owner_resolution",
@@ -83,6 +87,15 @@ def test_confirmed_html_is_bound_to_the_exact_question_across_reopen(tmp_path):
         assert "saved_report" not in proposed["assistant"]
         assert _confirm(client, root, session, run, proposal)["status"] == "completed"
         answer = asyncio.run(continue_headless(root, session, **options))["assistant"]
+        yield SimpleNamespace(client=client, root=root, run=run, session=session, params=params, options=options,
+                              events=events, answer=answer)
+
+
+def test_confirmed_html_is_bound_to_the_exact_question_across_reopen(tmp_path):
+    question = "请说明收入每增加 1 万元，拥有住房的概率变化多少。请保存报告。"
+    with confirmed_report(tmp_path, question, {"scope": "question", "playbooks": []}) as case:
+        client, root, run, session, params, options, events, answer = (getattr(case, name) for name in (
+            "client", "root", "run", "session", "params", "options", "events", "answer"))
         report = answer["saved_report"]
         assert report["run_id"] == run
         downloaded = client.get(f"/runs/{run}/artifacts/{report['artifact_id']}", params=params)
@@ -95,6 +108,57 @@ def test_confirmed_html_is_bound_to_the_exact_question_across_reopen(tmp_path):
         assert "saved_report" not in repeated["assistant"]
         reopened = client.get(f"/agent/sessions/{session}", params=params).json()
         assert [m["saved_report"] for m in reopened["messages"] if "saved_report" in m] == [report]
+
+
+ANALYSIS = "请做完整分析并保存报告。请说明收入每增加 1 万元，拥有住房的概率变化多少。"
+
+
+def test_an_unfinished_analysis_links_its_verified_report_as_interim_and_keeps_the_gaps(tmp_path):
+    with confirmed_report(tmp_path, ANALYSIS, {"scope": "analysis", "playbooks": ["outcome_family"]}) as case:
+        answer = case.answer
+        report = answer["saved_report"]
+        assert report["interim"] is True and answer["content"].startswith("已记录结果。")
+        assert answer["verification"]["status"] == "unverified" and answer["verification"]["unverified"]
+        downloaded = case.client.get(f"/runs/{case.run}/artifacts/{report['artifact_id']}", params=case.params)
+        assert hashlib.sha256(downloaded.content).hexdigest() == report["sha256"]
+        assert any(e["event_type"] == "message_end" and e["payload"].get("saved_report") == report for e in case.events)
+        aside = asyncio.run(run_headless(case.root, "这个样本有缺失值吗？", session_id=case.session, **case.options))
+        assert "saved_report" not in aside["assistant"]
+        reopened = case.client.get(f"/agent/sessions/{case.session}", params=case.params).json()
+        assert [m["saved_report"] for m in reopened["messages"] if "saved_report" in m] == [report]
+
+
+def test_an_interim_report_with_changed_bytes_or_sources_is_not_linked(tmp_path):
+    from workbench.agent.completion import _Products
+    from workbench.agent.completion_saved_report import interim_report
+    from workbench.agent.plans import PlanStore
+
+    with confirmed_report(tmp_path, ANALYSIS, {"scope": "analysis", "playbooks": ["outcome_family"]}) as case:
+        plan = PlanStore(case.root / "workbench").current(case.session)
+        found = interim_report(case.root, case.session, plan, _Products(case.root))
+        assert found["report"]["sha256"] == case.answer["saved_report"]["sha256"]
+        assert interim_report(case.root, "another-session", plan, _Products(case.root)) is None
+        other = {**plan.completion, "source": {**plan.completion["source"], "artifact_id": "missing"}}
+        assert interim_report(case.root, case.session, replace(plan, completion=other), _Products(case.root)) is None
+        assert interim_report(case.root, case.session, replace(plan, delivery_request_sha256="0" * 64), _Products(case.root)) is None
+        html = next(path for path in (case.root / "runs" / case.run).rglob("*.html")
+                    if hashlib.sha256(path.read_bytes()).hexdigest() == found["report"]["sha256"])
+        html.write_bytes(html.read_bytes() + b"<!-- changed -->")
+        assert interim_report(case.root, case.session, plan, _Products(case.root)) is None
+
+
+@pytest.mark.parametrize("change", [
+    {"stop_reason": "tool_calls"}, {"error": "failed"}, {"numeric_check": {"unverified": [1]}}, {"method_check": {"finding": 1}},
+    {"review_pending": True}, {"completion_report_pending": True}, {"analysis_completion": {"status": "out_of_scope"}},
+    {"completion_check": {"status": "partial", "missing": ["logit:model:logit"]}},
+])
+def test_an_interim_report_is_linked_only_from_a_checked_partial_reply(change):
+    ref = {"run_id": "run", "artifact_id": "html", "sha256": "a" * 64}
+    payload = {"role": "assistant", "stop_reason": "stop", "analysis_completion": {"status": "partial"},
+               "completion_check": {"status": "partial", "missing": ["logit:model:logit"],
+                                    "interim_report": {"report": ref, "question_sha256": "b" * 64}}}
+    assert published_report(payload) == {**ref, "interim": True}
+    assert published_report({**payload, **change}) is None
 
 
 @pytest.mark.parametrize("decision", ["confirmed", "declined", "revised", "pending"])

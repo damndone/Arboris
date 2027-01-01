@@ -20,6 +20,7 @@ from .contracts import (
     SourceRunContract,
     SourceValidationResult,
 )
+from ..contracts.model.execution_profile import source_eligible_covariances
 from .policy import (
     OLSClusterPolicyV1,
     cluster_declared_runtime_compatible,
@@ -112,7 +113,7 @@ def validate_source_contract(source: SourceRunContract) -> SourceValidationResul
             code="SOURCE_MODEL_UNSUPPORTED",
             evidence={"model": source.model},
         )
-    if source.covariance != "unadjusted":
+    if source.covariance not in source_eligible_covariances(source.model):
         return _source_result(
             valid=False,
             code="SOURCE_COVARIANCE_UNSUPPORTED",
@@ -165,7 +166,7 @@ def validate_source_contract(source: SourceRunContract) -> SourceValidationResul
             },
         )
     wire_covariance = form_covariance if form_has_covariance else top_level_covariance
-    if wire_covariance != "unadjusted":
+    if wire_covariance != source.covariance:
         return _source_result(
             valid=False,
             code="SOURCE_WIRE_COVARIANCE_UNSUPPORTED",
@@ -774,7 +775,7 @@ def validate_clustered_intent(
             operation_id=operation_id,
             source_validation=source_validation,
         )
-    if source.model != action.allowed_model or source.covariance != action.source_covariance:
+    if source.model != action.allowed_model or source.covariance not in source_eligible_covariances(action.allowed_model):
         return _intent_result(
             valid=False,
             code="RECOVERY_ACTION_SOURCE_MISMATCH",

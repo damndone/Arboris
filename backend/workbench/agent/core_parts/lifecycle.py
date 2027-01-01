@@ -15,6 +15,8 @@ from ..compaction import (
 )
 from ..turn_messages import budget_exhausted_message, detect_language, provider_failure_message
 from ..model import LLMRequestBudgetExceeded
+from ..operation_states import undone_notice, undone_operations
+from ..tools import ToolRegistry
 
 
 class LifecycleMixin:
@@ -102,6 +104,14 @@ class LifecycleMixin:
         )
         return entry
 
+    def _undone_operations(self):
+        """What this reply's receipts say did not happen, whatever its text says."""
+        if not isinstance(self.tool_runtime, ToolRegistry):
+            return []
+        from ..completion import asks_for_saved_plan
+        return undone_operations(self.repository, self.session_id, self._active_command_id, self.tool_runtime.has_effect,
+                                 asks_for_saved_plan)
+
     def _terminal_completion_notice(self):
         """Enrich an already failed turn without losing its original failure."""
         from ..completion import enforce_request_scope
@@ -168,16 +178,20 @@ class LifecycleMixin:
         )
         if error == "provider_request_budget":
             if detect_language(getattr(self, "_user_text", None)) == "zh":
-                content = ("已保存当前结果。本轮剩余时间不足以覆盖下一请求预计需要的时间，下一请求未发送。"
+                content = ("已完成的结果都保留。本轮剩余时间不足以覆盖下一请求预计需要的时间，下一请求未发送。"
                            "分析尚未完成；可从现有结果继续，原有审批和预算限制仍适用。")
             else:
-                content = ("Current results are saved. The next request was not sent because this turn's remaining "
+                content = ("Completed results are kept. The next request was not sent because this turn's remaining "
                            "time is shorter than a request is expected to need. The analysis is unfinished; you can "
-                           "continue from the saved results with the existing approvals and budget limits.")
+                           "continue from those results with the existing approvals and budget limits.")
             if request_budget["required_s"] >= request_budget["timeout_s"]:
                 content += (" 配置的等待额度无法装入当前整轮预算，继续前需调整现有配置。"
                             if detect_language(getattr(self, "_user_text", None)) == "zh" else
                             " The configured wait cannot fit this entire turn budget; adjust the existing configuration before continuing.")
+        if content and (undone := undone_notice(self._undone_operations(),
+                                                detect_language(getattr(self, "_user_text", None)),
+                                                stated=getattr(self, "_last_tool_failure", None))):
+            content += "\n\n" + undone
         completion_result = None
         completion_failure = None
         if self.completion_check is not None and content:

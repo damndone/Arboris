@@ -76,9 +76,23 @@ The first model is set up when you import data. After that:
 
 A model node shows its specification (*realrinc ~ educ + age + sex*), the
 estimated equation, and the **Decisions** Arboris made — *Model type: OLS, y
-appears continuous; Standard errors: HC1, system default* — each with its
+appears continuous; Standard errors: HC3, system default* — each with its
 alternatives. *Review required* marks decisions taken by default that you may
 want to confirm or change.
+
+### Dates, text and very large numbers as predictors
+
+- A **date** enters the model as days, as in R. Its coefficient is the change in
+  the outcome per day, and the result says so. A column with a time of day is
+  refused: compute the hours or days you want first.
+- A **text** column with up to 20 different values enters as categories. With
+  more, the run stops and asks you to choose its type.
+- An **outcome** that holds text such as `<1` is refused, with the values and
+  the number of rows, instead of being fitted without those rows.
+- A predictor's **unit** does not change the conclusions: GDP in units or in
+  billions gives the same p-values and fit. When very large or very small values
+  would cost accuracy, Arboris solves the model on a rescaled column, reports
+  every number in the original units, and notes it on the run's page.
 
 ### Comparing two groups before and after an intervention
 
@@ -106,6 +120,17 @@ in the original outcome units. Compare it with the change calculated from
 the four cell means. With only one pre-intervention period, a causal
 interpretation needs a study-design argument for parallel trends.
 
+### Checking event periods before using HonestDiD
+
+For a panel, check how the time column measures one period. Both sensitivity
+restrictions need consecutive whole event times, including the reference
+period just before treatment. An observed year can still lack an effect if
+the outcome is missing or the comparison group is absent. A gap or an extra
+fractional period can leave the average effect on the treated (ATT) available
+while preventing both sensitivity intervals. Check the named columns and the
+comparison units. Keep real gaps in the calendar. If they cannot be resolved,
+report the identified effects without these intervals.
+
 ## Results
 
 <picture>
@@ -132,6 +157,36 @@ The **Table** view shows, for the selected run:
 
 **Download the authoritative result table as XLSX** (the **Result table**
 button in the Report tab) exports the numbers exactly as computed.
+
+### Reading a saved fit
+
+Check the method version, fit policy and sample size before comparing runs.
+In **Compare saved models side by side**, **Units** counts distinct panel
+members and **Rows** counts records. Check the original sample when the
+basis is unverified. Equal counts alone cannot establish that two samples
+match. Effects for different target groups appear on separate rows.
+**Review before reuse** points to checks for earlier results. Verify the original
+row count, recorded cleaning, independent predictors, weights and groups where
+indicated. A missing record means you need to verify the setting. **Rerun**
+keeps the recorded method. Use **New analysis** to fit with the current policy.
+
+With **Fit policy 5**, a refusal names the columns to check. Missing values
+can leave no joint observations or make two predictors identical on the rows
+used. Choose independent predictors based on the research question. When OLS
+can retain the same observations and omit a redundant term, the result names it.
+
+- A logit slope measures a change in log-odds. A probit slope is on the
+  probit index. Use predicted probabilities to compare two cases. A derivative
+  measures a local change, so use a discrete contrast for a binary predictor.
+- For a one-unit ratio, the estimate and both limits refer to the same step.
+  A log count model with exposure describes a rate per unit of exposure.
+  Read interaction terms jointly with the main effects.
+- In ordinal regression, cut points separate adjacent categories. In a
+  treatment study, read the reported effect for its stated target group.
+- Compare AIC and BIC only on the same observations and outcome with compatible
+  likelihoods. A missing criterion can mean the likelihood is unavailable.
+- In event plots a pointwise interval covers one event time. The simultaneous
+  band covers the series jointly. A point without limits has no reported interval.
 
 ## The lineage graph
 

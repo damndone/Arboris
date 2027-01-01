@@ -9,7 +9,7 @@
  "backend/workbench/agent/delegation.py": 24,
  "backend/workbench/agent/export_operations.py": 1,
  "backend/workbench/agent/extension_tools.py": 2,
- "backend/workbench/agent/genesis_upload.py": 4,
+ "backend/workbench/agent/genesis_upload.py": 3,
  "backend/workbench/agent/model_ref_binding.py": 1,
  "backend/workbench/agent/operation_handlers/proposal_arguments.py": 4,
  "backend/workbench/agent/operations.py": 2,

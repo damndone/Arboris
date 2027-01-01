@@ -1,0 +1,41 @@
+{
+  "schema_version": "workflow.v1",
+  "workflow_id": "sample",
+  "workflow_template": "agent-composed-v1",
+  "target": {
+    "run_id": "run",
+    "node_ref": "stage:raw",
+    "artifact_id": "raw_sample.csv"
+  },
+  "preconditions": {
+    "context_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "bindings": {},
+  "steps": [
+    {
+      "step_id": "transform",
+      "operation_id": "data.recode",
+      "operation_version": "v1",
+      "depends_on": [],
+      "spec": {
+        "column": "original",
+        "output": "derived",
+        "rules": [
+          {
+            "from": "True",
+            "to": 1
+          },
+          {
+            "from": "else",
+            "to": "copy"
+          }
+        ],
+        "source_artifact_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "expected_artifacts": [],
+      "fingerprint": "sha256:dc2a8f727f76176e36c7f1384ae6ced19e35a7caedeab675758fbeb3b62c863e"
+    }
+  ],
+  "plan_fingerprint": "sha256:bac08885f67e81149bd3503dec5c34150d2982d329d586d40b0b30fdbd40faf6",
+  "status": "planned"
+}

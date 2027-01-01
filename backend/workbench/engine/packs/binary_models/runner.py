@@ -3,10 +3,11 @@ from __future__ import annotations
 from typing import Any
 import pandas as pd
 import statsmodels.formula.api as smf
+from ....checks.fit_checks import NoFiniteEstimates, refuse_separated_model
 from ....econometrics.normalize import normalize_statsmodels_result
 from ....econometrics.fit_support import (
-    _formula_term, _ols_formula, _ensure_numeric_y, _ensure_numeric_x,
-    _add_engine, _root_cause_suffix, _attach_average_marginal_effects,
+    ordinary_formula, _ensure_numeric_y, _ensure_numeric_x,
+    _add_engine, _root_cause_suffix, _attach_average_marginal_effects, fit_at_optimum,
 )
 
 def run_logit(
@@ -16,9 +17,13 @@ def run_logit(
     frame = _ensure_numeric_y(frame, y)
     frame = _ensure_numeric_x(frame, x)
     cat = categorical_x or set()
-    formula = _ols_formula(y, [_formula_term(column, column in cat) for column in x])
+    formula = ordinary_formula(frame, y, x, cat)
     try:
-        fitted = smf.logit(formula=formula, data=frame).fit(disp=False, maxiter=100)
+        model = smf.logit(formula=formula, data=frame)
+        refuse_separated_model(f"Logit model {model_id}", model)
+        fitted = fit_at_optimum(model, lambda model: model.fit(disp=False, maxiter=100))
+    except NoFiniteEstimates:
+        raise
     except Exception as exc:
         _raise_if_separated("Logit", model_id, smf.logit(formula=formula, data=frame))
         raise ValueError(
@@ -61,9 +66,13 @@ def run_probit(
     frame = _ensure_numeric_y(frame, y)
     frame = _ensure_numeric_x(frame, x)
     cat = categorical_x or set()
-    formula = _ols_formula(y, [_formula_term(column, column in cat) for column in x])
+    formula = ordinary_formula(frame, y, x, cat)
     try:
-        fitted = smf.probit(formula=formula, data=frame).fit(disp=False, maxiter=100)
+        model = smf.probit(formula=formula, data=frame)
+        refuse_separated_model(f"Probit model {model_id}", model)
+        fitted = fit_at_optimum(model, lambda model: model.fit(disp=False, maxiter=100))
+    except NoFiniteEstimates:
+        raise
     except Exception as exc:
         _raise_if_separated("Probit", model_id, smf.probit(formula=formula, data=frame))
         raise ValueError(

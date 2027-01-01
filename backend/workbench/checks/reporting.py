@@ -50,7 +50,7 @@ def run_model_checks(
     return results
 
 
-_INFERENCE_FIELDS = ("std_error", "p_value", "ci_lower", "ci_upper", "t_value", "z_value", "statistic", "p_value_display")
+_INFERENCE_FIELDS = ("std_error", "p_value", "ci_lower", "ci_upper", "t_value", "z_value", "statistic", "p_value_display", "log_p_value")
 
 
 def suppress_inference(run_root: Path, model_id: str, *, check_id: str, reason: str) -> None:

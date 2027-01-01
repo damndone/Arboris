@@ -166,9 +166,17 @@ def _agent_summary(project_root: Path, run_root: Path, model_type: str) -> dict:
 
 
 @pytest.mark.parametrize(("model_type", "frame", "kwargs"), DID_CASES)
+@pytest.mark.parametrize("legacy", [True, False])
 def test_the_agent_can_read_the_did_estimators_it_could_not_read_before(
-    tmp_path: Path, model_type: str, frame, kwargs: dict
+    tmp_path: Path, model_type: str, frame, kwargs: dict, legacy, monkeypatch
 ) -> None:
+    from workbench.contracts.model import result_versions
+    from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
+
+    if legacy:
+        monkeypatch.setattr(result_versions, "CURRENT_FIT_POLICY", 1)
+    elif not MODEL_FAMILY_CONTRACTS[model_type].uses_controls:
+        kwargs = {**kwargs, "x": []}
     project_root, run_root = _run(tmp_path, frame(), model_type, kwargs)
     evidence = _agent_summary(project_root, run_root, model_type)["model_family_evidence"]
     assert isinstance(evidence, dict), "the Agent still cannot read this estimator"
@@ -195,6 +203,19 @@ def test_the_agent_can_read_the_did_estimators_it_could_not_read_before(
     for row in rows:
         assert set(row) >= {"label", "estimate", "std_error", "ci"}
         assert all(isinstance(value, (int, float)) and math.isfinite(value) for value in row["ci"])
+
+
+def test_unused_controls_are_refused_before_a_new_switching_fit(tmp_path):
+    model, frame, kwargs = DID_CASES[-1]
+    source = tmp_path / "panel.csv"
+    frame().to_csv(source, index=False)
+    project = create_project(tmp_path, "controls")
+    run = run_workflow(project.root, [source], mode="auto", model_type=model, **kwargs)
+    root = project.root / "runs" / run["run_id"]
+    assert run["status"] == "failed"
+    issue = read_json(root / "errors.json")["issues"][-1]
+    assert issue["code"] == "SETTING_NOT_APPLICABLE" and "x cannot be used" in issue["message"]
+    assert not (root / f"model_results/{model}_1.json").exists()
 
 
 def test_the_report_stage_reads_family_evidence_from_the_declaration(tmp_path: Path) -> None:

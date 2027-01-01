@@ -201,17 +201,19 @@ class DiagnosticsStage:
         exog = modeling_frame[diag_x] if diag_x else pd.DataFrame(index=modeling_frame.index)
         diagnostic_artifacts: dict[str, dict[str, Any]] = {}
         mi_pooling = ctx.artifacts.get("_mi_pooling")
-        if mi_pooling:
+        if mi_pooling or any(result.get("diagnostics_unavailable") for _, result in model_results):
             # A pooled result has no single fit: residuals, influence and the
             # check library's fit checks belong to one imputed dataset each, and
             # showing imputation 1's would present them as the pooled model's.
             for model_id, result in model_results:
+                if not mi_pooling and not result.get("diagnostics_unavailable"):
+                    continue
                 diag = {
                     "model_id": model_id,
                     "model_type": result.get("model_type", "ols"),
                     "status": "unavailable",
-                    "reason_code": "MI_DIAGNOSTIC_NOT_POOLED",
-                    "residual_diagnostics_withheld": (
+                    "reason_code": "MI_DIAGNOSTIC_NOT_POOLED" if mi_pooling else "SURVEY_DIAGNOSTIC_UNAVAILABLE",
+                    "residual_diagnostics_withheld": result.get("diagnostics_unavailable") or (
                         f"This result pools m = {mi_pooling['m']} imputed datasets; residual "
                         "diagnostics, collinearity and fit checks describe a single dataset and "
                         "are not reported for the pooled model."
@@ -338,7 +340,7 @@ class DiagnosticsStage:
                 # Finish the consumers of the ATT fit before allocating the event-study fit.
                 del fitted_models[did_model_id]
                 del fitted  # The diagnostics loop retains its last fit in a local.
-                prepared_att = prepare_did_att(did_fitted)
+                prepared_att = prepare_did_att(did_fitted, norm, cluster=cluster, controls=normalized_x)
                 primary = dict(model_results)[did_model_id]
                 try:
                     panel, positions, definition = panel_evidence(
@@ -467,6 +469,7 @@ class DiagnosticsStage:
         )
         if prediction_model_type:
             prediction_model_id = f"{prediction_model_type}_1"
+            submitted = ctx.artifacts.get("_submitted_settings")
             cv_folds = req_pred_folds or config.prediction_cv_folds
             sampling_method = req_pred_sampling or config.prediction_sampling_method
             try:
@@ -477,10 +480,14 @@ class DiagnosticsStage:
                     else getattr(config, "imputation_method", "")
                 )
                 if not req_pred_structure:
-                    raise ContractError(
-                        "PREDICTION_DATA_STRUCTURE_UNKNOWN",
-                        "new prediction runs require an explicit data structure declaration",
-                    )
+                    message = "new prediction runs require an explicit data structure declaration"
+                    if submitted:
+                        from ...contracts.model.setting_use import prediction_settings
+
+                        names = ", ".join(prediction_settings(submitted)) or "prediction"
+                        message = ("Prediction was not run. Specify prediction_data_structure "
+                                   f"for your sample or remove these settings ({names}).")
+                    raise ContractError("PREDICTION_DATA_STRUCTURE_UNKNOWN", message)
                 if sampling_method:
                     raise ContractError(
                         "PREDICTION_SAMPLING_UNSUPPORTED",
@@ -535,6 +542,7 @@ class DiagnosticsStage:
                     "OPTIONAL_DEPENDENCY_MISSING",
                     str(dep_exc),
                     evidence,
+                    is_user_action_required=bool(submitted),
                 ).to_dict())
                 write_json(run_root / "errors.json", {"issues": issue_dicts})
             except ContractError as exc:
@@ -549,6 +557,7 @@ class DiagnosticsStage:
                         root_cause=str(exc),
                         step="prediction",
                     ),
+                    is_user_action_required=bool(submitted),
                 ).to_dict())
                 write_json(run_root / "errors.json", {"issues": issue_dicts})
             except ValueError as exc:
@@ -563,6 +572,7 @@ class DiagnosticsStage:
                         root_cause=str(exc),
                         step="prediction",
                     ),
+                    is_user_action_required=bool(submitted),
                 ).to_dict())
                 write_json(run_root / "errors.json", {"issues": issue_dicts})
 

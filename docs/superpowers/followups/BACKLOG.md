@@ -29,21 +29,133 @@
 
 | ID | 内容 | 建议 |
 |---|---|---|
+| R-BETA-JSON | 在负载下，下载约 31.8 MB 的模型 JSON 耗时比为 1.185 [1.087, 1.231]。两边中位数约 84 和 102 毫秒。 | Codex 在下次空闲主机验收时先排查。下载函数与原版本一致，尚未查明差异。分开检查请求、文件传输与接收方摘要，不改权限和门槛。 |
+| R-BETA-ADMISSION | Y93、Y94 未通过。主机超出 I511，计时有中止或波动，规则不同导致签名差异。14 个极小概率只有对数。 | [Y96–Y99](../evaluations/2027-01-01-v192-beta-repairs.md) 已修正读表、组间比较与面板识别的重复计算。保留[首次核查](../evaluations/2027-01-01-v192-beta.md)，修复后未跑完整 gate。正式复核须核对原版本数值、概率和主机记录。 |
+| R-BETA-PAIR | 正式脚本仍要求 v1.9.1，把新记录写到开发版目录。 | Y92 已按用户选定的 v1.9.2.1 校验提交，单独标识候选，保留历史归因测试。 |
+| R-BETA-NATIVE | 对照程序用候选版组件清单核验基线，旧版可能被误拒。 | Y92 已让各版按自己的源码、接口和二进制核验，缺项、外部链接与运行中改动会中止。 |
+| R-PERF-ARCHIVE-SCOPE | 测试临时目录在 `local/` 内时，合成样本会进入跨轮次共享的正式样本目录。 | 本次已独立存放并核实 10 份合成归档。后续让归档位置由明确登记的运行范围决定，加入嵌套临时目录回归。 |
 | R-EARLIER-MODEL | model.white_test / joint_f_test 只能读同一工作流里拟合的模型；引用早先操作的模型被拒（7 次） | 让这类步骤可绑定已完成的模型运行，或拒绝时指向读已完成模型的等价操作 |
 | R-UPSTREAM-PREFLIGHT | 读上游步骤产出表的模型步骤跳过提交前预检，300 水平分类变量等问题在批准后才失败 | 对可由配方重放的上游表在预检时重放 |
 | R-PREPARE-ONLY | prepare_only 写在不支持它的操作上被拒（3 次） | 先查语义，不能静默丢弃 |
 | R-ADVERSARIAL-RUNNER | 危险操作拦截率没有现成的真机评测脚本（v1.8.9 的 12 条用例当时 32/36，运行脚本未入库） | 写入库的运行脚本，按免费 NVIDIA 登记轮次 |
 | R-ROUTER-TIME | 导入路由只认 schema 时间候选列，patient×visit 重复测量被判为截面（`no_time_candidate`），设计建议因此缺 LMM/面板候选 | 改路由会改变默认路径产出，需用户批准；Agent 侧可只在事实包里补“重复单位”观察 |
+| R-CLEAN-DATES | 清洗把列名不像日期的真日期列转成纪元整数，单位随存储精度而变；文本编码如 `00001` 也转成数字。所有格式相同，会记录并在 Cleaned data 步骤显示。日期作自变量时 OLS 显示完成但其余系数为 0；混合编码、列名含 date/time/year/month 的文本会悄悄变成缺失 | 已修（2026-12-26），见[评测](../evaluations/2026-12-26-v192-column-types.md) |
+| R-OLS-SCALE | 自变量量级很大时 OLS 悄悄算错：1e12 时相对误差 1e-4，1e14 时 0.33，1e15 时其余系数归零；R 不受影响 | 已修（2026-12-26），见[评测](../evaluations/2026-12-26-v192-column-types.md) |
+| R-FIGURE-SOURCES | `ts.chart.*`、类别计数、分组箱线图、拟合值图、分类概率图没有保存绘图数据，Agent 读不到图里的数（F15 剩余部分） | 画图时保存绘图数据，再走同一个读取入口 |
+| R-EXPLORE-VERIFY | `statistical.explore` 的结果没有机器核验，后续计划只能重跑，不能沿用 | 已修（2026-12-26），见[评测][B4] |
+| R-PLAN-BAR | 自动模式下收起的计划栏只显示 Approve plan，不说明批准后会自动执行 | 已修（2026-12-26），见[评测][B4] |
+| R-REFUSAL-LANGUAGE | `recordedRefusals.ts` 在 `zh-CN` 下仍显示中文，与界面统一英文不符 | 已修（2026-12-26），见[评测][B4] |
+| R-ASKED-DELIVERABLES | 问题里点名要的置信区间或稳健性检验没有逐项核对是否交付 | 已修（2026-12-26），见[评测][B4] |
+| R-ACTIVE-RUN | 模型把后续操作的目标写成自己刚生成的运行时，被 `ACTIVE_RUN_REQUIRED` 拒绝；真实测试第二遍里因此没有答案 | 说明已修（2026-12-26），见[评测][B4]；2026-12-28 真实模型看懂说明并自己改对（[结果][B1]）。保护没有放宽 |
+| R-NODE-KEY | 查询工具接受完整节点编号 `<编号>::stage:cleaned`，执行工具只认 `stage:cleaned`；编号和运行都对得上时仍被拒一次，见[结果][B1] | 已修（2026-12-28），见[结果][B1] |
+| R-CHANGE-WORDS | “由 0.645 升至 0.492”把升降说反，两个数都对，数字核对仍显示已核对，见[结果][B1] | 已修（2026-12-28），见[结果][B1] |
+| R-REPLACED-REFUSAL | 一个计划工具被拒后，用另一个工具存好了计划，回执仍把第一次被拒列为“未完成”；属实但多余，见[结果][B1] | 已修（2026-12-28），见[结果][B1] |
+| R-STEP-WORDS | 新增列的步骤在确认卡上只显示内部说法（“Create one typed feature recipe child…”），不写公式；相减和相加两步的文字相同，批准前看不出要算什么，见[结果][B1] | 已修（2026-12-28），见[结果][B1] |
+| R-TARGET-DECLARED | 合成控制算出了 ATT，仍提示没有结果估计所要的因果量；`completion_targets.matches_target` 只认 `treatment_effects.estimate` 和 `matching.att`，见[结果][B1] | 已修（2026-12-28），见[结果][B1] |
+| R-TARGET-ADVICE | 只问“该不该控制某个变量”时，也提示因果量没有对应的估计，见[结果][B1] | 已修（2026-12-28），见[结果][B1] |
+| R-BELOW-WORDS | “比预测低 19.51”（below）对应结果 −19.51，被误报为对不上；方向词表缺 below、above、under、over 和“低于”，见[结果][B1] | 已修（2026-12-28），见[结果][B1] |
+| R-TRANSCRIPT-FOLLOW | 出现计划条后，对话有时停在题面，没有滚到最新回复（29 题里见到 3 次）；原因未确认，见[结果][B1] | 已修（2026-12-28），见[结果][B1] |
+| R-LOOKUP-REFUSED | 模型写错取值被拒后，想先列出该列的取值，却因“没有执行排除”再次被拒，见[结果][B1] | 已修（2026-12-28），见[结果][B1]。真正拼错的取值仍不给出写法，因为数据里的取值默认不发给模型 |
+| R-STEP-TITLE | 模型给执行步骤写了 `title`（计划步骤有此字段），整个请求被拒，29 题里 2 次，见[结果][B1] | 已修（2026-12-28），见[结果][B1] |
+| R-TARGET-DID | 事件研究类双重差分（`cs_did`、`sa_did`、`dcdh`）给出 ATT，但没有声明估计量，核对时仍可能提示没有结果估计所要的因果量，见[结果][B1] | 先定清各汇总口径（总体、分组、分期）各对应哪个因果量，再在 `contracts/causal_estimates.py` 里声明 |
+| R-CSV-SHIFT | CSV 从第一行起值就比列名多一个（包括每行末尾多一个逗号）时，整表错位且不报错：`id,wage` 下的 `1,10,` 读成 id=10、wage 缺失。2026-12-28 复现，已发布版本同样 | 已修（2026-12-28），见[结果][B2] |
+| R-ORDINAL-CUTS | 有序 Logit/Probit 从第二个分界点起，显示的是与前一个分界点之差的对数，却标成分界点；真值 1、2.5 显示 0.676、0.398，标准误、区间和对分界点的检验也受影响。2026-12-28 复现，v1.8.6 起的发布版本同样 | 已修（2026-12-28），见[结果][B2] |
+| R-PROBIT-SEPARATION | Probit 在部分分离的数据上有时仍给出数字（系数 10.9、标准误 1.5e12）；同样数据 Logit 全部拒绝。2026-12-28 复现 | 已修（2026-12-28），见[结果][B2] |
+| R-CSV-MIXED | 大文件里数字和文字混在一列时，同一个值有的是数字 5，有的是文字 5。2026-12-28 用约 40 万行复现 | 已修（2026-12-28），见[结果][B2] |
+| R-CSV-TINY | 写成普通形式的很小的小数读成 0，如 0.0000000000000000123。2026-12-28 复现 | 已修（2026-12-28），见[结果][B2] |
+| R-CSV-HUGE-ID | 超出 64 位有符号范围的编号旁有空单元格时，空单元格变成空文字，不算缺失。2026-12-28 复现 | 已修（2026-12-28），见[结果][B2] |
+| R-CSV-DECLARED-INT | 声明整数类型读 CSV 时超界的值会变号：Int64 的 9223372036854775808 变成负数，UInt64 的 -1 变成 18446744073709551615。2026-12-28 复现；产品只在读回自己写出的表时声明类型，正常不会遇到 | 已修（2026-12-28），见[结果][B2] |
+| R-CSV-CR | Rust 线报告：只用回车换行的旧式文件，某行以空格开头时会多出大量行或报错。主线尚未复现 | 已处理（2026-12-28）：会读错的文件现在拒绝，见[结果][B2] |
+| R-SURVEY-IGNORED | **严重**：Logit、Probit、泊松填写抽样权重和抽样设计后，结果与不填相同，没有提示；只填抽样单位、不填权重时，试过的模型（含 OLS）也都忽略。界面把这三种模型列为支持。v1.9.0 起如此，2026-12-28 与独立计算核对，见[结果](../evaluations/2026-12-28-v192-run-outcome-and-csv.md) | Y50、Y51 已修，限新分析。4 种模型等权和加权都使用设计，其他 5 类拒绝。43 组与 R 和 Stata 核对，观测信息、自由度、求解精度、重复结果存储精度分列。旧分析需要新建重算。见[清单](../handoffs/2026-12-28-v192-main-codex-tasks.json)和[对照](../evaluations/2026-12-28-v192-main-codex-round.md#y51)。 |
+| R-SURVEY-HEADERS | 抽样列名含空格时，设计读取原名，数据已使用整理后的名称。 | Y51 按本次分析的列名对应关系取值，原始输入仍可追溯。 |
+| R-ROLE-INFINITY | 无穷值在变量角色识别阶段转整数引起异常。 | Y51、Y55 已修。新版拟合点名非有限的预测变量，底层角色识别仍保留原来的溢出错误与判断顺序。 |
+| R-PROBIT-ODDS | 普通 Probit 结果中出现系数取指数得到的优势比，不能这样解释 Probit。 | Y57 已修。新分析由实际链接及参数角色决定是否给出优势比。Probit 不再报告固定优势比，旧文件保留原值并提示核实。 |
+| R-COUNT-IRR-UNIT | 普通计数模型旧路径在系数小且显著时自动放大比率的单位，区间仍按单个单位。 | Y57 已修。新分析的点、两端和单独导出的系数表共用每单位定义，不再按 p 值自动缩放。历史数值不改。 |
+| R-RUN-MODE | `/runs` 的 `mode` 填写不认识的内容也接受：填 `quantile_regression` 时按自动选择跑了 OLS，没有提示。2026-12-28 遇到，见[结果](../evaluations/2026-12-28-v192-run-outcome-and-csv.md) | Y50 已修，列出 auto、explicit、import。见[清单](../handoffs/2026-12-28-v192-main-codex-tasks.json) |
+| R-SURVEY-DOMAIN | 子总体条件原先送入通用表达式求值器，能接受超出筛选需要的表达式。 | Y50 限定为列与常量的比较和逻辑组合，导出脚本使用同一语法。旧分析含超出范围的表达式时也会明确拒绝。 |
+| R-LEGACY-SURVEY-TESTS | 历史抽样项目可同时出现普通样本附表与设计推断。合成例的普通相关 p = 0.0000165，设计斜率 p = 0.401127。v1.8.7 至阶段版存在源码风险。 | `4911a143e` 已对规则 2 起的设计回归停用普通附表。5 个未发布中间提交的 15 个复现实例重跑会出现停用说明。旧版用户需复核已引用的附表。[核查和兼容性](../evaluations/2027-01-01-v192-consistency.md) |
+| R-SURVEY-DEFF | 等权或归一化权重的总和不大于样本量，原先的有限总体参照方差没有正值。 | Y50 不给出这种设计效应并说明原因，保留可计算的设计方差和推断。 |
+| R-LEGACY-DESIGN-EDIT | 在旧分析上更改抽样单位也能得到未用设计的结果。 | Y50 保留原样重跑，修改设计时列出字段并提示新建分析。 |
+| R-ORDINAL-LIKELIHOOD | 开发分支 `3e76b2289` 转换分界点后重新算了错误的似然。已发布版本没有。 | Y49 已修，600 行复现由 −642.725 改为 −641.519。 |
+| R-ORDINAL-LR-LINK | 有序模型原先未开放两模型似然比检验。底层比较没有区分链接函数和类别顺序，直接开放会比较不可比的模型。 | Y49 在登记 R、Stata 对照时一并修好。两边都要有可核验的似然记录、相同链接函数、类别顺序及拟合版本。 |
+| R-ORDINAL-COLLINEAR | 有序模型的自变量共线时，四组样本里三组照样给出数字。 | Y52 已修。在实际样本上消去偏移、统一量级，点名无法单独估计的列。7 组列关系与 R 和 Stata 回归对照。 |
+| R-TERM-NAMES | 自变量与常数、分界点或合成标签同名时，结果里少一项。 | Y52 已修。各表按最终显示的名称检查，重名提示改名。内部序号与公开名称分开。 |
+| R-OLS-INTERCEPT-FLAG | Y52 排查重名时发现，直接调用 OLS 传入 `intercept=False` 仍会加入常数项，记录却写成没有。界面未开放该参数。 | 已按 Y50 规则修正。新调用在拟合前说明只支持 `intercept=True`，旧口径保持不变。 |
+| R-ORDINAL-OPTIMUM | 有序模型停得早，系数与 R、Stata 最多差 0.0004 个标准误（Rust 线测得）。 | Y53 已修。新分析在原始单位复核斜率，384 组最大 2.99×10⁻¹¹ 以内，4 组对照的系数最多相差 3.6×10⁻¹⁴ 个标准误。 |
+| R-ORDINAL-LEVEL-CODES | 自动排序把带前导零的标签改成数字后，原标签找不到对应等级，误报分离。 | Y53 加入拟合前检查，指出具体列和标签。用户指定精确的等级顺序后，3 组复核通过。自动排序规则未改。 |
+| R-FITTED-SCALE | 普通二元和计数模型把线性预测值当成拟合值，部分模型没有保存响应残差。 | Y54 已修。新分析保存因变量单位的预测、响应残差及单列的线性预测值。用 R 和 Stata 分别复核，旧结果的读法见[本轮记录](../evaluations/2026-12-28-v192-main-codex-round.md)。 |
+| R-FITTED-ROWS | 分类图只取前 500 行并按原表开头匹配类别。负二项模型误画成概率图。按组或子总体分析后，图表和摘要也可能对错行。 | Y54 已修。用结果声明选择图表，用同一份拟合行标记对齐。测试包括中间缺失行、分组和用户列名与坐标重名。 |
+| R-DESIGN-INTERVAL-PLOT | 设计自由度 8 时，表格用 t 分布，系数图把半宽固定为 1.96 个标准误。 | Y51、Y54 已修新抽样分析。Y60 扩展到普通系数、逐点区间与同时置信带，核对 39 条作图记录。若整组推断被停用，只保留系数表及原因。旧绘图计划不变。 |
+| R-ORDINARY-ALIASES | 清单外。完整分析中，普通 Logit、Probit、带暴露量的泊松对严格成比例的两列都给出独立系数，带暴露量的泊松也接受与截距重复的常数列。 | Y56 已修。按估计实际使用的样本和列检查常数、无支持的类别、比例及多列依赖。不能分别估计时点名拒绝。详见[估计样本](../evaluations/2026-12-29-v192-results.md#y56)。 |
+| R-POISSON-TEXT-FIT | 直接调用泊松时把未声明为类别的数字文本拆为许多类别，图表却按数值读取。 | Y54 复用已有读列规则。新分析与相同数值列的结果完全一致，显式类别、旧分析的读法不变。 |
+| R-ORDINARY-EMPTY-SAMPLE | 清单外。普通 Logit、Probit 和两种泊松的自变量整列缺失时显示数组长度为零的底层错误。 | Y56 已修。单列全空、各列分别有值但没有共同有效行、筛选后无可用行均给出原因、涉及的列及替代办法。 |
+| R-WIZARD-SETTINGS | 手动向导保存表时会用旧状态覆盖刚选的权重。清空和换模型后，旧设置也可能在确认时重新出现。 | Y55 已修。同一草稿保留待保存的选择，编辑后重新保存，清空时不发送空的权重名。实测保存三种设计回归，并从一次权重拒绝中恢复。 |
+| R-RUN-VALIDATION-TEXT | 小写的阻止级别、错误的迭代次数和输入框里无效的 JSON 可能只显示代码或留下上次有效选项。 | Y55 已修。操作前检查输入并保留失败原因，手机和桌面均复核。 |
+| R-SURVEY-CONTRASTS | 剔除缺失值后某列只剩一个类别时，公式可能整列不入模。水平很多时，生成的设计矩阵也可能超过已有上限。 | Y51、Y55 已修。展开前复用指标列数量上限，点名不能形成对比的列。6 组与 R、Stata 的拒绝或省略对照见[报告](../evaluations/2026-12-28-v192-main-codex-round.md#y55)。 |
+| R-SURVEY-ORDINARY-TESTS | 普通样本的检验不能解释为复杂抽样下的检验。 | Y51、Y55 在抽样结果里不附带这些普通检验，点名拒绝冲突的明确请求，描述统计写明未加权。 |
+| R-FIT-POLICY-REFIT | 本轮新增的拟合版本号一度使敏感性分析无法复制设定，建议和报告也受影响。 | 首次全套检出。Y50、Y55 只识别当前有效版本标记，未识别的设置仍不允许复制。 |
+| R-RERUN-IMPLICIT-COVARIANCE | 把 OLS 改成别的模型后，系统自动选择的 HC3 一度被当成用户要求而遭拒。 | Y50 在重新绑定方差时区分默认值和明确选择。显式指定的设置仍要用上或拒绝。 |
+| R-OPTIONAL-PREDICTION-NOTICE | 附加预测缺数据结构时，主模型一度也失败。保留主模型后，结果表又没提示预测未执行。 | Y50、Y55 按操作处理。预测请求、缺少的设置和补救办法显示在系数上方。正常分析没有额外提示。 |
+| R-REPLAY-ROTATION | 整批命令的回放检查会自动归档旧面板并移除展开目录，保留全部证据的任务也可能受影响。 | 前一批恢复并核验了旧回放的 2,003 个文件、1,317 个目录和留存的归档。Y62 让保留模式在运行前隔离批次、保护已展开回放并保存同名旧日志。原有轮换和失败保护仍适用于普通模式。 |
+| R-DEVLINE-REPORT-SIZE | 开发线工具生成的完整回顾已超过 512 KiB 的仓库单文件上限。 | Y62 已修。超过上限时通过开发线工具写索引和分段，逐段验证后可读回完整回顾。原单文件预算不变。已在同一事件流的独立副本上核实，[本轮结果](../evaluations/2026-12-29-v192-results.md#y62)。开发线保持开放。 |
+| R-TEST-ORACLE-RETENTION | 本轮早期测试自动轮换时，已见的一份成功运行目录后来消失，无法确认更早的影响范围。 | Y62 已保护新验证批次，保留原有 22 份运行的核验记录，核对 477 组旧证据。**历史目录 `20261229T033655-24717` 仍未恢复**，文字日志在。若出现可核实的备份，再单独比对。 |
+| R-OLS-INTERCEPT-ALIAS | 全 1 列与截距重复时，其他斜率和拟合值也会改变。 | Y56 已修。只在能保留同一批行和独立列时省略冗余项，并列明原因。 |
+| R-RESULT-ROLE-SCALE | 自动报告将对数或潜变量尺度写成因变量增量，把分界点、汇总效应当作自变量。 | Y58、Y63 已修。新报告、方程和结果读取按实际拟合的链接、参数角色及比较对象表述。 |
+| R-LIKELIHOOD-CRITERIA | 同式拟合的 BIC 使用两种定义，缺少样本和因变量一致性的证据。 | Y59 已修。新分析按完整似然、自由参数数目和实际样本计算。无法核实可比性时不作排序。 |
+| R-FRACTIONAL-LIKELIHOOD | 没有试验次数的比例和非整数计数也能给出普通似然比检验。 | Y59 已修。保留可用的均值拟合，拒绝无依据的似然比，提示核实分母或计数定义。已在六个历史标签复现，见[影响范围](../evaluations/2026-12-29-v192-release-notes-draft.md)。 |
+| R-ENGINE-RERUN-RECEIPT | 旧分析重跑会漏记当初请求的引擎和回退原因。 | Y61 已修。区分原始选择、实际拟合和用户改动。44 次旧分析重跑的 149 份结果文件逐字节一致。 |
+| R-EXPORT-WIDE | 脚本执行合并、追加、长宽转换、滞后或差分时，空值会使长整数丢位，回归自检仍可能通过。 | Y64 新导出保留精度或点名拒绝。原 8 例的 6 处差异归零。见[复核][B5]。 |
+| R-HONEST-GAP-CS | CS 敏感性区间跨过缺少对照的事件期，变化参照也可能被当作固定参照。另有直接调用把非空的关闭文字当作开启。 | Y65 新分析只对实际请求的敏感性使用版本 2。旧项目按已核实的原计算重跑，8 例文本开关的 24 份结果逐字节相同。见[旧版范围](../evaluations/2026-12-30-v192-integrity-release-notes-draft.md)。 |
+| R-RECODE-TYPES | 真假值的显示与规则不一致，复制值、数字标签及精确整数在两条重编码路径间有差异。 | Y66 按实际使用的值确定整列类型。原 9 例的 6 处差异归零。旧计划按原版本执行，未切换计算引擎。 |
+| R-DERIVATIVE-READOUT | 平均导数在部分读取路径只剩变量名，旧开发版一次不可识别拟合还写入非有限数值。 | Y56、Y61 已修。先检查可识别性。读取完整导数并说明单位，无法算时点名原因。拒绝无效的旧 JSON，保留原件。 |
+| R-IRLS-TERMINAL-WEIGHTS | 带暴露量的泊松在最后一次更新前的权重上计算标准误。 | Y61 已修。新拟合在最终参数处计算信息矩阵，独立核对系数、标准误、导数和区间。 |
+| R-COMPARISON-EFFECT-TARGET | 并排比较把不同人群的效应列在同一行，部分文件还没说明样本数的单位。 | Y63 已修。按效应定义分行，注明单位数、记录行数，证据不足时保持未知。方法说明随屏幕宽度换行。 |
+| R-START-UNINDEXED-RUN | 新项目首次分析失败、没有成功结果时，Home 仍提示有一份早于索引功能的旧分析。 | 待单独处理。根据实际运行状态和索引证据计数，区分首次失败、无索引的旧结果和已建立索引的结果。见[复现](../evaluations/2026-12-29-v192-results.md#y63)。 |
+| R-RELEASED-UNDEFINED | 已发布的版本会报出没有意义的数字：分离数据上的泊松（含零膨胀），以及逐个剔除法、BRR 把算不出的系数当作 0。v1.9.2 的新分析已拒绝，见[结果](../evaluations/2026-12-28-v192-undefined-estimates.md) | 已写入[未发布的说明草稿](../evaluations/2026-12-28-v192-release-notes-draft.md)。其中区分了正式分析忽略设计和直接调用重拟合引擎。 |
+| R-SA-V1-RELEASED | 旧算法可能漏用从未处理的对照。40 个标签复现，最早 v1.5.8。 | 旧结果照读。核对提醒已写入[发版草稿](../../releases/v1.9.2-release-notes.md)，正式发布时保留。 |
+| R-FE-DUMMY-ABSORBED | `run_fixed_effects` 给被固定效应完全吸收的变量报系数和标准误；产品没有调用它，见[结果](../evaluations/2026-12-28-v192-did-identification.md) | 删掉这个函数，或在接入前像 OLS 那样列出 `not_identified_terms` |
+| R-PLAN-APPROVED | 审核模式下批准计划后什么都不会开始，界面也没说下一步；真实测试里要再输入“执行” | 建议批准后显示 Run 按钮，按计划逐步弹确认卡；这改变批准之后的流程，需用户决定，见[结果][B1] |
+| R-LOAD-TESTS | `test_legacy_graph_does_not_block_on_plotting_import` 限 5 秒，机器忙时会超时；`test_abort_parallel_reads_settles_all_intents_without_another_model_call` 已改为等事件（2026-12-26） | 比较相对耗时，断言不放宽 |
+| R-CLOSED-NOTICE | 计划已 1/1，下面仍提示“步骤已运行，以下产出还没有对应到结果”；属实，但两轮真实测试里都容易误读成没做完 | 按计划是否已结束改写或收起这条提示，核对结论不变，见[结果][B1] |
+| R-NO-PLAN-NOTICE | 只问一个数、没有存计划时，仍显示 “Not verified · 1: No analysis plan is saved” | 问题没有要求多步分析时不提示 |
+| R-HISTORY-PLACEHOLDER | 历史里仍有一处软件文字放在模型的角色下（`compaction.model_history_message` 的占位句），1,007 份旧记录里被模型照抄过 2 次；与缺陷 18 同类 | 改成软件单独发的消息；`first_unseen_result` 依赖现在的位置，需一起改 |
+| R-REPLACED-READERS | `agent/startup_recovery.py`、`agent/conversation_organizer.py`、`services/extensions.py` 也不加锁读会被替换的文件，还没核对是否有缺陷 13 的问题 | 用 Y02 的读法核对并统一 |
+| R-RUN-ID-TYPO | Y89 已核对有结果证据的完整运行号和唯一短编号，错号、冲突或歧义拦截。 | 仅覆盖能绑定到证据的统计表述，不保证自由文本中的所有编号。 |
+| R-FOLDED-RESULTS | 模型把完整结果和下一步的提议写在同一条消息里时，结果被收进“Worked”折叠区；不展开就看不到，见[结果][B1] | 折叠区里的结果正文在有后续待确认步骤时仍显示 |
+| R-PLAN-SCOPE | 人只要求一步，模型却把计划声明成“完整分析”，软件就继续要求敏感性分析和报告，见[结果][B1] | 声明的范围超出原话时按原话核对，或让人在计划里看到并确认这个范围 |
+| R-PREPARED-STOP | 审核模式下模型只备好步骤就停下，口头说“请您确认”，界面上却没有卡片可点，见[结果][B1] | 对已备好、未提交的步骤直接给出 Run |
+| R-PLAN-PARTIAL | 一个多步流程里只有一步失败时，已经跑完的步骤在计划里也显示失败；失败回执里没有各步的状态，见[结果][B1] | 先给失败的流程也登记并核验每一步的结果，再按步记账 |
+| R-PLAN-APPROVED-REDO | 计划已批准、那一步失败后，人确认换设置重做并成功，计划仍显示失败；属实（批准的设置确实没跑成），但容易误读，见[结果][B1] | 显示“批准的设置失败，另一设置已完成”，不改授权；和 R-PLAN-APPROVED 一起决定 |
+| R-CATEGORY-LABELS | 中文类别放进 `categorical` 时，生成的虚拟变量列名撞在一起，被拒绝且说明看不懂；直接作文字自变量可用 | 和 R-NATIVE-HEADERS 一起处理 |
+| R-FIGURE-GLYPHS | 图里的中文标签显示成方框 | 给绘图选用带中文字形的系统字体 |
+| R-RESULT-POINTS | Y89 对有概率差声明的 1.19 个百分点及 95% 区间 1.03–1.35 pp 已核对英文与中文用例。 | 旧回答约 25 处未逐条重验，缺少单位声明的结果仍待核查。 |
+| R-NUMBER-SOURCES | Y79、Y89 已核对能定位的检验、条件、单位、统计行、运行号与结论。 | 未改模型指令，出处覆盖率和真实表现待另行授权。见[原例](../evaluations/2026-12-26-v192-number-sources.md)。 |
+| R-PERCENT-UNIT | “8.6 percent (s.e. 2.2)”里没写百分号的标准误被当成没有出处 | 能对上同一结果行时已修（2026-12-26），见[评测](../evaluations/2026-12-26-v192-number-sources.md) |
+| R-TOOL-TEXT | 模型偶尔把工具调用的内部标记写进正文，软件原样显示，那次调用也没有执行；26,730 条旧消息里有 2 条，见[结果][B1] | 识别“控制标记”这一类写法，不显示给人，并告诉模型这次调用没有执行；原文留在记录里 |
+| R-SERIAL-DISPATCH | 离线双进程测试在 Y64–Y66 第二次整批测得 1.984332 秒，要求至少 1.99 秒。单测通过。模拟登记后暂停 50 毫秒，登记间隔 2.011 秒，模拟发送间隔 1.959 秒。未联网。 | Y69 已修。区分登记与调用，重启后仍按较晚的时点等待。3 组模拟双进程均相隔至少 2 秒，阈值未改。保留原失败和 `Y65-serial-delay.log`，见[复核][B3]。 |
+| R-SA-HONEST-SPAN | 主线 Sun–Abraham 方法 2 在检查事件期时展开整个跨度。240 行、9 个可估计时期，缺第 3 至 512 期就逐个列出 510 个编号。会正确拒绝区间，极大跨度可能用尽内存。见 Y65 的 `Y65-gap-extent.log`。 | Y68 已修。比较实际相邻时期，短缺口保留明细，长缺口报首尾，旧诊断按摘要保留。该检查始于 `b0efd3cc1`，阶段版没有这段内存风险。见[复核][B3]。 |
+| R-INTEGER-FALLBACK | 2026-12-30 的 Y64 核查发现，在本机模拟未构建原生组件，NumPy 备用读法会把超范围小数转回整数上限，误判为原值。用只有一个编号的副表左连接主表两行，有符号、无符号 64 位上限各多 1。本机实际启用的原生路径均正确。新脚本另行检查范围。缺失码处理也会触发。v1.8.9 至 v1.9.1 的 7 个标签会直接舍入，v1.9.2.1 及修正前主线模拟无原生组件时仍会改动两个上限。文本和可空整数对照均保留原值 | Y67 已修。转换回整数前先查范围，按块检查掩码、跨步与可空列。旧版本按原规则重跑。见[最初核查][B5]和[实测][B3]。 |
+| R-INTEGER-MISSING-EXPORT | 一个长缺失码可能同时剔除相邻编号。直接导出数据时整数或值标签也可能被舍入，历史影响始于 v1.8.9。 | Y67 已修。按原值匹配，确认列和标签均可保留后写出。合成样例新分析保留 37 行，旧规则 36 行。变量页用同一次读取取得标签和原规则，20 个字符的缺失码可完整显示。见[用户核查说明](../../releases/v1.9.2-release-notes.md)。 |
+| R-HONEST-UNEVEN | 整数时期齐全时，额外的半期仍会让不等距估计得到两种区间。主表还会遗漏不能计算的原因。 | Y68 已修。拒绝不等距或重复时期的区间，保留主效应，表格和报告说明原因。见[复核][B3]。 |
+| R-DISPATCH-STOP | 登记后到传输前出现停止信号或请求身份变化时，初次检查会过期。 | Y69 已修。实际调用前重新核验，独立恢复记录同样检查，保留未核销记录。见[离线核查][B3]。 |
+| R-P-UNDERFLOW | 双侧 z、t、Log-rank、组合、边际效应、联合检验、分组与多重比较中出现舍入为零、过早合并组别、缺组和参照分布失准。 | Y90 检查了本批的组别、变异、秩、并列和概率。按所选方法直接核对上尾，有对数证据才报上界。未查过的分布仍需独立核对。 |
+| R-REPEATED-AXES | v1.8.8 至阶段版选列调用 Friedman 时人数和条件数颠倒，秩和相等例误报 p = 0.000526。 | Y90 新规则保留配对方向，按完整行、条件和并列核对，复算 p = 1。旧结果需自查。 |
+| R-STEP-POLICY | 本批新增统计规则只写入执行记录，审批与结果失配，未发布。 | Y89、Y90 新检验在计划入口确定版本，核对人工修改、审批、执行和回答，不升级旧步骤。 |
+| R-WORKFLOW-RECEIPT | 旧工作流读取端可能接受一同替换的数字与索引。v1.9.1 和阶段版的工具变量置信集端点已用合成副本复现。 | Y89 核对独立的执行记录、来源、内容与方法，报告和诊断分开验证。无原始记录的历史项目须独立复核。见[历史范围](../../releases/v1.9.2-release-notes.md)。 |
+| R-EXPORT-SCALE | Y91 已核查 3 种语言的平移、缩放、联合检验和小概率自检。 | 对无法精确读入的路径明确拒绝。R 的 Parquet 另见下一项。 |
+| R-EXPORT-R-DATES | Y78 统一按时间类型复现。DTA 已在四时区验过。 | R 缺 arrow，Parquet 的真实执行仍待核查。不得用 DTA 通过替代。 |
+| R-RUST-CONNECT | 数据操作和统计内核尚未全部接入默认路径。Y66 按[已定规则](../evaluations/2026-12-28-v192-rust-connection-decisions.md)对齐了数值列配文本数字、复制布尔值、文本整数配超长标签三项，未切换引擎。另有日期时间列，现用路径可以复制为文本，备用匹配器明确拒绝 | 接入前先核日期等特殊列的值、类型和拒绝范围，再按性能规则测量。保留版本 1 的处理。见[原对照](../evaluations/2026-12-24-v192-rust-migration.md)和[Y66 核查][B5] |
+| R-HANDOFF-CLOSE | 2026-12-27 的两份清单（Y19–Y21、Y22）检查没有清零：23 条和 3 条，全是登记顺序的问题，没有代码、测试或禁改路径的问题。第一份没收口就开了第二份；结果报告没列进 `evidence_only_paths`，写报告后日志就被判过期；合入的 Rust 提交用的是它自己的任务号；记录提交 `c45f28c78` 漏写任务号，不改写历史所以保留。全套在 `34d5e222a` 上通过，之后只改过文档 | 保留原有记录。2026-12-30 对 31 份旧 Y 清单按最后登记提交复查，13 份涉及 15 条仍有归属或定义问题。其中 9 条的日志只隔了清单或文档变更，5 条还隔了代码或测试变更，1 条的实现早于清单。先登记再实现，分批独立收口，清单定义变化须留新依据。不得重写旧提交或覆盖旧证据。旧日志与本批 1,632 个相关测试的结果分开看。见[复查](../evaluations/2026-12-29-v192-results.md#旧清单的范围)。 |
+| R-SUITE-CRASH | 2026-12-27 第一次全套里，一个后端分片在 Python 回收内存时段错误（第 431 项之后）。同序重跑、内存检查模式重跑、整套重跑都没有再现；原因不明。日志和崩溃报告在 `local/handoff/2026-12-27-v192-silent-data-errors/Y15/crash/` | 再出现时先比对崩溃报告，用同一文件顺序定位 |
+| R-NATIVE-HEADERS | 清洗后的列名只能用英文字母、数字和下划线，中文表头变成 `column_2`，原名只作标签；统计检验表仍显示列名 | 保留原文列名需要新的列名规则版本，会改变新分析的列名，需用户决定；检验表可先显示标签 |
+| R-QUESTION-SHAPED | `numeric_grounding_contrasts.py` 的 `_NAMED_SAMPLE`、`_REPEATED_EVENT` 贴近评测题 068、054 的问法 | 按结果行核对还不能取代它们；有通用规则后删除 |
+| R-AGENT-REOPEN | 打开过已保存的会话后收起 Agent，从设置返回或刷新页面时它会再次展开，因为网址里带着会话 | 只在链接首次打开时展开，之后按用户的收起状态 |
 | R-ARTIFACT-READS | dirty_data 用 16 次 inspect_operation_artifact 逐个读结果 | 并入第 4 项往返削减：一次读取返回操作的全部结果摘要 |
 | R-LOOP-SPLIT | 旧审计 R223 中纯为拆文件的主循环重构（AgentCore、WorkbenchOrchestrator 按请求、审批、执行、停止、重试、收尾拆模块）。写入者唯一的部分已并入 2026-12-18 清单 R305 | R305 完成后再看是否还值得做；只在能删代码时做 |
 
 ## 0.0（旧）v1.9.1 已发布（2026-11-20）
 
-**v1.9.1 = Agent 两种执行模式、可见计划、随时纠正**，已发布（main squash `10e3a175`，tag `v1.9.1`，冻结点 `de0dfba3`）。按 [发版规则](../plans/2026-11-20-v1.9.1-release-rules.md)：硬门全部通过，预注册的正式评测指标没有跑完，照实写入发布说明，不宣称达到。
-
-- 发布说明：`docs/releases/v1.9.1-release-notes.md`；完成报告 `docs/releases/v1.9.1-completion.md`。
-- 下一版开工交接：`archive/handoff/2026-11-20-next-version-kickoff.md`。
-- 本文件 2026-11-20 快照：`archive/followups/BACKLOG-2026-11-20-v1.9.1-snapshot.md`。
+[v1.9.1 发布、交接与快照](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L42-L47)
 
 ### 0.0.1 v1.9.1 遗留（新增）
 
@@ -67,36 +179,20 @@
 
 ## 0.0（旧）v1.9.0 已发布（2026-10-14）
 
-**v1.9.0 = 研究工作区重做 + Agent 增强**，已发布（main squash `402d2d3e`，tag `v1.9.0`）；**v1.8.13**（手动能力后端）同日单独发布（`c81fc89f`，未重跑 gate，说明里写明）。
-
-- 发布说明：`docs/releases/v1.9.0-release-notes.md`、`docs/releases/v1.8.13-release-notes.md`；完成报告 `docs/releases/v1.9.0-completion.md`。
-- 下一版开工交接：`archive/handoff/2026-10-15-next-version-kickoff.md`（已归档；候选、开工流程、坑）。
-- 本文件 2026-10-15 快照：`archive/followups/BACKLOG-2026-10-15-v1.9.0-snapshot.md`。
+[v1.9.0 发布、交接与快照](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L70-L75)
 
 ### 0.0.1 v1.9.0 遗留（新增）
 
 | ID | 级别 | 内容 | 现状 / 建议 |
 |---|---|---|---|
-| V190-OLS-HC3 | P | OLS 等线性族只有 HC1 稳健标准误，没有 HC0/HC2/HC3 | 补核心估计、结果信封、三语言脚本导出，并对 R/Stata 数值对照 |
+| V190-OLS-HC3 | P | HC3 已在 v1.9.2 接入并成为新 OLS 分析的默认；HC0、HC2 仍没有，面板与 IV 也没有 HC2/HC3 | 有人需要时再补，做法同 HC3：先对照 R/Stata |
 | V190-COMPACT-SPLIT-TURN | W | 单个回合本身超过窗口且之前无可切分提问时无法压缩 | 参照 pi 拆分回合、两段摘要合并 |
 | V190-AGENT-STEER-UI | U | core 已有 steer/follow_up 队列，界面未接；无执行计划显示 | 接入界面 |
 | V190-REPORT-DRAFT-SIZE | W | 手写报告草稿接口一次 736 kB（证据重复来源） | 改数据格式时一并处理 |
 
 ## 0.0（旧）v1.8.12 已发布（2026-10-08）
 
-**v1.8.12 = 基础加固**，**已发布**（2026-10-08，main squash `91550d73`，tag `v1.8.12`）：
-
-- 发布说明：`docs/releases/v1.8.12-release-notes.md`；GitHub Release 已建。
-- gate 日志：`evaluations/gate/2026-10-08-v1.8.12-gate.log`。
-- 自审与发布验收：`evaluations/2026-10-08-v1.8.12-self-review.md`。
-- 立项 8 步全部交付（第 8 步按用户决定只做项名引号）；完成项见 §3 留痕。
-- 发布时修复共享虚拟环境：editable 安装指向主仓库，加 checkout 守护与 gate 检查。
-
-**下一步：v1.9.0 界面重做与 v1.8.13 后端并行**（用户 2026-10-08 认可）：
-
-- 两条线都从 tag `v1.8.12` 开始，即 ADR-PD-001 的合同锁：HTTP 接口与生成的前端类型。
-- v1.8.13 改接口须单独提交新合同并重新生成类型，界面线明确切换后再用。
-- 开工交接：`handoffs/2026-10-08-v1.8.13-and-v1.9.0-kickoff.md`。
+[v1.8.12 发布、验收与两条后续开发线](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L87-L100)
 
 > v1.8.11 的逐提交历史含 Stata 许可证值，只保留在本机 `refs/private/v1.8.11-full-history`；`.git/hooks/pre-push` 拒绝推送。
 
@@ -136,13 +232,7 @@
 
 ## 0.0（旧）v1.8.9 状态与延后清单（2026-09-27）
 
-> 本节是最新状态，覆盖下方 §0/§0.1 的旧结论（那两节记录到 v1.8.6/v1.8.7，未逐条清理）。
-
-**v1.8.9 = 日常可用（重建版）**，**已发布**（2026-09-28，main `23c26072`，tag `v1.8.9`，
-发布说明 `docs/releases/v1.8.9-release-notes.md`）。立项 `objectives/2026-09-25-v1.8.9-objective.md` 的 8 步全部交付；
-另做了信任与易用性一轮、数字核对、手册（`docs/manual/`）、反脆弱测试。证据：`evaluations/2026-09-26-v1.8.9-trust-round.md`。
-历史与存档（全部 worktree、残留文件、stash）：`docs/history/`。
-Codex 的 v1.8.9 spec 与 11 份计划为“部分采纳”，每份文件顶部已标注去向。
+[v1.8.9 发布、验收与历史](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L139-L146)
 
 ### 0.2 v1.8.9 延后与未实现
 
@@ -174,17 +264,7 @@ Codex 的 v1.8.9 spec 与 11 份计划为“部分采纳”，每份文件顶部
 
 ## 0. 一句话结论
 
-**v1.8.6 已 SHIPPED**（2026-08-04，tag `v1.8.6`，`origin/main`=`9d5e947`）。
-本版是 Predictive Research 正确性基础 + 四个新模型族 + 统计检验补完 + 报告审阅工作区；
-发布说明见 `docs/releases/v1.8.6-release-notes.md`。
-
-**下一版 v1.8.7 = 复杂抽样设计（引擎优先）+ 测量级别声明**，2026-08-04 拍板，
-设计见 `archive/specs/2026-08-04-v1.8.7-survey-design-and-measurement-level-design.md`。
-单轴：对标 SPSS/Stata。核心是**引擎优先、族是声明**——设计方差引擎做一次，
-模型族通过 `ModelFamilyContract` 一条声明接入，并拆掉两张枚举天花板
-（「族 × 设计」支持表、`result_shape` 封闭枚举）。
-产品定位（四层、提问/回答不对称、永久红线）见
-`roadmap/2026-08-04-ai-native-vs-spss-stata-positioning.md`。
+[v1.8.6 与 v1.8.7 当时的版本定位](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L177-L188)
 
 北极星不是"更自主的 Agent"，而是**认知自主性高、操作自主性分级**：
 理解/检查/设计/生成备选可以高度自主；改图、装依赖、跑新算法、产出正式数值
@@ -202,27 +282,11 @@ Codex 的 v1.8.9 spec 与 11 份计划为“部分采纳”，每份文件顶部
 
 ## 0.1 当前版本状态（2026-08-04）
 
-- v1.7.1：已发布。
-- v1.7.2：已发布，PR #24 已合并，tag 与 `origin/main` 指向 `4b2e6c1`。
-- v1.7.3：本机版本已在 Integration 提交 `730ebfc` 收尾；Report/Operations 与 LMM 已完成，正式 release PR/merge/tag
-  采用唯一 Integration 分支；本机性能烟测取代未落地的 C2 collector。公共部署/App/插件安全留到出现对应信任边界时重新立项。
-- v1.8.0：**已发布**（2026-07-22，PR #26，`origin/main`=`63f2fa1`，tag `v1.8.0`）。ARMA–GARCH
-  时间序列工作台。交付层阻塞（原 `V1.8-DELIVERY-TRUTH`）已在发版前修复并独立验收，详见 §3。
+[v1.7.1 至 v1.8.0 发布记录](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L205-L210)
+
   联合含 MA 的 ARCH/GARCH MLE 仍不属于本版，按 `V1.8-JOINT-ARMA-GARCH-MLE` 单独立项；
   当前一律 `REFERENCE_SEMANTICS = "directional_or_workflow_regression"`，不得称为 Stata 数值复现。
-- v1.8.1：**已发布**（tag `v1.8.1`）。Agent Notebook + 选中文本交互。
-- v1.8.2：**已发布**（2026-07-25，PR #29，`origin/main`=`ef38ece`，tag `v1.8.2`）。
-  Raw 节点统计探索 + Agent 自主编排多步工作流；删除 class3 preset 并加防复发闸门。
-- v1.8.3 / v1.8.4 / v1.8.5：**已发布**（tag 同名）。v1.8.4 = Agent Model Composition；
-  v1.8.5 = 分级 typed memory + `ModelFamilyContract`。v1.8.4 遗留见 §1 表
-  `V1.8.4-OPEN` / `V1.8.4-TIMER-EVIDENCE`。
-- v1.8.6：**已发布**（2026-08-04，`origin/main`=`9d5e947`，tag `v1.8.6`）。
-  Predictive Research 正确性基础（SplitPlan / holdout 隔离 / 负对照 / 泄漏诱饵）、
-  四个新模型族（ordinal / multinomial / survival_cox / quantile）、统计检验补完、
-  三种权重语义显式化、FeatureRecipe 与数据操作、变量与值标签、报告审阅工作区。
-  本版开放欠账见 §1 表 `V1.8.6-*` 五条。
-- v1.8.7：**进行中**。复杂抽样设计（引擎优先）+ 测量级别声明。见 §0 与
-  `archive/specs/2026-08-04-v1.8.7-survey-design-and-measurement-level-design.md`。
+[v1.8.1 至 v1.8.7 发布和交接记录](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L213-L226)
 
 ---
 
@@ -235,8 +299,7 @@ Codex 的 v1.8.9 spec 与 11 份计划为“部分采纳”，每份文件顶部
 
 | 优先级 | ID | 债务（一句话） | 类别 | 修法 / 下一步 | 阻塞 | 详情 |
 |---|---|---|---|---|---|---|
-| 🟢 已收口 | V1.7.3-R | Report/Operations：真实 DeepSeek、8 图展开/导出、39 cite chips、timeout regression 已完成 | 独立版本工作包 | 保留既有完成证据；不重复运行真实 provider | 否 | `archive/plans/2026-07-18-v1.7.3-report-ops-closeout.md` |
-| 🟢 已收口 | V1.7.3-LMM-LOCAL | 本机 LMM/Agent/UI：显式 local_contained、真实 Seatbelt canary、已知真值 HTTP/浏览器流程和导出 | 独立版本工作包 | 完整 gate 与精确产品提交证据写入 release ledger | 否 | `release-trains/v1.7.3/release-ledger.json` |
+| 已清 | V1.7.3-R、V1.7.3-LMM-LOCAL | 报告与本机混合模型 | — | — | 否 | [原始记录](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L238-L239) |
 | 🔵 事件触发 | C2-HOSTILE-EXTENSIONS | 敌对插件、第三方模型包或外部候选代码的冻结执行与独立认证 | 长期安全边界 | 只有产品出现对应信任边界时，从新威胁模型和目标宿主重新立项 | 否 | `roadmap/architecture-debt.md#d7-敌对扩展第三方模型包的冻结执行边界未来需求当前不实现` |
 | 🟢 下一版本 | V1.8-TS-C1 | Time Series Diagnostics：先锁 Facts/Assessment/Advisory 合同、统一“结论不充分”与条件化建议；不注册运行时能力 | 合同冲刺 | C1 锁定后再从同一提交并行创建 Pack、Agent、UI、Evaluation；预测另列后续工作包 | 否 | `archive/plans/2026-07-19-time-series-diagnostics-c1-contract-lock-plan.md` |
 | 🟢 主线 | V1.8.1-NOTEBOOK | Agent Notebook（Graph 的叙事视图）+ 选中文本四类操作；备选方案存为带上下文指纹的 typed proposal，不预建空分支 | 主线 | 见 `archive/specs/2026-07-22-v1.8.1-agent-notebook-analysis-option.md` | 否 | roadmap §2 |
@@ -244,7 +307,7 @@ Codex 的 v1.8.9 spec 与 11 份计划为“部分采纳”，每份文件顶部
 | 🟡 后续模型核心 | V1.8.2-JOINT-ARMA-GARCH-MLE | 含 MA 的 ARMA(p,q)-ARCH/GARCH 目前顺序估计，无法对齐 Stata 联合条件 MLE 与联合 IC。**但联合估计只在联合设定正确时更有效**；设定有误时误差会沿似然传遍所有参数，顺序估计反而更稳健（有限信息 vs 全信息） | 独立估计核心 | 冻结版本化 Stata oracle 做 parity；**同时交付 typed recommendation**（当前建议/原因/升级条件/预期收益/额外风险），由 Agent 依方差诊断给出建议而非直接切换估计器 | 否（若不宣称数值复现） | §2-V1.8.2-JOINT-ARMA-GARCH-MLE |
 | 🟡 基础设施 | ARTIFACT-SCHEMA-REGISTRY | artifact 不声明 payload 符合哪个 schema 版本（`register_artifact` 只有 `artifact_id`/`artifact_type`/`step`）。v1.8.1 已按 DEC-ART-001 明确排除，**不得声称已校验** | 契约基建 | schema registry + 命名版本规则 + producer 声明 + validator + 兼容性判定 + 旧 artifact 迁移 + 消费者版本协商；表格/模型对象/图形元数据 payload 规则各异 | 否 | spec §5、DEC-ART-FUTURE-001 |
 | 🔵 待立项 | V1.8.3-CAPABILITY-EXT | Agent 提议扩展能力（依赖或自研）；**运行时禁止任意安装**。缺一层判据：无 oracle 时如何验证 | 能力扩展 | 分层判据：有 oracle→逐元素对照；无 oracle 但有可推导性质→性质/模拟回收检验；两者皆无→**只能停在 experimental，永不升 verified**。⛔ **被 `ARTIFACT-SCHEMA-REGISTRY` 阻塞晋升 verified**：只知道"它产出一个 table"不足以信任外部 Adapter 的产物 | 否 | roadmap §4 |
-| ✅ 已完成 | V1.8.5-TYPED-MEMORY | 分级 typed memory（`project_domain_fact`、`apply_mode`、`vocabulary_version`、`verifier`、`last_validated_at`）+ 模型族契约（`ModelFamilyContract`，workflow-executable 扩到 cs_did/sa_did/dcdh）。**原标 v1.8.4，2026-07-31 改标**——实际 v1.8.4 是 Agent Model Composition，版本号被复用 | Agent 记忆 / 工作流 | 本机实现、Settings 管理、Notebook registry/admission、独立 GLM/IV/2SLS/TWFE DID 与 memory default 浏览器证据、4398/8/1 full-suite 证据已完成；外部部署 signer/scanner、ML/量化和六层检索链不在本版 | 否 | `archive/specs/2026-07-31-v1.8.5-typed-memory-and-model-family-design.md` |
+| 已清 | V1.8.5-TYPED-MEMORY | 分级记忆 | — | — | 否 | [原始记录](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L247-L247) |
 | 🟠 本版遗留 | V1.8.4-OPEN | v1.8.4 仅剩 **2 条** open：`notebook_load_not_found`（legacy fixture 走加载/编译路径未复现原故障）、`chain_agent_proposal_upstream_error`（provider 上游故障未取得可归因复现）。2026-07-31 重开的 6 条已完成第二轮核验：5 条核实为 baseline `6607c2d` 已满足（带 commit:file:line 引用），`proposal_ready_budget_terminal_error` 原诊断不复现，记 not_applicable；**均不计为 v1.8.4 交付**。 | Agent/Notebook | 两条都不猜根因：legacy 需可确定性复现的 fixture，provider 需可观测的复现窗口 | 否 | `.agent/devlines/v1-8-4-reopened-incident-truth/events.jsonl` |
 | 🟠 本版遗留 | V1.8.4-TIMER-EVIDENCE | 规划计时器跨组件重挂的修复仍只有确定性测试证据，无真机复现（需在真实规划调用进行中触发重挂） | 验收证据 | 下次真机 Notebook 验收时顺手构造一次重挂；不要补写为已验收 | 否 | `docs/superpowers/archive/handoff/2026-07-30-v1.8.4-remediation-handoff.md` §未完成 |
 | 🟢 v1.8.7 在做 | V1.8.6-SVY-DESIGN | `sampling_weight` fail-closed，`strata`/`PSU` 只存在于错误信息里。复杂抽样调查数据（CGSS/CFPS/CHARLS/NHANES）得不到正确方差估计。**且现有错误信息建议用 `entity_col + covariance=clustered` 代替，这个建议本身是错的**（聚类稳健 SE 忽略分层带来的方差缩减、无设计自由度） | 统计正确性 | v1.8.7 A1：设计方差引擎（Taylor + 重复权重）+ 族按声明接入 | 是（对该类数据） | `archive/specs/2026-08-04-v1.8.7-survey-design-and-measurement-level-design.md` |
@@ -272,60 +335,19 @@ Codex 的 v1.8.9 spec 与 11 份计划为“部分采纳”，每份文件顶部
 | 🟠 复盘 | A-D5 | lineage 复查（**非债**，每版一次"抽象是否挣钱"复盘） | 复盘 | 用户拍板；与 roadmap 北极星一致（有意复杂度投资） | 否 | arch:D5 |
 | 🔵 AI | V7 | 超大数据集 Ask AI 策略:profile 摘要已防爆(不随行数涨),但宽表/用户想深入时不够（反馈批3） | 设计 | ①列分块/top-K 列(按缺失率·方差·与y相关)②抽样预览(head+分层随机,标"样本")③v1.7 工具式 drill-down:AI 按需向后端取单列直方图/分位数,上下文只装摘要 | 否 | — |
 | 🟢 主线 | V11 | 图内数据层（✅ v1.7 第一典型切片完成）:`data.column.cast`/`data.columns.cast` 已落(typed preview/confirm/immutable child/幂等/failpoint/浏览器验收);cleaning 策略/异常值规则等更多 data operation 未做 | 主线=v1.8+ | 沿 data.column.cast 模式扩 operation 面 | 否 | roadmap |
-| ~~🟢 方向~~ | ~~G1~~ | ~~图爆炸~~ **✅ v1.7.2**:batch `data.columns.cast`(N 列→1 record/1 child/1 recipe/1 diff)+ **投影层折叠**(`foldNodeClusters` 把 >3 个同源 data-cast 兄弟折成 "Data operations (N)" 卡,durable graph 一字不改) | — | — | — | — |
-| ~~🟢 方向~~ | ~~G2~~ | ~~AI 解读图表~~ **✅ v1.7.2**:figure→chart_type+数值源 context/`/figures/ai-context`/chat figure mode/图库按钮、报告图表 marker 和导出；多模态真·看图仍是 provider-gated 可选方向 | — | — | — | — |
-| ~~🟢 方向~~ | ~~G3~~ | ~~terminal 面板~~ **✅ 全闭(2026-07-16)**:输入框去重 + 沙箱 runner(8 条安全测试真验)+ **`code.execute` typed operation 全链路**(preview=沙箱真跑进一次性 temp 目录、项目零写入;execute 二次跑并**校验结果与 preview 逐字节一致**,不确定代码→拒写;同 key 幂等重放)+ registry(`risk_level=high`)+ orchestrator + routes(sandbox 缺失→503 fail-closed)+ UI section + 真机验收(四条边界对真实项目实测)+ **terminal 外观**(sandboxed stdout 进 AgentPanel;诚实:是跑完的捕获输出**不是实时流**,真流式要 SSE) | v1.7 | 已完成 | 否 | roadmap G3 |
-| ~~🟢 主线~~ | ~~优先级 6~~ | ~~NL Agent 生成同一份 typed proposal~~ **✅ 真机闭环(2026-07-16)**:只开 `data.columns.cast`(**`code.execute` 保持 NL 关闭**)。模型只出意图,后端绑 `artifact_id`+preview fingerprint;新增只读 `inspect_data_schema`。有单独真机 smoke 记录，但不作为本版 gate 或系统级 E2E 承诺。**真机抓到 4 个确定性测试盖不住的 bug**(contract 不可读 / `casts` 被声明成 string / oneOf 与父级 AND 导致顶层强制 model.rerun 形状 / confirm 端点算错 fingerprint 身份) | v1.7 | 已完成 | 否 | roadmap 优先级 6 |
-| ~~🟡 债~~ | ~~P6-1~~ | ~~失败只回 `invalid_tool_arguments`,不带校验详情~~ **✅ 已修(2026-07-16)**:`tools.py` 新增 `validation_details()`,`ToolResult.error_details` 进 tool payload(仅失败时出现,成功 payload 形状不变;`error` 码保持稳定)。**`oneOf` 用 `const` 判别式选分支,不用 `best_match`**——best_match 无判别式概念,曾把 model.rerun 的 `'node_hash' is a required property` 当成 cast 提议的建议:**给错建议比不给更糟**。plain schema 则保留全部顶层错误(一次说完,不要每轮只挤一条)。有界(5 条 / 240 字符,消息里嵌的是调用方自己的参数) | v1.7 | 已完成 | 否 | 本轮 |
+| 已清 | G1、G2、G3、优先级 6、P6-1 | 批量操作、图表、终端、提案和参数检查 | — | — | 否 | [原始记录](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L275-L279) |
 | 🟡 债 | P-CE1 | `code.execute` 一次 confirm 用户代码跑 **5 遍**(route freshness + lifecycle prepare/execute preview + apply 确定性 run)。正确但昂贵,每遍 30s wall clock。**减到 2 遍**=把已算 preview 带 execution key 缓存、confirm 复用——但那 4 遍分散在 failpoint 崩溃恢复里(恢复进程不能信任已死进程传入的 preview),减少=重写崩溃恢复契约,高风险须单独立项 | v1.7+ | 缓存 preview 结果 by execution key;prepare/execute/apply 复用而非重跑;崩溃恢复时才重算 | 否 | 本轮实测 |
-| ~~🟡 债~~ | ~~P-RISK1~~ | ~~`risk_level`(含 code.execute 的 `"high"`)曾是**纯装饰**~~ **✅ 已修(2026-07-17)**:高风险操作现在要求后端风险授权，授权绑定 proposal、fingerprint、active head、execution key，并一次性消费 | v1.7.1 | 已完成 | 否 | 独立 review；`tests/test_risk_policy.py` |
-| ~~🟡 债~~ | ~~P-SBX1~~ | ~~B1 新增的 `tests/test_code_execute_recovery.py` 需要与兄弟沙箱测试一致的无后端 skip 守卫~~ **✅ 已清(2026-07-17)**:已补 `pytestmark = pytest.mark.skipif(isolation_backend() is None, ...)`；生产路径继续 fail-closed | v1.7.1 | 已完成 | 否 | 独立 review 实测 |
+| 已清 | P-RISK1、P-SBX1 | 风险判断与沙箱测试 | — | — | 否 | [原始记录](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L281-L282) |
 | 🟡 债 | P-SBX2 | `isolation_backend()` 只探测二进制存在，不验证后端是否真的可执行；受限工作区会把 exec 拒绝误报为可用，导致沙箱测试红或诱发错误的静默 skip | v1.7+ | 增加仅供测试使用、模块级缓存的 `sandbox_selftest()`；无后端可合法 skip，后端存在但不可用必须以醒目原因失败/可见 | 否 | 独立 review 实测；不得把不可用后端静默 skip |
-| ~~🟡 债~~ | ~~N-COV~~ | ~~B2 翻转了 pin 路径的 fallback 测试后，默认路径“store 存在但 active provider 未配全仍回退环境”的行为需要单独钉住~~ **✅ 已清(2026-07-17)**:默认路径 fallback 已由 `test_default_path_falls_back_when_active_provider_is_unconfigured` 固定；pin 语义不变 | v1.7.1 | 已完成 | 否 | N-COV 独立验证 |
+| 已清 | N-COV | 回退测试 | — | — | 否 | [原始记录](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L284-L284) |
 | 🟢 更远 | M2 | 画布拖放建链 | v1.7+ | 独立版本，不与图内操作混排 | — | §4 |
 | 🟢 更远 | M3 | batch run (`y_list`) 图内化 | v1.7+ | 创世向导 v1 只做单 run | — | §4 |
 | 🟢 更远 | M4 | 后端项目注册表 / 项目级设置页 | v1.7+ | Launcher 最近项目仍走前端 localStorage | — | §4 |
 | 🟢 更远 | M5 | roadmap §3.5 的 W·C·A + Agent Harness | v1.7 | — | — | roadmap |
 | 🟢 穿插 | M6 | 统计方法线未建大类:**机器学习**(RF/XGBoost/CV 框架/SHAP)·**降维聚类**(PCA/K-means/层次)·**高级时序**(VAR/VECM/协整/GARCH)·**生存分析**(KM/Cox PH/log-rank)。⚠️ 统计方法 roadmap §12 版本表是 2026-05-13 旧草稿(写"V1.7=DID"但 DID v1.5.x 已全 ship),版本号作废勿照排 | 统计方法(独立穿插线,低风险不阻塞) | 沿用 DID 模式:自实现+R oracle 验证+golden;每类单独排版本,与主线穿插 | 否 | roadmap §13 |
 
-> **已清（v1.8.0，做完即删，git 历史留痕）**：🔴 **V1.8-DELIVERY-TRUTH**（ARMA–GARCH 交付层）
-> — 五条完成条件全部有真机证据（run `20260722_043812_924307_874cc62b`）：报告单一事实源 +
-> 新报告持久化为 `ai_report_<id>`；`tables.xlsx` **八表全非空**；Compare 人类摘要；
-> Agent 聚合审计三格式。**独立验收推翻了它原本"已完成"的自述**：非空不等于可用——
-> Rolling forecasts 只导出 18 列里的 2 列、Volatility candidates 一个候选都没有、
-> Diagnostics 只有 ADF（漏掉产生验收警告的那些检验），根因是 exporter 与其 fixture
-> 共用同一套猜错的列名。commit `ede19ff`。
-> 另清 🔵 **U-COMPARE-INLINE**（内联 Compare 打印两坨 ~900 字符 JSON）— `nodeDiff.ts`
-> 展平为叶子路径，commit `54a9879`；🔵 **U-AUDIT-HTML**（HTML 审计导出实为 markdown
-> 塞进 `<pre>`，因为只测了 JSON/Markdown 载荷没测渲染）— commit `93f437d`。
->
-> **已清（v1.6.11，做完即删，git 历史留痕）**：🔵 **U3**（covariance 默认值硬耦合）
-> — 后端 `COVARIANCE_UI` robust 标 `default:True` + `_COVARIANCE_DEFAULT` 单源驱动 param value;
-> 合约放行 `default:boolean`;前端 `covarianceDefault()` 读 flag（`[0]` 仅防御兜底）。commit `2a3eca5`。
-> 随 v1.6.11 切片 B 折入（图内对比必碰 capabilities 展示契约）。
->
-> **已清（v1.6.10，做完即删，git 历史留痕）**：🔴 **P1**（auto-mode draft 不可编辑）
-> — `_validate_params` 跳过未变的继承参数（②根因修复,`6739f56`+`f56…`）,store 3 TDD + 端点
-> 回归测试 + **真机 uvicorn smoke 复现**（covariance-only PATCH→200、model_type→bogus→422）;
-> **A-D1**（api.py 万能垃圾桶）— 2206→32 facade,五层拆分（Phase1-4）。
-> **v1.6.10.1**:**N1** — draft 执行编排下沉 `services/draft_service.py`,`drafts_routes` 819→485;
-> **所有拆分文件 <500,D1 彻底收口**。
->
-> **已清（v1.6.9）**：D3 CLI 补参数（`a914309`+`4d7759e`；架构债台账 v1.6.10 已同步标清）、
-> `POST /runs`·`/runs/batch` 校验对称
-> （`0c7a4c1`）、useCapabilities flake（`b95369f`）、429 flake 根因（`edd4f8d`）、dead RunHistory
-> （`23719ba`）、REV-3 classifyError（`9c7f74d`+`820eb82`+`fc4ef0c`）、rerun-child 长 run 窗口期
-> （`8ef74f0`+`06f36bb`+`23a3c2a`）、RUNS rail 及时刷新（`0eada74`）、WorkbenchRouteContainer 拆分
-> （`25bc798`+`06619f7`，987→859）、裸 `global.fetch=` 卫生（`fe65cad`）、`did_mode` 值核查（全对）。
+[已清的 v1.6.9 至 v1.8.0 项目、提交和验收记录](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L291-L328)
 
----
-
-> **已清（v1.6.12,做完即删,git 历史留痕）**：🔵 **V1**(A3 逐 artifact Explain,`3b826d9`)、
-> **V2**(A4 LLM 多供应商设置面板+Home 状态卡)、**V3**(typed `aiActivityLog`+底部 AI activity 面板,
-> v1.7 diff 留痕契约打底,`dbdb0f2`)、**V5**(零依赖 markdown 渲染器,AskAI+Report 共用)、
-> **V6**(per-node AskAI History)、**V8**(画布 Reset 键,`7d99d41`)、**V9**(折叠框,销案非 bug)、
-> **V10**(Workbench Home 视图,`/?home=1` 兼容别名)、**V4**(legacy `/graph` 挂住,v1.6.12 closeout 修复)。
-> 🟢 **M1**(图内对比/节点 AskAI/引用报告)已 SHIPPED v1.6.11;🟠 **A-D1**/🔵 **U3** 见上方各版已清块。
 
 ## 2. 本文件债务详情（按 ID）
 
@@ -384,14 +406,20 @@ DetailHeader 渲染 `{runId} · {nodeKey}`（森林下 nodeKey 是 64-hex hash�
 
 > 保留一版可查阅，下次收尾整份冻结进 `archive/` 时一并带走。
 
+- **v1.9.2 本地主线**（2027-01-01）[Y80–Y91](../evaluations/2027-01-01-v192-consistency.md)。27 个统计或交付问题共 104 次登记，另有 1 个流程问题 4 次登记。逐次保留失败与复查，关联 107 个测试函数的 555 个执行用例。前三次整批失败，第四次通过。只在本地提交，未发布。再发生时立即告知用户，另记本次失败、负责人、期限和修复依据，不能沿用上次通过记录。
+  - R-REVIEWED-INPUTS　另有一项流程问题，共 4 次登记。只留测试名、删参数，或留下请求成功却舍弃数值核对，验收可能漏判。新复核记录静态参数、检查的字段和比较条件。第 4 次复查已加入循环输入、对应断言、比较方法和具名常量。10 个会漏掉的改动已全部拦截。已测缺项、替换、改方向或字面容差、复用旧日志会被拦截。仍须核对运行时生成的参数、实际执行明细和独立参照。
+  - Y80 抽样与自动选模　R-DESIGN-LABELS、R-AUTO-COVARIANCE、R-INFERENCE-CHECK
+  - Y81、Y84、Y85、Y87 输入与样本　R-DECIMAL-IMPORT、R-DOMAIN-IDENTITY、R-SUMMARY-ORIGINS、R-EXACT-GROUPS、R-TREND-UNITS、R-PSU-PAIRS
+  - Y82、Y83、Y86、Y88 估计和比较　R-MNL-ORIGIN、R-MNL-INTERCEPT、R-RISK-ORIGIN、R-COX-FINITE、R-QUANTILE-LOSS、R-QUANTILE-INTERCEPT、R-JOINT-QUANTILES
+  - Y89–Y91 解读、尾概率与复现　R-BOUND-CLAIMS、R-P-UNDERFLOW、R-EXPORT-SCALE、R-SCRIPT-TAIL、R-SCRIPT-STRATA、R-SCRIPT-SETTINGS、R-SCRIPT-ZERO、R-SCRIPT-TERM、R-REPEATED-AXES、R-STEP-POLICY、R-WORKFLOW-RECEIPT
+- **v1.9.2 本地主线**（2026-12-31）[Y70–Y79](../evaluations/2026-12-31-v192-accuracy.md) 已处理 R-GARCH-TEXT、R-REPORT-RATIO、R-DCDH-GAPS、R-FALSE-P、R-EXPORT-FILTER-CODES 及同批发现的样本、风险集、精度、分解、区间、时间和文字归属问题。未发版。
+
+- **v1.9.2 本地主线**（2026-12-31）[Y67–Y69][B3] 已修正备用整数转换、缺失码和直接导出、事件跨度与间隔检查、串行调度时点。复核 Y64–Y66。[用户核查说明](../../releases/v1.9.2-release-notes.md)保留各版本影响范围，尚未发布。
+
 - **v1.9.2.1**（2026-12-22）已完成 R-CLUSTER-GENESIS 与 R-ADVICE-DEFAULT。首轮七项后端失败已修复并逐例通过，全部 23 项默认数值回归零漂移。
 
-- **v1.8.12 已完成并删除的项**（2026-10-07）：V1812-LOCAL-API-SECURITY（第 1 步，`c1ff9638`；Host 白名单 + 所有方法校验 Origin + 改状态拒 cross-site，GET 只读由枚举测试守住；会话令牌按用户决定未做，见 V1812-SESSION-TOKEN；证据 `evaluations/2026-10-07-v1.8.12-local-api-security.md`）；V1812-LOCAL-EVIDENCE-RETENTION（第 2 步：测试证据统一写 `local/test-evidence/<类别>/<运行>`，每类留最近 3 份，失败或 `WORKBENCH_KEEP_EVIDENCE=1` 的永不自动删；LMM 准入只在失败或显式要求时复制运行目录；`tests/evidence_retention.py`）。V1812-REPO-EVIDENCE-POLICY 与 V1812-PREPUSH-GUARD（第 3 步：证据存放规范写入 `docs/superpowers/README.md` 第 8 条；`scripts/repo_evidence_budget.py` 每版对比上一发布 tag：净增 ≤ 5 MiB、新增文件 ≤ 1000、单文件 ≤ 512 KiB、冻结评估目录不得新增；pre-push 护栏源文件 `scripts/git_hooks/pre-push` + 安装脚本 + 真实推送回归测试；`tests/eval_v1811/` 5 个既有失败已逐一核实为审查脚本过期，原位保留）V1812-OPENAPI-TYPES（第 4 步：133 个接口全部声明响应，128 个 JSON 中 127 个以真实响应严格校验；前端 API 函数返回手写服务端结构 66 → 0，由编译器级不变量测试守住；顺带修复 Frequencies 预览 422 等 10 处合同与实现不一致；证据 `evaluations/2026-10-08-v1.8.12-openapi-types.md`）。V1812-NODE-RERUN-FROM（2026-10-08：补齐 v1.6.3 规格的节点级重跑来源，冲突时失败关闭；顺带把 `run_inputs.rerun_from` 混用的三种形状分开，数据集桥接改为 `dataset_source`，修复重跑子运行脚本导出 422；`014c307d`、`d0a4abf3`，证据 `evaluations/2026-10-08-v1.8.12-rerun-provenance.md`）。V1812-NOTEBOOK-AUTHORIZE（2026-10-08 用户同意删除：客户端提交执行授权的 HTTP 入口不该存在，授权只由 `confirm-and-execute` 在服务端签发；服务方法保留，路由测试锁定入口不存在）。生成类型文件放行（用户 2026-10-08 批准，上限 1 MiB；放行清单失效条目会被报出）。V1812-CLI-FROM-CATALOG（第 5 步：`run` 由 `POST /runs` 字段表生成并经同一 `_submit_run` 提交，`postestimation <op>` 由步骤合同生成并经工作流引擎执行，另有 `export-script` / `export-targets` / `models`；顺带补 NB1 的 Stata / Python 原生导出；命令行 NB1 → Wald → 原生 Stata 包经 Stata 冷启动实跑通过；证据 `evaluations/2026-10-08-v1.8.12-cli-from-catalog.md`）。V1812-CONTRACT-LAYERING（第 6 步：族合同表与结果形状注册表移到 `contracts/model/`，`OperationValidationError` 移到 `contracts/common/errors.py`，JSONL 工具移到 `workbench/jsonl_store.py`；分层守卫 `tests/test_layering_guard.py` 静态扫描 13 个下层包与模块含函数内导入；顺带修复子进程测试导入的是共享虚拟环境指向的旧 worktree 代码；证据 `evaluations/2026-10-08-v1.8.12-contract-layering.md`）。V1812-FAMILY-LITERAL-DOWN 本版目标（第 7 步：165 → 119，余项见 §0.4 同名条目）。V1811-PUBLIC-TERM-QUOTE（第 8 步：`workbench/formula_terms.py` 统一项名引号与反转义，前后端 8 处手写解析改用它；修复 ANOVA 含引号列名拟合失败与外发脱敏漏认双引号形式（运行流水线会规范列名，属潜在缺陷）；证据 `evaluations/2026-10-08-v1.8.12-term-quote.md`）。
-- **v1.8.11 已完成并删除的项**（2026-10-07）：V1810-FAMILY-ORACLES、V1810-PANEL-DID-KERNEL、V1810-NEGBIN、V1810-LMM-ORACLE（另改 GLS 口径并开放 wald/lincom/nlcom）、V1810-AGENT-FIT-THEN-TEST、V1810-PROVIDER-MODEL-NAMES；§2-V1.8.2-JOINT-ARMA-GARCH-MLE（联合 MLE 对 Stata `arch`，VIX 复现；ω 与原 Stata 的差为 Stata 停止精度，见发布说明）。
-- **v1.8.10 已完成并删除的 §0.2 项**（2026-10-04）：V189-RESULT-ENVELOPE、V189-MODEL-ACCEPTANCE-KIT、V189-BY-GROUP、V189-HAC、V189-DATA-TAB-AGENT-SCOPE、V189-P7-TESTS-PORT、V189-MI-POOLING-E2E；V189-POSTEST-REGISTRY 已对 4 族完成，余下族保留在表中。
-- **v1.6.9 前置清债**：见 §1 表末「已清」块。
-- **v1.6.9 收尾卫生**：①6 个测试文件裸 `global.fetch=` 无恢复 → 统一 `vi.stubGlobal` + 只还原 fetch（`fe65cad`；注意 `vi.unstubAllGlobals()` 会连带清掉 setup 里一次性装的 ResizeObserver，故只还原 fetch）。②`did_mode` 值拼写核查 → UI 全对（DID `cohort/two_by_two/status`、CS `never/not_yet` 均正确），无需改；仅内部 `EstimatedEquationSection` 有个 `modelType.includes("twfe")` 的 OR 死分支（无 model_type 含 "twfe"，不给用户看、有家族测试钉着，不值得碰）。
-- **REV-3**（v1.5.0 滚入）已于 v1.6.9 清（`9c7f74d` + forest 路径去重 `820eb82` + Safari "Load failed" `fc4ef0c`）——更早版本滚入的债至此全部清空。
+[v1.6.9、v1.8.10 至 v1.8.12 已清记录及提交](../archive/followups/BACKLOG-2026-12-22-v1.9.2.1-snapshot.md#L389-L394)
+
 
 ---
 
@@ -437,3 +465,9 @@ DetailHeader 渲染 `{runId} · {nodeKey}`（森林下 nodeKey 是 64-hex hash�
   `branches` 这条路直接骗人。
 
   ⚠️ **不要把「链式 resume 通了」读成「resume 全通了」。** 发现于 v1.8.8 Task 5 审查。
+
+[B1]: ../evaluations/2026-12-25-v192-live-agent-results.md
+[B2]: ../evaluations/2026-12-28-v192-reading-and-estimates.md
+[B3]: ../evaluations/2026-12-31-v192-safeguards.md
+[B4]: ../evaluations/2026-12-26-v192-small-gaps.md
+[B5]: ../evaluations/2026-12-30-v192-integrity.md

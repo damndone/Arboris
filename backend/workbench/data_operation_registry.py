@@ -32,7 +32,7 @@ Validate = Callable[[Mapping[str, Any]], None]
 # execute(frame, spec) -- or execute(frame, spec, secondary) when the
 # declaration takes a second dataset (merge, append).
 Execute = Callable[..., "pd.DataFrame"]
-Describe = Callable[[Mapping[str, Any], "Labels"], str]
+Describe = Callable[[Mapping[str, Any], "Labels", bool], str]
 Labels = Mapping[str, str]
 
 
@@ -65,26 +65,39 @@ class DataOperationDeclaration:
     binding_fields: tuple[str, ...] = ()
     check_input: Callable[..., Any] | None = None
     impact: Callable[["pd.DataFrame", Mapping[str, Any], "pd.DataFrame | None"], dict[str, int]] | None = None
+    operation_version: str = "v1"
+    previous_versions: Mapping[str, Execute] = field(default_factory=dict)
+    records_column_types: bool = False
+    selects_input_rows: bool = False
+
+    def executor_for(self, version: str) -> Execute:
+        if version == self.operation_version:
+            return self.execute
+        if isinstance(version, str) and version in self.previous_versions:
+            return self.previous_versions[version]
+        raise ValueError(f"Unknown {self.operation} version {version!r}. Use {self.operation_version} for a new operation.")
 
     def parameters_of(self, spec: Mapping[str, Any]) -> dict[str, Any]:
         return {key: value for key, value in spec.items() if key not in self.binding_fields
                 and key not in {"source", "source_artifact_fingerprint", "data_input_fingerprint"}}
 
-    def run(self, frame: pd.DataFrame, spec: Mapping[str, Any], secondary: pd.DataFrame | None = None) -> pd.DataFrame:
+    def run(self, frame: pd.DataFrame, spec: Mapping[str, Any], secondary: pd.DataFrame | None = None, *,
+            version: str | None = None) -> pd.DataFrame:
         parameters = self.parameters_of(spec)
+        execute = self.execute if version is None else self.executor_for(version)
         if self.secondary_input:
-            return self.execute(frame, parameters, secondary)
-        return self.execute(frame, parameters)
+            return execute(frame, parameters, secondary)
+        return execute(frame, parameters)
 
-    def sentence(self, spec: Mapping[str, Any], labels: Labels | None = None) -> str:
+    def sentence(self, spec: Mapping[str, Any], labels: Labels | None = None, *, zh: bool = False) -> str:
         """One readable line for this spec; falls back to the summary."""
 
-        if self.describe is None:
-            return self.summary.split(". ")[0].rstrip(".")
-        try:
-            return self.describe(spec, labels or {})
-        except (KeyError, TypeError, ValueError, AttributeError):
-            return self.summary.split(". ")[0].rstrip(".")
+        if self.describe is not None:
+            try:
+                return self.describe(spec, labels or {}, zh)
+            except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+                pass
+        return f"请核对 {self.operation} 操作参数" if zh else self.summary.split(". ")[0].rstrip(".")
 
     @property
     def workflow_operation_id(self) -> str:

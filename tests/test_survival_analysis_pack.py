@@ -947,7 +947,9 @@ def test_log_rank_matches_fixed_input_r_survdiff_oracle() -> None:
 
 @pytest.mark.parametrize("seed", range(6))
 @pytest.mark.parametrize("delayed", [False, True])
-def test_risk_counts_match_a_scan_of_every_row(seed, delayed):
+@pytest.mark.parametrize("policy", [5, 6])
+def test_risk_counts_match_a_scan_of_every_row(seed, delayed, policy):
+    from workbench.contracts.model.result_versions import applying_fit_policy
     from workbench.engine.packs.v186_model_families.runtime import _at_risk_counts, _json_safe
 
     rng = np.random.default_rng(seed)
@@ -958,7 +960,10 @@ def test_risk_counts_match_a_scan_of_every_row(seed, delayed):
         entry = np.minimum(entry, duration - .1)
     points = np.unique(np.r_[duration, duration + .05])
     expected = [int(np.sum((duration >= t) & (entry <= t if delayed else True))) for t in points]
-    assert _at_risk_counts(points, duration, entry).tolist() == expected
+    if delayed and policy == 6:
+        expected = [int(np.sum((duration >= t) & (entry < t))) for t in points]
+    with applying_fit_policy({"fit_policy_version": policy}):
+        assert _at_risk_counts(points, duration, entry).tolist() == expected
     values = np.array([1.5, np.nan, np.inf, -2.0])
     assert _json_safe(values) == [1.5, None, None, -2.0]
     assert _json_safe(np.array([1, 2])) == [1, 2]

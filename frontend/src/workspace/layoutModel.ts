@@ -18,8 +18,8 @@ export interface ColumnSpec {
 
 /** Column widths by window width (design spec §8.6; ≥1440 is the 14" MBP). */
 export function columnSpec(windowWidth: number): ColumnSpec {
-  if (windowWidth >= 1440) return { map: 280, inspector: 360, agent: 380, rail: 52 };
-  return { map: 240, inspector: 320, agent: 340, rail: 52 };
+  if (windowWidth >= 1440) return { map: 280, inspector: 520, agent: 380, rail: 52 };
+  return { map: 240, inspector: 420, agent: 340, rail: 52 };
 }
 
 export function agentWidth(spec: ColumnSpec, agentOpen: boolean): number {
@@ -50,22 +50,19 @@ export function mapPresentation(state: RegionState): "graph" | "tree" | "none" {
   return state.mapHidden ? "none" : "tree";
 }
 
-// Momentum projection (UIScrollView's normal deceleration, per millisecond):
-// where a released drag would come to rest if it kept decelerating.
-export const DECELERATION = 0.998;
+export const MIN_INSPECTOR_WIDTH = 320;
+const RESULTS_SNAP = 72;
 
-export function projectedPosition(position: number, velocityPxPerMs: number): number {
-  return position + (velocityPxPerMs * DECELERATION) / (1 - DECELERATION);
+/** Where a released divider leaves the page: close to the map column means results first,
+ *  anywhere else is lineage first at exactly that width. */
+export function releaseDivider(mapWidth: number, resultsMap: number, widestMap: number): Layout {
+  return mapWidth <= Math.min(resultsMap + RESULTS_SNAP, (resultsMap + widestMap) / 2) ? "results" : "lineage";
 }
 
-/** The layout whose detent is nearest to where the released divider would land. */
-export function releaseLayout(
-  mapWidth: number,
-  velocityPxPerMs: number,
-  detents: Record<Layout, number>,
-): Layout {
-  const landing = projectedPosition(mapWidth, velocityPxPerMs);
-  return Math.abs(landing - detents.results) <= Math.abs(landing - detents.lineage) ? "results" : "lineage";
+/** The step panel in lineage first: the user's width or the default, leaving the map wider than its column. */
+export function inspectorWidthFor(chosen: number | null, spec: ColumnSpec, besideAgent: number): number {
+  const wanted = chosen ?? Math.min(spec.inspector, Math.round(besideAgent * 0.55));
+  return Math.max(MIN_INSPECTOR_WIDTH, Math.min(wanted, besideAgent - spec.map - RESULTS_SNAP - 1));
 }
 
 /** Data, Tables, Report and Plans need width: in lineage first they borrow the wide stage. */
@@ -144,6 +141,26 @@ export function readAgentWidth(): number {
     return Number.isFinite(stored) && stored >= MIN_AGENT_WIDTH && stored <= 960 ? stored : DEFAULT_AGENT_WIDTH;
   } catch {
     return DEFAULT_AGENT_WIDTH;
+  }
+}
+
+const INSPECTOR_WIDTH_KEY = "workbench:inspector-width";
+
+/** The step panel's width in lineage first, once the user has set one. */
+export function readInspectorWidth(): number | null {
+  try {
+    const stored = Number(localStorage.getItem(INSPECTOR_WIDTH_KEY));
+    return Number.isFinite(stored) && stored >= MIN_INSPECTOR_WIDTH ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeInspectorWidth(width: number): void {
+  try {
+    localStorage.setItem(INSPECTOR_WIDTH_KEY, String(Math.round(width)));
+  } catch {
+    return;
   }
 }
 

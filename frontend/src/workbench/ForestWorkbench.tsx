@@ -6,17 +6,19 @@ import { LegacyGraphWorkbench } from "./WorkbenchRouteContainer";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { ErrorBanner, Loading } from "../lineage/statusViews";
-import { WorkbenchStateProvider } from "./WorkbenchStateProvider";
+import { WorkbenchStateProvider, type DocumentPanelMemory } from "./WorkbenchStateProvider";
 import { CompareProvider } from "../lineage/compare/CompareContext";
 import { LineageBridge } from "./LineageBridge";
 import { WorkspaceProjectStart } from "../workspace/WorkspaceProjectStart";
 import { ProjectRootProvider } from "./ProjectRootContext";
+import { failureReason, isBlockingIssue } from "../workspace/runOverview";
 import { RailRefreshContext } from "./RailRefreshContext";
 import { useForestData } from "../lineage/hooks/useForestData";
 import { forestToGraphViewModel } from "./forestModel";
 import { ForestContext } from "./ForestContext";
 import { RerunProvider, type RerunArgs, type RerunReceipt } from "../lineage/detail/RerunContext";
 import { LlmProviderManager } from "./lazyViews";
+import type { OpenSettings, SettingsSection } from "../settings/settingsSection";
 import { draftReducer, emptyRegistry } from "../lineage/drafts/draftRegistry";
 import { mergeDraftsIntoModel } from "../lineage/drafts/mergeDraftsIntoModel";
 import { DraftActionsProvider } from "../lineage/drafts/DraftActionsContext";
@@ -24,7 +26,7 @@ import { GenesisWizard } from "../lineage/drafts/GenesisWizard";
 import { NewAnalysisDialog } from "../lineage/drafts/NewAnalysisDialog";
 import { useDraftHandlers } from "./useDraftHandlers";
 import { runOverviewUrl } from "./projectSlug";
-import { getRunGraphHeadSet, fetchRunDetail, executePipelineDraft, deletePipelineDraft, waitForRunTerminal, type RerunResponseV1, type DraftExecutionResult } from "../api";
+import { getRunGraphHeadSet, fetchRunDetail, isRunTerminal, executePipelineDraft, deletePipelineDraft, waitForRunTerminal, type RerunResponseV1, type DraftExecutionResult } from "../api";
 import { completeNotebookOptionExecution } from "../notebook/notebookApi";
 import { usePendingRun, type PendingRun } from "./usePendingRun";
 import { ReportWorkspaceProvider } from "../report/ReportWorkspaceContext";
@@ -45,10 +47,13 @@ export function ForestWorkbench({
     useState<PendingFocusTarget | null>(null);
   const [legacyFocusProbe, setLegacyFocusProbe] =
     useState<LegacyFocusProbe | null>(null);
+  const [finishedFocusRuns, setFinishedFocusRuns] = useState(0);
   const [focusIndexPollAttempts, setFocusIndexPollAttempts] = useState(0);
   const [genesisWizardOpen, setGenesisWizardOpen] = useState(openGenesis);
+  const [genesisFailure, setGenesisFailure] = useState<string | null>(null);
   const genesisHandoffConsumed = useRef(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<SettingsSection | "index" | null>(null);
+  const openSettings: OpenSettings = (section) => setSettings(section ?? "index");
   const previousSettingsRequest = useRef(settingsRequestVersion);
   const [pendingGenesisRun, setPendingGenesisRun] =
     useState<PendingRun | null>(null);
@@ -71,6 +76,7 @@ export function ForestWorkbench({
     setDraftBusy(submitting);
   };
   const [railRefreshToken, setRailRefreshToken] = useState(0);
+  const documentPanelMemory = useRef<DocumentPanelMemory | null>(null);
   useEffect(() => {
     setPendingRerunRun(current => current?.confirmTerminal ? null : current);
     setRerunReceipt(null);
@@ -83,12 +89,12 @@ export function ForestWorkbench({
   useEffect(() => {
     if (previousSettingsRequest.current === settingsRequestVersion) return;
     previousSettingsRequest.current = settingsRequestVersion;
-    setSettingsOpen(true);
+    setSettings("index");
   }, [settingsRequestVersion]);
 
   useEffect(() => {
     if (searchParams.get("memory_settings") !== "1") return;
-    setSettingsOpen(true);
+    setSettings("memory");
     const next = new URLSearchParams(searchParams);
     next.delete("memory_settings");
     setSearchParams(next, { replace: true });
@@ -151,6 +157,7 @@ export function ForestWorkbench({
   }, [genesisWizardOpen, openGenesis, searchParams]);
 
   const openGenesisWizard = useCallback(() => {
+    setGenesisFailure(null);
     setGenesisWizardOpen(true);
   }, []);
 
@@ -176,6 +183,7 @@ export function ForestWorkbench({
       return undefined;
     }
     let cancelled = false;
+    const waiting = new AbortController();
     setLegacyFocusProbe({ key: legacyFocusProbeKey, loading: true, kind: "not_indexed" });
     Promise.allSettled([
       getRunGraphHeadSet(projectRoot, focusRunId),
@@ -193,7 +201,15 @@ export function ForestWorkbench({
                     (headSetResult.value.legacy === true || !Array.isArray(headSetResult.value.heads))
                 ? "legacy"
                 : "not_indexed",
+          reason: detailResult.status === "fulfilled" ? failureReason(detailResult.value.errors)?.full : undefined,
         });
+        const status = detailResult.status === "fulfilled" ? detailResult.value.status : undefined;
+        if (!status || isRunTerminal(status)) return;
+        void waitForRunTerminal(projectRoot, focusRunId, { signal: waiting.signal }).then(() => {
+          if (cancelled) return;
+          setFinishedFocusRuns((count) => count + 1);
+          void refetch();
+        }, () => undefined);
       })
       .catch(() => {
         if (cancelled) return;
@@ -205,8 +221,9 @@ export function ForestWorkbench({
       });
     return () => {
       cancelled = true;
+      waiting.abort();
     };
-  }, [focusRunId, legacyFocusProbeKey, projectRoot]);
+  }, [finishedFocusRuns, focusRunId, legacyFocusProbeKey, projectRoot, refetch]);
 
   const visibleDraftIds = useMemo<ReadonlySet<string> | undefined>(() => {
     const values = [searchParams.get("active"), searchParams.get("focus"), searchParams.get("tabs")]
@@ -286,8 +303,9 @@ export function ForestWorkbench({
       closeGenesisWizard();
       setRailRefreshToken((t) => t + 1);
     },
-    onFailed: (draftId) => {
+    onFailed: (draftId, detail) => {
       dispatchDraft({ type: "failed", draftId });
+      setGenesisFailure(failureReason(detail.errors)?.full ?? "The run stopped before a model was estimated.");
     },
     setPending: setPendingGenesisRun,
   });
@@ -322,7 +340,7 @@ export function ForestWorkbench({
     },
     onStatus: detail => {
       if (!pendingRerunRun?.confirmTerminal) return;
-      const issue = detail.errors?.issues?.find(item => item.severity === "BLOCKER")
+      const issue = detail.errors?.issues?.find(isBlockingIssue)
         ?? detail.errors?.issues?.[0];
       setRerunReceipt(current => current?.runId === pendingRerunRun.runId ? {
         ...current, status: detail.status === "completed" ? "indexing" : detail.status!,
@@ -341,8 +359,14 @@ export function ForestWorkbench({
     setPending: setPendingRerunRun,
   });
 
-  if (settingsOpen) {
-    return <LlmProviderManager projectRoot={projectRoot} onBack={() => setSettingsOpen(false)} />;
+  if (settings) {
+    return (
+      <LlmProviderManager
+        projectRoot={projectRoot}
+        openAt={settings === "index" ? undefined : settings}
+        onBack={() => setSettings(null)}
+      />
+    );
   }
   if (error !== null && forest === null) {
     return (
@@ -362,7 +386,7 @@ export function ForestWorkbench({
       return <Loading />;
     }
     if (legacyFocusProbe.kind === "blocked" && focusRunId) {
-      return <BlockedRunNotice projectRoot={projectRoot} runId={focusRunId} />;
+      return <BlockedRunNotice projectRoot={projectRoot} runId={focusRunId} reason={legacyFocusProbe.reason} />;
     }
   }
   if (forest.legacy && focusRunId) {
@@ -370,7 +394,7 @@ export function ForestWorkbench({
       <LegacyGraphWorkbench
         projectRoot={projectRoot}
         runId={focusRunId}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={openSettings}
       />
     );
   }
@@ -380,7 +404,7 @@ export function ForestWorkbench({
         <LegacyGraphWorkbench
           projectRoot={projectRoot}
           runId={focusRunId}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={openSettings}
         />
       );
     }
@@ -499,8 +523,22 @@ export function ForestWorkbench({
         projectRoot={projectRoot}
         onDraftUpdated={draftHandlers.onGenesisDraftUpdated}
         onDraftValidated={draftHandlers.onGenesisDraftValidated}
-        onDraftExecuting={draftHandlers.onGenesisDraftExecuting}
+        onDraftExecuting={draftId => {
+          setGenesisFailure(null);
+          draftHandlers.onGenesisDraftExecuting(draftId);
+        }}
+        runFailure={genesisFailure}
         onDraftFailed={draftHandlers.onGenesisDraftFailed}
+        onDataReady={runId => {
+          setActiveRunId(runId);
+          setGenesisWizardOpen(false);
+          const next = new URLSearchParams(searchParams);
+          next.delete("genesis");
+          next.delete("open_genesis");
+          next.set("view", "data");
+          setSearchParams(next, { replace: true });
+          void refetch();
+        }}
         onDraftExecuted={handleGenesisDraftExecuted}
       />
     </NewAnalysisDialog>
@@ -525,7 +563,7 @@ export function ForestWorkbench({
       legacyFamilyCount={forest.familyCount}
       legacyRunCount={forest.familyRunCount}
       onOpenWizard={openGenesisWizard}
-      onOpenSettings={() => setSettingsOpen(true)}
+      onOpenSettings={openSettings}
       notebookActiveRunId={notebookActiveRunId}
       onMaterializedDraft={(response) => {
         draftHandlers.onForkDraft(response);
@@ -543,7 +581,7 @@ export function ForestWorkbench({
           onRunDeleted: handleRunDeleted,
         }}
       >
-        <WorkbenchStateProvider runId={shellRunId} validNodeKeys={validNodeKeys}>
+        <WorkbenchStateProvider runId={shellRunId} validNodeKeys={validNodeKeys} documentPanelMemory={documentPanelMemory}>
           <DraftActionsProvider
             value={{
               registry,
@@ -574,7 +612,7 @@ export function ForestWorkbench({
                         );
                         void refetch();
                       }}
-                      onOpenSettings={() => setSettingsOpen(true)}
+                      onOpenSettings={openSettings}
                     />
                   </ReportWorkspaceProvider>
               </CompareProvider>
@@ -600,25 +638,32 @@ export function ForestWorkbench({
 function BlockedRunNotice({
   projectRoot,
   runId,
+  reason,
 }: {
   projectRoot: string;
   runId: string;
+  reason?: string;
 }) {
   return (
     <div
       data-testid="blocked-run-notice"
       style={{
         display: "grid",
+        gridTemplateColumns: "minmax(0, 1fr)",
         placeItems: "center",
         height: "100%",
         minHeight: 0,
-        padding: 32,
+        overflow: "auto",
+        padding: "clamp(12px, 4vw, 32px)",
         background: "var(--bg-canvas)",
       }}
     >
       <section
         style={{
           maxWidth: 560,
+          width: "100%",
+          minWidth: 0,
+          overflowWrap: "anywhere",
           padding: 24,
           border: "1px solid var(--status-fails-fg)",
           borderRadius: 12,
@@ -629,8 +674,8 @@ function BlockedRunNotice({
         <p style={{ margin: "0 0 10px", color: "var(--label-secondary)" }}>
           This analysis was blocked before lineage was recorded.
         </p>
-        <p style={{ margin: 0, color: "var(--label-secondary)", fontSize: 13 }}>
-          Fix the input guardrail issue and start a new analysis; this run has no graph nodes to inspect.
+        <p role="status" style={{ margin: 0, color: "var(--label)", fontSize: 14 }}>
+          {reason ?? "Check the inputs and start a new analysis. No analysis steps were recorded."}
         </p>
         <p className="mono" style={{ margin: "14px 0 0", fontSize: 12, color: "var(--label-tertiary)" }}>
           {projectRoot} · {runId}

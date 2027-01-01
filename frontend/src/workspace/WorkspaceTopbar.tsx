@@ -16,7 +16,7 @@ export const WORKSPACE_VIEWS: ReadonlyArray<{ id: ViewMode; label: string }> = [
   { id: "graph", label: "Analysis" },
   { id: "table", label: "Tables" },
   { id: "report", label: "Report" },
-  { id: "plans", label: "Compare" },
+  { id: "plans", label: "Plans" },
 ];
 
 export interface WorkspaceTopbarProps {
@@ -59,7 +59,7 @@ export function WorkspaceTopbar({
       <div className="ws-topbar__start">
         <span className="ws-topbar__brand ws-topbar__brand--static">
           <BrandIcon />
-          <span className="ws-topbar__brand-name">Arboris</span>
+          <span className="ws-topbar__wordmark ws-topbar__brand-name">Arboris</span>
         </span>
         <span className="ws-topbar__rule" aria-hidden="true" />
         <ProjectSwitcher projectRoot={projectRoot} />
@@ -141,7 +141,7 @@ export function WorkspaceTopbar({
         {actions}
         {/* The user asked to keep the light / Auto / dark switch in the bar (review 2). */}
         <ThemeToggle />
-        <button type="button" className="ws-icon-button" aria-label="Settings" title="Settings" onClick={onOpenSettings}>
+        <button type="button" className="ws-icon-button" aria-label="Settings" title="Settings" onClick={() => onOpenSettings()}>
           <SettingsIcon />
         </button>
       </div>

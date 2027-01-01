@@ -24,7 +24,6 @@ function ProjectExtensions({projectRoot}:{projectRoot:string}) {
     finally {if(live.current)setBusy(false);}
   }
   return <section className="ai-panel" aria-label="Agent extensions">
-    <h2>Tools and hooks</h2>
     <p>Admit only a source you trust. Queries use a fixed HTTPS endpoint and return untrusted JSON; every query still needs your approval and separate sharing permission. Hooks can record or block operations, never grant permission or run code.</p>
     {error && <p role="alert">{error}</p>}
     {!catalog ? <p>Loading extensions…</p> : <>

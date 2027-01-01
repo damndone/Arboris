@@ -194,7 +194,9 @@ def _fit_from_context(ctx: Any, env: Any) -> tuple[str, dict[str, Any], None]:
     ctx.artifacts["_primary_model_input_ids"] = raw_inputs
 
     env.progress("arma_garch", "Auditing immutable time-series input.")
-    prepared = prepare_arma_garch_input(source, contract)
+    missing = ctx.artifacts.get("_user_missing_applied") or {}
+    count = missing.get("columns", {}).get(contract.value_column, {}).get("converted", 0)
+    prepared = prepare_arma_garch_input(source, contract, declared_count=count)
     transformed = prepared.transformed_view
     split = freeze_train_validation_split(transformed, contract)
     env.checkpoint("ARMA-GARCH split frozen")

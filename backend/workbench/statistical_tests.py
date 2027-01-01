@@ -49,7 +49,7 @@ from .statistical_test_pairs import (
 )
 from .statistical_test_proportions import check_groups, check_roles, proportion_columns, two_proportions
 from .statistical_test_causal_direction import (CAUSAL_DIRECTION_PARAMETERS, CAUSAL_DIRECTION_SUMMARY,
-                                                MIN_COLUMNS, MIN_DISTINCT, MIN_ROWS, DiscreteInputs,
+                                                METHOD_VERSIONS, MIN_COLUMNS, MIN_DISTINCT, MIN_ROWS, DiscreteInputs,
                                                 causal_directions, check_frame, left_out_candidates)
 from . import statistical_test_discrete_causal_graph as discrete_causal_graph
 from .statistical_test_evidence import (
@@ -77,22 +77,33 @@ class TestFamilyContract:
     artifact_filename: str
     summary: str
     parameters: Mapping[str, TestParameter] = field(default_factory=lambda: dict(DEFAULT_TEST_PARAMETERS))
-    # False for a family that needs declared roles (which column is the group, which value an event):
-    # the automatic matrix cannot infer them, so it runs only when named.
-    automatic: bool = True
     # The family's own data checks, run on the source frame before the person approves a plan;
     # None for a family whose checks only the run itself can make.
     preflight: Callable[[pd.DataFrame, dict[str, Any]], str | dict | None] | None = None
     effect_from_source: Callable[[pd.DataFrame, list[str]], dict[str, Any]] | None = None
     source_check: Callable[[pd.DataFrame, Mapping[str, Any]], str | None] | None = None
     input_limits: Mapping[str, int] = field(default_factory=dict)
+    explicit_runner: Callable[[pd.DataFrame, list[str], dict[str, Any]], list[dict[str, Any]]] | None = None
+
+    # False for a family that needs declared roles (which column is the group, which value an event):
+    # the automatic matrix cannot infer them, so it runs only when named.
+    @property
+    def automatic(self) -> bool:
+        return self.runner_for({}) is None
+
+    def runner_for(self, options: Mapping[str, Any]):
+        if self.explicit_runner is None:
+            return None
+        triggers = {key for key, parameter in self.parameters.items() if parameter.named_only}
+        return self.explicit_runner if not triggers or not triggers.isdisjoint(options) else None
 
     @property
     def request(self) -> StatisticalTestRequest:
         return StatisticalTestRequest(self.parameters)
 
 
-def _direction_refusal(frame, columns, focus, error, categorical, binary):
+def _direction_refusal(frame, columns, focus, error):
+    _, categorical, binary, _ = _statistical_columns(frame, columns)
     try:
         discrete_causal_graph.check_columns(frame, columns, focus)
         graph = True
@@ -102,18 +113,48 @@ def _direction_refusal(frame, columns, focus, error, categorical, binary):
 
 
 def _direction_preflight(frame, options):
-    def diagnosis(error):
-        columns = list(frame.columns)
-        _, categorical, binary, _ = _statistical_columns(frame, columns)
-        return _direction_refusal(frame, columns, options.get("focus"), error, categorical, binary)
+    return check_frame(frame, options, on_refusal=lambda error: _direction_refusal(
+        frame, list(frame.columns), options.get("focus"), error))
 
-    return check_frame(frame, options, on_refusal=diagnosis)
+
+def _run_direction(frame, columns, options):
+    try:
+        return causal_directions(frame, columns, options, method_version=METHOD_VERSIONS[-1])
+    except DiscreteInputs as error:
+        return [_direction_refusal(frame, columns, options.get("focus"), error)]
+
+
+def _run_proportions(frame, columns, options):
+    check_roles(options)
+    declared = proportion_columns(options)
+    if sorted(declared) != sorted(columns):
+        raise StatisticalTestContractError(
+            "named proportions analysis_columns must be exactly the role columns "
+            f"({', '.join(declared) or 'none declared'}); got {', '.join(columns)}"
+        )
+    return [two_proportions(frame, options)]
 
 
 def _welch_outcome(columns, group):
     if len(columns) != 2 or group not in columns or columns[0] == columns[1]:
         raise StatisticalTestContractError("Select one declared group_column and one numeric outcome.")
     return next(name for name in columns if name != group)
+
+
+def _bound_welch(frame, columns, options):
+    from .data_v2 import bounded_distinct_count
+
+    group = options["group_column"]
+    outcome = _welch_outcome(columns, group)
+    _require_two_groups(bounded_distinct_count(_welch_groups(frame, outcome, group)))
+    prepared = _PreparedGroups(frame, outcome, group)
+    if len(prepared.labels) != 2 or str(prepared.labels[0]) == str(prepared.labels[1]):
+        raise StatisticalTestContractError("Select two distinct group labels among complete observations.")
+    row = _welch_t_test(frame, outcome, group, prepared=prepared)
+    if row is None:
+        raise StatisticalTestContractError("Welch's test needs two or more complete observations in each group.")
+    row["group_sizes"] = [len(prepared.sample(i)) for i in (0, 1)]
+    return [row]
 
 
 def _preflight_welch(frame, spec):
@@ -152,6 +193,7 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
             "string", {"type": "string", "minLength": 1}, column_role="column", named_only=True,
         )},
         source_check=_preflight_welch,
+        explicit_runner=_bound_welch,
     ),
     "anova": TestFamilyContract(
         "anova.json",
@@ -183,14 +225,14 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         "risk ratio and odds ratio with log-scale intervals. Takes one binary outcome per row, or counted rows "
         "(events with trials or non-events).",
         PROPORTION_PARAMETERS,
-        automatic=False,
+        explicit_runner=_run_proportions,
         preflight=check_groups,
     ),
     "causal_direction": TestFamilyContract(
         "causal_direction.json",
         CAUSAL_DIRECTION_SUMMARY,
         CAUSAL_DIRECTION_PARAMETERS,
-        automatic=False,
+        explicit_runner=_run_direction,
         preflight=_direction_preflight,
         effect_from_source=left_out_candidates,
         input_limits=dict(min_complete_rows=MIN_ROWS, min_columns=MIN_COLUMNS, min_distinct=MIN_DISTINCT),
@@ -199,7 +241,7 @@ TEST_FAMILIES: dict[str, TestFamilyContract] = {
         "discrete_causal_graph.json",
         discrete_causal_graph.DISCRETE_CAUSAL_GRAPH_SUMMARY,
         discrete_causal_graph.DISCRETE_CAUSAL_GRAPH_PARAMETERS,
-        automatic=False,
+        explicit_runner=discrete_causal_graph.discrete_causal_graphs,
         preflight=discrete_causal_graph.check_frame,
         effect_from_source=discrete_causal_graph.left_out_candidates,
         input_limits=dict(min_complete_rows=discrete_causal_graph.MIN_ROWS,
@@ -586,21 +628,6 @@ def check_welch_columns(frame, outcome, group):
         raise StatisticalTestContractError("Welch's test needs two or more complete observations in each group.")
 
 
-def _bound_welch(frame, columns, group):
-    from .data_v2 import bounded_distinct_count
-
-    outcome = _welch_outcome(columns, group)
-    _require_two_groups(bounded_distinct_count(_welch_groups(frame, outcome, group)))
-    prepared = _PreparedGroups(frame, outcome, group)
-    if len(prepared.labels) != 2 or str(prepared.labels[0]) == str(prepared.labels[1]):
-        raise StatisticalTestContractError("Select two distinct group labels among complete observations.")
-    row = _welch_t_test(frame, outcome, group, prepared=prepared)
-    if row is None:
-        raise StatisticalTestContractError("Welch's test needs two or more complete observations in each group.")
-    row["group_sizes"] = [len(prepared.sample(i)) for i in (0, 1)]
-    return row
-
-
 def run_named_statistical_test(
     frame: pd.DataFrame,
     *,
@@ -645,14 +672,15 @@ def run_named_statistical_test(
             "use a family published by TEST_FAMILIES"
         )
     columns = _named_analysis_columns(frame, analysis_columns)
-    bound_welch = family == "t_tests" and "group_column" in family_options
-    if not bound_welch:
+    contract = TEST_FAMILIES[family]
+    runner = contract.runner_for(family_options)
+    if runner is None:
         numeric, categorical, binary, multi = _statistical_columns(frame, columns)
         classified = set(numeric).union(categorical)
         unclassified = [column for column in columns if column not in classified]
         # A family run by declared roles checks its own columns (a one-valued group column says so there);
         # the dtype classification would call it an "unsupported semantic type" (QRData 070, 3724e8b2 round).
-        if unclassified and TEST_FAMILIES[family].automatic:
+        if unclassified:
             raise StatisticalTestContractError(
                 f"named {family} analysis columns have unsupported semantic type(s): "
                 + ", ".join(unclassified)
@@ -668,10 +696,10 @@ def run_named_statistical_test(
             f"Benjamini-Hochberg only across p-values returned by named:{family}."
         ),
     }
-    if bound_welch:
+    if runner is not None:
         if reference_means or paired_columns:
             raise StatisticalTestContractError("Use test.evidence for reference means or paired measurements.")
-        payload["results"].append(_bound_welch(frame, columns, family_options["group_column"]))
+        payload["results"].extend(runner(frame, columns, family_options))
     elif family in {"correlations", "rank_correlations"}:
         if len(numeric) < 2 or any(column not in numeric for column in columns):
             raise StatisticalTestContractError(
@@ -725,23 +753,6 @@ def run_named_statistical_test(
                    else _fisher_exact(table, left, right))
             if row is not None:
                 payload["results"].append(row)
-    elif family == "proportions":
-        check_roles(family_options)
-        declared = proportion_columns(family_options)
-        if sorted(declared) != sorted(columns):
-            raise StatisticalTestContractError(
-                "named proportions analysis_columns must be exactly the role columns "
-                f"({', '.join(declared) or 'none declared'}); got {', '.join(columns)}"
-            )
-        payload["results"].append(two_proportions(frame, family_options))
-    elif family == "causal_direction":
-        try:
-            payload["results"].extend(causal_directions(frame, columns, family_options))
-        except DiscreteInputs as exc:
-            payload["results"].append(_direction_refusal(
-                frame, columns, family_options.get("focus"), exc, categorical, binary))
-    elif family == "discrete_causal_graph":
-        payload["results"].extend(discrete_causal_graph.discrete_causal_graphs(frame, columns, family_options))
     elif family == "evidence":
         if not numeric and not reference_means and not paired_columns:
             raise StatisticalTestContractError(
@@ -775,7 +786,7 @@ def run_named_statistical_test(
             f"Benjamini-Hochberg only across p-values returned by named:{family}."
         )
 
-    source_effect = TEST_FAMILIES[family].effect_from_source
+    source_effect = contract.effect_from_source
     if source_effect is not None and any(isinstance(row.get("effect"), dict) for row in payload["results"]):
         stated = source_effect(frame if source_frame is None else source_frame, columns)
         for row in payload["results"]:

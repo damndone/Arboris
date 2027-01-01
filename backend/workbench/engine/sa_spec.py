@@ -53,3 +53,25 @@ def validate_sa_input(*, cohort, times):
             "control_group='not_yet' (Callaway-Sant'Anna handles not-yet-treated controls)."
         )
     return True
+
+
+def sa_sample(frame, entity, time, cohort, method_version):
+    """Use the observed window to determine eligibility before fitting or forming cohort shares."""
+    if type(method_version) is not int or method_version not in (1, 2):
+        raise SASpecError("SA_UNKNOWN_METHOD_VERSION: unsupported Sun-Abraham method version.")
+    if method_version == 1:
+        return frame, 0
+    periods = frame[time].to_numpy(dtype=float)
+    if not periods.size:
+        raise SASpecError("SA_TOO_FEW_PERIODS: empty panel.")
+    dates = frame[cohort].to_numpy(dtype=float)
+    always = np.isfinite(dates) & (dates <= periods.min())
+    has_always = always.any()
+    excluded = int(frame.loc[always, entity].nunique()) if has_always else 0
+    if always.all():
+        raise SASpecError("SA_NO_TREATED_COHORT: no unit starts treatment within the observed window.")
+    selected = frame.loc[~always] if excluded else frame
+    late = (dates[~always] if has_always else dates) > periods.max()
+    if late.any():
+        selected = selected.assign(**{cohort: selected[cohort].mask(late)})
+    return selected, excluded

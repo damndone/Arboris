@@ -44,7 +44,12 @@ RESULT = _tool({"p_value": 0.098491234, "mean_men": 5.1234, "mean_women": 4.0221
     ],
 )
 def test_correctly_copied_or_rounded_numbers_pass(reply: str) -> None:
-    assert grounding.check(reply, [RESULT]) == ()
+    comparisons = {"p 值远低于 0.05", "p is well below 0.05", "p is less than 0.01"}
+    if reply in comparisons:
+        assert any(f.status == "CONTRADICTED" for f in grounding.check(reply, [RESULT]))
+        assert grounding.check(reply, [_tool({"p_value": 0.0008})]) == ()
+    else:
+        assert grounding.check(reply, [RESULT]) == ()
 
 
 @pytest.mark.parametrize(
@@ -64,6 +69,31 @@ def test_wrong_rounding_arithmetic_and_invention_are_found(reply: str, bad: str)
 def test_a_thin_space_in_a_large_number_is_a_thousands_separator() -> None:
     evidence = [{"role": "tool", "name": "get_model", "content": '{"nobs": 1500}'}]
     assert grounding.check("Sample: 1\u202f500 observations.", evidence) == ()
+
+
+DESIGN = _tool({"nobs": 60, "k_params": 4, "group_rows": 12, "checks": [
+    {"check_id": "design.rows_per_parameter", "summary": "15.0 rows per parameter."}]})
+
+
+@pytest.mark.parametrize("reply", [
+    "每个参数约 15 个观测", "平均每个待估参数有15个观测值", "about 15 observations per parameter", "15 rows per estimated parameter",
+    "样本量 60，每个参数约 15 个观测",
+])
+def test_a_reported_ratio_of_rows_to_parameters_is_not_a_sample_size(reply: str) -> None:
+    assert grounding.check(reply, [DESIGN]) == ()
+
+
+@pytest.mark.parametrize(("reply", "bad", "closest"), [
+    ("每个参数约 25 个观测", "25", ("60",)),
+    ("about 60 observations per parameter", "60", ("60",)),
+    ("每个参数约 12 个观测", "12", ("60",)),
+    ("样本量 15", "15", ("60",)),
+    ("15 observations", "15", ("60",)),
+    ("每组 15 个观测", "15", ("60",)),
+])
+def test_a_ratio_and_a_sample_size_do_not_support_each_other(reply: str, bad: str, closest: tuple) -> None:
+    (finding,) = grounding.check(reply, [DESIGN])
+    assert finding.text == bad and finding.closest == closest
 
 
 def test_findings_name_the_closest_real_values() -> None:
@@ -474,3 +504,29 @@ def test_verified_table_share_and_percent_are_bound_to_one_cell_and_population()
     assert grounding.check(reply.replace("400", "360"), [msg])
     table["frequency_weight"] = "people"
     assert grounding.check(reply, [msg])
+
+
+def _descriptive_conversation():
+    return [
+        {"role": "user", "content": "Explain the histograms."},
+        {"role": "tool", "name": "inspect_project_model_coefficients", "content": json.dumps({"ok": True, "output": {
+            "coefficients": [{"term": name, "estimate": value, "std_error": 0.0213}
+                             for name, value in (("educ", -0.1207), ("exper", 0.0249))]}})},
+        {"role": "tool", "name": "inspect_artifact_preview", "content": json.dumps({"ok": True, "output": {"columns": {
+            "educ": {"mean": 13.441658, "std": 2.056266, "min": 8.0, "skewness": 0.073786},
+            "exper": {"mean": 10.812436, "std": 4.804971, "min": 0.0, "skewness": -0.077134}}}})},
+    ]
+
+
+@pytest.mark.parametrize(("header", "row", "flagged"), [
+    ("Variable | Mean | Std. dev. | Min | Skewness", "`educ` | 13.44 | 2.056 | 8.0 | 0.0738", []),
+    ("变量 | 均值 | 标准差 | 最小值 | 偏度", "exper | 10.81 | 4.805 | 0.0 | −0.0771", []),
+    ("Variable | Mean | Std. dev.", "educ | 10.81 | 2.056", ["educ: 10.81"]),
+    ("Variable | Mean | Std. dev.", "educ | 2.056 | 13.44", ["educ: 2.056", "educ: 13.44"]),
+    ("Term | Coefficient | Std. error", "educ | 13.44 | 0.0213", ["educ: 13.44"]),
+    ("Term | Effect", "educ | 13.44", ["educ: 13.44"]),
+])
+def test_a_descriptive_column_is_checked_against_the_variables_own_statistic(header, row, flagged):
+    columns = header.count("|") + 1
+    reply = f"| {header} |\n|{'---|' * columns}\n| {row} |"
+    assert [finding.text for finding in grounding.check(reply, _descriptive_conversation())] == flagged

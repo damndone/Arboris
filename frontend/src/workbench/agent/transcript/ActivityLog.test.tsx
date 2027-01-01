@@ -30,6 +30,7 @@ describe("toolStep", () => {
     expect(toolStep("run_operation ✗ failed — bad", { target: "Frequency table of a", seconds: null })).toMatchObject({ title: "Tried", state: "failed" });
     expect(toolStep("run_operation ✓ proposal ready", { target: "x", seconds: null })).toMatchObject({ title: "Proposed", state: "waiting" });
     expect(toolStep("run_operation ✓ ok")).toMatchObject({ title: "Ran an operation", target: null });
+    expect(toolStep("update_plan ✗ not saved — no dataset")).toMatchObject({ title: "Updating the plan", state: "failed", detail: "not saved — no dataset" });
   });
 });
 

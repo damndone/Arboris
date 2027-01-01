@@ -226,3 +226,78 @@ def test_commits_for_a_sibling_ledger_registered_together_are_left_to_it(tmp_pat
     commit(tmp_path, "do b again (S9)", {"src/b.py": "bb\n"})
     problems, _ = handoff_check.check(tmp_path / "docs/a.json", root=tmp_path, partial=True, run=False)
     assert any("name its task" in problem for problem in problems)
+
+
+def stage(root: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    run(root, "git", "add", "-A")
+
+
+@pytest.mark.parametrize("subject, files, reason", [
+    ("fix a (C1) (outside-handoff)", {"src/a.py": "a = 1\n", "scripts/other.py": "o = 1\n"}, "src/a.py belongs to the handoff"),
+    ("fix a (C1)", {"src/a.py": "a = 1\n", "scripts/other.py": "o = 1\n"}, "scripts/other.py is outside the paths C1 allow"),
+    ("fix a", {"src/a.py": "a = 1\n"}, "name its task in the subject"),
+    ("fix a (C1)", {"AGENTS.md": "changed\n"}, "AGENTS.md is forbidden"),
+    ("other (outside-handoff)", {"AGENTS.md": "changed\n"}, "AGENTS.md belongs to the handoff or is forbidden"),
+    ("fix a (C1)", {"tests/test_a.py": "def test_a():\n    assert 2 == 2\n"}, "changes existing lines of tests/test_a.py"),
+    ("fix a (C1)", {}, "nothing is staged"),
+])
+def test_a_commit_that_the_check_would_reject_is_not_made(repo, subject, files, reason):
+    before = head(repo)
+    stage(repo, files)
+    staged = run(repo, "git", "diff", "--cached", "--name-only")
+    problems = handoff_check.commit_staged(repo / LEDGER, subject, root=repo)
+    assert any(reason in problem for problem in problems), problems
+    assert head(repo) == before and run(repo, "git", "diff", "--cached", "--name-only") == staged
+
+
+def test_a_change_in_and_outside_the_handoff_goes_in_as_two_commits(repo):
+    stage(repo, {"src/a.py": "a = 1\n"})
+    assert handoff_check.commit_staged(repo / LEDGER, "fix a (C1)\n\nWhy it was wrong.", root=repo) == []
+    assert run(repo, "git", "log", "-1", "--format=%B").strip() == "fix a (C1)\n\nWhy it was wrong."
+    stage(repo, {"scripts/other.py": "o = 1\n"})
+    assert handoff_check.commit_staged(repo / LEDGER, "other (outside-handoff)", root=repo) == []
+    assert run(repo, "git", "status", "--porcelain") == "" and check(repo) == []
+
+
+def test_only_staged_files_are_judged_and_committed(repo):
+    stage(repo, {"src/a.py": "a = 1\n"})
+    (repo / "scripts").mkdir()
+    (repo / "scripts/other.py").write_text("o = 1\n")
+    assert handoff_check.commit_staged(repo / LEDGER, "fix a (C1)", root=repo) == []
+    assert run(repo, "git", "status", "--porcelain").split() == ["??", "scripts/"]
+
+
+def test_a_closed_handoff_is_judged_where_it_closed(repo):
+    commit(repo, "fix a (C1)", {"src/a.py": "a = 1\n"})
+    handoff_check.record_log(repo / LEDGER, "C1", "suite", ["echo", "ok"], root=repo)
+    commit(repo, "fix b (C2)", {"src/b.py": "b = 1\n"})
+    handoff_check.record_log(repo / LEDGER, "C1", "suite", ["echo", "ok"], root=repo)
+    done = {task: {"status": "done", "commits": [run(repo, "git", "log", "--format=%H", f"--grep=({task})").strip()]}
+            for task in ("C1", "C2")}
+    set_progress(repo, done, "progress (C1)")
+    closed = head(repo)
+
+    def problems(at=None):
+        return handoff_check.check(repo / LEDGER, root=repo, partial=False, run=True, at=at)[0]
+
+    assert problems() == problems(closed) == []
+    commit(repo, "later work", {"src/a.py": "a = 2\n"})
+    (repo / "src/a.py").write_text("unfinished\n")
+    assert problems(closed) == []
+    now = problems()
+    assert any("name its task" in problem for problem in now) and any("code changed since" in problem for problem in now)
+    assert any("name its task" in problem for problem in problems(head(repo)))
+
+
+def test_the_command_line_commits_or_says_why_not(repo, monkeypatch, capsys):
+    monkeypatch.setattr(handoff_check, "ROOT", repo)
+    monkeypatch.setattr(handoff_check.commit_staged, "__defaults__", (repo,))
+    monkeypatch.setattr(handoff_check.git, "__kwdefaults__", {"root": repo})
+    stage(repo, {"src/a.py": "a = 1\n"})
+    assert handoff_check.main(["commit", str(repo / LEDGER), "-m", "fix a"]) == 1
+    assert "FAIL this commit 'fix a': name its task" in capsys.readouterr().out
+    assert handoff_check.main(["commit", str(repo / LEDGER), "-m", "fix a (C1)"]) == 0
+    assert "fix a (C1)" in capsys.readouterr().out

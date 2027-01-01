@@ -5,7 +5,10 @@ from pathlib import Path
 from typing import Any
 from ...artifacts import read_json
 from ...contracts.model.ols import verified_coefficient_id
+from ...contracts.model.presentation import tail_fields
+from ...contracts.model.result_versions import legacy_probabilities
 from ..bounds import _public_positive_int, _public_stat_number, head
+from ...services.effect_evidence import recorded_warnings
 from ...services.model_evidence import factorial_estimates, model_evidence_ref
 from .requests import (
     _MAX_PUBLIC_MODEL_PREDICTORS,
@@ -61,6 +64,9 @@ def _public_requested_model_coefficients(
                 "estimate": _public_stat_number(coefficient.get("estimate")),
                 "std_error": _public_stat_number(coefficient.get("std_error")),
                 "p_value": p_value,
+                **tail_fields(coefficient),
+                **({"rounded_probability": True} if legacy_probabilities(result)
+                   and p_value is not None and p_value == round(p_value,6) else {}),
                 **({"p_value_display": "< 0.001"} if p_value == 0 and (
                     rounded_iv or coefficient.get("p_value_display") == "< 0.001") else {}),
                 "ci_lower": _public_stat_number(coefficient.get("ci_lower")),
@@ -140,6 +146,7 @@ def _public_requested_model_coefficients(
                 if isinstance(covariance_evidence.get("hac"), dict) else {}
             ),
         },
+        **recorded_warnings(result),
         "multiple_imputation": _bounded_multiple_imputation(result),
         "by_group": _bounded_by_group(result),
         "coefficients": public_coefficients,

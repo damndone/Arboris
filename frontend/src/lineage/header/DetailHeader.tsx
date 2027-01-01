@@ -12,8 +12,9 @@
 
 import { useLineage } from "../LineageContext";
 import type { ReactNode } from "react";
-import type { GraphViewNode, HeadSetNode } from "../api/graphViewTypes";
-import { resolveOwnerRun } from "../api/graphViewTypes";
+import { kindLabel, type GraphViewNode, type HeadSetNode } from "../api/graphViewTypes";
+import { useForest } from "../../workbench/ForestContext";
+import { ownerRunOf, stepRunLabel } from "../runRail/runFormat";
 import { ResolverFailureState } from "../detail/ResolverFailureState";
 import { useResolvedNodeOperationContext } from "../detail/NodeOperationContextProvider";
 import { useRerun } from "../detail/RerunContext";
@@ -51,8 +52,10 @@ export function DetailHeader({
   const rerun = useRerun();
   const resolvedContext = useResolvedNodeOperationContext();
   const context = resolvedContext?.ok ? resolvedContext.context : null;
+  const forest = useForest();
   const legacyDisplayRunId =
-    resolveOwnerRun((node as HeadSetNode).runs, rerun?.activeRunId) ?? model.runId;
+    ownerRunOf((node as HeadSetNode).runs, forest?.forest.heads ?? [], rerun?.activeRunId) ?? model.runId;
+  const run = stepRunLabel(node as HeadSetNode, forest?.forest, forest?.activeRunId);
   const displayRunId = context?.ownership.owner_run_id ?? legacyDisplayRunId;
   const ownerResolution = context?.ownership.owner_resolution;
   const warnings = context?.context_diagnostics.warnings ?? [];
@@ -118,9 +121,9 @@ export function DetailHeader({
           maxWidth: "100%",
         }}
       >
-        <span>{node.kind}</span>
+        <span>{kindLabel(node.kind)}</span>
         {resolvedContext && !resolvedContext.ok ? (
-          <ResolverFailureState result={resolvedContext} />
+          <ResolverFailureState result={resolvedContext} compact />
         ) : (
           <span
             className="id"
@@ -165,29 +168,12 @@ export function DetailHeader({
       <h2
         id={DETAIL_HEADER_TITLE_ID}
         className="dp-title"
-        style={{
-          fontFamily: "var(--font-serif)",
-          fontSize: 26,
-          fontWeight: 600,
-          letterSpacing: "-0.015em",
-          color: "var(--label)",
-          margin: "0 0 0",
-          lineHeight: 1.15,
-        }}
       >
         {node.title}
       </h2>
-      {node.summary && (
-        <div
-          className="dp-sub"
-          style={{
-            fontSize: 12,
-            color: "var(--label-secondary)",
-            marginTop: 4,
-            fontFamily: "var(--font-mono)",
-          }}
-        >
-          {node.summary}
+      {(node.summary || run) && (
+        <div className="dp-sub" title={run ? displayRunId : undefined}>
+          {[node.summary, run].filter(Boolean).join(" · ")}
         </div>
       )}
     </div>

@@ -145,10 +145,12 @@ def _recipe_time_index_targets() -> tuple[DefaultTargetContract, ...]:
 
 
 def _covariance_targets():
+    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
+
     paths = (("model_params", "covariance"),)
     scope = {"ols": paths, "panel_ols": (*paths, ("model_options", "cluster"), ("model_params", "model_options", "cluster"))}
     for family, explicit in scope.items():
-        for value in ("robust", "unadjusted"):
+        for value in (v for v in MODEL_FAMILY_CONTRACTS[family].genesis_covariances if v in {"robust", "hc3", "unadjusted"}):
             yield DefaultTargetContract(
                 target_ref=f"model.genesis.{family}.covariance.{value}", operation_id="model.genesis",
                 model_type=family, field_path=("model_options", "covariance"), value=value,

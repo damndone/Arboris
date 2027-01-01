@@ -1,6 +1,7 @@
 """Declared linearization exports for the Workbench sampling OLS estimator."""
 from __future__ import annotations
-import ast
+from workbench.survey.domain import domain_expression
+from workbench.data_v2 import is_wide
 from workbench.contracts.common.envelope import thaw_json
 from workbench.survey.fields import DESIGN_FIELDS
 from ..syntax import identifier,literal,refuse
@@ -62,29 +63,33 @@ def fpc_validation(design, language):
 
 def domain(text,language,frame):
     """Compile a closed boolean domain expression; never execute input code."""
-    if not isinstance(text,str) or len(text)>500:refuse('Invalid survey domain','UNSUPPORTED_SURVEY_DESIGN')
-    try:tree=ast.parse(text.strip(),mode='eval')
-    except SyntaxError:refuse('Invalid survey domain','UNSUPPORTED_SURVEY_DESIGN')
-    symbols={ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}
-    def walk(node):
-        if isinstance(node,ast.BoolOp) and isinstance(node.op,(ast.And,ast.Or)):
-            operator=' & ' if isinstance(node.op,ast.And) else ' | '
-            return '('+operator.join(walk(v) for v in node.values)+')'
-        if isinstance(node,ast.UnaryOp) and isinstance(node.op,ast.Not):
-            return ('~' if language=='python' else '!')+'('+walk(node.operand)+')'
-        if isinstance(node,ast.Compare) and len(node.ops)==1 and type(node.ops[0]) in symbols and isinstance(node.left,ast.Name) and isinstance(node.comparators[0],ast.Constant):
-            name=identifier(node.left.id);value=node.comparators[0].value
-            if value is None or not isinstance(value,(str,int,float,bool)):refuse('Invalid domain literal','UNSUPPORTED_SURVEY_DESIGN')
-            series=f'{frame}[{name!r}]' if language=='python' else (f'{frame}[[{literal(name,language)}]]' if language=='r' else name)
-            comparison=f'({series} {symbols[type(node.ops[0])]} {literal(value,language)})'
-            if language=='python':return comparison
-            missing=f'is.na({series})' if language=='r' else f'missing({series})'
-            return f'({missing} | {comparison})' if isinstance(node.ops[0],ast.NotEq) else f'(!{missing} & {comparison})'
-        refuse('Survey domains allow only column/literal comparisons and boolean operators','UNSUPPORTED_SURVEY_DESIGN')
-    return walk(tree.body)
+    def compare(column, symbol, operation, value):
+        name = identifier(column)
+        if language != "python" and type(value) is int and (value.bit_length() > 1023 or is_wide(value)):
+            refuse(f"{name} uses an integer boundary that {language} cannot represent exactly. "
+                   "Use a text identifier or rebase before exporting.", "UNSUPPORTED_SURVEY_DESIGN")
+        series = (f'{frame}[{name!r}]' if language == 'python' else
+                  f'{frame}[[{literal(name, language)}]]' if language == 'r' else name)
+        comparison = f'({series} {symbol} {literal(value, language)})'
+        if language == 'python':
+            return comparison
+        missing = f'is.na({series})' if language == 'r' else f'missing({series})'
+        return f'({missing} | {comparison})' if symbol == "!=" else f'(!{missing} & {comparison})'
+
+    def combine(every, clauses):
+        return '(' + (' & ' if every else ' | ').join(clauses) + ')'
+
+    def negate(clause):
+        return ('~' if language == 'python' else '!') + '(' + clause + ')'
+
+    try:
+        return domain_expression(text, compare, combine, negate)
+    except ValueError as exc:
+        refuse(str(exc), 'UNSUPPORTED_SURVEY_DESIGN')
 
 
 def ols(step,ctx):
+    from ..coordinates import checked_coordinates, prepare_coordinates, repost_coordinates
     from .models import prepare,formula,model_checks,array_helper
     design,reason=configuration(step)
     if reason:refuse(reason,'UNSUPPORTED_SURVEY_DESIGN')
@@ -94,8 +99,9 @@ def ols(step,ctx):
     lonely=design.get('survey_lonely_psu') or 'fail'
     columns=[p['y'],*p['x']];subpop=design.get('survey_subpop')
     if l=='python':
+        shifts, units = checked_coordinates(p)
         ctx.packages.add('workbench');lines+=array_helper(ctx)
-        artifacts={'_'+k:v for k,v in design.items()}
+        artifacts={'_'+k:v for k,v in sorted(design.items())}
         lines += ['from workbench.survey.adapters import build_design_from_artifacts, glm_estimator_spec','from workbench.survey.engine import estimate_with_design',
                   f'wb_frame = {d}.dropna(subset={columns!r}).copy()',
                   f'wb_design = build_design_from_artifacts(wb_frame, {artifacts!r})',
@@ -106,20 +112,34 @@ def ols(step,ctx):
                   f'wb_X = np.column_stack([np.ones(int(wb_mask.sum())),*([wb_frame.loc[wb_mask,c].to_numpy() for c in {p["x"]!r}])])',
                   f'{result} = wb_array_model(wb_params,wb_survey.covariance,len(wb_frame),wb_survey.inference_degf,"t",design=wb_X,sample=list(wb_frame.index[wb_mask]))',
                   f'{result}["df_method"] = {convention!r}']
+        if shifts or units:
+            lines.append(f'wb_basis{ctx.index} = dict({result})')
+            if shifts:
+                lines += ['wb_center, wb_center_cov = wb_survey.centered',
+                          'wb_center = pd.Series(wb_center).rename(index={"(Intercept)":"Intercept"})',
+                          f'wb_basis{ctx.index}.update(beta=wb_center.to_dict(),covariance=wb_center_cov)']
     elif l=='r':
         ctx.packages.add('survey')
         lines += [f'wb_frame <- {d}[complete.cases({d}[, {literal(columns,l)},drop=FALSE]),,drop=FALSE]',f'options(survey.lonely.psu={literal(lonely,l)})']
         ids='~'+identifier(design['survey_psu_col']) if design.get('survey_psu_col') else '~1'
         strata=', strata=~'+identifier(design['survey_strata_col']) if design.get('survey_strata_col') else ''
+        if strata and design.get("survey_psu_col"):
+            psu_column = f'wb_frame[[{literal(design["survey_psu_col"],l)}]]'
+            ids = f'data.frame(id=match({psu_column}, unique({psu_column})))'
         lines += fpc_validation(design,l)
         fpc=', fpc=~'+design['survey_fpc_col'] if design.get('survey_fpc_col') else ''
+        if subpop:lines.append(f'wb_domain <- {domain(subpop,l,"wb_frame")}')
+        settings = prepare_coordinates(p, ctx, lines)
         lines += [f'wb_design <- survey::svydesign(ids={ids}{strata}, weights=~{design["sampling_weight"]}{fpc}, data=wb_frame, nest=TRUE)',
                   'wb_design_df <- survey::degf(wb_design)']
-        if subpop:lines.append(f'wb_design <- wb_design[{domain(subpop,l,"wb_frame")},]')
+        if subpop:lines.append('wb_design <- wb_design[wb_domain,]')
         lines += [f'wb_fit <- survey::svyglm({formula(p,l)}, design=wb_design, family=gaussian())',
                   'wb_df <- wb_design_df'+(' - length(coef(wb_fit)) + 1' if convention=='design_minus_p' else ''),
-                  f'{result} <- wb_model(wb_fit,vcov(wb_fit),wb_df,"t",wb_aliases,likelihood=FALSE)',
+                  f'{result} <- wb_model(wb_fit,vcov(wb_fit),wb_df,"t",wb_aliases,likelihood=FALSE{settings})',
                   f'{result}$nobs <- nrow(wb_frame)',f'{result}$loglik <- NULL',f'{result}$df_method <- {literal(convention,l)}']
+        if settings:
+            lines += [f'wb_basis{ctx.index} <- wb_model(wb_fit,vcov(wb_fit),wb_df,"t",wb_aliases,likelihood=FALSE)',
+                      f'wb_basis{ctx.index}$df_method <- {literal(convention,l)}']
     else:
         lines += ['drop if '+' | '.join(f'missing({c})' for c in columns)]
         strata=', strata('+design['survey_strata_col']+')' if design.get('survey_strata_col') else ','
@@ -132,9 +152,13 @@ def ols(step,ctx):
         if subpop:
             lines += ['tempvar wb_survey_domain',f'generate byte `wb_survey_domain\' = {domain(subpop,l,"")}']
             prefix+=" , subpop(`wb_survey_domain')"
-        lines.append(f'{prefix}: regress {formula(p,l)}')
+        quiet = prepare_coordinates(p, ctx, lines)
+        lines.append(f'{quiet}{prefix}: regress {formula(p,l)}')
         # Explicitly chosen coefficient t degrees of freedom, not Stata's default.
         if convention=='design_minus_p':
             lines += ['capture program drop wb_survey_df','program define wb_survey_df, eclass','    ereturn scalar df_r = e(N_psu) - e(N_strata) - e(rank) + 1','end','wb_survey_df']
+        if quiet:
+            lines.append(f'estimates store wb_basis{ctx.index}')
+            repost_coordinates(p, lines)
         lines += ['assert e(df_r) > 0','matrix wb_survey_v = e(V)','mata: assert(!hasmissing(st_matrix("wb_survey_v")))']
     return lines+model_checks(step,ctx,p,result)

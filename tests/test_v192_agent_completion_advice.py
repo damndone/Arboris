@@ -95,7 +95,7 @@ def test_two_high_risk_fits_bind_their_own_prefit_reasons_and_confirmed_paramete
     reason = "Estimate the change in mean rent per unit of density on the original scale."
     comparison_reason = "Report the linear probability scale beside the primary fit."
     steps = [{"step_id": step, "operation_id": "model.genesis", "spec": {"model_family": "ols",
-              "branches": [{"branch_id": "main", "outcome": "rent", "predictors": ["density"]}]}}
+              "covariance": "hc3", "branches": [{"branch_id": "main", "outcome": "rent", "predictors": ["density"]}]}}
              for step in ("primary", "comparison")]
     args = {**args, "evidence_refs": [], "risks": [], "expected_effect": [], "changes": {"steps": steps}, "method_choice_reasons": [
         {"step_id": "primary", "branch_id": "main", "reason": reason}]}

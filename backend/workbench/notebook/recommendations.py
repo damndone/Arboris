@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 import pandas as pd
-from ..tabular_io import STATISTICAL_FORMATS, read_table
+from ..tabular_io import TABULAR_SUFFIXES, read_upload
 from ..contracts.agent.notebook_option import FeasibilityCandidateDecision, FeasibilityDecision, RecommendationDecisionV11
 from ..canonical import sha256_canonical
 from ..capability_factory.trace_contracts import CapabilityTraceEvent, build_trace_event
@@ -311,8 +311,8 @@ class ServiceRecommendations:
             with pd.ExcelFile(path) as workbook:
                 sheet = source.sheet_names[0] if source.sheet_names else workbook.sheet_names[0]
                 frame = pd.read_excel(workbook, sheet_name=sheet, nrows=0)
-        elif suffix in STATISTICAL_FORMATS:
-            frame = read_table(path, suffix=suffix, nrows=0)
+        elif suffix in TABULAR_SUFFIXES:
+            frame = read_upload(path, suffix=suffix, nrows=0, sheet_name=next(iter(source.sheet_names or ()), None))
         else:
             raise ValueError(f"unsupported dataset upload type: {suffix or 'unknown'}")
         return {

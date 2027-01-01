@@ -131,8 +131,8 @@ def two_period_steps(playbook, frame, *, minimum_fit_n):
             predictors.append(recipe(name, "recode", [col], {"input": col, "mapping": mapping}))
     interaction = recipe("did_interaction", "interaction", predictors, {"left": predictors[0], "right": predictors[1]})
     steps.append({"step_id": "fit", "operation_id": "model.genesis", "depends_on": [parent], "spec": {
-        "model_family": "ols", "branches": [{"branch_id": "main", "outcome": outcome,
-                                            "predictors": [*predictors, interaction]}]}})
+        "model_family": "ols", "covariance": "unadjusted", "branches": [{
+            "branch_id": "main", "outcome": outcome, "predictors": [*predictors, interaction]}]}})
     return steps, limits
 
 
@@ -208,6 +208,7 @@ def _did_results(root, record, intent):
 
 
 def _mean_results(root, record, intent):
+    from .contracts.model.presentation import checked_probability
     from .services.results_service import single_capability_result
 
     outcome, group = intent["outcome"], intent["group"]
@@ -225,14 +226,17 @@ def _mean_results(root, record, intent):
     values = [(f"Mean for {first} (n={counts[0]})", effect[f"mean_{first}"]),
               (f"Mean for {second} (n={counts[1]})", effect[f"mean_{second}"]),
               ("Mean difference (second minus first)", effect["difference"])]
-    if row["statistic"] is not None and row["p_value"] is not None:
-        values.extend([("Welch t (first minus second)", row["statistic"]), ("Two-sided p", row["p_value"])])
-    elif row["statistic"] is not None or row["p_value"] is not None or not row["warnings"]:
-        raise ValueError("missing test result")
+    if row["statistic"] is not None:
+        values.append(("Welch t (first minus second)", row["statistic"]))
     if any(type(v) not in (int, float) or not math.isfinite(v) for _, v in values):
         raise ValueError("non-finite result")
-    if row["statistic"] is None:
+    probability = checked_probability(row)
+    if row["statistic"] is not None and probability is not None:
+        values.append(("Two-sided p", probability))
+    elif row["statistic"] is None and row["p_value"] is None and "log_p_value" not in row and row["warnings"]:
         values.append(("Welch t and p", "Unavailable"))
+    else:
+        raise ValueError("missing test result")
     if row["warnings"]:
         values.append(("Welch warning", ", ".join(row["warnings"])))
     return [{"label": label, "value": value, "refs": [ref]} for label, value in values], min(counts), False

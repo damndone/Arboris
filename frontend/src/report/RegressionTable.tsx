@@ -1,5 +1,8 @@
+import "./regressionTable.css";
+import { aggregateTarget, fittedLabel, parameterLabel, parameterRole } from "../format/terms";
 import type { CoefficientRecord, ModelResult } from "../api";
-import { formatEstimate, formatInterval, formatPValue } from "../format/numbers";
+import { sampleCounts } from "../format/inference";
+import { coefficientLimits, formatEstimate, formatInterval, formatPValue, intervalLabel } from "../format/numbers";
 
 export type SignificanceLevels = Record<string, number>;
 
@@ -20,11 +23,15 @@ export type RegressionTablePacket = {
     id: string;
     label: string;
     nobs?: number | null;
+    nobs_basis?: string;
+    n_rows?: number | null;
     r_squared?: number | null;
+    confidence_label?: string;
   }>;
   rows: Array<{
     term: string;
     label: string;
+    structural?: boolean;
     models: Record<string, RegressionCell | null>;
   }>;
   significance: {
@@ -82,32 +89,34 @@ export function buildRegressionTablePacket(
     .map(([marker, cutoff]) => [marker, Number(cutoff)] as const)
     .sort((left, right) => left[1] - right[1]);
   const models = modelResults.map((model) => {
-    const labeledModel = model as ModelResult & { model_label?: string };
     const id = model.model_id;
+    const {units, rows, unknown} = sampleCounts(model);
     return {
       id,
-      label: groupedLabel(labeledModel.model_label || model.model_type || id, model),
-      nobs: model.nobs,
+      label: groupedLabel(fittedLabel(model) || model.model_type || id, model),
+      nobs: units ?? unknown ?? rows,
+      ...(units ? {nobs_basis: "units", n_rows: rows} : unknown ? {nobs_basis: "unknown"} : {}),
       r_squared: model.r_squared,
+      confidence_label: intervalLabel(model),
     };
   });
-  const rowsByTerm = new Map<
-    string,
-    { term: string; label: string; models: Record<string, RegressionCell | null> }
-  >();
+  const rowsByTerm = new Map<string, RegressionTablePacket["rows"][number]>();
 
   modelResults.forEach((model) => {
     Object.entries(model.coefficients ?? {}).forEach(([term, coefficient]) => {
-      const row = rowsByTerm.get(term) ?? {
+      const role = parameterRole(model, term) ?? (modelResults.length > 1 && aggregateTarget(model) ? "aggregate" : undefined);
+      const key = JSON.stringify([term, role === "slope" ? null : role, role === "aggregate" ? aggregateTarget(model) : null]);
+      const row = rowsByTerm.get(key) ?? {
         term,
-        label: variableLabels[term] ?? term,
-        models: {},
+        label: parameterLabel(term, role, variableLabels[term], model),
+        ...(role && role !== "slope" ? {structural: true} : {}),
+        models: Object.create(null),
       };
       row.models[model.model_id] = {
         ...coefficient,
         significance: significanceMarker(coefficient.p_value, orderedCutoffs),
       };
-      rowsByTerm.set(term, row);
+      rowsByTerm.set(key, row);
     });
   });
 
@@ -143,74 +152,85 @@ function significanceMarker(
 }
 
 function displayInterval(cell: RegressionCell): string {
-  return formatInterval(cell.ci_lower, cell.ci_upper);
+  const bounds = coefficientLimits(cell);
+  return bounds ? formatInterval(...bounds) : "—";
 }
 
 export function RegressionTable({
   packet,
+  showModelIds = true,
 }: {
   packet: RegressionTablePacket;
+  /** Off when the labels already tell the models apart. */
+  showModelIds?: boolean;
 }) {
   if (packet.rows.length === 0) return null;
+  const counts = packet.models.map(sampleCounts);
+  const fit = [
+    {label: "Units", values: counts.map(count => formatEstimate(count.units))},
+    {label: counts.some(count => count.units || count.unknown) ? "Rows" : "Observations",
+      values: counts.map(count => formatEstimate(count.rows))},
+    {label: "Sample size (basis unverified)", values: counts.map(count => formatEstimate(count.unknown))},
+    {label: "R²", values: packet.models.map(model => formatEstimate(model.r_squared))},
+  ].filter(({ values }) => values.some((value) => value !== "—"));
 
   return (
-    <section aria-label="Regression evidence" data-testid="regression-evidence">
-      <div className="ln-section-label" style={{ marginBottom: 6 }}>
-        Regression evidence
-      </div>
-      <div style={{ fontSize: 11, color: "var(--label-tertiary)", marginBottom: 6 }}>
-        Significance: {packet.significance.legend}
-      </div>
-      <table data-testid="regression-table" style={{ fontSize: 12, borderCollapse: "collapse" }}>
+    <section aria-label="Regression evidence" data-testid="regression-evidence" className="regression">
+      <table data-testid="regression-table" className="regression__table">
         <thead>
           <tr>
-            <th style={{ textAlign: "left", padding: "2px 10px 2px 0" }}>Term</th>
+            <th rowSpan={2}>Term</th>
             {packet.models.map((model) => (
-              <th
-                key={model.id}
-                colSpan={4}
-                style={{ textAlign: "left", padding: "2px 10px" }}
-              >
-                {model.label} ({model.id})
+              <th key={model.id} colSpan={4} className="regression__model" title={model.id}>
+                {showModelIds ? `${model.label} (${model.id})` : model.label}
               </th>
             ))}
           </tr>
           <tr>
-            <th />
             {packet.models.flatMap((model) => [
-              <th key={`${model.id}-estimate`} style={{ textAlign: "left", padding: "2px 10px" }}>Estimate</th>,
-              <th key={`${model.id}-se`} style={{ textAlign: "left", padding: "2px 10px" }}>Std. error</th>,
-              <th key={`${model.id}-p`} style={{ textAlign: "left", padding: "2px 10px" }}>p-value</th>,
-              <th key={`${model.id}-ci`} style={{ textAlign: "left", padding: "2px 10px" }}>95% CI</th>,
+              <th key={`${model.id}-estimate`}>Estimate</th>,
+              <th key={`${model.id}-se`}>Std. error</th>,
+              <th key={`${model.id}-p`}>p-value</th>,
+              <th key={`${model.id}-ci`}>{model.confidence_label ?? "95% CI"}</th>,
             ])}
           </tr>
         </thead>
         <tbody>
-          {packet.rows.map((row) => (
-            <tr key={row.term}>
-              <td style={{ padding: "2px 10px 2px 0" }}>{row.label} ({row.term})</td>
+          {packet.rows.map((row, index) => (
+            <tr key={`${index}:${row.term}`}>
+              <th scope="row" title={row.structural ? undefined : row.term}
+                className={row.structural ? "regression__target" : undefined}>
+                {row.structural || row.label === row.term || row.label.endsWith(` · ${row.term}`)
+                ? row.label : `${row.label} (${row.term})`}</th>
               {packet.models.flatMap((model) => {
                 const cell = row.models[model.id];
                 return [
-                  <td key={`${model.id}-${row.term}-estimate`} style={{ padding: "2px 10px" }}>
+                  <td key={`${model.id}-${row.term}-estimate`} title={cell?.source_id ? `source: ${cell.source_id}` : undefined}>
                     {cell ? formatEstimate(cell.estimate) : "—"}{cell?.significance ? ` ${cell.significance}` : ""}
-                    {cell?.source_id && (
-                      <small style={{ display: "block", color: "var(--label-tertiary)" }}>
-                        source: {cell.source_id}
-                      </small>
-                    )}
+                    {cell?.source_id && <small className="visually-hidden">source: {cell.source_id}</small>}
                   </td>,
-                  <td key={`${model.id}-${row.term}-se`} style={{ padding: "2px 10px" }}>{cell ? formatEstimate(cell.std_error) : "—"}</td>,
-                  <td key={`${model.id}-${row.term}-p`} style={{ padding: "2px 10px" }}>{cell ? formatPValue(cell.p_value) : "—"}</td>,
-                  <td key={`${model.id}-${row.term}-ci`} style={{ padding: "2px 10px" }}>{cell ? displayInterval(cell) : "—"}</td>,
+                  <td key={`${model.id}-${row.term}-se`}>{cell ? formatEstimate(cell.std_error) : "—"}</td>,
+                  <td key={`${model.id}-${row.term}-p`}>{cell ? formatPValue(cell.p_value) : "—"}</td>,
+                  <td key={`${model.id}-${row.term}-ci`}>{cell ? displayInterval(cell) : "—"}</td>,
                 ];
               })}
             </tr>
           ))}
         </tbody>
+        {fit.length > 0 && (
+          <tfoot>
+            {fit.map(({ label, values }) => (
+              <tr key={label}>
+                <th scope="row">{label}</th>
+                {packet.models.map((model, index) => <td key={model.id} colSpan={4} className="regression__fit">{values[index]}</td>)}
+              </tr>
+            ))}
+          </tfoot>
+        )}
       </table>
+      <p className="regression__note">Significance: {packet.significance.legend}</p>
       {packet.byGroup ? (
-        <div data-testid="regression-by-group" role="note" style={{ fontSize: 11, color: "var(--label-secondary)", marginTop: 6 }}>
+        <div data-testid="regression-by-group" role="note" className="regression__note">
           {packet.byGroup.map((note) => (
             <div key={note}>{note}</div>
           ))}

@@ -77,7 +77,16 @@ def test_variable_categorical_dummy_summary(tmp_path: Path):
         "Dummy-encoded (2 levels, ref='a')"
 
 
-def test_variable_coerced_summary(tmp_path: Path):
+def test_amounts_written_as_numbers_in_text_are_coerced(tmp_path: Path, monkeypatch):
+    frame = pd.DataFrame({"y": [1 + 2 * i for i in range(35)], "score": range(35)})
+    from workbench.ingestion import _read_frame as read
+    monkeypatch.setattr("workbench.ingestion._read_frame", lambda *args, **kwargs: read(*args, **kwargs).astype({"score": "str"}))
+    graph = _run_graph(tmp_path, frame, x=["score"])
+    assert graph.nodes["var:score:cleaned"].summary == "Coerced to numeric (100% convertible)"
+
+
+def test_the_first_column_rule_coerces_a_mostly_numeric_variable(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("workbench.column_types.recorded_version", lambda inputs: 1)
     frame = pd.DataFrame({
         "y": [1 + 2 * i for i in range(35)],
         "score": [*[str(10 + i) for i in range(34)], "bad"],

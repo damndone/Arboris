@@ -7,7 +7,7 @@ from typing import Any
 from ..agent.chains import ChainHeadConflict, ChainHeadUnavailable, ChainStore, ensure_chain_root
 from ..agent.context import latest_workbench_context
 from ..agent.context_tools import NodeOperationContextProvider
-from ..agent.context_tools import InspectNodeContextRequest
+from ..agent.context_tools import InspectNodeContextRequest, run_local_node_id
 from ..agent.events import AgentEventStream
 from ..agent.session import JsonlSessionRepository
 from ..api_errors import WorkbenchAPIError
@@ -140,6 +140,12 @@ def _canonicalize_chain_context_packet(
     canonical_diagnostics["warnings"] = warnings
     canonical["context_diagnostics"] = canonical_diagnostics
     canonical["context_fingerprint"] = snapshot["context_fingerprint"]
+    lineage = packet.get("lineage_summary")
+    if isinstance(lineage, dict) and isinstance(lineage.get("upstream_path"), list):
+        canonical["lineage_summary"] = {**lineage, "upstream_path": [
+            {"node_id": run_local_node_id(item["key"]), **{key: value for key, value in item.items() if key != "key"}}
+            if isinstance(item, dict) and isinstance(item.get("key"), str) else item
+            for item in lineage["upstream_path"]]}
     if "covariance_executed" in snapshot:
         summary = canonical.get("node_summary")
         summary = dict(summary) if isinstance(summary, dict) else {}

@@ -79,8 +79,8 @@ export function DCDHControls(props: {
       </label>
 
       <div className="ios-hint" aria-label="dcdh-precheck-note">
-        Analysis sample = switchers with baseline 0 whose first switch is 0→1 (a later 1→0 switch keeps them in).
-        Units with baseline 1 are excluded. This is a pre-check note; the backend diagnostics are authoritative for the final sample and counts.
+        Pre-check for 0→1 switchers. Use equally spaced periods and a full reference plus three effect periods.
+        Later reversals count. Units treated at baseline are excluded.
       </div>
     </div>
   );

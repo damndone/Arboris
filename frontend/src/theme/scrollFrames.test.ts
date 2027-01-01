@@ -56,3 +56,19 @@ test("the app frames clip their content and cannot be scrolled by focus or scrol
       + "container, so focusing an overflowing descendant shifts the whole interface");
   expect(scrollable).toEqual([]);
 });
+
+test("a table in the conversation keeps each header on one line and scrolls sideways", () => {
+  const table = ".wb-agent-terminal-markdown table";
+  const header = ".wb-agent-terminal-markdown th";
+  const all = rules();
+  const declared = (selector: string, property: string, value: RegExp) =>
+    all.some((rule) => rule.selectors.includes(selector) && declares(rule.body, property, value));
+  expect(declared(header, "white-space", /^nowrap$/), `${header}: declare white-space: nowrap, or a narrow panel splits "p-value"`).toBe(true);
+  expect(declared(table, "overflow-x", /^auto$/), `${table}: declare overflow-x: auto so the wide table scrolls`).toBe(true);
+});
+
+test("the map's legend leaves room for the folded Agent in its corner", () => {
+  const legend = readFileSync("src/workspace/agentWindow.css", "utf8")
+    .match(/\[data-mode="bubble"\][^{]*\.ln-canvas-legend\s*\{\s*margin-right:\s*(\d+)px/);
+  expect(Number(legend?.[1] ?? 0), "agentWindow.css: keep the legend clear of the 48px Agent button").toBeGreaterThanOrEqual(48);
+});

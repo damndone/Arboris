@@ -20,7 +20,7 @@ export function covarianceChoices(capabilities: Capabilities | null | undefined,
   if (!declared) return model?.group === "auto" ? options.filter(o => o.key !== "clustered") : options;
   return declared.map(option => {
     const key = typeof option === "string" ? option : String(option.value);
-    return { key, label: labels?.[key] ?? options.find(o => o.key === key)?.label ?? key };
+    return { key, label: labels?.[key] ?? (typeof option === "string" ? undefined : option.label) ?? options.find(o => o.key === key)?.label ?? key };
   });
 }
 

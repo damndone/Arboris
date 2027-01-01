@@ -28,7 +28,7 @@
 
 ## Arboris 是什么？
 
-在你自己电脑上运行的通用统计分析工具。打开 CSV、Excel、SPSS 或 Stata 文件，可以手动做，可以在图上一步步做，也可以用中文或英文交给 Agent。三种方式用同一个引擎，没有哪项能力只有 Agent 能用。
+在你自己电脑上运行的通用统计分析工具。打开 CSV、Excel、Parquet、SQLite、SPSS 或 Stata 文件，可以手动做，可以在图上一步步做，也可以用中文或英文交给 Agent。三种方式用同一个引擎，没有哪项能力只有 Agent 能用。
 
 | | |
 |---|---|
@@ -132,7 +132,7 @@ P=~/arboris-projects/training; D=examples/datasets/wage_panel.dta
 
 | | |
 |---|---|
-| **数据** | 读写 `.sav`/`.zsav`、`.dta`、`.xlsx` 和 `.csv`，保留标签和元数据。筛选、重编码、计算、合并、追加、长宽转换、汇总、去重、填补缺失。 |
+| **数据** | 读写 `.sav`/`.zsav`、`.dta`、`.xlsx` 和 `.csv`，保留标签和元数据；读取 Parquet 和 SQLite。筛选、重编码、计算、合并、追加、长宽转换、汇总、去重、填补缺失。 |
 | **描述与检验** | 摘要、频数表、相关、t 检验、带事后比较的方差分析、卡方、Fisher 精确检验、非参数检验、信度、效应量、功效分析、bootstrap、置换检验、多重比较校正。 |
 | **模型** | OLS、logit、probit、Poisson、负二项、GLM、有序与多项 logit、分位数回归、零膨胀与 hurdle、面板固定/随机效应、混合效应、IV/2SLS、GMM、Cox、ANOVA/ANCOVA/MANOVA。 |
 | **推断** | 稳健、聚类、Newey–West 和抽样设计标准误；权重；多重插补；Wald 与似然比检验、`lincom`、`nlcom`、边际效应；共线性、完全分离和弱工具变量检查。 |

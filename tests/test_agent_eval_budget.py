@@ -560,10 +560,26 @@ def _runner_module(monkeypatch, model):
 def test_the_capped_paid_budget_runs_qrdata_only_on_deepseek_flash_with_the_users_words(tmp_path, monkeypatch, capsys,
                                                                                         model, suite, approval, message):
     module = _runner_module(monkeypatch, model)
-    argv = ["agent_eval_run.py", "--out", str(tmp_path / "round"), "--suite", suite,
+    argv = ["agent_eval_run.py", "--out", str(tmp_path / "round"), "--suite", suite, "--tasks", module.QR_CERTIFIED[0],
             "--round-budget-cny", "5", "--budget-ledger", str(tmp_path / "budget.json")]
     monkeypatch.setattr(sys, "argv", argv + (["--paid-approval", approval] if approval else []))
     with pytest.raises(SystemExit):
         module.main()
     assert message in capsys.readouterr().err
     assert not (tmp_path / "budget.json").exists()
+
+
+@pytest.mark.parametrize("budget", [
+    ("--round-budget-cny", "5", "--budget-ledger"),
+    ("--nvidia-free-round", "qrdata40", "--nvidia-free-ledger"),
+])
+def test_budgeted_external_rounds_require_explicit_tasks_before_provider_setup(tmp_path, monkeypatch, capsys, budget):
+    module = _runner_module(monkeypatch, "unused")
+    monkeypatch.setattr(module, "load_llm_config", lambda: pytest.fail("Select tasks before loading the provider"))
+    monkeypatch.setattr(sys, "argv", ["agent_eval_run.py", "--out", str(tmp_path / "round"), "--suite", "external",
+                                     *budget, str(tmp_path / "budget.json")])
+    with pytest.raises(SystemExit) as error:
+        module.main()
+    assert error.value.code == 2
+    assert "Budgeted QR rounds require explicit certified task IDs" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())

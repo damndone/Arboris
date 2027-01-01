@@ -1,0 +1,209 @@
+{
+ "handoff_id": "2026-12-27-v192-rust-merge",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "base_commit": "798e8a09d8f0d416d54744735c16d8a2d32eedd6",
+ "readme": "docs/superpowers/followups/BACKLOG.md",
+ "rules": [
+  "The interface names the check that really withdrew a draft. Every reply sent back for another try records its cause, and an unrecorded cause is shown as unrecorded, never as another check.",
+  "An optional list left empty in a plan means nothing was asked for by name. It is accepted and stored as if it were absent.",
+  "The Rust data and statistics kernels are merged with history, in a merge commit marked (outside-handoff). They stay unconnected to the default path, which keeps its values.",
+  "The recode kernel follows the product rule: a result that reads as numbers is numeric, unless a text in it is a code such as 007 or a number of 16 digits or more.",
+  "A comparison test that recorded a wrong value of the former path now requires both paths to give the right value or refuse. No comparison is removed or loosened.",
+  "No estimate, tolerance, threshold, golden value or grading rule changes, and no dependency is added. No push."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-outputs-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-notices-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-replaced-documents-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-steps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-comparisons-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-sentence-owners-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-restated-percentages-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-delivery-note-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-model-labels-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-prepared-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-share-differences-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-recorded-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-suggested-targets-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-predictor-figures-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-named-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-written-after-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-fit-changes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-silent-data-errors-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-wide-integers-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-rust-operations-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "tasks": [
+  {
+   "id": "Y19",
+   "priority": "P0",
+   "title": "Name the real reason a draft was withdrawn",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A draft sent back by the delivery check, the saved-plan check or the reviewer is shown with that reason, and the number check is named only when numbers were checked and matched nothing.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_withdrawal_reasons.py tests/test_v192_answer_checks_removed.py tests/test_v192_agent_unsaved_plan.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y20",
+   "priority": "P1",
+   "title": "Accept an empty list of named results in a plan",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A plan whose requirement lists no named result is saved whether the list is empty or absent, and both give the same stored plan.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_agent_planned_fit.py tests/test_agent_plan_criteria.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y21",
+   "priority": "P0",
+   "title": "Merge the Rust operations line and align its recode rule",
+   "allowed_paths": [
+    "backend/workbench/data_v2/*",
+    "tests/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "The branch feat/v192-rust-migration is merged with history, its recode kernel gives the product's result for codes and numbers held as text, and its comparisons with the product path pass.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_data_operations_dedupe.py tests/test_v192_data_operations_filter.py tests/test_v192_data_operations_group.py tests/test_v192_data_operations_merge.py tests/test_v192_data_operations_reshape.py tests/test_v192_data_operations_sort.py tests/test_v192_data_operations_support.py tests/test_v192_data_operations_transform.py tests/test_v192_stats_moments.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y19": {
+   "status": "done",
+   "commits": [
+    "147c68d6426f1342561e32530a3db8c17adf08ee"
+   ],
+   "notes": "Seen with the live model in round 34d5e222a, question D1: the panel names the missing plan as the reason. The logs are copies of the Y22 logs, recorded on the tree that holds the commit. Full suites on 34d5e222a: backend 21,157 passed, frontend 2,757 passed, replay unchanged.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_answer_checks_removed.py",
+     "reason": "The set of recorded reasons now also holds the delivery, saved-plan and reviewer reasons, which were shown as the number check before. The test still requires the saved names and the response type to match exactly."
+    }
+   ]
+  },
+  "Y20": {
+   "status": "done",
+   "commits": [
+    "4d2a4610eb09bb528b56beb5a085a84bff086e58"
+   ],
+   "notes": "The logs are copies of the Y22 logs, recorded on the tree that holds the commit. Full suites on 34d5e222a: backend 21,157 passed, frontend 2,757 passed, replay unchanged.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_agent_planned_fit.py",
+     "reason": "The helper passes an empty list on instead of dropping it, so the new case can send one. No assertion changed."
+    }
+   ]
+  },
+  "Y21": {
+   "status": "done",
+   "commits": [
+    "3a5abbf9e4f180546dcb1da5b6ed57c647ffcfed"
+   ],
+   "notes": "The branch was merged in 0b9921e31. Of 12,000 random recodes, 11,403 give the same column on both paths, 279 are refused by both, 161 are refused only by the kernel, 115 only by the product, and 42 differ only in the number type; none is rounded. The kernels stay unconnected; see R-RUST-CONNECT in the backlog. The logs are copies of the Y22 logs, recorded on the tree that holds the commit. Full suites on 34d5e222a: backend 21,157 passed, frontend 2,757 passed, replay unchanged.",
+   "test_changes": [
+    {
+     "path": "tests/test_v192_data_operations_filter.py",
+     "reason": "Three assertions recorded rows that the former product path lost by rounding or by text order. The product now gives the right rows or refuses, so both paths are held to that."
+    },
+    {
+     "path": "tests/test_v192_data_operations_group.py",
+     "reason": "The assertion recorded a sum that wrapped around in the former product path. Both paths must now give the exact sum or refuse."
+    },
+    {
+     "path": "tests/test_v192_data_operations_merge.py",
+     "reason": "The assertion recorded an identifier rounded by the former product path. It now requires the exact identifier."
+    },
+    {
+     "path": "tests/test_v192_data_operations_reshape.py",
+     "reason": "The assertion recorded an identifier rounded by the former product path. It now requires the exact identifier."
+    },
+    {
+     "path": "tests/test_v192_data_operations_transform.py",
+     "reason": "The assertions recorded a rounded fill, a rounded comparison, whole numbers copied as decimals and codes such as 007 read as numbers. Both paths must now keep the exact value and the code. One refusal message is stated in full."
+    }
+   ]
+  }
+ }
+}

@@ -30,13 +30,14 @@ import json
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
 
 from ..services.manual_report_text import (
     NUMBER_LITERAL as _REPLY_NUMBER,
     is_count_label,
+    per_parameter as _per_parameter,
     report_sample_size_labels as report_sample_size_labels,
     report_sample_size_literal as report_sample_size_literal,
     has_report_sample_size_literal as has_report_sample_size_literal,
@@ -49,6 +50,7 @@ CHECK_MESSAGE_NAME = "numeric_check"
 UNVERIFIED_SUMMARY_NAME = "context_compaction_unverified"
 CALCULATE_TOOL_ID = "calculate"
 
+_MINUS = str.maketrans("−–‑", "---")
 _SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺−", "0123456789-+-")
 # Other whole numbers are checked from here up: smaller ones are too often
 # prose ("3 tests", "the 5% level", "1 = male"). Years are prose too.
@@ -78,6 +80,9 @@ _MAGNITUDE_BEFORE = re.compile(
 )
 
 
+_SUBTRACTED = re.compile(r"[\w)²³*]\s*[−–-]\s+\**$")
+_FACTOR = re.compile(r"\**\s*(?:[×·*]|\\times)\s*[^\W\d]")
+
 _DECREASE_NOUN = re.compile(
     r"\b(?:reduction|decrease|decline|drop|fall)\b\*{0,2}"
     r"(?:\s+in(?:\s+(?!(?:increase|rise|gain|growth|or|and|but|of|by)\b)[^\W\d_][\w-]{0,30}){1,6})?"
@@ -95,7 +100,7 @@ def _restates_decrease(reply, match, magnitude):
     context = str(before)[:noun.start()].rsplit("\n", 1)[-1]
     if re.search(r"\b(?:not|without|no|denies|neither)\b", context[-28:], re.I):
         return False
-    previous = [n for n in _REPLY_NUMBER.finditer(context) if "." in n["number"] or n["number"][0] in "+-−–"]
+    previous = [n for n in _REPLY_NUMBER.finditer(context) if "." in n["number"] or n["number"][0] in "+-−–‑"]
     return bool(previous and _reply_value(previous[-1]) == -magnitude)
 
 
@@ -131,8 +136,11 @@ class Evidence:
     """The numbers a reply may use, sorted for window lookups."""
 
     def __init__(self, values: Iterable[Decimal], unsourced: Sequence[tuple[Decimal, tuple[str, ...]]] = (), *,
-                 counts: Iterable[Decimal] = (), fractions=(), calculated=()) -> None:
+                 counts: Iterable[Decimal] = (), per_parameter: Iterable[Decimal] = (), fractions=(),
+                 calculated=(), share_differences=()) -> None:
+        self._per_parameter = frozenset(per_parameter)
         self.calculated = frozenset(calculated)
+        self.share_differences = frozenset(share_differences)
         self.fractions = frozenset(fractions)
         self._counts = frozenset(counts)
         unique = sorted({value for value in values if value.is_finite()})
@@ -151,6 +159,10 @@ class Evidence:
 
     def __len__(self) -> int:
         return len(self._values)
+
+    def without(self, values) -> Evidence:
+        """The same numbers less those named."""
+        return Evidence(value for value in self._values if value not in values)
 
     def supports(self, value: Decimal, *, percentage=False) -> bool:
         quantum = Decimal(1).scaleb(value.as_tuple().exponent)
@@ -173,6 +185,15 @@ class Evidence:
     def supports_count(self, value: Decimal) -> bool:
         """An observation count must be supported by an exact count, never an arbitrary code."""
         return value == value.to_integral_value() and value in self._counts
+
+    def supports_per_parameter(self, value: Decimal) -> bool:
+        """A written ratio must be a reported ratio, rounded to the digits written."""
+        quantum = Decimal(1).scaleb(value.as_tuple().exponent)
+        return any(_rounds_to(reported, quantum, value) for reported in self._per_parameter)
+
+    def closest_count(self, value: Decimal, limit: int = 2) -> tuple[str, ...]:
+        """The nearest recorded counts: an equal number that is no count would contradict the finding."""
+        return tuple(_plain(count) for count in heapq.nsmallest(limit, sorted(self._counts), key=lambda count: abs(count - value)))
 
     def closest(self, value: Decimal, limit: int = 2) -> tuple[str, ...]:
         if not self._values:
@@ -211,7 +232,7 @@ def _plain(value: Decimal) -> str:
 
 def _decimal(text: str) -> Decimal | None:
     try:
-        value = Decimal(re.sub(r"[,\u00a0\u2009\u202f]", "", text).replace("−", "-").replace("–", "-"))
+        value = Decimal(re.sub(r"[,\u00a0\u2009\u202f]", "", text).translate(_MINUS))
     except (InvalidOperation, ArithmeticError):
         return None
     if not value.is_finite() or not -400 < value.adjusted() < 400:
@@ -243,8 +264,46 @@ def _reported_counts(packet):
                 yield Decimal(str(number))
 
 
+_CONTEXT_ROWS = re.compile(r"(?<![\w.,-])(\d+)\s+rows(?![\w-])", re.I)
+
+
+def _context_counts(text):
+    """How many observations the selected result and the project's datasets hold, as the Workbench showed them."""
+    from .numeric_grounding_terms import context_packet
+
+    packet = context_packet(text)
+    yield from _reported_counts(packet)
+    for node in _walk(packet):
+        for value in node.values():
+            if isinstance(value, str):
+                yield from (Decimal(count) for count in _CONTEXT_ROWS.findall(value))
+
+
 def evidence_from_messages(messages: Sequence[Mapping[str, Any]]) -> Evidence:
     return _source_evidence(numeric_sources(messages))
+
+
+_FAILURE_COUNT = re.compile(r"(?<![\w.,-])(?P<count>\d+)\s+(?:observations?|rows?)(?:\(s\))?(?![\w-])", re.I)
+_REQUIRED_BEFORE = re.compile(
+    r"(?:\b(?:at\s+(?:least|most)|(?:fewer|less|more)\s+than|minimum(?:\s+of)?|maximum(?:\s+of)?|up\s+to|needs?|requires?|use|to|or|and)"
+    r"|[<>≤≥=])\s*$", re.I)
+_QUOTED = re.compile(r"""["“”`].*?(?:["“”`]|$)""", re.S)
+
+
+def _failure_counts(messages):
+    """How many observations the Workbench itself said a failed operation stopped on.
+
+    A failed operation certifies no result, so its message is no source of numbers. Its recorded reason still names
+    the observations involved, and a reply explaining the failure repeats that. A required minimum is not such a
+    count, and text the reason quotes may be the Agent's own.
+    """
+    from .operation_outcome import recorded_failure
+
+    for message in messages:
+        reason = _QUOTED.sub(" ", recorded_failure(message) or "")
+        for match in _FAILURE_COUNT.finditer(reason):
+            if not _REQUIRED_BEFORE.search(reason, 0, match.start()):
+                yield Decimal(match["count"])
 
 
 def _source_evidence(sources):
@@ -258,7 +317,7 @@ def _source_evidence(sources):
 
     values: list[Decimal] = []
     calculations: list[tuple[int, Mapping[str, Any]]] = []
-    counts, fractions, calculated = set(), set(), set()
+    counts, fractions, calculated, per_parameter, share_differences = set(), set(), set(), set(), set()
     user_values = set()
     turn = 0
     for message, packet in sources:
@@ -276,6 +335,11 @@ def _source_evidence(sources):
             user_values.clear()
         if packet is not None:
             counts.update(_reported_counts(packet))
+            per_parameter.update(Decimal(str(node["rows_per_parameter"])) for node in _walk(packet)
+                                 if type(node.get("rows_per_parameter")) in (float,int) and math.isfinite(node["rows_per_parameter"]))
+        elif message.get("role") == "system" and message.get("name") == "workbench_context":
+            counts.update(_context_counts(text))
+        states_ratio = re.search("parameter|coefficient|参数|系数",text,re.I)
         for match in _REPLY_NUMBER.finditer(text):
             value = _reply_value(match)
             if value is None:
@@ -283,7 +347,12 @@ def _source_evidence(sources):
             values.append(value)
             if user:
                 user_values.add(value)
-                before, after = text[max(0, match.start() - 96):match.start()], text[match.end():match.end() + 32]
+            elif not states_ratio:
+                continue
+            before, after = text[max(0, match.start() - 96):match.start()], text[match.end():match.end() + 48]
+            if states_ratio and _per_parameter(before, after):
+                per_parameter.add(value)
+            elif user:
                 if is_count_label(before, after) or _USER_SAMPLE.search(before) or _USER_POPULATION.match(after):
                     counts.add(value)
     evidence = Evidence(values)
@@ -293,9 +362,9 @@ def _source_evidence(sources):
         value = _decimal(str(record.get("value")))
         if not isinstance(expression, str) or value is None or record.get("error"):
             continue
-        ratios = set()
+        ratios, steps = set(), []
         try:
-            computed, written = evaluate(expression, _fractions=ratios)
+            computed, written = evaluate(expression, _fractions=ratios, _trace=steps)
         except (CalculationError, ArithmeticError, TypeError, ValueError, RecursionError):
             continue
         if value not in (Decimal(str(computed)), Decimal(f"{computed:.15g}")):
@@ -305,6 +374,8 @@ def _source_evidence(sources):
             if source_turn == turn:
                 fractions.update(pair for pair in ratios if set(pair) <= user_values)
             calculated.add(value)
+            if steps[-1][0] == "Sub" and all(abs(operand) <= 1 for operand in operands):
+                share_differences.add(value)
             values.append(value)
             evidence = Evidence(values)
         else:
@@ -313,7 +384,8 @@ def _source_evidence(sources):
                             and not evidence.supports(operand))
             if missing:
                 unsourced.append((value, missing))
-    return Evidence(values, unsourced, counts=counts, fractions=fractions, calculated=calculated)
+    return Evidence(values, unsourced, counts=counts, per_parameter=per_parameter, fractions=fractions,
+                    calculated=calculated, share_differences=share_differences)
 
 
 def _calculation_records(text: str) -> list[Mapping[str, Any]]:
@@ -350,6 +422,9 @@ def _is_threshold(text: str, start: int, end: int, value: Decimal) -> bool:
 _POINT_UNIT = re.compile(r"^\s*(?:个百分点|percentage[ -]points?\b)", re.I)
 
 
+_ANY_PUBLISHED = object()
+
+
 def published_artifacts(message, operation_id, artifact_type, *, require_digest=False, with_ref=False):
     """Use the same artifact identity for a confirmed workflow and its automatic execution receipt."""
     route = message.get("role"), message.get("name")
@@ -371,11 +446,13 @@ def published_artifacts(message, operation_id, artifact_type, *, require_digest=
         if not isinstance(steps, list):
             continue
         for step in steps:
-            if (not isinstance(step, dict) or step.get("operation_id") != operation_id
+            if (not isinstance(step, dict) or not step.get("operation_id")
+                    or (operation_id is not _ANY_PUBLISHED and step["operation_id"] != operation_id)
                     or step.get("status") != "completed" or not isinstance(step.get("artifacts"), list)):
                 continue
             for artifact in step["artifacts"]:
-                if not isinstance(artifact, dict) or artifact.get("artifact_type") != artifact_type:
+                if (not isinstance(artifact, dict) or not artifact.get("artifact_type")
+                        or (artifact_type is not _ANY_PUBLISHED and artifact["artifact_type"] != artifact_type)):
                     continue
                 ref, key = artifact.get("evidence_ref"), artifact.get("artifact_id")
                 if not isinstance(ref, dict) or not isinstance(key, str) or not key or key != ref.get("artifact_id"):
@@ -387,6 +464,63 @@ def published_artifacts(message, operation_id, artifact_type, *, require_digest=
                         or step.get("operation_record_id", owner) != owner):
                     continue
                 yield (ref if with_ref else (owner, key)), artifact.get("result")
+
+
+def warning_sources(messages, language):
+    """Label only visible warning receipts from this turn, without interpreting generated prose."""
+    from ..services.operation_presentation import workflow_receipt_owner
+    from ..repository.operation_records import result_conflict
+
+    visible = {}
+    observed = False
+    for message, packet in numeric_sources(messages):
+        route = message.get("role"), message.get("name")
+        if route[0] == "user":
+            observed = False
+            visible.clear()
+            continue
+        if route == ("tool", "run_operation") and isinstance(packet, Mapping):
+            output = packet.get("output")
+            if not isinstance(output, Mapping) or output.get("executed") is not True:
+                continue
+            operation = output.get("operation")
+            if (not isinstance(operation, Mapping) or operation.get("status") != "completed"
+                    or not workflow_receipt_owner(output)):
+                continue
+            observed = True
+        elif route == ("system", "workbench_operation_result"):
+            if getattr(message.get("content"), "status", "") == "completed":
+                observed = True
+        else:
+            continue
+        for ref, result in published_artifacts(
+                message, _ANY_PUBLISHED, _ANY_PUBLISHED, require_digest=True, with_ref=True):
+            if not isinstance(result, Mapping) or result_conflict(result):
+                continue
+            observed = True
+            key = ref["operation_record_id"], ref["artifact_id"]
+            warnings = result.get("warnings")
+            entry = (ref["sha256"], warnings)
+            if visible.setdefault(key, entry) != entry:
+                visible[key] = None
+    if not observed:
+        return ""
+    items = []
+    for (owner, artifact), entry in visible.items():
+        if not entry or not isinstance(entry[1], list) or not re.fullmatch("[a-f0-9]{64}", str(entry[0])):
+            continue
+        for issue in entry[1]:
+            if isinstance(issue, Mapping):
+                issue = issue.get("code") or issue.get("message")
+            if isinstance(issue, str) and issue.strip() and len(items) < 4:
+                label = " ".join(f"{owner}/{artifact} · {issue}".replace("`", " ").split())
+                if len(label) <= 220:
+                    items.append("`" + label + "`")
+    if language == "zh":
+        return ("Arboris 本轮回执中的警告为 " + "、".join(items) + "。其他警告未核实。"
+                if items else "本轮可见回执未提供可引用的警告，回答中提及的产品警告均未核实。")
+    return ("Arboris warnings recorded this turn · " + " · ".join(items) + ". Other warnings are unverified."
+            if items else "No warning is cited in the visible receipts. Any product warning mentioned is unverified.")
 
 
 def _probability_claim(reply, messages):
@@ -444,31 +578,83 @@ def _probability_claim(reply, messages):
     return wording, estimate * 100, se * 100 if se is not None and se >= 0 else None
 
 
+def _profiled_counts(sources):
+    """The missing and valid counts behind each missing share a dataset profile records."""
+    from ..services.statistic_evidence import profile_counts
+
+    for _, packet in sources:
+        for node in _walk(packet):
+            columns = node.get("columns")
+            for column in columns if isinstance(columns, list) else ():
+                if isinstance(column, Mapping):
+                    yield from map(Decimal, profile_counts(node.get("row_count"), column.get("missing_rate")) or ())
+
+
+def _sourced_whole_numbers(tokens, evidence, sources):
+    """The whole numbers of a reply that some result holds, or that two of those give as a sum or difference."""
+    from .numeric_grounding_prose import derived_whole_numbers
+
+    stated = sorted({value for match in tokens if "." not in match["number"]
+                     and (value := _reply_value(match)) is not None and value > 0})
+    profiled = set(_profiled_counts(sources)) if stated else set()
+    return derived_whole_numbers(stated, (value for value in stated if value in profiled or evidence.supports_integer(value)))
+
+
+def _reversed_reason(first: str, second: str, direction: str, words: str) -> str:
+    if re.search(r"[\u4e00-\u9fff]", words):
+        return f"从 {first} 到 {second} 是{'下降' if direction == 'fall' else '上升'}"
+    return f"{first} to {second} is a {'decrease' if direction == 'fall' else 'increase'}"
+
+
 def check(reply: str, messages: Sequence[Mapping[str, Any]], *, _audit=None, _sources=None) -> tuple[Finding, ...]:
     """The decimal numbers in ``reply`` that no given number supports."""
 
     from .completion_iv_claims import first_stage_conflict
     sources = list(numeric_sources(messages)) if _sources is None else _sources
+    failure_counts = frozenset(_failure_counts(messages))
     messages = [message for message, _ in sources]
     iv = first_stage_conflict(reply or "", messages)
     iv_findings = (Finding(iv[0], (iv[1],)),) if iv else ()
     tokens = list(_REPLY_NUMBER.finditer(reply or ""))
     from .numeric_grounding_contrasts import contrast_checks, derived_positions
+    from .numeric_grounding_prose import (restates_in_percent, reversed_changes, sentence_term_findings, states_a_decrease, unsourced_whole_number,
+                                          uses_critical_value, written_arithmetic)
+    from .numeric_grounding_derived import FitChanges
     contrast_numbers, contrast_findings = contrast_checks(reply, messages) if tokens else (set(), ())
-    derived = None
-    from .numeric_grounding_claims import V, U, review
+    derived = changes = None
+    from .numeric_grounding_claims import C, V, U, review
+    from .numeric_grounding_comparisons import holds_as_comparison
+    packets = list(payloads(messages)) if tokens else []
     audit = _audit or review(reply or "", messages, disable="repair", sources=sources)
     resolved = {c.start for c in audit.claims if c.status == V}
-    issues = [Finding(c.observed, status=c.status, reason=c.reason) for c in audit.claims if c.status != V]
+    from .numeric_grounding_rows import row_check
+    evidence = _source_evidence(sources)
+    rows = row_check(reply or "", messages, evidence)
+    issues = [Finding(c.observed, (c.expected,) if c.expected is not None else (), status=c.status, reason=c.reason)
+              for c in audit.claims
+              if c.status != V and not (c.ambiguous and rows.of(c.start, c.field))]
     issues.extend(Finding(f"{field} {role}", status=U, reason="Requested statistic missing")
                   for field, role in audit.missing)
     if not tokens:
         return tuple(issues) + iv_findings
-    evidence = _source_evidence(sources)
+    issues.extend(Finding(words, status=C, reason=_reversed_reason(first, second, direction, words))
+                  for _, words, first, second, direction in reversed_changes(reply))
     probability = _probability_claim(reply, messages)
     effect_end = None
     findings: list[Finding] = []
     seen: set[str] = set()
+    unsupported: dict[str, tuple[int, int, Decimal]] = {}
+    whole = _sourced_whole_numbers(tokens, evidence, sources)
+    decimals = [abs(value) for match in tokens if "." in match["number"] and (value := _reply_value(match)) is not None]
+    reproduced = Evidence(written_arithmetic(reply, evidence, whole))
+
+    def in_percent(end):
+        return bool(re.match(r"[ *]*(?:[%％]|percent(?:age)?\b)", reply[end:end + 24], re.I))
+
+    def lowers(start, end):
+        return (_MAGNITUDE_AFTER.match(reply[end:end + 40]) or states_a_decrease(reply, start, end)
+                or _MAGNITUDE_BEFORE.search(reply[max(0, start - 40):start]))
+
     for match in tokens:
         text = match.group("number")
         value = _reply_value(match)
@@ -500,37 +686,69 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]], *, _audit=None, _so
             if not _rounds_to(scaled,quantum,value) and (unit or not _rounds_to(scaled/100,quantum,value)):
                 findings.append(Finding(text,(f"{scaled} pp",)))
             continue
+        before, after = reply[max(0, match.start()-64):match.start()], reply[match.end():match.end()+64]
+        if _per_parameter(before.rstrip(" *_`"), after.lstrip(" *_`")):
+            if value < 0 or not evidence.supports_per_parameter(value):
+                findings.append(Finding(text,evidence.closest_count(value),status=U,
+                                        reason="Use a reported observations per parameter ratio, not a sample count"))
+            continue
         if text in seen or match.start() in contrast_numbers or match.start() in resolved:
             continue
         scientific = bool(match.group("superscript") or match.group("exponent") or "e" in match.group("mantissa").lower())
         integer = not scientific and "." not in text
-        count = integer and is_count_label(reply[max(0, match.start() - 64):match.start()],
-                                           reply[match.end():match.end() + 32])
-        if integer and not count and (abs(value) < _MIN_CHECKED_INTEGER or int(value) in _YEARS):
+        count = is_count_label(before, after)
+        beside = rows.estimates.get(match.start())
+        percentage = in_percent(match.end()) or bool(beside and in_percent(beside.start + len(beside.text)))
+        if reproduced.supports(value, percentage=percentage) or uses_critical_value(reply, match.start(), match.end(), value):
             continue
-        percentage = bool(re.match(r"[ *]*(?:[%％]|percent(?:age)?\b)", reply[match.end():match.end() + 24], re.I))
+        if integer and not count and (abs(value) < _MIN_CHECKED_INTEGER or int(value) in _YEARS) and not unsourced_whole_number(
+                reply, match.start(), match.end(), value, whole, decimals, evidence, percentage=percentage):
+            continue
         supported = (value >= 0 and evidence.supports_count(value) if count
                      else evidence.supports(value, percentage=percentage))
         if _is_threshold(reply, match.start(), match.end(), value) or supported:
+            continue
+        if count and value in failure_counts and not is_count_label(
+                reply[max(0, match.start() - 64):match.start()], ""):
             continue
         if derived is None:
             derived = derived_positions(reply, messages, tokens, evidence.fractions)
         if match.start() in derived:
             continue
-        opposite = not count and evidence.supports(-value, percentage=percentage)
-        if opposite and text[0] not in "+−–-" and (
-                _MAGNITUDE_AFTER.match(reply[match.end():match.end() + 40])
-                or _restates_decrease(reply, match, value)
-                or _MAGNITUDE_BEFORE.search(reply[max(0, match.start() - 40):match.start()])):
+        if changes is None:
+            changes = FitChanges(reply, sources)
+        if changes.says(reply, match):
             continue
+        if not count and holds_as_comparison(reply, match.start(), value, packets, percentage=percentage):
+            continue
+        opposite = not count and evidence.supports(-value, percentage=percentage)
+        if opposite and text[0] not in "+−–‑-":
+            if (_SUBTRACTED.search(reply, 0, match.start()) and _FACTOR.match(reply, match.end())
+                    or _restates_decrease(reply, match, value) or lowers(match.start(), match.end())
+                    or beside and beside.text[0].isdigit() and lowers(beside.start, beside.start + len(beside.text))):
+                continue
         seen.add(text)
-        findings.append(Finding(text, evidence.closest(-value if opposite else value),
+        unsupported[text] = match.start(), match.end(), value
+        findings.append(Finding(text, evidence.closest_count(value) if count else evidence.closest(-value if opposite else value),
                                 unsourced=evidence.unsourced_operands(value)))
+    verified = [(match.start(), match.end(), value) for match in tokens if "." in match["number"]
+                and match["number"] not in {finding.text for finding in findings} and not in_percent(match.end())
+                and (value := _reply_value(match)) is not None] if unsupported else []
+    findings = [finding for finding in findings if finding.text not in unsupported
+                or not restates_in_percent(reply, *unsupported[finding.text], verified, evidence.share_differences)]
     from .numeric_grounding_terms import term_row_findings
     flagged = {finding.text for finding in findings}
-    bound = tuple(finding for finding in term_row_findings(reply, messages, evidence.calculated)
+    bound = tuple(finding for finding in (*term_row_findings(reply, messages, evidence.calculated, resolved=resolved, rows_of=rows),
+                                          *sentence_term_findings(reply, messages, evidence))
                   if finding.text.split(": ", 1)[1] not in flagged)
+    bound += tuple(finding for finding in rows.findings if finding.text not in flagged
+                   and all(finding.text != other.text.split(": ", 1)[1] for other in bound))
+    labels = {item.text for item in bound}
+    titles = {(c.observed,c.reason):title for c in audit.claims
+              if (title:=f"{c.field}: {c.observed}") in labels}
     flagged = {issue.text for issue in issues}
+    issues = [replace(i,text=titles[(i.text,i.reason)]) if (i.text,i.reason) in titles else i for i in issues]
+    bound = tuple(i for i in bound if i.text not in titles.values())
     return (tuple(issues) + tuple(item for item in findings if item.text not in flagged) + bound
             + iv_findings + contrast_findings + group_comparison_findings(reply, messages))
 

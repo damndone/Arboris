@@ -5,7 +5,7 @@ import {
 import { jsonResponse, reportGroupResponse, runResponse } from "./apiFixtures";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, test, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 
 vi.mock("./capabilities/useCapabilities", () => ({
@@ -28,6 +28,7 @@ vi.mock("./capabilities/useCapabilities", () => ({
 }));
 
 import App from "./App";
+import { rootToSlug } from "./workbench/projectSlug";
 import type { RunSummary } from "./api";
 
 function makeRun(id: string, overrides: Partial<RunSummary> = {}): RunSummary {
@@ -55,6 +56,8 @@ function renderAt(path = "/") {
     </MemoryRouter>
   );
 }
+
+beforeAll(() => import("./workbench/WorkbenchRouteContainer"));
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn());
@@ -413,7 +416,7 @@ test("running run progress includes statistical tests step", async () => {
   fetchMock.mockResolvedValueOnce({
     ok: true,
     status: 200,
-    json: () => Promise.resolve(runResponse("running-1", {
+    text: async () => JSON.stringify(runResponse("running-1", {
       status: "running",
       started_at: "2026-05-04T00:00:00+00:00",
       model_results: [],
@@ -712,6 +715,21 @@ test("/p/:slug/graph with a malformed slug falls back to the launcher (F5)", asy
   renderAt("/p/!!!not-base64!!!/graph");
 
   expect(await findButton("New project")).toBeInTheDocument();
+});
+
+test("an unknown address opens the launcher instead of a blank page", async () => {
+  renderAt("/nowhere/at/all");
+
+  expect(await findButton("New project")).toBeInTheDocument();
+});
+
+test.each(["", "/", "/tables"])("a project address ending in '%s' opens that project", async (tail) => {
+  (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(jsonResponse({ runs: [] }));
+  renderAt(`/p/${rootToSlug("/tmp/demo")}${tail}`);
+
+  await waitFor(() => {
+    expectTestId("project-graph-route");
+  });
 });
 
 test("/p/:slug/graph on a zero-run project shows the empty canvas with the genesis CTA (T11)", async () => {

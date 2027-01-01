@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from itertools import islice, product
+import json
 import math
 from pathlib import Path
-import re
 
 import matplotlib
 
@@ -16,6 +16,11 @@ import pandas as pd
 from scipy import stats
 
 from .artifacts import durable_file, register_artifact, write_json
+from .econometrics.fit_support import fitted_predictors
+from .contracts.model.presentation import fitted_value_label, prediction_traits
+from .contracts.model.result_versions import fit_policy
+from .econometrics.normalize import fitted_row_positions
+from .figure_plans import predictor_categories, predictor_figure_id
 from .native_canonical import analysis_row_positions
 from .data_v2 import bounded_distinct_count, complete_cases, first_group_positions
 
@@ -220,7 +225,7 @@ def _close_figure(fig) -> None:
     fig.clear()
 
 
-def _save(fig, path: Path, run_root: Path, artifact_id: str, figures: dict[str, str]) -> None:
+def _save(fig, path: Path, run_root: Path, artifact_id: str, figures: dict[str, str], *, metadata=None) -> None:
     fig.tight_layout()
     if (
         path.suffix.lower() == ".png"
@@ -232,7 +237,7 @@ def _save(fig, path: Path, run_root: Path, artifact_id: str, figures: dict[str, 
         # The axes are already laid out; a placeholder triggers another save
         # prepass. None clears it only when automatic layout is disabled.
         fig.set_layout_engine(None)
-    fig.savefig(path)
+    fig.savefig(path, metadata=metadata)
     _close_figure(fig)
     record = register_artifact(run_root, artifact_id, path, "figure", "visualization", [])
     figures[artifact_id] = record.path
@@ -387,7 +392,9 @@ def _plot_boxplots(frame, columns, figures_dir, run_root, figures) -> None:
 def _plot_correlation_heatmap(frame, columns, figures_dir, run_root, figures) -> None:
     if len(columns) < 2:
         return
-    correlation = frame[columns].corr(numeric_only=True)
+    from .profiling import correlation_matrix
+
+    correlation = correlation_matrix(frame[columns])
     fig, ax = plt.subplots()
     image = ax.imshow(correlation, cmap="coolwarm", vmin=-1, vmax=1)
     column_labels = [_label_for(frame, column) for column in correlation.columns]
@@ -470,18 +477,43 @@ def _plot_group_boxplots(frame, outcome, x_categorical, figures_dir, run_root, f
         plt.close(fig)
 
 
+def time_trend_series(frame, columns, time_column):
+    """Share the plotted time index and equal-period weighting with figure context."""
+    values = frame.loc[:, list(dict.fromkeys([time_column, *columns]))]
+    if not values[time_column].dropna().duplicated().any():
+        return values.sort_values(time_column), False
+    series = [name for name in columns if name != time_column]
+    return values.groupby(time_column, observed=True, as_index=False)[series].mean(), True
+
+
 def _plot_time_trend(frame, continuous, time_column, figures_dir, run_root, figures) -> None:
     if not time_column or time_column not in frame.columns or not continuous:
         return
-    columns = list(dict.fromkeys([time_column, *continuous]))
-    plot_frame = frame.loc[:, columns].sort_values(time_column)
+    from .profiling import trend_coordinates
+
+    values, origins = trend_coordinates(frame, time_column, continuous) if fit_policy() >= 7 else (frame, {})
+
+    def label(name):
+        original = _label_for(frame, name)
+        return f"{original} − ({origins[name]})" if name in origins else original
+
+    plot_frame, aggregated = time_trend_series(values, continuous, time_column)
     fig, ax = plt.subplots()
+    if aggregated:
+        ax.set_ylabel("Mean per period")
     for column in continuous:
-        ax.plot(plot_frame[time_column], plot_frame[column], label=_label_for(frame, column))
-    ax.set_xlabel(_label_for(frame, time_column))
+        if aggregated and column == time_column:
+            continue
+        ax.plot(plot_frame[time_column], plot_frame[column], label=label(column))
+    ax.set_xlabel(label(time_column))
     ax.legend()
     fig.autofmt_xdate()
-    _save(fig, figures_dir / "time_trend.png", run_root, "time_trend", figures)
+    if aggregated:
+        indices = [int(frame.columns.get_loc(c)) for c in continuous if c != time_column]
+        _save(fig, figures_dir / "time_trend.png", run_root, "time_trend", figures,
+              metadata={"ArborisMeanSeries": json.dumps(indices)})
+    else:
+        _save(fig, figures_dir / "time_trend.png", run_root, "time_trend", figures)
 
 
 # ─── model-fit diagnostics (unchanged behaviour) ────────────────────────
@@ -500,28 +532,104 @@ def _plot_model_diagnostics(model_results, figures_dir, run_root, figures) -> No
         fig, ax = plt.subplots()
         ax.scatter(fitted, residuals, alpha=0.75)
         ax.axhline(0, color="#8a94a6", linewidth=1)
-        ax.set_xlabel("Fitted values")
-        ax.set_ylabel("Residuals")
-        ax.set_title(f"Residuals vs fitted values ({scope})")
+        fit_label = fitted_value_label(model_result)
+        residual_label = _residual_label(model_result)
+        ax.set_xlabel(fit_label)
+        ax.set_ylabel(residual_label)
+        ax.set_title(f"{residual_label} vs {fit_label.lower()} ({scope})")
         _save(fig, figures_dir / "residuals_fitted.png", run_root, "residuals_fitted", figures)
 
         fig, ax = plt.subplots()
         stats.probplot(residuals, dist="norm", plot=ax)
+        ax.set_ylabel(residual_label)
         ax.set_title(f"Residual Q-Q plot ({scope})")
         _save(fig, figures_dir / "qq_residuals.png", run_root, "qq_residuals", figures)
 
+    if fit_policy() >= 5:
+        _plot_saved_coefficients(model_result, figures_dir, run_root, figures)
+        return
     coefficient_rows = _coefficient_rows(model_result)
     if coefficient_rows:
         labels = [row[0] for row in coefficient_rows]
         estimates = [row[1] for row in coefficient_rows]
-        errors = [1.96 * row[2] for row in coefficient_rows]
         fig, ax = plt.subplots()
         y_positions = range(len(labels))
-        ax.errorbar(estimates, y_positions, xerr=errors, fmt="o")
+        if model_result.get("fit_policy_version"):
+            terms = model_result["coefficients"]
+            bounds = [(terms[label].get("ci_lower"), terms[label].get("ci_upper")) for label in labels]
+            if all(type(v) in (int, float) and math.isfinite(v) for pair in bounds for v in pair):
+                low, high = zip(*bounds)
+                ax.hlines(y_positions, low, high)
+            else:
+                ax.set_title("Estimates only · confidence limits unavailable")
+            ax.plot(estimates, y_positions, "o")
+        else:
+            ax.errorbar(estimates, y_positions, xerr=[1.96 * row[2] for row in coefficient_rows], fmt="o")
         ax.axvline(0, color="#8a94a6", linewidth=1)
         ax.set_yticks(list(y_positions), labels)
         ax.set_xlabel("Estimate")
         _save(fig, figures_dir / "coef_plot.png", run_root, "coef_plot", figures)
+
+
+def _finite(value):
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _pair(bounds):
+    if not _aligned(bounds, 2):
+        return None
+    lo, hi = bounds
+    return (lo, hi) if _finite(lo) and _finite(hi) and lo <= hi else None
+
+
+def _interval_labels(record):
+    from .report_view_model import fit_settings
+
+    inference = record.get("inference_config")
+    if not isinstance(inference, dict):
+        inference = record
+    level = fit_settings(record).get("confidence_level")
+    confidence = f"{100 * level:g}% " if _finite(level) and 0 < level < 1 else ""
+    df = inference.get("effective_df")
+    distribution = f" · t({df:g})" if inference.get("inference_distribution") == "t" and _finite(df) and df > 0 else ""
+    return confidence, distribution
+
+
+def _plot_saved_coefficients(result, figures_dir, run_root, figures):
+    if result.get("inference_suppressed"):
+        return
+    rows = []
+    intervals = []
+    roles = result.get("coefficient_roles") or {}
+    terms = result.get("coefficients")
+    if not isinstance(terms, dict):
+        return
+    for term, row in terms.items():
+        if roles.get(term, "intercept" if term == "Intercept" else "") == "intercept":
+            continue
+        if not isinstance(row, dict) or not _finite(row.get("estimate")):
+            continue
+        if pair := _pair((row.get("ci_lower"), row.get("ci_upper"))):
+            intervals.append((len(rows), *pair))
+        rows.append((str(term), row["estimate"]))
+    if not rows:
+        return
+    fig, ax = plt.subplots(figsize=(6.4, min(12, 1.55 + .4 * len(rows))))
+    level, distribution = _interval_labels(result)
+    title = "Estimates only"
+    if intervals:
+        ax.hlines(*zip(*intervals), color="#4c78a8", linewidth=1.6)
+        title = f"{level}confidence intervals{distribution}"
+    if len(intervals) < len(rows):
+        title += f" · limits unavailable for {len(rows) - len(intervals)}"
+    labels, estimates = zip(*rows)
+    positions = range(len(rows))
+    ax.plot(estimates, positions, "o", color="#244e72")
+    ax.axvline(0, color="#8a94a6", linewidth=1)
+    ax.set_yticks(list(positions), labels)
+    ax.set_xlabel("Estimate")
+    ax.set_title(title, fontsize=10)
+    _save(fig, figures_dir / "coef_plot.png", run_root, "coef_plot", figures)
 
 
 def _plot_predictor_diagnostics(
@@ -544,7 +652,7 @@ def _plot_predictor_diagnostics(
         return
     residuals, residual_total = _model_diagnostic_sample(model_result, "residuals")
     fitted, _fitted_total = _model_diagnostic_sample(model_result, "fitted_values")
-    if not residuals or not fitted:
+    if not residuals or len(fitted) != len(residuals):
         return
     n = min(len(residuals), len(fitted), len(frame))
     if n == 0:
@@ -552,14 +660,21 @@ def _plot_predictor_diagnostics(
     predictors = [key for key in dict.fromkeys(regressors) if key in frame.columns]
     if not predictors:
         return
-    aligned = _align_model_preview_frame(frame.loc[:, predictors], model_result, n)
+    aligned = _align_model_preview_frame(fitted_predictors(frame, predictors), model_result, n)
+    if aligned is None:
+        return
     residual_values = residuals[:n]
     fitted_values = fitted[:n]
     for predictor in predictors:
-        values = pd.to_numeric(aligned[predictor], errors="coerce")
+        categories = predictor_categories(aligned[predictor])
+        if categories is None:
+            values, levels = pd.to_numeric(aligned[predictor], errors="coerce").to_numpy(), None
+        else:
+            values = np.where(categories.codes < 0, np.nan, categories.codes)
+            levels = [_value_label_for(frame, predictor, level) for level in categories.categories]
         plot_frame = pd.DataFrame(
             {
-                predictor: values.to_numpy(),
+                0: values,
                 "residuals": residual_values,
                 "fitted_values": fitted_values,
             }
@@ -573,9 +688,10 @@ def _plot_predictor_diagnostics(
             figures_dir,
             run_root,
             figures,
-            y_label="Residuals",
+            y_label=_residual_label(model_result),
             artifact_prefix="residuals_vs",
             analysis_rows=residual_total,
+            levels=levels,
         )
         _save_predictor_diagnostic(
             plot_frame,
@@ -584,9 +700,10 @@ def _plot_predictor_diagnostics(
             figures_dir,
             run_root,
             figures,
-            y_label="Fitted values",
+            y_label=fitted_value_label(model_result),
             artifact_prefix="fitted_vs",
             analysis_rows=residual_total,
+            levels=levels,
         )
 
 
@@ -594,7 +711,14 @@ def _align_model_preview_frame(
     frame: pd.DataFrame,
     model_result: dict,
     n: int,
-) -> pd.DataFrame:
+) -> pd.DataFrame | None:
+    if "fitted_values_scale" in model_result:
+        rows = fitted_row_positions(model_result, len(frame), n)
+        if rows is None:
+            import warnings
+            warnings.warn("Cannot align the fitted sample. Refit before plotting it.", RuntimeWarning, stacklevel=2)
+            return None
+        return frame.iloc[rows]
     sample = model_result.get("analysis_sample")
     row_order = sample.get("row_order") if isinstance(sample, dict) else None
     if isinstance(row_order, list) and len(row_order) >= n:
@@ -616,14 +740,19 @@ def _save_predictor_diagnostic(
     y_label: str,
     artifact_prefix: str,
     analysis_rows: int | None = None,
+    levels: list[str] | None = None,
 ) -> None:
-    artifact_suffix = _safe_artifact_suffix(predictor)
-    artifact_id = f"{artifact_prefix}_{artifact_suffix}"
+    artifact_id = predictor_figure_id(artifact_prefix, predictor)
     fig, ax = plt.subplots()
-    ax.scatter(plot_frame[predictor], plot_frame[y_column], alpha=0.75)
+    ax.scatter(plot_frame[0], plot_frame[y_column], alpha=0.75)
     if y_column == "residuals":
         ax.axhline(0, color="#8a94a6", linewidth=1)
     ax.set_xlabel(predictor)
+    if levels:
+        every = math.ceil(len(levels) / _MAX_CATEGORY_LEVELS)
+        ax.set_xticks(range(0, len(levels), every), levels[::every], rotation=45, ha="right", fontsize=8)
+        if every > 1:
+            ax.set_xlabel(f"{predictor} ({len(levels)} categories, 1 in {every} labelled)")
     ax.set_ylabel(y_label)
     plotted = len(plot_frame)
     total = analysis_rows if isinstance(analysis_rows, int) and analysis_rows > 0 else plotted
@@ -635,11 +764,6 @@ def _save_predictor_diagnostic(
         artifact_id,
         figures,
     )
-
-
-def _safe_artifact_suffix(column: str) -> str:
-    suffix = re.sub(r"[^0-9A-Za-z_]+", "_", str(column)).strip("_")
-    return suffix or "predictor"
 
 
 # ─── model-type-specific plots ──────────────────────────────────────────
@@ -660,10 +784,17 @@ def _plot_model_specific(
     iv_instruments: list[str] | None,
     did_event_study: dict | None,
 ) -> None:
-    if _is_binary(mt):
+    result = _first_model_result(model_results or []) or {}
+    traits = prediction_traits(result, mt)
+    if "outcome.binary" in traits:
         _plot_pred_prob_by_class(frame, outcome_column, model_results, figures_dir, run_root, figures)
-    if _is_count(mt) and outcome_column and outcome_column in frame.columns:
-        _plot_outcome_counts(frame, outcome_column, figures_dir, run_root, figures)
+    if "outcome.count" in traits and outcome_column and outcome_column in frame.columns:
+        counts = frame
+        if "fitted_values_scale" in result:
+            count = result.get("nobs_subpopulation", result.get("nobs"))
+            counts = _align_model_preview_frame(frame, result, count)
+        if counts is not None:
+            _plot_outcome_counts(counts, outcome_column, figures_dir, run_root, figures)
     if _is_panel(mt):
         _plot_entity_trends(frame, outcome_column, entity_column, time_column, figures_dir, run_root, figures)
     if _is_iv(mt):
@@ -678,7 +809,7 @@ def _plot_pred_prob_by_class(frame, outcome, model_results, figures_dir, run_roo
     model_result = _first_model_result(model_results or [])
     if model_result is None:
         return
-    fitted = _model_numeric_list(model_result, "fitted_values_preview", "fitted_values")
+    fitted, total = _model_diagnostic_sample(model_result, "fitted_values")
     if not fitted:
         return
     n = min(len(frame), len(fitted))
@@ -689,6 +820,10 @@ def _plot_pred_prob_by_class(frame, outcome, model_results, figures_dir, run_roo
     rows = slice(n) if order is None else (
         analysis_row_positions(frame.index, order, n) if isinstance(order, list) else None
     )
+    if "fitted_values_scale" in model_result:
+        rows = fitted_row_positions(model_result, len(frame), n)
+    elif order is None and model_result.get("engine") and total != len(frame):
+        rows = None
     if rows is None:
         import warnings
         warnings.warn("Cannot align class labels to the fitted sample. Refit before plotting probabilities.",
@@ -706,7 +841,8 @@ def _plot_pred_prob_by_class(frame, outcome, model_results, figures_dir, run_roo
         ax.hist(neg, bins=20, alpha=0.6, label="actual = 0", color="#4c78a8")
     if len(pos) > 0:
         ax.hist(pos, bins=20, alpha=0.6, label="actual = 1", color="#e45756")
-    ax.set_xlabel("Predicted probability")
+    ax.set_xlabel(fitted_value_label(model_result, "Predicted probability"))
+    ax.set_title(f"By observed class (N={total})" if n == total else f"By observed class (first {n} of {total})")
     ax.set_ylabel("Count")
     ax.legend()
     _save(fig, figures_dir / "pred_prob_by_class.png", run_root, "pred_prob_by_class", figures)
@@ -778,6 +914,44 @@ def _plot_iv_first_stage(frame, iv_endog, iv_instruments, figures_dir, run_root,
         plt.close(fig)
 
 
+def _aligned(values, n):
+    return (isinstance(values, (tuple, list)) or isinstance(values, np.ndarray) and values.ndim > 0) and len(values) == n
+
+
+def _draw_event_limits(ax, event, times, estimates):
+    n = len(times)
+    level, distribution = _interval_labels(event)
+    pointwise = event.get("pointwise_ci")
+    if pointwise is None and all(_aligned(event.get(key), n) for key in ("ci_lower", "ci_upper")):
+        pointwise = list(zip(event["ci_lower"], event["ci_upper"], strict=True))
+    observed = np.isfinite(times) & np.isfinite(estimates)
+    bands = ((event.get("uniform_band"), "simultaneous band", "#a4bacc", 5),
+             (pointwise, "pointwise CI", "#285d88", 1.6))
+    partial = False
+    for pairs, label, color, width in bands:
+        if pairs is None:
+            continue
+        saved = []
+        if _aligned(pairs, n):
+            for i in np.flatnonzero(observed):
+                if pair := _pair(pairs[i]):
+                    saved.append((times[i], *pair))
+        if saved:
+            ax.vlines(*zip(*saved), label=level + label, color=color, linewidth=width)
+        partial |= len(saved) != observed.sum()
+    ax.plot(times, estimates, "o-", linewidth=1, markersize=4, color="#244e72")
+    title = f"Event study{distribution}"
+    if event.get("excluded_controls"):
+        title += f" · unadjusted (n = {event['nobs']})"
+    if not ax.collections:
+        title += " · intervals unavailable"
+    else:
+        ax.legend(loc="upper center", bbox_to_anchor=(.5, -.14), ncol=2, frameon=False, fontsize=9)
+        if partial:
+            title += " · some limits unavailable"
+    return title
+
+
 def _plot_event_study(event_study: dict, figures_dir, run_root, figures) -> None:
     # Accepts both the TWFE shape ({event_time, coef, se}) and the CS/SA/dCDH
     # dynamic-aggregation shape ({event_time, estimate, se}); values may be
@@ -792,9 +966,12 @@ def _plot_event_study(event_study: dict, figures_dir, run_root, figures) -> None
         return
     if len(event_time) == 0 or len(event_time) != len(coef):
         return
+    if fit_policy() >= 5 and (np.ndim(event_time) != 1 or np.ndim(coef) != 1
+                              or not (np.isfinite(event_time) & np.isfinite(coef)).any()):
+        return
     errors = None
     se = event_study.get("se")
-    if se is not None:
+    if fit_policy() < 5 and se is not None:
         try:
             se_arr = np.asarray(se, dtype=float)
             if len(se_arr) == len(coef):
@@ -802,12 +979,16 @@ def _plot_event_study(event_study: dict, figures_dir, run_root, figures) -> None
         except (TypeError, ValueError):
             errors = None
     fig, ax = plt.subplots()
-    ax.errorbar(event_time, coef, yerr=errors, fmt="o-", capsize=3, color="#4c78a8")
+    title = "Event study"
+    if fit_policy() >= 5:
+        title = _draw_event_limits(ax, event_study, event_time, coef)
+    else:
+        ax.errorbar(event_time, coef, yerr=errors, fmt="o-", capsize=3, color="#4c78a8")
     ax.axhline(0, color="#8a94a6", linewidth=1)
     ax.axvline(-0.5, color="#b279a2", linewidth=1, linestyle="--")
     ax.set_xlabel("Event time")
     ax.set_ylabel("Estimate")
-    ax.set_title("Event study", fontsize=10)
+    ax.set_title(title, fontsize=10)
     _save(fig, figures_dir / "event_study.png", run_root, "event_study", figures)
 
 
@@ -830,12 +1011,8 @@ def _is_linear(mt: str) -> bool:
     return mt in {"", "ols", "ols_robust", "continuous", "panel_ols"} or "ols" in mt
 
 
-def _is_binary(mt: str) -> bool:
-    return any(k in mt for k in ("logit", "probit", "binomial"))
-
-
-def _is_count(mt: str) -> bool:
-    return any(k in mt for k in ("poisson", "negbin", "negative_binomial"))
+def _residual_label(result: dict) -> str:
+    return "Response residuals" if result.get("fitted_values_scale") == "response" else "Residuals"
 
 
 def _is_panel(mt: str) -> bool:
@@ -888,7 +1065,7 @@ def _model_diagnostic_sample(model_result: dict, name: str) -> tuple[list[float]
     presenting 500 points as if they were the sample.
     """
     values = _model_numeric_list(model_result, name, f"{name}_preview")
-    total = model_result.get("nobs")
+    total = model_result.get("nobs_subpopulation", model_result.get("nobs"))
     if not isinstance(total, int) or isinstance(total, bool) or total < len(values):
         total = len(values)
     return values, total

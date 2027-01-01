@@ -18,6 +18,11 @@ describe("timeline events in reader terms", () => {
     expect(describeEvent({ ...(entry("test.correlations") as object), title: "Pearson correlations" } as never)).toBe("Pearson correlations");
   });
 
+  test("a batch of the same step is counted, not repeated", () => {
+    expect(describeEvent({ ...(entry("model.genesis, model.genesis, iv.weak") as object), title: "Estimate models, Estimate models, First-stage relevance" } as never))
+      .toBe("Estimate models ×2, First-stage relevance");
+  });
+
   test("who acted: you or the Agent", () => {
     expect(describeWho("User")).toBe("You");
     expect(describeWho("ui")).toBe("You");

@@ -7,6 +7,7 @@ import numpy as np
 
 from ..data_v2 import borrow_design_columns, complete_numeric_design
 from ._native import library
+from .linear import check_covariance_version, design_projection, hc_covariance
 
 
 @dataclass(frozen=True)
@@ -92,8 +93,11 @@ class _FirstStageBuffers:
         return (*(a.ctypes.data_as(pointer) for a in arrays),
                 self.resolved.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)))
 
-    def tables(self, targets, names, excluded_count, design):
-        return tuple(_stage_table(target, names, excluded_count, design, row, residual, self.bread, resolved)
+    def tables(self, targets, names, excluded_count, design, *, covariance_version=1):
+        projection = design_projection(design) if covariance_version == 2 else None
+        return tuple(_stage_table(target, names, excluded_count, row,
+                                  hc_covariance(design, residual, self.bread, "HC0", covariance_version,
+                                                projection=projection), resolved)
                      for target, row, residual, resolved in
                      zip(targets, self.coefficients, self.residuals, self.resolved, strict=True))
 
@@ -110,10 +114,9 @@ class IvFirstStage:
     wald_pvalue: float | None
 
 
-def _stage_table(target, names, excluded_count, design, coefficients, residuals, bread, resolved):
-    from ..inference import hc0_covariance_from_design, standard_errors
+def _stage_table(target, names, excluded_count, coefficients, covariance, resolved):
+    from ..inference import standard_errors
 
-    covariance = hc0_covariance_from_design(design, residuals, bread)
     errors = standard_errors(covariance)
     statistic, probability = _trailing_wald(coefficients, covariance, excluded_count) if resolved else (None, None)
     return IvFirstStage(target, names, coefficients, errors, covariance,
@@ -230,12 +233,13 @@ class IvFirstStageResult:
     instruments: np.ndarray
 
 
-def first_stages_frame(data, *, y, exog, endog, instruments):
+def first_stages_frame(data, *, y, exog, endog, instruments, covariance_version=1):
     """Fit only the first-stage equations on the registered IV complete-case sample.
 
     The retained outcome, intercept-inclusive exogenous design, endogenous regressors
     and excluded instruments are observation-major views for design verification.
     """
+    check_covariance_version(covariance_version)
     positions, outcome, z, endogenous = _iv_sample(data, y, exog, endog, instruments, True)
     if not np.isfinite(outcome).all():
         raise ValueError("nonfinite IV outcome")
@@ -248,5 +252,5 @@ def first_stages_frame(data, *, y, exog, endog, instruments):
         n, len(endog), len(names), endogenous.ctypes.data_as(pointer), z.ctypes.data_as(pointer),
         *output.pointers())
     _check_status(status)
-    stages = output.tables(endog, names, len(instruments), z)
+    stages = output.tables(endog, names, len(instruments), z, covariance_version=covariance_version)
     return IvFirstStageResult(positions, stages, outcome[:, None], z[:end_exog].T, endogenous.T, z[end_exog:].T)

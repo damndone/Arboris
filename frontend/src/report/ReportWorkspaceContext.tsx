@@ -20,7 +20,6 @@ import {
   type CitableFact,
 } from "./factTable";
 import {
-  displayEvidenceLabel,
   reportCapabilityManifestForFacts,
   reportCapabilitiesForFacts,
 } from "./reportEvidence";
@@ -168,17 +167,18 @@ function reportEvidenceFingerprint(input: {
   return `report-evidence-v1:${hashText(canonicalJson(input))}`;
 }
 
-function contextValue(value: unknown): string {
-  const text = typeof value === "string" ? value : canonicalJson(value);
-  return text.length > 100 ? `${text.slice(0, 99)}…` : text;
+/** One kind of content in the next request, with its estimated size. */
+export interface ContextPart {
+  label: string;
+  tokens: number;
 }
 
-function contextDetailsForFacts(facts: CitableFact[]): string[] {
-  const preview = facts.slice(0, 8).map(
-    (fact) => `${fact.id} · ${displayEvidenceLabel(fact)} = ${contextValue(fact.value)}`,
-  );
-  if (facts.length > preview.length) preview.push(`… ${facts.length - preview.length} more facts`);
-  return preview;
+const CHARACTERS_PER_TOKEN = 4;
+
+function contextParts(content: Record<string, unknown>): ContextPart[] {
+  return Object.entries(content)
+    .filter(([, value]) => (typeof value === "string" ? value.trim() !== "" : Array.isArray(value) && value.length > 0))
+    .map(([label, value]) => ({ label, tokens: Math.ceil(JSON.stringify(value).length / CHARACTERS_PER_TOKEN) }));
 }
 
 export interface ReportWorkspaceContextValue {
@@ -204,6 +204,7 @@ export interface ReportWorkspaceContextValue {
   reportLoadError: string | null;
   postEstimationLoadError: string | null;
   generating: boolean;
+  stopGenerating: () => void;
   generatingRunId: string | null;
   exporting: boolean;
   resultTableExporting: boolean;
@@ -213,12 +214,8 @@ export interface ReportWorkspaceContextValue {
   postEstimation: PostEstimationResult[];
   modelResults: ModelResult[];
   familyEvidenceArtifacts: Record<string, unknown>;
-  reportContextLines: string[];
-  reportContextDetails: string[];
-  reportContextUsedTokens: number;
-  currentContextLines: string[];
-  currentContextDetails: string[];
-  currentContextUsedTokens: number;
+  reportContextParts: ContextPart[];
+  currentContextParts: ContextPart[];
   currentIsStale: boolean;
   currentQualityStatus: ReportRecord["validation_status"] | undefined;
   reportExportAllowed: boolean;
@@ -293,6 +290,7 @@ export function ReportWorkspaceProvider({
   const [reportLoadError, setReportLoadError] = useState<string | null>(null);
   const [postEstimationLoadError, setPostEstimationLoadError] = useState<string | null>(null);
   const [generatingScope, setGeneratingScope] = useState<typeof scope | null>(null);
+  const generationRequest = useRef<AbortController | null>(null);
   const [exporting, setExporting] = useState(false);
   const [resultTableExporting, setResultTableExporting] = useState(false);
   const [reportFigures, setReportFigures] = useState<ReportFigure[]>([]);
@@ -534,7 +532,6 @@ export function ReportWorkspaceProvider({
   );
   const includedFigures = includedReportFigures(reportFigures, [...excludedFigureIds]);
   const includedFacts = includedReportFacts(allFacts, [...excludedIds], [...excludedFigureIds]);
-  const resultFamilies = [...new Set(modelResults.map((result) => result.model_type?.trim() || "unknown model"))];
   const activeEvidenceFingerprint = table
     ? reportEvidenceFingerprint({
         scope: table.scope,
@@ -548,29 +545,9 @@ export function ReportWorkspaceProvider({
   const activeReportFingerprints = table
     ? [...table.fingerprints, ...(activeEvidenceFingerprint ? [activeEvidenceFingerprint] : [])]
     : [];
-  const reportContextLines = table
-    ? [
-        `Run ${table.scope.run_id} · ${table.scope.node_count} lineage nodes`,
-        `Evidence inventory: ${allFacts.length} citable facts in provenance`,
-        `Next writer packet: ${includedFacts.length} of ${allFacts.length} facts selected`,
-        `Figure inventory: ${reportFigures.length} figure artifact${reportFigures.length === 1 ? "" : "s"} in provenance`,
-        `Next writer packet: ${includedFigures.length} of ${reportFigures.length} figures selected`,
-        `${resultFamilies.length} result famil${resultFamilies.length === 1 ? "y" : "ies"}: ${resultFamilies.join(", ") || "none"}`,
-        `Evidence fingerprint: ${activeReportFingerprints.join(" · ").slice(0, 140) || "not available"}`,
-      ]
+  const reportContextParts = table
+    ? contextParts({ Facts: includedFacts, Figures: includedFigures, Instruction: instruction })
     : [];
-  const reportContextDetails = contextDetailsForFacts(includedFacts);
-  const reportContextUsedTokens = table
-    ? Math.max(
-        1,
-        Math.ceil(JSON.stringify({
-          scope: table.scope,
-          facts: includedFacts,
-          figures: includedFigures,
-          instruction,
-        }).length / 4),
-      )
-    : 1;
   const currentIsStale = Boolean(
     current
     && table
@@ -589,21 +566,9 @@ export function ReportWorkspaceProvider({
   const currentIncludedFacts = currentEvidence
     ? includedReportFacts(currentEvidence.facts, currentEvidence.excludedFactIds, currentEvidence.excludedFigureIds)
     : includedFacts;
-  const currentContextDetails = contextDetailsForFacts(currentIncludedFacts);
-  const currentContextLines = currentEvidence
-    ? [
-        `Run ${currentEvidence.scope.run_id} · ${currentEvidence.scope.node_count} lineage nodes`,
-        `Evidence inventory: ${currentEvidence.facts.length} citable facts in provenance`,
-        `Report sent packet: ${currentIncludedFacts.length} of ${currentEvidence.facts.length} facts sent`,
-        `Figure inventory: ${currentEvidence.figures.length} figure artifact${currentEvidence.figures.length === 1 ? "" : "s"} in provenance`,
-        `Report sent packet: ${currentIncludedFigures.length} of ${currentEvidence.figures.length} figures sent`,
-        `${resultFamilies.length} result famil${resultFamilies.length === 1 ? "y" : "ies"}: ${resultFamilies.join(", ") || "none"}`,
-        `Evidence fingerprint: ${currentEvidence.fingerprints.join(" · ").slice(0, 140) || "not available"}`,
-      ]
-    : reportContextLines;
-  const currentContextUsedTokens = current
-    ? Math.max(1, Math.ceil(JSON.stringify({ facts: currentIncludedFacts, draft: current.text }).length / 4))
-    : reportContextUsedTokens;
+  const currentContextParts = current
+    ? contextParts({ Facts: currentIncludedFacts, Figures: currentIncludedFigures, "Current draft": current.text, Instruction: revisionInstruction })
+    : reportContextParts;
   const currentQualityStatus = current?.validation_status ?? current?.report_quality?.status;
   const reportExportAllowed = !currentIsStale
     && (!currentQualityStatus || currentQualityStatus === "exportable");
@@ -670,6 +635,8 @@ export function ReportWorkspaceProvider({
     markReportInteraction();
     setGeneratingScope(scope);
     setError(null);
+    const request = new AbortController();
+    generationRequest.current = request;
     try {
       const response = await generateReportRequest({
         facts: includedEvidenceFacts,
@@ -682,6 +649,7 @@ export function ReportWorkspaceProvider({
         capabilityManifest,
         excludedFactIds: evidence.excludedFactIds,
         projectRoot,
+        signal: request.signal,
       });
       const baseRecord: ReportRecord = {
         id: makeRecordId(),
@@ -758,7 +726,7 @@ export function ReportWorkspaceProvider({
         status: "error",
         error: failure.length <= 500 ? failure : `${failure.slice(0, 499)}…`,
       });
-      if (scope.isActive()) {
+      if (scope.isActive() && !request.signal.aborted) {
         if (!options.preserveCurrentOnError) setCurrent(null);
         setError(failure);
       }
@@ -924,6 +892,7 @@ export function ReportWorkspaceProvider({
     reportLoadError,
     postEstimationLoadError,
     generating: generatingScope === scope,
+    stopGenerating: () => generationRequest.current?.abort(),
     generatingRunId: generatingScope?.runId ?? null,
     exporting,
     resultTableExporting,
@@ -933,12 +902,8 @@ export function ReportWorkspaceProvider({
     postEstimation,
     modelResults,
     familyEvidenceArtifacts,
-    reportContextLines,
-    reportContextDetails,
-    reportContextUsedTokens,
-    currentContextLines,
-    currentContextDetails,
-    currentContextUsedTokens,
+    reportContextParts,
+    currentContextParts,
     currentIsStale,
     currentQualityStatus,
     reportExportAllowed,

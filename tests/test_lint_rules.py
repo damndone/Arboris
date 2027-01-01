@@ -738,3 +738,34 @@ def test_a_new_comparison_with_a_declared_family_name_beyond_the_baseline_asks_f
     (agent / "reader.py").write_text("def read(model):\n    return model['serves_probability']\n")
     [stale] = agent_code_does_not_branch_on_family_names(tmp_path)
     assert "--tighten-family-baseline" in stale.message
+
+
+def test_scientific_module_count_covers_new_files_and_cannot_be_raised(tmp_path):
+    def git(*command):
+        subprocess.run(["git", *command], cwd=tmp_path, check=True)
+
+    git("init", "-q")
+    baseline = tmp_path / "scripts/lint_baselines/scientific_files.json"
+    baseline.parent.mkdir(parents=True)
+    baseline.write_text('{"scientific_files": 1}')
+    git("add", "scripts")
+    git("-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false",
+        "commit", "-qm", "freeze")
+    backend = tmp_path / "backend"
+    backend.mkdir()
+    (backend / "one.py").write_text("import pandas as pd, numpy\nfrom scipy.stats import norm")
+    second = backend / "two.py"
+    second.write_text("from . import numpy")
+    check = lint_rules.scientific_files_only_decrease
+    assert not list(check(tmp_path))
+    for source in ("def fit():\n    import statsmodels.api", "importlib.import_module('arch')",
+                   "from importlib import import_module as load\nload('sklearn.linear_model')",
+                   "__import__('linearmodels')", "from pyreadstat import read_dta"):
+        second.write_text(source)
+        assert "native code" in next(check(tmp_path)).message
+    baseline.write_text('{"scientific_files": 2}')
+    assert "only shrink" in next(check(tmp_path)).message
+    baseline.write_text('{"scientific_files": 1}')
+    for path in backend.glob("*.py"):
+        path.write_text("import math")
+    assert "lower" in next(check(tmp_path)).message

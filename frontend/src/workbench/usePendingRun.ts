@@ -66,7 +66,7 @@ export function usePendingRun({
   forest: ForestLike | null;
   refetch: () => void;
   onIndexed: (runId: string) => void;
-  onFailed: (draftId: string) => void;
+  onFailed: (draftId: string, detail: RunDetail) => void;
   onStatus?: (detail: RunDetail) => void;
   onUnconfirmed?: (message: string) => void;
   setPending: (
@@ -145,7 +145,7 @@ export function usePendingRun({
         } else if (unsuccessful) {
           // Terminal failure: the run will never be indexed. Surface it on the
           // draft node instead of polling forever / vanishing silently.
-          if (draftId !== undefined) onFailedRef.current(draftId);
+          if (draftId !== undefined) onFailedRef.current(draftId, detail);
           clearPending();
           return;
         } else burnAttempt = !live;

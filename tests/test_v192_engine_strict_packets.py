@@ -5,6 +5,7 @@ import pytest
 
 from workbench.artifacts import read_json, write_json
 from workbench.contracts.common.envelope import ContractError
+from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
 from workbench.contracts.model.result_versions import LEGACY_FAST, VERSIONS_KEY
 from workbench.contracts.model.v186_model_families import (
     MultinomialResultContract,
@@ -35,7 +36,7 @@ def test_persisted_family_contract_round_trips_and_refuses_invalid_versions(tmp_
         assert result["status"] == "completed", result
         path = project / "runs" / result["run_id"] / "model_results" / f"{family}_1.json"
         packet = read_json(path)
-        assert (VERSIONS_KEY in packet) == versioned
+        assert (VERSIONS_KEY in packet) == (versioned or len(MODEL_FAMILY_CONTRACTS[family].method_versions) > 1)
         assert contract.from_dict(packet).to_dict() == packet
 
     versions = packet[VERSIONS_KEY]

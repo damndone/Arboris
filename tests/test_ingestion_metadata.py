@@ -108,7 +108,8 @@ def test_metadata_role_precedence_is_explicit(tmp_path: Path):
     assert roles == {"year": "time", "firm_id": "entity_id", "year_id": "entity_id"}
 
 
-def test_coerce_datetime_to_numeric_converts_numeric_hint_columns():
+def test_only_the_first_column_rule_turns_dates_with_numeric_names_into_numbers():
+    from workbench.column_types import LOSSY, applying
     from workbench.ingestion import _coerce_datetime_to_numeric
 
     frame = pd.DataFrame({
@@ -117,6 +118,9 @@ def test_coerce_datetime_to_numeric_converts_numeric_hint_columns():
         "label": pd.to_datetime(["2020-01-01", "2021-06-15", "2022-12-31"]),
     })
     _coerce_datetime_to_numeric(frame)
+    assert all(pd.api.types.is_datetime64_any_dtype(dtype) for dtype in frame.dtypes)
+    with applying(LOSSY):
+        _coerce_datetime_to_numeric(frame)
 
     # Columns with numeric hints should be coerced to numeric
     assert pd.api.types.is_numeric_dtype(frame["policy_years"])

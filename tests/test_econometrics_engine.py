@@ -368,7 +368,9 @@ def test_run_poisson_exposure_zero_fallback():
     frame = pd.DataFrame({"y": y, "x1": x1, "exposure_months": exposure})
 
     import warnings
-    with warnings.catch_warnings(record=True) as w:
+    from workbench.contracts.model.result_versions import applying_fit_policy
+
+    with applying_fit_policy({"fit_policy_version": 4}), warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         result, fitted = run_poisson(
             frame, y="y", x=["x1"], model_id="poisson_zero_exp",

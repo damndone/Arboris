@@ -3,8 +3,8 @@ import {
   expectTestId, expectText, expectVisibleText, getButton, getByTestId, queryByTestId,
 } from "../../fixtures/testControls";
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { AgentPanel, toolStatusLine } from "./AgentPanel";
@@ -282,6 +282,36 @@ describe("AgentPanel — declared post-estimation results", () => {
     expect(operation).toBeVisible();
     expect(operation).toHaveTextContent(status);
     expect(screen.getByRole("log")).toContainElement(operation);
+  });
+
+  it("puts a failed operation's cause on its receipt and offers one fix", () => {
+    const sendPrompt = vi.fn();
+    const settled = (id: string) => agentProposalFixture(proposalRevision({ proposal_id: id, status: "confirmed" }));
+    render(panelWithContext(value({
+      sendPrompt,
+      messages: [agentMessageFixture({ entry_id: "u1", role: "user", content: "Fit it", at: "2026-01-01T00:00:00Z" })],
+      proposals: [settled("proposal-1"), settled("proposal-2")],
+      failedProposals: { "proposal-1": "The first cause.", "proposal-2": "The controls are absorbed." },
+      activeOperation: { ...workflowOperation, status: "failed", failure: "The controls are absorbed.", postEstimationResults: [],
+        proposal: { proposal_id: "proposal-2", session_id: "session-a", revision: 1, fingerprint: "fp" } },
+    })));
+    expectContent("agent-proposal-proposal-2", "Failed");
+    expect(screen.getAllByText("The controls are absorbed.")).toHaveLength(1);
+    expectText("The first cause.");
+    fireEvent.click(screen.getByRole("button", { name: "Fix this" }));
+    expect(sendPrompt).toHaveBeenCalledWith(expect.stringContaining("propose a corrected version"));
+  });
+
+  it("asks for the fix in the language of the conversation", () => {
+    const sendPrompt = vi.fn();
+    render(panelWithContext(value({
+      sendPrompt,
+      messages: [agentMessageFixture({ entry_id: "u1", role: "user", content: "告诉我 dose 的标准误。", at: "2026-01-01T00:00:00Z" })],
+      proposals: [agentProposalFixture(proposalRevision({ proposal_id: "proposal-1", status: "confirmed" }))],
+      failedProposals: { "proposal-1": "HC3 standard errors do not exist for this model." },
+    })));
+    fireEvent.click(screen.getByRole("button", { name: "Fix this" }));
+    expect(sendPrompt).toHaveBeenCalledWith("上一次分析失败了。请读取记录的原因，只对失败的步骤提出修正方案。");
   });
 
   it("keeps a verification failure visible even on a completed workflow", () => {
@@ -847,6 +877,92 @@ describe("AgentPanel", () => {
       })),
     );
     expect(transcript.scrollTop).toBe(180);
+  });
+
+  describe("when something other than the reader changes the transcript's size", () => {
+    const observed: { changed: () => void; targets: Element[] }[] = [];
+    beforeEach(() => {
+      observed.length = 0;
+      vi.stubGlobal("ResizeObserver", class {
+        entry;
+        constructor(callback: () => void) {
+          this.entry = { changed: callback, targets: [] as Element[] };
+          observed.push(this.entry);
+        }
+        observe(target: Element) { this.entry.targets.push(target); }
+        unobserve() {}
+        disconnect() { this.entry.targets = []; }
+      });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    const resized = (target: Element) => act(() => observed.filter(item => item.targets.includes(target)).forEach(item => item.changed()));
+    const show = () => {
+      render(panelWithContext(value({ messages: [entry("u1", "user", "检查结果"), entry("a1", "assistant", "结果。", { stop_reason: "stop" })] })));
+      const transcript = screen.getByRole("log", { name: /Agent transcript/ }) as HTMLDivElement;
+      const size = (clientHeight: number, scrollHeight: number) => Object.defineProperties(transcript, {
+        clientHeight: { configurable: true, value: clientHeight }, scrollHeight: { configurable: true, value: scrollHeight },
+      });
+      const reads = (scrollTop: number) => { transcript.scrollTop = scrollTop; fireEvent.scroll(transcript); };
+      size(300, 900);
+      reads(600);
+      return { transcript, size, reads };
+    };
+
+    it("stays at the end when a bar above it opens before the scroll it caused is reported", () => {
+      const { transcript, size } = show();
+      size(180, 900);
+      fireEvent.scroll(transcript);
+      resized(transcript);
+      expect(transcript.scrollTop).toBe(900);
+    });
+
+    it("stays at the end when a chart or table inside it grows late", () => {
+      const { transcript, size } = show();
+      size(300, 1300);
+      resized(transcript.lastElementChild!);
+      expect(transcript.scrollTop).toBe(1300);
+    });
+
+    it("never moves a reader who scrolled up, even by a little or while content grows", () => {
+      for (const position of [585, 200]) {
+        const { transcript, size, reads } = show();
+        size(300, 960);
+        reads(position);
+        size(180, 1300);
+        resized(transcript);
+        resized(transcript.lastElementChild!);
+        expect(transcript.scrollTop).toBe(position);
+        cleanup();
+      }
+    });
+
+    it("shows what the reader opened instead of jumping past it", async () => {
+      const { transcript, size } = show();
+      fireEvent.click(transcript.lastElementChild!);
+      size(300, 1300);
+      await act(() => new Promise(resolve => requestAnimationFrame(resolve)));
+      resized(transcript.lastElementChild!);
+      expect(transcript.scrollTop).toBe(600);
+    });
+
+    it("keeps following after a click that opened nothing", async () => {
+      const { transcript, size } = show();
+      fireEvent.click(transcript.lastElementChild!);
+      await act(() => new Promise(resolve => requestAnimationFrame(resolve)));
+      size(300, 1000);
+      resized(transcript.lastElementChild!);
+      expect(transcript.scrollTop).toBe(1000);
+    });
+
+    it("follows again once the reader returns to the end", () => {
+      const { transcript, size, reads } = show();
+      reads(200);
+      reads(590);
+      size(300, 1100);
+      resized(transcript);
+      expect(transcript.scrollTop).toBe(1100);
+    });
   });
 
   it("groups a tool-assisted turn into a collapsible reasoning trace", () => {
@@ -1424,7 +1540,7 @@ describe("saved reports in the conversation", () => {
   const html = "<h1>OLS report β</h1>";
   const ref = { run_id: "source-run", artifact_id: "workflow_report_example_html",
     sha256: createHash("sha256").update(html).digest("hex") };
-  const panel = (refValue?: typeof ref) => {
+  const panel = (refValue?: typeof ref & { interim?: true }) => {
     const message = agentMessageFixture({
       entry_id: "saved-reply", role: "assistant", content: "Report at https://example.invalid/fake",
       stop_reason: "stop", saved_report: refValue,
@@ -1454,6 +1570,12 @@ describe("saved reports in the conversation", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("names the report of an unfinished analysis as interim", () => {
+    render(panel({ ...ref, interim: true }));
+    expect(screen.getByRole("button", { name: "Open interim report" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open saved report" })).toBeNull();
   });
 
   it("withholds changed bytes and ignores incomplete or path-shaped references", async () => {

@@ -229,3 +229,17 @@ def test_upload_source_materialization_never_repairs_an_inconsistent_reserved_ru
         "run_manifest.json",
         "sentinel.bin",
     ]
+
+
+def test_deferred_upload_cannot_claim_an_internal_parquet_binding(tmp_path):
+    from types import SimpleNamespace
+    from workbench.services.notebook_source_materialization import read_notebook_upload_frame
+
+    project = make_project(tmp_path)
+    digest = store_upload_bytes(project, b"y,x\n1,2\n", filename="demo.csv")
+    workflow = SimpleNamespace(source_kind="dataset_upload", node_ref="stage:raw",
+                               artifact_id="raw_demo.parquet", source_sha256=digest)
+    source = SimpleNamespace(kind="dataset", workflow_source=workflow, upload_sha256=digest,
+                             filename="demo.parquet", sheet_names=[])
+    with pytest.raises(ValueError, match="could not be read"):
+        read_notebook_upload_frame(project, source)

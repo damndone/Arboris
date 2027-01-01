@@ -9,7 +9,7 @@ from typing import Any
 
 from filelock import FileLock
 
-from ..lineage.workflow_source import ProjectionSource
+from ..lineage.workflow_source import UPLOAD_SOURCE_RUN_MODE as SOURCE_RUN_MODE, ProjectionSource
 from ..artifacts import (
     read_json,
     register_artifact,
@@ -17,18 +17,17 @@ from ..artifacts import (
     write_json,
     write_text_durable,
 )
+from ..column_types import CURRENT, RECORD_KEY
 from ..config import load_config
 from ..data_operations import resolve_data_column_cast_context
 from ..graph_model import Stage
 from ..graph_recorder import GraphRecorder
 from ..graph_store import GraphStore
 from ..ingestion import read_frame_bounded
+from ..lineage.node_index import NODE_INDEX_FILENAME, build_node_index
 from ..lineage.run_family import assert_run_in_family, bind_run_to_family
 from ..lineage.run_inputs import read_run_inputs, write_run_inputs
 from ..lineage.upload_store import verify_upload
-
-
-SOURCE_RUN_MODE = "notebook_source"
 
 
 def _verified_upload_source(
@@ -201,7 +200,8 @@ def materialize_notebook_upload_source(
                     {"sheet_name": source.sheet_names[0]}
                     if source.sheet_names
                     else {}
-                )
+                ),
+                RECORD_KEY: CURRENT,
             },
             upload={"sha256": source.upload_sha256, "filename": source.filename},
             rerun_of=None,
@@ -231,6 +231,10 @@ def materialize_notebook_upload_source(
             node_hash=workflow_source.source_sha256,
         )
         recorder.flush()
+        write_json(run_root / NODE_INDEX_FILENAME, build_node_index(
+            {}, normalized_y="", normalized_x=[], model_results=[],
+            upload_hash=raw_record.sha256, raw_payload=raw_path.relative_to(run_root).as_posix(),
+        ))
         write_json(
             run_root / "run_manifest.json",
             {

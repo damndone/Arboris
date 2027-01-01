@@ -5,14 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 
-def persist_result_versions(run_root, versions) -> None:
+def persist_result_versions(run_root, versions, *, setting_use=None) -> None:
     """Record replay pins separately from the immutable submitted form."""
     from ...contracts.model.result_versions import VERSIONS_KEY
     from ...lineage.run_inputs import update_run_inputs_metadata
 
     if (run_root / "run_inputs.json").is_file():
         receipts = {model_id: selection.as_dict() for model_id, selection in versions.items()}
-        update_run_inputs_metadata(run_root, **{VERSIONS_KEY: receipts})
+        update_run_inputs_metadata(run_root, setting_use=setting_use, **{VERSIONS_KEY: receipts})
 
 
 def _persist_ols_contract_metadata(run_root, result: dict[str, Any]) -> None:

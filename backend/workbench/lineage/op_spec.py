@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..column_types import RECORD_KEY
+from ..contracts.model.result_versions import FIT_POLICY_KEY
 from ..engine.imputation_registry import imputation_settings
 from ..run_request import DESIGN_FIELDS, PREDICTION_FIELDS, TREATMENT_FIELDS
 
@@ -45,8 +47,9 @@ STAGE_FORM_KEYS: dict[str, list[str]] = {
 }
 
 _ADDITIONAL_KEYS = {
-    "source": ("labels", "sheet_name", "transpose"),
-    "estimation": (*DESIGN_FIELDS, *TREATMENT_FIELDS, "cs_cluster_var", "honest_did", "focal_x", "primary_estimand"),
+    "source": ("labels", "sheet_name", "transpose", RECORD_KEY),
+    "estimation": (*DESIGN_FIELDS, *TREATMENT_FIELDS, "cs_cluster_var", "honest_did", "focal_x", "primary_estimand",
+                   FIT_POLICY_KEY),
     "diagnostics": tuple(key for key in PREDICTION_FIELDS if key not in STAGE_FORM_KEYS["diagnostics"]),
     "report": ("statistical_tests",),
 }

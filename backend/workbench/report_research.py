@@ -1,12 +1,16 @@
 """Assemble an editable research draft from admitted report evidence."""
 from collections import defaultdict
+from itertools import chain
 import hashlib
 import math
 import re
 import sys
 
+from .contracts.model.presentation import parameter_label
+from .formula_terms import categorical_level, public_term
+from .term_labels import term_display_label
 from .report_view_model import additive_count_terms, logit_main_effects
-from .services.manual_report_text import draft_text, format_number, short_id
+from .services.manual_report_text import declared_focus, draft_text, estimator_fact, format_number, probability_fact, short_id
 
 
 def _marker(fact):
@@ -124,16 +128,15 @@ def _count_ratio_rows(model, graph, coefficients):
 
 def _count_finding(rows, graph):
     outcome, predictors = _registered_design(graph)
-    def is_focal(term):
-        for role in ("focal", "treatment"):
-            prefix = f"param/e:role:{term}:{role}/"
-            if (graph.get(prefix + "role", {}).get("value") == role
-                    and not graph.get(prefix + "dropped", {}).get("value")):
-                return True
-        return False
+    term = next((name for name in rows if _plays_focus_role(graph, name)), None)
+    if term is None:
+        return "No focal predictor was declared. " + " ".join(
+            _count_sentence(outcome, name, predictors, values) for name, values in list(rows.items())[:2])
+    return _count_sentence(outcome, term, predictors, rows[term])
 
-    term = next((name for name in rows if is_focal(name)), next(iter(rows)))
-    ratio, low, high, pct, pct_low, pct_high = rows[term]
+
+def _count_sentence(outcome, term, predictors, values):
+    ratio, low, high, pct, pct_low, pct_high = values
     controls = predictors - {term}
     condition = ""
     single_control = next(iter(controls)) if len(controls) == 1 else None
@@ -159,10 +162,17 @@ def _count_interval_note(low, high):
     return ", includes 1"
 
 
+def _focus_sentence(graph):
+    """The declared focus when no coefficient carries its name, such as the cohort behind an average effect."""
+    focus = [f"**{name}**" for name in declared_focus(graph)]
+    return f"The declared focus is {' and '.join(focus)}." if focus else "No focal predictor was declared for this model."
+
+
 def _plays_focus_role(graph, term):
     """Whether the term's recorded, undropped role is one the design declares as its focus."""
     from .lineage.role_layer import FOCUS_ROLES
 
+    term = (categorical_level(term) or (public_term(term),))[0]
     return any(graph.get(f"param/e:role:{term}:{role.value}/role", {}).get("value") == role.value
                and graph.get(f"param/e:role:{term}:{role.value}/dropped", {}).get("value") is not True
                for role in FOCUS_ROLES)
@@ -199,7 +209,7 @@ def _linear_associations(model, graph, coefficients):
         if graph.get(prefix + "role", {}).get("value") == role[2] and not graph.get(prefix + "dropped", {}).get("value"):
             units[role[1]] = "" if role[1] in units else f" ({_marker(fact)})"
     lines = []
-    for term in predictors:
+    for term in sorted(predictors, key=lambda name: not _plays_focus_role(graph, name)):
         fact = coefficients[term].get("estimate")
         if not fact or type(fact["value"]) not in (float, int):
             continue
@@ -447,6 +457,11 @@ def _honest_did_section(facts, models):
              f"Model {_marker(identity)}. Source document {_marker(fields['evidence_ref/path'])}.", ""]
     if not any(key.startswith("honest_did/") for key in fields):
         return [*lines, "No HonestDiD sensitivity result was recorded.", ""]
+    refusal = fields.get("honest_did/rm/notice")
+    if (refusal and refusal["value"] and refusal["value"] == value("honest_did/sd/notice")
+            and value("honest_did/rm/status") == value("honest_did/sd/status") == "not_available"
+            and value("honest_did/rm/reason") == value("honest_did/sd/reason")):
+        return [*lines, _marker(refusal), ""]
     lines += ["The target is the post-treatment average across event times. The intervals depend on the stated "
               "limits on departures from parallel trends. They cannot establish that parallel trends hold.", "",
               "The saved report evidence does not specify the confidence level for these intervals.", ""]
@@ -504,6 +519,25 @@ def _honest_did_section(facts, models):
     return lines
 
 
+def _role(model, term):
+    return model.get(f"model/parameter_roles/{term}", {}).get("value")
+
+
+def _effect_term(model, term):
+    role = _role(model, term)
+    return (role in ("slope", "aggregate", "treatment_contrast") if role is not None else
+            term.lower() not in {"intercept", "const", "_cons"})
+
+
+def _estimate_label(model, term):
+    role = _role(model, term)
+    if role == "aggregate" and model.get("model/aggregate_label"):
+        return _marker(model["model/aggregate_label"])
+    if role == "treatment_contrast":
+        return "Treatment contrast"
+    return parameter_label(term_display_label(term) if not role or role == "slope" else term, role)
+
+
 def research_draft(facts, limitations, figures):
     models = defaultdict(dict)
     estimates = defaultdict(dict)
@@ -511,6 +545,7 @@ def research_draft(facts, limitations, figures):
     recipe = {}
     tests = defaultdict(dict)
     pairs = defaultdict(lambda: defaultdict(dict))
+    correction_policy = next((fact for fact in facts if fact["field"] == "statistical_evidence/multiple_comparison_policy"), None)
     for fact in facts:
         field = fact["field"]
         node = fact["source"]["node_key"]
@@ -518,7 +553,7 @@ def research_draft(facts, limitations, figures):
             recipe[field.removeprefix("input_recipe/")] = fact
         if node.startswith("model:") and fact["source"]["result_ref"] == "model_results:" + node.removeprefix("model:"):
             models[node][field] = fact
-            match = re.fullmatch(r"coefficient/(.+)/(estimate|std_error|ci_lower|ci_upper|p_value)", field)
+            match = re.fullmatch(r"coefficient/(.+)/(estimate|std_error|ci_lower|ci_upper|p_value|log_p_value|p_value_display)", field)
             if match:
                 estimates[node, match[1]][match[2]] = fact
         if fact["source"]["result_ref"] == "graph.json" and field.startswith("param/"):
@@ -530,6 +565,10 @@ def research_draft(facts, limitations, figures):
             if pair:
                 pairs[int(match[1])][int(pair[1])][pair[2]] = fact
 
+    for row in chain(estimates.values(), tests.values(), *(group.values() for group in pairs.values())):
+        for key in ("p_value", "p_value_corrected"):
+            if key + "_display" in row and key in row:
+                row[key] = probability_fact(row, key=key)
     fit_fields = {key: next(iter(heads.values())) for key, heads in graph_heads.items() if len(heads) == 1}
     count_rows = {node: _count_ratio_rows(model, fit_fields.get(node, {}),
                   {term: stats for (owner, term), stats in estimates.items() if owner == node})
@@ -539,7 +578,7 @@ def research_draft(facts, limitations, figures):
         identity = model.get("model/id", {})
         if (identity.get("source", {}).get("run_id"), identity.get("value")) in change_owners:
             continue
-        label = _marker(model.get("model/model_type"))
+        label = _marker(estimator_fact(model))
         if len(models) > 1:
             label += f" ({_marker(model.get('model/id'))})"
         if count_rows[node]:
@@ -552,7 +591,7 @@ def research_draft(facts, limitations, figures):
             link = " with a log link" if count_rows[node] else ""
             abstract.append(f"The {label} model{link} used {count}.")
         elif model.get("model/model_type"):
-            abstract.append(f"The fitted model was {_marker(model['model/model_type'])}.")
+            abstract.append(f"The fitted model was {label}.")
         if model.get("model/model_type", {}).get("value") == "logit":
             abstract.append("Coefficients describe the log-odds of the modeled event. The corresponding probability change depends on the starting probability.")
         coefficients = {term: stats for (owner, term), stats in estimates.items() if owner == node}
@@ -566,7 +605,7 @@ def research_draft(facts, limitations, figures):
             if r2 and r2["value"] is not None:
                 sentence += f" The fitted model had R² {_marker(r2)}."
             abstract.append(sentence)
-        if operation == "interaction":
+        if operation == "interaction" and not model.get("model/coefficient_scale_label"):
             left, right, product, outcome = (_marker(source[key]) for key in ("left", "right", "product", "outcome"))
             stats = coefficients.get(source["product"]["value"], {})
             if stats.get("estimate", {}).get("value") is not None:
@@ -583,24 +622,40 @@ def research_draft(facts, limitations, figures):
         if count_rows[node]:
             abstract.append("This fitted association alone cannot establish causality.")
         elif findings:
+            if not any(_plays_focus_role(fit_fields.get(node, {}), term) for term in coefficients):
+                abstract.append(_focus_sentence(fit_fields.get(node, {})))
             abstract.extend(findings[:2])
         else:
             rows = [(term, stats) for term, stats in coefficients.items()
-                    if term.lower() not in {"intercept", "const", "_cons"} and stats.get("estimate", {}).get("value") is not None]
-            rows.sort(key=lambda row: not _plays_focus_role(fit_fields.get(node, {}), row[0]))
+                    if _effect_term(model, term) and stats.get("estimate", {}).get("value") is not None]
+            focused = [row for row in rows if _plays_focus_role(fit_fields.get(node, {}), row[0])]
+            if focused:
+                rows = focused + [row for row in rows if row not in focused]
+            elif rows:
+                abstract.append(_focus_sentence(fit_fields.get(node, {})))
+                rows = [row for row in rows if not categorical_level(row[0])]
             design = _registered_design(fit_fields.get(node, {}))
             effects = (logit_main_effects(coefficients, design[1]) if design and
                        model.get("model/model_type", {}).get("value") == "logit" else {})
             short_ols = model.get("model/model_type", {}).get("value") in {"ols", "ols_robust"} and len(rows) == 3
             for term, stats in (rows if short_ols else rows[:2]):
-                sentence = f"The fitted coefficient for **{term}** was {_marker(stats['estimate'])}"
+                role = _role(model, term)
+                estimate = _marker(stats["estimate"])
+                term_label = _estimate_label(model, term)
+                scale = model.get("model/coefficient_scale_label")
+                sentence = f"The fitted coefficient for **{term_label}** was {estimate}"
                 column, level = effects.get(term, (None, None))
-                if level is not None:
+                if role in ("aggregate", "treatment_contrast"):
+                    target = term_label if role == "aggregate" else "treatment contrast"
+                    sentence = f"The estimated {target} was {estimate}"
+                elif level is not None:
                     sentence = (f"With the other predictors held fixed, the estimated log-odds difference for "
                                 f"**{column} = {level}** versus the fitted reference category was {_marker(stats['estimate'])}")
                 elif column is not None:
                     sentence = (f"With the other predictors held fixed, the estimated change in log-odds "
                                 f"per additional unit of **{column}** was {_marker(stats['estimate'])}")
+                elif scale:
+                    sentence = f"The coefficient for **{term_label}** on the {_marker(scale)} scale was {estimate}"
                 if all(stats.get(key, {}).get("value") is not None for key in ("ci_lower", "ci_upper")):
                     sentence += f" (CI {_marker(stats['ci_lower'])} to {_marker(stats['ci_upper'])})"
                 if stats.get("p_value", {}).get("value") is not None:
@@ -610,7 +665,9 @@ def research_draft(facts, limitations, figures):
             break
     if not abstract and tests:
         for test in list(tests.values())[:2]:
-            details = [f"{label} {_marker(test[key])}" for key, label in (("statistic", "statistic"), ("p_value", "p"))
+            shown = (("p_value_corrected", "adjusted p") if test.get("p_value_corrected", {}).get("value") is not None
+                     else ("p_value", "p"))
+            details = [f"{label} {_marker(test[key])}" for key, label in (("statistic", "statistic"), shown)
                        if test.get(key, {}).get("value") is not None]
             abstract.append(f"The registered {_marker(test.get('test_type'))} result" +
                             (f" gives {', '.join(details)}." if details else " is reported below."))
@@ -620,7 +677,8 @@ def research_draft(facts, limitations, figures):
              "Author to supply the research question, target population, data source and sampling design.", ""]
     for node, fields in models.items():
         formula = fields.get("inference/formula") or fields.get("inference/fixed_effects_formula")
-        has_intercept = any(owner == node and term in {"Intercept", "const"} for owner, term in estimates)
+        has_intercept = any(owner == node and (_role(fields, term) == "intercept" if _role(fields, term)
+                                               else term in {"Intercept", "const"}) for owner, term in estimates)
         specification = formula and _specification_sentence(fields.get("model/id"), formula, has_intercept)
         if specification:
             lines += [specification, ""]
@@ -663,12 +721,14 @@ def research_draft(facts, limitations, figures):
         for (node, term), stats in rows:
             estimate, error, low, high = [_marker(stats.get(key)) for key in ("estimate", "std_error", "ci_lower", "ci_upper")]
             p_value = _marker(stats.get("p_value"))
+            label = _estimate_label(models[node], term)
             if only_counts:
-                row = [term, estimate, error, f"{low} to {high}", p_value]
+                row = [label, estimate, error, f"{low} to {high}", p_value]
             else:
-                row = [term, estimate, error, low, high, "p " + p_value if p_value != "—" else p_value]
+                row = [label, estimate, error, low, high, "p " + p_value if p_value != "—" else p_value]
             if show_model:
-                row.insert(0, _marker(models[node].get("model/id")))
+                name = estimator_fact(models[node], "model/id") if len(models) == 1 else models[node].get("model/id")
+                row.insert(0, _marker(name))
             if has_counts:
                 ratio = count_rows[node].get(term)
                 row.append(f"{_marker(ratio[0])} ({_marker(ratio[1])} to {_marker(ratio[2])}"
@@ -681,7 +741,10 @@ def research_draft(facts, limitations, figures):
     if tests:
         lines += ["### Registered statistical tests", "",
                   "Each row describes a test of the stated comparison. Effect sizes use the measure recorded for that test.", ""]
+        if correction_policy and any(test.get("p_value_corrected", {}).get("value") is not None for test in tests.values()):
+            lines += [f"Adjusted p: {_marker(correction_policy)}", ""]
         columns = {"test_id": "Comparison", "test_type": "Test", "statistic": "Statistic", "p_value": "p",
+                   "p_value_corrected": "Adjusted p",
                    "effect_size/effect_size_name": "Effect measure", "effect_size/value": "Estimated effect",
                    "effect_size": "Effect size"}
         records = [tests[index] for index in sorted(tests)]

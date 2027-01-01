@@ -80,7 +80,7 @@ def test_the_pooled_packet_is_the_pooling_of_fits_on_its_own_datasets(pooled_run
         for field in ("estimate", "std_error", "p_value", "ci_lower", "ci_upper", "df", "fmi", "riv"):
             assert entry[field] == pytest.approx(expected["terms"][term][field], rel=1e-10), (term, field)
     assert packet["multiple_imputation"]["m"] == 5
-    assert packet["multiple_imputation"]["covariance_estimator"] == "HC1"
+    assert packet["multiple_imputation"]["covariance_estimator"] == "HC3"
     assert any(entry["fmi"] > 0 for entry in packet["coefficients"].values())
 
 
@@ -113,7 +113,7 @@ def test_a_family_not_validated_for_pooling_fails_after_one_fit(tmp_path) -> Non
     assert result["status"] == "failed"
     issue = read_json(run_root / "errors.json")["issues"][-1]
     assert issue["code"] == "MI_NOT_YET_VALIDATED"
-    assert "ols with covariance unadjusted, robust or clustered" in issue["message"]
+    assert "ols with covariance unadjusted, robust, hc3 or clustered" in issue["message"]
     assert not (run_root / "model_results" / "probit_1.json").exists()
 
 

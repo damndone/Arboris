@@ -32,6 +32,16 @@ class DatasetPage(TypedDict):
     offset: int
     row_numbers: list[int]
     rows: list[dict[str, Any]]
+    declared_missing: NotRequired[dict[str, list[int]]]
+
+
+class MissingMatches(TypedDict):
+    count: int
+    rows: list[int]
+
+
+class MissingPreview(TypedDict):
+    matches: dict[str, MissingMatches]
 
 
 class ValueCount(TypedDict):
@@ -58,7 +68,7 @@ class DatasetVariable(TypedDict):
     # Numeric variables only.
     min: NotRequired[int | float | None]
     max: NotRequired[int | float | None]
-    mean: NotRequired[float | None]
+    mean: NotRequired[int | float | str | None]
     # Variables with few distinct values.
     values: NotRequired[list[ValueCount]]
 

@@ -367,13 +367,10 @@ def test_the_batch_audits_before_and_after_and_its_tasks_see_the_receipt(tmp_pat
     monkeypatch.setattr(replay_check, "CHECKS", tmp_path)
     monkeypatch.setattr(replay_check, "fix_clones", lambda: events.append("clones"))
     monkeypatch.setattr(guard, "run", lambda checkout, estimate, fix_clones: events.append(("audit", estimate)) or 0)
-    monkeypatch.setattr(replay_check, "recorded_tasks", lambda round_folder: {"t": round_folder})
     monkeypatch.setattr(replay_check, "replay_tasks",
-                        lambda *args: events.append(("task", os.environ.get(guard.BATCH_RECEIPT_ENV))))
-    monkeypatch.setattr(replay_check, "missing", lambda out, tasks: [])
-    monkeypatch.setattr(replay_check, "first_changes", lambda panel, out: {"t": None})
-    monkeypatch.setattr(replay_check, "refusal_actions", lambda panel, out: {})
-    result = replay_check.run_check([{"name": "p", "round": str(tmp_path)}], "state", 2)
+                        lambda *args: events.append(("task", os.environ.get(guard.BATCH_RECEIPT_ENV))) or
+                        {"t": {"first_change": None, "replayed_refusal_actions": {}}})
+    result = replay_check.run_check([{"name": "p", "round": str(tmp_path), "tasks": ["t"]}], "state", 2)
     receipt = str(tmp_path / "state" / "storage-batch-receipt.json")
     assert events == ["clones", ("audit", replay_check.BATCH_ESTIMATE_GB), ("task", receipt), "clones",
                       ("audit", 0.0)]

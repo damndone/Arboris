@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { Operation } from "../manualApi";
 import { StepCard } from "./StepCard";
-import type { Step } from "./steps";
+import { stepIssues, stepSchema, withMethod, type Step } from "./steps";
 
 afterEach(cleanup);
 
@@ -87,4 +87,42 @@ it("preserves explicit classifier output names when selecting another saved clas
   fireEvent.change(screen.getByRole("textbox", { name: "Step 1.options.probability_column" }), { target: { value: "probability_of_churn" } });
   expect(JSON.parse(screen.getByTestId("spec").textContent!).options.probability_column).toBe("probability_of_churn");
   expect(JSON.parse(screen.getByTestId("spec").textContent!).options.prediction_column).toBe("demand_prediction");
+});
+
+it("uses the selected role contract for fields and preview without changing existing work", () => {
+  const estimate = { ...operation, id: "model.genesis", spec_schema: {
+    type: "object", additionalProperties: false, required: ["model_family", "branches"], properties: {
+      model_family: { type: "string", enum: ["instrumented", "linear"], "x-model-forms": {
+        instrumented: { required: ["instruments"], properties: { instruments: { type: "array", minItems: 1, items: { type: "string" } } } },
+        linear: { "x-min-predictors": 1, "x-v2-covariances": ["robust"], properties: {
+          covariance: { enum: ["robust", "unadjusted"] }, estimation_engine: { enum: ["reference", "v1", "v2"] } } },
+      } },
+      instruments: {}, branches: { type: "array", items: { type: "object", properties: { predictors: { type: "array" } } } },
+    },
+  } };
+  const step = { step_id: "one", operation_id: estimate.id, spec: { model_family: "instrumented", branches: [{ predictors: [] }] } };
+  render(<StepCard step={step} index={0} steps={[step]} operations={[estimate]} onChange={() => {}} onRemove={() => {}} />);
+  expect(screen.getByLabelText("Step 1.instruments new item")).toBeVisible();
+  expect(stepIssues([step], [estimate]).join()).toBe("Step 1 › Instruments: a value is required.");
+  const spec = { model_family: "linear", branches: [{ predictors: ["x"] }], estimation_engine: "v2" };
+  expect(stepSchema(estimate, spec).properties?.instruments).toBeUndefined();
+  expect(stepIssues([{ ...step, spec }], [estimate]).join()).toContain("robust");
+  expect(stepIssues([{ ...step, spec: { ...spec, covariance: "robust" } }], [estimate])).toEqual([]);
+  expect(stepIssues([{ ...step, spec: { ...spec, covariance: "robust", instruments: ["z"] } }], [estimate]).join()).toContain("not declared");
+  expect(spec).not.toHaveProperty("covariance");
+});
+
+it("keeps the data and the columns that fit when a refused step changes method", () => {
+  const roles = (columns: object) => ({ type: "object", required: ["columns"], additionalProperties: false, properties: { columns } });
+  const method = (id: string, columns: object, more = {}) => ({ id, name: id, execution: { kind: "workflow" }, spec_schema: {
+    type: "object", required: ["column_bindings"], properties: { column_bindings: roles(columns), options: { type: "object" }, ...more } },
+  }) as unknown as Operation;
+  const names = { type: "array", minItems: 2, items: { type: "string" } };
+  const source = { from_step: "clean" };
+  const refused: Step = { step_id: "a", operation_id: "test.t_tests",
+    spec: { column_bindings: { columns: ["wage", "region"] }, options: { equal_var: true }, source } };
+  const fits = withMethod(refused, method("test.anova", names, { source: { type: "object" } }), 0, undefined, "x");
+  expect(fits).toEqual({ step_id: "step_1_x", operation_id: "test.anova", spec: { column_bindings: { columns: ["wage", "region"] }, source } });
+  const one = withMethod(refused, method("test.normality", { type: "array", maxItems: 1, items: { type: "string" } }), 0, undefined, "x");
+  expect(one.spec).toEqual({ column_bindings: { columns: [] } });
 });

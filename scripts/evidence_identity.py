@@ -48,16 +48,24 @@ print(json.dumps({
 """
 
 _NATIVE_PROBE = r"""
-import json, sys
+import json, re, sys
 from pathlib import Path
-from workbench.native_build import MODULES, variants, verify_build
+from workbench import native_build
 repo = Path(sys.argv[1])
+if Path(native_build.__file__).resolve() != repo / "backend/workbench/native_build.py":
+    raise ValueError("Use the native verifier from the selected checkout")
 receipts = {}
-for name, (output, *_) in MODULES.items():
-    for variant in variants(repo / "native" / name):
+for name, (output, *_) in native_build.MODULES.items():
+    choices = tuple(native_build.variants(repo / "native" / name))
+    if not choices or len(set(choices)) != len(choices):
+        raise ValueError(f"Declare unique native variants for {name}")
+    for variant in choices:
         try:
-            record = verify_build(repo / "native" / name, repo / "local" / output, variant=variant)
-            receipts[f"{name}:{variant}"] = {"build_identity_sha256": record.get("build_identity_sha256")}
+            record = native_build.verify_build(repo / "native" / name, repo / "local" / output, variant=variant)
+            digest = record["build_identity_sha256"]
+            if not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ValueError("Rebuild this variant to record a complete SHA-256")
+            receipts[f"{name}:{variant}"] = record if sys.argv[2] == "full" else {"build_identity_sha256": digest}
         except Exception as error:
             receipts[f"{name}:{variant}"] = {"error": f"{type(error).__name__}: {error}"}
 print(json.dumps(receipts))
@@ -150,17 +158,24 @@ def environment(python: str | None, repo: Path) -> dict:
     return probe
 
 
-def native_receipts(python: str | None, repo: Path) -> dict:
-    if not python or not (repo / "backend/workbench/native_build.py").is_file():
+def native_receipts(python: str | None, repo: Path, *, full: bool = False) -> dict:
+    repo = repo.resolve()
+    verifier = repo / "backend/workbench/native_build.py"
+    if verifier.resolve() != verifier:
+        return {"error": "Use a native verifier inside the selected checkout"}
+    if not python or not verifier.is_file():
         return {"error": "no_test_interpreter" if not python else "no_native_build_module"}
-    done = subprocess.run([python, "-I", "-c", f"import sys; sys.path.insert(0, {str(repo / 'backend')!r})\n"
-                           + _NATIVE_PROBE, str(repo)], capture_output=True, text=True, check=False)
+    done = subprocess.run([python, "-I", "-B", "-c", f"import sys; sys.path.insert(0, {str(repo / 'backend')!r})\n"
+                           + _NATIVE_PROBE, str(repo), "full" if full else "summary"],
+                          capture_output=True, text=True, check=False)
     if done.returncode:
         return {"error": done.stderr.strip()[-800:]}
     try:
         receipts = json.loads(done.stdout)
     except ValueError:
         return {"error": "native_probe_output_not_json"}
+    if not receipts:
+        return {"error": "no native variants declared in this checkout"}
     failed = sorted(name for name, receipt in receipts.items() if "error" in receipt)
     return {**receipts, **({"error": "unverified native builds: " + ", ".join(failed)} if failed else {})}
 

@@ -12,12 +12,12 @@ EXPORT_OPERATIONS = frozenset(EXPORTS)
 
 
 def export_request(operation, arguments):
-    from .context_tools_support.requests import _run_local_node_id
+    from .context_tools_support.requests import run_local_node_id
 
     source = EXPORTS[operation].source
     node = arguments[source]
     if source == "node_id":
-        node = _run_local_node_id(node)
+        node = run_local_node_id(node)
     changes = {key: value for key, value in arguments.items() if key not in {"run_id", source}}
     return arguments["run_id"], node, changes
 

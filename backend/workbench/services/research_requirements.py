@@ -6,6 +6,7 @@ the bounded persisted record; ordinary follow-ups can add but cannot remove it.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime
 import re
 
 from ..canonical import sha256_canonical
@@ -161,7 +162,40 @@ _OUTCOME_LIST_BEFORE = re.compile(
 _COLUMN_TOKEN = re.compile(_COLUMN)
 
 
+_SENTENCE = re.compile(r'[^.?!。？！\r\n]+(?:\.(?=\S)[^.?!。？！\r\n]+)*[.?!。？！]*')
+_WORK_UNDER_WAY = re.compile(
+    r"\b(?:we|they|i|you|the\s+\w+)\s*(?:are|is|am|['’](?:re|m))\s+(?:currently\s+|now\s+)?"
+    r'(?:estimating|measuring|evaluating|analy[sz]ing)\b|正在(?:估计|测量|评估|分析)', re.I)
+_METHOD_QUESTION = re.compile(
+    r'^\W*(?:(?:so|then|and|but|also)\b\W*)?(?:should\s+(?:we|i|one|you|they)\b|(?:do|would|will)\s+(?:we|i|you|they)\s+(?:need|have)\s+to\b'
+    r'|is\s+it\s+(?:appropriate|necessary|valid|right|wrong|correct|safe|advisable|ok(?:ay)?)\b)'
+    r'|是否(?:应该|应当|需要|必须)|应不应该|该不该|要不要|需不需要|有没有必要', re.I)
+_QUANTITY_REQUEST = re.compile(
+    r'\b(?:estimates?|comput\w+|calculat\w+|report|find|give|provide|show|obtain|what|which|how|quantify)\b'
+    r'|估计|估算|计算|报告|给出|求出|多少|多大|几何', re.I)
+
+
+def _asks_only_about_method(text):
+    """Whether the estimand is only background to a yes/no question of method.
+
+    Narrow on purpose: the estimate is described as work under way, every question asks whether to do
+    something, and nothing else in the text asks for a quantity. Anything else still requests the estimate.
+    """
+    questions = 0
+    for sentence in _SENTENCE.findall(text):
+        if REQUESTED_TARGET.search(sentence):
+            if not _WORK_UNDER_WAY.search(sentence) or sentence.rstrip()[-1:] in '?？':
+                return False
+        elif sentence.rstrip()[-1:] in '?？' and _METHOD_QUESTION.search(sentence):
+            questions += 1
+        elif sentence.rstrip()[-1:] in '?？' or _QUANTITY_REQUEST.search(sentence):
+            return False
+    return questions > 0
+
+
 def requested_targets(text):
+    if REQUESTED_TARGET.search(text or '') and _asks_only_about_method(text):
+        return set()
     return {({'对已处理者的平均处理效应': 'ATT', '对未处理者的平均处理效应': 'ATC'}.get(m[0]) or m[0].upper())
             for m in REQUESTED_TARGET.finditer(text or '')}
 
@@ -310,6 +344,18 @@ class RequirementBinder:
             pending.append((text, {'kind': 'user_message', 'session_id': entry.session_id,
                                    'entry_id': entry.entry_id, 'sha256': sha256_canonical(text)}))
         return pending, connected
+
+    def asked_after(self, session_id, moment):
+        """Fresh requirements for the substantive requests made after a moment, or None when there are none."""
+        first = None
+        for _, provenance in self._requests(_leaf(self.repository, session_id), None)[0]:
+            entry = self.repository.get_entry(EntryRef.from_dict(provenance))
+            if datetime.fromisoformat(entry.created_at) <= datetime.fromisoformat(moment):
+                break
+            first = entry
+        if first is None:
+            return None
+        return self.bind(session_id, {**_empty(), 'cursor': first.parent_ref.to_dict() if first.parent_ref else None})
 
     def purpose(self, session_id, plan, requirements, plans):
         """A target edit can change the requested estimand without changing the user's research purpose."""

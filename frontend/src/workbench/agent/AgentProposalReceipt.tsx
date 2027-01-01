@@ -12,11 +12,18 @@ function clock(at: string): string {
   return Number.isNaN(time.getTime()) ? "" : time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function AgentProposalReceipt({ proposal, operation }: { proposal: AgentProposal; operation: AgentOperationStatus | null }) {
-  const { mark, verb } = proposalOutcome(proposal.status);
+interface AgentProposalReceiptProps {
+  proposal: AgentProposal;
+  operation: AgentOperationStatus | null;
+  failure?: string;
+  onFix?: () => void;
+}
+
+export function AgentProposalReceipt({ proposal, operation, failure, onFix }: AgentProposalReceiptProps) {
+  const { mark, verb } = proposalOutcome(proposal.status, failure !== undefined);
   const steps = proposal.readable ?? [];
-  return (
-    <details className="wb-agent-receipt" data-testid={`agent-proposal-${proposal.proposal_id}`} data-status={proposal.status}>
+  const receipt = (
+    <details className="wb-agent-receipt" data-testid={`agent-proposal-${proposal.proposal_id}`} data-status={failure === undefined ? proposal.status : "failed"}>
       <summary>
         <span className="wb-agent-receipt__mark" aria-hidden="true">{mark}</span>
         <span className="wb-agent-receipt__verb">{verb}</span>
@@ -28,6 +35,14 @@ export function AgentProposalReceipt({ proposal, operation }: { proposal: AgentP
       <p>{proposal.operation_id} · revision {proposal.revision} · {proposal.status}</p>
       {operation && <AgentOperationResult operation={operation} attached />}
     </details>
+  );
+  if (failure === undefined) return receipt;
+  return (
+    <div className="wb-agent-receipt-failure">
+      {receipt}
+      <p>{failure}</p>
+      {onFix && <button type="button" className="wb-agent-message-link" onClick={onFix}>Fix this</button>}
+    </div>
   );
 }
 

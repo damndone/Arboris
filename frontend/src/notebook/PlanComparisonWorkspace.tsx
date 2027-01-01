@@ -1,3 +1,4 @@
+import { InfoHint } from "../theme/InfoHint";
 import { useAgentEnabled } from "../workbench/featureFlags";
 import { Fragment, useEffect, useRef, useState } from "react";
 
@@ -170,7 +171,7 @@ function NotebookPlanningProgress({
       aria-live="polite"
     >
       <header>
-        <span className="nb-label">How the plan is being formed</span>
+        <span className="nb-label">Planning</span>
         <span data-testid="notebook-planning-elapsed">
           {overdue
             ? `${elapsedLabel} — past the planning budget; the server is ending it`
@@ -178,14 +179,10 @@ function NotebookPlanningProgress({
         </span>
       </header>
       <ol>
-        <li data-status="completed">Bounded Notebook context compiled</li>
-        <li data-status="active">Agent and bounded evidence inspections are running</li>
-        <li data-status="pending">Validating evidence-bound options</li>
+        <li data-status="completed">Read the analysis</li>
+        <li data-status="active">Inspect the evidence</li>
+        <li data-status="pending">Check the plans</li>
       </ol>
-      <p>
-        Live, auditable Workbench stages and evidence checks. Private chain-of-thought is
-        not exposed; a provider summary requires an explicitly supported field.
-      </p>
       {onCancel ? (
         <button
           type="button"
@@ -398,10 +395,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
       onMouseUp={captureTextSelection}
     >
       <header className="nb-surface-header">
-        <div className="nb-surface-header-title">
-          <h1 className="plan-comparison-title">Compare analysis plans</h1>
-          <details><summary>Source</summary><span>{`${notebook.notebook_id} · ${notebook.run_family_id}`}</span></details>
-        </div>
+        <h1 className="plan-comparison-title" title={`${notebook.notebook_id} · ${notebook.run_family_id}`}>Compare analysis plans</h1>
         {props.onStartNewAnalysis ? (
           <div className="nb-notebook-new-analysis" data-testid="notebook-new-analysis-actions">
             <button
@@ -446,33 +440,6 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
           if (goal) props.onUserIntent?.(goal);
         }}
       >
-        {agentEnabled && <><div className="nb-interaction-mode" role="group" aria-label="Planning approach">
-          <button
-            type="button"
-            className="nb-interaction-mode-button"
-            data-testid="notebook-mode-plan"
-            aria-pressed={!actionMode}
-            disabled={props.planning || props.busy}
-            onClick={() => props.onInteractionModeChange?.("plan")}
-          >
-            Compare approaches
-          </button>
-          <button
-            type="button"
-            className="nb-interaction-mode-button"
-            data-testid="notebook-mode-action"
-            aria-pressed={actionMode}
-            disabled={props.planning || props.busy}
-            onClick={() => props.onInteractionModeChange?.("action")}
-          >
-            Specify an analysis
-          </button>
-        </div>
-        <p className="nb-interaction-mode-help">
-          {actionMode
-            ? "Check a specified analysis and prepare one editable Draft. Nothing runs until you confirm."
-            : "Explore evidence-backed analysis paths before choosing one Draft. Nothing runs until you confirm."}
-        </p></>}
         <label htmlFor="notebook-user-intent-input">
           {agentEnabled && actionMode ? "What should Workbench do?" : "What do you want to find out?"}
         </label>
@@ -486,16 +453,45 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
             : "Describe the research question, outcome, constraints, and the comparison you need."}
           onChange={(event) => setIntentDraft(event.target.value)}
         />
-        <button
-          type="submit"
-          className="nb-button nb-button-primary"
-          data-testid="notebook-submit-intent"
-          disabled={!intentDraft.trim() || props.planning}
-        >
-          {!agentEnabled ? "Save goal" : actionMode
-            ? props.userIntent ? "Update and prepare Draft" : "Check and prepare Draft"
-            : props.userIntent ? "Update goal and replan" : "Plan analysis"}
-        </button>
+        <div className="nb-user-intent-actions">
+          {agentEnabled && <><div className="nb-interaction-mode" role="group" aria-label="Planning approach">
+            <button
+              type="button"
+              className="nb-interaction-mode-button"
+              data-testid="notebook-mode-plan"
+              aria-pressed={!actionMode}
+              disabled={props.planning || props.busy}
+              onClick={() => props.onInteractionModeChange?.("plan")}
+            >
+              Compare approaches
+            </button>
+            <button
+              type="button"
+              className="nb-interaction-mode-button"
+              data-testid="notebook-mode-action"
+              aria-pressed={actionMode}
+              disabled={props.planning || props.busy}
+              onClick={() => props.onInteractionModeChange?.("action")}
+            >
+              Specify an analysis
+            </button>
+          </div>
+          <InfoHint label="About planning">
+            {actionMode
+              ? "Check a specified analysis and prepare one editable Draft. Nothing runs until you confirm."
+              : "Explore evidence-backed analysis paths before choosing one Draft. Nothing runs until you confirm."}
+          </InfoHint></>}
+          <button
+            type="submit"
+            className="nb-button nb-button-primary"
+            data-testid="notebook-submit-intent"
+            disabled={!intentDraft.trim() || props.planning}
+          >
+            {!agentEnabled ? "Save goal" : actionMode
+              ? props.userIntent ? "Update and prepare Draft" : "Check and prepare Draft"
+              : props.userIntent ? "Update goal and replan" : "Plan analysis"}
+          </button>
+        </div>
       </form>
 
       {props.domainMemoryPreferences && props.onDomainMemoryPreferencesChange ? (
@@ -553,9 +549,11 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
       ) : null}
 
       {notebook.options.length === 0 ? (
-        <p className="nb-empty" data-testid="notebook-empty">
-          No analysis options for this context yet.
-        </p>
+        props.planning ? null : (
+          <p className="nb-empty" data-testid="notebook-empty">
+            No plans yet.
+          </p>
+        )
       ) : (
         <section className="nb-option-list" data-testid="notebook-option-list">
           {batches.map(([batchId, options]) => {
@@ -571,16 +569,10 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
               open={isCurrentBatch}
             >
               <summary className="nb-option-batch-header">
-                <span className="nb-label">
-                  {isCurrentBatch ? "Current option batch" : "Previous option batch"}
-                </span>
-                <code>{batchId}</code>
-                <span>
-                  {`${options.length} persisted option${options.length === 1 ? "" : "s"}${
-                    isHistoricalStaleBatch ? " · stale history" : ""
-                  }`}
-                </span>
-                <span className="nb-option-batch-action">Show / hide</span>
+                <strong>{isCurrentBatch ? "Current plans" : "Earlier plans"}</strong>
+                <span className="nb-option-batch-count">{options.length}</span>
+                {isHistoricalStaleBatch ? <span>Out of date</span> : null}
+                <code title="Batch id">{batchId}</code>
               </summary>
               <div className="nb-option-batch-body">
                 {!actionMode ? <PlanComparisonTable options={options} /> : null}
@@ -620,8 +612,8 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
         </section>
       )}
 
-      <details className="plan-comparison-record">
-        <summary>Analysis record</summary>
+      {notebook.narrative.length > 0 ? <details className="plan-comparison-record">
+        <summary>Analysis record <span>{notebook.narrative.length}</span></summary>
       <section className="nb-narrative" data-testid="notebook-narrative">
         {notebook.narrative.map((entry) => (
           <p
@@ -635,8 +627,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
           </p>
         ))}
       </section>
-
-      </details>
+      </details> : null}
 
       <SelectionActions
         selection={notebook.selection}
@@ -800,6 +791,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
       ) : null}
       {props.domainMemoryCandidates && props.onDomainMemoryCandidateReview ? (
         <DomainMemoryReviewQueue
+          heading="Review memory candidates"
           candidates={props.domainMemoryCandidates}
           onReview={props.onDomainMemoryCandidateReview}
         />

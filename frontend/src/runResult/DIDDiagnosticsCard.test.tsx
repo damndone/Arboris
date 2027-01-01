@@ -20,6 +20,23 @@ const diag: DIDDiagnostics = {
 };
 
 describe("DIDDiagnosticsCard", () => {
+  it("names the omitted controls and explains why a decomposition cannot stand in for the fit", () => {
+    render(<DIDDiagnosticsCard diagnostics={{ ...diag,
+      event_study: { ...diag.event_study, excluded_controls: ["education"], nobs: 200 },
+      goodman_bacon: { applicable: false, message: "Check id=4 year=2001. Use the fitted TWFE coefficient directly.",
+        weighted_avg: null, forbidden_weight: null, components: [] },
+    }} />);
+    expect(screen.getByText(/unadjusted.*education.*200/i)).toBeInTheDocument();
+    expect(screen.getByText(/Check id=4 year=2001/)).toBeInTheDocument();
+    expect(screen.queryByText(/weighted mean/i)).not.toBeInTheDocument();
+    expect(screen.getByText("2.13")).toBeInTheDocument();
+  });
+
+  it("does not invent a zero estimate from an incomplete comparison record", () => {
+    render(<DIDDiagnosticsCard diagnostics={{ ...diag, goodman_bacon: { ...diag.goodman_bacon, weighted_avg: null } }} />);
+    expect(screen.queryByText(/weighted mean/i)).not.toBeInTheDocument();
+  });
+
   it("does not label a missing pre-trend test as rejected or not rejected", () => {
     const unavailable: DIDDiagnostics = { ...diag, parallel_trends: { test: "joint_pre_leads_f",
       statistic: null, pvalue: null, n_pre_leads: 0, verdict: "unavailable", message: "No estimable pre-period leads." } };
@@ -76,4 +93,18 @@ describe("DIDDiagnosticsCard", () => {
     // a non-null row still renders its value
     expect(screen.getByText("2.400")).toBeInTheDocument();
   });
+});
+
+it("draws event estimates at their actual times even when their interval is unavailable", () => {
+  const event_study = {...diag.event_study, event_time: [-3, 0, 1], confidence_level: .925,
+    ci_lower: [-1, null, 5], ci_upper: [1, 2, 2]};
+  render(<DIDDiagnosticsCard diagnostics={{...diag, event_study}}/>);
+  const chart = screen.getByLabelText("did-event-study-chart");
+  const points = [...chart.querySelectorAll("circle")];
+  expect(points.map((point) => Number(point.getAttribute("cx")))).toEqual([8, 191, 252]);
+  expect(chart.querySelectorAll("line[data-interval=pointwise]")).toHaveLength(1);
+  expect(screen.getByText("92.5% pointwise CI")).toBeInTheDocument();
+  expect(screen.getByText(/intervals unavailable/i)).toBeInTheDocument();
+  fireEvent.click(screen.getByText(/Expand full data/));
+  expect(screen.getByRole("columnheader", {name: "92.5% CI"})).toBeInTheDocument();
 });

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from workbench.artifacts import read_json
 from workbench.agent.context_tools import _bounded_result_summary, _bounded_statistics_evidence
@@ -690,8 +691,9 @@ def test_coerce_x_columns_to_numeric_converts_datetime_x(tmp_path: Path):
     assert (tmp_path / "staged" / "x_coercion_summary.json").exists()
 
 
-def test_e2e_datetime_x_coerces_before_model_fit(tmp_path: Path, monkeypatch):
-    """End-to-end: workflow coerces datetime X columns before model fit."""
+@pytest.mark.parametrize("rule", (1, 2))
+def test_e2e_datetime_x_is_a_number_before_model_fit(tmp_path: Path, monkeypatch, rule):
+    """A date predictor reaches the fit as a number: nanoseconds under the first rule, days under the current one."""
     from workbench.orchestrator import _run_workflow, _lineage, _write_manifest
     from workbench.projects import create_project, create_run
     from workbench.config import load_config
@@ -721,10 +723,11 @@ def test_e2e_datetime_x_coerces_before_model_fit(tmp_path: Path, monkeypatch):
     original_read = ingestion_mod._read_frame
     def patched_read(*args, **kwargs):
         df = original_read(*args, **kwargs)
-        df["x"] = pd.to_datetime(df["x"])
+        df["x"] = pd.to_datetime(df["x"], unit="D")
         return df
     monkeypatch.setattr(ingestion_mod, "_read_frame", patched_read)
 
+    monkeypatch.setattr("workbench.column_types.recorded_version", lambda inputs: rule)
     mock = Mock()
     result = _run_workflow(
         run.root, run.run_id, [data],
@@ -733,12 +736,14 @@ def test_e2e_datetime_x_coerces_before_model_fit(tmp_path: Path, monkeypatch):
     )
 
     assert result["status"] == "completed"
-    # Coercion happens in clean_frame via _coerce_numeric_like_columns,
-    # so verify through cleaning actions
     cleaning = read_json(run.root / "processed" / "cleaning_actions.json")
     coerce_actions = [a for a in cleaning["actions"] if a["action"] == "coerce_to_numeric"]
-    assert len(coerce_actions) == 1
-    assert coerce_actions[0]["column"] == "x"
+    if rule == 1:
+        assert [action["column"] for action in coerce_actions] == ["x"]
+        return
+    assert coerce_actions == []
+    converted = read_json(run.root / "staged" / "x_coercion_summary.json")["coerced_columns"]
+    assert converted == [{"column": "x", "original_dtype": converted[0]["original_dtype"], "unit": "day", "origin": "1970-01-01"}]
 
 
 def test_e2e_continuous_y_still_produces_ols(tmp_path: Path):

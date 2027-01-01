@@ -1,0 +1,31 @@
+.saved-fit-review {
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  margin-block: var(--space-2);
+  overflow-wrap: anywhere;
+  border-inline-start: 3px solid var(--status-caution-fg);
+  border-radius: var(--radius-sm);
+  background: var(--status-caution-bg);
+  color: var(--label);
+  font-size: var(--text-ui);
+  line-height: 1.5;
+  text-align: start;
+  white-space: normal;
+}
+
+.saved-fit-review > strong {
+  color: var(--status-caution-fg);
+}
+
+.saved-fit-review ul {
+  margin-block: var(--space-1) var(--space-2);
+  padding-inline-start: 1.25em;
+}
+
+.saved-fit-review li + li {
+  margin-top: var(--space-1);
+}
+
+.method-notice__details {
+  display: inline;
+}

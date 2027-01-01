@@ -34,6 +34,7 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from agent_eval.round_registry import admitted, require_certified  # noqa: E402
 from agent_eval_v192_state import worker_state_dirs  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "backend"))
@@ -59,8 +60,21 @@ def recording_paths(round_folder: Path) -> dict[str, Path]:
     return found
 
 
+def eligible_recordings(round_folder: Path) -> dict[str, Path]:
+    """Include per-task subdirectories used by older panel runners."""
+    paths = recording_paths(round_folder)
+    if not paths and round_folder.is_dir():
+        for child in sorted(round_folder.iterdir()):
+            if child.is_dir() and not child.is_symlink() and child.name != "interrupted":
+                for task, path in recording_paths(child).items():
+                    if task in paths:
+                        raise ValueError(f"Multiple recordings for {task}")
+                    paths[task] = path
+    return {name: path for name, path in paths.items() if admitted(name)}
+
+
 def _recorded_tasks(round_folder: Path) -> list[str]:
-    return sorted(recording_paths(round_folder))
+    return sorted(eligible_recordings(round_folder))
 
 
 def _replay_one(task: str, round_folder: Path, out: Path, registration: list[str],
@@ -156,11 +170,13 @@ def _change(old, new, index):
             "message": reason.replace("_", " "), **detail}
 
 
-def compare(round_folder: Path, out: Path) -> dict:
+def compare(round_folder: Path, out: Path, tasks=None) -> dict:
     """Refusals per task up to the first tool result whose outcome differs from the recording."""
     rows = []
     transport_failures = []
-    sources = recording_paths(round_folder)
+    sources = eligible_recordings(round_folder)
+    if tasks is not None:
+        sources = {name: sources[name] for name in tasks if name in sources}
     for replayed_path in sorted(out.glob("qrdata40/ask/*/tasks/*/record.json")):
         task_folder = replayed_path.parts[-4]
         recorded_path = sources.get(task_folder)
@@ -208,7 +224,7 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--suite", choices=("external", "dev"), default="external",
                         help="the task suite the recorded round ran on; held-out rounds are never replayed")
-    parser.add_argument("--tasks", default="", help="comma-separated task ids; empty = every recorded task")
+    parser.add_argument("--tasks", default="", help="comma-separated task ids; empty = every eligible recorded task")
     parser.add_argument("--reason", required=True,
                         help="what changed since the recorded round and which result the replay can move")
     parser.add_argument("--compare-round", default="", help="the round this replay is compared with")
@@ -217,11 +233,17 @@ def main() -> int:
                         help="disk this task copy is expected to take; the round launcher refuses a round without one")
     args = parser.parse_args()
     round_folder, out = args.round_folder.resolve(), args.out.resolve()
-    tasks = [task for task in args.tasks.split(",") if task] or _recorded_tasks(round_folder)
+    tasks = [task for task in args.tasks.split(",") if task] if args.tasks else _recorded_tasks(round_folder)
+    try:
+        require_certified(tasks)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not tasks:
         parser.error("Supply a recorded panel or focused task directory with final records.")
     if len(set(tasks)) != len(tasks):
         parser.error("a replay task can only have one writer")
+    if (out / "replay-archive.json").exists() or (out / "replay_report.json").exists():
+        parser.error("Replay output already exists. Use a new directory for a new measurement.")
     out.mkdir(parents=True, exist_ok=True)
     failed = []
     inputs = replay_retention.ReplayInputs(out)
@@ -233,10 +255,10 @@ def main() -> int:
             print(f"{task} exit {code}", flush=True)
             if code:
                 failed.append(task)
-    report = compare(round_folder, out)
+    report = compare(round_folder, out, tasks)
     transport_failures = report.get("transport_failures", ())
     failed.extend(task for task in transport_failures if task in tasks and task not in failed)
-    compared = {row["task"] for row in report["tasks"]}
+    compared = {row["task"] for row in report["tasks"] if row.get("status") == "ran"}
     unmatched = sorted(set(tasks).difference(failed, compared))
     if unmatched:
         print("Missing recorded or replayed results for " + ", ".join(unmatched))
@@ -248,8 +270,10 @@ def main() -> int:
           f"tasks diverged {report['tasks_diverged']} of {len(report['tasks']) - len(transport_failures)}")
     if failed:
         print(f"REPLAY INCOMPLETE: {len(failed)} of {len(tasks)} tasks did not run ({', '.join(failed)}); "
-              "read their run.log, fix the cause and replay them with --tasks", flush=True)
+              "read their run.log, fix the cause and replay them in a new directory with --tasks", flush=True)
         return 1
+    if out.parent == ROOT / "local/agent-eval":
+        replay_retention.rotate(ROOT / "local", apply=True)
     return 0
 
 

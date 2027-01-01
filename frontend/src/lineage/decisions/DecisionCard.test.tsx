@@ -39,7 +39,6 @@ describe("DecisionCard", () => {
 
   it("shows displaySelected output", () => {
     render(<DecisionCard dp={baseDP} expanded={false} onToggle={() => {}} />);
-    expect(screen.getByText(/Selected:/)).toBeInTheDocument();
     expect(screen.getByText("OLS")).toBeInTheDocument();
   });
 

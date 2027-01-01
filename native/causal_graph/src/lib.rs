@@ -2,17 +2,201 @@
 //! n < 10 df rule of `gSquareDis`, the conservative collider check of `pc.cons.intern` (version.unf = 2, 1) and
 //! the conflict-marking orientation of `udag2pdagRelaxed` (solve.confl = TRUE). Every loop visits pairs in the
 //! order R's `which(arr.ind = TRUE)` returns them, so separating sets and orientations match pcalg's.
+use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
+
+mod ordering;
+#[path = "../../shared/partials.rs"]
+mod partials;
 
 const OK: i32 = 0;
 const INVALID: i32 = 1;
 const MISSING_CRITICAL: i32 = 2;
 const NEIGHBOURHOOD_TOO_LARGE: i32 = 3;
+const AMBIGUOUS_ORDER: i32 = 4;
 
 #[no_mangle]
 pub extern "C" fn arboris_causal_graph_abi() -> i32 {
-    2
+    4
+}
+
+/// Transitive closure over nonempty paths. Only cycles make a vertex reach itself.
+///
+/// # Safety
+/// The caller exclusively owns the square row-major byte matrix for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_reachable(edges: *mut u8, width: usize) -> i32 {
+    let mut masks = [0_u128; u128::BITS as usize];
+    if edges.is_null() || width == 0 || width > masks.len() {
+        return INVALID;
+    }
+    let rows = &mut masks[..width];
+    let cells = slice::from_raw_parts_mut(edges, width * width);
+    for (mask, row) in rows.iter_mut().zip(cells.chunks_exact(width)) {
+        for (j, &present) in row.iter().enumerate() {
+            *mask |= u128::from(present != 0) << j;
+        }
+    }
+    close_paths(rows);
+    for (&mask, row) in rows.iter().zip(cells.chunks_exact_mut(width)) {
+        for (j, present) in row.iter_mut().enumerate() {
+            *present = ((mask >> j) & 1) as u8;
+        }
+    }
+    OK
+}
+
+fn close_paths(rows: &mut [u128]) {
+    for k in 0..rows.len() {
+        let via = rows[k];
+        for mask in rows.iter_mut() {
+            if *mask & (1 << k) != 0 {
+                *mask |= via;
+            }
+        }
+    }
+}
+
+/// Counts [forward, reverse, undirected, conflict, absent] edges and
+/// [forward, reverse, disconnected, unidentified] relations for each ordered pair.
+///
+/// # Safety
+/// Supply batch * width² row-major bytes, pair_count index pairs and a disjoint
+/// writable buffer of pair_count * 9 counters, all aligned and valid throughout.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_graph_votes(
+    graphs: *const i8,
+    batch: usize,
+    width: usize,
+    pairs: *const usize,
+    pair_count: usize,
+    out: *mut u64,
+) -> i32 {
+    if graphs.is_null()
+        || pairs.is_null()
+        || out.is_null()
+        || !(2..=128).contains(&width)
+        || !(1..=1000).contains(&batch)
+        || !(1..=width * (width - 1)).contains(&pair_count)
+    {
+        return INVALID;
+    }
+    let pairs = slice::from_raw_parts(pairs, 2 * pair_count);
+    if pairs
+        .chunks_exact(2)
+        .any(|p| p[0] >= width || p[1] >= width || p[0] == p[1])
+    {
+        return INVALID;
+    }
+    let votes = slice::from_raw_parts_mut(out, 9 * pair_count);
+    votes.fill(0);
+    let size = width * width;
+    for graph in slice::from_raw_parts(graphs, size * batch).chunks_exact(size) {
+        let mut definite = [0_u128; 128];
+        let mut possible = [0_u128; 128];
+        for (i, row) in graph.chunks_exact(width).enumerate() {
+            for (j, &value) in row.iter().enumerate() {
+                if value == 0 {
+                    continue;
+                }
+                if i == j {
+                    return INVALID;
+                }
+                match (value, graph[j * width + i]) {
+                    (1, 0) => definite[i] |= 1 << j,
+                    (1, 1) | (2, 2) => {}
+                    _ => return INVALID,
+                }
+                possible[i] |= 1 << j;
+            }
+        }
+        let ambiguous = possible != definite;
+        close_paths(&mut definite[..width]);
+        if ambiguous {
+            close_paths(&mut possible[..width]);
+        }
+        for (pair, counts) in pairs.chunks_exact(2).zip(votes.chunks_exact_mut(9)) {
+            let (a, b) = (pair[0], pair[1]);
+            let edge = match (graph[a * width + b], graph[b * width + a]) {
+                (1, 0) => 0,
+                (0, 1) => 1,
+                (1, 1) => 2,
+                (2, 2) => 3,
+                _ => 4,
+            };
+            let forward = definite[a] & (1 << b) != 0;
+            let reverse = definite[b] & (1 << a) != 0;
+            let relation = match (forward, reverse) {
+                (true, false) => 5,
+                (false, true) => 6,
+                (false, false)
+                    if !ambiguous
+                        || (possible[a] & (1 << b) == 0 && possible[b] & (1 << a) == 0) =>
+                {
+                    7
+                }
+                _ => 8,
+            };
+            counts[edge] += 1;
+            counts[relation] += 1;
+        }
+    }
+    OK
+}
+
+/// Each column may be unused, conditioned on, or one of the two tested variables.
+/// Returns the required number of slots, writing only when the buffer is large enough.
+///
+/// # Safety
+/// Supply cols aligned level counts and a disjoint, writable array of capacity u64s.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_pc_degrees(
+    levels: *const u32,
+    cols: usize,
+    rows: usize,
+    output: *mut u64,
+    capacity: usize,
+) -> isize {
+    if levels.is_null()
+        || output.is_null()
+        || cols < 2
+        || rows == 0
+        || cols > isize::MAX as usize / 4
+    {
+        return -1;
+    }
+    let bound = (rows / 10) as u64;
+    let mut products = [BTreeSet::from([1_u64]), BTreeSet::new(), BTreeSet::new()];
+    for &level in slice::from_raw_parts(levels, cols) {
+        if !(2..=256).contains(&level) {
+            return -1;
+        }
+        let levels = u64::from(level);
+        let mut next = products.clone();
+        for (tested, values) in products.iter().enumerate() {
+            for &value in values {
+                if value <= bound / levels {
+                    next[tested].insert(value * levels);
+                }
+                if tested < 2 && value <= bound / (levels - 1) {
+                    next[tested + 1].insert(value * (levels - 1));
+                }
+            }
+        }
+        products = next;
+    }
+    let [_, _, degrees] = products;
+    let needed = degrees.len();
+    if needed <= capacity {
+        for (slot, df) in slice::from_raw_parts_mut(output, needed)
+            .iter_mut()
+            .zip(degrees)
+        {
+            *slot = df;
+        }
+    }
+    needed as isize
 }
 
 struct Tests<'a> {

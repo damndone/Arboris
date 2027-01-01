@@ -20,6 +20,8 @@
   --font-serif: "New York", ui-serif, "Iowan Old Style", "Source Serif Pro", Georgia, "Songti SC", "Noto Serif CJK SC", serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Roboto Mono", monospace;
 
+  --font-brand: "Hoefler Text", "Bodoni 72", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+
   --text-caption: 0.6875rem;   /* 11px */
   --text-small: 0.75rem;       /* 12px */
   --text-ui: 0.8125rem;        /* 13px — interface */
@@ -44,6 +46,21 @@
   --space-10: 2.5rem;
 
   --report-paper: #FFFFFF;
+
+  --sky-sun: #FFF3B8;
+  --sky-moon: #FBF3D5;
+  --sky-day:
+    radial-gradient(ellipse 9px 5px at 88% 100%, rgba(255, 255, 255, 0.95) 60%, transparent 64%),
+    radial-gradient(ellipse 7px 4px at 66% 104%, rgba(255, 255, 255, 0.85) 60%, transparent 64%),
+    linear-gradient(180deg, #2F8DEB 0%, #6DB9F8 62%, #B5DFFF 100%);
+  --sky-night:
+    radial-gradient(circle at 16% 28%, #FFFFFF 0.7px, transparent 1.2px),
+    radial-gradient(circle at 25% 74%, rgba(255, 255, 255, 0.8) 0.5px, transparent 1px),
+    radial-gradient(circle at 80% 22%, rgba(255, 255, 255, 0.9) 0.6px, transparent 1.1px),
+    radial-gradient(circle at 87% 62%, #FFFFFF 0.8px, transparent 1.3px),
+    radial-gradient(circle at 72% 84%, rgba(255, 255, 255, 0.7) 0.5px, transparent 1px),
+    linear-gradient(165deg, #0B1033 0%, #1E2A66 60%, #40397F 100%);
+
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -60,6 +77,7 @@
    * Momentum gestures add their own overshoot; nothing else bounces. */
   --duration-spring: 260ms;
   --duration-fade: 160ms;
+  --duration-slide: 340ms;
   --ease-spring: linear(0, 0.040, 0.131, 0.243, 0.358, 0.466, 0.562, 0.645, 0.715, 0.774, 0.821, 0.859, 0.890, 0.914, 0.934, 0.949, 0.960, 0.970, 0.977, 0.982, 1);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 
@@ -77,6 +95,9 @@
   --bg-card-2: #FFFFFF;        /* recessed rows, headers */
   --bg-elev: #F3F4F6;          /* chips, quiet fills */
   --bg-pressed: #E9EBEF;       /* selected segment track */
+  --bg-grouped: #F1F3F6;       /* page and bars behind cards */
+  --bg-raised: #FFFFFF;        /* the chosen tab on a grouped bar */
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%236E6E73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.75 3 3 3-3'/%3E%3C/svg%3E");
   --separator: #E2E4E8;
   --separator-faint: #EEF0F3;
   --border: #D9DCE1;
@@ -194,6 +215,8 @@
   --badge-neutral-border: var(--separator);
   --table-header-bg: var(--bg-card-2);
   --table-row-border: var(--separator-faint);
+  --table-head-fill: #EEF3FA;
+  --table-head-label: #35507A;
   --code-bg: var(--bg-card-2);
 }
 
@@ -205,6 +228,9 @@
   --bg-card-2: #232325;
   --bg-elev: #2A2A2D;
   --bg-pressed: #3A3A3D;
+  --bg-grouped: #161618;
+  --bg-raised: #3A3A3D;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%239D9DA3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.75 3 3 3-3'/%3E%3C/svg%3E");
   --separator: #333336;
   --separator-faint: #2A2A2D;
   --border: #3A3A3D;
@@ -314,12 +340,15 @@
   --badge-neutral-border: var(--separator);
   --table-header-bg: var(--bg-card-2);
   --table-row-border: var(--separator-faint);
+  --table-head-fill: #232D3B;
+  --table-head-label: #A9C3E8;
   --code-bg: var(--bg-card-2);
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-spring: 1ms;
+    --duration-slide: 1ms;
     --ease-spring: linear;
   }
 }

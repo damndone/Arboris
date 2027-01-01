@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
 import {
   buildRegressionTablePacket,
   RegressionTable,
@@ -74,4 +75,12 @@ describe("RegressionTable", () => {
     expect(rows.find((row) => row.term === "z")?.models.ols_1).toBeNull();
     expect(() => RegressionTable({ packet })).not.toThrow();
   });
+});
+
+it("projects each confidence level and refuses to pick one when metadata conflict", () => {
+  const fits = [{model_id: "a", model_type: "f", coefficients: {x: {estimate: 1}}, confidence_level: 90},
+    {model_id: "b", model_type: "f", coefficients: {x: {estimate: 2}}, inference_config: {confidence_level: .925}},
+    {model_id: "c", model_type: "f", coefficients: {x: {estimate: 3}}, confidence_level: .9, covariance_evidence: {confidence_level: .95}}];
+  render(<RegressionTable packet={buildRegressionTablePacket(fits)}/>);
+  for (const name of ["90% CI", "92.5% CI", "CI"]) expect(screen.getByRole("columnheader", {name})).toBeTruthy();
 });

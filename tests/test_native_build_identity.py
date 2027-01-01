@@ -435,3 +435,14 @@ def test_shared_variant_declaration_rejects_unsupported_single_module_variant(tm
     assert native_build.variants(tmp_path / 'native/canonical_numbers') == ('row-exact',)
     with pytest.raises(native_build.NativeBuildError, match='moments variant is only supported'):
         native_build.artifact_names(tmp_path / 'native/canonical_numbers', 'moments')
+
+
+@pytest.mark.parametrize("module", ["quant_replay", "causal_graph"])
+def test_native_identity_covers_shared_float_reductions(module):
+    path = ROOT / "native" / module
+    manifest = native_build.verify_build(path, native_build.default_output(path))
+    if module == "causal_graph":
+        assert manifest["abi_version"] == 4
+    shared = "native/shared/partials.rs"
+    assert shared in manifest["sources"]
+    assert manifest["sources"][shared] == hashlib.sha256((ROOT / shared).read_bytes()).hexdigest()

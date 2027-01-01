@@ -10,14 +10,31 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 
 from .artifacts import read_json, read_model_result_without_row_set, write_json
+from .contracts.model.result_versions import FIT_POLICY_KEY, applying_fit_policy, fit_policy
 
 FIGURE_PLAN = "figures/plan.json"
 _PLAN_SCHEMA = "workbench.figures.plan/v1"
 _DRAWN = "figures/rendered.json"
+PREDICTOR_FIGURES = ("residuals_vs", "fitted_vs")
 _LOG = logging.getLogger(__name__)
+
+
+def predictor_figure_id(kind: str, predictor: str) -> str:
+    """The one name of a predictor's diagnostic figure, for whoever draws, requires or reads it."""
+    return f"{kind}_{re.sub(r'[^0-9A-Za-z_]+', '_', str(predictor)).strip('_') or 'predictor'}"
+
+
+def predictor_categories(values):
+    """A predictor's categories when its fit gave it one term per value, else None."""
+    import pandas as pd
+
+    if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
+        return None
+    return pd.Categorical(values.map(str, na_action="ignore"))
 
 
 def _artifact_paths(run_root: Path) -> dict[str, Path]:
@@ -39,8 +56,10 @@ def defer_figures(run_root: Path, *, model_result_ids: list[str], **options) -> 
     except (TypeError, ValueError):
         return False
     (run_root / "figures").mkdir(parents=True, exist_ok=True)
-    write_json(run_root / FIGURE_PLAN, {"schema": _PLAN_SCHEMA, "model_result_ids": list(model_result_ids),
-                                        "options": options})
+    plan = {"schema": _PLAN_SCHEMA, "model_result_ids": list(model_result_ids), "options": options}
+    if fit_policy() >= 5:
+        plan[FIT_POLICY_KEY] = fit_policy()
+    write_json(run_root / FIGURE_PLAN, plan)
     return True
 
 
@@ -57,13 +76,19 @@ def ensure_figures(run_root: Path | str) -> None:
         try:
             import pandas as pd
 
+            from .cleaning import with_fitted_dates
+            from .column_types import applying, run_version
             from .visualization import create_figures
 
             plan = read_json(run_root / FIGURE_PLAN)
             paths = _artifact_paths(run_root)
-            frame = pd.read_parquet(paths["cleaned_dataset"])
+            options = plan["options"]
+            predictors = [name for key in ("regressors", "iv_endog", "iv_instruments") for name in options.get(key) or ()]
+            version = run_version(run_root)
+            frame = with_fitted_dates(pd.read_parquet(paths["cleaned_dataset"]), predictors, version)
             model_results = [(name, read_model_result_without_row_set(paths[name])) for name in plan["model_result_ids"]]
-            figures = create_figures(frame, run_root, model_results=model_results, **plan["options"])
+            with applying(version), applying_fit_policy(plan):
+                figures = create_figures(frame, run_root, model_results=model_results, **options)
             write_json(run_root / _DRAWN, {"schema": _PLAN_SCHEMA, "figures": sorted(figures)})
         except Exception as exc:  # A figure that cannot be drawn must not make the run unreadable.
             _LOG.warning("deferred figures for %s failed: %s", run_root.name, type(exc).__name__)

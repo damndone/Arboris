@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from ..artifacts import read_json, registered_artifacts_at
+from ..contracts.model.presentation import tail_fields
 from ..contracts.model.result_envelope_registry import EvidenceField, ResultEnvelopeDeclaration, declaration_for
 from .pinned_run_directory import PinnedRunError
 from .server_run_artifacts import read_workflow_product
@@ -109,6 +110,9 @@ def bounded_numeric_fields(
         label = bounded_label(value.get(field))
         if label is not None:
             result[field] = label
+    if "log_p_value" in fields:
+        result.pop("log_p_value", None)
+        result.update(tail_fields(value))
     for field in list_fields:
         labels = bounded_labels(value.get(field))
         result[field] = labels.value
@@ -310,7 +314,7 @@ def bounded_quantile_fits(value: Any) -> Cut:
     if not isinstance(value, dict):
         return Cut({})
     result: dict[str, Any] = {}
-    numeric_fields = ("estimate", "std_error", "p_value", "ci_lower", "ci_upper")
+    numeric_fields = ("estimate", "std_error", "p_value", "log_p_value", "ci_lower", "ci_upper")
     shown, omitted = head(value.items(), 7)
     for quantile, fit in shown:
         if not isinstance(quantile, str) or not isinstance(fit, dict):
@@ -377,7 +381,7 @@ def _bounded_bootstrap(value: Any) -> dict[str, Any]:
 def _bounded_cross_quantile_comparisons(value: Any, *, limit: int = 32) -> Cut:
     if not isinstance(value, list):
         return Cut([])
-    numeric_fields = ("lower_quantile", "upper_quantile", "difference", "std_error", "p_value")
+    numeric_fields = ("lower_quantile", "upper_quantile", "difference", "std_error", "p_value", "log_p_value")
     shown, omitted = head(value, limit)
     result: list[dict[str, Any]] = []
     for row in shown:

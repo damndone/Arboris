@@ -52,6 +52,7 @@ from ..data_operations import (
     preview_data_transform,
     resolve_data_column_cast_context,
     _read_frame,
+    recorded_table_options,
     _resolve_source,
 )
 from ..code_execution import (
@@ -171,7 +172,7 @@ class DataModelRunRequest(BaseModel):
     model_type: Literal["ols"] = "ols"
     y: str = Field(min_length=1, max_length=200)
     x: list[str] = Field(min_length=1, max_length=200)
-    covariance: Literal["", "unadjusted", "robust", "clustered"] = "robust"
+    covariance: Literal["", "hc3", "unadjusted", "robust", "clustered"] = ""
     entity_col: str = Field(default="", max_length=200)
 
 
@@ -685,6 +686,7 @@ def start_model_from_data_node_route(
     from ..events import get_event_manager
     from ..services.run_service import _submit_run
 
+    table = recorded_table_options(source_path)
     events = get_event_manager()
     if not events.try_acquire_slot():
         raise WorkbenchAPIError(
@@ -700,10 +702,12 @@ def start_model_from_data_node_route(
             form={
                 "mode": "auto",
                 "model_type": body.model_type,
-                "covariance": body.covariance or "robust",
+                "covariance": body.covariance,
                 "entity_col": body.entity_col,
                 "y": body.y,
                 "x": ",".join(body.x),
+                **({"sheet_name": table["sheet_name"]} if table.get("sheet_name") else {}),
+                **({"transpose": "true"} if table.get("transpose") else {}),
             },
             upload_file=source_path,
             upload_filename=Path(source["artifact"].get("path") or "data.csv").name,

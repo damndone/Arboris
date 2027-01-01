@@ -1,0 +1,146 @@
+{
+ "handoff_id": "2026-12-26-v192-column-types",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "4032d5998b97dcf6f0c2342a64faf7cd15c50abf",
+ "readme": "docs/superpowers/evaluations/2026-12-26-v192-column-types.md",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "rules": [
+  "The user approved both parts of docs/superpowers/specs/2026-12-25-v192-column-types-design.md on 2026-12-25, for new analyses only.",
+  "A saved analysis without a recorded column-type version reruns under version 1 and keeps its bytes.",
+  "A fit that already meets its optimum keeps the bits of the original solver. Only a fit that a column's size kept from it is solved again.",
+  "A value is converted only when nothing is lost. Otherwise the column stays as it is, or the model refuses it by name.",
+  "No tolerance, threshold or golden value changes."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-26-v192-column-types.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "tasks": [
+  {
+   "id": "C01",
+   "priority": "P1",
+   "title": "Decide a column's type by one versioned rule",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-column-types.md",
+    "docs/superpowers/specs/2026-12-25-v192-column-types-design.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "Codes such as 00501 and E11 keep their value, a date stays a date and enters a model in days, and the import, the Data panel, the Agent, the model and the exported script agree on each column's type.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_column_types.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "C02",
+   "priority": "P1",
+   "title": "Make a fit independent of a predictor's unit",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-column-types.md",
+    "docs/superpowers/specs/2026-12-25-v192-column-types-design.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A predictor around 1e12 gives the coefficients and standard errors R and Stata give. A size that no solver here can handle is refused by column name.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_unit_free_fits.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "C01": {
+   "status": "done",
+   "commits": [
+    "904c017b7f8d82f60f5260e44240625409472b91"
+   ],
+   "notes": "One rule serves cleaning, admission, the fit, the Agent's checks, the import preview, the Data panel, notebooks, code execution and script export. Checked in the real interface by hand; no live model question was asked. The preview types a column from its first 5,000 rows.",
+   "test_changes": [
+    {
+     "path": "tests/test_orchestrator_e2e.py",
+     "reason": "The old test required a date predictor to become a number while cleaning. It now runs under both versions: version 1 keeps that, version 2 keeps the date and fits it in days."
+    },
+    {
+     "path": "tests/test_merge_cleaning.py",
+     "reason": "The old conversion of dates by column name is now checked under version 1; version 2 keeps the date."
+    },
+    {
+     "path": "tests/test_ingestion_metadata.py",
+     "reason": "The same conversion while reading is now checked under version 1; version 2 keeps the date."
+    },
+    {
+     "path": "tests/test_orchestrator_summary.py",
+     "reason": "The old test required a mostly numeric text column to lose its other values. Version 1 is still checked for that; version 2 is checked on a column whose every value is a number."
+    },
+    {
+     "path": "tests/test_api_capabilities.py",
+     "reason": "A rerun now also offers the column-type upgrade. The test expects it on a rerun and refuses it on a new analysis."
+    },
+    {
+     "path": "frontend/src/api.spreadsheetPreview.test.ts",
+     "reason": "The preview now takes each column's type from the server, so the mocked responses carry it."
+    }
+   ]
+  },
+  "C02": {
+   "status": "done",
+   "commits": [
+    "904c017b7f8d82f60f5260e44240625409472b91",
+    "d607ff6f0f3db21c29741d0ca921ac870960fc10"
+   ],
+   "notes": "Checked against R 4.6.0, Stata 18 and exact rational solutions. Sizes a solver cannot handle are refused by column name. Known limits are listed in the evaluation.",
+   "test_changes": []
+  }
+ }
+}

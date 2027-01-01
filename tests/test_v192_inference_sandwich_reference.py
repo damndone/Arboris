@@ -73,13 +73,18 @@ def reference(method):
     return bread * meat * bread.T, dfs
 
 
-def test_row_order_and_contraction_match_dense_hc0_bits():
+@pytest.mark.parametrize("method", ["HC0", "HC1"])
+def test_row_order_and_contraction_match_dense_bits(method):
+    from workbench.inference import hc_covariance_from_design
+
     rng = np.random.default_rng(1247)
     design = rng.normal(size=(5, 37))
     residual = rng.normal(size=37)
     inverse_bread = rng.normal(size=(5, 5))
-    expected = sandwich_covariance(design.T * residual[:, None], inverse_bread, "HC0")
-    actual = hc0_covariance_from_design(design, residual, inverse_bread)
+    expected = sandwich_covariance(design.T * residual[:, None], inverse_bread, method)
+    actual = hc_covariance_from_design(design, residual, inverse_bread, method)
+    if method == "HC0":
+        assert actual.tobytes() == hc0_covariance_from_design(design, residual, inverse_bread).tobytes()
     np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
 
 
@@ -96,3 +101,10 @@ def test_nonfinite_fit_is_refused(field, bad):
 def test_layout_requiring_design_copy_is_refused(design):
     with pytest.raises(ValueError, match="design"):
         hc0_covariance_from_design(design, np.ones(7), np.eye(2))
+
+
+def test_design_only_covariance_cannot_skip_leverage_validation():
+    from workbench.inference import hc_covariance_from_design
+
+    with pytest.raises(ValueError, match="HC0 or HC1"):
+        hc_covariance_from_design(np.ones((2, 7)), np.ones(7), np.eye(2), "HC3")

@@ -3,10 +3,12 @@ from __future__ import annotations
 from typing import Any
 import pandas as pd
 import statsmodels.formula.api as smf
+from ....checks.fit_checks import refuse_separated_counts, refuse_separated_model
+from ....contracts.model.result_versions import fit_policy
 from ....econometrics.normalize import normalize_statsmodels_result
 from ....econometrics.fit_support import (
-    _formula_term, _ols_formula, _ensure_numeric_y, _ensure_numeric_x,
-    _add_engine, _root_cause_suffix, _attach_average_marginal_effects,
+    ordinary_formula, _ensure_numeric_y, _ensure_numeric_x,
+    _add_engine, _root_cause_suffix, _attach_average_marginal_effects, fit_at_optimum,
 )
 
 def run_poisson(
@@ -33,9 +35,37 @@ def run_poisson(
         )
 
     cat = categorical_x or set()
-    formula = _ols_formula(y, [_formula_term(column, column in cat) for column in x])
+    if fit_policy() >= 4:
+        text = [name for name in x if name not in cat and name in frame and not pd.api.types.is_numeric_dtype(frame[name])]
+        if text:
+            frame = _ensure_numeric_x(frame.copy(deep=False), text)
+    formula = ordinary_formula(frame, y, x, cat)
+
+    if exposure_col is not None and fit_policy() >= 5:
+        import numpy as np
+
+        if exposure_col not in frame:
+            raise ValueError(f"Exposure {exposure_col!r} is missing. Select a column with positive durations.")
+        duration = pd.to_numeric(frame[exposure_col], errors="coerce")
+        if not (np.isfinite(duration) & duration.gt(0)).fillna(False).all():
+            raise ValueError(f"Exposure {exposure_col!r} must contain positive finite durations. "
+                             "Check missing or nonpositive values before fitting.")
+        frame = frame.assign(**{exposure_col: duration})
 
     exposure_actually_used = False
+
+    def solve(model: Any) -> Any:
+        fitted = model.fit(disp=False, maxiter=100)
+        if fit_policy() >= 5 and getattr(fitted, "method", None) == "IRLS" and fitted.converged:
+            from ....econometrics.count_models import with_final_information
+
+            return with_final_information(fitted, observed=False)
+        return fitted
+
+    def solved(model: Any) -> Any:
+        refuse_separated_model("The Poisson model", model, refuse_separated_counts)
+        return fit_at_optimum(model, solve)
+
     if exposure_col is not None and exposure_col in frame.columns:
         exposure_vals = frame[exposure_col].values
         if (exposure_vals <= 0).any():
@@ -45,17 +75,17 @@ def run_poisson(
                 f"(zeros or negatives). Falling back to standard Poisson "
                 f"without exposure adjustment."
             )
-            fitted = smf.poisson(formula=formula, data=frame).fit(disp=False, maxiter=100)
+            fitted = solved(smf.poisson(formula=formula, data=frame))
         else:
             from statsmodels.genmod.families import Poisson
-            fitted = smf.glm(
+            fitted = solved(smf.glm(
                 formula=formula, data=frame,
                 family=Poisson(),
                 exposure=exposure_vals,
-            ).fit(disp=False, maxiter=100)
+            ))
             exposure_actually_used = True
     else:
-        fitted = smf.poisson(formula=formula, data=frame).fit(disp=False, maxiter=100)
+        fitted = solved(smf.poisson(formula=formula, data=frame))
 
     if not getattr(fitted, "converged", True):
         raise ValueError(
@@ -87,7 +117,7 @@ def run_negative_binomial(
     frame = _ensure_numeric_y(frame, y)
     frame = _ensure_numeric_x(frame, x)
     cat = categorical_x or set()
-    formula = _ols_formula(y, [_formula_term(column, column in cat) for column in x])
+    formula = ordinary_formula(frame, y, x, cat)
     try:
         return fit_negative_binomial(frame, formula, model_id, dispersion=dispersion, alpha=alpha, y_column=y)
     except ValueError:
@@ -114,7 +144,7 @@ def run_glm(
     frame = _ensure_numeric_y(frame, y)
     frame = _ensure_numeric_x(frame, x)
     cat = categorical_x or set()
-    formula = _ols_formula(y, [_formula_term(column, column in cat) for column in x])
+    formula = ordinary_formula(frame, y, x, cat)
     try:
         return fit_glm(frame, formula, model_id, family_name, alpha=alpha)
     except ValueError:

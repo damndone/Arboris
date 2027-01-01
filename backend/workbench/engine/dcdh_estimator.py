@@ -50,7 +50,25 @@ class DCDHEstimatorError(ValueError):
     """DCDH_EST_* failure (degenerate estimation)."""
 
 
-def estimate_dcdh_dynamic(norm) -> dict:
+def _cell_influence(ds, dc, sw, ct, cluster, audit):
+    """Center singleton groups on both sides of the comparison, using independent cluster counts."""
+    def size(rows):
+        return len(rows) if cluster is None else len(np.unique(cluster[rows]))
+    for values, rows, sign in ((ds, sw, 1), (dc, ct, -1)):
+        n = size(rows)
+        center = values.mean()
+        if n == 1:
+            n = size(np.concatenate((sw, ct)))
+            if n < 2:
+                raise DCDHEstimatorError(
+                    "DCDH_CLUSTER_SUPPORT: A comparison has only one independent cluster. "
+                    "Check the cluster column and include more independent groups.")
+            center = (ds.sum() + dc.sum()) / (len(ds) + len(dc))
+            audit["pooled"] = True
+        yield rows, values - center, sign, np.sqrt(n / (n - 1))
+
+
+def estimate_dcdh_dynamic(norm, *, cluster_var=None) -> dict:
     """Compute DID_l dynamic effects + symmetric placebos for a TreatmentPathPanel.
 
     `norm` is the object returned by `dcdh_spec.normalize_treatment_path`.
@@ -59,15 +77,38 @@ def estimate_dcdh_dynamic(norm) -> dict:
     """
     frame = norm.frame
     ent, time, y = norm.entity, norm.time, norm.y
+    common = norm.method_version == 2
+    exclusions = []
+    support = {}
+    if common and np.isinf(frame[y].to_numpy(dtype=float, na_value=np.nan)).any():
+        raise DCDHEstimatorError(f"DCDH_OUTCOME_INVALID: Replace infinite {y} values before fitting.")
+
+    from ..econometrics.fit_support import within_values
 
     f = frame.copy(deep=False)
+    unit = 1
+    if common:
+        f[y], unit = within_values(f[y], f[ent], allow_scale=True)
     f[time] = pd.to_numeric(f[time], errors="coerce")
 
     # Wide views: outcome and treatment path keyed by (unit, period).
     Y = f.pivot(index=ent, columns=time, values=y)
     periods = Y.columns.sort_values()
-    years = [int(c) for c in periods]
-    Y.columns = [int(c) for c in Y.columns]
+    if common:
+        from .dcdh_spec import period_step
+
+        step = period_step(periods, time)
+        years = range(len(periods))
+        Y.columns = years
+    else:
+        years = [int(c) for c in periods]
+        Y.columns = [int(c) for c in Y.columns]
+    cluster = None
+    if common and cluster_var and cluster_var != ent:
+        from .dcdh_spec import DCDHSpecError
+        cluster = entity_clusters(frame, ent, cluster_var, Y.index.to_numpy(), DCDHSpecError, "DCDH")
+        if frame[cluster_var].isna().any() or frame.groupby(ent)[cluster_var].nunique().gt(1).any():
+            raise DCDHSpecError(f"DCDH_CLUSTER_INVALID: Select a constant, complete {cluster_var} within each {ent}.")
     N = len(Y)
     first_active = np.full(N, len(years), dtype=np.intp)
     active = f["_dcdh_D"] == 1
@@ -80,7 +121,9 @@ def estimate_dcdh_dynamic(norm) -> dict:
         direction=("_dcdh_first_switch_direction", "first"))
     eligible = per_unit[(per_unit["base"] == 0) & (per_unit["direction"] == "up")]
     base0_units = per_unit[per_unit["base"] == 0].index
-    cohorts = sorted(int(v) for v in eligible["fs"].dropna().unique())
+    eligible_rows = entity_positions(Y.index, eligible.index)
+    first = first_active[eligible_rows] if common else eligible["fs"].to_numpy()
+    cohorts = sorted(int(v) for v in pd.unique(first[~pd.isna(first)]))
     if not cohorts:
         raise DCDHEstimatorError("DCDH_EST_NO_COHORTS: no eligible up-switch cohort.")
 
@@ -93,21 +136,34 @@ def estimate_dcdh_dynamic(norm) -> dict:
 
     base0 = entity_positions(Y.index, base0_units)
     first_active = first_active[base0]
-    eligible_rows = entity_positions(Y.index, eligible.index)
     dtype = Y.dtypes.iloc[0]
     numeric = isinstance(dtype, np.dtype) and dtype.kind in "fiu" and Y.columns.is_unique
 
     # same_switchers set per cohort: observed at F-1 AND all effect horizons.
     switchers = {}
-    for key, positions in stable_groups(eligible["fs"].to_numpy()):
+    def label(position):
+        value = periods[position]
+        if isinstance(value, (int, np.integer)):
+            return str(value) if abs(int(value)) > 2**53 - 1 else int(value)
+        return float(value)
+
+    def exclude(F, count, reason):
+        exclusions.append({"cohort": label(F), "count": int(count), "reason": reason})
+
+    for key, positions in stable_groups(first):
         if pd.isna(key) or key != int(key):
             continue
         F = int(key)
+        rows = eligible_rows[positions]
+        if common and (F < 1 or F + L > len(years)):
+            exclude(F, len(rows), f"incomplete {time} window for the reference and {L} effects")
+            continue
         if F - 1 not in Y.columns:
             continue
         need = [F - 1] + [F + k for k in range(L) if F + k in Y.columns]
-        rows = eligible_rows[positions]
         switchers[F] = rows[complete_case_mask(Y.iloc[rows, Y.columns.get_indexer_for(need)])]
+        if common and len(rows) != len(switchers[F]):
+            exclude(F, len(rows) - len(switchers[F]), f"missing {y} at the reference or an effect period")
 
     def observed(rows, first, second):
         if numeric:
@@ -139,9 +195,22 @@ def estimate_dcdh_dynamic(norm) -> dict:
             return None
         untreated = base0[first_active >= bisect_right(years, filter_period)]
         ct = observed(untreated, ref, tgt)
+        if common and kind == "placebo":
+            ct = observed(ct, ref, filter_period)
         if not len(ct):
             return None
         return ref, tgt, sw, ct, filter_period
+
+    if common:
+        for F, rows in switchers.items():
+            if len(rows) and not all(build_cell(F, ell, "effect") for ell in range(L)):
+                exclude(F, len(rows), f"no untreated controls with {y} for every horizon")
+                switchers[F] = rows[:0]
+        cohorts = [F for F in cohorts if F in switchers and len(switchers[F])]
+        if not cohorts:
+            raise DCDHEstimatorError(
+                f"DCDH_NO_COMMON_SUPPORT: Check {time}, {y} and {norm.treatment}. "
+                f"Provide a reference and {L} consecutive effects with untreated controls in each period.")
 
     def aggregate(ell, kind):
         """Return (estimate, IF_unscaled, n_switchers_total, n_controls_repr).
@@ -153,6 +222,10 @@ def estimate_dcdh_dynamic(norm) -> dict:
         totsw = 0
         for F in cohorts:
             cell = build_cell(F, ell, kind)
+            if common and kind == "placebo":
+                lost = len(switchers[F]) - (len(cell[2]) if cell else 0)
+                if lost:
+                    exclude(F, lost, f"missing comparison for placebo {ell} only")
             if cell is None:
                 continue
             ref, tgt, sw, ct, _ = cell
@@ -163,6 +236,8 @@ def estimate_dcdh_dynamic(norm) -> dict:
         est = 0.0
         IF = np.zeros(N)
         n_ctrl_repr = cells[0][3]  # representative control count (first cohort)
+        audit = []
+        used = np.zeros(N, dtype=bool) if common else None
         for ref, tgt, sw, ct in cells:
             ns = len(sw)
             nc = len(ct)
@@ -171,6 +246,14 @@ def estimate_dcdh_dynamic(norm) -> dict:
             dc = differences(ct, ref, tgt)
             ms, mc = ds.mean(), dc.mean()
             est += w * (ms - mc)
+            if common:
+                used[ct] = True
+                detail = {"cohort": label(ref + 1), "reference": label(ref),
+                          "target": label(tgt), "n_switchers": ns, "n_controls": nc, "weight": w}
+                audit.append(detail)
+                for rows, centered, sign, correction in _cell_influence(ds, dc, sw, ct, cluster, detail):
+                    IF[rows] += sign * w * centered / len(rows) * correction
+                continue
             # within-cell Bessel correction on each demeaned subgroup (DYN口径).
             bs = np.sqrt(ns / (ns - 1)) if ns > 1 else 0.0
             bc = np.sqrt(nc / (nc - 1)) if nc > 1 else 0.0
@@ -180,6 +263,9 @@ def estimate_dcdh_dynamic(norm) -> dict:
                 else:
                     for row, value in zip(rows, centered):
                         IF[row] += weight * value / len(rows) * correction
+        if common:
+            support[ell if kind == "effect" else -ell - 1] = audit
+            return est * unit, IF * unit, totsw, int(used.sum())
         return est, IF, totsw, len(n_ctrl_repr)
 
     effect_estimate = []
@@ -229,6 +315,9 @@ def estimate_dcdh_dynamic(norm) -> dict:
          or c["n_switchers"] == 0],
         key=lambda c: c["ell"])
 
+    if common:
+        for row in risk_set_by_ell:
+            row["cohorts"] = support[row["ell"]]
     internals = {
         "if_columns": if_columns,
         "event_time": list(event_time_axis),
@@ -247,6 +336,7 @@ def estimate_dcdh_dynamic(norm) -> dict:
         "estimate": list(estimate_axis),     # aligned to event_time / if_columns order
         "event_time": list(event_time_axis),
         "risk_set_by_ell": risk_set_by_ell,
+        **({"exclusions": exclusions, "period_step": step} if common else {}),
         "_internals": internals,
     }
 
@@ -289,7 +379,7 @@ def estimate_dcdh(norm, *, cluster_var=None):
     from .event_study import EventStudyBundle
     from .dcdh_spec import DCDHSpecError
 
-    res = estimate_dcdh_dynamic(norm)
+    res = estimate_dcdh_dynamic(norm, cluster_var=cluster_var)
     IF, _row_cluster, N = dcdh_influence(res)
     est = np.asarray(res["estimate"], dtype=float)
     ev = np.asarray(res["event_time"], dtype=float)
@@ -308,6 +398,10 @@ def estimate_dcdh(norm, *, cluster_var=None):
         "sample": dict(norm.summary),
         "cluster_var": cluster_var if clustered else entity,
     }
+    if norm.method_version == 2:
+        diagnostics["exclusions"] = res["exclusions"]
+        diagnostics["sample"]["period_step"] = res["period_step"]
+        diagnostics["sample"]["n_common_switchers"] = int(n_switchers[-1])
     aux = {"n_total": int(N), "row_cluster": row_cluster}
     return EventStudyBundle(estimates=est, influence_func=IF, event_times=ev,
                             cluster_ids=np.unique(row_cluster), n_switchers=n_switchers,

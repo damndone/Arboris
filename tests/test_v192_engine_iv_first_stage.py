@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from tests.test_agent_completion_iv import build_products
+from workbench.contracts.model.result_versions import PROJECTED_HC_POLICY
 
 
 @pytest.fixture(scope="module")
@@ -35,6 +36,7 @@ def test_bound_first_stage_includes_every_term_and_hc0_joint_test(owner, monkeyp
     assert result["source"] == source
     assert result["nobs"] == len(frame)
     assert result["covariance"] == "HC0"
+    assert result["inference_policy_version"] == PROJECTED_HC_POLICY
     assert result["strength_certified"] is False
     rows = equation["coefficients"]
     assert [r["term"] for r in rows] == ["Intercept", "experience", "near_college"]

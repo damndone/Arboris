@@ -66,6 +66,11 @@ def _field_text(spec: Mapping[str, Any], name: str) -> str | None:
         return "|".join(_value(item) for item in enum)
     schema = (spec.get("field_schemas") or {}).get(name)
     if isinstance(schema, Mapping):
+        from ..model.result_versions import FIT_POLICY_KEY
+
+        fields = schema.get("properties") or {}
+        if name == "options" and FIT_POLICY_KEY in fields and FIT_POLICY_KEY not in (schema.get("required") or ()):
+            schema = {**schema, "properties": {key: field for key, field in fields.items() if key != FIT_POLICY_KEY}}
         return schema_text(schema)
     return None
 

@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { formatInterval, intervalBounds } from "../format/numbers";
+import { EventIntervals } from "./EventIntervals";
 
 interface CSAggCommon {
   overall: number | null;
@@ -11,27 +13,27 @@ interface CSSimpleAgg extends CSAggCommon {
   label_kind: string;
   label: number[];
   estimate: number[];
-  se: number[];
+  se: (number | null)[];
 }
 
 interface CSDynamicAgg extends CSAggCommon {
   label_kind: "event_time";
   event_time: number[];
   estimate: number[];
-  se: number[];
-  pointwise_ci: number[][];
-  uniform_band: number[][];
-  uniform_crit: number;
+  se: (number | null)[];
+  pointwise_ci: (number[] | null)[];
+  uniform_band: (number[] | null)[];
+  uniform_crit: number | null;
 }
 
 interface CSLabelAgg extends CSAggCommon {
   label_kind: string;
   label: number[];
   estimate: number[];
-  se: number[];
-  pointwise_ci: number[][];
-  uniform_band: number[][];
-  uniform_crit: number;
+  se: (number | null)[];
+  pointwise_ci: (number[] | null)[];
+  uniform_band: (number[] | null)[];
+  uniform_crit: number | null;
 }
 
 interface HonestRow {
@@ -45,7 +47,9 @@ interface HonestRow {
 
 interface HonestTrack {
   status: "ok" | "degraded" | "not_available";
+  sensitivity_base_period?: string;
   reason: string | null;
+  notice?: string;
   num_pre?: number;
   num_post?: number;
   mbar_grid?: number[];
@@ -98,6 +102,7 @@ export interface CSDiagnostics {
     control_group: string;
     est_method: string;
     base_period: string;
+    sensitivity_base_period?: string;
     anticipation: number;
     covariates: string[];
     cluster_var: string | null;
@@ -111,7 +116,8 @@ export interface CSDiagnostics {
     alpha: number;
     seed: number;
     confidence_level: number;
-    band_type: string;
+    band_type: string | null;
+    inference_status?: "unavailable" | "partial";
   };
 }
 
@@ -131,62 +137,6 @@ const cardTitle = (estimator: string | undefined): string =>
     ? "Sun-Abraham (interaction-weighted) DID"
     : "Callaway-Sant'Anna DID";
 
-function CSEventStudyChart({ dyn }: { dyn: CSDynamicAgg }) {
-  const W = 260,
-    H = 90,
-    pad = 8;
-  const xs = dyn.event_time;
-  if (!xs.length) return null;
-  const pts0 = xs
-    .map((_, i) => ({
-      i,
-      coef: dyn.estimate[i],
-      lo: dyn.uniform_band[i]?.[0],
-      hi: dyn.uniform_band[i]?.[1],
-    }))
-    .filter(
-      (p): p is { i: number; coef: number; lo: number; hi: number } =>
-        p.coef != null && p.lo != null && p.hi != null,
-    );
-  if (!pts0.length) return null;
-  const all = pts0.flatMap((p) => [p.coef, p.lo, p.hi]);
-  const lo = Math.min(...all),
-    hi = Math.max(...all);
-  const sx = (i: number) =>
-    pad + (i / Math.max(xs.length - 1, 1)) * (W - 2 * pad);
-  const sy = (v: number) =>
-    H - pad - ((v - lo) / Math.max(hi - lo, 1e-9)) * (H - 2 * pad);
-  const zeroIdx = xs.findIndex((k) => k >= 0);
-  const pts = pts0.map((p) => `${sx(p.i)},${sy(p.coef)}`).join(" ");
-  return (
-    <svg width={W} height={H} aria-label="cs-event-study-chart">
-      <line x1={pad} y1={sy(0)} x2={W - pad} y2={sy(0)} stroke="var(--chart-grid)" />
-      {zeroIdx >= 0 && (
-        <line
-          x1={sx(zeroIdx)}
-          y1={0}
-          x2={sx(zeroIdx)}
-          y2={H}
-          stroke="var(--status-fails-fg)"
-          strokeDasharray="4 3"
-        />
-      )}
-      {pts0.map((p) => (
-        <line
-          key={p.i}
-          x1={sx(p.i)}
-          y1={sy(p.lo)}
-          x2={sx(p.i)}
-          y2={sy(p.hi)}
-          stroke="var(--chart-1)"
-          opacity={0.5}
-        />
-      ))}
-      <polyline points={pts} fill="none" stroke="var(--chart-1)" strokeWidth={2} />
-    </svg>
-  );
-}
-
 function LabelTable({
   caption,
   ariaLabel,
@@ -201,8 +151,8 @@ function LabelTable({
   labelHeader: string;
   labels: number[];
   estimate: number[];
-  se: number[];
-  band: number[][];
+  se: (number | null)[];
+  band: (number[] | null)[];
 }) {
   if (!labels.length) return null;
   return (
@@ -217,16 +167,15 @@ function LabelTable({
         </tr>
       </thead>
       <tbody>
-        {labels.map((k, i) => (
-          <tr key={k}>
+        {labels.map((k, i) => {
+          const bounds = band?.length === labels.length && intervalBounds(band[i]);
+          return <tr key={k}>
             <td>{k}</td>
             <td>{f(estimate[i])}</td>
             <td>{f(se[i])}</td>
-            <td>
-              [{f(band[i]?.[0], 2)}, {f(band[i]?.[1], 2)}]
-            </td>
-          </tr>
-        ))}
+            <td>{bounds ? formatInterval(...bounds) : "—"}</td>
+          </tr>;
+        })}
       </tbody>
     </table>
   );
@@ -336,12 +285,20 @@ function HonestTrackPanel({
   );
 }
 
-function HonestDidPanel({ honest }: { honest: HonestDidBlock }) {
+function HonestDidPanel({ honest, metadata }: { honest: HonestDidBlock; metadata: CSDiagnostics["metadata"] }) {
+  const reference = honest.rm.sensitivity_base_period ?? metadata.sensitivity_base_period;
+  const shared = honest.rm.status === "not_available" && honest.sd.status === "not_available"
+    && honest.rm.reason === honest.sd.reason && honest.rm.notice === honest.sd.notice && honest.rm.notice;
   return (
     <section aria-label="cs-honest-did-panel">
       <div className="ios-card-title">honest-DID sensitivity (Rambachan-Roth)</div>
-      <HonestTrackPanel track={honest.rm} kind="rm" />
-      <HonestTrackPanel track={honest.sd} kind="sd" />
+      {shared ? <div className="ios-warning">{shared}</div> : <>
+        {reference === "universal" && metadata.base_period !== "universal" && (
+          <div>Sensitivity uses one reference period, the period before treatment.</div>
+        )}
+        <HonestTrackPanel track={honest.rm} kind="rm" />
+        <HonestTrackPanel track={honest.sd} kind="sd" />
+      </>}
     </section>
   );
 }
@@ -378,7 +335,7 @@ export function CSDiagnosticsCard({
   }
   const dyn = agg.dynamic;
   const esOk = dyn.event_time.length > 0;
-  const band = agg.simple.overall_uniform_band;
+  const band = intervalBounds(agg.simple.overall_uniform_band);
   const m = d.metadata;
   const omittedCount = d.diagnostics?.omitted_cells?.length ?? 0;
 
@@ -401,7 +358,8 @@ export function CSDiagnosticsCard({
       <div>
         <span>Event study (dynamic)</span>{" "}
         {esOk ? (
-          <CSEventStudyChart dyn={dyn} />
+          <EventIntervals name="cs-event-study-chart" times={dyn.event_time} estimates={dyn.estimate}
+            pointwise={dyn.pointwise_ci} simultaneous={dyn.uniform_band} level={m.confidence_level}/>
         ) : (
           <span aria-label="cs-event-study-skipped">Event study unavailable</span>
         )}
@@ -444,8 +402,8 @@ export function CSDiagnosticsCard({
           <div>
             Spec: method={m.est_method} · control group={m.control_group} · base period=
             {m.base_period} · units {m.n_units} · cohorts {m.n_cohorts} · valid cells
-            {m.n_valid_cells}/{m.n_cells} · omitted cells {omittedCount} · confidence 
-            {(m.confidence_level * 100).toFixed(0)}% · band type {m.band_type}
+            {m.n_valid_cells}/{m.n_cells} · omitted cells {omittedCount}
+            {m.band_type && <> · confidence {Number((m.confidence_level * 100).toPrecision(12))}% · band type {m.band_type}</>}
           </div>
           {m.cluster_level && (
             <div aria-label="cs-cluster-level">
@@ -453,13 +411,13 @@ export function CSDiagnosticsCard({
               {m.cluster_level === "entity"
                 ? "Entity"
                 : `${m.cluster_level} · ${m.n_clusters ?? "?"} clusters`}
-              （cluster-robust SE）
+              {m.inference_status !== "unavailable" && " (cluster-robust SE)"}
             </div>
           )}
         </div>
       )}
 
-      {d.honest_did && <HonestDidPanel honest={d.honest_did} />}
+      {d.honest_did && <HonestDidPanel honest={d.honest_did} metadata={m} />}
     </section>
   );
 }

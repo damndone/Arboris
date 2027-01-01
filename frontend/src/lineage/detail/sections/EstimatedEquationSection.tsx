@@ -9,12 +9,6 @@
 //   log(E[y]) = …                                (poisson / negbin)
 //
 // Honesty rules:
-//   - Only renders when the owner run's model_results contain a coefficient
-//     table for THIS node's model id. CS/SA/dCDH publish effect bundles
-//     (att_gt / aggregations), not a single-equation table — they render
-//     nothing here; the Table view owns those results.
-//   - `_did_D` (TWFE DID) is displayed as `D (ATT)`; entity/time fixed
-//     effects are absorbed and noted in the meta line, never faked as terms.
 //   - Every term carries se / p in its tooltip, so the equation line is a
 //     summary, not a replacement for the coefficient table.
 
@@ -24,7 +18,10 @@ import { useResolvedNodeOperationContext } from "../NodeOperationContextProvider
 import { useProjectRootOptional } from "../../../workbench/ProjectRootContext";
 import { fetchRunDetail, type ModelResult, type CoefficientRecord } from "../../../api";
 import type { GraphViewNode, HeadSetNode } from "../../api/graphViewTypes";
+import { nobsBasis } from "../../../format/inference";
 import {formatPValue} from "../../../format/numbers";
+import { displayTerm, fittedLabel, parameterRole } from "../../../format/terms";
+import { MethodNotice } from "../../../runResult/EngineProvenanceNotice";
 import {CountModelResultCard} from "../../../runResult/CountModelResultCard";
 
 const INTERCEPT_TERMS = new Set(["intercept", "(intercept)", "const", "constant", "1"]);
@@ -33,13 +30,8 @@ function fmt(n: number): string {
   return String(Number(n.toPrecision(4)));
 }
 
-/** "_did_D" is the TWFE DID treatment dummy whose coefficient IS the ATT. */
-function displayTerm(term: string): string {
-  return term === "_did_D" ? "D (ATT)" : term;
-}
-
-function termTooltip(term: string, c: CoefficientRecord): string {
-  const parts = [`${displayTerm(term)}: ${c.estimate != null ? fmt(c.estimate) : "—"}`];
+function termTooltip(label: string, c: CoefficientRecord): string {
+  const parts = [`${label}: ${c.estimate != null ? fmt(c.estimate) : "—"}`];
   if (c.std_error != null) parts.push(`se ${fmt(c.std_error)}`);
   const p = c.p_value != null ? formatPValue(c.p_value) : c.p_value_display;
   if (p != null) parts.push(`p ${p}`);
@@ -66,6 +58,7 @@ export interface EquationTerm {
 
 export interface EstimatedEquation {
   lhs: string;
+  scalar?: EquationTerm;
   intercept: EquationTerm | null;
   terms: EquationTerm[];
   /** meta line: estimator label, n, fit stat, FE note. */
@@ -79,35 +72,63 @@ export function buildEstimatedEquation(
   result: ModelResult,
   y: string,
 ): EstimatedEquation | null {
-  const entries = Object.entries(result.coefficients ?? {}).filter(
-    ([, c]) => typeof c.estimate === "number" && Number.isFinite(c.estimate),
-  );
-  if (entries.length === 0) return null;
-  const toTerm = ([term, c]: [string, CoefficientRecord]): EquationTerm => ({
-    term,
-    label: displayTerm(term),
-    coef: c.estimate as number,
-    tooltip: termTooltip(term, c),
-  });
-  const intercept =
-    entries.filter(([t]) => INTERCEPT_TERMS.has(t.toLowerCase())).map(toTerm)[0] ?? null;
-  const terms = entries
-    .filter(([t]) => !INTERCEPT_TERMS.has(t.toLowerCase()))
-    .map(toTerm);
-  if (!intercept && terms.length === 0) return null;
+  const model = result as ModelResult & {
+    coefficient_scale?: string; exposure_col?: string; aggregate_label?: string; fit_review?: unknown[];
+  };
+  if (model.fit_review?.length) return null;
+  const entries = Object.entries(result.coefficients ?? {});
+  if (!entries.length || entries.some(([, c]) => !Number.isFinite(c.estimate))) return null;
+  let intercept: EquationTerm | null = null;
+  let scalar: EquationTerm | undefined;
+  const terms: EquationTerm[] = [];
+  let treatment = false;
+  const scale = model.coefficient_scale;
+  const cumulative = scale === "ordered_probit" || scale === "ordered_log_odds";
+  for (const [term, c] of entries) {
+    const role = parameterRole(model, term);
+    if (role === "unverified" || (scale && !role)) return null;
+    if (role === "cut_point" || role === "log_spacing") continue;
+    const label = role === "treatment_contrast" ? "Treatment indicator" : role ? term : displayTerm(term);
+    const item = {term, label, coef: c.estimate as number, tooltip: termTooltip(label, c)};
+    if (role === "aggregate") {
+      if (entries.length !== 1 || !model.aggregate_label) return null;
+      scalar = item;
+    } else if (role === "intercept" || (!role && INTERCEPT_TERMS.has(term.toLowerCase()))) {
+      if (intercept) return null;
+      intercept = item;
+    } else {
+      if (role === "treatment_contrast") treatment = true;
+      terms.push(item);
+    }
+  }
+  if (!intercept && !scalar && !terms.length) return null;
 
   const modelType = (result.model_type ?? "").toLowerCase();
   const isPanelFamily =
     modelType.includes("panel") || modelType === "did" || modelType.includes("twfe");
   const metaParts: string[] = [];
-  if (result.model_type) metaParts.push(result.model_type);
-  if (result.nobs !== undefined) metaParts.push(`n=${result.nobs}`);
+  if (result.model_type) metaParts.push(fittedLabel(result) ?? result.model_type);
+  if (result.nobs !== undefined) metaParts.push(`n=${result.nobs}${nobsBasis(result)}`);
   if (result.r_squared != null) metaParts.push(`R²=${fmt(result.r_squared)}`);
   else if (result.pseudo_r2 != null) metaParts.push(`pseudo-R²=${fmt(result.pseudo_r2)}`);
-  if (isPanelFamily) metaParts.push("entity/time fixed effects absorbed");
+  if (treatment || isPanelFamily) metaParts.push("entity/time fixed effects absorbed");
+
+  let lhs: string;
+  if (scalar) lhs = model.aggregate_label!;
+  else if (cumulative) {
+    lhs = "η";
+    const cdf = scale === "ordered_probit" ? "Φ" : "logistic";
+    metaParts.unshift(`P(${y} ≤ j) = ${cdf}(cut point j − η)`);
+  } else if (scale === "log_count") {
+    lhs = model.exposure_col ? `log(E[${y}] / ${model.exposure_col})` : `log(E[${y}])`;
+  } else if (scale === "log_odds") lhs = `logit(E[${y}])`;
+  else if (scale === "probit_index") lhs = `probit(E[${y}])`;
+  else if (scale) return null;
+  else lhs = equationLhs(result.model_type, y);
 
   return {
-    lhs: equationLhs(result.model_type, y),
+    lhs,
+    scalar,
     intercept,
     terms,
     meta: metaParts.join(" · "),
@@ -162,13 +183,21 @@ export function EstimatedEquationSection({ node }: { node: GraphViewNode }) {
     };
   }, [projectRoot, ownerRunId, modelId]);
 
-  if (!equation) return null;
+  if (!equation) {
+    if (!ownerResult?.coefficients) return null;
+    return <>
+      <MethodNotice model={ownerResult}/>
+      <p role="note">A single fitted equation is unavailable. Check the terms and method in Tables.</p>
+      <CountModelResultCard model={ownerResult}/>
+    </>;
+  }
 
   const pieces: React.ReactNode[] = [];
-  if (equation.intercept) {
+  const constant = equation.scalar ?? equation.intercept;
+  if (constant) {
     pieces.push(
-      <span key="__intercept" title={equation.intercept.tooltip}>
-        {fmt(equation.intercept.coef)}
+      <span key={constant.term} title={constant.tooltip}>
+        {fmt(constant.coef)}
       </span>,
     );
   }
@@ -186,7 +215,7 @@ export function EstimatedEquationSection({ node }: { node: GraphViewNode }) {
 
   return (
     <section
-      aria-label="Estimated equation"
+      aria-label={equation.scalar ? "Estimated effect" : "Estimated equation"}
       data-testid="estimated-equation-section"
       style={{ marginTop: 18 }}
     >
@@ -194,7 +223,7 @@ export function EstimatedEquationSection({ node }: { node: GraphViewNode }) {
         className="ln-section-label"
         style={{ marginBottom: 4, fontSize: 11, color: "var(--label-secondary)" }}
       >
-        Estimated equation
+        {equation.scalar ? "Estimated effect" : "Estimated equation"}
       </div>
       <div
         data-testid="estimated-equation"
@@ -210,7 +239,7 @@ export function EstimatedEquationSection({ node }: { node: GraphViewNode }) {
       </div>
       {equation.meta && (
         <div style={{ marginTop: 4, fontSize: 11, color: "var(--label-tertiary)" }}>
-          {equation.meta} · se/p per term on hover; full table in the Table view
+          {equation.meta}
         </div>
       )}
       {ownerResult && <CountModelResultCard model={ownerResult}/>}

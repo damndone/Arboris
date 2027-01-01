@@ -1,0 +1,94 @@
+{
+ "handoff_id": "2026-12-26-v192-notices",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "base_commit": "973b2cb1f",
+ "readme": "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+ "rules": [
+  "The notices of recorded conversations are read offline first. Live stage 1 then goes on with the free NVIDIA model within 70 requests and the total of 260; a round stops at a product defect, and stage 2 needs a new decision.",
+  "The delivery check keeps every verdict and every missing code it gives now. Only what it says about what already exists changes.",
+  "No rule names a question, dataset, column, model or number. The Agent protocol text stays as it is.",
+  "No tolerance, threshold, golden value, grading rule or approval requirement changes. Existing tests keep their assertions."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-outputs-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md",
+  "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+ ],
+ "progress": {
+  "Y01": {
+   "status": "done",
+   "commits": [
+    "a71b18d305ff72de656dc3e1365a67ff7ef3565e",
+    "71ab56f38b9130dc5dcebbee7bc49bea96ae5865",
+    "da4942e259f9bb9cdc29efe95cb7be904a3f2022"
+   ],
+   "notes": "571 recorded conversations: notices that contradicted the receipts are reworded; no missing code and no status changed. The first full run failed one of 20,190 tests, which exposed the defect fixed under Y02 of the replaced documents ledger; the second hung on an existing test that raced its own 0.01 s limit; both records are kept. Known finding of this check: 541d58180 names Y02, which lives in that later ledger, because this one could not take a second task.",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_harness_foundation.py",
+     "reason": "The timeout test moves its own clock after the model call started, as the test beside it does. With the real clock a busy machine timed the turn out before the call, and the test waited for ever. Every assertion stays."
+    }
+   ]
+  }
+ },
+ "tasks": [
+  {
+   "id": "Y01",
+   "priority": "P1",
+   "title": "Say what exists and what it lacks instead of calling it missing",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+   ],
+   "goal": "A notice agrees with the receipts: a composed report that leaves results out, a diagnostic record without one item, and a comparison fit that ran but does not qualify are named as such. A requirement without its own wording is never described as a missing sensitivity comparison.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_notices.py tests/test_v192_plan_outputs.py tests/test_agent_completion.py tests/test_agent_completion_binding.py tests/test_v192_agent_delivery_claims.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ]
+}

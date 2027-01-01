@@ -10,6 +10,7 @@ import pandas as pd
 from ...formula_terms import quote_column
 from ...postestimation import comparison_data
 from ...artifacts import read_json
+from ...data_operations.frames import recorded_table_options
 from ...econometrics.runner import apply_ols_covariance, run_ols
 from ...lineage.pipeline_drafts import PipelineDraftStore, draft_context
 from ...lineage.upload_store import UploadHashMismatch, store_upload_csv, store_verified_source
@@ -27,7 +28,7 @@ from ...statistical_exploration import (
 )
 from ..draft_materialization import create_genesis_draft
 from ..draft_service import ExecutionValidationError, execute_genesis_draft
-from ..workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
+from ..workflow import StepComputationFailed, WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
 from ...contracts.workflow.validation import genesis_run_params
 from ...contracts.workflow.registry import WORKFLOW_STEP_SPEC_CONTRACTS
 from ...contracts.model.ols import OLS_MODEL_ID
@@ -118,13 +119,17 @@ def branch_evidence(root, family, spec, predictors, label):
         missing = {primary, *family.expected_artifacts[1:]} - set(ids)
         if missing:
             raise WorkflowExecutionError(f"{label} is missing required evidence: " + ", ".join(sorted(missing)))
+        fitted = list(predictors)
         for result in _branch_models(index, family, spec):
+            fitted = result.get("x_columns") or fitted
             if not matches_result(family, result):
                 raise ValueError("Result belongs to a different model family.")
             if family.result_shape == "coefficient_intervals" and not has_coefficient_interval(result):
                 raise WorkflowExecutionError(f"{label} is missing coefficient confidence intervals")
         if family.requires_branch_figures:
-            missing = required_branch_figures(predictors) - set(ids)
+            if len(fitted) != len(predictors):
+                raise WorkflowExecutionError(f"{label} fitted {len(fitted)} of its {len(predictors)} predictors")
+            missing = required_branch_figures(fitted) - set(ids)
             if missing:
                 raise WorkflowExecutionError(f"{label} is missing required diagnostics: " + ", ".join(sorted(missing)))
         kernel = None
@@ -181,7 +186,7 @@ class _GenesisStep:
 
     def source(self, frame, branch_id):
         if not frame.equals(self.selected):
-            return store_upload_csv(self.store.root, frame), f"{self.source_path.stem}__{branch_id}.csv"
+            return store_upload_csv(self.store.root, frame), f"{self.source_path.stem}__{branch_id}.csv", {}
         if self.upload is None:
             try:
                 self.upload = store_verified_source(
@@ -189,7 +194,7 @@ class _GenesisStep:
                 )
             except UploadHashMismatch as exc:
                 raise WorkflowExecutionError(f"model genesis: {exc}") from exc
-        return self.upload, self.source_path.name
+        return self.upload, self.source_path.name, recorded_table_options(self.source_path)
 
     def context(self, branch, predictors, references, covariance):
         projection = ExplorationSpec(
@@ -211,11 +216,13 @@ class _GenesisStep:
 
     def materialize(self, branch, terms, covariance, owner, *, persist):
         frame, predictors, references = terms
-        upload, filename = self.source(frame, branch["branch_id"])
+        upload, filename, table = self.source(frame, branch["branch_id"])
+        sheet = table.get("sheet_name")
         params = branch_parameters(self.family, self.spec, branch, predictors, covariance)
         return create_genesis_draft(
             self.store.root, draft_id=owner, upload_sha256=upload, filename=filename, persist=persist,
-            sheet_names=(), columns=tuple(map(str, frame.columns)), model_params=params,
+            sheet_names=(sheet,) if sheet else (), transpose=table.get("transpose", False),
+            columns=tuple(map(str, frame.columns)), model_params=params,
             exploration_context=self.context(branch, predictors, references, covariance),
             notebook_provenance=self.draft.bindings.get("notebook_provenance"),
         )
@@ -271,9 +278,10 @@ class _GenesisStep:
         manifest = _wait_for_run(self.store.root, run_id)
         run_root = self.store.root / "runs" / run_id
         if manifest.get("status") != "completed":
-            raise WorkflowExecutionError(
-                f"{self.family.family} branch {branch_id} did not complete" + _recorded_run_error(run_root)
-            )
+            message = f"{self.family.family} branch {branch_id} did not complete" + _recorded_run_error(run_root)
+            if replay or manifest.get("status") != "failed":
+                raise WorkflowExecutionError(message)
+            raise StepComputationFailed(message, refused=_blocking_issue(run_root).get("code") not in _UNEXPLAINED_FAILURES)
         if self.family.requires_branch_figures:
             from ...figure_plans import ensure_figures
 
@@ -389,7 +397,7 @@ def _branch_covariance(branch_spec: Mapping[str, Any]) -> str:
             "completed model branch does not record its covariance estimator, so "
             "post-estimation inference cannot reproduce it"
         )
-    if covariance not in {"unadjusted", "robust", "clustered"}:
+    if covariance not in {"unadjusted", "robust", "hc3", "clustered"}:
         raise WorkflowExecutionError(
             f"completed model branch has an unsupported covariance estimator: {covariance}"
         )
@@ -546,11 +554,9 @@ def required_branch_figures(predictors: Iterable[str]) -> set[str]:
     name was rejected for "missing diagnostics".
     """
 
-    figures: set[str] = set()
-    for predictor in predictors:
-        figures.add(f"residuals_vs_{predictor}")
-        figures.add(f"fitted_vs_{predictor}")
-    return figures
+    from ...figure_plans import PREDICTOR_FIGURES, predictor_figure_id
+
+    return {predictor_figure_id(kind, predictor) for predictor in predictors for kind in PREDICTOR_FIGURES}
 
 
 def _wait_for_run(root: Path, run_id: str, *, timeout_seconds: float = 1800.0) -> dict:
@@ -568,18 +574,25 @@ def _wait_for_run(root: Path, run_id: str, *, timeout_seconds: float = 1800.0) -
     raise WorkflowExecutionError(f"run did not reach a terminal state: {run_id}")
 
 
-def _recorded_run_error(run_root: Path) -> str:
-    """The first error a failed run recorded, bounded, or nothing."""
+_UNEXPLAINED_FAILURES = frozenset({None, "WORKFLOW_FAILED"})
+
+
+def _blocking_issue(run_root: Path) -> dict[str, Any]:
+    """The issue that stopped a failed run: its first blocker, or in an older record its first entry with words."""
     try:
         errors = read_json(run_root / "errors.json")
     except (OSError, ValueError):
-        return ""
+        return {}
     entries = (errors.get("issues") or errors.get("errors")) if isinstance(errors, dict) else errors
-    for entry in entries if isinstance(entries, list) else ():
-        message = entry.get("message") if isinstance(entry, dict) else entry
-        if isinstance(message, str) and message.strip():
-            return ": " + message.strip()[:300]
-    return ""
+    found = [entry if isinstance(entry, dict) else {"message": entry} for entry in entries if entry] if isinstance(entries, list) else []
+    worded = [entry for entry in found if isinstance(entry.get("message"), str) and entry["message"].strip()]
+    return next((entry for entry in worded if entry.get("severity") == "BLOCKER"), worded[0] if worded else {})
+
+
+def _recorded_run_error(run_root: Path) -> str:
+    """Why a failed run stopped, bounded, or nothing."""
+    message = str(_blocking_issue(run_root).get("message", "")).strip()
+    return ": " + message[:300] if message else ""
 
 
 def branch_source_columns(branch_spec, branch, family_source_columns) -> tuple[str, ...]:

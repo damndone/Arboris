@@ -30,6 +30,27 @@ def fitted_datasets(project_root: Path | str, run_id: str) -> tuple[list[str], l
     return _sources(graph, models)
 
 
+def same_dataset_in(project_root: Path | str, run_id: str, node_id: str, other_run_id: str) -> str | None:
+    """The dataset node of ``other_run_id`` whose registered file has the content of this node's.
+
+    A node hash records how the data came about, so one dataset has another in the run of a plan step. ``None`` when
+    either node has no registered content or the other run holds other data.
+    """
+    from ..data_operations.graph import locate_source
+
+    def content(run, node):
+        try:
+            return locate_source(project_root, run, node)[3].get("sha256")
+        except (KeyError, OSError, ValueError):
+            return None
+
+    digest = content(run_id, node_id)
+    if not digest:
+        return None
+    held = [node for node in fitted_datasets(project_root, other_run_id)[1] if content(other_run_id, node) == digest]
+    return node_id if node_id in held else held[0] if held else None
+
+
 def _read_graph(project_root, run_id):
     try:
         return GraphStore(Path(project_root) / "runs").read(run_id)

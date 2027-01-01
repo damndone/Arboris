@@ -33,10 +33,12 @@
 import type { KeyboardEvent, MouseEvent } from "react";
 import { Handle, Position } from "reactflow";
 import "../tokens/lineage.css";
-import type { GraphViewNode, HeadSetNode, Stage, Trust } from "../api/graphViewTypes";
+import { kindLabel, type GraphViewNode, type HeadSetNode, type Stage, type Trust } from "../api/graphViewTypes";
 import { useReportPreviewSelection } from "../api/reportPreviewSelection";
 import { formatReportPreviewInterval, resolveReportPreviewSelection } from "../detail/sections/ReportPreviewControls";
 import { ModelNodeBadge } from "../../workbench/ModelNodeBadge";
+import { useForest, type ForestContextValue } from "../../workbench/ForestContext";
+import { ownerRunOf } from "../runRail/runFormat";
 import { roleAbbrev, roleColorVar, roleLabel, type Role } from "../roles";
 
 /** v1.6.5 (Problem 6) — when a node is a forest model node (carries a
@@ -44,13 +46,15 @@ import { roleAbbrev, roleColorVar, roleLabel, type Role } from "../roles";
  *  badge needs to disambiguate same-named reruns. Returns null otherwise. */
 function forestModelIdentity(
   node: GraphViewNode,
+  forest: ForestContextValue | null,
 ): { runId: string; nodeHash: string; role: "source" | "rerun" } | null {
   const isModel = node.kind === "model" || node.stage === "model";
   if (!isModel) return null;
   const hs = node as Partial<HeadSetNode>;
   if (!hs.nodeHash || !hs.runs || hs.runs.length === 0) return null;
   const role = hs.rerunFrom || hs.runRerunFrom ? "rerun" : "source";
-  return { runId: hs.runs[0], nodeHash: hs.nodeHash, role };
+  const runId = ownerRunOf(hs.runs, forest?.forest.heads ?? [], forest?.activeRunId) ?? hs.runs[0];
+  return { runId, nodeHash: hs.nodeHash, role };
 }
 
 // T8.5 + V1.5.2 P6: 5-level highlight model. Plan §8.
@@ -163,6 +167,7 @@ export function GraphNode({ data }: GraphNodeProps) {
   } = data;
   const { cardPreview } = node;
   const [reportSelection] = useReportPreviewSelection(node.nodeKey);
+  const forest = useForest();
   let previewLines = cardPreview?.lines;
   if (cardPreview?.report && reportSelection) {
     const { choice, coefficient, interval } = resolveReportPreviewSelection(cardPreview.report, reportSelection);
@@ -266,7 +271,7 @@ export function GraphNode({ data }: GraphNodeProps) {
       <div className="ln-graph-node__bar" />
       <div className="ln-graph-node__body">
         <div className="ln-graph-node__row1">
-          <span className="ln-graph-node__kind">{node.kind.replace(/_/g, " ")}</span>
+          <span className="ln-graph-node__kind">{kindLabel(node.kind)}</span>
           {role && (
             <span
               className="ln-graph-node__role-badge"
@@ -304,7 +309,7 @@ export function GraphNode({ data }: GraphNodeProps) {
           {cardPreview?.title ?? node.title}
         </div>
         {(() => {
-          const id = forestModelIdentity(node);
+          const id = forestModelIdentity(node, forest);
           return id ? (
             <div className="ln-graph-node__meta nodrag nopan" data-testid="node-model-badge">
               <ModelNodeBadge runId={id.runId} nodeHash={id.nodeHash} role={id.role} />

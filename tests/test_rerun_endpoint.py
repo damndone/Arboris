@@ -263,7 +263,7 @@ def _manual_patch_request(tmp_path, *, alternate=True):
             "changes": [
                 {
                     "field_id": "covariance",
-                    "old_value": "robust",
+                    "old_value": "hc3",
                     "new_value": "unadjusted",
                 }
             ],
@@ -380,7 +380,7 @@ def test_manual_patch_requires_context_version(tmp_path: Path):
             "changes": [
                 {
                     "field_id": "covariance",
-                    "old_value": "robust",
+                    "old_value": "hc3",
                     "new_value": "unadjusted",
                 }
             ],

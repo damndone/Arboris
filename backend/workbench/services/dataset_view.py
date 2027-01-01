@@ -11,8 +11,10 @@ import math
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
+from ..column_types import RECORD_KEY, applying, recorded_version, version_in_force
 from ..data_operations.casts import _resolve_data_column_cast_source
 from ..data_v2 import observed_distinct_counts, ordered_page
 from ..egress import EgressPolicyError, load_policy, suggested_sensitivity
@@ -20,7 +22,7 @@ from ..graph_model import NodeKind
 from ..graph_store import GraphStore
 from ..lineage.run_inputs import read_run_inputs
 from ..repository.run_repository import _resolve_run_root
-from ..user_missing import code_mask
+from ..user_missing import FIELD, check_missing_edits, code_mask, normalize_user_missing
 
 MAX_PAGE_ROWS = 500
 _TOP_VALUES = 12
@@ -33,7 +35,7 @@ def json_cell(value: object) -> object:
         return None
     if isinstance(value, float) and math.isnan(value):
         return None
-    if value is pd.NaT:
+    if value is pd.NaT or value is pd.NA:
         return None
     if isinstance(value, pd.Timestamp):
         return value.isoformat()
@@ -75,9 +77,12 @@ def load_dataset(project_root: Path | str, run_id: str, node_id: str) -> tuple[d
     return _resolve_data_column_cast_source(project_root, source_run_id=run_id, source_node_id=node_id, cached=True)
 
 
-def run_labels(project_root: Path | str, run_id: str) -> dict[str, Any]:
-    run_root = _resolve_run_root(str(project_root), run_id)
-    labels = (read_run_inputs(run_root).get("form") or {}).get("labels") or {}
+def run_labels(project_root: Path | str, run_id: str, source: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Bind the dataset's conversion rule to the same saved inputs as its labels."""
+    inputs = read_run_inputs(_resolve_run_root(str(project_root), run_id))
+    if source is not None:
+        source[RECORD_KEY] = recorded_version(inputs)
+    labels = (inputs.get("form") or {}).get("labels") or {}
     return labels if isinstance(labels, dict) else {}
 
 
@@ -90,6 +95,7 @@ def dataset_page(
     limit: int = 100,
     sort_by: str | None = None,
     descending: bool = False,
+    mark_missing: bool = False,
 ) -> dict[str, Any]:
     if offset < 0 or not 1 <= limit <= MAX_PAGE_ROWS:
         raise ValueError(f"offset must be >= 0 and limit between 1 and {MAX_PAGE_ROWS}")
@@ -106,7 +112,16 @@ def dataset_page(
         else:
             positions = ordered_page(frame[sort_by], offset=offset, limit=limit, descending=descending)
             page = frame.iloc[positions]
+    marks = {}
+    if mark_missing:
+        labels = run_labels(project_root, run_id, context)
+        with applying(context[RECORD_KEY]):
+            for name, codes in (labels.get(FIELD) or {}).items():
+                if name in page:
+                    mask = code_mask(page[name], codes).fillna(False)
+                    marks[name] = np.flatnonzero(mask).tolist()
     return {
+        **({"declared_missing": marks} if mark_missing else {}),
         "run_id": run_id,
         "node_id": node_id,
         "artifact_id": context["source_artifact_id"],
@@ -129,9 +144,34 @@ def _kind(series: pd.Series) -> str:
     return "string"
 
 
+def preview_missing(project_root, run_id, codes, types):
+    context, frame = load_dataset(project_root, run_id, "stage:raw")
+    original = run_labels(project_root, run_id, context)
+    rule = context[RECORD_KEY]
+    edits = normalize_user_missing({key: values for key, values in codes.items() if values is not None})
+    check_missing_edits({RECORD_KEY: rule, "labels": {FIELD: edits}}, {"labels": original})
+    if set(types) != set(codes):
+        raise ValueError("Choose each missing code in the raw dataset and review its column type.")
+    results = {}
+    with applying(rule):
+        for name in codes:
+            if name not in frame or types[name] != _kind(frame[name]):
+                raise ValueError(f"Check the raw type of {name!r}. Set missing codes on the original column.")
+            mask = code_mask(frame[name], edits.get(name, [])).to_numpy(dtype=bool, na_value=False)
+            count = int(mask.sum())
+            rows = []
+            start = 0
+            for _ in range(min(count, 3)):
+                start += int(mask[start:].argmax()) + 1
+                rows.append(start)
+            results[name] = {"count": count, "rows": rows}
+    return results
+
+
 def dataset_variables(project_root: Path | str, run_id: str, node_id: str) -> dict[str, Any]:
     context, frame = load_dataset(project_root, run_id, node_id)
-    labels = run_labels(project_root, run_id)
+    labels = run_labels(project_root, run_id, context)
+    rule = context.get(RECORD_KEY, version_in_force())
     variable_labels = labels.get("variable_labels") or {}
     value_labels = labels.get("value_labels") or {}
     levels = labels.get("measurement_level") or {}
@@ -147,7 +187,10 @@ def dataset_variables(project_root: Path | str, run_id: str, node_id: str) -> di
         series = frame[column]
         kind = _kind(series)
         codes = missing_codes.get(name) or []
-        declared = code_mask(series, codes) if codes else None
+        declared = None
+        if codes:
+            with applying(rule):
+                declared = code_mask(series, codes)
         present, distinct = observed_distinct_counts(series)
         entry: dict[str, Any] = {
             "position": position + 1,
@@ -172,7 +215,9 @@ def dataset_variables(project_root: Path | str, run_id: str, node_id: str) -> di
             numbers = valid.dropna()
             entry["min"] = json_cell(numbers.min()) if len(numbers) else None
             entry["max"] = json_cell(numbers.max()) if len(numbers) else None
-            entry["mean"] = json_cell(float(numbers.mean())) if len(numbers) else None
+            from ..profiling import summary_mean
+
+            entry["mean"] = summary_mean(numbers)
         if entry["unique"] <= _TOP_VALUES:
             counts = valid.value_counts(dropna=True).head(_TOP_VALUES)
             entry["values"] = [

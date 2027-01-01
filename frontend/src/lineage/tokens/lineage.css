@@ -58,6 +58,73 @@
 .ln-callout-title { font-weight: 600; font-size: 14px; }
 .ln-callout-body { color: var(--label); font-size: 13.5px; margin-top: 6px; line-height: 1.5; }
 
+.dp-title {
+  margin: 0;
+  color: var(--label);
+  font-family: var(--font-serif);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+}
+
+.dp-sub {
+  margin-top: 4px;
+  color: var(--label-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.ln-decision {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  margin-bottom: var(--space-2);
+  padding: 10px 12px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--label-secondary);
+  font: inherit;
+  font-size: var(--text-ui);
+  text-align: left;
+}
+
+.ln-decision__body {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ln-decision__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-2);
+  color: var(--label);
+}
+
+.ln-decision__title > strong {
+  font-weight: 600;
+}
+
+.ln-decision__title > span {
+  color: var(--status-caution-fg);
+}
+
+.ln-decision__alternatives {
+  color: var(--label-tertiary);
+  font-size: var(--text-small);
+}
+
+.ln-decision__more {
+  color: var(--label-tertiary);
+  font-size: 16px;
+  line-height: 1.2;
+}
+
 /* Section label (SMALL CAPS) */
 .ln-section-label {
   color: var(--label-tertiary);
@@ -366,6 +433,7 @@
   touch-action: none;
 }
 .detail-drawer {
+  padding: 22px;
   color-scheme: inherit;
 }
 .run-rail__resizer:hover,
@@ -727,6 +795,24 @@
   line-height: 28px;
   box-sizing: border-box;
 }
+.detail-tabs__tab:has(.detail-tabs__run) {
+  display: inline-flex;
+  gap: 6px;
+  max-width: 280px;
+}
+.detail-tabs__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.detail-tabs__run {
+  flex: 0 0 auto;
+  color: var(--label-tertiary);
+  font-weight: 400;
+}
+.detail-tabs__item:has(.detail-tabs__run) {
+  max-width: 310px;
+}
 .detail-tabs__item {
   display: inline-flex;
   align-items: center;
@@ -930,4 +1016,8 @@
 }
 .lineage-root .react-flow__attribution a {
   color: var(--label-tertiary);
+}
+
+.ln-decision__title > em {
+  font-style: normal;
 }

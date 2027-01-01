@@ -11,7 +11,7 @@ import sys
 
 from .dispatch_timing import summarize_dispatch
 from .prefix_stability import _tapes, provider_usage
-from .retest_panels import QR55, tuned_tasks
+from .retest_panels import QR_CERTIFIED, tuned_tasks
 from .round_registry import MIN_REASON
 from .tape_rows import rows
 
@@ -54,7 +54,7 @@ def from_panel(panel, slowest=5):
     final = panel / "qrdata40" / "ask"
     grades, tapes, times = {}, [], {}
     identity = set()
-    for name in QR55:
+    for name in QR_CERTIFIED:
         directory = final / name
         meta = json.loads((directory / "run_meta.json").read_bytes())
         grade = json.loads((directory / "grades-v2.json").read_bytes())
@@ -82,7 +82,7 @@ def launch(selection, out, *, live, reason, estimate_gb, request_cap=None):
     from agent_eval_v192_state import worker_state_dirs
 
     names = selection["selected"]
-    if not names or len(set(names)) != len(names) or not set(names) <= set(QR55):
+    if not names or len(set(names)) != len(names) or not set(names) <= set(QR_CERTIFIED):
         raise ValueError("Select a nonempty, unique subset of the registered panel.")
     common = ["--tasks", ",".join(names), "--reason", reason, "--compare-round", selection["source"],
               "--estimate-gb", str(estimate_gb)]
@@ -125,7 +125,7 @@ def main():
     from storage_guard import add_round_estimate, require_round
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("panel", type=Path, help="Completed qr55 directory containing qrdata40/ask and serial ledgers")
+    parser.add_argument("panel", type=Path, help="Completed QR panel directory containing qrdata40/ask and serial ledgers")
     parser.add_argument("--slowest", type=int, default=5)
     parser.add_argument("--explored-registry", type=Path, action="append", default=[],
                         help="Restrict to prior exploratory tasks in these registries")

@@ -1,0 +1,819 @@
+{
+  "branch": "workbench-v1.9.2-r2",
+  "worktree": ".worktrees/workbench-v1.9.2",
+  "worktree_relative_to": "primary_git_worktree",
+  "owner": "Codex. Approved continuation on the same local v1.9.2 main line, one writer.",
+  "rules": [
+    "The user approves these tasks by giving the prompt to Codex. Changed numbers apply to new analyses only and carry a method version.",
+    "No tolerance of a test or of an optimiser is relaxed. A difference from R or Stata is explained before anything else.",
+    "A general rule only. No dataset, variable, model name or number of one case is written into shared code.",
+    "What cannot be computed is refused with its cause and the alternatives.",
+    "Targeted tests per change, one full run at the end of the round.",
+    "Preserve existing evidence, historical versions and frozen evaluations. No release actions."
+  ],
+  "handoff_id": "2027-01-01-v192-consistency",
+  "base_commit": "c3464725d698289a83d7a4740a5cd6d688fbcdff",
+  "readme": "docs/superpowers/handoffs/2027-01-01-v192-consistency-handoff.md",
+  "order_reason": "The numbered audit groups cover nine direct statistical or delivery risks and three additional supported failure classes. Reuse the same typed and versioned contracts across boundaries.",
+  "always_allowed": [
+    ".agent/devlines/v1-9-2/*",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/decisions.md",
+    "docs/releases/v1.9.2-release-notes.md",
+    "docs/superpowers/handoffs/2027-01-01-v192-consistency-handoff.md",
+    "docs/superpowers/evaluations/2027-01-01-v192-consistency.md"
+  ],
+  "evidence_only_paths": [
+    ".agent/devlines/v1-9-2/*",
+    "docs/superpowers/*",
+    "docs/releases/v1.9.2-release-notes.md"
+  ],
+  "forbidden_paths": [
+    "AGENTS.md",
+    "docs/superpowers/handoffs/2026-12-2[3-8]-*",
+    "evaluations/v1.9.2/live-acceptance/*",
+    "local/STORAGE_BUDGET.json",
+    "scripts/gate.sh",
+    "scripts/handoff_check.py",
+    "scripts/perf_host.py",
+    "scripts/agent_eval/runner.py",
+    "scripts/agent_eval/judge.py",
+    "scripts/agent_eval/retest_panels.py",
+    "scripts/agent_eval/tasks.py",
+    "scripts/agent_eval/dgps.py",
+    "scripts/agent_eval/external.py",
+    "scripts/agent_eval/heldout.py",
+    "docs/superpowers/handoffs/2026-12-29-*",
+    "docs/superpowers/handoffs/2026-12-30-*",
+    "docs/superpowers/handoffs/2026-12-31-v192-storage-tasks.json",
+    "scripts/repo_evidence*",
+    "scripts/storage_guard.py",
+    "scripts/lint_rules.py",
+    "scripts/lint_baselines/*",
+    "tests/test_honest_did_adversarial.py",
+    "tests/test_honest_did_sd_adversarial.py",
+    "docs/superpowers/handoffs/2026-12-31-v192-safeguards-*",
+    "evaluations/v1.9.2/main-line/*",
+    "evaluations/v1.9.2/safeguards/*",
+    "evaluations/v1.9.2/integrity/*",
+    "docs/superpowers/handoffs/2026-12-31-v192-accuracy-*",
+    "evaluations/v1.9.2/accuracy/*",
+    "tests/eval_v181*/*",
+    "tests/fixtures/eval_v181*/*"
+  ],
+  "tasks": [
+    {
+      "id": "Y80",
+      "priority": "P0",
+      "title": "Render the final design inference consistently",
+      "goal": "Regenerate derived probabilities only from final estimates and compare persisted rows, tables, exports and reader behavior.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_final_inference.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y81",
+      "priority": "P0",
+      "title": "Preserve whole decimal values before CSV inference",
+      "goal": "Require equivalent integer, decimal and exponent spellings to retain identities even with missing values. Reject unrepresentable mixtures explicitly.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_decimal_import.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y82",
+      "priority": "P0",
+      "title": "Verify likelihood fits in stable coordinates",
+      "goal": "Test shifted multinomial and proportional hazard predictions, estimates, covariance, likelihood, convergence and failure paths.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_likelihood_origins.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y83",
+      "priority": "P0",
+      "title": "Require identifiable optimal quantile estimates",
+      "goal": "Check rank, offsets, loss, optimality and resampling on the actual estimation sample. Name any unusable terms.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_quantile_optimum.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y84",
+      "priority": "P0",
+      "title": "Select the same survey domain for equivalent inputs",
+      "goal": "Compare typed restricted expressions to row identities and domain estimates, including mismatched types and the saved recipe.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_domain_identity.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y85",
+      "priority": "P0",
+      "title": "Keep exploratory statistics and derived groups consistent",
+      "goal": "Verify dispersion, Pearson correlations and quantile boundaries across preview, saved analyses and derived columns.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_exploration_origins.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y86",
+      "priority": "P0",
+      "title": "Reject monotone partial likelihood on the actual risk sets",
+      "goal": "Identify separating directions, controls with overlap, ties and delayed entry. Refuse unsupported estimates with guidance.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_cox_finite.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y87",
+      "priority": "P0",
+      "title": "Preserve stratified sampling unit identities",
+      "goal": "Count actual pairs throughout the design and verify degrees of freedom, covariance and probability invariance to label collisions.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_psu_identity.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y88",
+      "priority": "P0",
+      "title": "Use joint uncertainty for differences across quantiles",
+      "goal": "Verify paired sample dependence, direction, uncertainty and support for inference against independent calculations.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_joint_quantiles.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y89",
+      "priority": "P1",
+      "title": "Bind conclusions to evidence, terms and runs",
+      "goal": "Check bilingual effect direction, interval inclusion, hypothesis decisions and source identifiers against verified evidence. No live requests.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_bound_conclusions.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y90",
+      "priority": "P1",
+      "title": "Keep representable tail probabilities and bound smaller ones",
+      "goal": "Use stable tails and retain meaningful support through statistics, exports and display down to underflow.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_tail_probabilities.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y91",
+      "priority": "P1",
+      "title": "Reproduce offset and scaled fits in generated scripts",
+      "goal": "Run generated Python, R and Stata self-checks. Restore coefficients and covariance in the original units or explicitly decline unsupported inputs.",
+      "acceptance": [
+        "Red before green, adversarial cases, legacy replay and delivery checks. For statistical changes verify the method independently in R and Stata. Link the historical scope and user checks."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/consistency/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_script_coordinates.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    }
+  ],
+  "progress": {
+    "Y80": {
+      "status": "done",
+      "test_changes": [
+        {
+          "path": "tests/test_v192_contrast_precision.py",
+          "reason": "Run every existing assertion with both the original revision 6 and the new revision 7. Check the exact label for each."
+        },
+        {
+          "path": "tests/test_v192_survival_entry.py",
+          "reason": "Run every existing assertion with both the original revision 6 and the new revision 7. Check the exact label for each."
+        },
+        {
+          "path": "tests/test_v192_statistical_claims.py",
+          "reason": "Run every existing assertion with both the original revision 6 and the new revision 7. Check the exact label for each."
+        },
+        {
+          "path": "tests/test_statistical_incidents.py",
+          "reason": "Exercise separate checks per occurrence, overdue ownership and disabled checks without removing existing assertions."
+        },
+        {
+          "path": "tests/test_v192_fitted_values.py",
+          "reason": "Retain exact legacy vectors and identical kernel bytes through fit 6, require the exact version 7 serialization and byte-compare both saved model files and kernels after real reruns."
+        },
+        {
+          "path": "tests/test_v192_results_ratios.py",
+          "reason": "Generate fit 5 and 6 workbooks explicitly, then run the unchanged numeric assertions against the default 7 workbook as well."
+        },
+        {
+          "path": "tests/test_v192_final_inference.py",
+          "reason": "Keep the first 28 corruptions and exercise 16 more cases of missing versions, mismatched identity and incomplete or contradictory test declarations before publication."
+        },
+        {
+          "path": "tests/test_statistical_incidents.py",
+          "reason": "Retain the original checks and verify case identity across reordered, missing, archived, replaced and large parameter tables, including reviews entered before the regression."
+        },
+        {
+          "path": "tests/test_statistical_incidents.py",
+          "reason": "Preserve the prior suite. Reproduce dropped or weakened result checks through archived and replaced reviews, including helpers and changes to the field, comparison direction or numeric tolerance."
+        },
+        {
+          "path": "tests/test_statistical_incidents.py",
+          "reason": "Extend the prior checks to every iterated input and its specific assertion, including archived evidence, direct comparisons, empty loops, assignment order and named tolerances."
+        }
+      ],
+      "commits": [
+        "f8bbdbdbdb01",
+        "eaf46050a027",
+        "ca69b443e3a7",
+        "c6a84bd3669c",
+        "28e8cba0e56e",
+        "2577440fb051",
+        "7085d0c42285",
+        "9cbd3c89596c",
+        "ac171c387faa",
+        "fb13f530ba2a",
+        "d95b1af14672",
+        "edbab6931166",
+        "225c0fbf51ba",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "a75033dc9e16",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y81": {
+      "status": "done",
+      "test_changes": [
+        {
+          "path": "tests/test_v192_integer_promotion.py",
+          "reason": "Keep every saved rule and reject the first unknown revision after the new CSV rule. Check rule 4 as well."
+        },
+        {
+          "path": "tests/test_v192_column_types.py",
+          "reason": "Retain the full version 3 replay including report checks and independently replay version 4."
+        },
+        {
+          "path": "tests/test_v192_wide_integer_entry.py",
+          "reason": "Test every prior decimal outcome under rule 3 and fit 6. Also require exact current digits, named rejection for unsafe scales, working exact alternatives, byte-identical replays and actual R script execution for both versions."
+        },
+        {
+          "path": "tests/test_api_capabilities.py",
+          "reason": "Require the complete ordered choice list including 4, in agreement with the version registry, with all initial and rerun form comparisons preserved."
+        }
+      ],
+      "commits": [
+        "e204d649365f",
+        "eaf46050a027",
+        "83826b8f3213",
+        "7085d0c42285",
+        "ac171c387faa",
+        "edbab6931166",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y82": {
+      "status": "done",
+      "test_changes": [
+        {
+          "path": "frontend/src/report/FamilyEvidence.test.tsx",
+          "reason": "Exercise exact stored origin strings and intercepts for both restored model families, including zero and an unavailable ratio."
+        }
+      ],
+      "commits": [
+        "3404666ee042",
+        "4ca15281bfab",
+        "7085d0c42285",
+        "edbab6931166",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y86": {
+      "status": "done",
+      "commits": [
+        "c72b35f36650",
+        "7085d0c42285",
+        "edbab6931166",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y83": {
+      "status": "done",
+      "commits": [
+        "218e85b46627",
+        "4ca15281bfab",
+        "7085d0c42285",
+        "9cbd3c89596c",
+        "edbab6931166",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y88": {
+      "status": "done",
+      "test_changes": [
+        {
+          "path": "frontend/src/report/FamilyEvidence.test.tsx",
+          "reason": "Keep the original cases intact and verify the joint method, standard error, paired interval and missing-inference reason."
+        },
+        {
+          "path": "frontend/src/report/FamilyEvidence.test.tsx",
+          "reason": "Retain all display assertions and check precision, paired intervals and distinct fitted bootstrap uncertainty."
+        }
+      ],
+      "commits": [
+        "218e85b46627",
+        "7085d0c42285",
+        "04d7b7f31486",
+        "005e8eadd737",
+        "edbab6931166",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y84": {
+      "status": "done",
+      "commits": [
+        "60491eb73c6e",
+        "7085d0c42285",
+        "9cbd3c89596c",
+        "8c478d1bab52",
+        "edbab6931166",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y87": {
+      "status": "done",
+      "commits": [
+        "60491eb73c6e",
+        "eaf46050a027",
+        "7085d0c42285",
+        "edbab6931166",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y85": {
+      "status": "done",
+      "test_changes": [
+        {
+          "path": "tests/test_statistical_exploration.py",
+          "reason": "Retain the exact legacy envelope and assert the current numerical version with the same canonical field order."
+        },
+        {
+          "path": "tests/test_v192_exploration_origins.py",
+          "reason": "Cover exact typed summaries, missing codes and unavailable dispersion in uploaded samples, including singleton and constant columns."
+        }
+      ],
+      "commits": [
+        "43d9a90dbaaf",
+        "7085d0c42285",
+        "7e9b35db9d8b",
+        "edbab6931166",
+        "f8ff2990068e",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y89": {
+      "status": "done",
+      "test_changes": [
+        {
+          "path": "tests/test_v192_number_comparisons.py",
+          "reason": "Keep all previous assertions and p-value inputs. Supply both bounds to verify the original true interval claim, and require rejection with the original incomplete rows, either missing bound pair or either inconsistent interval."
+        },
+        {
+          "path": "tests/test_agent_report_tools.py",
+          "reason": "Supply the selected R squared, df and count as actual report facts. Retain the conversation, every prior assertion and explicitly reject the same conversation without selected evidence."
+        },
+        {
+          "path": "tests/test_v192_statistical_claims.py",
+          "reason": "Bind the existing p-value example to the selected coefficients as well as the conversation. Retain all prior conflict and saved-version checks and independently reject unselected copies."
+        },
+        {
+          "path": "tests/test_v192_bound_conclusions.py",
+          "reason": "Import the session repository from its source and bind the existing direction to actual selected evidence. Add real saves, zero-selection revisions, competing conversations and persisted file counts."
+        }
+      ],
+      "commits": [
+        "715ca76833f5",
+        "c6a84bd3669c",
+        "2577440fb051",
+        "7085d0c42285",
+        "9cbd3c89596c",
+        "005e8eadd737",
+        "d95b1af14672",
+        "edbab6931166",
+        "225c0fbf51ba",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "a75033dc9e16",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "d9dbb8713e2b",
+        "3f0d8d99298a",
+        "b1899d03ce8f",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y90": {
+      "status": "done",
+      "test_changes": [
+        {
+          "path": "frontend/src/report/FamilyEvidence.test.tsx",
+          "reason": "Add an underflow bound display check while retaining the existing tests."
+        },
+        {
+          "path": "frontend/src/workspace/result/PostEstimationResults.test.tsx",
+          "reason": "Exercise machine-range and inconsistent probability displays alongside all existing assertions."
+        },
+        {
+          "path": "tests/test_v192_tail_probabilities.py",
+          "reason": "Extend the same checks through saved contrasts, group tests, supported scripts and report drafts including malformed rows."
+        },
+        {
+          "path": "tests/test_agent_owned_operation_completion.py",
+          "reason": "Run the original binary64 comparison under 6. Under 7 verify the missing raw p, the strict upper bound and the binary64 log p plus every other field in the actual Agent receipt."
+        },
+        {
+          "path": "tests/test_p0_regression.py",
+          "reason": "Keep the legacy perfect-fit display and check both the current underflow bound and the original display for representable small probabilities."
+        },
+        {
+          "path": "tests/test_statistical_group_preparation.py",
+          "reason": "Keep the complete v5 and v6 evidence and add a bit-for-bit v7 snapshot after independently verifying the group statistics, corrected probabilities, labels and refusal paths."
+        },
+        {
+          "path": "tests/test_statistical_group_buffers.py",
+          "reason": "Run the original list-route and no-flat-buffer comparisons under policy 6, then compare policy 7 lists and arrays, separate colliding labels and check the exact F formula and p value under both policies."
+        },
+        {
+          "path": "tests/test_v192_tail_probabilities.py",
+          "reason": "Extend tails through the declared statistical operations, contrast invariants, adjustment families, reporting and export consumers. Assert refusal on missing variance, partial membership and invalid values."
+        },
+        {
+          "path": "frontend/src/workbench/views/StatisticalEvidence.test.tsx",
+          "reason": "Check that supported upper bounds and reasons for unavailable inference are visible and wrap with statistical evidence."
+        },
+        {
+          "path": "tests/test_native_spearman_producer.py",
+          "reason": "Keep all ten fixed CSV paired-rank bit comparisons and the original digest under policy 6. Also verify every current statistic, engine, warning and scaled log probability under policy 7 on the same registered sample."
+        },
+        {
+          "path": "tests/test_v192_tail_probabilities.py",
+          "reason": "Verify nonparametric adapters on independent and paired samples, including exact allocations, directed tails, condition axes, bound fields, invalid samples and legacy payload digests."
+        }
+      ],
+      "commits": [
+        "0dbd4ac2ae15",
+        "eaf46050a027",
+        "ca69b443e3a7",
+        "c6a84bd3669c",
+        "28e8cba0e56e",
+        "2577440fb051",
+        "7085d0c42285",
+        "9cbd3c89596c",
+        "8c478d1bab52",
+        "04d7b7f31486",
+        "4a7a9a2617b5",
+        "ac171c387faa",
+        "d95b1af14672",
+        "edbab6931166",
+        "225c0fbf51ba",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "a75033dc9e16",
+        "2e8628561446",
+        "c0ba920c302d",
+        "50856cf8774e",
+        "59be2c592ccf",
+        "d0a528b7b7f8",
+        "d9dbb8713e2b",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    },
+    "Y91": {
+      "status": "done",
+      "test_changes": [
+        {
+          "path": "tests/test_v192_script_coordinates.py",
+          "reason": "Extend the original checks through centered linear, nonlinear and Wald contrasts, damaged or missing basis records, design df and the three generated scripts. Preserve all model checks."
+        },
+        {
+          "path": "tests/test_v192_date_reproduction.py",
+          "reason": "Create a genuine version 6 project and check its exact README wording along with current 7. Require both saved inputs to match the declared fit and retain file, date and digest checks."
+        }
+      ],
+      "commits": [
+        "eaf46050a027",
+        "c6a84bd3669c",
+        "28e8cba0e56e",
+        "2577440fb051",
+        "83826b8f3213",
+        "7085d0c42285",
+        "9cbd3c89596c",
+        "8c478d1bab52",
+        "04d7b7f31486",
+        "4a7a9a2617b5",
+        "005e8eadd737",
+        "ac171c387faa",
+        "d95b1af14672",
+        "edbab6931166",
+        "225c0fbf51ba",
+        "cae9b7e86800",
+        "0141865d5ad5",
+        "a75033dc9e16",
+        "2e8628561446",
+        "d0a528b7b7f8",
+        "3f0d8d99298a",
+        "a5fadf07f15e"
+      ]
+    }
+  }
+}

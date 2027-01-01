@@ -8,7 +8,7 @@ import { appendToPrompt, nodeQuestion, quoteSelection, selectionQuestion } from 
 
 function Harness({ showAgent }: { showAgent: () => void }) {
   const [prompt, setPrompt] = useState("draft in progress");
-  const agent = { prompt, setPrompt } as unknown as AgentSurfaceContextValue;
+  const agent = { prompt, setPrompt, isSubmitting: false, sessionStatus: "idle" } as unknown as AgentSurfaceContextValue;
   return (
     <AgentSurfaceContext.Provider value={agent}>
       <WorkspaceCommandsContext.Provider value={{ analyze: () => {}, showAgent }}>

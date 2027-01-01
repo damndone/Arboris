@@ -39,7 +39,7 @@ describe("RecentProjectsPanel", () => {
     (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,
-      json: () => Promise.resolve({ runs: [] }),
+      text: async () => JSON.stringify({ runs: [] }),
     });
     render(
       <MemoryRouter>
@@ -59,8 +59,7 @@ describe("RecentProjectsPanel", () => {
     (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: false,
       status: 404,
-      json: () =>
-        Promise.resolve({
+      text: async () => JSON.stringify({
           error: { code: "PROJECT_NOT_FOUND", message: "missing", details: {} },
         }),
     });

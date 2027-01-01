@@ -34,7 +34,7 @@
   background: var(--bg-elev);
 }
 
-.dv-controls button.dv-seg__item {
+button.dv-seg__item.dv-seg__item {
   height: 26px;
   min-height: 0;
   padding: 0 var(--space-3);
@@ -44,13 +44,14 @@
   color: var(--label-secondary);
   font-size: var(--text-ui);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background var(--duration-fade) var(--ease-standard), color var(--duration-fade) var(--ease-standard);
 }
 
-.dv-controls button.dv-seg__item[aria-selected="true"],
-.dv-controls button.dv-seg__item[aria-pressed="true"],
-.dv-controls button.dv-seg__item[aria-checked="true"] {
+button.dv-seg__item.dv-seg__item[aria-selected="true"],
+button.dv-seg__item.dv-seg__item[aria-pressed="true"],
+button.dv-seg__item.dv-seg__item[aria-checked="true"] {
   background: var(--bg-card);
   color: var(--label);
   box-shadow: var(--shadow-1);
@@ -99,6 +100,7 @@
 .dv-controls button.dv-tool,
 .dv-controls button.dv-button {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   height: 30px;
@@ -162,12 +164,6 @@
   cursor: pointer;
 }
 
-.dv-run {
-  color: var(--label-tertiary);
-  font-family: var(--font-mono);
-  font-size: var(--text-caption);
-}
-
 .dv-note {
   margin: 0;
   color: var(--label-secondary);
@@ -207,15 +203,12 @@
 }
 
 .dv-sheet__head h3 {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   margin: 0;
   font-size: var(--text-section);
   font-weight: 600;
-}
-
-.dv-sheet__head p {
-  margin: 2px 0 0;
-  color: var(--label-secondary);
-  font-size: var(--text-small);
 }
 
 .dv-sheet__section {
@@ -326,6 +319,23 @@
 }
 
 /* Small tables inside sheets */
+.dv-mini-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.dv-mini-scroll .dv-mini-table th {
+  background: var(--table-head-fill);
+  color: var(--table-head-label);
+}
+
+.dv-mini-scroll .dv-mini-table :is(th, td) {
+  padding: 5px 12px;
+  white-space: nowrap;
+}
+
 .dv-mini-table {
   border-collapse: collapse;
   font-size: var(--text-small);
@@ -413,9 +423,17 @@
   z-index: 1;
   padding: 0;
   border-bottom: var(--hairline) solid var(--border);
-  background: var(--table-header-bg);
+  background: var(--table-head-fill);
   text-align: left;
   white-space: nowrap;
+}
+
+.dv-table th[data-numeric] .dv-table__sort {
+  justify-content: flex-end;
+}
+
+.dv-table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .dv-controls button.dv-table__sort {
@@ -428,18 +446,18 @@
   padding: 0 12px;
   border: 0;
   background: transparent;
-  color: var(--label-secondary);
+  color: var(--table-head-label);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
 .dv-controls button.dv-table__sort:hover {
-  color: var(--label);
+  color: var(--tint);
 }
 
-.dv-table th[aria-sort] .dv-table__sort {
-  color: var(--tint-label);
+.dv-controls .dv-table th[aria-sort] .dv-table__sort {
+  color: var(--tint);
 }
 
 .dv-table td {
@@ -551,7 +569,7 @@
   display: block;
   padding: 0 12px;
   line-height: 30px;
-  color: var(--label-secondary);
+  color: var(--table-head-label);
   font-weight: 600;
 }
 
@@ -573,13 +591,26 @@
 
 .dv-var__summary {
   display: block;
+  min-width: 28ch;
+  max-width: 36ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--label-tertiary);
   font-size: var(--text-caption);
 }
 
+.dv-table--edit td.dv-missing-codes {
+  min-width: 25ch;
+  font-size: var(--text-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.dv-controls .dv-table--edit input:not([type="checkbox"]):not([type="radio"]) {
+  width: 100%;
+}
+
 .dv-controls .dv-table--edit input:not([type="checkbox"]):not([type="radio"]),
 .dv-controls .dv-table--edit select {
-  width: 100%;
   min-width: 110px;
   height: 28px;
   border-color: transparent;

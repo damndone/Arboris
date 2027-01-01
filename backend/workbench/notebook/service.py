@@ -9,6 +9,7 @@ from ..capability_factory.notebook_bridge import NotebookCapabilityExecutionGate
 from ..capability_factory.notebook_catalog import CapabilityBindingCatalog
 from ..lineage.run_family import RunFamilyStore, migrate_project_families, resolve_run_family
 from ..services.operation_registry import OperationRegistry
+from ..tabular_io import MULTI_TABLE_SUFFIXES
 from .execution_results import ExecutionOutcome
 from .authorization import ServiceAuthorization
 from .lifecycle import MAX_OPTIONS_PER_BATCH, _now
@@ -209,7 +210,7 @@ class NotebookService(
         suffix = Path(filename).suffix.lower()
         sheet_names = (
             [sheet_name]
-            if suffix in {".xlsx", ".xls"} and isinstance(sheet_name, str) and sheet_name
+            if suffix in MULTI_TABLE_SUFFIXES and isinstance(sheet_name, str) and sheet_name
             else []
         )
         source_context: Mapping[str, Any] | None = None

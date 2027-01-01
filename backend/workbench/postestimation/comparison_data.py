@@ -369,6 +369,9 @@ def _sample_columns(root: Path, kernel: Mapping, *, limit: int | None = None):
     if not isinstance(outcome, str) or not outcome:
         raise PostestimationRefusal('ESTIMATION_DATA_UNAVAILABLE', 'the actual response cannot be verified for LR')
     columns = list(dict.fromkeys([outcome, *predictors]))
+    exposure = packet.get("exposure_col")
+    if isinstance(exposure, str) and exposure and exposure not in columns:
+        columns.append(exposure)
     weights = packet.get('weights')
     if isinstance(weights, Mapping) and kernel.get('weights') != 'none':
         column = weights.get('column')
@@ -437,6 +440,9 @@ def assert_lr_comparable(full_root: Path, full: Mapping, restricted_root: Path, 
     owner = declaration_for(str(full['model_type']))
     for key in owner.likelihood_definition_fields if owner is not None else ():
         if key not in full_packet or key not in restricted_packet:
-            raise PostestimationRefusal('LIKELIHOOD_UNVERIFIED', f'the fixed likelihood setting {key} is unavailable for LR')
+            raise PostestimationRefusal('LIKELIHOOD_UNVERIFIED',
+                                        f'The fixed likelihood setting {key} is unavailable. Refit both models as new analyses for LR.')
         if full_packet[key] != restricted_packet[key]:
-            raise PostestimationRefusal('DIFFERENT_LIKELIHOODS', f'the models use different fixed likelihood settings ({key}) and are not comparable')
+            raise PostestimationRefusal('DIFFERENT_LIKELIHOODS',
+                                        f'The models use different fixed likelihood settings for {key} '
+                                        f'({full_packet[key]} and {restricted_packet[key]}). Refit with matching settings.')

@@ -11,6 +11,7 @@ import { WorkbenchStateProvider } from "./WorkbenchStateProvider";
 import { LineageBridge } from "./LineageBridge";
 import { ReportWorkspaceProvider } from "../report/ReportWorkspaceContext";
 import { registerBuiltinFeatureViews } from "./agent/builtinFeatureViews";
+import type { OpenSettings } from "../settings/settingsSection";
 // Workbench route data, providers and shared node/report window state.
 // The workspace owns the only layout; legacy run URLs enter the same shell.
 // Draft execution, selection, overlays and pending-index recovery remain here.
@@ -62,7 +63,7 @@ export function LegacyGraphWorkbench({
   projectRoot,
   runId,
   onOpenSettings,
-}: WorkbenchRouteContainerProps & { onOpenSettings: () => void }) {
+}: WorkbenchRouteContainerProps & { onOpenSettings: OpenSettings }) {
   const navigate = useNavigate();
   const appShellContext = useOutletContext<AppShellStatusContext>();
   const { model, loading, error, refetch } = useGraphData(projectRoot, runId);

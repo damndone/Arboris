@@ -12,6 +12,39 @@ from .bounds import listed
 from ..repository.operation_records import TERMINAL, completed_steps
 
 OUTCOME_NAME = "workbench_operation_result"
+_FAILED_HEAD = "and the Workbench executed it: status failed."
+_FAILURE_LINE = "It failed: "
+
+
+def recorded_failure(message: Mapping[str, Any]) -> str | None:
+    """The reason the Workbench recorded for an operation that ran and failed, in Ask and in Auto."""
+    content = message.get("content")
+    if not isinstance(content, str):
+        return None
+    if message.get("role") == "system" and message.get("name") == OUTCOME_NAME:
+        head, _, rest = content.partition("\n" + _FAILURE_LINE)
+        return _failure_reason(rest.partition("\n")[0]) if head.endswith(_FAILED_HEAD) else None
+    if message.get("role") != "tool" or message.get("name") != "run_operation":
+        return None
+    try:
+        packet = json.loads(content)
+    except ValueError:
+        return None
+    output = packet.get("output") if isinstance(packet, dict) else None
+    operation = output.get("operation") if isinstance(output, dict) else None
+    if not isinstance(operation, dict) or operation.get("status") != "failed":
+        return None
+    return _failure_reason(json.dumps(operation.get("error"), ensure_ascii=False))
+
+
+def _failure_reason(line: str) -> str | None:
+    """The words of a recorded error; a long one was cut before it reached the conversation."""
+    try:
+        error, _ = json.JSONDecoder().raw_decode(line)
+    except ValueError:
+        return line.partition('"message": "')[2].replace('\\"', '"') or None
+    reason = error.get("message") if isinstance(error, dict) else error
+    return reason if isinstance(reason, str) else None
 
 
 def produced_run(record: Mapping[str, Any]) -> str | None:
@@ -291,7 +324,7 @@ def published_outcome(facts: Mapping[str, Any], *, prefix: str = "") -> OutcomeT
     workflow_results, estimates, attention = published_attention(
         results, estimates) if facts.get("status") == "completed" else (None, None, [])
     if facts.get("error"):
-        lines.append(f"It failed: {json.dumps(facts['error'], ensure_ascii=False)[:600]}. Nothing it would have produced exists.")
+        lines.append(f"{_FAILURE_LINE}{json.dumps(facts['error'], ensure_ascii=False)[:600]}.")
     if facts.get("status") not in TERMINAL:
         lines.append(
             (f"It is producing run {run_id}. " if run_id else "")
@@ -331,6 +364,7 @@ def published_outcome(facts: Mapping[str, Any], *, prefix: str = "") -> OutcomeT
             )
     if workflow_results:
         results = [result for result in workflow_results if isinstance(result, Mapping)]
+        lines.extend(refusal_lines(results))
         model_runs = list(dict.fromkeys(
             branch["run_id"] for result in results
             for branch in result.get("model_branches", []) if isinstance(branch, Mapping) and branch.get("run_id")
@@ -364,6 +398,26 @@ def published_outcome(facts: Mapping[str, Any], *, prefix: str = "") -> OutcomeT
     lines.extend(delivery_lines(facts.get("delivery")))
     return OutcomeText.publish(facts, lines, section=section, prefix=prefix,
                                checks=receipt_attention(attention) if checks else None)
+
+
+_REFUSAL_WORDS = {
+    "not_applicable": "but its method does not apply to these inputs and computed no estimate",
+    "refused": "but its method refused to compute an estimate",
+    "partial": "and computed a result for part of its inputs only",
+}
+
+
+def refusal_lines(results: list[Mapping[str, Any]]) -> list[str]:
+    """Say which steps ran without a result, so a saved refusal is not read as an estimate."""
+    lines = []
+    for step in results:
+        found = step.get("calculation")
+        words = _REFUSAL_WORDS.get(found.get("state")) if isinstance(found, Mapping) else None
+        if words:
+            offered = ", ".join(item["operation_id"] for item in found.get("alternatives") or ())
+            lines.append(f"Step {step.get('step_id')} ran, {words}: {found.get('reason', '')}"
+                         + (f" Methods that take these inputs: {offered}." if offered else ""))
+    return lines
 
 
 #: Room for a confirmed refit's estimates; larger ones are named for a separate read, never cut.

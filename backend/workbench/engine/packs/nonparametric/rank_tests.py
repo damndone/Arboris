@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import math
+import sys
 from typing import Any
 
 import numpy as np
-from scipy import stats
+from scipy import special, stats
+
+from workbench.contracts.model.result_versions import recorded_fit_policy
+from workbench.econometrics.normalize import log_joint_tail, log_tail, store_log_tail
+from workbench.native_kendall import log_two_sided_auto
+from workbench.statistical_test_kernels import correlation_log_tail, mann_whitney_log_tail
 
 from workbench.contracts.model.nonparametric import (
     FRIEDMAN_METHODS,
@@ -29,6 +36,27 @@ from .common import (
     reject,
     result,
 )
+
+
+def _rank_result(policy, recover, **fields):
+    if policy >= 7:
+        fields["fit_policy_version"] = policy
+        if not math.isfinite(fields["p_value"]):
+            reject("NONPARAMETRIC_DEGENERATE_INPUT", "Check the selected columns for variation and tied ranks.")
+        if fields["p_value"] < sys.float_info.min:
+            store_log_tail(fields, recover())
+    return result(**fields)
+
+
+def _allocation_endpoint(allocations, statistic, maximum, alternative):
+    if 1 / sys.float_info.min > allocations:
+        return None
+    if statistic not in (0, maximum):
+        reject("NONPARAMETRIC_EXACT_UNAVAILABLE",
+               "Exact allocation counts for x and y exceed the verified range. Use the asymptotic method.")
+    if alternative == "two-sided":
+        return math.log(2)-math.log(allocations)
+    return -math.log(allocations) if (alternative == "less") == (statistic == 0) else 0.
 
 
 def _alternative(value: str) -> str:
@@ -89,7 +117,9 @@ def run_mann_whitney(
     n_resamples: int = 999,
     seed: int | None = 0,
     alpha: float = 0.05,
+    fit_policy_version: int = 1,
 ) -> dict[str, Any]:
+    policy = recorded_fit_policy({"fit_policy_version": fit_policy_version})
     level = alpha_value(alpha)
     alternative = _alternative(alternative)
     method = _method(method, MANN_WHITNEY_METHODS)
@@ -99,9 +129,19 @@ def run_mann_whitney(
         reject("NONPARAMETRIC_TOO_FEW_OBSERVATIONS", "each sample needs at least two observations")
     pooled = np.concatenate([left, right])
     ties = np.unique(pooled).size != pooled.size
+    if policy >= 7 and method == "asymptotic" and pooled.min() == pooled.max():
+        reject("NONPARAMETRIC_DEGENERATE_INPUT",
+               "All pooled ranks are tied. Report the common value or use a permutation comparison.")
     if method == "exact" and ties:
         reject("NONPARAMETRIC_EXACT_UNAVAILABLE", "exact Mann-Whitney requires no ties")
-    if method == "permutation":
+    endpoint = None
+    if policy >= 7 and method == "exact":
+        statistic = _u_statistic(left, right)
+        endpoint = _allocation_endpoint(math.comb(len(pooled), len(left)), statistic, len(left)*len(right), alternative)
+    if endpoint is not None:
+        p_value = math.exp(endpoint)
+        inference = {"method": method, "continuity_correction": False}
+    elif method == "permutation":
         statistic, p_value = _permutation_u(
             left, right, alternative=alternative, n_resamples=n_resamples, seed=seed
         )
@@ -110,7 +150,8 @@ def run_mann_whitney(
         outcome = stats.mannwhitneyu(left, right, alternative=alternative, method=method)
         statistic, p_value = float(outcome.statistic), float(outcome.pvalue)
         inference = {"method": method, "continuity_correction": method == "asymptotic"}
-    return result(
+    return _rank_result(
+        policy, lambda: endpoint if endpoint is not None else mann_whitney_log_tail(left, right, statistic, alternative),
         operation_id="nonparametric.mann_whitney",
         n_observations=left.size + right.size,
         method="mann_whitney_u",
@@ -139,7 +180,9 @@ def run_wilcoxon_signed_rank(
     zero_method: str = "wilcox",
     missing_policy: str = "reject",
     alpha: float = 0.05,
+    fit_policy_version: int = 1,
 ) -> dict[str, Any]:
+    policy = recorded_fit_policy({"fit_policy_version": fit_policy_version})
     level = alpha_value(alpha)
     alternative = _alternative(alternative)
     method = _method(method, WILCOXON_METHODS)
@@ -147,23 +190,37 @@ def run_wilcoxon_signed_rank(
         reject("NONPARAMETRIC_UNSUPPORTED_POLICY", "zero_method is not declared")
     left, right = paired_clean(x, y, missing_policy=missing_policy)
     differences = left - right
-    if np.allclose(differences, 0.0):
+    zero = not differences.any() if policy >= 7 else np.allclose(differences, 0.0)
+    if zero:
         reject("NONPARAMETRIC_DEGENERATE_INPUT", "all paired differences are zero")
     nonzero = differences[np.abs(differences) > 0]
     if method == "exact" and (zero_method != "wilcox" or nonzero.size != differences.size or np.unique(np.abs(nonzero)).size != nonzero.size):
         reject("NONPARAMETRIC_EXACT_UNAVAILABLE", "exact Wilcoxon requires no zeros or absolute-value ties")
-    outcome = stats.wilcoxon(
-        left,
-        right,
-        alternative=alternative,
-        zero_method=zero_method,
-        correction=method == "asymptotic",
-        method=method,
-    )
     ranks = stats.rankdata(np.abs(nonzero), method="average")
-    signed_rank = float(np.sum(ranks[nonzero > 0]) - np.sum(ranks[nonzero < 0]))
+    positive = float(np.sum(ranks[nonzero > 0]))
+    signed_rank = positive - float(np.sum(ranks[nonzero < 0]))
     denominator = float(np.sum(ranks))
-    return result(
+    endpoint = None
+    if policy >= 7 and method == "exact":
+        endpoint = _allocation_endpoint(2**len(nonzero), positive, denominator, alternative)
+    if endpoint is None:
+        outcome = stats.wilcoxon(
+            left, right, alternative=alternative, zero_method=zero_method,
+            correction=method == "asymptotic", method=method,
+        )
+        statistic, probability = float(outcome.statistic), float(outcome.pvalue)
+    else:
+        statistic = 0. if alternative == "two-sided" else positive
+        probability = math.exp(endpoint)
+
+    def recover():
+        if endpoint is not None:
+            return endpoint
+        z = abs(outcome.zstatistic)
+        return log_tail(z, None) if alternative == "two-sided" else float(special.log_ndtr(-z))
+
+    return _rank_result(
+        policy, recover,
         operation_id="nonparametric.wilcoxon_signed_rank",
         n_observations=left.size,
         method="wilcoxon_signed_rank",
@@ -173,8 +230,8 @@ def run_wilcoxon_signed_rank(
         limitations=["the signed-rank test is not a paired mean test", "zero and tie handling changes the reference distribution"],
         not_claimed=["does not establish a causal effect", "does not prove symmetry from a non-significant result"],
         unsupported_extensions=["missing-not-at-random repeated-measures inference is not included"],
-        statistic=float(outcome.statistic),
-        p_value=float(outcome.pvalue),
+        statistic=statistic,
+        p_value=probability,
         alpha=level,
         alternative=alternative,
         inference={"method": method, "zero_method": zero_method},
@@ -189,16 +246,21 @@ def run_kruskal_wallis(
     method: str = "asymptotic",
     missing_policy: str = "reject",
     alpha: float = 0.05,
+    fit_policy_version: int = 1,
 ) -> dict[str, Any]:
+    policy = recorded_fit_policy({"fit_policy_version": fit_policy_version})
     level = alpha_value(alpha)
     _method(method, KRUSKAL_WALLIS_METHODS)
     labels, arrays = groups_clean(groups, missing_policy=missing_policy)
     if len(labels) < 2 or any(array.size < 2 for array in arrays):
         reject("NONPARAMETRIC_TOO_FEW_OBSERVATIONS", "Kruskal-Wallis needs at least two groups of size two")
+    if policy >= 7 and all(np.all(array == arrays[0][0]) for array in arrays):
+        reject("NONPARAMETRIC_DEGENERATE_INPUT", "All pooled ranks are tied. Report the common value by group.")
     outcome = stats.kruskal(*arrays)
     n = sum(array.size for array in arrays)
     raw_epsilon = (float(outcome.statistic) - len(labels) + 1.0) / (n - len(labels))
-    return result(
+    return _rank_result(
+        policy, lambda: log_joint_tail(outcome.statistic, len(labels)-1),
         operation_id="nonparametric.kruskal_wallis",
         n_observations=n,
         method="kruskal_wallis",
@@ -223,13 +285,27 @@ def run_friedman(
     *,
     method: str = "asymptotic",
     alpha: float = 0.05,
+    fit_policy_version: int = 1,
 ) -> dict[str, Any]:
+    policy = recorded_fit_policy({"fit_policy_version": fit_policy_version})
     level = alpha_value(alpha)
     _method(method, FRIEDMAN_METHODS)
     matrix = matrix_clean(values, "values")
-    outcome = stats.friedmanchisquare(*matrix.T)
     n, k = matrix.shape
-    return result(
+    if policy >= 7:
+        if k < 3:
+            reject("NONPARAMETRIC_TOO_FEW_OBSERVATIONS", "Select at least three repeated conditions.")
+        centered = stats.rankdata(matrix, axis=1) - (k+1)/2
+        within = float(np.square(centered).sum())
+        if not within:
+            reject("NONPARAMETRIC_DEGENERATE_INPUT", "Check the repeated conditions for variation within rows.")
+        statistic = float((k-1)*np.square(centered.sum(axis=0)).sum()/within)
+        probability = float(stats.chi2.sf(statistic, k-1))
+    else:
+        outcome = stats.friedmanchisquare(*matrix.T)
+        statistic, probability = float(outcome.statistic), float(outcome.pvalue)
+    return _rank_result(
+        policy, lambda: log_joint_tail(statistic, k-1),
         operation_id="nonparametric.friedman",
         n_observations=int(matrix.size),
         method="friedman",
@@ -239,12 +315,12 @@ def run_friedman(
         limitations=["a significant omnibus result does not identify pairwise differences", "missing repeated-measures patterns are not imputed"],
         not_claimed=["does not establish a causal effect", "does not replace a declared repeated-measures model"],
         unsupported_extensions=["unbalanced repeated-measures designs are not included"],
-        statistic=float(outcome.statistic),
-        p_value=float(outcome.pvalue),
+        statistic=statistic,
+        p_value=probability,
         alpha=level,
         inference={"method": method, "degrees_of_freedom": k - 1},
         shape={"blocks": int(n), "conditions": int(k)},
-        effect_size={"kendall_w": float(np.clip(float(outcome.statistic) / (n * (k - 1)), 0.0, 1.0))},
+        effect_size={"kendall_w": float(np.clip(statistic / (n * (k - 1)), 0.0, 1.0))},
     )
 
 
@@ -258,13 +334,16 @@ def run_spearman(
     *,
     missing_policy: str = "reject",
     alpha: float = 0.05,
+    fit_policy_version: int = 1,
 ) -> dict[str, Any]:
+    policy = recorded_fit_policy({"fit_policy_version": fit_policy_version})
     level = alpha_value(alpha)
     left, right = _correlation_input(x, y, missing_policy)
     if left.size < 3 or np.unique(left).size < 2 or np.unique(right).size < 2:
         reject("NONPARAMETRIC_DEGENERATE_INPUT", "Spearman correlation needs variation and at least three pairs")
     outcome = stats.spearmanr(left, right)
-    return result(
+    return _rank_result(
+        policy, lambda: correlation_log_tail(outcome.statistic, len(left)) if abs(outcome.statistic) < 1 else math.nan,
         operation_id="nonparametric.spearman",
         n_observations=left.size,
         method="spearman",
@@ -290,7 +369,9 @@ def run_kendall(
     variant: str = "b",
     missing_policy: str = "reject",
     alpha: float = 0.05,
+    fit_policy_version: int = 1,
 ) -> dict[str, Any]:
+    policy = recorded_fit_policy({"fit_policy_version": fit_policy_version})
     level = alpha_value(alpha)
     if variant not in KENDALL_VARIANTS:
         reject("NONPARAMETRIC_UNSUPPORTED_POLICY", "Kendall variant must be b or c")
@@ -298,7 +379,8 @@ def run_kendall(
     if left.size < 3 or np.unique(left).size < 2 or np.unique(right).size < 2:
         reject("NONPARAMETRIC_DEGENERATE_INPUT", "Kendall correlation needs variation and at least three pairs")
     outcome = stats.kendalltau(left, right, variant=variant)
-    return result(
+    return _rank_result(
+        policy, lambda: log_two_sided_auto(left, right, outcome.statistic, variant=variant),
         operation_id="nonparametric.kendall",
         n_observations=left.size,
         method="kendall_tau",
@@ -311,7 +393,7 @@ def run_kendall(
         statistic=float(outcome.statistic),
         p_value=float(outcome.pvalue),
         alpha=level,
-        inference={"method": "asymptotic", "variant": variant},
+        inference={"method": "auto" if policy >= 7 else "asymptotic", "variant": variant},
         sample_size=int(left.size),
         effect_size={"kendall_tau": float(outcome.statistic)},
     )

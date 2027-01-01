@@ -124,7 +124,7 @@ def _bounded_preview(payload: Any) -> tuple[str, bool]:
     text = _dumps(payload)
     if len(text) <= MAX_SOURCE_PREVIEW_CHARS:
         return text, False
-    for limit in (256, 128, 64, 32, 16, 8, 4, 2, 1):
+    for limit in (256, 192, 128, 96, 64, 48, 32, 24, 16, 12, 8, 6, 4, 3, 2, 1):
         text = _dumps(_limited(payload, limit))
         if len(text) <= MAX_SOURCE_PREVIEW_CHARS:
             return text, True
@@ -154,11 +154,15 @@ def series_summary(frame: Any, time_column: str, columns: list[str], *,
     observation: those are single rows, not summaries.
     """
 
-    ordered = frame.sort_values(time_column, kind="mergesort")
-    return _ordered_series_summary(ordered, time_column, columns, max_bins)[0]
+    from .contracts.model.result_versions import fit_policy
+    from .profiling import trend_coordinates
+
+    values, origins = trend_coordinates(frame, time_column, columns) if fit_policy() >= 7 else (frame, {})
+    ordered = values.sort_values(time_column, kind="mergesort")
+    return _ordered_series_summary(ordered, time_column, columns, max_bins, origins)[0]
 
 
-def _ordered_series_summary(ordered, time_column, columns, max_bins):
+def _ordered_series_summary(ordered, time_column, columns, max_bins, origins):
     import numpy as np
     import pandas as pd
 
@@ -210,9 +214,47 @@ def _ordered_series_summary(ordered, time_column, columns, max_bins):
             means = [entry_bin["mean"] for entry_bin in entry["bins"] if entry_bin["mean"] is not None]
             if len(means) > 1:
                 entry["change_in_bin_mean"] = means[-1] - means[0]
+        if origins:
+            from .profiling import original_level
+
+            for field in ("mean", "min", "max"):
+                if field in entry:
+                    entry[field] = original_level(entry[field], origins.get(column))
+            for item in entry.get("bins", []):
+                for field in ("time_start", "time_end"):
+                    item[field] = original_level(item[field], origins.get(time_column))
+                item["mean"] = original_level(item["mean"], origins.get(column))
         series[column] = entry
     return {"time_column": time_column, "rows_summarized": int(len(ordered)), "series": series,
             "bins": "consecutive distinct time values, at most %d bins" % max_bins if count and max_bins else "none"}, count
+
+
+_PLOTTED_COEFFICIENT_FIELDS = ("estimate", "std_error", "p_value", "ci_lower", "ci_upper")
+_PLOTTED_CORRELATION_FIELDS = ("variables", "effect", "nobs", "p_value", "p_value_corrected", "correction_method")
+
+
+def _chosen(entry: Any, fields: tuple[str, ...]) -> Any:
+    return {key: entry[key] for key in fields if key in entry} if isinstance(entry, dict) else entry
+
+
+def _plotted_numbers(payload: Any, reads: str) -> Any:
+    """The numbers a chart draws, without the rest of the artifact, so the bound does not cut them."""
+
+    if not isinstance(payload, dict):
+        return payload
+    if reads == "event_study":
+        return _event_study_payload(payload)
+    if reads == "profile" and isinstance(payload.get("columns"), dict):
+        return {key: payload[key] for key in ("row_count", "column_count", "columns") if key in payload}
+    if reads == "correlations" and isinstance(payload.get("results"), list):
+        return {**payload, "results": [_chosen(item, _PLOTTED_CORRELATION_FIELDS) for item in payload["results"]]}
+    if reads == "model" and isinstance(payload.get("coefficients"), dict):
+        return {
+            **{key: value for key, value in payload.items() if not isinstance(value, (dict, list))},
+            "coefficients": {term: _chosen(entry, _PLOTTED_COEFFICIENT_FIELDS)
+                             for term, entry in payload["coefficients"].items()},
+        }
+    return payload
 
 
 def _event_study_payload(payload: Any) -> Any:
@@ -236,7 +278,30 @@ def _event_study_payload(payload: Any) -> Any:
     return payload
 
 
-def _time_trend_payload(run_root: Path, source_record: dict[str, Any]) -> Any | None:
+def _mean_series(run_root, figure):
+    from PIL import Image, UnidentifiedImageError
+
+    path = (run_root / figure["path"]).resolve()
+    if not path.is_relative_to(run_root.resolve()):
+        raise FigureContextError("time-trend figure escapes run root")
+    if not path.is_file():
+        return None
+    try:
+        with Image.open(path, formats=["PNG"]) as image:
+            marker = image.info.get("ArborisMeanSeries")
+    except UnidentifiedImageError:
+        return None
+    if marker is None:
+        return None
+    if sha256_file(path) != figure.get("sha256"):
+        raise FigureContextError("time-trend figure changed")
+    indices = json.loads(marker)
+    if not isinstance(indices, list) or not indices or any(type(i) is not int or i < 0 for i in indices):
+        raise FigureContextError("invalid time-trend series")
+    return indices
+
+
+def _time_trend_payload(run_root: Path, source_record: dict[str, Any], *, mean_series=None) -> Any | None:
     """Reconstruct the numeric series used by ``visualization._plot_time_trend``.
 
     This is intentionally serve-time decoration: the immutable artifact index and
@@ -268,12 +333,37 @@ def _time_trend_payload(run_root: Path, source_record: dict[str, Any]) -> Any | 
         ]
         if not columns:
             return None
-        preview_frame = frame[[time_column, *columns]].sort_values(time_column).head(_TREND_PREVIEW_ROWS)
+        from .profiling import original_level, trend_coordinates
+
+        aggregated = mean_series is not None
+        if aggregated:
+            from .visualization import time_trend_series
+
+            chosen = [str(frame.columns[i]) for i in mean_series]
+            if (not set(chosen) <= set(columns) or len(set(chosen)) != len(chosen)
+                    or sha256_file(source_path) != source_record.get("sha256")):
+                raise FigureContextError("time-trend source changed")
+            columns = chosen
+        stable, origins = trend_coordinates(frame, time_column, columns)
+        if origins and (form or {}).get("fit_policy_version", 1) < 7:
+            raise FigureContextError(
+                "This chart predates precise time-series coordinates. Refit to verify the trend.")
+        if aggregated:
+            ordered, aggregated = time_trend_series(stable, columns, time_column)
+            if not aggregated:
+                raise FigureContextError("time-trend aggregation disagrees with the data")
+        else:
+            ordered = stable[[time_column, *columns]].sort_values(time_column, kind="mergesort")
+        preview_frame = ordered.head(_TREND_PREVIEW_ROWS)
         rows = json.loads(preview_frame.to_json(orient="records", date_format="iso"))
+        for name, origin in origins.items():
+            for row, value in zip(rows, preview_frame[name]):
+                row[name] = original_level(_json_scalar(value), origin)
 
         def payload(summary: dict[str, Any], sample: list[dict[str, Any]]) -> dict[str, Any]:
             return {
-                "time_column": time_column, "series": columns, "row_count_total": int(len(frame)),
+                "time_column": time_column, "series": columns, "row_count_total": len(ordered),
+                **({"aggregation": "mean", "source_row_count": len(frame)} if aggregated else {}),
                 "summary": {"protocol_version": SUMMARY_PROTOCOL, "observations": summary},
                 "rows": {"protocol_version": ROWS_PROTOCOL, "observations": {
                     "rows": sample, "row_count_sample": len(sample), "selection": "first rows in time order"}},
@@ -281,9 +371,8 @@ def _time_trend_payload(run_root: Path, source_record: dict[str, Any]) -> Any | 
 
         # The summary covers every row and keeps as many bins as fit; the row sample
         # takes the space left.
-        ordered = frame[[time_column, *columns]].sort_values(time_column, kind="mergesort")
         for bins in (MAX_SUMMARY_BINS, 25, 12, 6, 3, 1, 0):
-            summary, count = _ordered_series_summary(ordered, time_column, columns, bins)
+            summary, count = _ordered_series_summary(ordered, time_column, columns, bins, origins)
             if len(_dumps(payload(summary, []))) <= MAX_SOURCE_PREVIEW_CHARS:
                 break
         low, high = 0, len(rows)
@@ -340,12 +429,10 @@ def resolve_figure_ai_context(
         except ValueError as exc:
             raise FigureContextError("source artifact escapes run root") from exc
         source_payload: Any | None = None
-        if reads == "event_study" and source_path.is_file() and source_path.suffix.lower() == ".json":
-            source_payload = _event_study_payload(read_json(source_path))
-        elif reads == "time_trend":
-            source_payload = _time_trend_payload(run_root, source_record)
+        if reads == "time_trend":
+            source_payload = _time_trend_payload(run_root, source_record, mean_series=_mean_series(run_root, figure))
         elif source_path.is_file() and source_path.suffix.lower() == ".json":
-            source_payload = read_json(source_path)
+            source_payload = _plotted_numbers(read_json(source_path), reads)
         if source_payload is not None:
             cut = isinstance(source_payload, dict) and bool(source_payload.pop("_preview_cut", False))
             preview, truncated = _bounded_preview(source_payload)

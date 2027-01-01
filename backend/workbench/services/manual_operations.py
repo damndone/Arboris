@@ -14,7 +14,8 @@ from typing import Any, Literal, Mapping
 from ..repository.operation_records import FINAL_RECORD_STATES, RECOVERABLE, OperationRecordStore
 from ..research_contracts import reject_blocked_inputs, same_request, uses_saved_kernels, workflow_compilation
 from .operation_catalog import check_workflow_inputs
-from .operation_presentation import review_step, reviewed_effects
+from .calculation_outcome import overall, public_calculation, record_calculations, step_calculation
+from .operation_presentation import foreseen_refusals, review_step, reviewed_effects, reviewed_refusal
 from ..repository.proposals import ProposalConfirmationError, ProposalStaleError, ProposalStore
 from ..repository.sessions import JsonlSessionRepository
 from .workflow import compile_workflow
@@ -42,14 +43,13 @@ def _safe_run(root: Path, run_id: str) -> None:
 
 
 def validate_upload_selection(filename, sheets):
-    from ..tabular_io import STATISTICAL_FORMATS
-    from ..upload_preview import TABULAR_SUFFIXES
+    from ..tabular_io import MULTI_TABLE_SUFFIXES, TABULAR_SUFFIXES
 
     suffix = Path(filename).suffix.lower()
-    if suffix not in TABULAR_SUFFIXES and suffix not in STATISTICAL_FORMATS:
+    if suffix not in TABULAR_SUFFIXES:
         raise ValueError("Choose a supported tabular file.")
-    if sheets and (suffix not in {".xlsx", ".xls"} or len(sheets) != 1 or not sheets[0]):
-        raise ValueError("Choose one named Excel worksheet or omit the sheet selection.")
+    if sheets and (suffix not in MULTI_TABLE_SUFFIXES or len(sheets) != 1 or not sheets[0]):
+        raise ValueError("Choose one named Excel worksheet or SQLite table, or omit the sheet selection.")
 
 
 def _resolve_target(root: Path, requested: Mapping[str, Any], steps=None):
@@ -124,9 +124,10 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
         operation = compile_intent(request["intent"], target, frame, project_root=root)
         steps = operation.steps
     else:
+        from ..contracts.model.execution_profile import with_new_analysis_defaults
         from .pack_registry import bind_source_options
 
-        steps = bind_source_options(deepcopy(request["steps"]), frame)
+        steps = with_new_analysis_defaults(bind_source_options(deepcopy(request["steps"]), frame))
     if request["target"]["kind"] == "model_node":
         for step in steps:
             contract = WORKFLOW_STEP_SPEC_CONTRACTS.get(str(step.get("operation_id", "")))
@@ -170,7 +171,9 @@ def _compile(root: Path, request: Mapping[str, Any], token: str):
         or WORKFLOW_STEP_SPEC_CONTRACTS[step.operation_id].risk_level == "high"
         for step in draft.steps
     )
-    return draft, steps, upload, requires_confirmation, reviewed_effects(checks)
+    refusals = foreseen_refusals(checks)
+    effects = reviewed_effects(item for item in checks if item.get("workflow_step_id") not in refusals)
+    return draft, steps, upload, requires_confirmation, effects, refusals
 
 
 def _receipt(proposal, request_id, record, confirmation):
@@ -283,6 +286,10 @@ def _result(root, proposal, request_id, record=None, confirmation=None, *, origi
                 response.update(_postestimation_receipt(record, state))
         except (KeyError, ValueError, TypeError, OSError, OperationValidationError, WorkflowExecutionError) as exc:
             raise _error("WORKFLOW_RECEIPT_INVALID", "The saved workflow no longer matches this operation.", 409) from exc
+    calculations = record_calculations({"outputs": {**(record.outputs if record is not None else {}),
+                                                    **({"workflow_state": state.to_dict()} if state is not None else {})}})
+    if record is None:
+        calculations = dict(proposal.preconditions.get("manual_foreseen_refusals") or {})
     source_run = str(proposal.target["run_id"])
     indices = {}
     for step in proposal.changes["steps"]:
@@ -312,7 +319,10 @@ def _result(root, proposal, request_id, record=None, confirmation=None, *, origi
             "artifact_refs": artifacts, "node_refs": nodes,
             "error": stored.error if stored is not None else None,
             "row_counts": dict(stored.row_counts) if stored is not None else {},
+            "calculation": public_calculation(calculations.get(step_id) or step_calculation(None)),
         })
+    if (state is not None or len(calculations) == len(response["steps"])) and (whole := overall(calculations.values())):
+        response["calculation"] = {"state": whole}
     if "research" in proposal.preconditions:
         from ..research_actions import next_actions
         from ..research_intents import summary
@@ -459,12 +469,13 @@ def run_manual_operation(
         try:
             # Validate new submissions before creating any business records.
             # Recheck at confirmation, even if preview validation succeeded.
-            draft, steps, upload, requires_confirmation, effects = _compile(root, semantic, token)
+            draft, steps, upload, requires_confirmation, effects, refusals = _compile(root, semantic, token)
         except (OSError, ValueError, KeyError, WorkflowExecutionError, OperationValidationError) as exc:
             from ..refusals import refusal_fix
 
             raise WorkbenchAPIError(409 if proposal else 422, "OPERATION_STALE" if proposal else "OPERATION_INVALID",
-                                    str(exc), details=refusal_fix(exc)) from exc
+                                    str(exc), details={**refusal_fix(exc), **reviewed_refusal(
+                                        str(exc), semantic.get("steps") or ())}) from exc
         if proposal is not None and any(proposal.preconditions.get(key) != draft.preconditions.get(key)
                                         for key in ("context_fingerprint", "data_input_bindings")):
             raise _error("OPERATION_STALE", "The source changed after the manual preview.", 409)
@@ -486,8 +497,9 @@ def run_manual_operation(
         if proposal is None:
             preconditions = {**draft.preconditions, "manual_request": semantic,
                              "manual_request_hash": sha256_canonical(semantic),
-                             "manual_confirmation_required": requires_confirmation, "manual_origin": origin}
-            risks = ["Creates immutable analysis artifacts and declared dataset/model outputs."]
+                             "manual_confirmation_required": requires_confirmation, "manual_origin": origin,
+                             **({"manual_foreseen_refusals": refusals} if refusals else {})}
+            risks = ["Saves a new result. Your data and earlier results stay unchanged."]
             if "research" in preconditions:
                 risks.extend(preconditions["research"]["assumptions"])
             native_steps = [step for step in draft.steps if step.operation_id in NATIVE_RESEARCH_OPERATIONS]
@@ -507,7 +519,7 @@ def run_manual_operation(
         requires_confirmation = requires_confirmation or bool(proposal.preconditions["manual_confirmation_required"])
         if mode == "preview" or (mode == "execute" and requires_confirmation):
             return {**_result(root, proposal, request_id, record, confirmation), "confirmation_required": requires_confirmation}
-        from ..operation_approvals import OperationApprovalError
+        from ..operation_approvals import OperationApprovalError, OperationApprovalExpired
         from ..repository.session_events import AgentEventStream
         from .operation_service import OperationService
 
@@ -528,6 +540,9 @@ def run_manual_operation(
                 current_active_head_run_id=draft.target["run_id"],
                 allow_recovery=record.status in RECOVERABLE,
             ))
+        except OperationApprovalExpired as exc:
+            raise _error("OPERATION_DENIED", "Your confirmation expired before the analysis started, so nothing ran. "
+                                             "Preview the analysis again and confirm it.", 403) from exc
         except (PermissionError, OperationApprovalError) as exc:
             raise _error("OPERATION_DENIED", "Project permission required to confirm this operation.", 403) from exc
         except (ProposalStaleError, ProposalConfirmationError) as exc:

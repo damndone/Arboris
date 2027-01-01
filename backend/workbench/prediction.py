@@ -30,11 +30,8 @@ from .predictive_research.persistence import PredictionPacket, PredictionPersist
 from .predictive_research.split_kernel import build_split_plan
 from .lineage.hashing import node_hash
 
-_SUPPORTED_PREDICTION_MODEL_TYPES = {
-    "prediction_lasso",
-    "prediction_ridge",
-    "prediction_random_forest",
-}
+from .run_request import PREDICTION_MODEL_TYPES as _SUPPORTED_PREDICTION_MODEL_TYPES
+
 _SUPPORTED_SAMPLING_METHODS = {"smote", "oversample", "undersample"}
 
 

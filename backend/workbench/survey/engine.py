@@ -8,20 +8,26 @@ this module, and adding one would defeat the purpose of the block.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
 from scipy import stats
 
+from ..column_types import LOSSY, version_in_force
+from ..contracts.model.result_versions import fit_policy
 from .design import DF_CONVENTIONS, SurveyDesign
 from .errors import SurveyCompositionError, SurveyEngineError
 from .estimator import EstimatorSpec, missing_capabilities
 
-#: Above this share of unusable replicates the result is refused rather than
-#: reported.  Silently dropping them shrinks the standard error with nothing on
-#: screen to say so.
+#: The share of unusable replicates that an analysis saved before v1.9.2 accepts
+#: when it is rerun. A new analysis accepts none: leaving them out changes the
+#: standard error with nothing on screen to say so.
 MAX_REPLICATE_FAILURE_RATE = 0.2
+
+
+class UnidentifiedReplicate(ValueError):
+    """The units of one replicate leave a coefficient without a unique value."""
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,7 @@ class DesignEstimate:
     terms: list[str]
     replicate_summary: ReplicateSummary | None = None
     df_convention: str = "design"
+    centered: tuple[dict[str, float], np.ndarray] | None = None
 
     @property
     def residual_degf(self) -> int:
@@ -120,6 +127,8 @@ def estimate_with_design(
     method: str,
     replicate_type: str | None = None,
     df_convention: str = "design",
+    checkpoint: Callable[[], None] | None = None,
+    record_fit: Callable | None = None,
 ) -> DesignEstimate:
     if method == "replicate" and design.fpc is not None:
         raise SurveyEngineError("SURVEY_FPC_REPLICATE_UNSUPPORTED",
@@ -140,23 +149,54 @@ def estimate_with_design(
         )
 
     mask = design.subpop_mask()
+    if not mask.any():
+        raise ValueError("No rows match survey_subpop. Check the condition or widen the subpopulation.")
     frame = design.frame.loc[mask]
+    if version_in_force() != LOSSY:
+        design.refuse_missing_values()
+    if fit_policy() >= 2 and design.weight:
+        design.check_weights(design.weight)
     weights = design.weights[mask]
+    restore = None
+    if estimator.coordinates is not None:
+        frame, restore = estimator.coordinates(frame)
+    if version_in_force() != LOSSY:
+        if undefined := _undefined(estimator, frame)(weights):
+            raise SurveyEngineError(
+                "SURVEY_COEFFICIENT_UNDEFINED",
+                f"{', '.join(undefined)}: no unique coefficient among the {len(frame):,} rows used, because the values are "
+                "constant or collinear there. Leave out a regressor" + (" or widen the subpopulation" if design.subpop else ""),
+                terms=undefined,
+            )
 
-    point = dict(estimator.refit(frame, weights))
+    influence = None
+    if estimator.fit_sample is not None and (method == "linearization" or record_fit is not None):
+        point, influence, main_fit = estimator.fit_sample(frame, weights, method == "linearization")
+        if record_fit is not None:
+            record_fit(frame, main_fit)
+        del main_fit
+    else:
+        if record_fit is not None:
+            raise ValueError("This estimator does not supply its fitted sample. Use a compatible estimator.")
+        point = dict(estimator.refit(frame, weights))
     terms = list(point)
 
     if method == "linearization":
-        contributions = _as_arrays(estimator.influence(frame, weights), terms).T
+        if influence is None:
+            influence = estimator.influence(frame, weights)
+        contributions = _as_arrays(influence, terms).T
         cov = design._design_variance(contributions, mask=mask)
         summary = None
     elif method == "replicate":
         cov, summary = _replicate_covariance(
-            design, estimator, terms, point, replicate_type=replicate_type
+            design, estimator, terms, point, replicate_type=replicate_type, checkpoint=checkpoint, frame=frame,
         )
     else:
         raise SurveyEngineError("SURVEY_VARIANCE_METHOD_UNKNOWN", method)
 
+    centered = (point, cov) if restore else None
+    if restore:
+        point, cov = restore(point, cov)
     return DesignEstimate(
         estimates=point,
         standard_errors={t: float(np.sqrt(cov[i, i])) for i, t in enumerate(terms)},
@@ -164,9 +204,23 @@ def estimate_with_design(
         method=method,
         covariance=cov,
         terms=terms,
+        centered=centered,
         replicate_summary=summary,
         df_convention=df_convention,
     )
+
+
+def _undefined(estimator: EstimatorSpec, frame) -> Callable[[np.ndarray], list[str]]:
+    """The terms without a unique coefficient under given weights. The constant is named only when no regressor is."""
+    if estimator.undefined is None:
+        return lambda weights: []
+    among = estimator.undefined(frame)
+
+    def named(weights: np.ndarray) -> list[str]:
+        terms = among(weights)
+        return [term for term in terms if term != "(Intercept)"] or terms
+
+    return named
 
 
 def _replicate_covariance(
@@ -176,25 +230,42 @@ def _replicate_covariance(
     point: dict[str, float],
     *,
     replicate_type: str | None,
+    checkpoint: Callable[[], None] | None = None,
+    frame=None,
 ) -> tuple[np.ndarray, ReplicateSummary]:
+    """The spread of the refits. A new analysis accepts no refit that failed or left a coefficient undefined."""
     from .replicates import replicate_columns
 
     columns, scales = replicate_columns(design, replicate_type)
+    strict = version_in_force() != LOSSY or (replicate_type or design.replicate_type) == "bootstrap"
     mask = design.subpop_mask()
-    frame = design.frame.loc[mask]
+    if frame is None:
+        frame = design.frame.loc[mask]
     theta0 = np.array([point[t] for t in terms])
 
     thetas: list[np.ndarray] = []
     used_scales: list[float] = []
     reasons: dict[str, int] = {}
-    for column, scale in zip(columns, scales, strict=True):
+    unidentified: dict[str, None] = {}
+    failures = []
+    undefined_under = _undefined(estimator, frame)
+    for index, (column, scale) in enumerate(zip(columns, scales, strict=True)):
+        if checkpoint is not None:
+            checkpoint()
         try:
+            if strict and (undefined := undefined_under(column[mask])):
+                unidentified.update(dict.fromkeys(undefined))
+                raise UnidentifiedReplicate
             fitted = estimator.refit(frame, column[mask])
             thetas.append(np.array([float(fitted[t]) for t in terms]))
             used_scales.append(scale)
         except Exception as exc:  # noqa: BLE001 - the reason is reported, not swallowed
             reason = type(exc).__name__
             reasons[reason] = reasons.get(reason, 0) + 1
+            if len(failures) < 5:
+                supplied = design.replicate_weight_columns
+                label = supplied[index] if index < len(supplied) else f"#{index+1}"
+                failures.append(f"{label} ({exc})" if isinstance(exc, ValueError) and str(exc) else label)
 
     attempted = len(scales)
     succeeded = len(thetas)
@@ -205,10 +276,14 @@ def _replicate_covariance(
         failure_reasons=reasons,
     )
 
-    if succeeded == 0 or summary.failed / attempted > MAX_REPLICATE_FAILURE_RATE:
+    allowed = 0.0 if strict else MAX_REPLICATE_FAILURE_RATE
+    if succeeded == 0 or summary.failed / attempted > allowed:
         raise SurveyEngineError(
             "SURVEY_REPLICATE_FAILURE_RATE_EXCEEDED",
-            f"{summary.failed}/{attempted} replicates failed",
+            f"{summary.failed}/{attempted} replicates failed ({', '.join(sorted(reasons))}). "
+            + (f"Failed weights include {', '.join(failures)}. " if failures else "")
+            + (f"Without their units {', '.join(unidentified)} has no unique coefficient. " if unidentified else "")
+            + "Leave the replicate method empty to use the linearization variance, which does not refit the model",
             attempted=attempted,
             failed=summary.failed,
             failure_reasons=reasons,

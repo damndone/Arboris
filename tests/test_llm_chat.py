@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 
 import httpx
 import pytest
@@ -73,7 +72,19 @@ def _install_upstream(monkeypatch: pytest.MonkeyPatch, handler) -> list[httpx.Re
         "_client_factory",
         lambda config: httpx.Client(transport=transport, timeout=config.timeout_s),
     )
+    monkeypatch.setattr(
+        llm_client, "_async_client_factory",
+        lambda config: httpx.AsyncClient(transport=transport, timeout=config.timeout_s),
+    )
     return seen
+
+
+async def _connect_failure(request):
+    exc = httpx.ConnectError("connection reset")
+    trace = request.extensions["trace"]
+    await trace("connection.connect_tcp.started", {})
+    await trace("connection.connect_tcp.failed", {"exception": exc})
+    raise exc
 
 
 def _chat_body(**overrides) -> dict:
@@ -417,6 +428,109 @@ class TestReportMode:
             "response_guardrails": {"advisory_text_only": True},
         }
 
+    @pytest.mark.parametrize("end", ["deadline", "disconnect", "success", "read_timeout", "truncated"])
+    def test_report_stream_preserves_only_public_text_and_closes_on_stop(self, end, api, configured_env, monkeypatch):
+        body = self._report_body()
+        body["packet"]["context_fingerprint"] = "report-source"
+        if end == "deadline":
+            body["packet"]["fact_table"].extend({"id": f"c{i}", "value": i} for i in range(3, 73))
+            body["packet"]["figures"].extend({"artifact_id": f"f{i}"} for i in range(3))
+        started, closed = [], []
+        chapter = "# Results\n\nEvidence [[c:c1]]"
+        monkeypatch.setattr("workbench.http.llm_routes.REPORT_MODE_TIMEOUT_S", 1.5 if end == "disconnect" else 0.3)
+
+        first_delta = asyncio.Event()
+
+        async def disconnected():
+            async def send_disconnect(scope, receive, send):
+                consumed = False
+
+                async def incoming():
+                    nonlocal consumed
+                    if consumed:
+                        await first_delta.wait()
+                        return {"type": "http.disconnect"}
+                    event = await receive()
+                    consumed = not event.get("more_body", False)
+                    return event
+
+                await app(scope, incoming, send)
+
+            transport = httpx.ASGITransport(app=send_disconnect)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+                return await client.post("/llm/chat", json=body)
+
+        class Sections(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                started.append(True)
+                for text in (chapter[:5], chapter[5:]):
+                    data = {"choices": [{"delta": {"content": text, "reasoning_content": "private-token"}}]}
+                    yield ("data: " + json.dumps(data) + "\n\n").encode()
+                first_delta.set()
+                if end == "read_timeout":
+                    raise httpx.ReadTimeout("read timed out")
+                if end in ("success", "truncated"):
+                    reason = "stop" if end == "success" else "length"
+                    data = {"choices": [{"delta": {}, "finish_reason": reason}]}
+                    yield ("data: " + json.dumps(data) + "\n\ndata: [DONE]\n\n").encode()
+                    return
+                await asyncio.wait_for(asyncio.Event().wait(), 3)
+
+            async def aclose(self):
+                closed.append(True)
+
+        def handle(request):
+            if not json.loads(request.content).get("stream"):
+                return _ok_upstream(chapter)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Sections())
+
+        seen = _install_upstream(monkeypatch, handle)
+        result = asyncio.run(disconnected()) if end == "disconnect" else api.post("/llm/chat", json=body)
+        assert result.status_code == {"success": 200, "disconnect": 499, "truncated": 502}.get(end, 504), result.text
+        assert len(seen) == len(started) == len(closed) == 1
+        assert "private-token" not in result.text
+        if end == "success":
+            assert result.json()["text"] == chapter + "\n\n[[fig:coef_plot]]"
+        elif result.status_code == 504:
+            error = result.json()["error"]
+            assert error["code"] == "LLM_REPORT_DEADLINE_EXCEEDED"
+            assert error["details"]["partial_report"] == {
+                "text": chapter, "status": "incomplete", "exportable": False, "context_fingerprint": "report-source",
+            }
+        else:
+            assert "partial_report" not in result.text
+
+    @pytest.mark.parametrize("stream", [True, False])
+    def test_report_needs_a_metered_receipt_even_if_a_server_returns_json(self, stream, api, configured_env, monkeypatch):
+        from dataclasses import replace
+
+        config = replace(load_llm_config(), stream_usage=True)
+        monkeypatch.setattr("workbench.http.llm_routes.load_llm_config", lambda: config)
+
+        def handle(request):
+            assert json.loads(request.content)["stream_options"]["include_usage"] is True
+            chapter = "# Findings [[c:c1]]"
+            if not stream:
+                return _ok_upstream(chapter)
+            payload = {"choices": [{"delta": {"content": chapter}, "finish_reason": "stop"}]}
+            return httpx.Response(200, text="data: " + json.dumps(payload) + "\n\ndata: [DONE]\n\n")
+
+        seen = _install_upstream(monkeypatch, handle)
+        result = api.post("/llm/chat", json=self._report_body())
+        assert result.status_code == 502
+        assert len(seen) == 1 and "token usage" in result.json()["error"]["message"]
+        assert "# Findings" not in result.text
+
+    def test_report_does_not_resubmit_a_possible_post_send_failure(self, api, configured_env, monkeypatch):
+        def reset(request):
+            raise httpx.ReadError("connection reset")
+
+        seen = _install_upstream(monkeypatch, reset)
+        reply = api.post("/llm/chat", json=self._report_body())
+        assert reply.status_code == 502
+        assert not reply.json()["error"]["details"]["retryable"]
+        assert len(seen) == 1
+
     def test_report_mode_accepted(self, api: TestClient, configured_env, monkeypatch):
         _install_upstream(
             monkeypatch,
@@ -457,7 +571,7 @@ class TestReportMode:
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                raise httpx.ReadError("connection reset")
+                return _connect_failure(request)
             return _ok_upstream("# Report [[c:c1]]")
 
         _install_upstream(monkeypatch, handler)
@@ -493,7 +607,7 @@ class TestReportMode:
     ):
         seen = _install_upstream(
             monkeypatch,
-            lambda request: (_ for _ in ()).throw(httpx.ReadError("connection reset")),
+            _connect_failure,
         )
 
         response = api.post("/llm/chat", json=self._report_body())
@@ -537,8 +651,9 @@ class TestReportMode:
         )
         body = self._journal_body()
 
-        def slow_invalid(_request: httpx.Request) -> httpx.Response:
-            time.sleep(0.03)
+        async def slow_invalid(_request: httpx.Request) -> httpx.Response:
+            if len(seen) == 2:
+                await asyncio.sleep(0.1)
             return _ok_upstream(
                 "# Title\n\n## Results\nThe estimate is 240 and lacks a citation."
             )
@@ -556,7 +671,11 @@ class TestReportMode:
             "contract_correction",
             "final_correction",
         }
-        assert len(seen) < 3
+        assert len(seen) == 2
+        assert 0 < seen[1].extensions["timeout"]["read"] < seen[0].extensions["timeout"]["read"] <= 0.05
+        draft = error["details"]["partial_report"]
+        assert "240 and lacks a citation" in draft["text"]
+        assert draft["exportable"] is False
 
     def test_invalid_report_after_retry_fails_closed(
         self, api: TestClient, configured_env, monkeypatch
@@ -1223,7 +1342,8 @@ class TestLauncherAgentTurn:
         caplog.set_level("DEBUG")
         response = self._ask(api, "你能做什么？")
         assert_status(response, 200)
-        assert response.json() == {"scope": "launcher", "reply": "你好，需要先建一个项目。", "proposal": None}
+        assert response.json() == {"scope": "launcher", "reply": "你好，需要先建一个项目。", "proposal": None,
+                                   "usage": None, "usage_status": "unavailable", "usage_by_call": [None]}
         assert [tool["function"]["name"] for tool in sent[0]["tools"]] == ["create_project"]
         assert "launcher scope" in sent[0]["messages"][0]["content"]
         assert API_KEY not in response.text

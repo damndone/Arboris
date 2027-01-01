@@ -23,10 +23,10 @@ describe("ContextSlicePanel — what the agent actually saw", () => {
       "ctx_9c21ab · notebook-plan/v1",
     );
     expect(screen.getByTestId("context-slice-generation-hash")).toHaveTextContent(
-      "generation_context_hash sha256:aaaaaaaa…",
+      "Content fingerprint sha256:aaaaaaaa…",
     );
     expect(screen.getByTestId("context-slice-freshness-hash")).toHaveTextContent(
-      "freshness_dependency_fingerprint fresh1:bbbbbbbb…",
+      "Freshness fingerprint fresh1:bbbbbbbb…",
     );
   });
 
@@ -34,24 +34,24 @@ describe("ContextSlicePanel — what the agent actually saw", () => {
     render(<ContextSlicePanel slice={provisionalContextSlice()} />);
 
     const omission = screen.getByTestId("context-omission-artifact_summaries");
-    expect(omission).toHaveTextContent("artifact_summaries: 5 of 59 included, 54 omitted");
-    expect(omission).toHaveTextContent("section_budget_exceeded");
-    expect(omission).toHaveTextContent("36 time_series_json omitted");
+    expect(omission).toHaveTextContent(/Artifact summaries.*5 of 59.*54/);
+    expect(omission).toHaveTextContent("Section budget exceeded");
+    expect(omission).toHaveTextContent("36 time series json");
   });
 
   it("keeps the full artifact type counts even where detail was dropped", () => {
     render(<ContextSlicePanel slice={provisionalContextSlice()} />);
     const counts = screen.getByTestId("context-type-counts");
-    expect(counts).toHaveTextContent("time_series_json 36");
-    expect(counts).toHaveTextContent("model_result 1");
-    expect(counts).toHaveTextContent("figure 12");
+    expect(counts).toHaveTextContent("Time series json 36");
+    expect(counts).toHaveTextContent("Model result 1");
+    expect(counts).toHaveTextContent("Figure 12");
   });
 
   it("reports the byte budget per section rather than a bare 'context compiled'", () => {
     render(<ContextSlicePanel slice={provisionalContextSlice()} />);
     const budget = screen.getByTestId("context-budget-report");
-    expect(budget).toHaveTextContent("artifact_summaries 1536 / 4096 bytes");
-    expect(budget).toHaveTextContent("total 21480 / 24576 bytes");
+    expect(budget).toHaveTextContent("1,536 / 4,096");
+    expect(budget).toHaveTextContent(/Total.*21,480 \/ 24,576/);
     expect(screen.getByTestId("context-slice-panel")).not.toHaveTextContent("context compiled.");
   });
 
@@ -76,9 +76,9 @@ describe("ContextSlicePanel — what the agent actually saw", () => {
       "proposal.validation.completed",
       "user.decision.recorded",
     ]);
-    expect(rows[0]).toHaveTextContent("#1 context.compiled");
+    expect(rows[0]).toHaveTextContent("1. Context compiled");
     expect(rows[2]).toHaveTextContent("3 options generated, 1 rejected by validator");
-    expect(rows[5]).toHaveTextContent("user.decision.recorded · deferred");
+    expect(rows[5]).toHaveTextContent(/User decision recorded.*deferred/);
   });
 
   it("does not label the user's decision as a correct answer or reward", () => {

@@ -1,0 +1,200 @@
+{
+  "handoff_id": "2026-12-30-v192-integrity",
+  "branch": "workbench-v1.9.2-r2",
+  "worktree": ".worktrees/workbench-v1.9.2",
+  "worktree_relative_to": "primary_git_worktree",
+  "owner": "Codex. Approved continuation on the same local v1.9.2 main line, one writer.",
+  "rules": [
+    "The user approves these tasks by giving the prompt to Codex. Changed numbers apply to new analyses only and carry a method version.",
+    "No tolerance of a test or of an optimiser is relaxed. A difference from R or Stata is explained before anything else.",
+    "A general rule only. No dataset, variable, model name or number of one case is written into shared code.",
+    "What cannot be computed is refused with its cause and the alternatives.",
+    "Targeted tests per change, one full run at the end of the round.",
+    "Preserve existing evidence, historical versions and frozen evaluations. No release actions."
+  ],
+  "evidence_only_paths": [
+    ".agent/devlines/*",
+    "docs/superpowers/*"
+  ],
+  "base_commit": "0c820cd384cc182e2ba936f46ada811679039897",
+  "readme": "docs/superpowers/handoffs/2026-12-30-v192-integrity-handoff.md",
+  "order_reason": "Correct integer loss during export, then guard discontinuous sensitivity analysis, then reconcile recoding before any future kernel connection.",
+  "always_allowed": [
+    ".agent/devlines/v1-9-2/*",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/handoffs/2026-12-30-v192-integrity-handoff.md",
+    "docs/superpowers/evaluations/2026-12-30-v192-integrity.md",
+    "docs/superpowers/evaluations/2026-12-30-v192-integrity-release-notes-draft.md"
+  ],
+  "forbidden_paths": [
+    "AGENTS.md",
+    "backend/workbench/estimation_v2/*",
+    "backend/workbench/inference/*",
+    "docs/superpowers/handoffs/2026-12-2[3-8]-*",
+    "evaluations/v1.9.2/live-acceptance/*",
+    "local/STORAGE_BUDGET.json",
+    "scripts/gate.sh",
+    "scripts/handoff_check.py",
+    "scripts/perf_host.py",
+    "scripts/agent_eval/runner.py",
+    "scripts/agent_eval/judge.py",
+    "scripts/agent_eval/retest_panels.py",
+    "scripts/agent_eval/tasks.py",
+    "scripts/agent_eval/dgps.py",
+    "scripts/agent_eval/external.py",
+    "scripts/agent_eval/heldout.py",
+    "docs/superpowers/handoffs/2026-12-29-*",
+    "scripts/agent_eval/*"
+  ],
+  "tasks": [
+    {
+      "id": "Y64",
+      "priority": "P0",
+      "title": "Preserve exact integers through generated data operations",
+      "goal": "Prevent lossy promotion when a transformation introduces missing values. Respect the recorded read policy and stop explicitly where exact reproduction is impossible.",
+      "acceptance": [
+        "Execute generated Python on signed and unsigned columns, gaps, matches and unmatched keys, reshape and shifts. Compare independently with local R and Stata using lossless references. Explain refusals by language and column.",
+        "Test valid ordinary exports, historical reading and protected script inputs. Expose the rule used in generated scripts."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/integrity/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_export_integers.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y65",
+      "priority": "P0",
+      "title": "Require identified consecutive periods for new CS sensitivity analyses",
+      "goal": "Bind the consecutive-event requirement to a saved method version. Do not give Honest-DiD intervals across unsupported periods. Preserve prior numerical results and reruns.",
+      "acceptance": [
+        "Check both sensitivity restrictions and identify missing periods on synthetic panels, with contiguous controls and independent R and Stata reconstructions. Keep effect estimates and ordinary inference unchanged.",
+        "Check saved requests, readback, reruns, live user-facing output, version handling and unaffected methods."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/integrity/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_cs_event_time.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y66",
+      "priority": "P0",
+      "title": "Reconcile recoding across product and native adapters",
+      "goal": "Implement the agreed column rules for numeric text labels, copied truth values and exact text integers in the main worktree. Do not switch engines or merge a branch.",
+      "acceptance": [
+        "Compare product and adapter values, logical types, missingness and refusals. Include ranges, unused rules, codes, mixed inputs and endpoints. Check with independent R and Stata references on lossless inputs.",
+        "Keep old analyses stable. Exercise the three tasks in the local interface, record affected releases, limitations, consolidated results and release draft."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "tests/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "evaluations/v1.9.2/integrity/*",
+        "native/data_core/src/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_recode_types.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        },
+        {
+          "kind": "command",
+          "run": "{python} -B -c \"from pathlib import Path; assert all(Path(p).stat().st_size>1500 for p in ('docs/superpowers/evaluations/2026-12-30-v192-integrity.md','docs/superpowers/evaluations/2026-12-30-v192-integrity-release-notes-draft.md'))\""
+        }
+      ]
+    }
+  ],
+  "progress": {
+    "Y64": {
+      "status": "done",
+      "notes": "Integer preservation v2. All 56 task tests passed. R and Stata agreed on 59 cells each. Browser-generated packages retained all 160 entries per language.",
+      "commits": [
+        "989c71b38769c55eb1ad7140ad33a36f954cbe23"
+      ]
+    },
+    "Y65": {
+      "status": "done",
+      "notes": "Method 2 for requested sensitivity only. 93 tests passed. Each reference checked 85 panel values, 20 endpoints and 1,296 cell comparisons. Historical reruns, scoped settings and reports verified.",
+      "test_changes": [
+        {
+          "path": "tests/test_api_capabilities.py",
+          "reason": "Require the exact version 2 upgrade control on CS reruns, retaining both existing upgrades, unchanged initial forms and the complete equality checks for every other field."
+        },
+        {
+          "path": "tests/test_v192_cs_event_time.py",
+          "reason": "Check both track labels, exact historical payloads and every ordinary field, including metadata and warnings, with either reference and switch position."
+        }
+      ],
+      "commits": [
+        "f6f9c907bb3dbac330a0faaf81bee4ae35d2feb2",
+        "627be84841ee814c5be4e5fc3d0764fa7c666de3",
+        "288fb275fdfc0b0e711d42233fa3e9bbe3218a87",
+        "3ddb42dc57a8591a1b093f83c51dc0f537e6c19a",
+        "be58a5be8b9cd0bc5b7d5cee575ca9e7b687fc22"
+      ]
+    },
+    "Y66": {
+      "status": "done",
+      "notes": "Recode v2. All 153 task tests passed. Both references checked 100 cells and 3 refusals. Matched 12,000 synthetic cases and 96 browser rows. The old workflow, data and outputs remain reproducible.",
+      "test_changes": [
+        {
+          "path": "tests/test_v192_data_operations_transform.py",
+          "reason": "Keep all previous refusal assertions under version 1 and repeat them under version 2 except for copied truth values, now checked as exact text under the approved rule."
+        },
+        {
+          "path": "tests/test_v192_recode_types.py",
+          "reason": "Add two parameters to the existing exported-package fixture for displayed booleans with and without missing values. Retain every prior combination and assertion."
+        }
+      ],
+      "commits": [
+        "596047c83cdc2bcceb40ed64ea0d880071e58b24",
+        "c8483729f9470d69d4a7ba8a6a062998e6d2b0c8",
+        "c273facf59bba55600d6875cb6e5d4fa48ebc665",
+        "288fb275fdfc0b0e711d42233fa3e9bbe3218a87"
+      ]
+    }
+  }
+}

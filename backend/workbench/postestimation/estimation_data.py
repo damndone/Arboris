@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 
 from ..artifacts import read_json
+from ..cleaning import with_fitted_dates
+from ..column_types import run_version
 from .core import PostestimationRefusal
 
 #: How the families name their constant term.
@@ -94,6 +96,7 @@ def estimation_design(run_root: Path, kernel: Mapping[str, Any]) -> dict[str, np
             "the rows available now are not the rows the model was estimated on, so marginal "
             "effects would describe different data",
         )
+    sample = with_fitted_dates(sample, regressors, run_version(run_root))
     design: dict[str, np.ndarray] = {}
     for name in names:
         if name in INTERCEPT_NAMES:

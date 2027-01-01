@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { agentText } from "./agentModeControls";
 import { applyMode } from "../../workspace/agent/AgentModeMenu";
 import { useAgentSurfaceOptional } from "./AgentSurfaceContext";
 
@@ -19,10 +18,10 @@ export function AgentRunControls() {
   if (!agent?.setExecutionMode) return null;
   const turns = agent.durableTurns ?? [];
   return <div className="wb-agent-run-controls">
-    <label>{agentText("Mode", "模式")} <select aria-label={agentText("Agent execution mode", "Agent 执行模式")} value={agent.executionMode ?? "ask"} title={active ? "Mode for next turn" : undefined} onChange={e => applyMode(agent, e.target.value === "auto" ? "auto" : "review")}>
+    <label>Mode <select aria-label="Agent execution mode" value={agent.executionMode ?? "ask"} title={active ? "Mode for next turn" : undefined} onChange={e => applyMode(agent, e.target.value === "auto" ? "auto" : "review")}>
       <option value="ask">{agent.executionMode !== "auto" && agent.executionPolicy === "auto_read_only"
-        ? agentText("Run read-only analyses", "自动运行只读分析") : agentText("Ask every step", "逐项确认操作")}</option>
-      <option value="auto">{agentText("Auto within approved plan", "在已批准计划内自动执行")}</option>
+        ? "Run read-only analyses" : "Ask every step"}</option>
+      <option value="auto">Auto within approved plan</option>
     </select></label>
     {active && agent.queueTurnMessage && !agent.prompt.trim().startsWith("/") && <>
       <select aria-label="Active-turn message delivery" value={delivery} onChange={e => setDelivery(e.target.value as typeof delivery)}>

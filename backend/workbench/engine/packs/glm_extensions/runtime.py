@@ -7,21 +7,25 @@ process, link, missing-data policy, or formula from the data.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import math
 from typing import Any
 import warnings
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize
-from scipy.special import gammaln
+from scipy.linalg import solve_triangular
+from scipy.special import expit, gammaln
 from scipy.stats import norm
 import statsmodels.api as sm
 from statsmodels.discrete.count_model import ZeroInflatedNegativeBinomialP, ZeroInflatedPoisson
 from statsmodels.othermod.betareg import BetaModel
 
-from workbench.contracts.model.glm_extensions import GLMExtensionRequest, GLMExtensionResultEnvelope
+from workbench.checks.fit_checks import (
+    COMBINE_COUNTS, NoFiniteEstimates, binary_rows, floor_rows, refuse_separated, refuse_separated_binary, refuse_separated_counts,
+)
+from workbench.contracts.model.glm_extensions import GLM_EXTENSION_REASON_CODES, HURDLE_INFERENCE, GLMExtensionRequest, GLMExtensionResultEnvelope
+from workbench.contracts.model.term_names import require_unique_terms
 from workbench.engine.packs.p7_common import make_p7_scope
 
 
@@ -33,6 +37,12 @@ class GLMExtensionPackError(ValueError):
 
 def _fail(reason_code: str, message: str) -> None:
     raise GLMExtensionPackError(reason_code, message)
+
+
+METHOD_VERSION = 2
+_SUMMED_COUNTS = 1 << 12
+_DISPERSION_STARTS = (0.1, 1.0, 10.0)
+_LARGEST_DISPERSION = 1e6
 
 
 def _defaults(operation_id: str, predictor_columns: Sequence[str], **overrides: Any) -> GLMExtensionRequest:
@@ -51,6 +61,7 @@ def _defaults(operation_id: str, predictor_columns: Sequence[str], **overrides: 
         zero_process = "separate_zero_gate_truncated_count_v1"
         count_link, positive_link, mean_link, precision_link = "not_applicable", "log", "not_applicable", "not_applicable"
         zero_link = "logit"
+        overrides = {"optimizer": "newton", **overrides}
     value: dict[str, Any] = {
         "operation_id": operation_id,
         "predictor_columns": list(predictor_columns),
@@ -130,6 +141,7 @@ def _frame_and_design(X: Any, request: GLMExtensionRequest, columns: Sequence[st
         names = ["const", *selected]
     else:
         names = selected
+    require_unique_terms(names, error=lambda message: GLMExtensionPackError("GLM_BAD_INPUT", message))
     if np.linalg.matrix_rank(matrix) < matrix.shape[1]:
         _fail("GLM_SINGULAR_DESIGN", "declared predictor design is rank deficient")
     return X, matrix, names
@@ -171,12 +183,7 @@ def _coefficient_map(params: Any, bse: Any, pvalues: Any, cov: Any, names: Seque
     return output
 
 
-def _scope(
-    model_family: str,
-    *,
-    count: bool,
-    approximate_positive_count_inference: bool = False,
-) -> dict[str, Any]:
+def _scope(model_family: str, *, count: bool) -> dict[str, Any]:
     if count:
         assumptions = [
             "the declared count and zero-process semantics match the scientific data-generating question",
@@ -186,10 +193,6 @@ def _scope(
             "zero-process and count-process parameters are conditional model quantities, not causal effects",
             "finite-sample convergence, separation, and overdispersion diagnostics remain model-dependent",
         ]
-        if approximate_positive_count_inference:
-            limitations.append(
-                "positive-count standard errors use a BFGS inverse-Hessian approximation and p-values use an approximate normal Wald reference"
-            )
         unsupported = ["automatic model selection, offsets, exposure, formula parsing, and random effects"]
     else:
         assumptions = [
@@ -211,7 +214,7 @@ def _scope(
     )
 
 
-def _base_result(request: GLMExtensionRequest, *, family: str, y: np.ndarray, fit: Mapping[str, Any], coefficients: Mapping[str, Any], mean: Mapping[str, Any], zero: Mapping[str, Any], diagnostics: Mapping[str, Any], inference: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def _base_result(request: GLMExtensionRequest, *, family: str, y: np.ndarray, fit: Mapping[str, Any], coefficients: Mapping[str, Any], mean: Mapping[str, Any], zero: Mapping[str, Any], diagnostics: Mapping[str, Any], inference: Mapping[str, Any] | None = None, method_version: int | None = None) -> dict[str, Any]:
     result = {
         "status": "completed",
         "reason_code": "ANALYSIS_COMPLETED",
@@ -223,15 +226,13 @@ def _base_result(request: GLMExtensionRequest, *, family: str, y: np.ndarray, fi
         "coefficient_estimands": dict(coefficients),
         "mean_estimands": dict(mean),
         "zero_probability_estimands": dict(zero),
-        "scope": _scope(
-            family,
-            count=request.operation_id != "glm.beta",
-            approximate_positive_count_inference=inference is not None,
-        ),
+        "scope": _scope(family, count=request.operation_id != "glm.beta"),
         "diagnostics": dict(diagnostics),
     }
     if inference is not None:
         result["inference"] = dict(inference)
+    if method_version is not None:
+        result["method_version"] = method_version
     return result
 
 
@@ -239,11 +240,60 @@ def _packet(operation_id: str, result: Mapping[str, Any]) -> dict[str, Any]:
     return GLMExtensionResultEnvelope(operation_id=operation_id, result=result).to_dict()
 
 
+def _inverse(information: np.ndarray, what: str) -> np.ndarray:
+    """The covariance matrix that an information matrix gives at a maximum of the likelihood."""
+    if not np.isfinite(information).all():
+        _fail("GLM_NUMERICAL_FAILURE", f"{what} information matrix is non-finite")
+    scale = np.sqrt(np.abs(np.diag(information)))
+    scale[scale == 0] = 1.0
+    try:
+        root = np.linalg.cholesky(information / np.outer(scale, scale))
+    except np.linalg.LinAlgError:
+        _fail("GLM_NUMERICAL_FAILURE", f"{what} estimates are not at a maximum of the likelihood")
+    inverse = solve_triangular(root, np.eye(len(root)), lower=True)
+    return inverse.T @ inverse / np.outer(scale, scale)
+
+
+def _reported_covariance(fitted: Any, what: str) -> np.ndarray:
+    if fitted.normalized_cov_params is None:
+        _fail("GLM_NUMERICAL_FAILURE", f"{what} estimates are not at a maximum of the likelihood")
+    return np.asarray(fitted.cov_params(), dtype=float)
+
+
+def _zero_inflated_poisson_covariance(response: np.ndarray, zero_design: np.ndarray, count_design: np.ndarray,
+                                      params: np.ndarray) -> np.ndarray:
+    """Invert the whole observed information. statsmodels sets the block between the two parts to zero.
+
+    A zero comes from the zero part with probability q, which rises with both linear predictors, so the two parts
+    share information in every observed zero.
+    """
+    split = zero_design.shape[1]
+    zero_predictor = zero_design @ params[:split]
+    mean = np.exp(count_design @ params[split:])
+    zero = response == 0
+    structural = expit(zero_predictor + mean)
+    share = expit(zero_predictor)
+    mixed = np.where(zero, structural * (1.0 - structural), 0.0)
+    weights = (share * (1.0 - share) - mixed, -mixed * mean,
+               np.where(zero, (1.0 - structural) * mean, mean) - mixed * mean**2)
+    zero_block, between, count_block = (
+        left.T @ (right * weight[:, None])
+        for left, right, weight in zip((zero_design, zero_design, count_design), (zero_design, count_design, count_design), weights)
+    )
+    return _inverse(np.block([[zero_block, between], [between.T, count_block]]), "zero-inflated")
+
+
 def _fit_zero_inflated(y: Any, X: Any, *, operation_id: str, predictor_columns: Sequence[str], **options: Any) -> dict[str, Any]:
     request, response = prepare_glm_response(operation_id, y, predictor_columns, **options)
     _, main_design, main_names = _frame_and_design(X, request)
     zero_columns = _process_columns(request, "zero_predictor_columns")
     _, zero_design, zero_names = _frame_and_design(X, request, zero_columns)
+    try:
+        refuse_separated("The zero part of the zero-inflated model", binary_rows, zero_design, zero_names, response == 0,
+                         remedy=COMBINE_COUNTS)
+        refuse_separated_counts("The count part of the zero-inflated model", response, main_design, main_names)
+    except NoFiniteEstimates as error:
+        _fail("GLM_SEPARATED", str(error))
     if operation_id == "glm.zero_inflated_poisson":
         model = ZeroInflatedPoisson(response, main_design, exog_infl=zero_design, inflation="logit")
     else:
@@ -255,17 +305,24 @@ def _fit_zero_inflated(y: Any, X: Any, *, operation_id: str, predictor_columns: 
     except (ArithmeticError, FloatingPointError, ValueError, np.linalg.LinAlgError) as exc:
         _fail("GLM_NUMERICAL_FAILURE", f"zero-inflated fit failed: {exc}")
     converged = bool(getattr(fitted, "mle_retvals", {}).get("converged", True))
-    covariance = np.asarray(fitted.cov_params(), dtype=float)
-    covariance_finite = bool(np.isfinite(covariance).all())
     if not converged:
         _fail("GLM_NONCONVERGENCE", "zero-inflated optimizer did not converge")
+    params = np.asarray(fitted.params, dtype=float)
+    if operation_id == "glm.zero_inflated_poisson":
+        covariance = _zero_inflated_poisson_covariance(response, zero_design, main_design, params)
+        errors = np.sqrt(np.diag(covariance))
+        probabilities = 2.0 * norm.sf(np.abs(params / errors))
+    else:
+        covariance = _reported_covariance(fitted, "zero-inflated")
+        errors, probabilities = fitted.bse, fitted.pvalues
+    covariance_finite = bool(np.isfinite(covariance).all())
     if not covariance_finite:
         _fail("GLM_NUMERICAL_FAILURE", "zero-inflated covariance is non-finite")
     p = len(main_names)
     _check_linear_predictor(zero_design @ np.asarray(fitted.params[:len(zero_names)], dtype=float), request, "zero process")
     _check_linear_predictor(main_design @ np.asarray(fitted.params[len(zero_names):len(zero_names) + p], dtype=float), request, "count process")
-    zero_coefficients = _coefficient_map(fitted.params[:len(zero_names)], fitted.bse[:len(zero_names)], fitted.pvalues[:len(zero_names)], covariance[:len(zero_names), :len(zero_names)], zero_names)
-    count_coefficients = _coefficient_map(fitted.params[len(zero_names):len(zero_names) + p], fitted.bse[len(zero_names):len(zero_names) + p], fitted.pvalues[len(zero_names):len(zero_names) + p], covariance[len(zero_names):len(zero_names) + p, len(zero_names):len(zero_names) + p], main_names)
+    zero_coefficients = _coefficient_map(fitted.params[:len(zero_names)], errors[:len(zero_names)], probabilities[:len(zero_names)], covariance[:len(zero_names), :len(zero_names)], zero_names)
+    count_coefficients = _coefficient_map(fitted.params[len(zero_names):len(zero_names) + p], errors[len(zero_names):len(zero_names) + p], probabilities[len(zero_names):len(zero_names) + p], covariance[len(zero_names):len(zero_names) + p, len(zero_names):len(zero_names) + p], main_names)
     coefficients: dict[str, Any] = {"zero": zero_coefficients, "count": count_coefficients}
     if operation_id.endswith("negative_binomial"):
         alpha = float(fitted.params[-1])
@@ -288,6 +345,7 @@ def _fit_zero_inflated(y: Any, X: Any, *, operation_id: str, predictor_columns: 
         },
         zero={"observed_zero_probability": {"sample_mean": float(predicted_zero.mean())}},
         diagnostics={"covariance_finite": covariance_finite, "zero_design_columns": zero_names, "count_design_columns": main_names},
+        method_version=METHOD_VERSION if operation_id == "glm.zero_inflated_poisson" else None,
     )
     return _packet(operation_id, result)
 
@@ -296,6 +354,10 @@ def _gate_fit(response: np.ndarray, design: np.ndarray, names: Sequence[str], re
     positive = (response > 0).astype(float)
     if positive.min() == positive.max():
         _fail("GLM_DEGENERATE_ZERO_PROCESS", "both zero and positive observations are required")
+    try:
+        refuse_separated_binary("The zero part of the hurdle model", positive, design, names)
+    except NoFiniteEstimates as error:
+        _fail("GLM_SEPARATED", str(error))
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -309,58 +371,200 @@ def _gate_fit(response: np.ndarray, design: np.ndarray, names: Sequence[str], re
     return fitted
 
 
-def _truncated_nll(parameters: np.ndarray, positive_y: np.ndarray, design: np.ndarray, *, family: str, alpha: float | None) -> float:
-    eta = np.clip(design @ parameters, -30.0, 30.0)
-    mu = np.exp(eta)
-    if family == "poisson":
-        log_pmf = positive_y * eta - mu - gammaln(positive_y + 1.0)
-        log_positive = np.log(-np.expm1(-mu))
-    else:
-        assert alpha is not None
-        r = 1.0 / alpha
-        p = 1.0 / (1.0 + alpha * mu)
-        log_pmf = gammaln(positive_y + r) - gammaln(r) - gammaln(positive_y + 1.0) + r * np.log(p) + positive_y * np.log1p(-p)
-        log_positive = np.log1p(-np.exp(-r * np.log1p(alpha * mu)))
-    value = -float(np.sum(log_pmf - log_positive))
-    return value if math.isfinite(value) else 1e300
+def _summed_rising(top: np.ndarray, dispersion: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The Euler-Maclaurin sum of log(1 + dispersion * j) up to ``top``, with two derivatives in the dispersion.
+
+    Only the difference between two tops is meant. From 4,096 on it is exact to rounding.
+    """
+    scaled = dispersion * top
+    spread, logged, near = 1.0 + scaled, np.log1p(scaled), scaled < 0.05
+    order = np.arange(16.0)
+    powers = (-np.where(near, scaled, 0.0)[:, None]) ** order
+    first, second = top**2 * (powers @ (1.0 / (order + 2.0))), -(top**3) * (powers @ ((order + 1.0) / (order + 3.0)))
+    area = top * logged
+    if dispersion > 0.0:
+        area = area + (logged - scaled) / dispersion
+        first = np.where(near, first, (scaled - logged) / dispersion**2)
+        second = np.where(near, second, top**2 / (dispersion * spread) - 2.0 * (scaled - logged) / dispersion**3)
+    return (area - logged / 2.0 + dispersion / (12.0 * spread),
+            first - top / (2.0 * spread) + 1.0 / (12.0 * spread**2),
+            second + (top / spread) ** 2 / 2.0 - top / (6.0 * spread**3))
 
 
-def _fit_truncated(response: np.ndarray, design: np.ndarray, names: Sequence[str], *, family: str, request: GLMExtensionRequest) -> tuple[np.ndarray, np.ndarray, float | None, bool]:
+class _TruncatedCounts:
+    """The log likelihood of positive counts, given that each is above zero, with its exact derivatives.
+
+    The variance is mean + dispersion * mean**2, and dispersion zero is the Poisson. Written in
+    g = log(1 + dispersion * mean) / dispersion, minus the log probability of a zero, both are one formula that
+    keeps its accuracy as the dispersion goes to zero.
+    """
+
+    def __init__(self, counts: np.ndarray, design: np.ndarray) -> None:
+        self.counts, self.design = counts, design
+        self.constant = float(gammaln(counts + 1.0).sum())
+        self.below = np.arange(min(int(counts.max()), _SUMMED_COUNTS), dtype=float)
+        self.above = len(counts) - np.searchsorted(np.sort(counts), self.below, side="right")
+        self.beyond = counts[counts > _SUMMED_COUNTS]
+        self.rounding = 1e-15 * (abs(self.constant) + float(counts @ np.log1p(counts)) + len(counts))
+
+    def _rising(self, dispersion: float) -> tuple[float, float, float]:
+        """The sum of log(1 + dispersion * j) over every j below each count, and its two derivatives."""
+        ratio = self.below / (1.0 + dispersion * self.below)
+        value = float(self.above @ np.log1p(dispersion * self.below))
+        first, second = float(self.above @ ratio), -float(self.above @ ratio**2)
+        if self.beyond.size:
+            ends = _summed_rising(self.beyond, dispersion)
+            starts = _summed_rising(np.array([float(_SUMMED_COUNTS)]), dispersion)
+            value, first, second = (
+                total + float((end - start).sum()) for total, end, start in zip((value, first, second), ends, starts))
+        return value, first, second
+
+    def _zero_exponent(self, mean: np.ndarray, dispersion: float) -> tuple[np.ndarray, ...]:
+        """g with its first and second derivatives in the dispersion, by series where the closed form cancels."""
+        scaled = dispersion * mean
+        near = scaled < 0.05
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            logged = np.log1p(scaled)
+            bend = scaled / (1.0 + scaled) - logged
+            closed = (logged / dispersion, bend / dispersion**2,
+                      -(mean**2) / (dispersion * (1.0 + scaled) ** 2) - 2.0 * bend / dispersion**3) if dispersion else (mean,) * 3
+        order = np.arange(16.0)
+        powers = (-np.where(near, scaled, 0.0)[:, None]) ** order
+        series = (mean * (powers @ (1.0 / (order + 1.0))), -(mean**2) * (powers @ ((order + 1.0) / (order + 2.0))),
+                  mean**3 * (powers @ ((order + 1.0) * (order + 2.0) / (order + 3.0))))
+        return tuple(np.where(near, small, large) for small, large in zip(series, closed))
+
+    def at(self, coefficients: np.ndarray, dispersion: float) -> tuple[float, np.ndarray, np.ndarray]:
+        """The log likelihood, its gradient and minus its second derivatives in the coefficients and the dispersion."""
+        predictor = self.design @ coefficients
+        mean = np.exp(predictor)
+        spread = 1.0 + dispersion * mean
+        g, g_a, g_aa = self._zero_exponent(mean, dispersion)
+        g_m, g_mm, g_ma = mean / spread, mean / spread**2, -((mean / spread) ** 2)
+        positive = -np.expm1(-g)
+        rising, rising_a, rising_aa = self._rising(dispersion)
+        value = float((self.counts * (predictor - np.log1p(dispersion * mean)) - g - np.log(positive)).sum()) + rising - self.constant
+        slope = 1.0 / positive
+        curve = slope * (1.0 - slope)
+        by_mean = self.counts / spread - slope * g_m
+        by_dispersion = -self.counts * g_m - slope * g_a
+        weight = self.counts * dispersion * g_mm + curve * g_m**2 + slope * g_mm
+        cross = self.design.T @ (self.counts * g_mm + curve * g_m * g_a + slope * g_ma)
+        last = -float((self.counts * g_m**2 - curve * g_a**2 - slope * g_aa).sum()) - rising_aa
+        gradient = np.r_[self.design.T @ by_mean, float(by_dispersion.sum()) + rising_a]
+        information = np.block([[self.design.T @ (self.design * weight[:, None]), cross[:, None]], [cross[None, :], np.array([[last]])]])
+        return value, gradient, information
+
+    def poisson(self, theta: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        value, gradient, information = self.at(theta, 0.0)
+        return value, gradient[:-1], information[:-1, :-1]
+
+    def most_dispersed(self, theta: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        value, gradient, information = self.at(theta, _LARGEST_DISPERSION)
+        return value, gradient[:-1], information[:-1, :-1]
+
+    def negative_binomial(self, theta: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        """The same in the log of the dispersion, the last element of ``theta``."""
+        dispersion = float(np.exp(theta[-1]))
+        value, gradient, information = self.at(theta[:-1], dispersion)
+        scale = np.r_[np.ones(len(theta) - 1), dispersion]
+        information = information * np.outer(scale, scale)
+        information[-1, -1] -= dispersion * gradient[-1]
+        return value, gradient * scale, information
+
+
+def _maximise(likelihood: Callable[[np.ndarray], tuple[float, np.ndarray, np.ndarray]], start: np.ndarray, *,
+              maxiter: int, tolerance: float, rounding: float, highest: float = math.inf) -> tuple[np.ndarray, float, int] | None:
+    """Newton steps that never lower the likelihood, or None when no maximum is found.
+
+    They stop when the next step would move no combination of the parameters by more than ``tolerance`` of its own
+    standard error, and give up when the last parameter passes ``highest``. Where the likelihood is not concave the
+    step follows the size of each curvature instead. ``rounding`` is how far the likelihood itself may be off.
+    """
+    theta = start
+    with np.errstate(all="ignore"):
+        value, gradient, information = likelihood(theta)
+        for iteration in range(maxiter + 1):
+            if not (math.isfinite(value) and np.isfinite(gradient).all() and np.isfinite(information).all()):
+                return None
+            curvature, axes = np.linalg.eigh(information)
+            largest = np.abs(curvature).max()
+            if largest == 0.0:
+                return None
+            along = axes.T @ gradient
+            step = axes @ (along / np.maximum(np.abs(curvature), 1e-12 * largest))
+            gain = float(step @ gradient)
+            if curvature[0] > 0.0 and math.sqrt(max(gain, 0.0)) <= tolerance:
+                return theta, value, iteration
+            length = min(1.0, 5.0 / float(np.abs(step).max()))
+            while True:
+                trial = theta + length * step
+                following = likelihood(trial)
+                if following[0] >= value + 1e-4 * length * gain - rounding:
+                    break
+                length /= 2.0
+                if length < 1e-12:
+                    return None
+            theta, (value, gradient, information) = trial, following
+            if theta[-1] > highest:
+                return None
+    return None
+
+
+def _fit_truncated(response: np.ndarray, design: np.ndarray, names: Sequence[str], *, family: str, request: GLMExtensionRequest) -> tuple[np.ndarray, np.ndarray, float | None, int]:
+    """The coefficients of the positive counts with their covariance, the dispersion and the number of iterations."""
     positive = response > 0
-    y_positive = response[positive]
-    X_positive = design[positive]
-    if y_positive.size < max(5, design.shape[1] + 2):
+    counts, rows = response[positive], design[positive]
+    if counts.size < max(5, design.shape[1] + 2):
         _fail("GLM_TOO_FEW_POSITIVE", "the positive truncated process needs more observations than parameters")
-    initial_fit = sm.GLM(y_positive, X_positive, family=sm.families.Poisson()).fit(maxiter=request.maxiter, tol=request.tolerance, disp=0)
-    initial = np.asarray(initial_fit.params, dtype=float)
-    alpha = None
-    if family == "negative_binomial":
-        start = np.r_[initial, math.log(0.5)]
-        fit = minimize(
-            lambda theta: _truncated_nll(theta[:-1], y_positive, X_positive, family=family, alpha=float(np.clip(np.exp(theta[-1]), 1e-8, 1e6))),
-            start,
-            method="BFGS",
-            options={"maxiter": request.maxiter, "gtol": request.tolerance},
-        )
-        alpha = float(np.clip(np.exp(fit.x[-1]), 1e-8, 1e6)) if np.isfinite(fit.x).all() else None
-        parameters = np.asarray(fit.x[:-1], dtype=float) if np.isfinite(fit.x).all() else np.asarray(initial, dtype=float)
-    else:
-        fit = minimize(
-            lambda params: _truncated_nll(params, y_positive, X_positive, family=family, alpha=None),
-            initial,
-            method="BFGS",
-            options={"maxiter": request.maxiter, "gtol": request.tolerance},
-        )
-        parameters = np.asarray(fit.x, dtype=float)
-    if not fit.success or not np.isfinite(fit.x).all():
+    if counts.max() == 1.0:
+        _fail("GLM_SEPARATED", "every positive count is one, so their mean has no finite estimate; use a logit for zero against one")
+    if np.linalg.matrix_rank(rows) < rows.shape[1]:
+        _fail("GLM_SINGULAR_DESIGN", "the predictors are collinear among the positive counts")
+    label = "The positive part of the hurdle model"
+    try:
+        refuse_separated(label, floor_rows, rows, names, counts > 1.0, remedy=COMBINE_COUNTS)
+    except NoFiniteEstimates as error:
+        _fail("GLM_SEPARATED", str(error))
+    basis, triangle = np.linalg.qr(rows)
+    basis, triangle = basis * math.sqrt(len(rows)), triangle / math.sqrt(len(rows))
+    model = _TruncatedCounts(counts, basis)
+    limits = {"maxiter": request.maxiter, "tolerance": request.tolerance, "rounding": model.rounding}
+    start = basis.T @ np.log(counts) / len(rows)
+    found = _maximise(model.poisson, start, **limits)
+    if found is None:
         _fail("GLM_NONCONVERGENCE", "truncated count optimizer did not converge")
-    # Numerical Hessian inversion is reported only when finite.  The response
-    # coefficients are still returned; no fictitious standard errors are made.
-    hessian_inverse = np.asarray(getattr(fit, "hess_inv", np.zeros((len(fit.x), len(fit.x)))), dtype=float)
-    if hessian_inverse.ndim == 0:
-        hessian_inverse = np.eye(len(fit.x))
-    se = np.sqrt(np.maximum(np.diag(hessian_inverse)[:len(parameters)], 0.0))
-    return parameters, se, alpha, True
+    solution, value, iterations = found
+    dispersion = None
+    if family == "negative_binomial":
+        solution, dispersion, more = _dispersed(model, solution, value, limits)
+        iterations += more
+        information = model.negative_binomial(np.r_[solution, math.log(dispersion)])[2]
+    else:
+        information = model.poisson(solution)[2]
+    back = solve_triangular(triangle, np.eye(len(triangle)))
+    width = len(names)
+    covariance = _inverse(information, "positive count")[:width, :width]
+    return back @ solution, back @ covariance @ back.T, dispersion, iterations
+
+
+def _dispersed(model: _TruncatedCounts, poisson: np.ndarray, at_poisson: float,
+               limits: Mapping[str, Any]) -> tuple[np.ndarray, float, int]:
+    """The negative binomial with the highest likelihood among several starts, since it can have more than one peak."""
+    peaks = [peak for dispersion in _DISPERSION_STARTS
+             if (peak := _maximise(model.negative_binomial, np.r_[poisson, math.log(dispersion)],
+                                   highest=math.log(_LARGEST_DISPERSION), **limits))]
+    solution, value, iterations = max(peaks, key=lambda peak: peak[1], default=(poisson, at_poisson, 0))
+    edge = _maximise(model.most_dispersed, poisson, **limits)
+    if edge is not None and edge[1] > max(value, at_poisson):
+        _fail("GLM_DISPERSION_UNBOUNDED", "the positive counts are so dispersed that the likelihood keeps rising with the "
+              "dispersion, so it has no finite estimate; report the hurdle Poisson, or collect more counts above one")
+    if value > at_poisson:
+        return solution[:-1], float(np.exp(solution[-1])), iterations
+    if model.at(poisson, 0.0)[1][-1] <= 0.0:
+        _fail("GLM_NOT_OVERDISPERSED", "the positive counts vary no more than a Poisson allows, so the dispersion has no "
+              "estimate above zero; use the hurdle Poisson")
+    _fail("GLM_NONCONVERGENCE", "truncated count optimizer did not converge")
 
 
 def _fit_hurdle(y: Any, X: Any, *, operation_id: str, predictor_columns: Sequence[str], **options: Any) -> dict[str, Any]:
@@ -375,15 +579,11 @@ def _fit_hurdle(y: Any, X: Any, *, operation_id: str, predictor_columns: Sequenc
         "zero": _coefficient_map(gate_fit.params, gate_fit.bse, gate_fit.pvalues, gate_fit.cov_params(), gate_names),
     }
     family = "poisson" if operation_id.endswith("poisson") else "negative_binomial"
-    count_params, count_se, alpha, _ = _fit_truncated(response, positive_design, positive_names, family=family, request=request)
+    count_params, count_covariance, alpha, iterations = _fit_truncated(response, positive_design, positive_names, family=family, request=request)
     _check_linear_predictor(positive_design @ count_params, request, "positive count process")
-    count_p = 2.0 * norm.sf(np.abs(np.divide(count_params, count_se, out=np.zeros_like(count_params), where=count_se > 0.0)))
-    coefficient_count: dict[str, dict[str, Any]] = {}
-    for index, name in enumerate(positive_names):
-        estimate = float(count_params[index])
-        standard_error = float(count_se[index])
-        coefficient_count[name] = {"estimate": estimate, "standard_error": standard_error, "p_value": float(count_p[index]) if math.isfinite(float(count_p[index])) else None}
-    coefficients["positive_count"] = coefficient_count
+    count_se = np.sqrt(np.diag(count_covariance))
+    count_p = 2.0 * norm.sf(np.abs(count_params / count_se))
+    coefficients["positive_count"] = _coefficient_map(count_params, count_se, count_p, count_covariance, positive_names)
     if alpha is not None:
         coefficients["dispersion"] = {"alpha": {"estimate": alpha}}
     mu = np.exp(np.clip(positive_design @ count_params, -30.0, 30.0))
@@ -398,7 +598,7 @@ def _fit_hurdle(y: Any, X: Any, *, operation_id: str, predictor_columns: Sequenc
         request,
         family=operation_id.removeprefix("glm."),
         y=response,
-        fit={"converged": True, "optimizer": request.optimizer},
+        fit={"converged": True, "optimizer": "newton", "iterations": iterations},
         coefficients=coefficients,
         mean={
             "positive_truncated_count_mean": {"sample_mean": float(positive_mean.mean())},
@@ -412,13 +612,8 @@ def _fit_hurdle(y: Any, X: Any, *, operation_id: str, predictor_columns: Sequenc
             "observed_zero_probability": {"sample_mean": float(zero_probability.mean())},
         },
         diagnostics={"covariance_finite": bool(np.isfinite(np.asarray(gate_fit.cov_params(), dtype=float)).all()), "zero_design_columns": gate_names, "positive_count_design_columns": positive_names},
-        inference={
-            "positive_count": {
-                "standard_error_method": "bfgs_inverse_hessian_approximation",
-                "p_value_method": "normal_wald_approximation",
-                "p_value_status": "approximate",
-            }
-        },
+        inference={"positive_count": HURDLE_INFERENCE[METHOD_VERSION]},
+        method_version=METHOD_VERSION,
     )
     return _packet(operation_id, result)
 
@@ -435,7 +630,7 @@ def _fit_beta(y: Any, X: Any, *, predictor_columns: Sequence[str], **options: An
         raise GLMExtensionPackError("GLM_NUMERICAL_FAILURE", f"Beta fit failed: {exc}") from exc
     if not bool(getattr(fitted, "mle_retvals", {}).get("converged", True)):
         _fail("GLM_NONCONVERGENCE", "Beta optimizer did not converge")
-    covariance = np.asarray(fitted.cov_params(), dtype=float)
+    covariance = _reported_covariance(fitted, "Beta")
     if not np.isfinite(covariance).all() or not np.isfinite(np.asarray(fitted.params, dtype=float)).all():
         _fail("GLM_NUMERICAL_FAILURE", "Beta covariance or coefficients are non-finite")
     _check_linear_predictor(design @ np.asarray(fitted.params[:len(names)], dtype=float), request, "Beta mean process")
@@ -485,6 +680,8 @@ def fit_beta(y: Any, X: Any, *, predictor_columns: Sequence[str], **options: Any
 
 
 def _error_packet(operation_id: str, reason_code: str, message: str, *, status: str = "rejected") -> dict[str, Any]:
+    if reason_code not in GLM_EXTENSION_REASON_CODES:
+        reason_code = "GLM_EXTENSION_REJECTED" if status == "rejected" else "GLM_EXTENSION_FAILED"
     return _packet(operation_id if operation_id in {"glm.zero_inflated_poisson", "glm.zero_inflated_negative_binomial", "glm.hurdle_poisson", "glm.hurdle_negative_binomial", "glm.beta"} else "glm.beta", {"status": status, "reason_code": reason_code, "error_code": reason_code, "message": message})
 
 

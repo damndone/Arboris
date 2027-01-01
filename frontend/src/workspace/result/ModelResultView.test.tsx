@@ -143,3 +143,107 @@ it("does not load IV evidence for other model families", async () => {
   await screen.findByRole("article", {name: "Result"});
   expect(fetchArtifactJson).not.toHaveBeenCalled();
 });
+
+it("shows a method notice on a model that has only one method version", async () => {
+  vi.mocked(fetchRunDetail).mockResolvedValue({model_results: [
+    {...model, model_type: "ols", method_notice: "Dates are counted in days, so an effect of day is per day."},
+  ]} as unknown as RunDetail);
+  render(<ModelResultView projectRoot="/project" runId="owner-run" node={node}/>);
+  expect(await screen.findByText(/an effect of day is per day/)).toBeInTheDocument();
+  expect(screen.queryByText(/Method version/)).toBeNull();
+});
+
+it("shows the selected model's method version and disclosure without leaking sibling counts", async () => {
+  vi.mocked(fetchRunDetail).mockResolvedValue({model_results: [
+    {...model, model_id: "other", method_version: 2, always_treated_excluded: 8},
+    {...model, method_version: 1, method_notice: "Never-treated units were excluded."},
+  ]} as unknown as RunDetail);
+  render(<ModelResultView projectRoot="/project" runId="owner-run" node={node}/>);
+  expect(await screen.findByText("Method version 1")).toBeInTheDocument();
+  expect(screen.getByText("Never-treated units were excluded.")).toBeInTheDocument();
+  expect(screen.queryByText(/Always-treated/)).toBeNull();
+});
+
+it("identifies the displayed scale and chooses a declared slope over cut points and aliases", async () => {
+  vi.mocked(fetchRunDetail).mockResolvedValue({model_results: [{
+    model_id: model.model_id, model_type: "future", coefficient_scale: "ordered_probit",
+    coefficient_roles: {"a/b": "cut_point", const: "slope", boundary: "log_spacing"},
+    coefficients: {"a/b": {estimate: -1}, const: {estimate: 0.25}, boundary: {estimate: 0.1}},
+  }]} as unknown as RunDetail);
+  const view = render(<ModelResultView projectRoot="/project" runId="owner-run" node={node}/>);
+  expect(await screen.findByText(/Ordered probit index · const/i)).toBeInTheDocument();
+  expect(screen.getByRole("rowheader", {name: "Cut point · a/b"})).toBeInTheDocument();
+  expect(screen.getByRole("rowheader", {name: "Log spacing · boundary"})).toBeInTheDocument();
+  expect(view.container.querySelector(".ws-result__key")).toHaveTextContent("0.25");
+  expect(screen.queryByText(/Effect of/)).toBeNull();
+});
+
+it("presents an aggregate as a recorded treatment estimate", async () => {
+  vi.mocked(fetchRunDetail).mockResolvedValue({model_results: [{
+    model_id: model.model_id, model_type: "future", coefficient_roles: {ATT: "aggregate"},
+    aggregate_label: "Average treatment effect on the treated", coefficients: {ATT: {estimate: 1}},
+  }]} as unknown as RunDetail);
+  render(<ModelResultView projectRoot="/project" runId="owner-run" node={node}/>);
+  expect(await screen.findByText("Average treatment effect on the treated")).toBeInTheDocument();
+  expect(screen.queryByText(/Effect of ATT/)).toBeNull();
+});
+
+it("shows the recorded reason when fit criteria are unavailable", async () => {
+  const reason = "AIC and BIC withheld for purchases because the count support could not be verified.";
+  vi.mocked(fetchRunDetail).mockResolvedValue({model_results: [{
+    model_id: model.model_id, coefficients: {cost: {estimate: .2}}, criteria_unavailable: reason,
+  }]} as unknown as RunDetail);
+  render(<ModelResultView projectRoot="/project" runId="owner-run" node={node}/>);
+  expect(await screen.findByText(reason)).toBeInTheDocument();
+  expect(screen.queryByText("BIC")).toBeNull();
+});
+
+it("shows the recorded level, and draws only complete ordered intervals", async () => {
+  vi.mocked(fetchRunDetail).mockResolvedValue({model_results: [{
+    ...model, inference_config: {confidence_level: .925},
+    coefficients: {d: {estimate: 2, ci_lower: 3, ci_upper: 1}, height: {estimate: 2, ci_lower: 1},
+      weight: {estimate: 1.5, ci_lower: -.5, ci_upper: 7.5}},
+  }]} as unknown as RunDetail);
+  const {container} = render(<ModelResultView projectRoot="/project" runId="owner-run" node={node}/>);
+  expect(await screen.findByRole("columnheader", {name: "92.5% CI"})).toBeInTheDocument();
+  expect(container.querySelectorAll(".ws-interval__dot")).toHaveLength(3);
+  expect(container.querySelectorAll(".ws-interval__bar")).toHaveLength(1);
+  expect(container.querySelector(".ws-result__interval")).toHaveTextContent(/interval unavailable/i);
+  expect(container.textContent).not.toContain("— to");
+  expect(container.textContent).not.toContain("3 to 1");
+});
+
+it("keeps finite interval coordinates for very large positive and negative bounds", async () => {
+  vi.mocked(fetchRunDetail).mockResolvedValue({model_results: [{
+    ...model, coefficients: {d: {estimate: 1e307, ci_lower: -1.3e308, ci_upper: 1.2e308}},
+  }]} as unknown as RunDetail);
+  const {container} = render(<ModelResultView projectRoot="/project" runId="owner-run" node={node}/>);
+  await screen.findByRole("img");
+  const bar = container.querySelector(".ws-interval__bar")!;
+  expect(Number(bar.getAttribute("x1"))).toBeLessThan(Number(bar.getAttribute("x2")));
+  expect(container.querySelector("svg")?.outerHTML).not.toMatch(/NaN|Infinity/);
+});
+
+it("separates the rate derivative from the coefficient and a discrete change", async () => {
+  const updated = {...model, coefficient_scale: "log_count", exposure_col: "duration",
+    average_derivatives: [{term: "d", target: "rate per unit of exposure", basis: "average_derivative",
+      estimate: 0.002554, std_error: 0.000175, ci_lower: 0.002212, ci_upper: 0.002896, p_value: 0.01}]};
+  vi.mocked(fetchRunDetail).mockResolvedValue(detail([updated]));
+  render(<ModelResultView projectRoot="/project" runId="owner-run" node={node}/>);
+  const title = await screen.findByText("Average derivatives · rate per unit of exposure");
+  expect(title.closest("details")).toHaveTextContent("0.002554");
+  expect(screen.getByText("Log rate · d")).toBeInTheDocument();
+});
+
+it("retains estimates and shows the reason when inference is withheld for the whole fit", async () => {
+  vi.mocked(fetchRunDetail).mockResolvedValue({model_results: [{
+    ...model, coefficients: {d: {estimate: 2}},
+    inference_suppressed: {check_id: "design", reason: "No residual information."},
+  }]} as unknown as RunDetail);
+  const {container} = render(<ModelResultView projectRoot="/project" runId="owner-run" node={node}/>);
+  expect(await screen.findByRole("heading", {name: "Coefficients"})).toBeVisible();
+  expect(container.querySelector(".ws-result__key")).toHaveTextContent("2");
+  expect(container.querySelector(".ws-interval__dot")).toBeNull();
+  expect(screen.getByText("Inference not shown: No residual information.")).toBeVisible();
+  expect(container).not.toHaveTextContent("Interval unavailable");
+});

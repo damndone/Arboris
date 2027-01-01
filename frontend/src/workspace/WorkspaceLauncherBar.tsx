@@ -8,14 +8,13 @@ import "./workspaceTopbar.css";
 
 export function WorkspaceLauncherBar({ onOpenSettings }: { onOpenSettings?: () => void }) {
   return (
-    <div className="ws-topbar__row" data-testid="workspace-launcher-bar">
+    <div className="ws-topbar__row ws-topbar__row--launcher" data-testid="workspace-launcher-bar">
       <div className="ws-topbar__start">
         <span className="ws-topbar__brand ws-topbar__brand--static">
           <BrandIcon />
-          <span>Arboris</span>
+          <span className="ws-topbar__wordmark">Arboris</span>
         </span>
       </div>
-      <span />
       <div className="ws-topbar__end">
         <ThemeToggle />
         {onOpenSettings ? (

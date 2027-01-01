@@ -25,6 +25,7 @@ import { PanelWindowControls, PanelWindowDragHandle } from "./PanelWindowControl
 import { REPORT_REVIEW_TAB_ID } from "./state/tabsSchema";
 import { ReportReviewPanel } from "../report/ReportReviewPanel";
 import { AgentNavigationContext, applyAgentNavigationRef } from "./agent/agentNavigation";
+import type { OpenSettings } from "../settings/settingsSection";
 
 
 function resolvePendingFocusKey(
@@ -73,7 +74,7 @@ export function WorkbenchShell({
   pendingFocusTarget?: PendingFocusTarget | null;
   onPendingFocusConsumed?: () => void;
   onPendingFocusRetry?: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: OpenSettings;
 }) {
   const { model, selectedKey, select } = useLineage();
   const { state, dispatch } = useWorkbench();

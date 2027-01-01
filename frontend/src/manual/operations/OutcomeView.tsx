@@ -4,6 +4,8 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { artifactUrl, htmlPolicy, readArtifact, type Operation, type Outcome } from "../manualApi";
+import { CALCULATION_LABEL, CalculationNote, explained } from "../../workspace/result/CalculationNote";
+import { CrossRunTable } from "../../workspace/result/CrossRunTable";
 import { ResultValue } from "./ResultValue";
 
 const STATUS: Record<string, string> = {
@@ -54,6 +56,8 @@ export function OutcomeView({
   busy,
   onConfirm,
   onOpenRun,
+  onRetry,
+  onUseMethod,
 }: {
   projectRoot: string;
   outcome: Outcome;
@@ -61,6 +65,8 @@ export function OutcomeView({
   busy: boolean;
   onConfirm: () => void;
   onOpenRun: (runId: string, nodeId: string) => void;
+  onRetry?: () => void;
+  onUseMethod?: (stepId: string, operationId: string) => void;
 }) {
   const [shown, setShown] = useState<Shown | null>(null);
   const request = useRef(0);
@@ -73,7 +79,7 @@ export function OutcomeView({
     title?.parentElement?.scrollIntoView?.({ block: "nearest" });
   }, [outcome]);
   const name = (id: string) => operations.find((op) => op.id === id)?.name ?? id.replace(/[._]/g, " ");
-  const error = errorText(outcome.error);
+  const error = outcome.steps.some((step) => step.error) ? null : errorText(outcome.error);
   const show = async (run: string, id: string, report: boolean) => {
     const key = `${run}:${id}`;
     const current = ++request.current;
@@ -95,6 +101,8 @@ export function OutcomeView({
     }
   };
 
+  const fitRuns = Array.from(new Set(outcome.steps.flatMap(step => step.status === "completed"
+    ? step.node_refs.filter(node => node.model).map(node => node.run_id) : [])));
   const research = outcome.research;
   const risks = research ? outcome.risks.filter((risk) => !research.assumptions.includes(risk)) : outcome.risks;
   const evidence = new Set(research?.results?.flatMap((result) => result.refs));
@@ -102,7 +110,7 @@ export function OutcomeView({
     const models = step.node_refs.filter((node) => node.model);
     const nodes = step.node_refs.map(({ run_id, node_id, model }) => (
       <button key={`${run_id}:${node_id}`} type="button" className="op-link" title={run_id} onClick={() => onOpenRun(run_id, node_id)}>
-        {research && model && models.length === 1 ? "Open model" : research && step.node_refs.length > 1 ? `Open ${node_id}` : "Open result"}
+        {model ? (models.length === 1 ? "Open model" : "Open model · " + run_id.split("_").pop()) : (research || models.length > 0) && step.node_refs.length > 1 ? `Open ${node_id}` : "Open result"}
       </button>
     ));
     const files = step.artifact_refs.map(({ run_id, artifact_id, report_format }) => {
@@ -111,14 +119,14 @@ export function OutcomeView({
       const report = report_format === "html";
       return <span key={key}>
         {!isLedger && (!report_format || report) && <button type="button" className="op-link" aria-expanded={shown?.key === key} onClick={() => void show(run_id, artifact_id, report)}>
-          {report ? "View report" : research && step.artifact_refs.length > 1 ? `View ${artifact_id}` : "View saved result"}
+          {report ? "View report" : (research || models.length > 0) && step.artifact_refs.length > 1 ? `View ${artifact_id}` : "View saved result"}
         </button>}
         <a className="op-link" href={artifactUrl(projectRoot, run_id, artifact_id)} target="_blank" rel="noreferrer">
           {report_format ? `Download ${downloadLabel[report_format]}` : isLedger ? "Download full ledger CSV" : "Download"}
         </a>
       </span>;
     });
-    if (!research) return <span className="op-outcome__actions">{nodes}{files}</span>;
+    if (!research && !models.length) return <span className="op-outcome__actions">{nodes}{files}</span>;
     const primary = nodes.filter((_, i) => nodes.length === 1 || step.node_refs[i].model);
     const more = nodes.filter((_, i) => nodes.length > 1 && !step.node_refs[i].model);
     const hasReport = step.artifact_refs.some((file) => file.report_format);
@@ -142,7 +150,9 @@ export function OutcomeView({
 
   return (
     <section className="op-outcome" aria-label="Analysis preview and results" data-status={outcome.status}>
-      <h3 ref={heading} tabIndex={-1} className="op-outcome__status">{statusLabel(outcome.status)}</h3>
+      <h3 ref={heading} tabIndex={-1} className="op-outcome__status">
+        {outcome.calculation ? CALCULATION_LABEL[outcome.calculation.state] : statusLabel(outcome.status)}
+      </h3>
       {outcome.expected_effect.length > 0 && (
         <ul className="op-outcome__effects">{outcome.expected_effect.map((line, i) => <li key={i}>{line}</li>)}</ul>
       )}
@@ -155,16 +165,26 @@ export function OutcomeView({
       ) : outcome.next_actions?.includes("resume_in_workbench") && (
         <button type="button" className="op-primary" disabled={busy} onClick={onConfirm}>Resume analysis</button>
       )}
+      {onRetry && outcome.steps.some((step) => step.calculation?.state === "failed") && (
+        <button type="button" className="op-secondary" disabled={busy} onClick={onRetry}>Try again</button>
+      )}
+      {fitRuns.length > 1 && <CrossRunTable key={outcome.request_id} projectRoot={projectRoot} runIds={fitRuns} compareFirstPair />}
       {outcome.steps.length > 0 && (
         <ol className="op-outcome__steps">
           {outcome.steps.map((step) => (
             <li key={step.step_id} data-status={step.status}>
               <div className="op-outcome__step">
                 <span className="op-outcome__name">{step.display_name ?? name(step.operation_id)}</span>
-                <span className="op-chip" data-status={step.status}>{statusLabel(step.status)}</span>
+                <span className="op-chip" data-status={step.calculation?.state ?? step.status}>
+                  {step.calculation && step.calculation.state !== "pending" ? CALCULATION_LABEL[step.calculation.state] : statusLabel(step.status)}
+                </span>
                 {actions(step)}
               </div>
-              {step.error && <p role="alert">{step.error}</p>}
+              {step.error && !explained(step.calculation) ? <p role="alert">{step.error}</p> : (
+                <CalculationNote calculation={step.calculation}
+                  offered={(id) => !busy && operations.some((op) => op.id === id && op.execution.kind === "workflow")}
+                  onUse={onUseMethod && ((id) => onUseMethod(step.step_id, id))} />
+              )}
               {step.artifact_refs.map((artifact) => {
                 const key = `${artifact.run_id}:${artifact.artifact_id}`;
                 if (shown?.key !== key) return null;

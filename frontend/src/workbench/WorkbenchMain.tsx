@@ -12,6 +12,7 @@ import { GraphView } from "./views/GraphView";
 import { WorkbenchHomeView } from "./views/WorkbenchHomeView";
 import { DataView, LazyView, ComparePlansView, PipelineView, ReportView, TableView } from "./lazyViews";
 import { useForest } from "./ForestContext";
+import type { OpenSettings } from "../settings/settingsSection";
 
 export function WorkbenchMain({
   projectRoot,
@@ -20,7 +21,7 @@ export function WorkbenchMain({
   reportFocusRequest = 0,
 }: {
   projectRoot: string;
-  onOpenSettings?: () => void;
+  onOpenSettings?: OpenSettings;
   onOpenProject?: (root: string) => void;
   reportFocusRequest?: number;
 }) {
@@ -61,7 +62,7 @@ export function WorkbenchMain({
           <ComparePlansView
             projectRoot={projectRoot}
             activeRunId={notebookActiveRunId}
-            onOpenMemorySettings={onOpenSettings}
+            onOpenMemorySettings={onOpenSettings ? () => onOpenSettings("memory") : undefined}
           />
         )}
       </LazyView>

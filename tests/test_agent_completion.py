@@ -269,7 +269,7 @@ def test_no_contract_does_not_silently_certify_a_completion_claim(tmp_path):
     agent.completion_check = lambda: api().evaluate(tmp_path, None, None)
     answer = asyncio.run(agent.prompt('Perform the full analysis'))
     from tests.agent_reply_view import unverified
-    assert answer == 'Analysis complete.' and 'dataset source' in unverified(repo, 's')
+    assert answer == 'Analysis complete.' and unverified(repo, 's') == 'No analysis plan is saved, so completeness was not checked.'
 
 
 def capability_result(project, name='evidence', *, inputs=('data',), error=None, run='q'):
@@ -567,7 +567,7 @@ def test_tool_call_narration_cannot_claim_a_missing_model_complete(tmp_path):
     agent.completion_check = lambda: api().evaluate(tmp_path, None, None)
     answer = asyncio.run(agent.prompt('Perform the analysis'))
     from tests.agent_reply_view import unverified
-    assert 'dataset source' in unverified(repo, 's') and answer == 'Analysis complete.'
+    assert unverified(repo, 's') == 'No analysis plan is saved, so completeness was not checked.' and answer == 'Analysis complete.'
     assert len(adapter.requests) == 2
 
 

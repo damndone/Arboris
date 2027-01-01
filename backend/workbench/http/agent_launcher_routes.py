@@ -12,6 +12,7 @@ from ..api_errors import WorkbenchAPIError
 from ..llm import client as llm_client
 from ..llm.client import LLMNotConfiguredError, LLMUpstreamError
 from ..llm.config import load_llm_config
+from ._deps import while_connected
 from .responses.agent import LauncherAgentReply
 from .typed_routes import TypedAPIRoute
 
@@ -19,7 +20,6 @@ router = APIRouter(route_class=TypedAPIRoute)
 
 MAX_LAUNCHER_MESSAGES = 40
 MAX_LAUNCHER_MESSAGE_CHARS = 8000
-DISCONNECT_POLL_S = 0.25
 
 
 class LauncherMessage(BaseModel):
@@ -47,10 +47,8 @@ async def launcher_turn(body: LauncherTurnRequest, request: Request) -> Launcher
             details={"scope": LAUNCHER_SCOPE},
         )
     history = [message.model_dump() for message in body.messages]
-    turn = asyncio.create_task(run_launcher_turn(history, config, chat=llm_client.async_chat_completion))
-    watcher = asyncio.create_task(_cancel_when_disconnected(request, turn))
     try:
-        reply = await turn
+        reply = await while_connected(request, run_launcher_turn(history, config, chat=llm_client.async_chat_completion))
     except asyncio.CancelledError as exc:
         raise WorkbenchAPIError(
             status_code=499, code="AGENT_TURN_STOPPED", message="The turn was stopped.",
@@ -63,21 +61,10 @@ async def launcher_turn(body: LauncherTurnRequest, request: Request) -> Launcher
     except LLMUpstreamError as exc:
         raise WorkbenchAPIError(
             status_code=502, code="LLM_UPSTREAM_ERROR", message=str(exc),
-            details={"scope": LAUNCHER_SCOPE, "upstream_status": exc.upstream_status},
+            details={"scope": LAUNCHER_SCOPE, **exc.model_error_details},
         ) from exc
     except LauncherTurnError as exc:
         raise WorkbenchAPIError(
             status_code=422, code="AGENT_LAUNCHER_NO_PROPOSAL", message=exc.message, details=exc.details,
         ) from exc
-    finally:
-        watcher.cancel()
-        turn.cancel()
     return reply.to_dict()
-
-
-async def _cancel_when_disconnected(request: Request, turn: asyncio.Task) -> None:
-    while not turn.done():
-        if await request.is_disconnected():
-            turn.cancel()
-            return
-        await asyncio.sleep(DISCONNECT_POLL_S)

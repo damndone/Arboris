@@ -63,11 +63,13 @@ def test_metadata_edits_say_what_changes() -> None:
 
 
 def test_the_closing_reply_uses_the_same_sentences() -> None:
-    text = proposal_summary(
-        _workflow({"step_id": "d", "operation_id": "data.dedupe", "spec": {"columns": ["id"], "keep": "first"}}), "zh"
-    )
+    proposal = _workflow({"step_id": "d", "operation_id": "data.dedupe", "spec": {"columns": ["id"], "keep": "first"}})
+    text = proposal_summary(proposal, "en")
     assert "1. Drop rows that repeat id, keeping the first one" in text
     assert "{" not in text
+    zh = proposal_summary(proposal, "zh")
+    assert "id" in zh and "去重" in zh and "第一" in zh
+    assert "Drop rows" not in zh and "{" not in zh
 
 
 def test_experimental_fast_engine_is_visible_before_confirming_a_model_step():
@@ -94,3 +96,37 @@ def test_show_filter_and_weight_in_exploration_approval():
             "options": {"frequency_weight": "visits"}}
     title = step_sentence("statistical.explore", spec)
     assert "week >= 3" in title and "week <= 7" in title and "visits" in title
+
+
+def test_data_steps_use_the_registered_sentences_in_both_languages():
+    from workbench.data_operation_registry import data_operation_declarations
+
+    for item in data_operation_declarations():
+        text = step_sentence(item.workflow_operation_id, item.example, LABELS, zh=True)
+        assert text == item.sentence(item.example, LABELS, zh=True)
+        assert text != item.sentence(item.example, LABELS)
+        assert "请核对" not in text and "{" not in text
+    step = {"filters": [{"column": "age", "op": "between", "value": [25, 55]},
+                        {"column": "region", "op": "not_in", "value": ["Keep rows", "West"]}],
+            "columns": ["wage"]}
+    text = step_sentence("data.subset", step, LABELS, zh=True)
+    assert all(value in text for value in ("age (年龄)", "25", "55", "region (地区)", "'Keep rows'", "'West'", "wage (小时工资)"))
+
+
+def test_chinese_rerun_preserves_metadata_and_parameter_values():
+    proposal = {"operation_id": "model.rerun", "target": {"node_ref": "source-node"},
+                "changes": {"labels": {"variable_labels": {"age": "Age label", "region": None}},
+                            "cluster": "region", "x": {"old": ["age"], "new": ["age", "time"]}}}
+    text = " ".join(proposal_lines(proposal, LABELS, language="zh"))
+    assert all(term in text for term in ("source-node", "Age label", "移除", "region (地区)", "cluster", "['age']", "['age', 'time']"))
+
+
+def test_filter_position_range_and_exclusions_are_visible_before_approval():
+    subset = {"filters": [{"column": "age", "op": "ge", "value": 21}], "row_range": [2, 8]}
+    for zh in (False, True):
+        text = step_sentence("data.subset", subset, zh=zh)
+        assert "age ≥ 21" in text and "[2, 8)" in text
+        leave_out = step_sentence("data.subset", {"exclude_row_indices": [6, 9]}, zh=zh)
+        assert ("排除" if zh else "Exclude") in leave_out and "6, 9" in leave_out
+        kept = step_sentence("data.subset", {"row_indices": list(range(11))}, zh=zh)
+        assert "…" in kept and "11" in kept

@@ -12,6 +12,7 @@ from ..inference_kernels import (
     recorded_inference_kernel,
 )
 from ...contracts.model.inference_kernel import kernel_from_fitted
+from ...econometrics.runner import describe_event_support
 from ...econometrics.normalize import _public_term
 from .estimation_survey import _apply_survey_design_variance, _survey_design_declared
 
@@ -96,7 +97,8 @@ def _validate_model_family_weights(
         raise ValueError(
             "MODEL_WEIGHT_UNSUPPORTED: "
             f"model family {model_type} does not declare support for "
-            f"{', '.join(unsupported)} weight(s); allowed: {allowed_text}"
+            f"{', '.join(kind + '_weight' for kind in unsupported)}. "
+            f"Remove these fields or choose a supporting family. Allowed weights: {allowed_text}"
         )
 
 
@@ -246,12 +248,14 @@ def _fit_iv_2sls(ctx, env):
     return "iv_2sls_1", primary, fitted   # MUST return fitted (diagnostics needs it)
 
 
-def _fit_did(ctx, env):
+def _treatment_panel(ctx):
     from ..did_spec import normalize_did_input
+
     id_cands = ctx.artifacts.get("_id_candidates") or []
     t_cands = ctx.artifacts.get("_time_candidates") or []
     norm = normalize_did_input(
         ctx.data.frame,
+        for_fit=True,
         mode=ctx.artifacts.get("_did_mode") or "cohort",
         entity=id_cands[0] if id_cands else None,
         time=t_cands[0] if t_cands else None,
@@ -262,6 +266,11 @@ def _fit_did(ctx, env):
         status=ctx.artifacts.get("_did_status_col"),
     )
     ctx.artifacts["_did_normalized"] = norm
+    return norm
+
+
+def _fit_did(ctx, env):
+    norm = _treatment_panel(ctx)
     covariance, cluster = _panel_covariance_request(ctx)
     ctx.artifacts["_panel_covariance"] = (covariance, cluster)
     # The derived binary indicator enters the fitted design as float64.
@@ -282,23 +291,11 @@ def _fit_did(ctx, env):
 
 
 def _fit_cs_did(ctx, env):
-    from ..did_spec import normalize_did_input
-    id_cands = ctx.artifacts.get("_id_candidates") or []
-    t_cands = ctx.artifacts.get("_time_candidates") or []
-    norm = normalize_did_input(
-        ctx.data.frame,
-        mode=ctx.artifacts.get("_did_mode") or "cohort",
-        entity=id_cands[0] if id_cands else None,
-        time=t_cands[0] if t_cands else None,
-        y=ctx.artifacts["_normalized_y"],
-        cohort=ctx.artifacts.get("_did_cohort_col"),
-        treat=ctx.artifacts.get("_did_treat_col"),
-        post=ctx.artifacts.get("_did_post_col"),
-        status=ctx.artifacts.get("_did_status_col"),
-    )
-    ctx.artifacts["_did_normalized"] = norm
+    norm = _treatment_panel(ctx)
+    version = ctx.artifacts["_result_versions"].method_version
     result = _orch().run_cs_did(
         norm,
+        method_version=version or 1, combined_metadata=ctx.artifacts.get("_combined_method_metadata", False),
         covariates=ctx.artifacts["_normalized_x"],
         control_group=ctx.artifacts.get("_cs_control_group") or "never",
         est_method=ctx.artifacts.get("_cs_est_method") or "dr",
@@ -310,9 +307,22 @@ def _fit_cs_did(ctx, env):
     )
     ctx.artifacts["_cs_did_result"] = result          # Task 12 (diagnostics) reads this
     simple = result["aggregations"]["simple"]
+    details = {}
+    if version:
+        details["method_version"] = version
+        tracks = result.get("honest_did", {})
+        restriction = tracks.get("rm", {})
+        reference = restriction.get("sensitivity_base_period", result["metadata"].get("sensitivity_base_period"))
+        if notice := restriction.get("notice"):
+            details["method_notice"] = notice
+        elif (reference == "universal" and result["metadata"].get("base_period") == "varying"
+              and any(track.get("status") == "ok" for track in tracks.values())):
+            details["method_notice"] = (
+                "Sensitivity uses one reference period, the period before treatment. "
+                "The main event study keeps the varying reference periods you selected.")
     primary = {
         "schema_version": 1, "model_id": "cs_did_1", "model_type": "cs_did", "nobs_basis": "units", "n_rows": int(len(norm.frame)),
-        "engine": "workbench", "nobs": int(result["metadata"]["n_units"]),
+        "engine": "workbench", "nobs": int(result["metadata"]["n_units"]), **details,
         "r_squared": None,
         "coefficients": {"ATT": {
             "estimate": simple["overall"], "std_error": simple["overall_se"],
@@ -323,6 +333,7 @@ def _fit_cs_did(ctx, env):
     record_single_estimate_kernel(
         ctx, model_id="cs_did_1", model_type="cs_did", name="ATT",
         estimate=simple["overall"], std_error=simple["overall_se"], nobs=primary["nobs"],
+        reason=result["metadata"].get("inference_notice"),
     )
     return "cs_did_1", primary, None     # no fitted object; diagnostics reads _cs_did_result
 
@@ -343,30 +354,41 @@ def _aggregate_interval(simple):
 
 
 def _fit_sa_did(ctx, env):
-    from ..did_spec import normalize_did_input
-    id_cands = ctx.artifacts.get("_id_candidates") or []
-    t_cands = ctx.artifacts.get("_time_candidates") or []
-    norm = normalize_did_input(
-        ctx.data.frame,
-        mode=ctx.artifacts.get("_did_mode") or "cohort",
-        entity=id_cands[0] if id_cands else None,
-        time=t_cands[0] if t_cands else None,
-        y=ctx.artifacts["_normalized_y"],
-        cohort=ctx.artifacts.get("_did_cohort_col"),
-        treat=ctx.artifacts.get("_did_treat_col"),
-        post=ctx.artifacts.get("_did_post_col"),
-        status=ctx.artifacts.get("_did_status_col"),
-    )
-    ctx.artifacts["_did_normalized"] = norm
+    from ..sa_attgt import omission_warnings
+    from ...services.effect_evidence import saved_event_support
+    norm = _treatment_panel(ctx)
+    method = ctx.artifacts["_result_versions"].method_version or 1
+    sensitivity = ctx.artifacts.get("_honest_did", False)
+    saved = saved_event_support(env.run_root, ctx.requested_model_type) if method == 2 and sensitivity else None
     result = _orch().run_sa_did(
         norm,
+        method_version=method, saved_support=saved,
         cluster_var=ctx.artifacts.get("_cs_cluster_var") or None,   # reuse the CS cluster channel
-        honest_did=ctx.artifacts.get("_honest_did", False),
+        honest_did=sensitivity,
         progress=lambda message: env.progress("honest_did", message),
     )
+    if method == 2 and sensitivity and (saved is None or saved.periods != tuple(result["aggregations"]["dynamic"]["event_time"])):
+        describe_event_support(result, norm, version=2)
+    from ...contracts.model.family import MODEL_FAMILY_CONTRACTS
+
+    contract = MODEL_FAMILY_CONTRACTS["sa_did"]
+    details = {}
+    if version := result["metadata"].get("method_version"):
+        details["always_treated_excluded"] = result["diagnostics"]["always_treated_excluded"]
+        details["method_version"] = version
+        controls = ctx.artifacts["_normalized_x"]
+        if controls and not contract.uses_controls:
+            notice = "Controls not used by this estimator: " + ", ".join(controls)
+            details["method_notice"] = notice
+            result["warnings"].append(notice)
+        if omitted := omission_warnings(result["diagnostics"].get("omitted_cells", ())):
+            controls_note = f"{details['method_notice']}." if "method_notice" in details else None
+            details["method_notice"] = " ".join(filter(None, (
+                controls_note, *omitted, "The ATT averages only the identified effects.")))
     ctx.artifacts["_sa_did_result"] = result
     simple = result["aggregations"]["simple"]
-    primary = {"schema_version": 1, "model_id": "sa_did_1", "model_type": "sa_did", "nobs_basis": "units", "n_rows": int(len(norm.frame)),
+    primary = {"schema_version": 1, "model_id": "sa_did_1", "model_type": "sa_did", "nobs_basis": "units",
+        "n_rows": result.get("diagnostics", {}).get("design_rows", len(norm.frame)), **details,
         "engine": "workbench", "nobs": int(result["metadata"]["n_units"]), "r_squared": None,
         "coefficients": {"ATT": {"estimate": simple["overall"], "std_error": simple["overall_se"],
             "p_value": None, **_aggregate_interval(simple),
@@ -375,6 +397,7 @@ def _fit_sa_did(ctx, env):
     record_single_estimate_kernel(
         ctx, model_id="sa_did_1", model_type="sa_did", name="ATT",
         estimate=simple["overall"], std_error=simple["overall_se"], nobs=primary["nobs"],
+        reason=result["metadata"].get("inference_notice"),
     )
     return "sa_did_1", primary, None
 
@@ -389,6 +412,7 @@ def _fit_dcdh(ctx, env):
         time=t_cands[0] if t_cands else None,
         y=ctx.artifacts["_normalized_y"],
         treatment=ctx.artifacts.get("_dcdh_treatment_col"),
+        method_version=ctx.artifacts["_result_versions"].method_version or 1,
     )
     ctx.artifacts["_dcdh_normalized"] = norm
     result = _orch().run_dcdh(
@@ -402,6 +426,10 @@ def _fit_dcdh(ctx, env):
         "coefficients": {"ATT": {"estimate": oa["estimate"], "std_error": oa["se"],
             "p_value": None, "source_id": "model_results.dcdh_1.coefficients.ATT"}},
         "warnings": result["warnings"]}
+    if version := result["metadata"].get("method_version"):
+        primary["method_version"] = version
+        if result["warnings"]:
+            primary["method_notice"] = " ".join(result["warnings"])
     record_single_estimate_kernel(
         ctx, model_id="dcdh_1", model_type="dcdh", name="ATT",
         estimate=oa["estimate"], std_error=oa["se"], nobs=primary["nobs"],
@@ -423,6 +451,10 @@ def _ols_robust_se_decision(ctx):
         return dpf.ols_default_robust_se(variant="clustered", explicit=True)
     if covariance == "hac":
         return dpf.ols_default_robust_se(variant="HAC", explicit=True)
+    if covariance == "hc3":
+        return dpf.ols_default_robust_se(variant="HC3")
+    if covariance == "robust":
+        return dpf.ols_default_robust_se(variant="HC1", explicit=True)
     return dpf.ols_default_robust_se(variant="HC1")
 
 
@@ -482,7 +514,7 @@ def _ols_weight_spec(ctx):
     return None
 
 
-def _fit_ols(ctx, env):
+def _fit_ols(ctx, env, *, native_fit=None):
     model_id = _model_id(ctx, "ols_1")
     robust, cluster_col = _ols_covariance_plan(ctx)
     requested_covariance = (ctx.artifacts.get("_covariance") or "").strip() or "robust"
@@ -522,7 +554,12 @@ def _fit_ols(ctx, env):
         ),
         hac_time_order=hac_time_order,
         hac_lags=options.get("hac_lags") if requested_covariance == "hac" else None,
+        **({"native_fit": native_fit} if native_fit else {}),
     ))
+    if native_fit:
+        from ...contracts.model.result_versions import verify_native_ols
+
+        verify_native_ols(primary, recorded_inference_kernel(ctx, model_id))
     _apply_survey_design_variance(ctx, "ols", primary)
     if primary.get("nobs_subpopulation") is not None:
         # The fitted object describes every row, not the subpopulation; residual

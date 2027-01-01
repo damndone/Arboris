@@ -13,7 +13,7 @@ from typing import Any, Mapping, Sequence
 from .. import AGENT_ENABLED
 from ..native_build import NativeBuildError, default_output, verify_build
 from ..native_research import NATIVE_RESEARCH_OPERATIONS
-from .operation_presentation import describe_impact, present
+from .operation_presentation import describe_impact, named_alternatives, present
 from .workflow_capability_registry import validation_only_reason
 
 
@@ -80,27 +80,29 @@ def _selected_target(project_root: str | None, target: Mapping[str, Any]):
     """Validate the same target as execution without materializing uploads."""
     if not project_root:
         return {"status": "needs_target", "reason_code": "PROJECT_REQUIRED",
-                "message": "Select a project for this target."}, None
+                "message": "Select a project for this target."}, None, None
     from .manual_operations import _resolve_target
     from ..postestimation.comparison_data import SavedModelReview
     from ..research_specifications import model_id_from_ref
 
     try:
         root = Path(project_root).expanduser().resolve()
-        review = None
+        review = columns = None
         if target["kind"] == "model_node":
             from ..data_operations.casts import verified_model_input
+            from ..data_operations.frames import read_column_names
             from .research_history import registered_model_source
 
             source = registered_model_source(root, target["run_id"], target["node_id"])
             verified_model_input(source.path, source.sha256)
+            columns = read_column_names(source.path)
             review = SavedModelReview(root / "runs" / source.run_id, model_id_from_ref(target["node_id"]))
         else:
             _resolve_target(root, target)
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
-        return {"status": "unavailable", "reason_code": "TARGET_INVALID", "message": str(exc)}, None
+        return {"status": "unavailable", "reason_code": "TARGET_INVALID", "message": str(exc)}, None, None
     return {"status": "needs_parameters", "reason_code": "SPEC_VALIDATION_REQUIRED",
-            "message": "Target ownership is verified. Preview validates the request. Some data and engine checks occur during execution."}, review
+            "message": "Target ownership is verified. Preview validates the request. Some data and engine checks occur during execution."}, review, columns
 
 
 def _model_availability(operation_id: str, contract: Any, state: dict, review: Any) -> dict:
@@ -190,6 +192,75 @@ def operation_guide(operation_id=None, *, schema=False, describe_route=None):
     return [entry for entry, _, _ in _descriptions(OperationRegistry(), routes, only=operation_id, schema=schema)]
 
 
+def _model_form(properties, family):
+    """Transmit only the changes to shared field definitions for this estimator."""
+    from ..contracts.model.genesis_schema import project_model_fields
+
+    fields = {key: dict(value) for key, value in properties.items()}
+    schema = {"properties": fields}
+    required = set()
+    project_model_fields(schema, family, required)
+    fields.pop("outcome")
+    predictors = fields.pop("predictors")
+    if family.column_variants:
+        selector, variants = family.column_variants
+        fields[selector]["enum"] = [name for name, _ in variants]
+    if family.allows_covariance:
+        fields["covariance"].update(title="Standard errors", **{
+            "x-placeholder": f"Default ({family.new_analysis_covariance or family.default_covariance})",
+            "description": "Applies to all models unless overridden in a model.",
+        })
+    engine = fields.get("estimation_engine")
+    if engine:
+        engine.update(title="Estimation engine", **{"x-placeholder": "Default engine", "description": ""})
+    if family.opt_in_v2_covariances:
+        engine.update({"x-enum-labels": {"v2": "Rust v2 (experimental)"},
+                       "description": "Rust v2 requires numeric predictors and robust HC1 errors. No weights or groups."})
+        fields["covariance"]["x-enum-labels"] = {"robust": "Robust (HC1)", "hc3": "Robust (HC3)"}
+        schema["x-v2-covariances"] = family.opt_in_v2_covariances
+    if "fast" in family.genesis_engines:
+        engine.update({"x-enum-labels": {"fast": "Fast (experimental)"},
+                       "description": "Uncovered inputs use the reference engine. Last digits may differ."})
+    schema["required"] = sorted(required - {"outcome", "predictors"})
+    schema["x-min-predictors"] = predictors["minItems"]
+    schema["properties"] = {key: {k: v for k, v in field.items() if properties[key].get(k) != v}
+                            for key, field in fields.items()}
+    return schema
+
+
+def _describe_model_form(properties):
+    """Present the shared workflow inputs without changing execution or replay contracts."""
+    from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
+    from ..contracts.model.genesis_schema import workflow_executable_families
+    from ..engine.capabilities import model_label
+
+    families = workflow_executable_families()
+    labels = {key: model_label(key) for key in families}
+    column = {"type": "string", "minLength": 1, "x-column": True}
+    columns = {"type": "array", "items": column, "uniqueItems": True}
+    for key, title in (("iv_endog", "Endogenous variables"), ("iv_instruments", "Excluded instruments"),
+                       ("entity_col", "Entity"), ("time_col", "Period"), ("did_mode", "Treatment definition")):
+        properties[key]["title"] = title
+    forms = {key: _model_form(properties, MODEL_FAMILY_CONTRACTS[key]) for key in families}
+    properties["model_family"].update({
+        "x-model-forms": forms,
+        "enum": families, "x-enum-labels": labels, "title": "Model type",
+        "description": "Choose an estimator. Preview checks its requirements before you run it.",
+    })
+    properties["branches"].update({
+        "title": "Models", "minItems": 1, "default": [{"branch_id": "fit", "predictors": []}],
+        "description": "Add another model to compare specifications using the same estimator.",
+        "items": {"title": "Model", "type": "object", "additionalProperties": False, "required": ["branch_id", "outcome", "predictors"], "properties": {
+            "branch_id": {"type": "string", "minLength": 1, "title": "Model name"},
+            "outcome": {**column, "title": "Outcome (Y)"},
+            "predictors": {**columns, "title": "Predictors (X)", "description":
+                           "Numeric terms enter linearly. Add categorical terms separately for indicator coding."},
+            "categorical": {**columns, "title": "Categorical terms"},
+            "polynomials": properties["polynomials"], "covariance": properties["covariance"],
+        }},
+    })
+
+
 def operation_catalog(
     *, project_root: str | None = None, source_run_id: str | None = None,
     source_node_id: str | None = None, source_artifact_id: str | None = None,
@@ -206,14 +277,16 @@ def operation_catalog(
         for operation_id in set((*item.proposed_by, *item.composable_as)):
             capabilities.setdefault(operation_id, []).append(item.capability_id)
     target_state = _target_availability(project_root, source_run_id, source_node_id, source_artifact_id)
-    review = None
+    review = columns = None
     if target is not None:
-        target_state, review = _selected_target(project_root, target)
+        target_state, review, columns = _selected_target(project_root, target)
     dedicated = _route_index((item["id"], item) for item in dedicated_operations)
     entries = {}
     native_availability: dict[str, dict[str, str]] = {}
     for entry, definition, contract in _descriptions(registry, dedicated):
         operation_id = entry["id"]
+        if operation_id == "model.genesis":
+            _describe_model_form(entry["spec_schema"]["properties"])
         entry["field_hints"] = _field_hints(entry["spec_schema"])
         if definition is None:
             binding = dedicated[operation_id]
@@ -267,7 +340,8 @@ def operation_catalog(
 
             entries[operation_id]["saved_models"] = saved_forest_choices(project_root) if project_root else []
     operations = [entries[key] for key in sorted(entries)]
-    return {"catalog_version": "workbench.operations/v1", "total": len(operations), "operations": operations}
+    return {"catalog_version": "workbench.operations/v1", "total": len(operations), "operations": operations,
+            **({} if columns is None else {"model_columns": columns})}
 
 
 def operation_permission(operation_id, changes, *, risk_level=None, within_budget=True, scope=None):
@@ -491,9 +565,7 @@ def check_workflow_inputs(steps, frame, checks, *, project_root=None, target=Non
                 if kind == "test_validator":
                     if refusal := assess_test_inputs(frame, request):
                         alternatives = refusal.get("alternatives", [])
-                        problem = refusal["reason"]
-                        if alternatives:
-                            problem += " Alternatives: " + ", ".join(alternatives) + "."
+                        problem = refusal["reason"] + named_alternatives(alternatives)
                         checks.append(_check("L1", "deferred", "METHOD_NOT_APPLICABLE", problem,
                                              incompatible_columns=refusal.get("incompatible_columns", []),
                                              alternatives=alternatives, **details))

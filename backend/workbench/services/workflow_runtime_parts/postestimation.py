@@ -18,6 +18,7 @@ from ...native_research import NATIVE_RESEARCH_OPERATIONS, native_result_caption
 from ...checks.ar_cancellation import check_cancellation
 from ...data_operations.frames import write_frame_artifact
 from ..workflow import WorkflowDraft, WorkflowExecutionError, WorkflowStepResult
+from ..calculation_outcome import recorded_calculation
 from ...contracts.workflow.registry import WORKFLOW_STEP_SPEC_CONTRACTS
 from ...contracts.model.ols import OLS_MODEL_ID
 from .artifacts import (
@@ -292,6 +293,7 @@ def _persist_workflow_capability_result(
             row_counts=row_counts,
             result_fingerprint=str(step.fingerprint),
             payload={"result": result_payload, "record": envelope},
+            calculation=recorded_calculation(result_payload),
         )
 
     output_frame = execution.output_frame

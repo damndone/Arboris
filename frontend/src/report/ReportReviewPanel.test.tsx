@@ -20,9 +20,7 @@ function emptyWorkspace() {
     reportExportAllowed: false,
     reportFigures: [],
     currentFactsById: new Map(),
-    currentContextLines: [],
-    currentContextDetails: [],
-    currentContextUsedTokens: 1,
+    currentContextParts: [],
     generating: false,
     onEditorTextChange: vi.fn(),
     onRevisionInstructionChange: vi.fn(),
@@ -117,7 +115,7 @@ describe("ReportReviewPanel", () => {
     expect(screen.getByRole("button", { name: "Pin report review" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Collapse report review" })).toBeNull();
     expect(screen.getByTestId("report-review-provenance-summary")).toHaveTextContent(
-      "Evidence inventory: 1 facts",
+      "1 of 1 facts",
     );
   });
 

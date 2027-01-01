@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .result_versions import ResultVersions, VERSIONS_KEY
+from .result_versions import ResultVersions, VERSIONS_KEY, method_facts
 
 #: The shared core.  One definition; the contracts import it rather than
 #: restating it, so a change here reaches all of them at once.
@@ -139,6 +139,7 @@ def project_result_evidence(
     }
     if VERSIONS_KEY in payload:
         projected.update(ResultVersions.for_result(payload[VERSIONS_KEY], payload).as_dict())
+    projected.update(method_facts(payload))
     if contract is not None:
         projected["result_shape"] = getattr(contract, "result_shape", None)
         projected["family"] = getattr(contract, "family", None)

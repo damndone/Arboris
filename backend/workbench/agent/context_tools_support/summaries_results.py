@@ -7,7 +7,9 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 from ...artifacts import read_json
+from ...econometrics.criteria import criteria_comparison, criteria_summary
 from ...checks.fit_checks import OUTCOME_TYPE_SERVED
+from ...contracts.model.presentation import average_derivative, comparison_probability, coefficient_cell, parameter_key, parameter_label, parameter_roles, reported_label, sample_metadata, tail_fields
 from ..bounds import _bounded_label, _bounded_numeric_fields, _public_stat_number, head
 from ..family_evidence import bounded_model_family_evidence as _bounded_model_family_evidence
 from .summaries_facts import (
@@ -124,16 +126,16 @@ def _bounded_statistics_evidence(
                     bounded[key] = number
             else:
                 bounded[key] = _bounded_public_result_value(row[key], budget=budget)
+        for field in ("p_value", "p_value_corrected", "p_value_holm_across_groups", "p_value_bh_across_groups"):
+            bounded.update(tail_fields(row, field))
         comparisons = row.get("comparisons")
         if isinstance(comparisons, list):
             shown, unlisted = head((comparison for comparison in comparisons if isinstance(comparison, dict)), 8)
             bounded["comparisons"] = [
                 _bounded_public_result_value(
-                    {
-                        key: comparison[key]
-                        for key in ("group1", "group2", "mean_difference", "ci_low", "ci_high", "p_value", "correction")
-                        if key in comparison
-                    },
+                    {key: comparison[key] for key in (
+                        "group1", "group2", "mean_difference", "ci_low", "ci_high", "p_value", "correction", "warnings"
+                    ) if key in comparison} | tail_fields(comparison),
                     budget=budget,
                 )
                 for comparison in shown
@@ -172,7 +174,7 @@ def _bounded_regression_table(
 
     cutoffs = (("***", 0.01), ("**", 0.05), ("*", 0.1))
     models: list[dict[str, Any]] = []
-    rows_by_term: dict[str, dict[str, Any]] = {}
+    rows_by_term: dict[tuple[str, str], dict[str, Any]] = {}
     budget = _PublicResultBudget()
 
     for result in model_results[: max(0, model_limit)]:
@@ -181,13 +183,15 @@ def _bounded_regression_table(
             continue
         models.append({
             "id": model_id,
-            "label": result.get("model_label") or result.get("model_type") or model_id,
+            "label": reported_label(result) or result.get("model_label") or result.get("model_type") or model_id,
             "model_type": result.get("model_type"),
             "nobs": result.get("nobs"),
+            **sample_metadata(result),
         })
         coefficients = result.get("coefficients")
         if not isinstance(coefficients, dict):
             continue
+        roles = parameter_roles(result, comparison=min(len(model_results), model_limit) > 1)
         terms, unlisted = head(coefficients.items(), max(0, term_limit))
         if unlisted:
             models[-1]["terms_omitted"] = unlisted
@@ -195,9 +199,10 @@ def _bounded_regression_table(
             if not isinstance(raw_cell, dict):
                 continue
             term_key = str(term)
+            role = roles.get(term, "")
             row = rows_by_term.setdefault(
-                term_key,
-                {"term": term_key, "label": term_key, "models": {}},
+                parameter_key(term_key, role, result),
+                {"term": term_key, "label": parameter_label(term_key, role, result), "models": {}},
             )
             cell = {
                 key: _bounded_public_result_value(raw_cell[key], budget=budget)
@@ -211,7 +216,20 @@ def _bounded_regression_table(
                 )
                 if key in raw_cell
             }
-            p_value = raw_cell.get("p_value")
+            if role:
+                cell["parameter_role"] = role
+            if result.get("coefficient_scale") in ("log_odds", "log_count", "probit_index"):
+                cell["coefficient_scale"] = result["coefficient_scale"]
+                values = coefficient_cell(result, term, raw_cell)
+                if values.get("ratio_unit") == 1:
+                    cell.update(_bounded_numeric_fields(values, fields=(
+                        "ratio_unit", "irr", "irr_ci_lower", "irr_ci_upper",
+                        "odds_ratio", "odds_ratio_ci_lower", "odds_ratio_ci_upper",
+                    )))
+            for key, value in tail_fields(raw_cell).items():
+                if key not in cell:
+                    cell[key] = _bounded_public_result_value(value, budget=budget)
+            p_value = comparison_probability(raw_cell)
             try:
                 parsed_p = float(p_value)
             except (TypeError, ValueError):
@@ -235,6 +253,7 @@ def _bounded_regression_table(
     ]
     return {
         "payload_schema": "workbench.regression-table",
+        **criteria_comparison(model_results),
         "schema_version": 1,
         "models": models,
         "rows": rows,
@@ -327,6 +346,7 @@ def _bounded_result_summary(
         "trust_label": preview.get("trust_label"),
         "model_identity": model_identity,
         "metrics": metrics,
+        **criteria_summary(quality),
         "primary_metric_keys": primary_metric_keys,
         "coefficient_rows": coefficient_rows[:8],
         "coefficient_row_count": len(coefficient_rows),
@@ -401,11 +421,16 @@ def _bounded_coefficient_row(row: dict[str, Any]) -> dict[str, Any]:
         "estimate",
         "std_error",
         "p_value",
+        "log_p_value",
         "ci_lower",
         "ci_upper",
         "significance_label",
     )
-    return {key: row[key] for key in allowed if key in row}
+    cell = {key: row[key] for key in allowed if key in row}
+    for key in ("parameter_role", "coefficient_scale", "p_value_display"):
+        if isinstance(row.get(key), str):
+            cell[key] = str(row[key])[:48]
+    return cell
 
 
 def _bounded_survey_design(model_results: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -430,7 +455,7 @@ def _bounded_survey_design(model_results: list[dict[str, Any]]) -> dict[str, Any
             string_fields=(
                 "df_convention", "variance_method", "strata_column", "psu_column",
                 "weight_column", "replicate_type", "lonely_psu_policy",
-                "subpopulation",
+                "subpopulation", "link", "information",
             ),
         )
         fpc = design.get("fpc")
@@ -470,11 +495,12 @@ def _bounded_average_marginal_effects(
         for row in shown:
             if not isinstance(row, dict):
                 continue
+            derivative = average_derivative(result, row)
             rows.append(
                 _bounded_numeric_fields(
-                    row,
+                    derivative or row,
                     fields=("estimate", "std_error", "p_value", "ci_lower", "ci_upper"),
-                    string_fields=("term", "variable"),
+                    string_fields=("term", "basis", "target") if derivative else ("term", "variable"),
                 )
             )
         return rows, unlisted

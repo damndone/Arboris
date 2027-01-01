@@ -32,6 +32,8 @@ from typing import Any
 
 import pandas as pd
 
+from .cleaning import as_outcome, as_predictor
+from .column_types import LOSSY, version_in_force
 from .data_v2 import (
     all_finite, borrow_design_columns, bounded_distinct_count, complete_case_count, complete_case_mask,
     group_variation, numeric_group_sizes,
@@ -430,6 +432,9 @@ def coerce_model_columns(frame, outcome, predictors):
             continue
         column = frame[name]
         if pd.api.types.is_numeric_dtype(column):
+            continue
+        if version_in_force() != LOSSY:
+            frame[name] = as_predictor(column) if index else as_outcome(column)
             continue
         numeric = pd.to_numeric(column, errors="coerce")
         if not index and numeric.isna().all():

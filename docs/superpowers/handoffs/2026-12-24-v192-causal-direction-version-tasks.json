@@ -1,0 +1,87 @@
+{
+ "handoff_id": "2026-12-24-v192-causal-direction-version",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "d1a4f47b222f2986a255263ef04ea4a2d7dab32e",
+ "readme": "docs/superpowers/evaluations/2026-12-24-v192-causal-direction-version.md",
+ "owner": "Claude Code, main line. The Rust line owns native/causal_graph and statistical_test_causal_direction.py. No push, pull request, tag, release or dependency installation.",
+ "rules": [
+  "Approved by the user on 2026-12-24: take d0a5eb810 and 4cc913776, use method version 2 for new analyses, check every display and run the full suite.",
+  "Method version 1 output stays byte-identical. Saved results are read as saved and never recomputed.",
+  "An undetermined order is never shown as a direction, as no direct edge or as a failure."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "scripts/lint_baselines/*",
+  "frontend/src/generated/*",
+  "docs/manual/*"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-24-v192-causal-direction-version.md",
+  "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md"
+ ],
+ "tasks": [
+  {
+   "id": "L01",
+   "priority": "P0",
+   "title": "Take method version 2 of the causal direction test and use it for new analyses",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "native/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/evaluations/2026-12-24-v192-causal-direction-version.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "New causal direction tests record method version 2. When the data separate no order, Tables, reports, exports and the Agent say so.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_native_lingam_resampling.py tests/test_statistical_causal_direction.py tests/test_causal_direction_method_version.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "L01": {
+   "status": "done",
+   "commits": [
+    "82076c1d8cd8049905b8b5be85bfff71541edf0c",
+    "4efdf93fc05cf55a93fac3139907bb39f854be70",
+    "331758b0a1b66a1e3a05c0a6a1ea08df322c06c0",
+    "1b2aec57ca70a1b59fedadf4f5cb61bdf31921f2"
+   ],
+   "notes": "The user approved d0a5eb810 and 4cc913776, then 123fdbedf (sentence order of an undetermined conclusion). Code and tests were taken; the Rust line's documents stay on its branch. Results are in docs/superpowers/evaluations/2026-12-24-v192-causal-direction-version.md.",
+   "test_changes": [
+    {
+     "path": "tests/test_statistical_causal_direction.py",
+     "reason": "New analyses use method version 2, so this test calls version 1 directly to reach the version 1 function it patches. The expected refusal is unchanged, and the Rust line agreed. A new test reaches the same refusal through the named test without a patch."
+    },
+    {
+     "path": "frontend/src/workspace/result/PostEstimationResults.test.tsx",
+     "reason": "The import line also names testRecords for the new tests. Every earlier assertion is unchanged."
+    },
+    {
+     "path": "tests/test_native_lingam_resampling.py",
+     "reason": "The Rust line's third commit tightens one assertion: an undetermined conclusion must now start with the undetermined order, not only contain it."
+    }
+   ]
+  }
+ }
+}

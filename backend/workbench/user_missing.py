@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from .column_types import EXACT_INTEGERS, version_in_force
 
 FIELD = "user_missing_values"
 MAX_CODES_PER_COLUMN = 64
@@ -26,22 +29,27 @@ def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _finite(value: object) -> bool:
+    try:
+        return _is_number(value) and math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def _normalize_code(column: str, code: object) -> Code:
     if isinstance(code, str):
         if not code:
             raise ValueError(f"{FIELD}.{column} codes must not be empty strings")
         return code
     if _is_number(code):
-        if not math.isfinite(float(code)):
+        if not _finite(code):
             raise ValueError(f"{FIELD}.{column} codes must be finite numbers")
         return code  # type: ignore[return-value]
     if isinstance(code, Mapping):
         if set(code) != {"low", "high"}:
             raise ValueError(f"{FIELD}.{column} ranges must have exactly low and high")
         low, high = code["low"], code["high"]
-        if not (_is_number(low) and _is_number(high)) or not (
-            math.isfinite(float(low)) and math.isfinite(float(high))
-        ):
+        if not (_finite(low) and _finite(high)):
             raise ValueError(f"{FIELD}.{column} range bounds must be finite numbers")
         if low > high:
             raise ValueError(f"{FIELD}.{column} range low must not exceed high")
@@ -70,12 +78,69 @@ def normalize_user_missing(value: object) -> dict[str, list[Code]]:
     return normalized
 
 
+def _decimal(value) -> Decimal:
+    try:
+        return Decimal(value)
+    except (InvalidOperation, TypeError):
+        return Decimal("NaN")
+
+
+def check_missing_edits(form: Mapping, original: Mapping) -> None:
+    from .column_types import recorded_version
+
+    if recorded_version({"form": form}) >= EXACT_INTEGERS:
+        return
+    previous = (original.get("labels") or {}).get(FIELD, {})
+    for column, codes in (form.get("labels") or {}).get(FIELD, {}).items():
+        if previous.get(column) == codes:
+            continue
+        for code in codes:
+            for value in (code.values() if isinstance(code, dict) else (code,)):
+                number = _decimal(value)
+                if number.is_finite() and number.copy_abs() >= 2**53:
+                    raise ValueError(
+                        f"The saved rule can round missing codes in {column!r}. "
+                        f"Start a new analysis or choose column type rule {EXACT_INTEGERS}."
+                    )
+
+
+def _numeric_match(series: pd.Series, code: Code) -> pd.Series:
+    from .data_v2.rows import closed_interval
+
+    if isinstance(code, dict):
+        return closed_interval(series, code["low"], code["high"]).fillna(False)
+    if isinstance(code, str):
+        number = _decimal(code)
+        if not number.is_finite() or not math.isfinite(float(number)) or (number and not float(number)):
+            return pd.Series(False, index=series.index)
+        if pd.api.types.is_integer_dtype(series) or number.copy_abs() >= 2**53:
+            if number != number.to_integral_value():
+                return pd.Series(False, index=series.index)
+            code = int(number)
+        else:
+            code = float(number)
+    return closed_interval(series, code, code).fillna(False)
+
+
+def _text_range(series, code):
+    low, high = code["low"], code["high"]
+    numbers = pd.to_numeric(series, errors="coerce")
+    hits = numbers.between(low, high).fillna(False)
+    if version_in_force() >= EXACT_INTEGERS and max(abs(low), abs(high)) >= 2**53:
+        boundary = numbers.ge(2**53) | numbers.le(-(2**53))
+        if boundary.any():
+            exact = series[boundary].astype("string").map(_decimal)
+            hits.loc[boundary] = exact.between(Decimal(low), Decimal(high)).fillna(False)
+    return hits
+
+
 def _matches(series: pd.Series, code: Code) -> pd.Series:
     numeric = pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series)
+    if numeric and version_in_force() >= EXACT_INTEGERS:
+        return _numeric_match(series, code)
     if isinstance(code, dict):
         if not numeric:
-            as_number = pd.to_numeric(series, errors="coerce")
-            return as_number.between(code["low"], code["high"]).fillna(False)
+            return _text_range(series, code)
         return series.between(code["low"], code["high"]).fillna(False)
     if numeric:
         if isinstance(code, str):

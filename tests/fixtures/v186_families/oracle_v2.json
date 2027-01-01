@@ -1,0 +1,33 @@
+{
+  "method_version": 2,
+  "environment": {
+    "r_version": "4.6.0",
+    "platform": "aarch64-apple-darwin24.6.0",
+    "packages": {
+      "ordinal": "2026.7.26",
+      "jsonlite": "2.0.0"
+    }
+  },
+  "ordinal_logit": {
+    "coefficients": {
+      "x1": 0.71201837481484354,
+      "x2": -0.81514000874710435,
+      "grp": 0.96282673664474272
+    },
+    "thresholds": {
+      "low|mid": -0.1774605519979835,
+      "mid|high": 0.99937405960744863
+    },
+    "std_errors": {
+      "x1": 0.13709800918001516,
+      "x2": 0.16395392258296615,
+      "grp": 0.26334131124321025
+    },
+    "threshold_std_errors": {
+      "low|mid": 0.18458313363902135,
+      "mid|high": 0.19662450130275633
+    },
+    "log_likelihood": -227.43953796239276,
+    "n_obs": 240
+  }
+}

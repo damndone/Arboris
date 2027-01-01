@@ -1,0 +1,9 @@
+plain 2 1 0 1
+shift 2 1 0 1
+scale 2 1 0 1
+both 2 1 0 1
+fixed 2 0 0 1
+mix 2 1 1 1
+free 3 0 0 0
+logit 1 -551.00729829457953
+probit 1 -551.95072908099996

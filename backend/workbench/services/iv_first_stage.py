@@ -3,6 +3,7 @@ import numpy as np
 
 from ..canonical import sha256_canonical
 from ..checks.ar_cancellation import check_cancellation
+from ..contracts.model.result_versions import PROJECTED_HC_POLICY
 from ..engine.iv_diagnostics import iv_design_definition
 from ..postestimation.core import PostestimationRefusal
 from .completion_products import sample_metadata
@@ -42,7 +43,7 @@ def compute_first_stage(run_root, model_id, expected_source, target_frame):
         raise PostestimationRefusal("IV_FIRST_STAGE_COVARIANCE_UNSUPPORTED",
                                     "The first-stage HC0 supplement requires an unweighted robust IV owner.")
     roles = owner.roles
-    fit = first_stages_frame(owner.frame, **roles)
+    fit = first_stages_frame(owner.frame, **roles, covariance_version=2)
     sample = sample_metadata(fit.row_positions, len(owner.frame))
     if sample != owner.sample or owner.nobs != len(fit.row_positions):
         _refuse("The retained rows differ from the completed IV model.")
@@ -60,6 +61,6 @@ def compute_first_stage(run_root, model_id, expected_source, target_frame):
         "model_sha256": owner.model_sha256, "completion_sha256": owner.completion_sha256,
         "source": owner.source, "point_estimation_fingerprint": point,
         "analysis_sample_fingerprint": sample["positions_sha256"], "nobs": owner.nobs,
-        "covariance": "HC0", "strength_certified": False,
+        "covariance": "HC0", "inference_policy_version": PROJECTED_HC_POLICY, "strength_certified": False,
         "equations": [_equation(stage, len(roles["exog"])) for stage in fit.first_stages],
     }

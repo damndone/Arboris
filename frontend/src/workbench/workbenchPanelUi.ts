@@ -20,6 +20,8 @@ export type LegacyFocusProbe = {
   key: string;
   loading: boolean;
   kind: "blocked" | "legacy" | "not_indexed";
+  /** Why the run was blocked, as recorded. */
+  reason?: string;
 };
 
 export const PENDING_FOCUS_RETRY_LIMIT = 20;

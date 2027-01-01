@@ -529,11 +529,16 @@ async def propose_options_endpoint(
                         if _ACTIVE_PLANNING_ATTEMPTS.get(attempt_key) is current_task:
                             _ACTIVE_PLANNING_ATTEMPTS.pop(attempt_key, None)
             if isinstance(result, planning.PlanningRefusal):
+                failed = [f"{r.inspection_id}={r.failure_code}" for r in result.evidence_pack.records
+                          if r.status == "failed" and r.failure_code]
+                detail = f"planner refused: {result.reason_code}"
+                if failed:
+                    detail += " (" + ", ".join(dict.fromkeys(failed))[:280] + ")"
                 _record_planning_terminal_error(
                     trace,
                     code="NOTEBOOK_PLAN_REFUSED",
                     fatal=False,
-                    detail=f"planner refused: {result.reason_code}",
+                    detail=detail,
                 )
                 raise WorkbenchAPIError(
                     status_code=422,

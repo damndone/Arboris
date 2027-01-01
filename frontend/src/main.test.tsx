@@ -54,8 +54,8 @@ test("a standalone server opens project creation and settings without sending Ag
   expect(await screen.findByRole("button", { name: "New project" })).toBeEnabled();
   expect(screen.queryByLabelText("Message the Agent")).toBeNull();
   await act(async () => { screen.getByRole("button", { name: "Settings" }).click(); });
-  expect(await screen.findByRole("button", { name: "Appearance" })).toBeEnabled();
-  expect(screen.queryByRole("button", { name: "LLM providers" })).toBeNull();
+  expect(await screen.findByRole("button", { name: /^Appearance/ })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: /^LLM providers/ })).toBeNull();
   expect(calls).toContain("/api/health");
   expect(calls.filter(url => /\/(agent|llm)\//.test(url))).toEqual([]);
 });

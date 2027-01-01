@@ -2,14 +2,14 @@ import {
   changeField, clickButton, expectButton, expectDisabledButton, expectFieldValue, expectNoTestId,
   expectNoText, expectText, findButton, findByTestId, getButton, queryByTestId,
 } from "../fixtures/testControls";
-import { jsonResponse } from "../apiFixtures";
+import { jsonResponse, llmModelFixture, modelFields } from "../apiFixtures";
 // v1.6.8 T10 — Launcher: recent projects (localStorage) + create-project
 // modal. Mirrors App.test.tsx conventions: MemoryRouter + <App/>,
 // vi.stubGlobal fetch, jsonResponse helper. The launcher renders under
 // AppShell's Outlet, so we exercise it through <App/> at "/".
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import App from "../App";
@@ -58,12 +58,17 @@ function renderPanel() {
   );
 }
 
+beforeAll(async () => {
+  await import("../workbench/WorkbenchRouteContainer");
+});
+
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn());
   try {
     localStorage.clear();
     // This suite retains the classic-shell compatibility contract.
     localStorage.setItem("workbench:workspace", "classic");
+    localStorage.setItem("workbench.startOffline.v1", "1");
   } catch {
     // ignore
   }
@@ -92,9 +97,9 @@ describe("LauncherRoute", () => {
     expect(screen.queryByRole("button", { name: "New project" })).not.toBeInTheDocument();
   });
 
-  it("V10: bare / with NO recents still shows the launcher (no dead end)", () => {
+  it("V10: bare / with NO recents still shows the launcher (no dead end)", async () => {
     renderAt("/");
-    expectButton("New project");
+    expect(await findButton("New project")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeInTheDocument();
     expect(screen.queryByText(/Econometrics/i)).toBeNull();
   });
@@ -157,7 +162,7 @@ describe("LauncherRoute", () => {
     });
     renderAt("/");
 
-    clickButton("New project");
+    fireEvent.click(await findButton("New project"));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
     changeField("parent folder", "/tmp");
@@ -186,9 +191,9 @@ describe("LauncherRoute", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("create modal validation: empty parent or bad name disables Create", () => {
+  it("create modal validation: empty parent or bad name disables Create", async () => {
     renderAt("/");
-    clickButton("New project");
+    fireEvent.click(await findButton("New project"));
 
     // Empty parent → disabled.
     const create = getButton("Create project");
@@ -209,7 +214,7 @@ describe("LauncherRoute", () => {
 
   it("create modal keeps Browse as a guarded helper without synthesizing fake absolute paths", async () => {
     renderAt("/");
-    clickButton("New project");
+    fireEvent.click(await findButton("New project"));
 
     expectButton("Browse");
     const folder = screen.getByLabelText("folder picker");
@@ -254,11 +259,11 @@ describe("LauncherRoute", () => {
     expect(listRecents()).toEqual([]);
   });
 
-  it("corrupt localStorage → no list, New project still offered", () => {
+  it("corrupt localStorage → no list, New project still offered", async () => {
     localStorage.setItem("workbench.recentProjects.v1", "{not json");
     renderAt("/");
     expect(screen.queryByRole("list", { name: "recent projects" })).toBeNull();
-    expectButton("New project");
+    expect(await findButton("New project")).toBeInTheDocument();
   });
 
   // ── T11 ride-alongs (T10 review) ──
@@ -297,7 +302,7 @@ describe("LauncherRoute", () => {
     renderAt("/");
 
     // First open: type a parent, trigger a failing create → inline error.
-    clickButton("New project");
+    fireEvent.click(await findButton("New project"));
     changeField("parent folder", "/tmp");
     changeField("project name", "boom");
     clickButton("Create project");
@@ -322,31 +327,91 @@ describe("Start-screen settings and Agent", () => {
     project_root: "/Users/demo/Arboris/工资分析",
   };
 
-  it("the composer names the active model and opens settings from it; without a model it cannot send", async () => {
-    installFetchRouter((url) => {
-      if (url.includes("/llm/config")) return jsonResponse(configured);
-      if (url.includes("/llm/providers")) return jsonResponse({ active_provider_id: null, providers: [] });
+  const superVl = llmModelFixture({ ...modelFields("Nemotron 3.5 Super VL", "nvidia/super-vl", 262_144),
+    reasoning_efforts: ["low", "high"], reasoning_effort: "high" });
+  const glm = llmModelFixture(modelFields("GLM 5.3 Flash", "z-ai/glm-flash", 1_048_576));
+  const provider = { id: "nvidia", name: "NVIDIA NIM", model: superVl.request_model, models: [superVl, glm] };
+
+  function installProvider(save: (body: Record<string, unknown>) => Response) {
+    installFetchRouter((url, init) => {
+      if (url.includes("/llm/config")) return jsonResponse({ ...configured, model: provider.model, provider_id: provider.id });
+      if (init?.method === "PUT") return save(JSON.parse(String(init.body)));
+      if (url.includes("/llm/providers")) return jsonResponse({ active_provider_id: provider.id, providers: [provider] });
       return jsonResponse({});
     });
+  }
+
+  it("names the active model, and without text it cannot send", async () => {
+    installFetchRouter((url) => jsonResponse(url.includes("/llm/config") ? configured : {}));
     renderAt("/");
-    const chip = await findButton("nemotron-3-ultra-550b-a55b");
-    expect(chip).toHaveAttribute("title", "nvidia/nemotron-3-ultra-550b-a55b");
+    expect(await findButton("Model: nvidia/nemotron-3-ultra-550b-a55b")).toBeInTheDocument();
     expectDisabledButton("Send");
     changeField("Message the Agent", "你好");
     expect(getButton("Send")).toBeEnabled();
-    fireEvent.click(chip);
-    expect(await findByTestId("llm-provider-manager")).toBeInTheDocument();
   });
 
-  it("without a model the composer is disabled", async () => {
+  it("switches the saved model and its settings from the composer", async () => {
+    const saved: Record<string, unknown>[] = [];
+    installProvider((body) => {
+      saved.push(body);
+      return jsonResponse({ ...provider, model: glm.request_model, ...body });
+    });
+    renderAt("/");
+    fireEvent.click(await findButton("Model: Nemotron 3.5 Super VL"));
+    fireEvent.click(screen.getByRole("radio", { name: "Nemotron 3.5 Super VL" }));
+    fireEvent.click(screen.getByRole("radio", { name: "GLM 5.3 Flash" }));
+    expect(await findButton("Model: GLM 5.3 Flash")).toBeInTheDocument();
+    expect(saved).toEqual([{ model: glm.request_model }]);
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Context" }), { key: "Home" });
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved[1]).toEqual({ models: [superVl, { ...glm, context_limit_tokens: 64_000 }] });
+    expect(await screen.findByRole("img", { name: /out of 64,000$/ })).toBeInTheDocument();
+  });
+
+  it("a refused switch keeps the model and shows why", async () => {
+    installProvider(() => jsonResponse({ error: { code: "X", message: "Model not in this provider.", details: {} } }, { status: 422 }));
+    renderAt("/");
+    fireEvent.click(await findButton("Model: Nemotron 3.5 Super VL"));
+    fireEvent.click(screen.getByRole("radio", { name: "GLM 5.3 Flash" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Model not in this provider.");
+    expect(getButton("Model: Nemotron 3.5 Super VL")).toBeInTheDocument();
+  });
+
+  it("shows how much of the model's window the next message uses", async () => {
+    installProvider(() => jsonResponse(provider));
+    renderAt("/");
+    expect(await screen.findByRole("img", { name: "Context usage: 0%, 262,144 tokens remaining out of 262,144" })).toBeInTheDocument();
+    changeField("Message the Agent", "你好");
+    expect(screen.getByRole("img", { name: "Context usage: 0%, 262,142 tokens remaining out of 262,144" })).toBeInTheDocument();
+  });
+
+  it("working offline locks the composer; the lock opens the provider settings", async () => {
     installFetchRouter((url) => {
       if (url.includes("/llm/config")) return jsonResponse({ configured: false, key_present: false });
       return jsonResponse({});
     });
     renderAt("/");
-    expect(await findButton("Set up a model")).toBeInTheDocument();
+    expect(await findButton("Connect an API")).toBeInTheDocument();
     expect(screen.getByLabelText("Message the Agent")).toBeDisabled();
-    expectDisabledButton("Send");
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    clickButton("Unlock the Agent");
+    expect(await screen.findByRole("heading", { name: "LLM providers" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["reported", { prompt_tokens: 101, completion_tokens: 6, total_tokens: 107 }, "101 in · 6 out · 107 tokens"],
+    ["unavailable", null, "Token usage unavailable"],
+    ["invalid", null, "Token usage invalid"],
+  ] as const)("distinguishes %s usage from the estimated context window", async (usage_status, usage, expected) => {
+    installFetchRouter((url) => {
+      if (url.includes("/llm/config")) return jsonResponse(configured);
+      if (url.includes("/agent/launcher/turns")) return jsonResponse({ scope: "launcher", reply: "Ready", proposal: null, usage, usage_status });
+      return jsonResponse({});
+    });
+    renderAt("/");
+    fireEvent.change(await screen.findByLabelText("Message the Agent"), { target: { value: "Hello" } });
+    clickButton("Send");
+    expect(await screen.findByText(expected)).toBeInTheDocument();
   });
 
   it("a declined proposal keeps its folder as text and offers no actions", async () => {
@@ -372,14 +437,65 @@ describe("Start-screen settings and Agent", () => {
       return jsonResponse({});
     });
     renderAt("/");
-    fireEvent.click(await findButton("Set up a model"));
-    expect(await findByTestId("llm-provider-manager")).toBeInTheDocument();
-    expectButton("LLM providers");
-    expect(screen.queryByRole("button", { name: "Agent permissions" })).toBeNull();
-    clickButton("← Back");
+    fireEvent.click(await findButton("Connect an API"));
+    expect(await screen.findByRole("heading", { name: "LLM providers" })).toBeInTheDocument();
+    expectButton("Add provider");
+    clickButton("Back");
     expect(await screen.findByRole("heading", { name: "Projects" })).toBeInTheDocument();
     clickButton("Settings");
-    expect(await findByTestId("llm-provider-manager")).toBeInTheDocument();
+    expect(await findButton(/^LLM providers/)).toBeInTheDocument();
+    expectButton(/^Appearance/);
+    expect(screen.queryByRole("button", { name: "Agent permissions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add provider" })).toBeNull();
+  });
+
+  it("a first start asks how to work; working offline is remembered and leads to New project", async () => {
+    localStorage.removeItem("workbench.startOffline.v1");
+    installFetchRouter((url) => jsonResponse(url.includes("/llm/config") ? { configured: false, key_present: false } : {}));
+    const first = renderAt("/");
+    expect(await screen.findByRole("heading", { name: "Welcome to Arboris" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Message the Agent")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New project" })).toBeNull();
+    clickButton(/^Work offline/);
+    expect(await findButton("Unlock the Agent")).toBeInTheDocument();
+    expect(getButton("New project")).toHaveAttribute("data-variant", "primary");
+    first.unmount();
+    renderAt("/");
+    expect(await findButton("New project")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Work offline/ })).toBeNull();
+  });
+
+  it("connecting from the first start opens the providers; leaving without one asks again", async () => {
+    localStorage.removeItem("workbench.startOffline.v1");
+    installFetchRouter((url) => {
+      if (url.includes("/llm/config")) return jsonResponse({ configured: false, key_present: false });
+      if (url.includes("/llm/providers")) return jsonResponse({ active_provider_id: null, providers: [] });
+      return jsonResponse({});
+    });
+    renderAt("/");
+    fireEvent.click(await findButton(/^Connect an API/));
+    expect(await screen.findByRole("heading", { name: "LLM providers" })).toBeInTheDocument();
+    clickButton("Back");
+    expect(await findButton(/^Work offline/)).toBeInTheDocument();
+  });
+
+  it("a connected model skips the first-start question", async () => {
+    localStorage.removeItem("workbench.startOffline.v1");
+    installFetchRouter((url) => jsonResponse(url.includes("/llm/config") ? configured : {}));
+    renderAt("/");
+    expect(await screen.findByLabelText("Message the Agent")).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /^Work offline/ })).toBeNull();
+  });
+
+  it("an unreachable server keeps manual work open and shows the error", async () => {
+    localStorage.removeItem("workbench.startOffline.v1");
+    installFetchRouter((url) => {
+      if (url.includes("/llm/config")) throw new Error("Failed to fetch");
+      return jsonResponse({});
+    });
+    renderAt("/");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch");
+    expectButton("New project");
   });
 
   it("asking the Agent for a project proposes it, and approval creates it through POST /projects and opens it", async () => {

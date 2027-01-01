@@ -382,6 +382,16 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
             raise BudgetStop(state["reason"])
         return state
 
+    async def _dispatch(self, request, key, digest):
+        observe = getattr(self.budget, "observe_dispatch", None)
+        if observe is None:
+            return await self.inner.handle_async_request(request)
+        timing = request.extensions["eval_timing"]
+        timing["dispatch_blocked"] = True
+        with observe(key, digest, timing):
+            del timing["dispatch_blocked"]
+            return await self.inner.handle_async_request(request)
+
     async def _send(self, request, key, digest):
         from workbench.llm.client import CONNECT_RETRY_DELAYS, ConnectionTrace
         from .budget import BudgetStop
@@ -390,12 +400,12 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
         if trace is None:
             request.extensions["trace"] = trace = ConnectionTrace()
         elif type(trace) is not ConnectionTrace or trace.events:
-            return await self.inner.handle_async_request(request)
+            return await self._dispatch(request, key, digest)
         delays = iter(CONNECT_RETRY_DELAYS)
         while True:
             timing.pop("unsent_phase", None)
             try:
-                return await self.inner.handle_async_request(request)
+                return await self._dispatch(request, key, digest)
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 phase = trace.failed_phase(exc)
                 if not phase:
@@ -479,7 +489,8 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
             dispatch["client_attempt"] += 1
             timing.update(dispatch)
             dispatch.pop("retry_delay_s", None)
-        timing["transport_entered_at"] = time.time()
+        if not hasattr(self.budget, "observe_dispatch"):
+            timing["transport_entered_at"] = time.time()
         try:
             response = await self._send(request, reservation, digest)
             timing["response_headers_at"] = time.time()
@@ -497,7 +508,8 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
             raw = await response.aread()
         except BaseException as exc:
             self._interrupted(request, digest, body, started, reservation, exc, b"",
-                sent=response is not None or "unsent_phase" not in timing, response=response)
+                sent=response is not None or "unsent_phase" not in timing and not timing.get("dispatch_blocked"),
+                response=response)
             raise
         self._record(request, digest, body, request_json, started, reservation, response, raw)
         # ``aread`` already decoded the body: pass it on without the
@@ -577,6 +589,8 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
             "usage": None, "usage_status": "unknown" if sent else "not_applicable",
             "send_status": "response_received" if response is not None else "unconfirmed" if sent else "not_sent",
             "transport_error": type(exc).__name__, "budget_reservation": reservation, "sent": sent}, durable=True)
+        if request.extensions["eval_timing"].get("dispatch_blocked"):
+            return
         if hasattr(self.budget, "recover_unanswered_transport_error"):
             self.budget.recover_unanswered_transport_error(response=response, raw=raw, sent=sent, error=exc, key=reservation)
         if response is not None and hasattr(self.budget, "recover_overload"):

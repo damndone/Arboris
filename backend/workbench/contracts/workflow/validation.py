@@ -79,6 +79,8 @@ def genesis_run_params(spec: Mapping[str, Any]) -> dict[str, Any]:
     by_group = spec.get("by_group")
     if isinstance(by_group, str) and by_group.strip():
         params["by_group"] = json.dumps({"column": by_group.strip()})
+    if spec.get("focal_x"):
+        params["focal_x"] = list(spec["focal_x"])
     if "estimation_engine" in spec:
         from ...estimation_engine import stored_choice
 
@@ -180,7 +182,27 @@ def validate_model_genesis_spec(spec: Mapping[str, Any], *, columns=None, single
                 "model.genesis step; put shared values on step.spec, and fit different values as their own "
                 "model.genesis step")
     dimensions = _genesis_dimensions(spec, contract, columns is not None)
+    from ..model.setting_use import validate_genesis_design
+
+    try:
+        validate_genesis_design(contract, spec, branches)
+    except ValueError as exc:
+        raise refuse(OperationValidationError, str(exc), decide="Correct the named settings or select a compatible estimator.") from exc
     _validate_branches(spec, contract, dimensions)
+    if "focal_x" in spec:
+        from ...lineage.role_inputs_from_ctx import STRUCTURAL_FOCAL_FAMILIES
+        from ...lineage.role_layer import canonicalize_focal_x
+
+        focus = spec["focal_x"]
+        if (contract.family in STRUCTURAL_FOCAL_FAMILIES or not isinstance(focus, list) or not focus
+                or not all(isinstance(name, str) and name.strip() for name in focus)
+                or len(set(focus)) != len(focus)
+                or any(set(canonicalize_focal_x(focus, b["predictors"])) != set(focus) for b in branches)):
+            raise refuse(OperationValidationError,
+                         "focal_x requires distinct declared predictors shared by every branch.",
+                         field="focal_x", decide=("Use the structural roles of this method and omit focal_x."
+                             if contract.family in STRUCTURAL_FOCAL_FAMILIES else
+                             "Select only explicitly requested predictors common to every branch, or omit focal_x."))
     declared = family_context_columns(contract, spec)
     if contract.validate_spec is not None:
         try:

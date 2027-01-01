@@ -1,6 +1,8 @@
 import type { CSSProperties, KeyboardEvent } from "react";
 import { primaryRole, rolesByVariable } from "../graph/variableRoles";
 import { roleColorVar } from "../roles";
+import { useForest } from "../../workbench/ForestContext";
+import { stepRunLabel } from "../runRail/runFormat";
 import type { GraphViewEdge, GraphViewNode } from "../api/graphViewTypes";
 import type { TabState } from "../../workbench/state/tabsSchema";
 
@@ -23,6 +25,7 @@ export function DetailDrawerTabs({
   onClose,
   lastEvictedTabId,
 }: DetailDrawerTabsProps) {
+  const forest = useForest();
   if (tabs.length === 0) return null;
 
   const roles = rolesByVariable(edges, nodes.find(node => node.kind === "model")?.id ?? "");
@@ -51,7 +54,10 @@ export function DetailDrawerTabs({
       >
         {tabs.map((tab) => {
           const node = tab.kind === "node" ? nodes.find(item => item.id === tab.id || item.nodeKey === tab.nodeKey) : undefined;
-          const label = tab.kind === "report-review" ? "Report review" : node?.title ?? tab.nodeKey;
+          const run = node?.kind === "model" || node?.kind === "report"
+            ? stepRunLabel(node, forest?.forest, forest?.activeRunId) : null;
+          const name = tab.kind === "report-review" ? "Report review" : node?.title ?? tab.nodeKey;
+          const label = run ? `${name} · ${run}` : name;
           const nodeRoles = node && roles.get(node.id);
           const roleStyle = nodeRoles?.length
             ? { "--role-color": roleColorVar(primaryRole(nodeRoles)) } as CSSProperties
@@ -71,9 +77,11 @@ export function DetailDrawerTabs({
                 role="tab"
                 aria-current={isActive ? "true" : undefined}
                 title={label}
+                aria-label={label}
                 onClick={() => onActive(tab.id)}
               >
-                {label}
+                <span className="detail-tabs__name">{name}</span>
+                {run && <span className="detail-tabs__run">{run}</span>}
               </button>
               <button
                 type="button"

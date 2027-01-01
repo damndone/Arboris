@@ -1,12 +1,8 @@
 import type { RunDetail } from "../../api";
+import { summaryValue } from "../../exactIntegers";
 import { DEFAULT_SIGNIFICANCE_LEVELS } from "../../report/RegressionTable";
 import type { SignificanceLevels } from "../../report/RegressionTable";
-import { formatEstimate } from "../../format/numbers";
-
-export function shortRunId(id: string): string {
-  const tail = id.split("_").pop() ?? id;
-  return tail.slice(0, 8);
-}
+import { coefficientLimits, formatEstimate, formatInterval, reportedProbability } from "../../format/numbers";
 
 export const fmt = formatEstimate;
 
@@ -41,15 +37,13 @@ export function confidenceIntervalText(coefficient: {
   ci_upper?: number | null;
   confidence_interval?: readonly [number, number] | null;
 }): string {
-  const lower = typeof coefficient.ci_lower === "number" ? coefficient.ci_lower : coefficient.confidence_interval?.[0];
-  const upper = typeof coefficient.ci_upper === "number" ? coefficient.ci_upper : coefficient.confidence_interval?.[1];
-  if (typeof lower !== "number" || typeof upper !== "number") return "—";
-  return `[${fmt(lower)}, ${fmt(upper)}]`;
+  const bounds = coefficientLimits(coefficient);
+  return bounds ? formatInterval(...bounds) : "—";
 }
 
 /** "correlation_heatmap" → "Correlation heatmap" for captions/alt text. */
 export function humanize(id: string): string {
-  const s = id.replace(/[_-]+/g, " ").trim();
+  const s = id.replace(/[_-]+/g, " ").trim().replace(/\bkde\b/gi, "KDE").replace(/\bqq\b/gi, "Q-Q");
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
@@ -62,9 +56,9 @@ export const POST_ESTIMATION_LABELS: Record<string, string> = {
   "model.quadratic_stationary_point": "Quadratic stationary point",
   "model.joint_f_test": "Joint F test",
   "model.white_test": "White test",
+  "iv.ar_confidence": "Anderson-Rubin confidence set",
 };
 
-/** Keys that identify the payload format rather than tell the reader anything. */
 
 /**
  * The current GET /runs/{id} response only exposes model_results. Keep the
@@ -88,12 +82,17 @@ export type TableOneRow = {
   label: string;
   count?: number | null;
   missing?: number | null;
-  mean?: number | null;
+  mean?: number | string | null;
   std?: number | null;
   value_labels?: Record<string, string>;
 };
 
-export type StatisticalEvidenceResult = {
+type EvidenceInference = {
+  p_value_display?: string;
+  inference_unavailable_reason?: string;
+};
+
+export type StatisticalEvidenceResult = EvidenceInference & {
   test_id?: string;
   test_type?: string;
   nobs?: number;
@@ -101,12 +100,28 @@ export type StatisticalEvidenceResult = {
   p_value?: number | null;
   effect_size?: unknown;
   source_id?: string;
+  p_value_corrected?: number | null;
+  p_value_corrected_display?: string;
+  correction_method?: string;
+  /** How the pairwise comparisons of this test were adjusted. */
+  correction?: string;
+  comparisons?: EvidenceComparison[];
+};
+
+export type EvidenceComparison = EvidenceInference & {
+  group1: string;
+  group2: string;
+  mean_difference: number | null;
+  p_value: number | null;
+  ci_low: number | null;
+  ci_high: number | null;
 };
 
 export type StatisticalEvidencePacket = {
   payload_schema: "workbench.statistics.evidence-packet";
   schema_version: 1;
   results: StatisticalEvidenceResult[];
+  multiple_comparison_policy?: string;
 };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -154,11 +169,26 @@ export function normalizeTableOne(value: unknown): TableOneRow[] {
       label,
       count: finiteNumber(candidate.count),
       missing: finiteNumber(candidate.missing),
-      mean: finiteNumber(candidate.mean),
+      mean: summaryValue(candidate.mean),
       std: finiteNumber(candidate.std),
       value_labels: valueLabels,
     }];
   });
+}
+
+function probabilityText(row: Record<string, unknown>, key: string) {
+  const p = row[key];
+  if (p !== null && typeof p !== "number") return undefined;
+  const display = reportedProbability({p_value: p, log_p_value: row["log_" + key], p_value_display: row[key + "_display"]});
+  return typeof display === "string" ? display : undefined;
+}
+
+function evidenceInference(row: Record<string, unknown>) {
+  return {
+    p_value: finiteNumber(row.p_value),
+    p_value_display: probabilityText(row, "p_value"),
+    inference_unavailable_reason: typeof row.inference_unavailable_reason === "string" ? row.inference_unavailable_reason : undefined,
+  };
 }
 
 export function normalizeStatisticalEvidence(value: unknown): StatisticalEvidencePacket | null {
@@ -176,14 +206,29 @@ export function normalizeStatisticalEvidence(value: unknown): StatisticalEvidenc
   return {
     payload_schema: "workbench.statistics.evidence-packet",
     schema_version: 1,
+    multiple_comparison_policy: typeof candidate.multiple_comparison_policy === "string" ? candidate.multiple_comparison_policy : undefined,
     results: candidate.results.filter(isRecord).map((result) => ({
       test_id: typeof result.test_id === "string" ? result.test_id : undefined,
       test_type: typeof result.test_type === "string" ? result.test_type : undefined,
       nobs: finiteNumber(result.nobs) ?? undefined,
       statistic: finiteNumber(result.statistic),
-      p_value: finiteNumber(result.p_value),
+      ...evidenceInference(result),
       effect_size: result.effect_size,
       source_id: typeof result.source_id === "string" ? result.source_id : undefined,
+      p_value_corrected: finiteNumber(result.p_value_corrected),
+      p_value_corrected_display: probabilityText(result, "p_value_corrected"),
+      correction_method: typeof result.correction_method === "string" ? result.correction_method : undefined,
+      correction: typeof result.correction === "string" ? result.correction : undefined,
+      comparisons: Array.isArray(result.comparisons)
+        ? result.comparisons.filter(isRecord).map((pair) => ({
+          group1: String(pair.group1 ?? ""),
+          group2: String(pair.group2 ?? ""),
+          mean_difference: finiteNumber(pair.mean_difference),
+          ...evidenceInference(pair),
+          ci_low: finiteNumber(pair.ci_low),
+          ci_high: finiteNumber(pair.ci_high),
+        }))
+        : undefined,
     })),
   };
 }

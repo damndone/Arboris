@@ -4,6 +4,7 @@ import math
 import pandas as pd
 import pytest
 
+from workbench.contracts.model.result_versions import PROJECTED_HC_POLICY
 from workbench.script_export.plan import LANGUAGES, ScriptPlan, ScriptStep
 from workbench.script_export.render import export_script
 from test_script_export_data_oracles import execute, source
@@ -79,7 +80,7 @@ def test_retained_hc0_report_and_export_use_the_model_receipt(tmp_path):
     run = project / "runs" / result["run_id"]
     assert result["status"] == "completed", (run / "errors.json").read_text()
     html = (run / "reports/report.html").read_text()
-    assert "Inference policy: v2" in html
+    assert f"Inference policy: {PROJECTED_HC_POLICY}" in html
     assert "unit-scale HC0" in html
     built = build_script_plan(project, result["run_id"], "model:poisson_1")
     assert built.plan.steps[-1].parameters["covariance"] == "HC0"

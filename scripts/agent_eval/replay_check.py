@@ -15,6 +15,7 @@ reason, so a change that turns accepted calls into refusals cannot pass unnotice
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -27,13 +28,15 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from agent_eval import replay_round  # noqa: E402
+from agent_eval import replay_retention, replay_round  # noqa: E402
+from agent_eval.compact_rounds import digest  # noqa: E402
+from agent_eval.retest_panels import QR_CERTIFIED  # noqa: E402
 import storage_guard  # noqa: E402
 
 BATCH_ESTIMATE_GB = 0.3
 
 CHECKS = ROOT / "local" / "replay-check"
-PRODUCT_PATHS = ("backend", "scripts", "pyproject.toml", ":(exclude)scripts/agent_eval/replay_check.py")
+PRODUCT_PATHS = ("backend", "scripts", "pyproject.toml")
 
 
 def product_state() -> str:
@@ -42,21 +45,42 @@ def product_state() -> str:
     untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "--", *PRODUCT_PATHS],
                                         cwd=ROOT, text=True).split()
     digest = hashlib.sha256(diff)
-    for name in sorted(name for name in untracked if not name.endswith("replay_check.py")):
+    for name in sorted(untracked):
         digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes())
     return f"{head[:12]}-{digest.hexdigest()[:12]}" if diff or untracked else head[:12]
 
 
-def recorded_tasks(round_folder: Path) -> dict[str, Path]:
-    """Task name to the folder replay_round.compare reads its recording from."""
-    flat = replay_round.recording_paths(round_folder)
-    if flat:
-        return {name: round_folder for name in flat}
-    nested = {}
-    for child in sorted(path for path in round_folder.iterdir() if path.is_dir()):
-        for name in replay_round.recording_paths(child):
-            nested[name] = child
-    return nested
+def prepare(panels):
+    """Bind the result to the actual records, tapes, data and selection, including untracked recordings."""
+    from agent_eval.external import qrdata_fresh, qrdata_subset
+    from agent_eval.recorder import recording_file
+
+    for panel in panels:
+        if not re.fullmatch(r"[A-Za-z0-9][\w.-]*", panel["name"]):
+            raise ValueError("Invalid panel name")
+        folder = Path(panel["round"])
+        paths = replay_round.eligible_recordings(folder)
+        if not paths:
+            raise ValueError(f"No eligible tasks in {folder}")
+        files = [folder / "run.py"] if (folder / "run.py").exists() else []
+        inputs = hashlib.sha256()
+        if panel["name"] in {"qr55", "qr-certified-ask"} or any(t.startswith("qrdata.") for t in paths):
+            if set(paths) != set(QR_CERTIFIED):
+                raise ValueError("Daily replay needs exactly the certified QR panel")
+            panel["name"] = "qr-certified-ask"
+            data = {task.id: task for task in qrdata_subset() + qrdata_fresh()}
+            for name in sorted(paths):
+                inputs.update(json.dumps([name, data[name].prompt, data[name].data_path.name]).encode())
+                files.append(data[name].data_path)
+        for record in paths.values():
+            files.extend((record, recording_file(record.parent / "provider_tape.jsonl")))
+        panel["tasks"] = sorted(paths)
+        for path in sorted(set(files)):
+            inputs.update(str(path).encode() + b"\0" + digest(path).encode())
+        panel["inputs"] = inputs.hexdigest()
+    if not panels or len({p["name"] for p in panels}) != len(panels):
+        raise ValueError("Expected unique, nonempty panels")
+    return hashlib.sha256(json.dumps(panels, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def fix_clones() -> None:
@@ -65,69 +89,49 @@ def fix_clones() -> None:
                    stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
 
 
-def replay_tasks(panel: dict, out: Path, tasks: list[str], workers: int, reason: str, repeat: str) -> None:
+def replay_tasks(panel: dict, out: Path, tasks: list[str], workers: int, reason: str, repeat: str) -> dict:
     command = [sys.executable, "-B", str(ROOT / "scripts/agent_eval/replay_round.py"), panel["round"], str(out),
                "--suite", panel.get("suite", "external"), "--workers", str(workers), "--reason", reason,
                "--compare-round", panel.get("compare_round", Path(panel["round"]).name),
                "--repeat-reason", repeat, "--tasks", ",".join(tasks)]
     with open(out.parent / f"{panel['name']}.log", "a") as log:
-        subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        code = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT).returncode
+    report = json.loads((out / "replay_report.json").read_bytes())
+    failed = set(report["tasks_failed"]) | set(report["transport_failures"])
+    if code and not failed:
+        raise RuntimeError(f"Replay failed in {out}")
+    return {row["task"]: row for row in report["tasks"]
+            if row["task"] in tasks and row["task"] not in failed and row["status"] == "ran"}
 
 
-def missing(out: Path, tasks: list[str]) -> list[str]:
-    return [task for task in tasks if not list(out.glob(f"qrdata40/ask/{task}/tasks/*/record.json"))]
-
-
-def compared_rows(panel: dict, out: Path) -> dict[str, dict]:
-    rows = {}
-    for name, folder in recorded_tasks(Path(panel["round"])).items():
-        for row in replay_round.compare(folder, out)["tasks"]:
-            if row["task"] == name:
-                rows[name] = row
-    return rows
-
-
-def first_changes(panel: dict, out: Path) -> dict[str, dict | None]:
-    return {name: row.get("first_change") for name, row in compared_rows(panel, out).items()}
-
-
-def refusal_actions(panel: dict, out: Path) -> dict[str, int]:
-    """Replayed refusals by the next action they offer, over every replayed task of the panel."""
-    totals: dict[str, int] = {}
-    for row in compared_rows(panel, out).values():
-        for action, count in (row.get("replayed_refusal_actions") or {}).items():
-            totals[action] = totals.get(action, 0) + count
-    return dict(sorted(totals.items()))
+def replay_panel(panel, out, workers, reason):
+    tasks = panel["tasks"]
+    rows = replay_tasks(panel, out, tasks, workers, reason,
+                        "per-change replay check of the working tree against the recorded panels")
+    left = sorted(set(tasks) - rows.keys())
+    if left:
+        rows.update(replay_tasks(panel, out / "retry", left, workers, reason, "retry of tasks the first pass did not run"))
+    totals = Counter()
+    for row in rows.values():
+        totals.update(row["replayed_refusal_actions"])
+    return {**panel, "first_changes": {task: row["first_change"] for task, row in rows.items()},
+            "refusal_actions": dict(sorted(totals.items())), "not_run": sorted(set(tasks) - rows.keys())}
 
 
 def run_check(panels: list[dict], state: str, workers: int) -> dict:
     folder = CHECKS / state
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True)
     reason = (f"Per-change replay check of product state {state}: which recorded calls the working tree now "
               "refuses or accepts differently; offline, zero provider calls.")
     result = {"state": state, "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "panels": {}}
     fix_clones()
     receipt = storage_guard.write_batch_receipt(ROOT, folder, BATCH_ESTIMATE_GB)
     os.environ[storage_guard.BATCH_RECEIPT_ENV] = str(receipt)
-    for panel in panels:
-        out = folder / panel["name"]
-        out.mkdir(parents=True, exist_ok=True)
-        tasks = sorted(recorded_tasks(Path(panel["round"])))
-        replay_tasks(panel, out, tasks, workers, reason,
-                     "per-change replay check of the working tree against the recorded panels")
-        left = missing(out, tasks)
-        if left:
-            retry = out / "retry"
-            replay_tasks(panel, retry, left, workers, reason, "retry of tasks the first pass did not run")
-        changes = first_changes(panel, out)
-        if left:
-            changes.update({task: row for task, row in first_changes(panel, out / "retry").items() if task in left})
-        result["panels"][panel["name"]] = {
-            "round": panel["round"], "tasks": tasks, "first_changes": changes,
-            "refusal_actions": refusal_actions(panel, out),
-            "not_run": [task for task in left if task not in changes],
-        }
-    os.environ.pop(storage_guard.BATCH_RECEIPT_ENV, None)
+    try:
+        for panel in panels:
+            result["panels"][panel["name"]] = replay_panel(panel, folder / panel["name"], workers, reason)
+    finally:
+        os.environ.pop(storage_guard.BATCH_RECEIPT_ENV, None)
     fix_clones()
     result["storage_after"] = storage_guard.run(ROOT, 0.0, fix_clones=False)
     (CHECKS / f"{state}.json").write_text(json.dumps(result, indent=1, sort_keys=True))
@@ -146,10 +150,27 @@ def refused(change: dict | None) -> bool:
     return bool(change) and change.get("reason") == "tool_outcome_changed" and change["replayed"][0] is False
 
 
+def baseline_changes(baseline, name, panel):
+    previous = baseline.get("panels", {}).get(name)
+    if not previous and name == "qr-certified-ask":
+        previous = baseline.get("panels", {}).get("qr55")
+    before = (previous or {}).get("first_changes", {})
+    if not panel.get("inputs"):
+        return before
+    if not previous or previous.get("not_run") or not set(panel["tasks"]) <= before.keys():
+        return None
+    if previous.get("inputs"):
+        return before if previous["inputs"] == panel["inputs"] else None
+    if Path(previous["round"]).parts[-2:] == Path(panel["round"]).parts[-2:]:
+        return before
+
+
 def diff(current: dict, baseline: dict) -> dict[str, list[dict]]:
     report = {"newly_refused": [], "newly_accepted": [], "moved": [], "not_run": []}
     for name, panel in current["panels"].items():
-        before = (baseline.get("panels", {}).get(name) or {}).get("first_changes", {})
+        before = baseline_changes(baseline, name, panel)
+        if before is None:
+            raise ValueError(f"Incompatible baseline for {name}")
         report["not_run"] += [f"{name}:{task}" for task in panel.get("not_run", [])]
         for task, change in panel["first_changes"].items():
             old = before.get(task)
@@ -165,10 +186,26 @@ def diff(current: dict, baseline: dict) -> dict[str, list[dict]]:
     return report
 
 
-def latest_baseline(state: str) -> Path | None:
-    results = sorted((path for path in CHECKS.glob("*.json") if path.stem != state and path.name != "panels.json"
+def latest_baseline(state: str, current: dict) -> Path | None:
+    results = sorted((path for path in CHECKS.glob("*.json") if not path.stem.startswith(state) and path.name != "panels.json"
                       and path.name != "explained.json"), key=lambda path: path.stat().st_mtime)
-    return results[-1] if results else None
+    for path in reversed(results):
+        prior = json.loads(path.read_bytes())
+        if (not prior.get("storage_after") and isinstance(prior.get("panels"), dict)
+                and all(baseline_changes(prior, name, p) is not None for name, p in current["panels"].items())):
+            return path
+    return None
+
+
+def reusable(saved, state, panels):
+    if saved["state"] != state or saved["storage_after"] or saved["panels"].keys() != {p["name"] for p in panels}:
+        return False
+    for panel in panels:
+        old = saved["panels"][panel["name"]]
+        if (old["not_run"] or old["first_changes"].keys() != set(panel["tasks"])
+                or any(old.get(k) != v for k, v in panel.items())):
+            return False
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -177,13 +214,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baseline", type=Path, help="a result file of another product state (default: newest)")
     parser.add_argument("--explained", type=Path, default=CHECKS / "explained.json")
     parser.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 4))
-    parser.add_argument("--reuse", action="store_true", help="reuse this product state's result if it exists")
+    parser.add_argument("--reuse", action=argparse.BooleanOptionalAction, default=True,
+                        help="reuse a complete check with identical product and inputs")
     args = parser.parse_args(argv)
     panels = json.loads(args.panels.read_text())
-    state = product_state()
+    key = f"{product_state()}-{prepare(panels)}"
+    state = max(CHECKS.glob(f"{key}*.json"), key=lambda p: p.stat().st_mtime_ns,
+                default=CHECKS / f"{key}.json").stem
     existing = CHECKS / f"{state}.json"
-    current = json.loads(existing.read_text()) if args.reuse and existing.exists() else run_check(panels, state, args.workers)
-    baseline_path = args.baseline or latest_baseline(state)
+    current = None
+    if args.reuse and existing.is_file():
+        saved = json.loads(existing.read_bytes())
+        if reusable(saved, state, panels):
+            current = saved
+            print("Reusing complete replay")
+    if current is None:
+        if existing.exists() or (CHECKS / state).exists():
+            state = f"{key}-{time.time_ns()}"
+            existing = CHECKS / f"{state}.json"
+        current = run_check(panels, state, args.workers)
+    baseline_path = args.baseline or latest_baseline(key, current)
     print(f"product state {state}; result {existing}")
     for name, panel in current["panels"].items():
         diverged = sum(change is not None for change in panel["first_changes"].values())
@@ -191,8 +241,12 @@ def main(argv: list[str] | None = None) -> int:
               f"not run: {panel.get('not_run') or 'none'}")
         if "refusal_actions" in panel:
             print(f"    replayed refusals by next action: {panel['refusal_actions']}")
+    if current["storage_after"] or any(p["not_run"] for p in current["panels"].values()):
+        print("FAIL: storage guard or incomplete panel")
+        return 1
     if baseline_path is None:
         print("no baseline result yet; this result is the baseline for the next check")
+        replay_retention.rotate(ROOT / "local", apply=True)
         return 0
     report = diff(current, json.loads(baseline_path.read_text()))
     explained = json.loads(args.explained.read_text()) if args.explained.exists() else {}
@@ -206,12 +260,10 @@ def main(argv: list[str] | None = None) -> int:
     if report["not_run"]:
         print(f"not run (read their run.log): {report['not_run']}")
     unexplained = [entry["key"] for entry in report["newly_refused"] if entry["key"] not in explained]
-    if current.get("storage_after"):
-        print("FAIL: the storage guard failed after the replay; read its output above")
-        return 1
     if unexplained or report["not_run"]:
         print(f"FAIL: {len(unexplained)} newly refused call(s) without a reason in {args.explained}")
         return 1
+    replay_retention.rotate(ROOT / "local", apply=True)
     return 0
 
 

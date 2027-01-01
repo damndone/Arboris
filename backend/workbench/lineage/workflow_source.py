@@ -7,6 +7,8 @@ from typing import Any, Mapping
 
 from ..canonical import sha256_canonical
 
+UPLOAD_SOURCE_RUN_MODE = "notebook_source"
+
 
 def _require_pathless_string(value: object, *, label: str) -> str:
     if (

@@ -93,10 +93,16 @@
   padding: 6px;
   border: var(--hairline) solid var(--border);
   border-radius: var(--radius-lg, 12px);
-  background: var(--bg-card);
+  background: var(--material-popover);
   box-shadow: var(--shadow-pop);
+  backdrop-filter: var(--material-blur);
   color: var(--label);
   font-size: var(--text-small);
+}
+
+.ws-menu__sheet[data-side="below"] {
+  top: calc(100% + 8px);
+  bottom: auto;
 }
 
 .ws-mode-menu .ws-menu__sheet { left: 0; }
@@ -206,6 +212,7 @@
 /* The sheet never outgrows the window; a long model list scrolls inside it. */
 .ws-model-menu .ws-menu__sheet { max-height: calc(100vh - 140px); overflow-y: auto; width: 320px; }
 .ws-menu__scroll { max-height: min(40vh, 320px); overflow-y: auto; overscroll-behavior: contain; }
+.ws-menu__sheet[data-side="below"] .ws-menu__scroll { max-height: min(30vh, 320px); }
 .ws-menu__search {
   box-sizing: border-box;
   width: 100%;

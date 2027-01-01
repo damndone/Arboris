@@ -92,7 +92,7 @@ test("logs cannot follow an id into another project", async () => {
   vi.stubGlobal("EventSource", Events);
   const logs = (projectRoot: string) => <LogsPanel projectRoot={projectRoot} runId="shared"/>;
   const { rerender } = render(logs("first"));
-  await act(async () => source.send("workflow_completed", "completed", "first-data"));
+  await act(async () => source.send("step_complete", "completed", "first-data"));
   await screen.findByText(/first-data/);
   rerender(logs("second"));
   expect(screen.queryByText(/first-data/)).toBeNull();

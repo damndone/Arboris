@@ -394,3 +394,53 @@ def test_an_agent_proposal_creates_through_the_dialogs_route(tmp_path):
     assert created.status_code == 200, created.text
     assert created.json()["project_root"] == proposal.project_root
     assert json.loads(Path(proposal.project_root, "project.yaml").read_text())["name"] == "工资分析"
+
+
+def _write_table_run(runs_dir, run_id, *, table, source=None, step=None):
+    run_dir = runs_dir / run_id
+    run_dir.mkdir(parents=True)
+    nodes = {"stage:raw": "Raw input data", **({step: "Dedupe data"} if step else {})}
+    files = {
+        "graph.json": {
+            "schema_version": 3, "run_id": run_id, "edges": {},
+            "nodes": {node_id: {"id": node_id, "kind": "dataset_stage", "display_label": label,
+                                "created_at": "2026-01-01T00:00:00+00:00"} for node_id, label in nodes.items()},
+        },
+        "node_index.json": {"stage:raw": {"node_hash": table}, **({step: {"node_hash": f"{table}-clean"}} if step else {})},
+        "run_manifest.json": {"status": "completed"},
+        "run_inputs.json": {"dataset_source": dict(zip(
+            ("source_run_id", "op_node_id", "source_artifact_id"), (*source, "a"), strict=True))} if source else {},
+    }
+    for name, content in files.items():
+        (run_dir / name).write_text(json.dumps(content), encoding="utf-8")
+
+
+CLEAN = "upload-clean::data-dedupe:1"
+
+
+@pytest.mark.parametrize(("runs", "edges", "names"), [
+    ([("b", "t", ("a", "data-dedupe:1"))], {(CLEAN, "t::stage:raw")}, {"t": "Dedupe data"}),
+    ([("b", "t", ("a", "data-dedupe:1")), ("c", "t", ("b", "stage:raw"))],
+     {(CLEAN, "t::stage:raw")}, {"t": "Dedupe data"}),
+    ([("b", "t", ("a", "data-dedupe:1")), ("c", "u", ("b", "stage:raw"))],
+     {(CLEAN, "t::stage:raw"), ("t::stage:raw", "u::stage:raw")}, {"t": "Dedupe data", "u": "Dedupe data"}),
+    ([("b", "t", ("c", "stage:raw")), ("c", "u", ("b", "stage:raw"))],
+     {("u::stage:raw", "t::stage:raw"), ("t::stage:raw", "u::stage:raw")}, {"t": "Raw input data"}),
+    ([("b", "t", ("a", "data-dedupe:1")), ("c", "t", None)], {(CLEAN, "t::stage:raw")}, {"t": "Raw input data"}),
+    ([("b", "t", ("gone", "data-dedupe:1"))], set(), {"t": "Raw input data"}),
+    ([("b", "t", None)], set(), {"t": "Raw input data"}),
+], ids=["cleaned", "shared-table", "chain", "cycle", "also-uploaded", "source-deleted", "uploaded"])
+def test_a_run_is_joined_to_the_step_that_made_its_table(tmp_path, runs, edges, names):
+    runs_dir = tmp_path / "runs"
+    _write_table_run(runs_dir, "a", table="upload", step="data-dedupe:1")
+    for run_id, table, source in runs:
+        _write_table_run(runs_dir, run_id, table=table, source=source)
+    before = {path: path.read_bytes() for path in runs_dir.rglob("*.json")}
+
+    forest = build_project_forest(runs_dir)
+
+    assert {(edge["source"], edge["target"]) for edge in forest["edges"]} == edges
+    assert {edge["op"] for edge in forest["edges"]} <= {"dataset_source"}
+    assert {table: forest["nodes"][f"{table}::stage:raw"]["display_label"] for table in names} == names
+    assert forest["nodes"]["upload::stage:raw"]["display_label"] == "Raw input data"
+    assert {path: path.read_bytes() for path in runs_dir.rglob("*.json")} == before

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import dataclass
 from datetime import time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Sequence
@@ -13,6 +15,7 @@ import pandas as pd
 
 from . import bitmaps, spss
 from ..services.completion_products import sample_metadata
+from ..column_types import DECIMAL_INTEGERS, LOSSY, checks_integer_promotion, version_in_force
 from ..tabular_io import STATISTICAL_FORMATS, read_statistical_columns_with_labels, read_table
 from ..user_missing import code_mask, normalize_user_missing
 
@@ -159,7 +162,10 @@ def read_registered_columns(pinned, artifact_id: str, names: Sequence[str], *, l
     elif suffix in {".parquet", ".pq"}:
         frame = _read_parquet_projection(source, names)
     else:
-        frame = read_table(source, suffix=suffix, usecols=list(names))
+        from ..tabular_io import read_upload
+
+        reader = read_upload if version_in_force() >= DECIMAL_INTEGERS else read_table
+        frame = reader(source, suffix=suffix, usecols=list(names))
     return _from_frame(record, frame, names, labels, physical)
 
 
@@ -264,8 +270,15 @@ def result_array(values: np.ndarray, convert) -> list:
     return [convert(item) for item in values.tolist()]
 
 
-def threshold_flags(source: pd.Series, threshold: float, *, at_least: bool) -> tuple[pd.Series, dict[str, int]]:
+def threshold_flags(source: pd.Series, threshold: float | int | str, *, at_least: bool) -> tuple[pd.Series, dict[str, int]]:
     """Inclusive threshold with a nullable flag and exact true, false and missing counts."""
+    if isinstance(threshold, str):
+        from decimal import ROUND_CEILING, ROUND_FLOOR
+
+        value = decimal_literal(threshold)
+        if value is None or value.adjusted() > 19 or source.dtype.kind not in "iu":
+            raise ValueError(f"Invalid exact percentile for {source.name}. Recompute it on the integer source.")
+        threshold = int(value.to_integral_value(rounding=ROUND_CEILING if at_least else ROUND_FLOOR))
     values = source.to_numpy(copy=False) if source.dtype == np.dtype(float) else None
     if (values is not None and values.flags.c_contiguous and values.flags.aligned
             and (lib := bitmaps.library()) is not None):
@@ -335,6 +348,88 @@ def numeric_membership(series: pd.Series, targets: Sequence, *, exclude: bool, r
     return pd.Series(mask, index=series.index, name=series.name, copy=False), absent
 
 
+def value_membership(series: pd.Series, targets: Sequence, *, exclude: bool):
+    """A nonmissing row mask and absent requests. Each value compares as it does alone, so a date list reads its text."""
+    mask = np.zeros(len(series), dtype=bool)
+    absent = []
+    for target in targets:
+        rows = series.eq(target).fillna(False).to_numpy(dtype=bool)
+        if not rows.any():
+            absent.append(target)
+        mask |= rows
+    if exclude:
+        mask = ~mask & series.notna().to_numpy(dtype=bool)
+    return pd.Series(mask, index=series.index, name=series.name, copy=False), absent
+
+
+_LONG_INTEGER = re.compile(r"[+-]?[1-9]\d{15,}")
+_WRITTEN_NUMBER = re.compile(r"[+-]?\d[\d./:\-T ]*")
+_TEXT_ORDER_HOLDS = re.compile(r"9+(?:\.9+)?|99(?::99)+|9999[-/.]99(?:[-/.]99)?(?:[T ]99(?::99)*(?:\.9+)?)?")
+
+
+def exact_target(series: pd.Series, value):
+    """A value to compare with a column: an integer column compares with an integer, written as 5.0 or as long text."""
+    if not pd.api.types.is_integer_dtype(series.dtype):
+        return value
+    if type(value) is float and value.is_integer():
+        return int(value)
+    return int(value) if isinstance(value, str) and _LONG_INTEGER.fullmatch(value) else value
+
+
+def _in_column_type(dtype, value):
+    if isinstance(dtype, pd.CategoricalDtype):
+        if not dtype.ordered:
+            raise ValueError("the categories have no order")
+        place = int(dtype.categories.get_indexer([value])[0])
+        if place < 0:
+            raise ValueError(f"{value!r} is not a category")
+        return place
+    if not isinstance(value, str):
+        return value
+    if isinstance(dtype, pd.PeriodDtype):
+        return pd.Period(value, freq=dtype.freq)
+    if pd.api.types.is_timedelta64_dtype(dtype):
+        return pd.Timedelta(value)
+    return pd.Timestamp(value, tz=getattr(dtype, "tz", None)) if pd.api.types.is_datetime64_any_dtype(dtype) else value
+
+
+def _sorts_as_written(values: Sequence[str]) -> bool:
+    """Whether the numbers and dates among these texts have one shape, whose text order is their order."""
+    shapes = {re.sub(r"\d", "9", value) for value in values if _WRITTEN_NUMBER.fullmatch(value)}
+    longest = max(shapes, key=len, default="")
+    return all(_TEXT_ORDER_HOLDS.fullmatch(shape) for shape in shapes) and (
+        len(shapes) < 2 or all(shape.startswith("9999") and longest.startswith(shape) for shape in shapes))
+
+
+def boolean_columns(frame: pd.DataFrame, names) -> list[str]:
+    return [name for name in names if name and pd.api.types.is_bool_dtype(frame[name])]
+
+
+def comparison_values(series: pd.Series) -> tuple[pd.Series, str]:
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        series = pd.Series(series.cat.categories, name=series.name)
+    return series, pd.api.types.infer_dtype(series, skipna=True)
+
+
+def check_order(series: pd.Series, bounds: Sequence) -> None:
+    """Refuse bounds that are empty, reversed in the type of the column, or compared as text with numbers or dates."""
+    placed = [_in_column_type(series.dtype, bound) for bound in bounds]
+    if any(bound is None or pd.isna(bound) for bound in placed):
+        raise ValueError("a bound is empty")
+    if any(isinstance(bound, str) and _WRITTEN_NUMBER.fullmatch(bound.strip()) for bound in bounds) and not (
+            isinstance(series.dtype, pd.CategoricalDtype)) and (
+            pd.api.types.is_string_dtype(series.dtype) or pd.api.types.is_object_dtype(series.dtype)):
+        held = [value.strip() for value in series.dropna().unique() if isinstance(value, str)]
+        if not _sorts_as_written([*held, *(bound.strip() for bound in bounds if isinstance(bound, str))]):
+            example = next((value for value in held if _WRITTEN_NUMBER.fullmatch(value)), None)
+            if example is not None and _sorts_as_written(held):
+                raise ValueError(f"the column holds text such as {example}, so write the bound the same way or convert the column first")
+            raise ValueError("the column holds numbers or dates as text, and text order differs from their order. "
+                             "Convert the column first")
+    if len(placed) == 2 and placed[0] > placed[1]:
+        raise ValueError("lower bound must not exceed upper bound")
+
+
 def _borrowed_column(series: pd.Series, kinds: str, *, allow_strided=False):
     dtype = series.dtype
     if not (isinstance(dtype, np.dtype) and dtype.isnative and dtype.itemsize == 8 and dtype.kind in kinds):
@@ -356,15 +451,261 @@ def first_inexact_integer(series: pd.Series, missing: pd.Series) -> int | None:
         if not 0 <= row <= len(column):
             raise RuntimeError("invalid integer retention buffers")
         return row if row < len(column) else None
-    values = series.to_numpy(copy=False)
-    for start in range(0, len(values), 65536):
-        block = values[start:start + 65536]
-        with np.errstate(invalid="ignore"):
-            changed = block.astype(np.float64).astype(block.dtype) != block
-        changed &= ~flags[start:start + len(block)]
+    checked = checks_integer_promotion()
+    dtype = getattr(series.dtype, "numpy_dtype", series.dtype)
+    values = None if checked and not isinstance(series.dtype, np.dtype) else series.to_numpy(copy=False)
+    for start in range(0, len(series), 65536):
+        rows = slice(start, start + 65536)
+        block = series.iloc[rows].to_numpy(dtype=dtype, na_value=0) if values is None else values[rows]
+        decimals = block.astype(np.float64)
+        if checked:
+            changed = decimals >= np.iinfo(block.dtype).max + 1
+            decimals[changed] = 0
+            changed |= decimals.astype(block.dtype) != block
+        else:
+            with np.errstate(invalid="ignore"):
+                changed = decimals.astype(block.dtype) != block
+        changed &= ~flags[rows]
         if changed.any():
             return start + int(changed.argmax())
     return None
+
+
+def exact_contrast_unit(series, low, high):
+    """A binary unit on which both levels and the entire range fit in a double's significand."""
+    size = max(abs(low), abs(high), high - low)
+    unit = 1 << max(0, size.bit_length() - 53)
+    if unit == 1:
+        return unit
+    dtype = getattr(series.dtype, "numpy_dtype", series.dtype)
+    bits = series.to_numpy(dtype=dtype, na_value=0, copy=False)
+    return unit if int(np.bitwise_or.reduce(bits)) % unit == 0 else None
+
+
+def needs_integer_contrasts(series):
+    if holds_wide_integer(series):
+        return True
+    high = series.max()
+    if pd.isna(high):
+        return False
+    low, high = int(series.min()), int(high)
+    return high - low > 2**54 and exact_contrast_unit(series, low, high) is None
+
+
+def holds_wide_integer(series: pd.Series) -> bool:
+    """Whether an integer column has a value that a decimal cannot hold exactly."""
+    native = getattr(series.dtype, "numpy_dtype", series.dtype)
+    if not isinstance(native, np.dtype) or native.kind not in "iu" or native.itemsize < 8:
+        return False
+    missing = pd.Series(np.zeros(len(series), dtype=bool))
+    if native is not series.dtype and not checks_integer_promotion():
+        series = pd.Series(series.to_numpy(dtype=native, na_value=0))
+    return first_inexact_integer(series, missing) is not None
+
+
+def is_wide(value) -> bool:
+    return type(value) is int and not -(2**53) <= value <= 2**53 and int(float(value)) != value
+
+
+def _integer_type(low: int, high: int) -> str | None:
+    if -(2**63) <= low and high < 2**63:
+        return "Int64"
+    return "UInt64" if 0 <= low and high < 2**64 else None
+
+
+def exact_integers(values: pd.Series) -> pd.Series | None:
+    """An object column of whole numbers and blanks as one integer type, or None when no such type holds them."""
+    present = values.dropna()
+    if not len(present) or not all(isinstance(value, (int, np.integer)) and not isinstance(value, bool) for value in present):
+        return None
+    kind = _integer_type(int(min(present)), int(max(present)))
+    if kind is None:
+        return None
+    result = values.where(values.notna(), None).astype(kind)
+    return result if len(present) < len(values) else result.astype(kind.lower())
+
+
+def decimal_integers(text):
+    """Parse bounded whole literals in Arrow, retaining the integer buffer across nulls."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    tokens = text.astype("string").str.strip()
+    if tokens.str.len().gt(38).any() or not tokens.str.fullmatch(
+            r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?(?:[012]?[0-9]|3[0-8]))?").all():
+        return None
+    try:
+        numbers = pc.cast(pa.array(tokens, type=pa.string()), pa.decimal256(20, 0))
+        high = pc.max(numbers).as_py()
+        kind = pa.uint64() if high is not None and high >= 2**63 else pa.int64()
+        values = pc.cast(numbers, kind)
+    except pa.ArrowInvalid:
+        return None
+    if values.null_count:
+        data = pc.fill_null(values, 0).to_numpy(zero_copy_only=False)
+        data = pd.arrays.IntegerArray(data.copy(), pc.is_null(values).to_numpy(zero_copy_only=False))
+    else:
+        data = values.to_numpy(zero_copy_only=False, writable=True)
+    return pd.Series(data, index=text.index, name=text.name)
+
+
+def exact_whole_text(text: pd.Series) -> pd.Series | None:
+    """Whole numbers written as text, as integers, when one is too long for a decimal. None when a plain reading is exact."""
+    if not (pd.api.types.is_string_dtype(text.dtype) or pd.api.types.is_object_dtype(text.dtype)):
+        return None
+    present = text.dropna()
+    if not all(isinstance(value, str) for value in present) or not present.str.fullmatch(r"\s*[+-]?\d{16,}\s*").any():
+        return None
+    if not present.str.fullmatch(r"\s*[+-]?\d+\s*").all():
+        return None
+    return exact_integers(present.map(int).astype(object).reindex(text.index))
+
+
+_NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+
+
+def decimal_literal(value):
+    raw = str(value).strip()
+    if len(raw) <= 1024 and re.fullmatch(_NUMBER, raw):
+        try:
+            return Decimal(raw)
+        except InvalidOperation:
+            return None
+    return None
+
+
+def numeric_literal(text):
+    """Keep integral decimals exact, or require a finite nonzero round trip for the fractional boundary."""
+    number = decimal_literal(text.replace("_", ""))
+    if number is not None:
+        if not number:
+            return 0
+        if -324 <= number.adjusted() <= 308:
+            if number == number.to_integral_value() and number.copy_abs() <= Decimal.from_float(float(np.finfo(float).max)):
+                return int(number)
+            if Decimal(str(float(number))) == number:
+                return float(number)
+    raise ValueError("Use an exact integer or rescale the measurement.")
+
+
+def panel_values(column, *, cohort=False):
+    """Validate distinct labels before a cast can turn text into a different exposure."""
+    if column.dtype.kind not in "OUS":
+        return pd.to_numeric(column, errors="coerce")
+
+    def parse(text):
+        if len(text) > 1024:
+            return np.nan
+        try:
+            number = float(text)
+            value = Decimal(text) if cohort else decimal_literal(text)
+            if value == number or (value == Decimal(str(number)) and
+                    (not number.is_integer() or abs(number) >= 2**64 and value.as_tuple().exponent > 0)):
+                return number
+        except (ValueError, InvalidOperation, OverflowError):
+            pass
+        return np.nan
+
+    tokens = column.astype("string")
+    return tokens.map({text: parse(text) for text in tokens.dropna().unique()}).astype(float)
+
+
+def checked_numbers(raw):
+    """Mark a failed conversion separately from an actual absence in the caller's raw column."""
+    if raw.dtype.kind in "bMmc":
+        return pd.Series(np.nan, index=raw.index)
+    if raw.dtype.kind == "f":
+        return raw
+    text = raw.dtype.kind not in "iu"
+    if text:
+        tokens = raw.astype("string").str.strip()
+        valid = tokens.str.fullmatch(_NUMBER) | tokens.str.lower().isin(
+            ("inf", "-inf", "+inf", "infinity", "-infinity", "+infinity")
+        )
+        parsed = numbers_from_text(tokens.where(valid))
+    else:
+        parsed = raw
+    numeric = parsed.to_numpy(dtype=float, na_value=np.nan)
+    boundary = np.abs(numeric) >= 2**53
+    if text:
+        zero = numeric == 0
+        if zero.any():
+            boundary[zero] = tokens[zero].str.contains("[1-9]", regex=True).to_numpy(dtype=bool)
+    if not boundary.any():
+        return parsed
+    positions = np.flatnonzero(boundary)
+    for pos in positions:
+        literal = decimal_literal(raw.iloc[pos])
+        boundary[pos] = literal != numeric[pos] if literal is not None else not np.isinf(numeric[pos])
+    return parsed.mask(boundary)
+
+
+def numbers_from_text(text: pd.Series) -> pd.Series:
+    """``pd.to_numeric`` with unreadable values missing, and with each decimal the double nearest to its text.
+
+    pandas reads a decimal of many digits to about 15 of them. Python's own reading is exact, but refuses a few
+    spellings that pandas accepts, such as ``1.5E 3``; a column that holds one keeps the pandas reading.
+    """
+    numbers = pd.to_numeric(text, errors="coerce")
+    if version_in_force() == LOSSY or numbers.dtype != "float64" or pd.api.types.is_numeric_dtype(text.dtype):
+        return numbers
+    read = numbers.notna()
+    try:
+        return numbers.where(~read, text.where(read).astype("float64"))
+    except (TypeError, ValueError):
+        return numbers
+
+
+def stacked_integers(parts: Sequence[pd.Series]) -> list[pd.Series] | None:
+    """Columns about to share one type, brought to an integer type when a decimal would round them.
+
+    None when no integer type holds every value.
+    """
+    numeric = all(pd.api.types.is_numeric_dtype(part) and not pd.api.types.is_bool_dtype(part) for part in parts)
+    if not numeric or not any(holds_wide_integer(part) for part in parts):
+        return list(parts)
+    if pd.api.types.is_integer_dtype(pd.concat([part.iloc[:0] for part in parts]).dtype):
+        return list(parts)
+    lows, highs = [], []
+    for part in parts:
+        present = part.dropna()
+        if not len(present):
+            continue
+        if not pd.api.types.is_integer_dtype(present):
+            numbers = present.to_numpy(dtype=np.float64)
+            if not np.isfinite(numbers).all() or (numbers != np.trunc(numbers)).any():
+                return None
+        lows.append(int(present.min()))
+        highs.append(int(present.max()))
+    kind = _integer_type(min(lows), max(highs))
+    return None if kind is None else [part.astype(kind) for part in parts]
+
+
+def integer_arithmetic(left: pd.Series, right: pd.Series, operate) -> pd.Series:
+    """Add, subtract or multiply two columns. Integers keep their usual type when it holds the result."""
+    usual = operate(left, right)
+    if not all(pd.api.types.is_integer_dtype(part) for part in (left, right)) or not len(usual):
+        return usual
+    ends = [[int(part.min()), int(part.max())] if part.notna().any() else [0, 0] for part in (left, right)]
+    corners = [operate(a, b) for a in ends[0] for b in ends[1]]
+    if pd.api.types.is_integer_dtype(usual):
+        limits = np.iinfo(getattr(usual.dtype, "numpy_dtype", usual.dtype))
+        if limits.min <= min(corners) and max(corners) <= limits.max:
+            return usual
+    elif max(map(abs, [*corners, *ends[0], *ends[1]])) <= 2**53:
+        return usual
+    known = (left.notna() & right.notna()).to_numpy()
+    whole = np.full(len(usual), None, dtype=object)
+    whole[known] = operate(left[known].astype(object).to_numpy(), right[known].astype(object).to_numpy())
+    if not known.any():
+        return usual
+    low, high = min(whole[known]), max(whole[known])
+    if pd.api.types.is_integer_dtype(usual) and limits.min <= low and high <= limits.max:
+        return usual
+    result = exact_integers(pd.Series(whole, index=usual.index, name=usual.name))
+    if result is None:
+        raise ValueError("the result is beyond the 64-bit integer range. Rescale a column first")
+    return result
 
 
 def numeric_interval_codes(series: pd.Series, intervals: Sequence[tuple | None], *, missing_code: int = 0):

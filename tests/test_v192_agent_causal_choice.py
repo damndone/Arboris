@@ -96,3 +96,43 @@ def test_a_named_run_on_the_whole_table_states_the_same():
     assert payload["results"][0]["effect"]["left_out_columns"] == ["c_level", "d_level"]
 
 
+
+
+@pytest.mark.parametrize("family", ["causal_direction", "discrete_causal_graph", "proportions"])
+def test_explicit_roles_do_not_trigger_the_automatic_matrix_scan(family, monkeypatch):
+    from workbench import statistical_tests as workbench
+
+    def unexpected(*args):
+        pytest.fail("an explicitly bound analysis should use its own eligibility check")
+
+    monkeypatch.setattr(workbench, "_statistical_columns", unexpected)
+    options = {"bootstrap_replications": 50, "seed": 0}
+    data = _chain(150)
+    if family == "discrete_causal_graph":
+        data = (data > 0).astype(int)
+    if family == "proportions":
+        data = pd.DataFrame({"arm": ["a", "b"] * 50, "y": [0, 1, 1, 0] * 25})
+        options = {"group_column": "arm", "outcome_column": "y"}
+    result = workbench.run_named_statistical_test(data, family=family, analysis_columns=list(data), **options)
+    assert result["results"] and result["test_type"] == family
+    if "seed" in options:
+        assert result["results"][0]["effect"]["bootstrap"]["seed"] == 0
+
+
+@pytest.mark.parametrize("family", ["causal_direction", "discrete_causal_graph"])
+@pytest.mark.parametrize("field,value", [("bootstrap_replications", 0), ("bootstrap_replications", 49),
+                                         ("bootstrap_replications", 50.5), ("seed", -1), ("seed", False),
+                                         ("confidence_level", 0), ("confidence_level", 0.05),
+                                         ("confidence_level", float("nan"))])
+def test_graph_options_are_checked_before_execution_in_both_entry_points(family, field, value):
+    from workbench.statistical_tests import TEST_FAMILIES, run_named_statistical_test
+    from workbench.statistical_test_values import StatisticalTestContractError
+
+    frame = _chain(150)
+    if family == "discrete_causal_graph":
+        frame = (frame > 0).astype(int)
+    options = {"bootstrap_replications": 50, field: value}
+    with pytest.raises(StatisticalTestContractError, match=field):
+        run_named_statistical_test(frame, family=family, analysis_columns=list(frame), **options)
+    with pytest.raises(ValueError, match=field):
+        TEST_FAMILIES[family].request.validate_options("test." + family, list(frame), options)

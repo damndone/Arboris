@@ -3,7 +3,8 @@ import { useWorkspaceCommands } from "../workspace/workspaceCommands";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import { uploadDataset } from "../api";
+import { previewFile, uploadDataset } from "../api";
+import { DATA_FILE_ACCEPT, mayHoldTables, tableLabel } from "../dataFiles";
 import {
   appendAiActivity,
   makeActivityId,
@@ -512,6 +513,7 @@ export function ComparePlansView({
   } | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
+  const [tableChoice, setTableChoice] = useState<{ file: File; names: string[] } | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [notebookIntent, setNotebookIntent] = useState("");
@@ -703,16 +705,25 @@ export function ComparePlansView({
     void load();
   }, [load, loadKey, notebookId]);
 
-  async function startWithDataset(file: File) {
+  async function startWithDataset(file: File, sheet?: string) {
     setUploadBusy(true);
     setUploadError(null);
+    setTableChoice(null);
     try {
+      if (sheet === undefined && mayHoldTables(file.name)) {
+        const names = (await previewFile(file, undefined, undefined, projectRoot)).sheetNames;
+        if (names.length > 1) {
+          setTableChoice({ file, names });
+          return;
+        }
+        sheet = names[0];
+      }
       const upload = await uploadDataset(projectRoot, file);
       const notebook = await ensureNotebookProjection(projectRoot, {
         dataset: {
           upload_sha256: upload.sha256,
           filename: upload.filename,
-          sheet_names: [],
+          sheet_names: sheet ? [sheet] : [],
         },
         created_by: "user",
         title: "Analysis Notebook",
@@ -1142,13 +1153,21 @@ export function ComparePlansView({
           id="notebook-dataset-upload"
           aria-label="Dataset"
           type="file"
-          accept=".csv,.xlsx,.xls,.tsv,.sav,.zsav,.dta"
+          accept={DATA_FILE_ACCEPT}
           disabled={uploadBusy}
           onChange={(event) => {
             const file = event.target.files?.[0];
             if (file) void startWithDataset(file);
           }}
         />
+        {tableChoice && <label className="ios-field">
+          <span>{tableLabel(tableChoice.file.name)}</span>
+          <select aria-label={tableLabel(tableChoice.file.name)} value=""
+            onChange={(event) => void startWithDataset(tableChoice.file, event.target.value)}>
+            <option value="" disabled>Choose</option>
+            {tableChoice.names.map((name) => <option key={name} value={name}>{name}</option>)}
+          </select>
+        </label>}
         {uploadBusy ? <p data-testid="notebook-dataset-uploading">Uploading and verifying…</p> : null}
         {uploadError ? <p role="alert" data-testid="notebook-dataset-error">{uploadError}</p> : null}
       </section>
@@ -1158,7 +1177,7 @@ export function ComparePlansView({
   return (
     <div
       data-testid="plan-comparison-view"
-      style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 20 }}
+      className="plan-comparison-view"
       onPointerDown={(event) => {
         const target = event.target as HTMLElement | null;
         if (
@@ -1280,18 +1299,6 @@ export function ComparePlansView({
             </p>
           ) : null}
         </section>
-      ) : null}
-      {agentEnabled && view.status === "ready" && view.notebook.options.length === 0 ? (
-        <button
-          type="button"
-          className="nb-button nb-button-primary"
-          data-testid="notebook-propose-options"
-          disabled={!notebookIntent.trim() || planning || busy}
-          title={!notebookIntent.trim() ? "Describe your research question first" : undefined}
-          onClick={() => setRefreshToken((token) => token + 1)}
-        >
-          Generate analysis options
-        </button>
       ) : null}
     </div>
   );

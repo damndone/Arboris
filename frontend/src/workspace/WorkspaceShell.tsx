@@ -3,17 +3,21 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import type { ViewMode } from "../workbench/state/urlSchema";
 import {
   MIN_AGENT_WIDTH,
+  MIN_INSPECTOR_WIDTH,
   WIDE_VIEWS,
   columnSpec,
   effectiveLayout,
+  inspectorWidthFor,
   mapPresentation,
   mapWidthFor,
   readAgentMode,
   readAgentWidth,
+  readInspectorWidth,
   readLayout,
-  releaseLayout,
+  releaseDivider,
   writeAgentMode,
   writeAgentWidth,
+  writeInspectorWidth,
   writeLayout,
   type AgentMode,
   type Layout,
@@ -78,20 +82,15 @@ function useShellWidth(ref: React.RefObject<HTMLDivElement>): number {
   return width;
 }
 
-type DragState = { pointerId: number; startX: number; startWidth: number; samples: Array<{ x: number; t: number }> };
+type DragState = { pointerId: number; startX: number; startWidth: number };
 
-/** Release velocity from the last ~100 ms of pointer samples, in px/ms. */
-function releaseVelocity(samples: DragState["samples"]): number {
-  const last = samples[samples.length - 1];
-  const first = samples.find((sample) => last.t - sample.t <= 100) ?? last;
-  return last.t > first.t ? (last.x - first.x) / (last.t - first.t) : 0;
-}
+const DIVIDER_STEP = 24;
 
 export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stage, agent, bottom, agentHandle }: WorkspaceShellProps) {
   const shellRef = useRef<HTMLDivElement>(null);
   const shellWidth = useShellWidth(shellRef);
   const baseSpec = columnSpec(shellWidth);
-  const narrow = shellWidth < baseSpec.map + baseSpec.inspector + MIN_AGENT_WIDTH;
+  const narrow = shellWidth < baseSpec.map + MIN_INSPECTOR_WIDTH + MIN_AGENT_WIDTH;
   const [layout, setLayoutState] = useState<Layout>(() => readLayout(projectRoot));
   const [preferredMode, setAgentMode] = useState<AgentMode>(readAgentMode);
   const [floatingOpen, setFloatingOpen] = useState(false);
@@ -100,6 +99,7 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
   const home = view === "home";
   const agentMode = !available ? "bubble" : narrow ? (floatingOpen ? "floating" : "bubble") : preferredMode;
   const [agentSize, setAgentSizeState] = useState(readAgentWidth);
+  const [inspectorSize, setInspectorSize] = useState(readInspectorWidth);
   const lastOpenMode = useRef<AgentMode>(preferredMode === "bubble" ? "floating" : preferredMode);
   const agentOpen = agentMode !== "bubble";
   const setMode = useCallback((mode: AgentMode) => {
@@ -154,36 +154,45 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
   const wideView = home || WIDE_VIEWS.has(view);
   const mapHidden = home || (narrow ? stageOpen && !narrowMapOpen : wideView ? wideMapHidden : analysisMapHidden);
   const dockMax = Math.max(180, Math.min(720, shellWidth - (mapHidden ? 0 : baseSpec.map) - (stageOpen ? 240 : 0)));
-  const spec = { ...baseSpec, agent: Math.min(agentSize, dockMax), rail: 0 };
+  const dockedAgent = Math.min(agentSize, dockMax);
+  const besideAgent = Math.max(baseSpec.map, shellWidth - (agentMode === "docked" ? dockedAgent : 0));
+  const spec = { ...baseSpec, inspector: inspectorWidthFor(inspectorSize, baseSpec, besideAgent), agent: dockedAgent, rail: 0 };
   const toggleMap = () => {
     if (narrow) setNarrowMapOpen(!narrowMapOpen);
     else if (wideView) setWideMapHidden(!wideMapHidden);
     else setAnalysisMapHidden(!analysisMapHidden);
   };
   const regions = { layout: effective, stageOpen, mapHidden, agentOpen: agentMode === "docked" };
-  const lineageWidth = mapWidthFor({ ...regions, layout: "lineage", stageOpen: true }, shellWidth, spec);
+  const widestMap = Math.max(spec.map, besideAgent - MIN_INSPECTOR_WIDTH);
   const targetMap = mapWidthFor(regions, shellWidth, spec);
   const presentation = narrow && mapHidden ? "none" : mapPresentation(regions);
   const mapFoldable = !home && (wideView || (stageOpen && (narrow || effective === "results")));
   const controls: LayoutControls = { layout, effective, setLayout, toggleLayout, agentOpen, toggleAgent, mapFoldable, mapHidden, toggleMap };
 
+  const placeDivider = (mapWidth: number) => {
+    const next = releaseDivider(mapWidth, spec.map, widestMap);
+    if (next === "lineage") {
+      const inspector = besideAgent - Math.min(widestMap, mapWidth);
+      setInspectorSize(inspector);
+      writeInspectorWidth(inspector);
+    }
+    if (next !== layout) setLayout(next);
+  };
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: targetMap, samples: [{ x: event.clientX, t: event.timeStamp }] };
+    drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: targetMap };
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const state = drag.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    state.samples = [...state.samples.slice(-7), { x: event.clientX, t: event.timeStamp }];
-    const width = Math.min(lineageWidth + 48, Math.max(spec.map * 0.75, state.startWidth + event.clientX - state.startX));
-    setDragWidth(width);
+    setDragWidth(Math.min(widestMap, Math.max(spec.map * 0.75, state.startWidth + event.clientX - state.startX)));
   };
   const onPointerEnd = (event: PointerEvent<HTMLDivElement>) => {
     const state = drag.current;
     if (!state || state.pointerId !== event.pointerId) return;
     event.currentTarget.releasePointerCapture?.(event.pointerId);
     drag.current = null;
-    if (dragWidth !== null) setLayout(releaseLayout(dragWidth, releaseVelocity(state.samples), { results: spec.map, lineage: lineageWidth }));
+    if (dragWidth !== null) placeDivider(dragWidth);
     setDragWidth(null);
   };
 
@@ -214,9 +223,10 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
           role="separator"
           tabIndex={0}
           aria-orientation="vertical"
-          aria-label="Map width: drag, or use the arrow keys, to switch between results first and lineage first"
+          aria-label="Map width: drag, or use the arrow keys"
+          title="Drag to resize. Double-click to switch the layout."
           aria-valuemin={spec.map}
-          aria-valuemax={lineageWidth}
+          aria-valuemax={widestMap}
           aria-valuenow={Math.round(dragWidth ?? targetMap)}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -224,8 +234,9 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
           onPointerCancel={onPointerEnd}
           onDoubleClick={toggleLayout}
           onKeyDown={(event) => {
-            if (event.key === "ArrowLeft") setLayout("results");
-            else if (event.key === "ArrowRight") setLayout("lineage");
+            if (event.key === "ArrowLeft") placeDivider(targetMap - DIVIDER_STEP);
+            else if (event.key === "ArrowRight" && effective === "results") setLayout("lineage");
+            else if (event.key === "ArrowRight") placeDivider(targetMap + DIVIDER_STEP);
             else if (event.key === "Enter" || event.key === " ") toggleLayout();
             else return;
             event.preventDefault();

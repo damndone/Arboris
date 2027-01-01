@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
+from workbench.contracts.model.result_versions import applying_fit_policy
 
 
 @pytest.fixture(scope='module')
@@ -135,6 +136,7 @@ def test_pairwise_row_contract_and_actual_native_call(kernel, built_native, monk
         'computation': {'engine': 'native-counts', 'reason': None}}
 
 
+@applying_fit_policy({"fit_policy_version": 5})
 def test_pairwise_precision_reference_receipt_is_durable_without_changing_values(kernel, built_native):
     from workbench import statistical_test_pairs
     x = np.array([2**53, 2**53 + 1, 2**53 + 2, 2**53 + 3], dtype=np.int64)

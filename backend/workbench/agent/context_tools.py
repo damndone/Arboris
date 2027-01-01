@@ -18,7 +18,7 @@ from .context_tools_support.requests import (
     ListProjectDatasetsRequest,
     OperationContractUnavailableError,
     WorkbenchContextProvider,
-    _run_local_node_id,
+    run_local_node_id,
 )
 from .context_tools_support.coefficients import (
     _kernel_fixed_effects,

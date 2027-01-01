@@ -78,10 +78,68 @@ export const SendIcon = () => (
   </Icon>
 );
 
+export const LockIcon = () => (
+  <Icon size={15}>
+    <rect x="3.25" y="7" width="9.5" height="6.75" rx="1.75" />
+    <path d="M5.25 7V5.1a2.75 2.75 0 0 1 5.5 0V7" />
+  </Icon>
+);
+
+export const LaptopIcon = () => (
+  <Icon size={18}>
+    <rect x="3" y="3" width="10" height="7.25" rx="1.25" />
+    <path d="M1.5 12.75h13" />
+  </Icon>
+);
+
+/** A plug: connect something outside. */
+export const ConnectIcon = () => (
+  <Icon size={18}>
+    <path d="M6 1.75v3M10 1.75v3" />
+    <path d="M4 4.75h8v2.5a4 4 0 0 1-8 0z" />
+    <path d="M8 11.25v3" />
+  </Icon>
+);
+
+/** Half light, half dark. */
+export const AppearanceIcon = () => (
+  <Icon>
+    <circle cx="8" cy="8" r="5.75" />
+    <path d="M8 2.25a5.75 5.75 0 0 1 0 11.5z" fill="currentColor" stroke="none" />
+  </Icon>
+);
+
+/** Memory: a stack of kept records. */
+export const MemoryIcon = () => (
+  <Icon>
+    <ellipse cx="8" cy="4" rx="5.25" ry="2" />
+    <path d="M2.75 4v8c0 1.1 2.35 2 5.25 2s5.25-.9 5.25-2V4" />
+    <path d="M2.75 8c0 1.1 2.35 2 5.25 2s5.25-.9 5.25-2" />
+  </Icon>
+);
+
 export const StopIcon = () => (
   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
     <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
   </svg>
+);
+
+/** Two arrows chasing each other in a circle. */
+export const ReloadIcon = () => (
+  <Icon size={14}>
+    <path d="M13.25 6.5A5.5 5.5 0 0 0 3.4 4.9L2.25 6.25" />
+    <path d="M2.25 2.75v3.5h3.5" />
+    <path d="M2.75 9.5a5.5 5.5 0 0 0 9.85 1.6l1.15-1.35" />
+    <path d="M13.75 13.25v-3.5h-3.5" />
+  </Icon>
+);
+
+export const EyeIcon = ({ crossed }: { crossed: boolean }) => (
+  <Icon size={15}>
+    <path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z" />
+    <circle cx="8" cy="8" r="1.9" />
+    {crossed ? <path d="M3 13 13 3" /> : null}
+  </Icon>
 );
 
 export const PlusIcon = () => (

@@ -73,7 +73,7 @@ describe("buildEstimatedEquation", () => {
       "y",
     );
     expect(eq!.intercept).toBeNull();
-    expect(eq!.terms[0].label).toBe("D (ATT)");
+    expect(eq!.terms[0].label).toBe("Treatment effect (ATT)");
     expect(eq!.meta).toContain("fixed effects absorbed");
   });
 

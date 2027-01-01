@@ -32,10 +32,40 @@ creates a new run with the new metadata — the old run keeps the old labels, so
 results stay reproducible. Sharing levels are the exception: they are a
 project setting and save at once.
 
+Column names use the letters a–z, digits and `_`. A header with other letters,
+such as `月收入` or `Größe`, gets a new column name on import, such as `column` or
+`gr_e`, and stays as the variable's **Label**. Results and the Agent show the
+label; model steps use the column name.
+
 Missing codes matter. A code declared missing is excluded from every
 statistic, test and model, and each run reports how many values it excluded
 per variable. SPSS files bring their codes with them; for CSV and Excel data,
 declare them here (or ask the Agent: *treat 999 in hours as missing*).
+
+### How a column gets its type
+
+The same rule applies to every file format, and no value is dropped to make a
+column fit a type.
+
+- **Number** — every value is a number. Blanks and markers such as `NA`, `N/A`
+  or `null` are missing.
+- **Text** — codes with a leading zero (`00501`), whole numbers of more than 15
+  digits, and any column in which some value is not a number (`E11`, `<5`).
+  A column you changed to Text stays text.
+- **Date** — date columns, and text columns whose name says date, time, year or
+  month when every value reads as a date.
+
+The **Cleaned data** node in the Graph lists each column that was converted or
+kept as text, with the values that decided it. To use another type, change it
+with **Data operation**.
+
+Runs keep their original rule. For a new comparison, open **Rerun source with
+changes** on the model node and set **Column type rule** to **3**. It checks
+that a missing code selects the exact value and that retained integers survive
+conversion. Enter long missing codes individually. If conversion would round
+an identifier, import that column as text or as a nullable integer. Rule 2
+keeps the earlier CSV reader and missing code behavior. Rule 1, used before
+v1.9.2, can also turn values it cannot read into missing ones.
 
 ## Transforms
 
@@ -97,3 +127,8 @@ it — for example *256 value(s) matching −100 to −10 written as missing: St
 has no user-missing codes*. SPSS keeps user-missing codes natively (up to three
 codes, or one range and one code, per variable). **Export** downloads the file;
 the dataset itself is unchanged.
+
+Excel receives long integer columns as text to preserve every digit. If SPSS
+or Stata cannot represent a number or a label key, the preview names the
+column. Use CSV for the digits, or convert identifiers to text first. When
+opening a CSV in a spreadsheet, import those columns as text.

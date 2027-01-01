@@ -15,7 +15,11 @@ from types import MappingProxyType
 from collections.abc import Mapping
 import os
 import stat
+import subprocess
 
+from .. import __version__
+from ..cleaning import with_fitted_dates
+from ..column_types import DECIMAL_INTEGERS, LOSSY, applying, recorded_version, version_in_force
 from ..lineage.rerun_provenance import dataset_source
 from ..jsonl_store import parse_jsonl
 from ..services.workflow import WorkflowStep, WorkflowStepResult, WorkflowExecutionError
@@ -23,24 +27,29 @@ from ..postestimation.comparison_data import resolve_model_owner as _resolve_mod
 from ..config import load_config, parse_config
 from ..contracts.model.inference_kernel import kernel_relative_path, validate_inference_kernel
 from ..contracts.model.result_envelope_registry import declaration_for
-from ..contracts.model.result_versions import POISSON_HC0_POLICY, ResultVersionError, ResultVersions, VERSIONS_KEY
+from ..contracts.model.result_versions import LEGACY_POLICY, ResultVersionError, ResultVersions, VERSIONS_KEY, applying_fit_policy
 from ..contracts.model.script_inputs import SCRIPT_INPUT_OPTION_BINDINGS
 from ..contracts.model.script_results import SCRIPT_RESULT_LAYOUTS, DEFAULT_SCRIPT_RESULT_LAYOUT
 from ..data_operation_registry import get_data_operation
-from ..data_operations import (_coerce_to_dtype, _schema_fingerprint, _schema_sidecar_path,
+from ..data_operations import (_schema_fingerprint, _schema_sidecar_path, read_typed,
                                DataColumnCastSpecV1, DataColumnsCastSpecV1, DataCastItem)
+from ..data_operations.common import with_exact_targets
+from ..data_v2.rows import recorded_column_type
+from ..data_operations.graph import DataColumnCastValidationError, node_artifact
+from ..formula_terms import quote_column
 from ..graph_store import GraphStore, graph_from_json
 from ..artifact_index import artifact_owner
 from ..ingestion import _read_frame as read_ingested_frame
-from ..lineage.hashing import dag_hash
+from ..lineage.recorded_inputs import RecordedInputError, verify_recorded_inputs
 from ..postestimation.comparison_data import _bound_bytes, assert_completed_kernel, assert_lr_comparable
 from ..postestimation.estimation_data import estimation_design
 from ..postestimation.registry import OPERATIONS, run_operation
 from ..predictive_research.contracts import FeatureRecipeV1
 from ..predictive_research.feature_recipe import apply_feature_recipe
 from ..services.server_run_artifacts import read_server_owned_run_artifacts
-from ..survey.fields import DESIGN_FIELDS
-from ..tabular_io import read_table
+from ..survey.fields import DESIGN_FIELD_SPECS
+from ..tabular_io import (DATABASE_SUFFIXES, PARQUET_SUFFIXES, TYPED_SUFFIXES,
+                          code_columns, integer_columns, read_csv, read_table, read_upload, script_frame, table_names)
 from .plan import ScriptPlan, ScriptSource, ScriptStep, ScriptSnapshot, ScriptExportRefusal
 from .result_snapshot import result_snapshot_binding, validate_result_snapshot, RESULT_SNAPSHOT_CONTRACT
 from .storage import ScriptSourceReview, refuse
@@ -82,6 +91,87 @@ class _VerifiedSource(io.BytesIO):
         super().__init__(raw)
         self.name = Path(filename).name
         self.suffix = Path(filename).suffix
+
+
+def _text_of_numbers(series):
+    """Whether a CSV reader would turn this text column into numbers."""
+    if not isinstance(series, pd.Series) or not isinstance(series.dtype, pd.StringDtype):
+        return False
+    present = series.dropna()
+    return len(present) > 0 and bool(pd.to_numeric(present, errors="coerce").notna().all())
+
+
+def _date_key(value, name, declared):
+    try:
+        if not isinstance(value, str) or not re.search(r"\d{4}", value):
+            raise ValueError
+        stamp = pd.Timestamp(value)
+        zone = declared["zone"]
+        if stamp.tz is None and zone is not None:
+            stamp = stamp.tz_localize(zone)
+        elif stamp.tz is not None and zone is None:
+            raise ValueError
+        ticks = int(stamp.as_unit(declared["unit"], round_ok=False).asm8.astype("int64"))
+        if not pd.isna(stamp) and (declared["unit"] == "ns" or abs(ticks) <= 2**53):
+            return ticks
+    except (ValueError, TypeError, OverflowError):
+        pass
+    refuse(f"Cannot reproduce the selection for {name!r}. Use an unambiguous date and time with the column's "
+           "time zone and supported precision.")
+
+
+def selection_evidence(parent, recorded, execute, parameters):
+    from .selection import wb_selection_hash
+
+    source = parent.set_axis(pd.RangeIndex(len(parent)))
+    selected = execute(source, parameters, preserve_positions=True)
+    if not selected.reset_index(drop=True).equals(recorded.reset_index(drop=True)):
+        refuse("The recorded selection differs from its input rows. Restore the recorded data and recipe.")
+    marker = "wb_position"
+    while marker in source:
+        marker = f"wb_position_{source.columns.get_loc(marker)}"
+    filters = [*parameters.get("filters", ()), *({"column": c, "value": v}
+               for c, v in parameters.get("equals", {}).items())]
+    names = set(recorded) | {item["column"] for item in filters}
+    dates = {}
+    for name, values in source.items():
+        if name not in names:
+            continue
+        if pd.api.types.is_datetime64_any_dtype(values):
+            zone = values.dt.tz
+            kind = "instant" if zone is not None else "datetime"
+            unit = "ns" if values.dt.unit == "ns" and values.dt.nanosecond.any() else "us"
+            dates[name] = {"kind": kind, "zone": str(zone) if zone is not None else None, "unit": unit, "keys": {}}
+        elif values.dtype.kind == "O" and pd.api.types.infer_dtype(values, skipna=True) == "date":
+            dates[name] = {"kind": "date", "zone": None, "unit": "us", "keys": {}}
+    for item in filters:
+        name = item["column"]
+        if name in dates and "value" in item:
+            value = item["value"]
+            for target in value if isinstance(value, list) else (value,):
+                key = _date_key(target, name, dates[name])
+                dates[name]["keys"][target] = key
+    wide = _wide_columns(recorded)
+    kinds = ["nanoseconds" if dates.get(c, {}).get("unit") == "ns" else dates[c]["kind"] if c in dates
+             else "text" if c in wide or series.dtype.kind not in "iufb"
+             else "number" for c, series in recorded.items()]
+    try:
+        digest = wb_selection_hash(recorded, selected.index + 1, kinds)
+    except (TypeError, ValueError, OverflowError) as exc:
+        refuse(f"Cannot verify selected values. {exc}")
+    return {"marker": marker, "dates": dates, "kinds": kinds, "sha256": digest}
+
+
+def _wide_columns(frame):
+    """Bind readers outside the consecutive double range, including integer endpoints and CSV missing sentinels."""
+    kinds = {}
+    for name, values in frame.items():
+        if values.dtype.kind not in "iu" or values.dtype.itemsize < 8:
+            continue
+        high = values.max()
+        if pd.notna(high) and (int(high) > 2**53 or int(values.min()) < -(2**53)):
+            kinds[str(name)] = str(values.dtype)
+    return kinds
 
 
 def _schema_bytes(project, run_id, relative):
@@ -214,9 +304,23 @@ class BuiltScriptPlan:
     files: Mapping[str, bytes]
     result_sidecars: Mapping[str, tuple[str, bytes]]
     source_columns: tuple[str, ...]
+    model_versions: Mapping[str, dict]
 
 
-def _kernel_values(kernel):
+def exporter_revision():
+    root = Path(__file__).resolve().parents[3]
+    if (root / ".git").exists():
+        try:
+            head = subprocess.run(["git", "--git-dir=.git", "rev-parse", "--verify", "HEAD"],
+                                  cwd=root, capture_output=True, timeout=2, check=True, text=True).stdout.strip()
+            if re.fullmatch("[0-9a-f]{40,64}", head):
+                return f"checkout HEAD {head}"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return f"package {__version__} (source revision unavailable)"
+
+
+def _kernel_values(kernel, logs=None):
     coefficients = dict(zip(kernel['param_names'], kernel['params']))
     errors = {name: math.sqrt(kernel['vcov'][i][i]) for i,name in enumerate(kernel['param_names'])}
     distribution = kernel['reference_distribution']
@@ -229,6 +333,14 @@ def _kernel_values(kernel):
         if value is not None and not math.isfinite(value):
             value = None
         p = None if value is None else float(2*(stats.t.sf(abs(value),df) if distribution == 't' else stats.norm.sf(abs(value))))
+        if logs is not None and p is not None:
+            from ..econometrics.normalize import retain_tail
+
+            row = {"p_value": p}
+            retain_tail(row, df=df, statistic=value)
+            p = row["p_value"]
+            if "log_p_value" in row:
+                logs[name] = row["log_p_value"]
         statistics[name] = dict(value=value,df=df,df_denominator=None,p_value=p,distribution=distribution)
     return {'nobs':kernel['nobs'],'coefficients':coefficients,'std_errors':errors,'statistics':statistics}
 
@@ -275,7 +387,7 @@ def _export_covariance(executed, packet, form, kernel, layout, *, request_summar
     covariance = executed.get("covariance") or packet.get('covariance') or form.get('covariance') or None
     if kernel.get("model_type") == "poisson" and (
             kernel.get("covariance_estimator") == "HC0" or packet.get("covariance_estimator") == "HC0"
-            or isinstance(version_receipt, Mapping) and version_receipt.get("inference_policy_version") == POISSON_HC0_POLICY):
+            or isinstance(version_receipt, Mapping) and version_receipt.get("inference_policy_version") not in (None, LEGACY_POLICY)):
         try:
             selection = ResultVersions.for_result(version_receipt, packet)
         except ResultVersionError as exc:
@@ -285,7 +397,7 @@ def _export_covariance(executed, packet, form, kernel, layout, *, request_summar
                 or kernel.get("covariance_estimator") != "HC0"
                 or kernel.get("vcov_scope") != "full" or kernel.get("reference_distribution") != "z"
                 or kernel.get("weights") != "none" or packet.get("survey_design")
-                or selection.policy != POISSON_HC0_POLICY
+                or selection.policy == LEGACY_POLICY
                 or packet.get(VERSIONS_KEY) != version_receipt):
             refuse("Poisson HC0 requires matching execution, version and inference-kernel evidence")
         return "HC0"
@@ -297,6 +409,7 @@ def _export_covariance(executed, packet, form, kernel, layout, *, request_summar
         elif kernel['covariance_estimator'] is not None:
             refuse("Executed covariance cannot be proved from the owner record")
     labels = {'unadjusted': {'nonrobust','unadjusted'}, 'robust': {'robust','HC1'},
+              'hc3': {'HC3'},
               'clustered': {'cluster','clustered'}, 'hac': {'HAC'}}
     if kernel.get('model_type') == 'iv_2sls':
         labels['hac'].add('kernel')
@@ -309,6 +422,26 @@ def _export_covariance(executed, packet, form, kernel, layout, *, request_summar
     return 'hac' if kernel.get('model_type') == 'iv_2sls' and covariance == 'kernel' else covariance
 
 
+def _verified_hac_lags(form, options, kernel, evidence):
+    from ..contracts.model.family import model_family_contract
+    from ..contracts.model.ols import HAC_DEFAULT_LAG_RULE, OLS_HAC_FIELDS, hac_default_lags
+
+    fields = model_family_contract(kernel["model_type"]).model_options_fields
+    hac = evidence.get("hac") or {}
+    if not set(OLS_HAC_FIELDS).issubset(fields):
+        if hac or any(source.get(k) is not None for source in (options, form) for k in OLS_HAC_FIELDS):
+            refuse("This estimator does not take an explicit time order or lag setting. Check the original inputs.")
+        return None
+    lags = options.get("hac_lags", form.get("hac_lags"))
+    rule = HAC_DEFAULT_LAG_RULE if lags is None else "specified"
+    lag_count = hac_default_lags(kernel["nobs"]) if lags is None else lags
+    if (hac.get("lag_rule") != rule or hac.get("lags") != lag_count or hac.get("kernel") != "bartlett"
+            or not options.get("time_order") or hac.get("time_order") != options["time_order"]
+            or hac.get("nobs") != kernel["nobs"] or form.get("hac_lags") not in (None, lags)):
+        refuse("Executed time order or HAC lags disagree with the fitted sample. Check the time column and refit.")
+    return lag_count
+
+
 class _Builder:
     def __init__(self, project, run_id, *, approved_sources=None):
         self.approved_sources = approved_sources
@@ -317,6 +450,7 @@ class _Builder:
         self.owners = {}; self.steps = []; self.sources = []; self.files = {}; self.frames = {}
         self.done = {}; self.active = set(); self.provenance = []; self.result_sources = {}; self.result_documents = {}; self.kernels = {}
         self.source_columns = set()
+        self.model_versions = {}
 
     def owner(self, run_id):
         if run_id in self.owners:
@@ -344,8 +478,10 @@ class _Builder:
             if any(not isinstance(item, str) or not item for item in identities) or len(identities) != len(set(identities)):
                 refuse("Duplicate or missing registered artifact identity")
         inputs = parsed_document("run_inputs.json")
-        if inputs.get("run_input_schema_version") != 1 or inputs.get("dag_hash") != dag_hash(inputs["upload"]["sha256"], inputs["form"]):
-            refuse("Executed inputs do not match the recorded input hash")
+        try:
+            verify_recorded_inputs(run_id, manifest, inputs)
+        except RecordedInputError as exc:
+            refuse(str(exc))
         graph = graph_from_json(parsed_document("graph.json"))
         if graph.run_id != run_id or not graph.nodes or graph.legacy:
             refuse("Owner has no complete executable lineage graph")
@@ -369,19 +505,24 @@ class _Builder:
     def frame(self, run_id, path):
         root = self.owner(run_id)[0]
         _, raw = self.record(run_id, path=path)
-        frame = read_table(io.BytesIO(raw), suffix=Path(path).suffix)
         sidecar = _schema_sidecar_path(root / path)
         relative = sidecar.relative_to(root).as_posix()
         schema_raw = _schema_bytes(self.project, run_id, relative)
         if self.approved_sources is not None:
             if self.approved_sources.digests[(run_id, relative)] != (_digest(schema_raw) if schema_raw is not None else None):
                 refuse("The schema used for script export differs from its approval.")
-        if schema_raw is not None:
+        rule = recorded_version(self.owner(run_id)[2])
+        if schema_raw is None:
+            with applying(rule):
+                frame = read_table(io.BytesIO(raw), suffix=Path(path).suffix)
+        else:
             schema = json.loads(schema_raw)
+            declared = schema.get("dtypes") if isinstance(schema.get("dtypes"), dict) else {}
+            with applying(rule):
+                frame = read_typed(io.BytesIO(raw), Path(path).suffix.lower(), declared,
+                                   date_storage_version=schema.get("date_storage_version", 1))
             if not isinstance(schema.get("dtypes"), dict) or set(schema["dtypes"]) != set(frame.columns):
                 refuse("Incomplete data schema sidecar")
-            for name,dtype in schema['dtypes'].items():
-                frame[name] = _coerce_to_dtype(frame[name],str(dtype))
             if any(str(frame[name].dtype) != dtype for name, dtype in schema["dtypes"].items()):
                 refuse("Data schema conversion cannot be reproduced")
             self.provenance.append([run_id, sidecar.relative_to(root).as_posix(), _digest(schema_raw)])
@@ -400,22 +541,40 @@ class _Builder:
     def step_id(self, run_id, node_id):
         return "step_" + _digest(_json_bytes([run_id, node_id]))[:24]
 
-    def assert_source(self, run_id, node_id, artifact_id, digest):
+    def node_source(self, run_id, node_id, artifact_id):
+        """The bytes of a dataset node, read from the one artifact registered for that node."""
         record, raw = self.record(run_id, artifact_id=artifact_id)
-        node = self.owner(run_id)[3].nodes.get(node_id)
-        if node is None or node.payload_ref != record["path"] or digest != _digest(raw):
-            refuse("Recipe source artifact or SHA differs from its executed graph binding")
+        _, records, _, graph = self.owner(run_id)
+        node = graph.nodes.get(node_id)
+        try:
+            owned = node is not None and node_artifact(records, node, node_id, artifact_id) == record
+        except DataColumnCastValidationError:
+            owned = False
+        if not owned:
+            refuse("Source artifact differs from its executed graph binding")
+        return raw
 
-    def snapshot(self, step_id, frame):
+    def assert_source(self, run_id, node_id, artifact_id, digest):
+        if digest != _digest(self.node_source(run_id, node_id, artifact_id)):
+            refuse("Recipe source SHA differs from its executed graph binding")
+
+    def snapshot(self, run_id, step_id, frame):
         name = step_id + ".csv"
         raw = frame.to_csv(index=False, float_format="%.17g").encode()
         self.files[name] = raw
-        return ScriptSnapshot(name, "csv", _digest(raw), len(frame), tuple(map(str, frame.columns)))
+        return ScriptSnapshot(name, "csv", _digest(raw), len(frame), tuple(map(str, frame.columns)),
+                              {str(name): at for at, name in enumerate(frame.columns, 1) if _text_of_numbers(frame[name])},
+                              exact_decimals=recorded_version(self.owner(run_id)[2]) != LOSSY)
 
-    def append_data(self, run_id, node_id, operation, parameters, inputs, frame, label):
+    def append_data(self, run_id, node_id, operation, parameters, inputs, frame, label, *, typed=None):
         step_id = self.step_id(run_id, node_id)
+        expected = {"nrows": len(frame), "columns": list(map(str, frame.columns))}
+        if typed is not None:
+            expected.update(typed)
+        if wide := _wide_columns(frame):
+            expected["integer_columns"] = wide
         self.steps.append(ScriptStep(step_id, "data_operation", operation, parameters, tuple(inputs), output_dataset=step_id,
-            expected={"nrows": len(frame), "columns": list(map(str, frame.columns))}, snapshot=self.snapshot(step_id, frame), label=label))
+            expected=expected, snapshot=self.snapshot(run_id, step_id, frame), label=label))
         self.frames[step_id] = frame
         return step_id
 
@@ -440,9 +599,7 @@ class _Builder:
             bridge = dataset_source(inputs)
             if bridge:
                 ancestor = self.dataset(bridge["source_run_id"], bridge["op_node_id"])
-                source_record, source_raw = self.record(bridge["source_run_id"], artifact_id=bridge["source_artifact_id"])
-                source_node = self.owner(bridge["source_run_id"])[3].nodes[bridge["op_node_id"]]
-                if source_node.payload_ref != source_record["path"] or source_raw != raw:
+                if self.node_source(bridge["source_run_id"], bridge["op_node_id"], bridge["source_artifact_id"]) != raw:
                     refuse("Dispatched model upload does not match its source lineage")
                 result = ancestor
             elif inputs.get("rerun_of"):
@@ -455,16 +612,48 @@ class _Builder:
             else:
                 if inputs.get("from_node"):
                     refuse("Cross-run source lineage is incomplete")
-                fmt = Path(record["path"]).suffix.removeprefix(".").lower()
+                suffix = Path(record["path"]).suffix.lower()
+                fmt = ("sqlite" if suffix in DATABASE_SUFFIXES else "parquet" if suffix in PARQUET_SUFFIXES
+                       else suffix.removeprefix("."))
                 name = "source_" + _digest(raw)[:24] + "." + fmt
                 result = "source_" + _digest(_json_bytes(key))[:24]
                 options = {"sheet_name": inputs["form"]["sheet_name"]} if fmt == "xlsx" and inputs["form"].get("sheet_name") else {}
+                if fmt == "sqlite":
+                    options["sheet_name"] = inputs["form"].get("sheet_name") or table_names(io.BytesIO(raw), suffix=suffix)[0]
                 if inputs["form"].get("transpose") in (True, "true"):
                     options["transpose"] = True
-                self.sources.append(ScriptSource(result, fmt, name, _digest(raw), options))
                 self.files[name] = raw
-                self.frames[result] = read_ingested_frame(_VerifiedSource(raw, record['path']), self.ingestion_config(), options.get("sheet_name"), options.get("transpose", False))
+                with applying(recorded_version(inputs)):
+                    self.frames[result] = read_ingested_frame(_VerifiedSource(raw, record['path']), self.ingestion_config(), options.get("sheet_name"), options.get("transpose", False))
+                    if fmt in ("csv", "xlsx") and not options.get("transpose"):
+                        plain, blank = (read_csv(io.BytesIO(raw)) if fmt == "csv" else
+                                        (read_table(io.BytesIO(raw), suffix=suffix, sheet_name=options.get("sheet_name")), 0))
+                        codes = code_columns(plain, io.BytesIO(raw), suffix=suffix, sheet_name=options.get("sheet_name"))
+                        if exact := integer_columns(plain, io.BytesIO(raw), suffix=suffix):
+                            options["integer_columns"] = exact
+                        if fmt == "csv" and version_in_force() != LOSSY:
+                            options["exact_decimals"] = True
+                            if blank:
+                                options["blank_names"] = [f"wb_blank_{at}" for at in range(1, blank + 1)]
+                                options["names"] = [*map(str, plain.columns), *options["blank_names"]]
+                        if codes:
+                            columns = list(map(str, self.frames[result].columns))
+                            options["text_columns"] = {name: columns.index(name) + 1 for name in codes}
+                    if wide := _wide_columns(self.frames[result]):
+                        options["wide_integers"] = {str(name): at for at, name in enumerate(self.frames[result], 1)
+                                                    if str(name) in wide}
+                        if fmt == "csv":
+                            options.setdefault("integer_columns", {}).update(wide)
+                            if version_in_force() >= DECIMAL_INTEGERS:
+                                options["decimal_integers"] = True
+                self.sources.append(ScriptSource(result, fmt, name, _digest(raw), options))
                 self.source_columns.update(map(str, self.frames[result].columns))
+                if suffix in TYPED_SUFFIXES and not script_frame(raw, suffix, options.get("sheet_name")).equals(self.frames[result]):
+                    refuse("A script cannot read this file with the column types the analysis used. Import the data as CSV, "
+                           "then export the script")
+                if fmt == "sqlite":
+                    for table in table_names(io.BytesIO(raw), suffix=suffix):
+                        self.source_columns.update(read_upload(io.BytesIO(raw), suffix=suffix, sheet_name=table, nrows=0).columns)
                 if fmt == "xlsx":
                     # The bundle retains the entire original workbook, including
                     # sheets that did not participate in model fitting.
@@ -492,6 +681,7 @@ class _Builder:
             frame = self.frame(run_id, node.payload_ref)
             if annotation.get("schema_fingerprint") != _schema_fingerprint(frame):
                 refuse("Transformation schema fingerprint changed")
+            typed_outputs = None
             if recipe.get("payload_schema") == "workbench.data-operation":
                 spec = recipe["spec"]; operation = spec["operation_id"]
                 declaration = get_data_operation(operation)
@@ -500,7 +690,26 @@ class _Builder:
                 if spec["source_run_id"] != run_id or spec["source_node_id"] != node.parent_stage_id:
                     refuse("Transformation recipe source identity differs from its graph")
                 self.assert_source(run_id, node.parent_stage_id, spec["source_artifact_id"], recipe["preview"]["source_sha256"])
-                parameters = spec["parameters"]; dependency = [parent]
+                parameters = with_exact_targets(self.frames[parent], spec["parameters"],
+                                                current=spec.get("operation_version") == declaration.operation_version)
+                dependency = [parent]
+                if declaration.previous_versions:
+                    version = spec.get("operation_version")
+                    if (version not in (declaration.operation_version, *declaration.previous_versions)
+                            or annotation.get("typed_payload") != spec or recipe["preview"].get("operation_version") != version):
+                        refuse("The operation version or its inputs differ from the recorded transformation")
+                    if version == declaration.operation_version:
+                        typed_outputs = {"operation_version": version}
+                    if typed_outputs and declaration.records_column_types:
+                        source = self.frames[parent]
+                        typed_outputs.update({
+                            "input_types": {name: recorded_column_type(source[name]) for name in declaration.referenced_columns(parameters)},
+                            "output_types": {name: str(frame[name].dtype) for name in frame.columns if name not in source},
+                        })
+                if declaration.selects_input_rows:
+                    selected = selection_evidence(self.frames[parent], frame,
+                        declaration.executor_for(spec["operation_version"]), spec["parameters"])
+                    typed_outputs = {**(typed_outputs or {}), "selection": selected}
                 if declaration.secondary_input:
                     secondary = self.dataset(spec["secondary_run_id"], spec["secondary_node_id"])
                     self.assert_source(spec["secondary_run_id"], spec["secondary_node_id"], spec["secondary_artifact_id"], recipe["preview"]["secondary_source_sha256"])
@@ -547,7 +756,8 @@ class _Builder:
                 dependency = [parent]
             else:
                 refuse("Transformation recipe has no validated export provenance adapter")
-            result = self.append_data(run_id, node_id, operation, parameters, dependency, frame, node.display_label)
+            result = self.append_data(run_id, node_id, operation, parameters, dependency, frame, node.display_label,
+                                      typed=typed_outputs)
         self.active.remove(key); self.done[key] = result
         return result
 
@@ -675,10 +885,14 @@ class _Builder:
                     or evidence.get('effective_df') != kernel['df_resid']):
                 refuse("Executed clustering evidence disagrees with the inference kernel or input column")
         parameters = {"model_type": kernel["model_type"], "y": y, "x": x,
-            "categorical_x": _columns(form.get("categorical_x") or []), "covariance": covariance,
+            "categorical_x": _columns(form.get("categorical_x") or []) or [
+                name for name in x if any(term.startswith(f"C({quote_column(name)})[") for term in kernel["param_names"])],
+            "covariance": covariance,
             "cluster": cluster, "entity": executed.get("entity_col") or form.get("entity_col") or None,
-            "time": form.get("time_col") or None, "hac_lags": form.get("hac_lags") or None,
+            "time": form.get("time_col") or None, "hac_lags": form.get("hac_lags"),
             "weights": None, "model_options": options}
+        if covariance == "hac":
+            parameters["hac_lags"] = _verified_hac_lags(form, options, kernel, evidence)
         if form.get("weights") or form.get("weight_col"):
             refuse("Weight provenance requires an explicit executed weight adapter")
         weight = packet.get("weights")
@@ -700,7 +914,13 @@ class _Builder:
             method = survey["variance_method"]
             if kernel["covariance_estimator"] != "survey_design_" + method or kernel["df_method"] != survey["df_convention"]:
                 refuse("Executed design variance and inference kernel disagree")
-            design = {key: form[key] for key in DESIGN_FIELDS if form.get(key) not in (None, "", [])}
+            design = {}
+            for field in DESIGN_FIELD_SPECS:
+                key = field["key"]
+                if form.get(key) not in (None, "", []):
+                    value = _columns(form[key]) if field["kind"] == "columns" else form[key]
+                    if value != []:
+                        design[key] = value
             fields = {"survey_strata_col": "strata_column", "survey_psu_col": "psu_column",
                       "survey_subpop": "subpopulation"}
             for field, result_field in fields.items():
@@ -714,6 +934,17 @@ class _Builder:
                           survey_df=survey["df_convention"], survey_lonely_psu=survey["lonely_psu_policy"])
             options["survey_design"] = design
             parameters["covariance"] = "survey_design"
+        given = self.frames[source]
+        fitted = with_fitted_dates(given, [*x, y], recorded_version(inputs))
+        read = {name: fitted[name] for name in dict.fromkeys([*x, y])
+                if name in given.columns and fitted[name].dtype != given[name].dtype}
+        if read:
+            dates = [name for name in read if pd.api.types.is_datetime64_any_dtype(given[name])]
+            decimals = [name for name in read if name not in dates]
+            source = self.append_data(run_id, node_id + ":dates-in-days", "data.estimation_input",
+                {"dates_in_days": dates, **({"decimals": decimals} if decimals else {})},
+                [source], given.assign(**read), "Predictors as the fit read them" if decimals
+                else "Date predictors in days since 1970-01-01")
         if layout.input_preparer:
             try:
                 prepared = layout.input_preparer(self.frames[source],form,y)
@@ -724,7 +955,17 @@ class _Builder:
                 preparation_parameters.update(layout.input_parameters(self.frames[source],form,y))
             source = self.append_data(run_id,node_id+':estimation-input','data.estimation_input',
                 preparation_parameters,[source],prepared,'Executed estimator input normalization')
-        values = _kernel_values(kernel)
+        if form.get("fit_policy_version", 1) >= 7:
+            parameters["fit_policy_version"] = form["fit_policy_version"]
+        if layout.linear_coordinates and "fit_policy_version" in parameters:
+            from .coordinates import linear_coordinates
+
+            linear_coordinates(parameters, packet, self.frames[source])
+        with applying_fit_policy(form):
+            logs = {}
+            values = _kernel_values(kernel, logs)
+            if logs:
+                parameters["log_probabilities"] = logs
         if layout.snapshot_numbers:
             selections = {}
             evidence_document = json.loads(documents.get('evidence',documents['packet'])[1])
@@ -745,9 +986,14 @@ class _Builder:
                 result = original_packet.get('result',{})
                 if type(result.get('n_obs')) is int:values['nobs'] = result['n_obs']
         step_id = self.step_id(run_id, node_id)
+        versions = (inputs.get(VERSIONS_KEY) or {}).get(model_id) or packet.get(VERSIONS_KEY) or {}
+        self.model_versions[step_id] = {"fit_policy": form.get("fit_policy_version"),
+            "column_types": form.get("column_types_version"),
+            "engine": versions.get("numerical_engine_version"), "inference": versions.get("inference_policy_version"),
+            "method": versions.get("method_version", packet.get("method_version"))}
         self.result_documents[step_id] = documents
         self.steps.append(ScriptStep(step_id, "model", "model." + kernel["model_type"], parameters, (source,),
-            expected=values, snapshot=self.snapshot(step_id, self.frames[source]), label=node.display_label))
+            expected=values, snapshot=self.snapshot(run_id, step_id, self.frames[source]), label=node.display_label))
         self.frames[step_id] = self.frames[source]
         self.result_sources[step_id] = (kernel_record, raw, "workbench.inference_kernel/v1", lambda artifact,values=values:values)
         self.kernels[step_id] = kernel
@@ -764,7 +1010,7 @@ class _Builder:
         else:
             refuse("Export target requires a recorded model or post-estimation binding")
         lineage_hash = _digest(_json_bytes(self.provenance))
-        plan = ScriptPlan(self.project.name, self.run_id, tuple(self.sources), tuple(self.steps), "1.8.11", lineage_hash)
+        plan = ScriptPlan(self.project.name, self.run_id, tuple(self.sources), tuple(self.steps), exporter_revision(), lineage_hash)
         sidecars = {}
         for step in self.steps:
             if step.step_id not in self.result_sources:
@@ -783,7 +1029,8 @@ class _Builder:
                         'filename':filename,'sha256':_digest(document_raw)}
             validate_result_snapshot(payload, expected_binding=binding)
             sidecars[step.step_id] = (step.step_id + ".json", _json_bytes(payload))
-        return BuiltScriptPlan(plan, MappingProxyType(dict(self.files)), MappingProxyType(sidecars), tuple(sorted(self.source_columns)))
+        return BuiltScriptPlan(plan, MappingProxyType(dict(self.files)), MappingProxyType(sidecars),
+                               tuple(sorted(self.source_columns)), MappingProxyType(self.model_versions))
 
     def postestimation(self, artifact_id):
         record, raw = self.record(self.run_id, artifact_id=artifact_id)
@@ -865,6 +1112,9 @@ class _Builder:
         if identity.get("model_id") != model_id:
             refuse("Post-estimation model identity differs from its kernel")
         parameters = {"models": [model_step]}
+        policy = self.model_versions[model_step]["fit_policy"]
+        if policy and policy >= 7:
+            parameters["fit_policy_version"] = policy
         fields = {"wald": ("constraints",), "lincom": ("terms", "constant"),
             "nlcom": ("expression",), "margins": ("at",), "lr": (),
             "discrete_change": ("variable", "delta", "at")}
@@ -891,6 +1141,11 @@ class _Builder:
         if _json_bytes(reproduced) != _json_bytes({key: result.get(key) for key in reproduced}):
             refuse("Completed post-estimation result disagrees with its current owner kernel and analysis source")
         values = _post_values(payload)
+        rows = ({effect["variable"]: effect for effect in reproduced["effects"]}
+                if "effects" in reproduced else {"test": reproduced})
+        logs = {key: row["log_p_value"] for key, row in rows.items() if "log_p_value" in row}
+        if logs:
+            parameters["log_probabilities"] = logs
         expected = dict(values)
         if expected["nobs"] is None:
             del expected["nobs"]

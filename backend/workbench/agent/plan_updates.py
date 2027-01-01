@@ -2,17 +2,62 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import cached_property
 
 from . import plan_binding, plans
-from .bounds import head
-from .completion_targets import contract_targets, plan_target_roles, without_targets
+from ..contracts.workflow.contracts import WORKFLOW_OPERATION_ID
+from .bounds import head, listed
+from .completion_targets import bind_target_columns, contract_targets, plan_target_roles, without_targets
+from .plan_followup import adopt_finished_steps, follow_up_requirements
+from .plan_recorded_work import count_recorded_work
 from .tools import tool_note
+
+
+_ENDED_WITHOUT_RESULT = {"skipped", "failed"}
+
+
+def _name_workflow_steps(steps, previous_steps):
+    """A step still to run names the work inside a workflow: only that work is approved, permitted and given a receipt."""
+    recorded = {step.step_id for step in previous_steps
+                if step.completed_operation_ids or step.status in _ENDED_WITHOUT_RESULT}
+    named = []
+    for step in steps:
+        inside = tuple(operation for operation in step.operation_ids if operation != WORKFLOW_OPERATION_ID)
+        if step.status not in _ENDED_WITHOUT_RESULT and step.step_id not in recorded and inside != step.operation_ids:
+            if not inside:
+                raise plans.PlanError(
+                    f"step {step.step_id}: {WORKFLOW_OPERATION_ID} wraps a workflow. Fill operation_ids with the "
+                    "actual workflow step operation IDs from changes.steps. To bind exact parameters, "
+                    "use the operation_ids returned by run_operation with prepare_only. "
+                    "Project rules apply to each step."
+                )
+            step = replace(step, operation_ids=inside)
+        named.append(step)
+    return tuple(named)
+
+
+def _registered_sources(root, run_id):
+    """The datasets of the run that was named, or what that name is when it is not a run."""
+    from ..data_operations.casts import dataset_node_artifact_id
+    from ..graph_model import NodeKind
+    from ..graph_store import GraphStore
+    from .context_tools_support.node_tools import recorded_as_node_hash
+
+    try:
+        nodes = GraphStore(root / "runs").read(run_id).nodes.values()
+    except (OSError, ValueError, KeyError):
+        nodes = ()
+    artifacts = list(dict.fromkeys(found for node in nodes if node.kind == NodeKind.DATASET_STAGE
+                                   and (found := dataset_node_artifact_id(root, run_id, node.id))))
+    if artifacts:
+        return f". Run {run_id} registers: {listed(artifacts, 8)}."
+    return "." + recorded_as_node_hash(root / "runs", str(run_id))
 
 
 def _bind_source(root, review, completion):
     given = completion["source"]
     receipt = review.source_receipt(given)
-    if receipt is None and str(given["artifact_id"]).startswith("stage:"):
+    if receipt is None:
         from ..data_operations.casts import dataset_node_artifact_id
         resolved = dataset_node_artifact_id(root, given["run_id"], given["artifact_id"])
         receipt = review.source_receipt({"run_id": given["run_id"], "artifact_id": resolved}) if resolved else None
@@ -22,12 +67,62 @@ def _bind_source(root, review, completion):
     if receipt is None:
         raise plans.PlanError(
             f"completion source {given['run_id']}/{given['artifact_id']} is not a registered dataset; "
-            "name the cleaned dataset (for example artifact_id cleaned_dataset) of a run in this chain")
+            "name the cleaned dataset (for example artifact_id cleaned_dataset) of a run in this chain"
+            + _registered_sources(root, given["run_id"]))
     if given.get("sha256") not in (None, receipt["sha256"]):
         wrong = sum(a != b for a, b in zip(str(given["sha256"]), receipt["sha256"]))
         tool_note(f"completion.source.sha256 is bound from the registered dataset; the value given "
                   f"differed in {wrong} of 64 characters and was not used.")
-    return {**completion, "source": receipt}
+    return _bind_target_columns(root, {**completion, "source": receipt})
+
+
+def _source_columns(root, source):
+    """The registered dataset's column names, read without its rows; empty when they cannot be read that way."""
+    from ..data_operations.frames import read_column_names
+    from ..graph_model import NodeKind
+    from ..graph_store import GraphStore
+    from ..services.research_history import registered_workflow_source
+
+    try:
+        for node in GraphStore(root / "runs").read(source["run_id"]).nodes.values():
+            if node.kind == NodeKind.DATASET_STAGE:
+                found = registered_workflow_source(root, {"run_id": source["run_id"], "node_ref": node.id})
+                if found.artifact_id == source["artifact_id"]:
+                    return read_column_names(found.path) or []
+    except (OSError, ValueError, KeyError):
+        pass
+    return []
+
+
+def _bind_target_columns(root, completion):
+    """A described outcome or treatment is bound to the one dataset column it names; results name columns."""
+    if not contract_targets(completion):
+        return completion
+    bound, changed = bind_target_columns(completion, _source_columns(root, completion["source"]))
+    for text, column in changed.items():
+        tool_note(f"completion target named {text!r}; it is bound to the dataset column {column}.")
+    return bound
+
+
+def _as_run(completion, *, previous=None):
+    """The contract with each definition in the form its step is run and recorded in, without an empty list of
+    named results: it asks for nothing."""
+    from ..research_contracts import same_request
+    from .operations import requirement_operations
+    from .plan_criteria import valid_requirements
+
+    requirements = completion.get("requirements") or []
+    if not requirements or not valid_requirements(requirements):
+        return completion
+    operations = requirement_operations([item["operation"] for item in requirements])
+    frozen = {item["id"]: item["operation"] for item in (previous or {}).get("requirements") or ()}
+    bound = []
+    for item, operation in zip(requirements, operations, strict=True):
+        saved = frozen.get(item["id"])
+        if saved is not None and same_request(saved, item["operation"]):
+            operation = saved
+        bound.append({**{key: value for key, value in item.items() if key != "delivers" or value}, "operation": operation})
+    return {**completion, "requirements": bound}
 
 
 def _basis(previous, completion, requirements):
@@ -47,36 +142,52 @@ class PlanUpdate:
     def __init__(self, owner, session_id, arguments):
         self.owner, self.session_id, self.arguments = owner, session_id, arguments
         self.preflight, self.denied_steps, self.missing_roles = None, [], None
+        self.follow_up = None
+
+    @cached_property
+    def root(self):
+        return getattr(self.owner.context_provider, "project_root", self.owner.repository.root.parent)
+
+    @cached_property
+    def review(self):
+        from .completion import CompletionReview
+
+        return CompletionReview(self.root)
 
     def save(self):
         arguments = self.arguments
         completion = arguments.get("completion")
+        root = self.root
         if completion is not None or "completion_evidence" in arguments:
-            from .completion import CompletionReview, single_report
+            from .completion import single_report
 
-            root = getattr(self.owner.context_provider, "project_root", self.owner.repository.root.parent)
-            self.review = CompletionReview(root)
             if "completion_evidence" in arguments:
                 arguments = {**arguments, "completion_evidence": single_report(arguments["completion_evidence"])}
             if completion is not None:
                 arguments = {**arguments, "completion": _bind_source(root, self.review, completion)}
+                self._require_selected_run(arguments["completion"]["source"])
             self.arguments = arguments
         self.known = self.owner.known_plan_operations()
         return self.owner.plan_store.update(self.session_id, self.revise)
 
-    def _steps(self, previous, effective_completion):
+    def _require_selected_run(self, source):
+        """A plan reads the run selected now, one the person named, or the source it already has."""
+        current = self.owner.plan_store.current(self.session_id)
+        if current is None or (current.completion or {}).get("source") != source:
+            self.owner._check_project_target(self.session_id, source["run_id"])
+
+    def _steps(self, previous, effective_completion, *, bind=True):
         arguments, session_id = self.arguments, self.session_id
         if "steps" not in arguments:
-            if previous is None:
-                raise plans.PlanError("steps are required for a new plan")
             return previous.steps
         previous_steps = previous.steps if previous else ()
-        steps = plans.parse_steps(arguments["steps"], self.known, previous_steps=previous_steps)
+        steps = _name_workflow_steps(
+            plans.parse_steps(arguments["steps"], self.known, previous_steps=previous_steps), previous_steps)
         existing_ids = {s.step_id for s in previous_steps}
         explicit = {s["step_id"].strip() for s in arguments["steps"] if "proposal_ref" in s}
         if explicit - existing_ids and (previous is None or previous.status == "draft"):
             steps = plan_binding.prepared_draft_steps(self.owner.repository, session_id, steps, existing_ids)
-        if any(s.step_id not in existing_ids and s.step_id not in explicit for s in steps):
+        if bind and any(s.step_id not in existing_ids and s.step_id not in explicit for s in steps):
             steps = plan_binding.bind_steps(steps, plan_binding.prepared_on_branch(self.owner.repository, session_id, previous),
                 source=(effective_completion or {}).get("source"), excluded=explicit, existing_ids=existing_ids)
         return steps
@@ -109,11 +220,29 @@ class PlanUpdate:
     def revise(self, previous):
         arguments = self.arguments
         completion = arguments.get("completion")
+        if completion is not None:
+            completion = _as_run(completion, previous=previous.completion if previous else None)
+            arguments = {**arguments, "completion": completion}
+        finished = None
+        asked = previous and follow_up_requirements(self.owner.repository, self.session_id, self.owner.plan_store, previous, arguments)
+        if asked:
+            finished, previous = previous, None
+        if previous is None:
+            missing = [key for key in ("question", "steps") if not arguments.get(key)]
+            if missing:
+                raise plans.PlanError(f"Missing {', '.join(missing)}. Resend the whole plan including all steps.")
         effective = completion if completion is not None else previous.completion if previous else None
-        steps = self._steps(previous, effective)
-        if "completion_evidence" in arguments:
-            self.review.validate_evidence(effective, arguments["completion_evidence"])
-        requirements = self.owner._bind_task_requirements(self.session_id, previous)
+        steps = self._steps(previous, effective, bind=finished is None)
+        evidence = arguments.get("completion_evidence")
+        if finished is not None and evidence is not None:
+            tool_note("completion_evidence was not used: a follow-up plan takes over only the finished steps that the "
+                      "Workbench verified itself.")
+            evidence = None
+        elif "completion_evidence" in arguments:
+            self.review.validate_evidence(effective, evidence)
+        if finished is None and (previous is None or previous.approved_version is None):
+            steps = count_recorded_work(self.root, self.session_id, steps, evidence, (effective or {}).get("source"))
+        requirements = asked or self.owner._bind_task_requirements(self.session_id, previous)
         completion = self._targets(completion, previous, requirements)
         question = (str(arguments["question"]).strip()[:1000] if "question" in arguments
                     else previous.question if previous is not None else "")
@@ -136,17 +265,19 @@ class PlanUpdate:
                     if k in {"steps", "wall_s", "inferential"} and str(v).isdigit()},
             allowed_classes=allowed_classes,
             completion=completion,
-            completion_evidence=arguments.get("completion_evidence"),
+            completion_evidence=evidence,
         )
         plan = replace(plan, task_requirements=requirements)
+        if finished is not None:
+            plan, self.follow_up = adopt_finished_steps(self.root, self.session_id, finished, plan, self.review)
         if not plan.question:
-            raise plans.PlanError("question is required")
+            raise plans.PlanError("question is required. Resend the whole plan including all steps.")
         self._preflight(plan)
         return plans.track_question_change(getattr(self.owner.context_provider, "project_root", None),
                                            self.session_id, previous, plan)
 
     def _preflight(self, plan):
-        from .plan_preflight import PROJECT_OPERATION_DENIED, WORKFLOW_STEP_OPERATIONS_REQUIRED, check_plan
+        from .plan_preflight import PROJECT_OPERATION_DENIED, check_plan
 
         session_id = self.session_id
         has_bound_steps = any(step.proposal_ref is not None for step in plan.steps)
@@ -161,13 +292,6 @@ class PlanUpdate:
                              "message": check["message"]} for step_id, check in checks
                             if check["code"] == PROJECT_OPERATION_DENIED]
             if self.owner.execution_mode == "auto":
-                if any(check["code"] == WORKFLOW_STEP_OPERATIONS_REQUIRED for _, check in checks):
-                    raise plans.PlanError(
-                        "operation.multi_step wraps a workflow. Fill operation_ids with the actual "
-                        "workflow step operation IDs from changes.steps. To bind exact parameters, "
-                        "use the operation_ids returned by run_operation with prepare_only. "
-                        "Project rules apply to each step."
-                    )
                 if self.denied_steps:
                     operations = ", ".join(dict.fromkeys(item["operation_id"] for item in self.denied_steps))
                     raise plans.PlanError(
@@ -216,7 +340,7 @@ class PlanUpdate:
         from .toolsets import plan_tool_view
 
         preflight, denied_steps = self.preflight, self.denied_steps
-        needs_person = (self.owner.execution_mode == "auto" and plan.status in {"draft", "needs_approval"}
+        needs_person = (self.owner.execution_mode == "auto" and plans.awaits_approval(plan)
                         and (preflight is None or preflight["status"] != "blocked"))
         reopened = plan.status == "needs_approval" and plan.approved_version is not None
         recovery = None
@@ -238,6 +362,7 @@ class PlanUpdate:
             **({"recovery": recovery} if recovery else {}),
             **({"preflight": preflight} if preflight is not None else {}),
             "plan": plan_tool_view(plan.to_dict()),
+            **({"follow_up": self.follow_up} if self.follow_up else {}),
             "update_hint": ("Update plan.steps. plan.step_state is read-only. For new proposals omit plan_step_id. "
                             "Send it alone only for a step already bound to a prepared proposal."),
             **({"approval_reopened": (

@@ -1,17 +1,21 @@
 import type { DomainMemoryCandidate } from "./domainMemoryContracts";
 
 export interface DomainMemoryReviewQueueProps {
+  /** Left out where the page already names this list. */
+  heading?: string;
   candidates: DomainMemoryCandidate[];
   onReview: (candidateId: string, decision: "approved" | "rejected", revision: number) => void;
 }
 
-export function DomainMemoryReviewQueue({ candidates, onReview }: DomainMemoryReviewQueueProps) {
+export function DomainMemoryReviewQueue({ heading, candidates, onReview }: DomainMemoryReviewQueueProps) {
   return (
-    <section className="nb-context-slice" data-testid="domain-memory-review-queue" aria-label="Domain memory review queue">
-      <header className="nb-context-header">
-        <span className="nb-label">Review memory candidates</span>
-        <span>explicit review · no automatic execution</span>
-      </header>
+    <section className={heading && "nb-context-slice"} data-testid="domain-memory-review-queue" aria-label="Domain memory review queue">
+      {heading && (
+        <header className="nb-context-header">
+          <span className="nb-label">{heading}</span>
+          <span>explicit review · no automatic execution</span>
+        </header>
+      )}
       {candidates.length === 0 ? <p>No pending memory candidates.</p> : (
         <ul>
           {candidates.map((candidate) => (

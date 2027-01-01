@@ -2,7 +2,15 @@ import type { ResolveNodeOperationContextResult } from "../api/nodeOperationCont
 
 type FailureResult = Exclude<ResolveNodeOperationContextResult, { ok: true }>;
 
-export function ResolverFailureState({ result }: { result: FailureResult }) {
+export function ResolverFailureState({ result, compact = false }: { result: FailureResult; compact?: boolean }) {
+  const runs = result.candidate_run_refs?.map((ref) => ref.run_id) ?? [];
+  if (compact) {
+    return (
+      <span data-testid="resolver-failure-state" role="status" title={[result.reason, ...runs].join("\n")}>
+        {runs.length > 1 ? `Shared by ${runs.length} versions` : "Version not resolved"}
+      </span>
+    );
+  }
   return (
     <div
       data-testid="resolver-failure-state"

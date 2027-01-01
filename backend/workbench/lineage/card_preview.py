@@ -10,8 +10,11 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from ..column_types import version_facts
+from ..contracts.model.presentation import parameter_label, parameter_roles, reported_label, sample_counts, sample_label
 from ..estimation_engine import engine_provenance
 from ..formula_terms import public_term
+from ..services.effect_evidence import recorded_design
 
 _SMALL_JSON_LIMIT = 256 * 1024
 _MODEL_JSON_LIMIT = 2 * 1024 * 1024
@@ -134,6 +137,9 @@ def _raw_card(run_root: Path, node: dict, manifest: dict, inputs: dict) -> dict:
     }
 
 
+_KEPT_TEXT_REASONS = {"codes": "codes", "other_values": "not numbers", "chosen": ""}
+
+
 def _clean_card(run_root: Path, node: dict) -> dict:
     actions = _read_object(run_root, "processed/cleaning_actions.json").get("actions")
     summary = _text(node.get("summary"), 80).removeprefix("Cleaned: ")
@@ -145,6 +151,7 @@ def _clean_card(run_root: Path, node: dict) -> dict:
     disambiguated: set[tuple[str, str]] = set()
     numeric: list[str] = []
     dates: list[str] = []
+    kept_as_text: list[str] = []
     kept_duplicates = 0
     removed_duplicates = 0
     other = 0
@@ -177,6 +184,13 @@ def _clean_card(run_root: Path, node: dict) -> dict:
                 dates.append(column)
             else:
                 other += 1
+        elif kind == "keep_text" and record.get("reason") in _KEPT_TEXT_REASONS:
+            if column := _text(record.get("column"), 44):
+                examples = ", ".join(_text(value, 16) for value in _list(record.get("values"))[:3])
+                reason = _KEPT_TEXT_REASONS[record["reason"]]
+                kept_as_text.append(f"{column} ({reason}: {examples})" if examples else column)
+            else:
+                other += 1
         elif kind == "duplicate_rows_found" and record.get("kept") is True and type(record.get("rows")) is int:
             kept_duplicates += max(record["rows"], 0)
         elif kind == "drop_duplicate_rows" and type(record.get("rows_dropped")) is int:
@@ -188,6 +202,7 @@ def _clean_card(run_root: Path, node: dict) -> dict:
         f"{count} {label}" for count, label in (
             (len(normalized | disambiguated), "renamed"),
             (len(numeric), "converted to numeric"), (len(dates), "parsed as dates"),
+            (len(kept_as_text), "kept as text"),
             (other, "other log entries"),
         ) if count
     ]
@@ -203,9 +218,11 @@ def _clean_card(run_root: Path, node: dict) -> dict:
         if pairs:
             examples = [f"{_text(before, 32)} → {_text(after, 32)}" for before, after in sorted(pairs)[:3]]
             detail.append(f"{label}: " + ", ".join(examples))
-    for label, columns in (("Converted to numeric", numeric), ("Parsed as dates", dates)):
+    for label, columns in (("Converted to numeric", numeric), ("Parsed as dates", dates),
+                           ("Kept as text", kept_as_text)):
         if columns:
             detail.append(f"{label}: " + ", ".join(columns[:3]))
+    detail.extend(version_facts(run_root))
     return {"title": "Cleaned data", "lines": lines, "detail": "\n".join(detail)}
 
 
@@ -223,7 +240,7 @@ def _model_id(node_id: str, node: dict) -> str | None:
 
 def _family_title(model: dict, fallback: str) -> str:
     family = _text(model.get("model_type"), 80)
-    return _FAMILY_TITLES.get(family, family.replace("_", " ").capitalize() or fallback)
+    return reported_label(model) or _FAMILY_TITLES.get(family, family.replace("_", " ").capitalize() or fallback)
 
 
 def _imputation_detail(run_root: Path, model_id: str) -> list[str]:
@@ -252,8 +269,7 @@ def _model_card(run_root: Path, node: dict, manifest: dict, model_id: str | None
     if not model_id or not model:
         summary = _text(node.get("summary"), 80)
         return {"title": title, "lines": [line for line in (summary, "Model evidence unavailable") if line]}
-    nobs = model.get("nobs")
-    sample = f"n={nobs:,}" if type(nobs) is int and 0 < nobs < 10**15 else "n unavailable"
+    sample = sample_label(sample_counts(model), grouped=True)
     outcome = _text(model.get("y_column"), 28)
     routing = _object(manifest.get("model_routing"))
     if not outcome and model_id and routing.get("effective_model_id") == model_id:
@@ -314,9 +330,18 @@ def _report_default_term(model: dict, coefficients: dict, model_key: str, nodes:
         and _object(edge.get("params")).get("source") == ("_iv_endog" if iv else "focal_x")
         and _object(edge.get("params")).get("dropped") is not True
     }
-    preferred = next((term for term in coefficients if public_term(term) in focal), None)
+    roles = _object(model.get("coefficient_roles"))
+    effects = [term for term in coefficients if roles.get(term) in {"slope", "treatment_contrast", "aggregate"}]
+    preferred = next((term for term in (effects if roles else coefficients) if public_term(term) in focal), None)
     if preferred is not None:
         return preferred, "First saved endogenous coefficient" if iv else "First saved focal coefficient"
+    if roles:
+        for term in effects:
+            if roles[term] in {"aggregate", "treatment_contrast"}:
+                return term, "Recorded treatment effect"
+        if effects:
+            return effects[0], "First saved non-intercept coefficient"
+        return None, "No slope is recorded. Choose a saved coefficient."
     term = next((term for term in coefficients if term.casefold() not in _INTERCEPTS), None)
     return (term, "First saved non-intercept coefficient") if term is not None else (
         next(iter(coefficients)), "First saved coefficient",
@@ -415,8 +440,10 @@ def _report_coefficient(model: dict, term: str, row: dict, inference: dict, reas
                     reason = "The saved interval cannot be verified against the recorded reference distribution."
             if not intervals and not reason:
                 reason = "The recorded inference does not yield a finite interval."
+    role = _object(model.get("coefficient_roles")).get(term)
     return {
-        "term": term, "label": public_term(term), "estimate": estimate,
+        "term": term, "label": parameter_label(public_term(term), role, model), "estimate": estimate,
+        **({"parameter_role": role} if role else {}),
         "p_value": pvalue if pvalue is not None and 0 <= pvalue <= 1 else None,
         "saved_interval": saved, "intervals": intervals,
         **({"interval_unavailable": reason} if reason else {}),
@@ -487,6 +514,7 @@ def _report_card(
 
 def build_card_previews(
     run_root: Path, graph: dict, manifest: dict, inputs: dict, node_ids: Iterable[str],
+    *, samples=None,
 ) -> dict[str, dict]:
     """Build presentation-only summaries for the requested run-local graph nodes."""
     nodes = _object(graph.get("nodes"))
@@ -497,7 +525,11 @@ def build_card_previews(
         if node_id not in models:
             model_id = _model_id(node_id, _object(nodes.get(node_id)))
             result = _read_object(run_root, f"model_results/{model_id}.json", _MODEL_JSON_LIMIT) if model_id else {}
-            models[node_id] = model_id, result if result.get("model_id") == model_id else {}
+            if result.get("model_id") == model_id:
+                roles = parameter_roles(result, _object(inputs.get("form")).get("fit_policy_version"))
+                models[node_id] = model_id, {**result, **recorded_design(run_root, result), "coefficient_roles": roles}
+            else:
+                models[node_id] = model_id, {}
         return models[node_id]
 
     previews = {}
@@ -509,7 +541,10 @@ def build_card_previews(
         elif kind == "dataset_stage" and node_id == "stage:cleaned":
             previews[node_id] = _clean_card(run_root, node)
         elif kind == "model":
-            previews[node_id] = _model_card(run_root, node, manifest, *load_model(node_id))
+            model_id, model = load_model(node_id)
+            previews[node_id] = _model_card(run_root, node, manifest, model_id, model)
+            if samples is not None and (counts := sample_counts(model)):
+                samples[node_id] = (model.get("model_type"), counts)
         elif kind == "report":
             previews[node_id] = _report_card(run_root, node_id, nodes, edges, load_model)
     return previews

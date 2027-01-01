@@ -23,6 +23,7 @@ import uuid
 
 from .events import ARCHIVE_NAME, EventValidationError, append_event, read_verified_events, validate_line_id
 from .promotion import PromotionError, read_candidate_rules, read_global_rules
+from .retrospective import is_report_part, verify_report_parts
 
 
 CONTEXT_PACK_SCHEMA_VERSION = 1
@@ -224,6 +225,7 @@ def verify_context_pack(repo_root: Path, line_id: str) -> ContextPackResult:
     line_started_manifest_sha256 = manifest.get("line_started_manifest_sha256", stored_manifest_hash)
     if not isinstance(evidence, dict) or evidence.get("sha256") != line_started_manifest_sha256:
         raise ContextPackError("line_started does not bind the frozen manifest")
+    verify_report_parts(line.parent, line_id, events)
     expected_rules = manifest.get("rules")
     if not isinstance(expected_rules, dict):
         raise ContextPackError("manifest rules snapshot is invalid")
@@ -957,7 +959,8 @@ def _write_new_file(directory: Path, name: str, content: bytes) -> None:
 
 
 def is_formal_line_layout(names: set[str]) -> bool:
-    return names == _FORMAL_FILES or names == _FORMAL_FILES | {ARCHIVE_NAME}
+    core = {name for name in names if not is_report_part(name)}
+    return core == _FORMAL_FILES or core == _FORMAL_FILES | {ARCHIVE_NAME}
 
 
 def _ensure_formal_files(line: Path) -> None:

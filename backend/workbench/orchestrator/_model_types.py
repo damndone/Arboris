@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._errors import WorkflowValidationError
+from ..run_request import PREDICTION_MODEL_TYPES as _PREDICTION_MODEL_TYPES
 
 # ---------------------------------------------------------------------------
 # Per-model-type metadata used to build structured failure details.
@@ -104,11 +105,6 @@ _MODEL_TYPE_MAP = {
     "quantile_regression": "continuous",
 }
 _SUPPORTED_GLM_FAMILIES = {"binomial", "poisson", "negative_binomial"}
-_PREDICTION_MODEL_TYPES = {
-    "prediction_lasso",
-    "prediction_ridge",
-    "prediction_random_forest",
-}
 
 
 def _map_model_type(model_type: str) -> str | None:

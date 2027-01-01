@@ -1,0 +1,403 @@
+{
+  "branch": "workbench-v1.9.2-r2",
+  "worktree": ".worktrees/workbench-v1.9.2",
+  "worktree_relative_to": "primary_git_worktree",
+  "owner": "Codex. Approved continuation on the same local v1.9.2 main line, one writer.",
+  "rules": [
+    "The user approves these tasks by giving the prompt to Codex. Changed numbers apply to new analyses only and carry a method version.",
+    "No tolerance of a test or of an optimiser is relaxed. A difference from R or Stata is explained before anything else.",
+    "A general rule only. No dataset, variable, model name or number of one case is written into shared code.",
+    "What cannot be computed is refused with its cause and the alternatives.",
+    "Targeted tests per change, one full run at the end of the round.",
+    "Preserve existing evidence, historical versions and frozen evaluations. No release actions."
+  ],
+  "handoff_id": "2026-12-31-v192-accuracy",
+  "base_commit": "d6d0bcb4c6f4bd823d5c4d3ba957a47982abbb80",
+  "readme": "docs/superpowers/handoffs/2026-12-31-v192-accuracy-handoff.md",
+  "order_reason": "Follow the audit: shared input rules first, then survival, dynamic support, precision, time series, diagnostics, inference, replication and attribution.",
+  "always_allowed": [
+    ".agent/devlines/v1-9-2/*",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/handoffs/2026-12-31-v192-accuracy-handoff.md",
+    "docs/superpowers/evaluations/2026-12-31-v192-accuracy.md",
+    "docs/releases/v1.9.2-release-notes.md"
+  ],
+  "evidence_only_paths": [
+    ".agent/devlines/v1-9-2/*",
+    "docs/superpowers/*",
+    "docs/releases/v1.9.2-release-notes.md"
+  ],
+  "forbidden_paths": [
+    "AGENTS.md",
+    "docs/superpowers/handoffs/2026-12-2[3-8]-*",
+    "evaluations/v1.9.2/live-acceptance/*",
+    "local/STORAGE_BUDGET.json",
+    "scripts/gate.sh",
+    "scripts/handoff_check.py",
+    "scripts/perf_host.py",
+    "scripts/agent_eval/runner.py",
+    "scripts/agent_eval/judge.py",
+    "scripts/agent_eval/retest_panels.py",
+    "scripts/agent_eval/tasks.py",
+    "scripts/agent_eval/dgps.py",
+    "scripts/agent_eval/external.py",
+    "scripts/agent_eval/heldout.py",
+    "docs/superpowers/handoffs/2026-12-29-*",
+    "docs/superpowers/handoffs/2026-12-30-*",
+    "docs/superpowers/handoffs/2026-12-31-v192-storage-tasks.json",
+    "scripts/repo_evidence*",
+    "scripts/storage_guard.py",
+    "scripts/lint_rules.py",
+    "scripts/lint_baselines/*",
+    "tests/test_honest_did_adversarial.py",
+    "tests/test_honest_did_sd_adversarial.py",
+    "docs/superpowers/handoffs/2026-12-31-v192-safeguards-*",
+    "evaluations/v1.9.2/main-line/*",
+    "evaluations/v1.9.2/safeguards/*",
+    "evaluations/v1.9.2/integrity/*"
+  ],
+  "tasks": [
+    {
+      "id": "Y70",
+      "priority": "P0",
+      "title": "Match missing codes by column type",
+      "goal": "Preserve literal categories from input to grid and fitted sample. Use the same typed semantics in previews, labels and reads.",
+      "acceptance": [
+        "Confirm the retained identities, equal row counts with opposite HC1 slopes, ranges, nulls and saved metadata.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_literal_missing.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y71",
+      "priority": "P0",
+      "title": "Keep numeric predicates exact before selecting rows",
+      "goal": "Parse whole values, decimal and exponent equivalents without rounding through the browser. Keep text literal and fail visibly on unsafe conversions.",
+      "acceptance": [
+        "Check filters, ranges, fills, exploration and actual exports, adjacent identifiers, both signs, invalid values and saved recipes.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_exact_selection.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y72",
+      "priority": "P0",
+      "title": "Use strict entry boundaries in survival analysis",
+      "goal": "Use entry < t <= exit for the fitted risk set and corresponding evidence, curves and comparisons. Preserve earlier fit policies.",
+      "acceptance": [
+        "Compare tied and adjacent entry times under both tie methods with independent R and Stata results. Validate grouped and invalid input.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*",
+        "native/*/src/*",
+        "native/*/*.cpp",
+        "native/*/*.h"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_survival_entry.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y73",
+      "priority": "P0",
+      "title": "Keep switchers fixed across identified dynamic effects",
+      "goal": "Build the complete required comparison window before aggregating. Distinguish ordered waves from unsupported calendar gaps. Report exclusions and refuse unsupported effects.",
+      "acceptance": [
+        "Verify actual switcher and control counts, all requested effects, placebos, uneven and missing periods, switchbacks, empty support, legacy results and R and Stata comparisons.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*",
+        "native/*/src/*",
+        "native/*/*.cpp",
+        "native/*/*.h"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_dynamic_support.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y74",
+      "priority": "P0",
+      "title": "Protect numerical contrasts from large origins and overflow",
+      "goal": "Remove a common origin exactly where identified, check arithmetic before differencing and validate representability. Preserve unchanged fits and reject unsupported cases.",
+      "acceptance": [
+        "Test shifts, translation invariants, extreme signed and unsigned values, residual diagnostics, model recovery and exact, R and Stata references.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*",
+        "native/*/src/*",
+        "native/*/*.cpp",
+        "native/*/*.h"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_contrast_precision.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y75",
+      "priority": "P0",
+      "title": "Distinguish invalid series values from approved missing rows",
+      "goal": "Account for malformed and nonfinite values before missing row exclusion in volatility analysis. Keep preflight, audit and execution consistent.",
+      "acceptance": [
+        "Check invalid tokens, true blanks, real transformations, unchanged historical behavior and two independent return calculations.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_series_validity.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y76",
+      "priority": "P1",
+      "title": "Bind the decomposition to the fitted comparison",
+      "goal": "Require a complete outcome grid, compatible specification and reconstruction of the fitted coefficient. Leave valid primary estimates intact.",
+      "acceptance": [
+        "Check missing values, absent rows, controls, duplicates, balanced and supported references and old diagnostics.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*",
+        "native/*/src/*",
+        "native/*/*.cpp",
+        "native/*/*.h"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_decomposition.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y77",
+      "priority": "P1",
+      "title": "Suppress unsupported inference on exact event fits",
+      "goal": "Keep identified effects but remove meaningless standard errors, intervals and tests for exact fits. Preserve genuine small variation and historical results.",
+      "acceptance": [
+        "Verify exact and nearly exact panels, readouts, diagnostics, independent effects and downstream artifacts.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*",
+        "native/*/src/*",
+        "native/*/*.cpp",
+        "native/*/*.h"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_event_inference.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y78",
+      "priority": "P1",
+      "title": "Reproduce typed date selections across time zones",
+      "goal": "Use declared date semantics in generated code. Check identity and values rather than only a row count. Keep archived scripts and provenance intact.",
+      "acceptance": [
+        "Run equal-sized disjoint date subsets across time zones with original and observed scripts. Check executable dependencies, version evidence and snapshots.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_date_reproduction.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        }
+      ]
+    },
+    {
+      "id": "Y79",
+      "priority": "P1",
+      "title": "Ground statistical claims in their own result rows",
+      "goal": "Check relational p claims and complete statistical rows against named sources, units and sample semantics in offline answers and reports. Preserve thresholds and frozen files.",
+      "acceptance": [
+        "Use counterexamples for row substitution, levels, ratios, repeated names and ambiguous claims. Record browser evidence, historic impact and concrete user review steps for this batch.",
+        "Keep failed tests, review edge cases, verify legacy behavior and cover the user path with local synthetic data."
+      ],
+      "allowed_paths": [
+        "backend/workbench/*",
+        "frontend/src/*",
+        "docs/manual/*",
+        "tests/*",
+        "evaluations/v1.9.2/accuracy/*"
+      ],
+      "done_when": [
+        {
+          "kind": "command",
+          "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_statistical_claims.py"
+        },
+        {
+          "kind": "log",
+          "name": "batch"
+        },
+        {
+          "kind": "log",
+          "name": "frontend"
+        },
+        {
+          "kind": "command",
+          "run": "{python} -B -c \"from pathlib import Path; assert all(Path(p).stat().st_size > 1500 for p in ('docs/superpowers/evaluations/2026-12-31-v192-accuracy.md','docs/releases/v1.9.2-release-notes.md'))\""
+        }
+      ]
+    }
+  ],
+  "progress": {
+    "Y70": {"status":"done","notes":"b8f8a290a","test_changes":[{"path":"frontend/src/workbench/views/TableView.test.tsx","reason":"Require the saved child before requesting any result artifact."},{"path":"frontend/src/dataView/DataView.test.tsx","reason":"Keep the pending state assertion and require a refresh after publication."},{"path":"tests/test_analysis_ledger_routes.py","reason":"Classify the new read-only preview, with a byte comparison of the whole run tree."}]},
+    "Y71": {"status":"done","notes":"b8f8a290a","test_changes":[{"path":"frontend/src/workbench/views/DatasetExportPanel.test.tsx","reason":"Give the mocked columns their actual API type and test literal text alongside numeric decimal input. Existing expectations stay unchanged."},{"path":"tests/test_v192_integer_promotion.py","reason":"Pin fill v3 plus both earlier executors and run the original refusal check explicitly on v2 and v3 as well as on the default."}]},
+    "Y72": {"status":"done","notes":"b8f8a290a","test_changes":[{"path":"tests/test_survival_analysis_pack.py","reason":"Repeat the complete inclusive-risk scan on saved policy 5 and the strict scan on policy 6."},{"path":"tests/test_v192_results_ratios.py","reason":"Preserve each policy 5 workbook assertion and repeat it with the new default marker 6."},{"path":"frontend/src/workbench/views/TableView.test.tsx","reason":"Cover the saved risk set and refuse mismatched or missing references."}]},
+    "Y73": {"status":"done","notes":"b8f8a290a","test_changes":[{"path":"tests/test_v192_data_native_selection.py","reason":"Preserve the legacy switchback and missing-input check. For method 2 require control data at the paired effect before using a placebo."},{"path":"tests/test_api_capabilities.py","reason":"Verify the new method upgrade control on reruns while preserving every existing control and the unchanged initial form."},{"path":"frontend/src/runResult/DCDHResultCard.test.tsx","reason":"Require the method 2 period label, exclusions and control counts aligned by event time."}]},
+    "Y74": {"status":"done","notes":"b8f8a290a","test_changes":[{"path":"tests/test_statistical_group_preparation.py","reason":"Keep the complete historical snapshot under policy 5. Also compare every current output, using the exact translated sample for the affected large-integer block."},{"path":"tests/test_native_kendall_dispatch.py","reason":"Retain old warning and bit checks under rule 5. Test current ranks separately."},{"path":"tests/test_native_spearman_producer.py","reason":"Pin the historical promotion path to rule 5. Also test both current engines and serialized values."}]},
+    "Y75": {"status":"done","notes":"b8f8a290a","test_changes":[{"path":"frontend/src/runForm/ArmaGarchControls.test.tsx","reason":"Add regression cases for mixed columns, blocked transforms and distinct blank, code and gap counts. Keep every prior expectation."},{"path":"tests/test_lmm_extension_seams.py","reason":"Also pin the required raw value column field on the existing pack declaration."}]},
+    "Y76": {"status":"done","notes":"b8f8a290a","test_changes":[{"path":"frontend/src/runResult/DIDDiagnosticsCard.test.tsx","reason":"Exercise unavailable and incomplete decompositions and the unadjusted event-study scope. Preserve the existing scenarios."}]},
+    "Y77": {"status":"done","notes":"b8f8a290a","test_changes":[{"path":"frontend/src/runResult/CSDiagnosticsCard.test.tsx","reason":"Check point-only evidence and the absence of unsupported bands and covariance claims, preserving all previous cases."}]},
+    "Y78": {"status":"done","notes":"b8f8a290a"},
+    "Y79": {"status":"done","notes":"b8f8a290a","test_changes":[{"path":"tests/test_numeric_grounding.py","reason":"Keep all three comparisons and assert both directions. The supplied p of 0.09849 exceeds the stated bounds."},{"path":"tests/test_ols_result_contract.py","reason":"Require exact historical rounding under policy 5 and exact fitted p under policy 6."},{"path":"tests/test_v192_fitted_values.py","reason":"Retain the policy 4 and 5 comparison. Check unrounded policy 6 and identical other inference fields."},{"path":"tests/test_v192_results_history.py","reason":"Fit each recorded rule before replay. Keep bit checks and extend to 6."},{"path":"tests/test_v192_engine_completion_binding.py","reason":"Retain policy 5 packet equality and verify policy 6 with z and clustered t tails."},{"path":"tests/test_v192_engine_requests.py","reason":"Keep the old fallback packet and check policy 6 against full z tails."},{"path":"tests/test_v192_results_ratios.py","reason":"Keep rules 4 and 5 and check rule 6 against unrounded fitted probabilities."},{"path":"tests/test_v192_statistical_claims.py","reason":"Keep default and v1 precision checks, add the fast engine and verify replay after changes."}]}
+  }
+}

@@ -60,7 +60,8 @@
 
     {% macro number(value) -%}{{ "%.4g"|format(value) if value is number else "—" }}{%- endmacro %}
     {% macro coefficient_p(cell) -%}
-      {%- if cell.p_value == 0 -%}{{ cell.p_value_display or "< 0.001" }}
+      {%- if cell.log_p_value is number and cell.p_value_display -%}{{ cell.p_value_display }}
+      {%- elif cell.p_value == 0 -%}{{ cell.p_value_display or "< 0.001" }}
       {%- else -%}{{ number(cell.p_value) }}{%- endif -%}
     {%- endmacro %}
     {% macro model_name(model) -%}
@@ -73,7 +74,7 @@
       {%- elif model.same_fit_as %}Same fit settings as Model {{ model.same_fit_as }}, different inference
       {%- else %}{{ model_name(model) }}{% endif -%}
       {% if model.outcome %} · Outcome: {{ model.outcome }}{% endif -%}
-      {% if model.nobs is number %} · {{ model.nobs }} {% if model.nobs_basis == "units" %}units{% if model.n_rows is number %}, {{ model.n_rows }} rows{% endif %}{% else %}observations{% endif %}{% endif -%}
+      {% if model.nobs is number %} · {{ model.nobs }} {% if model.nobs_basis == "units" %}units{% if model.n_rows is number %}, {{ model.n_rows }} rows{% endif %}{% elif model.nobs_basis == "unknown" %}(basis unverified){% else %}observations{% endif %}{% endif -%}
       {% if model.covariance_estimator %} · {{ model.covariance_estimator }}{% endif -%}
     {%- endmacro %}
     {% macro linked_estimate(cell) -%}
@@ -90,7 +91,7 @@
     {%- endmacro %}
     {% set result_tables = view_model.exploration.tables if view_model.exploration else [] %}
     {% set event_tables = result_tables | selectattr("kind", "defined") | selectattr("kind", "equalto", "event_study") | list %}
-    {% set effect_tables = result_tables | selectattr("kind", "defined") | selectattr("kind", "equalto", "margins") | list %}
+    {% set effect_tables = result_tables | selectattr("kind", "defined") | selectattr("kind", "in", ["margins", "tests"]) | list %}
     <section id="abstract">
       <h2>Abstract</h2>
       {% if view_model.critical_errors %}
@@ -159,6 +160,9 @@
     {% if view_model.regression_table and view_model.regression_table.rows %}
     <section id="regression-table" aria-label="Regression Table">
       <h2>Regression Table</h2>
+      {%- if view_model.regression_table.criteria_comparison and not view_model.regression_table.criteria_comparison.comparable %}
+      <p>{{ view_model.regression_table.criteria_comparison.reason }}</p>
+      {%- endif %}
       <p>Significance: {{ view_model.regression_table.significance.legend }}</p>
       {% set models = view_model.regression_table.models %}
       <div class="coefficient-grid">
@@ -214,10 +218,13 @@
       <p class="estimate-comparison"><strong>{{ row.label }}</strong> · {{ row.comparison }}</p>
       {% endfor %}
       {% for model in view_model.regression_table.models %}
+      {% if model.fit_policy_version %}<p>Fit policy {{ model.fit_policy_version }}</p>{% endif %}
+      {% if model.method_notice and not model.method_version %}<p>{{ model.method_notice }}</p>{% endif %}
+      {% if model.method_version %}<p>Method version {{ model.method_version }}{% if model.always_treated_excluded is defined %} · Always-treated units excluded: {{ model.always_treated_excluded }}{% endif %}{% if model.method_notice %} · {{ model.method_notice }}{% endif %}</p>{% endif %}
       {% if model.numerical_engine_version or (view_model.model_versions and model.id in view_model.model_versions) %}
       {% set receipt = model if model.numerical_engine_version else view_model.model_versions[model.id] %}
       <p><strong>Model {{ loop.index }}</strong> · Engine requested: {{ receipt.requested_engine_version }} · Numerical engine used: {{ receipt.numerical_engine_version }} · Inference policy: {{ receipt.inference_policy_version }}{% if receipt.engine_fallback_reason %} · Fallback reason: {{ receipt.engine_fallback_reason }}{% endif %}</p>
-      {% if model.id == "poisson_1" and receipt.inference_policy_version == "v2" %}
+      {% if model.id == "poisson_1" and receipt.inference_policy_version in ("v2", "v3") %}
       <p>Poisson standard errors use a unit-scale HC0 sandwich covariance computed from independent observation scores. Coefficient tests use the standard normal distribution. See Cameron and Trivedi, <em>Regression Analysis of Count Data</em>, 2nd ed. (2013).</p>
       {% endif %}
       {% endif %}

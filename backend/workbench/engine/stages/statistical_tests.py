@@ -7,9 +7,8 @@ class StatisticalTestsStage:
     """Run statistical tests on the cleaned dataset (correlations, normality,
     Welch's t, etc.) and write their artifacts.
 
-    Extracted verbatim from orchestrator._run_workflow (the block previously
-    inlined between ExposureDetectionStage and ImputationStage) as part of the
-    V1.5.4 engine decomposition. Behavior must stay byte-identical.
+    Preserve the former tests on saved runs. A new sampling design uses
+    design-based inference and does not run ordinary sample tests.
 
     CRITICAL ORDERING NOTE: this stage runs BEFORE ImputationStage so the
     tests see the cleaned-but-not-yet-imputed frame. The corresponding lineage
@@ -22,6 +21,8 @@ class StatisticalTestsStage:
     name = "statistical_tests"
 
     def run(self, ctx: ModelingContext, env: RunEnv) -> ModelingContext:
+        from ...contracts.model.result_versions import fit_policy
+        from .estimation_survey import _survey_design_declared
         from ...statistical_tests import (
             run_statistical_tests,
             summarize_statistical_tests,
@@ -46,6 +47,14 @@ class StatisticalTestsStage:
         paired_columns, reference_means = _declared_test_targets(
             ctx.artifacts.get("_statistical_tests_request"), cleaned
         )
+        if fit_policy() >= 2 and (_survey_design_declared(ctx) or ctx.artifacts.get("_sampling_weight")):
+            reason = ("Descriptive statistics use the unweighted sample. Ordinary sample tests assume independent "
+                      "observations and are withheld. Use design-based Wald tests for the coefficients.")
+            ctx.artifacts["_sample_tests_withheld"] = reason
+            ctx.artifacts["_statistical_tests"] = {}
+            ctx.artifacts["_statistical_test_summaries"] = summarize_statistical_tests({})
+            env.step("statistical_tests", "complete", reason)
+            return ctx
         # An explicitly declared paired or one-sample target is a request for
         # that test, so its columns join the analysis set even when they are
         # not model predictors.
@@ -94,6 +103,12 @@ def _declared_test_targets(
 
     if not isinstance(request, dict):
         return None, None
+    from ...contracts.model.result_versions import fit_policy
+
+    unknown = set(request) - {"paired_columns", "reference_means"}
+    if unknown and fit_policy() >= 2:
+        raise WorkflowValidationError("STATISTICAL_TESTS_FIELD_INVALID",
+            f"Unknown statistical_tests fields {', '.join(sorted(unknown))}. Use paired_columns or reference_means.")
     columns = set(getattr(frame, "columns", []))
 
     raw_pairs = request.get("paired_columns")
@@ -149,8 +164,17 @@ def _declared_test_targets(
                     f"an absent column {name!r}"
                 )
             try:
+                import math
+                from decimal import Decimal
+
                 means[name] = float(value)
-            except (TypeError, ValueError) as error:
+                if fit_policy() >= 6:
+                    if isinstance(value, bool) or not math.isfinite(means[name]):
+                        raise ValueError
+                    exact = Decimal(str(value))
+                    if exact == exact.to_integral_value():
+                        means[name] = int(exact)
+            except (TypeError, ValueError, OverflowError) as error:
                 raise WorkflowValidationError(
                     "STATISTICAL_TESTS_REFERENCE_MEAN_INVALID",
                     "reference_means value "

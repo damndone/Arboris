@@ -95,8 +95,9 @@ def _legacy_run_schema(schema):
     properties = schema.get("properties") or {}
     if plan_step is None or "operation_id" not in properties or "operation_version" not in properties:
         return schema
-    named = {"operation_id": schema["properties"]["operation_id"],
-             "operation_version": schema["properties"]["operation_version"]}
+    named = {key: schema["properties"][key] for key in (
+        "operation_id", "operation_version", "target", "preconditions", "evidence_refs", "expected_effect", "risks")
+        if key in schema["properties"]}
     references = {"proposal_ref": _PROPOSAL_REF_SCHEMA, "plan_step_id": plan_step}
     branches = []
     for branch in schema["oneOf"]:
@@ -241,7 +242,8 @@ _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
                 "step_id": {"type": "string"},
                 "title": {"type": "string"},
                 "operation_ids": {"type": "array", "items": {"type": "string"},
-                    "description": "List the operation IDs inside changes.steps. Call calculate separately on returned values."},
+                    "description": "List the operation IDs inside changes.steps, such as model.ols; operation.multi_step "
+                                   "only wraps them. Call calculate separately on returned values."},
                 "depends_on": {"type": "array", "items": {"type": "string"}},
                 "expected_outputs": {"type": "array", "items": {"type": "string"}},
                 "status": {"type": "string", "enum": ["pending", "running", "awaiting", "done", "skipped", "failed"]},
@@ -336,7 +338,8 @@ def build_chain_tool_registry(
                 "In Auto mode the person approves it once and planned steps then run "
                 "without a card. For full analysis, bind textual promises in completion.requirements to exact "
                 "registered step specifications; attach original producer records and artifact refs in "
-                "completion_evidence.requirements. For preflight of an open plan step call "
+                "completion_evidence.requirements. List a confidence interval or robustness check the person "
+                "asked for in that requirement's delivers. For preflight of an open plan step call "
                 "run_operation with prepare_only. The Workbench binds it to the unique matching open step. "
                 "Future inputs and unsupported checks stay deferred."
             ),

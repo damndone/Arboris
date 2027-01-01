@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 
 import {
   patchColumnSensitivity,
+  previewMissing,
+  type MissingPreview,
   saveMetadata,
   SENSITIVITY_LEVELS,
   type DatasetVariable,
@@ -58,7 +60,12 @@ export function buildMetadataPatch(
       changes.push({ column: variable.name, field: "Measure", from: before.level, to: after.level });
     }
     if (after.missing.trim() !== before.missing) {
-      const parsed = parseMissingCodes(after.missing);
+      let parsed;
+      try {
+        parsed = parseMissingCodes(after.missing, variable.type);
+      } catch (cause) {
+        throw new Error(`${variable.name}: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
       set("user_missing_values", variable.name, parsed.length ? parsed : null);
       changes.push({ column: variable.name, field: "Missing", from: before.missing, to: formatMissingCodes(parsed) });
     }
@@ -134,6 +141,23 @@ export function VariableView({
     }
   }, [variables, drafts]);
 
+  const [matches, setMatches] = useState<MissingPreview | null>(null);
+  const codes = pending.patch.user_missing_values;
+  useEffect(() => {
+    if (!reviewing || !codes) return;
+    let cancelled = false;
+    const types = Object.fromEntries(variables.filter((v) => Object.prototype.hasOwnProperty.call(codes, v.name)).map((v) => [v.name, v.type]));
+    previewMissing(projectRoot, runId, codes, types).then(
+      (result) => {
+        if (!cancelled) setMatches(result);
+      },
+      (cause) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not check the raw rows.");
+      },
+    );
+    return () => { cancelled = true; };
+  }, [reviewing, codes, variables, projectRoot, runId]);
+
   function update(column: string, field: keyof Draft, value: string) {
     setReviewing(false);
     setDrafts((current) => ({ ...current, [column]: { ...current[column], [field]: value } }));
@@ -163,7 +187,11 @@ export function VariableView({
           type="button"
           className={`dv-button${pending.changes.length ? " dv-button--primary" : ""}`}
           disabled={pending.changes.length === 0 || pending.problem !== null || saving}
-          onClick={() => setReviewing(true)}
+          onClick={() => {
+            setMatches(null);
+            setError(null);
+            setReviewing(true);
+          }}
         >
           Review changes ({pending.changes.length})
         </button>
@@ -174,7 +202,7 @@ export function VariableView({
           <header className="dv-sheet__head">
             <div>
               <h3>Review changes</h3>
-              <p>Saving records these changes as a new run in the lineage. Missing-value changes change which rows the models use.</p>
+              {codes && !matches && !error && <p role="status">Checking raw rows…</p>}
             </div>
           </header>
           <ul className="dv-changes">
@@ -183,9 +211,15 @@ export function VariableView({
                 <strong>{change.column}</strong> · {change.field}: {change.from || "—"} → {change.to || "—"}
               </li>
             ))}
+            {Object.entries(matches ?? {}).map(([column, { count, rows }]) => (
+              <li key={column}>
+                <strong>{column}</strong> · {count} matching {count === 1 ? "row" : "rows"} in the raw data
+                {rows.length > 0 && ` · Row numbers ${rows.join(", ")}${count > rows.length ? "…" : ""}`}
+              </li>
+            ))}
           </ul>
           <div className="dv-actions">
-            <button type="button" className="dv-button dv-button--primary" disabled={saving} onClick={() => void save()}>
+            <button type="button" className="dv-button dv-button--primary" disabled={saving || (!!codes && !matches)} onClick={() => void save()}>
               {saving ? "Saving…" : "Save as new run"}
             </button>
             <button type="button" className="dv-button" disabled={saving} onClick={() => setReviewing(false)}>
@@ -235,8 +269,8 @@ export function VariableView({
                       ))}
                     </select>
                   </td>
-                  <td>
-                    <input aria-label={`Missing codes of ${variable.name}`} placeholder="-99, 900..999" value={draft.missing} onChange={(event) => update(variable.name, "missing", event.target.value)} />
+                  <td className="dv-missing-codes">
+                    <input aria-label={`Missing codes of ${variable.name}`} placeholder={variable.type === "numeric" ? "-99, 900..999" : variable.type === "boolean" ? "False" : "NA, 007"} value={draft.missing} onChange={(event) => update(variable.name, "missing", event.target.value)} />
                   </td>
                   <td>
                     {variable.sensitivity_suggested ? (

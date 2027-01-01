@@ -1,0 +1,21 @@
+.key-result {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-width: 0;
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.key-result strong {
+  color: var(--label);
+  font-weight: 600;
+}
+
+.key-result__label {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

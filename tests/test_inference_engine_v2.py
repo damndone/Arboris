@@ -22,7 +22,7 @@ from workbench.projects import create_project
 FIXTURES = Path(__file__).parent / "fixtures" / "postestimation"
 ORACLE = json.loads((FIXTURES / "oracle.json").read_text())["families"]
 CASES = {
-    "ols_robust": {},
+    "ols_robust": {"covariance": "robust"},
     "ols_cluster": {"covariance": "clustered", "entity_col": "g"},
 }
 

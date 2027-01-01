@@ -406,7 +406,7 @@ describe("DataColumnCastSection", () => {
       model_type: "ols",
       y: "score",
       x: ["age", "weighted_score"],
-      covariance: "robust",
+      covariance: "hc3",
     });
   });
 

@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from ..artifacts import read_json
+from ..contracts.model.execution_profile import source_eligible_covariances
 from ..lineage.run_inputs import read_run_inputs
 from ..native_canonical import analysis_row_positions
 from ..services.results_service import read_verified_model_results, validate_result_contract
@@ -290,7 +291,8 @@ def _source_refusal(run_id: str, validation) -> str:
     found = ", ".join(f"{key} {value}" for key, value in sorted(validation.evidence.items()))
     reads = {
         "SOURCE_MODEL_UNSUPPORTED": "a completed ols fit",
-        "SOURCE_COVARIANCE_UNSUPPORTED": "an ols fit with covariance unadjusted; cluster_variable sets the clustering",
+        "SOURCE_COVARIANCE_UNSUPPORTED": "an ols fit with covariance "
+        + " or ".join(source_eligible_covariances("ols")) + "; cluster_variable sets the clustering",
     }.get(validation.code)
     return (validation.code + (f" (run {run_id}: {found})" if found else "")
             + (f". The analysis loop reads {reads}; fit that as its source, or read run {run_id}'s own results"

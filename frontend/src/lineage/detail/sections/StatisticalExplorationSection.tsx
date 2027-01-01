@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { artifactDownloadUrl } from "../../../api";
+import { columnValue } from "../../../exactIntegers";
 import { useProjectRootOptional } from "../../../workbench/ProjectRootContext";
 import { useWorkbenchOptional } from "../../../workbench/WorkbenchStateProvider";
 import type { DataColumnCastContext } from "../../dataOperations";
@@ -53,20 +54,7 @@ function booleanDtype(dtype: string): boolean {
 
 function filterValue(value: string, column: string, context: DataColumnCastContext | null): unknown {
   const dtype = context?.columns.find((item) => item.name === column)?.dtype ?? "";
-  const trimmed = value.trim();
-  // A derived percentile indicator is a boolean column. `Number("true")` is
-  // NaN, so without this branch the natural spelling fell through to the string
-  // "true", compared unequal against every row, and produced a silently empty
-  // group instead of an error.
-  if (booleanDtype(dtype) && trimmed !== "") {
-    if (/^(true|1)$/i.test(trimmed)) return true;
-    if (/^(false|0)$/i.test(trimmed)) return false;
-  }
-  if (numericDtype(dtype) && trimmed !== "") {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : value;
-  }
-  return value;
+  return columnValue(value, column, booleanDtype(dtype) ? "boolean" : numericDtype(dtype) ? "numeric" : "string");
 }
 
 function ResultSummary({ preview }: { preview: StatisticalExplorationPreview }) {
@@ -142,7 +130,7 @@ export function StatisticalExplorationSection({ node }: { node: GraphViewNode })
   const [exports, setExports] = useState<NonNullable<StatisticalExplorationConfirmResponse["exports"]>>([]);
   const [olsOutcome, setOlsOutcome] = useState("");
   const [olsPredictors, setOlsPredictors] = useState<string[]>([]);
-  const [olsCovariance, setOlsCovariance] = useState<StatisticalOlsCovariance>("robust");
+  const [olsCovariance, setOlsCovariance] = useState<StatisticalOlsCovariance>("hc3");
   const [olsDraft, setOlsDraft] = useState<StatisticalOlsContextResponse | null>(null);
   const [olsStatus, setOlsStatus] = useState<"idle" | "creating" | "error">("idle");
   const [olsError, setOlsError] = useState<string | null>(null);
@@ -164,7 +152,7 @@ export function StatisticalExplorationSection({ node }: { node: GraphViewNode })
     setExports([]);
     setOlsOutcome("");
     setOlsPredictors([]);
-    setOlsCovariance("robust");
+    setOlsCovariance("hc3");
     setOlsDraft(null);
     setOlsStatus("idle");
     setOlsError(null);
@@ -191,13 +179,22 @@ export function StatisticalExplorationSection({ node }: { node: GraphViewNode })
     };
   }, [isDatasetNode, projectRoot, sourceRunId, sourceNodeId]);
 
-  const request = useMemo<StatisticalExplorationRequest | null>(() => {
+  const built = useMemo<StatisticalExplorationRequest | Error | null>(() => {
     if (!sourceContext || !sourceRunId || !sourceNodeId) return null;
-    const typedFilters: StatisticalFilter[] = filters.map((filter) => ({
-      column: filter.column,
-      operator: filter.operator,
-      value: filterValue(filter.value, filter.column, sourceContext),
-    }));
+    let typedFilters: StatisticalFilter[];
+    let groups: unknown[] = [];
+    try {
+      typedFilters = filters.map((filter) => ({
+        column: filter.column,
+        operator: filter.operator,
+        value: filterValue(filter.value, filter.column, sourceContext),
+      }));
+      if (operation === "summarize" && groupBy) {
+        groups = groupValues.split(",").map((v) => v.trim()).filter(Boolean).map((v) => filterValue(v, groupBy, sourceContext));
+      }
+    } catch (reason) {
+      return reason instanceof Error ? reason : new Error(String(reason));
+    }
     return {
       source_run_id: sourceRunId,
       source_node_id: sourceNodeId,
@@ -208,12 +205,13 @@ export function StatisticalExplorationSection({ node }: { node: GraphViewNode })
       options: operation === "summarize" && groupBy
         ? {
             group_by: groupBy,
-            group_values: groupValues.split(",").map((value) => value.trim()).filter(Boolean).map((value) => filterValue(value, groupBy, sourceContext)),
+            group_values: groups,
           }
         : {},
     };
   }, [filters, groupBy, groupValues, operation, selectedColumns, sourceContext, sourceNodeId, sourceRunId]);
 
+  const request = built instanceof Error ? null : built;
   const numericColumns = useMemo(
     () => sourceContext?.columns.filter((column) => numericDtype(column.dtype)).map((column) => column.name) ?? [],
     [sourceContext],
@@ -299,7 +297,9 @@ export function StatisticalExplorationSection({ node }: { node: GraphViewNode })
           </div>
         )}
         {status === "loading" && <div>Loading typed data context…</div>}
-        {status === "error" && <div data-testid="statistical-exploration-error">{error}</div>}
+        {(built instanceof Error || status === "error") && (
+          <div role="alert" data-testid="statistical-exploration-error">{built instanceof Error ? built.message : error}</div>
+        )}
         {sourceContext && (
           <>
             <label>
@@ -441,6 +441,7 @@ export function StatisticalExplorationSection({ node }: { node: GraphViewNode })
                         value={olsCovariance}
                         onChange={(event) => setOlsCovariance(event.target.value as StatisticalOlsCovariance)}
                       >
+                        <option value="hc3">Robust (HC3)</option>
                         <option value="robust">Robust (HC1)</option>
                         <option value="unadjusted">Unadjusted (Stata reg default)</option>
                       </select>

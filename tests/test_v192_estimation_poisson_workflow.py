@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from workbench.contracts.model.inference_kernel import estimation_rows_fingerprint
+from workbench.contracts.model.result_versions import PROJECTED_HC_POLICY
 from workbench.orchestrator import run_workflow
 from workbench.script_export.builder import build_script_plan
 from workbench.script_export.render import export_script
@@ -21,7 +22,12 @@ def fit_workflow(tmp_path, *, engine, covariance):
     return result, project.root / "runs" / result["run_id"]
 
 
-def test_public_poisson_model_covariance_matches_r(tmp_path):
+@pytest.mark.parametrize("policy", [4, 5])
+def test_public_poisson_model_covariance_matches_r(tmp_path, monkeypatch, policy):
+    import math
+    from workbench.contracts.model import result_versions
+
+    monkeypatch.setattr(result_versions, "CURRENT_FIT_POLICY", policy)
     result, run = fit_workflow(tmp_path, engine="v2", covariance="unadjusted")
     assert result["status"] == "completed", (run / "errors.json").read_text()
     def read(name):
@@ -44,7 +50,10 @@ def test_public_poisson_model_covariance_matches_r(tmp_path):
     np.testing.assert_allclose(kernel["vcov"], [[1/60, 0], [0, .0071483983092297644]], atol=1e-10, rtol=0)
     assert kernel["loglik"] == pytest.approx(-107.53150846852573, abs=1e-10)
     assert model["coefficients"]["x"]["std_error"] == pytest.approx(.08454820109990376, abs=1e-10)
-    assert model["irr"]["x"]["irr"] == .933
+    if policy == 4:
+        assert model["irr"]["x"]["irr"] == .933
+    else:
+        assert model["irr"]["x"]["irr"] == math.exp(kernel["params"][1])
     effect, = model["marginal_effects"]
     assert effect["term"] == "x"
     assert effect["dy/dx"] == pytest.approx(-.06935929219862044, abs=1e-10)
@@ -161,7 +170,7 @@ def test_public_poisson_robust_persists_hc0_and_versions(tmp_path):
     model = json.loads((run / "model_results/poisson_1.json").read_text())
     kernel = json.loads((run / "model_results/inference_kernels/poisson_1.json").read_text())
     receipt = {"requested_engine_version": "v2", "numerical_engine_version": "v2",
-               "inference_policy_version": "v2"}
+               "inference_policy_version": PROJECTED_HC_POLICY}
     assert model["estimation_engine_versions"] == receipt
     assert json.loads((run / "run_inputs.json").read_text())["estimation_engine_versions"]["poisson_1"] == receipt
     assert model["engine"] == "arboris-estimation"

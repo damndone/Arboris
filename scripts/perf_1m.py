@@ -26,7 +26,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path.cwd() / "backend"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from evidence_identity import evidence_key, source_tree  # noqa: E402
+from evidence_identity import evidence_key, native_receipts, source_tree  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from perf_evidence import (CANDIDATE_RELEASE, PREVIOUS_RELEASE, MIN_FREE_BYTES, create_active_project, finalize_active, require_space,
@@ -640,11 +640,12 @@ def product_sources(repo):
 
 def build_identity(repo):
     """Current builds must verify all variants; legacy is only hash evidence."""
-    if not (repo/'backend/workbench/native_build.py').exists():
+    verifier = repo/'backend/workbench/native_build.py'
+    if not verifier.exists() and not verifier.is_symlink():
         return {'kind': 'legacy_source_and_artifact_hash_only'}
-    from workbench.native_build import MODULES, variants, verify_build
-    records = {f'{name}:{variant}': verify_build(repo/'native'/name, repo/'local'/output, variant=variant)
-               for name, (output, *_) in MODULES.items() for variant in variants(repo/'native'/name)}
+    records = native_receipts(sys.executable, repo, full=True)
+    if 'error' in records:
+        raise ValueError(f"{repo.name}: {records['error']}")
     return {'kind': 'verified_native_manifests', 'variants': records}
 
 
@@ -859,7 +860,8 @@ def run_ab(args, window):
     (out/'candidate.patch').write_bytes(difference)
     shared_sources = {str(path): source_digest(path) for path in
                       (Path(__file__).resolve(), Path(__file__).with_name('perf_evidence.py').resolve(),
-                       Path(__file__).with_name('perf_host.py').resolve())}
+                       Path(__file__).with_name('perf_host.py').resolve(),
+                       Path(__file__).with_name('evidence_identity.py').resolve())}
     if window:
         for name in ('perf_v192_resource_window.py', 'perf_v192_resource_control.py', 'perf_fast_engine.py', 'perf_footprint.py'):
             path = Path(__file__).with_name(name).resolve()

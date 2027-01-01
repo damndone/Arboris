@@ -89,7 +89,13 @@ parse_ge <- function(nm) {
   list(g = g, e = e)
 }
 
-build_oracle <- function(d, name) {
+build_oracle <- function(d, name, version = 1L) {
+  if (version == 2L) {
+    first <- min(d$year)
+    last <- max(d$year)
+    d <- d[is.na(d$cohort) | d$cohort > first, ]
+    d$cohort[is.na(d$cohort) | d$cohort > last] <- last + 1
+  }
   m <- fit_sunab(d)
 
   # --- per-(g,e) CATT coefficients (authoritative SA raw output) ---
@@ -138,6 +144,14 @@ build_oracle <- function(d, name) {
     agg_name      = names(agg),
     att_overall   = att_overall
   )
+  if (version == 2L) {
+    stopifnot(nobs(m) == nrow(d), is.finite(att_overall))
+    obj$att_se <- unname(se(summary(m, agg = "att"))["ATT"])
+    obj$nobs <- nobs(m)
+    obj$method_version <- version
+    obj$fixest <- as.character(packageVersion("fixest"))
+    stopifnot(is.finite(obj$att_se))
+  }
   obj
 }
 
@@ -225,6 +239,18 @@ make_collinear <- function() {
 }
 
 # -------- generate all three --------
+if ("--v2" %in% commandArgs(trailingOnly = TRUE)) {
+  for (name in c("balanced", "unbalanced", "collinear", "mixed")) {
+    d <- if (name == "mixed") read.csv(file("stdin")) else
+      read.csv(file.path(out_dir, paste0("panel_", name, ".csv")))
+    obj <- build_oracle(d, name, version = 2L)
+    write_json(obj, file.path(out_dir, paste0("sunab_", name, "_v2.json")),
+               digits = 16, matrix = "rowmajor", auto_unbox = TRUE)
+    cat(name, obj$nobs, length(obj$coef), obj$att_overall, obj$att_se, "\n")
+  }
+  quit(save = "no")
+}
+
 ob <- write_fixture(make_balanced(),   "balanced")
 ou <- write_fixture(make_unbalanced(), "unbalanced")
 oc <- write_fixture(make_collinear(),  "collinear")

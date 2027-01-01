@@ -6,9 +6,14 @@ import hashlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 from .contracts.common.envelope import ContractError, freeze_json, thaw_json
+
+
+class OptionHint(StrEnum):
+    """Only declared, fixed guidance may accompany a validation code in a response."""
 
 
 class ModelOptionsError(ValueError):
@@ -17,6 +22,11 @@ class ModelOptionsError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+    @property
+    def public_detail(self) -> str:
+        hint = getattr(self.__cause__, "hint", None)
+        return f"{self.code}: {hint}" if isinstance(hint, OptionHint) else self.code
 
 
 _BINDING_FIELDS = frozenset(

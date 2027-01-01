@@ -20,6 +20,9 @@ from .summaries_public_values import (
 )
 
 
+_MAX_STATED_FINDINGS = 16
+
+
 def _public_iv_ar_result(payload: dict[str, Any]) -> dict[str, Any]:
     """Keep set topology and certificate scope ahead of the large stored proof."""
     result = payload["result"]
@@ -75,7 +78,8 @@ def _public_iv_ar_result(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _public_iv_first_stage(result):
     public = _bounded_numeric_fields(result, fields=("nobs",), string_fields=(
-        "contract", "model_id", "model_run_id", "covariance", "model_sha256", "analysis_sample_fingerprint"))
+        "contract", "model_id", "model_run_id", "covariance", "model_sha256", "analysis_sample_fingerprint",
+        "inference_policy_version"))
     if result.get("strength_certified") is False:
         public["strength_certified"] = False
     equations = result.get("equations")
@@ -239,6 +243,8 @@ def _public_operation_artifact_result(
         candidate = _bounded_public_result_value(result, budget=compact, max_depth=max_depth)
         if compact.omitted_items < budget.omitted_items:
             public = candidate
+    if artifact_type == "workflow_capability_result" and "results" in public:
+        public.update(_stated_findings(result))
     if artifact_type == "p7_analysis":
         from ...contracts.treatment_effects import TREATMENT_EFFECTS_CONTRACT, inference_label
 
@@ -259,6 +265,22 @@ def _public_operation_artifact_result(
         public["source_columns_incomplete"] = public.get("source_columns") != result["source_columns"]
     public.update(source)
     return public, ["raw_artifact_payloads", "raw_rows"]
+
+
+def _stated_findings(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Each comparison's own conclusion, whole: the item budget keeps only the first few records."""
+    rows = result.get("results")
+    stated = {
+        row["test_id"]: row["effect"]["conclusion"]
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, Mapping) and isinstance(row.get("test_id"), str)
+        and isinstance(row.get("effect"), Mapping) and isinstance(row["effect"].get("conclusion"), str)
+    }
+    kept, omitted = head(stated, _MAX_STATED_FINDINGS)
+    if not kept:
+        return {}
+    return {"findings": {name: stated[name] for name in kept},
+            **({"findings_omitted": omitted, "findings_next": "Set focus to one pair to read its conclusion."} if omitted else {})}
 
 
 def _dataset_source(artifact_type: str, payload: dict[str, Any]) -> dict[str, Any]:

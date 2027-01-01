@@ -40,11 +40,11 @@ describe("WorkspaceTopbar", () => {
       ["Analysis", "graph"],
       ["Tables", "table"],
       ["Report", "report"],
-      ["Compare", "plans"],
+      ["Plans", "plans"],
     ]);
     const { onView } = renderTopbar();
     const tabs = within(screen.getByRole("tablist", { name: "View" })).getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Home", "Data", "Analysis", "Tables", "Report", "Compare"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["Home", "Data", "Analysis", "Tables", "Report", "Plans"]);
     expect(screen.getByRole("tab", { name: "Analysis" })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(screen.getByRole("tab", { name: "Tables" }));
     expect(onView).toHaveBeenCalledWith("table");
@@ -70,7 +70,7 @@ describe("WorkspaceTopbar", () => {
     expect(onView).toHaveBeenCalledWith("home");
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     fireEvent.click(screen.getByRole("button", { name: "New analysis" }));
-    expect(onOpenSettings).toHaveBeenCalled();
+    expect(onOpenSettings).toHaveBeenCalledWith();
     expect(onNewAnalysis).toHaveBeenCalled();
     // Required by the user: the theme switch stays in the bar.
     expect(screen.getByRole("radio", { name: "Dark theme" })).toBeInTheDocument();

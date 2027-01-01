@@ -1,13 +1,15 @@
+import { InfoHint } from "../theme/InfoHint";
 import type { NotebookOptionRevision } from "./contracts";
+import { recommendationLabel } from "./statusAxes";
 
 export function PlanComparisonTable({ options }: { options: NotebookOptionRevision[] }) {
   return (
     <section className="nb-comparison" aria-label="Comparison basis">
-      <p>Compare how each plan answers your question before choosing a Draft. Rationale is an Agent judgment; evidence references and assumptions remain available for review.</p>
-      <p>Historical options retain their original evidence. This view does not certify that an earlier comparison was result-blind.</p>
       <div className="nb-comparison-scroll">
         <table aria-label="Analysis plan comparison">
-          <thead><tr><th scope="col">Comparison basis</th>{options.map((option) => <th scope="col" key={option.option_id}>{option.option_id}</th>)}</tr></thead>
+          <thead><tr><th scope="col">Basis <InfoHint label="About this comparison">
+              The rationale is the Agent’s judgment. Historical options keep their original evidence, and this view does not certify that an earlier comparison was result-blind.
+            </InfoHint></th>{options.map((option) => <th scope="col" key={option.option_id} title={option.option_id}>{recommendationLabel(option)}</th>)}</tr></thead>
           <tbody>
             <tr><th scope="row">Question fit</th>{options.map((option) => <td key={option.option_id}>{option.rationale}</td>)}</tr>
             <tr><th scope="row">Data support</th>{options.map((option) => <td key={option.option_id}>

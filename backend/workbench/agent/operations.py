@@ -107,6 +107,26 @@ def _step_fields_out_of_spec(step: dict[str, Any]) -> dict[str, Any]:
             "spec": {key: value for key, value in spec.items() if key not in moved}}
 
 
+def _titles_as_effects(arguments: dict[str, Any], steps: list[Any]) -> tuple[dict[str, Any], list[Any]]:
+    """A step's title, which a plan step has and a workflow step lacks, joins the effects the person reads.
+
+    There it is the Agent's own description: it changes no step, and what it claims is checked like any effect.
+    """
+    from .tools import tool_note
+
+    effects = arguments.get("expected_effect", [])
+    titles = [step["title"].strip() for step in steps
+              if isinstance(step, dict) and isinstance(step.get("title"), str) and step["title"].strip()]
+    if not titles or not isinstance(effects, list):
+        return arguments, steps
+    tool_note("A step's title describes it; moved to expected_effect, where the person reads it.")
+    kept = [{key: value for key, value in step.items() if key != "title"}
+            if isinstance(step, dict) and isinstance(step.get("title"), str) and step["title"].strip() else step
+            for step in steps]
+    new = [title for title in dict.fromkeys(titles) if title not in effects]
+    return {**arguments, "expected_effect": [*effects, *new]}, kept
+
+
 def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
     """Workflow steps written in an unambiguous variant of their contract, corrected with a note.
 
@@ -117,6 +137,7 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
     the step takes.
     """
     from ..contracts.common.errors import OperationValidationError
+    from ..contracts.model.execution_profile import with_new_analysis_defaults
     from ..contracts.model.family import MODEL_FAMILY_SPEC_FIELDS
     from .tools import tool_note
     from .workflow_contract_parts.vocabulary import canonical_step_spec
@@ -125,6 +146,7 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
     steps = changes.get("steps") if isinstance(changes, dict) else None
     if not isinstance(steps, list):
         return arguments
+    arguments, steps = _titles_as_effects(arguments, steps)
     normalized = []
     for index, step in enumerate(steps):
         if not isinstance(step, dict) or not isinstance(step.get("spec"), dict):
@@ -169,6 +191,7 @@ def _normalize_steps(arguments: dict[str, Any]) -> dict[str, Any]:
         except OperationValidationError:
             pass
         normalized.append({**step, "spec": spec})
+    normalized = with_new_analysis_defaults(normalized)
     return {**arguments, "changes": {**changes, "steps": _with_branch_column_bindings(_with_model_branch_dependencies(_with_implied_sources(normalized)))}}
 
 
@@ -202,6 +225,19 @@ def _family_step_as_genesis(step: dict[str, Any], index: int) -> dict[str, Any]:
         return step
     operation_id, spec = compiled
     return {**step, "operation_id": operation_id, "spec": spec}
+
+
+def requirement_operations(operations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Bind all plan definitions to the steps, settings and versions that will run.
+
+    A plan step naming model.ols is saved as model.genesis, and so is the workflow that carries it out. A
+    definition left as model.ols matched neither, so a finished fit could never be checked against it. Compiled
+    together, because a likelihood comparison in the same plan decides the covariance of the fits it reads.
+    """
+    from ..contracts.model.execution_profile import with_new_analysis_defaults
+
+    return with_new_analysis_defaults(
+        [_family_step_as_genesis(operation, index) for index, operation in enumerate(operations)])
 
 
 def _refuse_flat_genesis(step: dict[str, Any]) -> None:
@@ -570,7 +606,7 @@ def _request_branch(definition):
         for patch in properties["changes"]["oneOf"]:
             if set(patch.get("properties", {})) == {"covariance", "entity_col"}:
                 patch["description"] = (
-                    "Eligible unadjusted OLS only. Supply covariance=clustered and entity_col naming "
+                    "Eligible OLS only (covariance unadjusted or hc3). Supply covariance=clustered and entity_col naming "
                     "the cluster column. The server binds preconditions.analysis_loop before approval."
                 )
     elif name == "graph.fork":

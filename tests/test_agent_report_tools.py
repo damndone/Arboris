@@ -23,9 +23,14 @@ def project(tmp_path, monkeypatch):
              "facts": [FACT], "figures": [], "limitations": ["limit"]}
     saved = []
 
+    def select(fields):
+        source = dict(run_id="run_1", node_key="model:fit", result_ref="model_results:fit")
+        for field, value in fields.items():
+            draft["facts"].append(dict(id=f"selected_{len(draft['facts'])}", field=field, value=value, source=source))
+
     def save(root, request, *, author="user"):
         record = {**request.model_dump(), "author": author, "created_at": f"2026-11-0{len(saved) + 1}", "run_id": root.name,
-                  "revision_number": len(saved) + 1, "facts": [FACT], "figures": []}
+                  "revision_number": len(saved) + 1, "facts": draft["facts"].copy(), "figures": []}
         saved.insert(0, record)
         return {"record": record}
 
@@ -36,7 +41,7 @@ def project(tmp_path, monkeypatch):
     repository = JsonlSessionRepository(tmp_path / "workbench")
     repository.create_session("s", chain_id="c", role="chain")
     repository.append("s", "message", {"role": "tool", "name": "read_reports", "content": '{"r2": 0.3711}'})
-    return SimpleNamespace(root=tmp_path, saved=saved)
+    return SimpleNamespace(root=tmp_path, saved=saved, select=select)
 
 
 def run(tool, arguments, session="s"):
@@ -59,6 +64,7 @@ def test_with_no_report_it_reads_the_draft_and_the_facts(project):
 
 
 def test_a_saved_version_is_the_agents_and_the_next_one_revises_it(project):
+    project.select({"model/r_squared": .3711})
     save = report_tools.report_save_tool(project.root, session_id="s")
     first = run(save, {"run_id": "run_1", "title": "T", "text": "R squared 0.3711; education [[v:fact_1]]."})
     second = run(save, {"run_id": "run_1", "title": "T", "text": "Education [[v:fact_1]]."})
@@ -115,6 +121,7 @@ def test_every_problem_of_a_draft_is_named_in_one_refusal(project):
 
 
 def test_exact_integer_statistics_do_not_substitute_for_observation_counts(project):
+    project.select({"inference/df_resid": 31, "model/nobs": 33})
     repository = JsonlSessionRepository(project.root / "workbench")
     repository.append("s", "message", {"role": "tool", "name": "inspect_operation_artifact",
                                          "content": {"df_resid": 31, "nobs": 33}})

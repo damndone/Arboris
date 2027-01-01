@@ -1,0 +1,441 @@
+{
+ "handoff_id": "2026-12-28-v192-main-codex",
+ "branch": "workbench-v1.9.2-r2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "12ca3ba23b85c5766aec5360ac195e4b5ec94eaa",
+ "readme": "docs/superpowers/handoffs/2026-12-28-v192-main-codex-handoff.md",
+ "owner": "Codex, main line of v1.9.2, taking over from Claude Code. One writer. Local commits only. No push, pull request, merge, tag, release, dependency installation, paid API or live model request.",
+ "order_reason": "Y49 is small and corrects a wrong p value that this branch introduced. Y50 stops silent wrong answers before Y51 adds the right ones. The full suites run once, after the last code commit.",
+ "rules": [
+  "The user approves these tasks by giving the prompt to Codex. Changed numbers apply to new analyses only and carry a method version.",
+  "No tolerance of a test or of an optimiser is relaxed. A difference from R or Stata is explained before anything else.",
+  "A general rule only. No dataset, variable, model name or number of one case is written into shared code.",
+  "What cannot be computed is refused with its cause and the alternatives.",
+  "Targeted tests per change, one full run at the end of the round."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/evaluations/2026-12-28-v192-main-codex-round.md",
+  "docs/superpowers/handoffs/2026-12-28-v192-main-codex-handoff.md"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/*"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-comparisons-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-delivery-note-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-model-labels-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-notices-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-outputs-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-steps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-prepared-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-recorded-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-replaced-documents-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-restated-percentages-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-sentence-owners-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-share-differences-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-suggested-targets-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-corrected-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-fit-changes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-named-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-written-after-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-predictor-figures-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-rust-merge-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-rust-operations-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-silent-data-errors-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-wide-integers-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-checked-commits-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-count-and-replicate-errors-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-did-identification-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-first-fit-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-notices-and-refusals-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-reading-and-estimates-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-run-outcome-and-csv-tasks.json",
+  "docs/superpowers/handoffs/2026-12-28-v192-undefined-estimates-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "local/STORAGE_BUDGET.json",
+  "native/*",
+  "scripts/agent_eval/*",
+  "scripts/gate.sh",
+  "scripts/handoff_check.py",
+  "scripts/perf_host.py"
+ ],
+ "tasks": [
+  {
+   "id": "Y49",
+   "priority": "P0",
+   "title": "Save the log-likelihood of the ordered model that was fitted",
+   "goal": "engine/packs/v186_model_families/runtime.py::_at_cut_points replaces the parameters of a copied statsmodels result and clears its cache, so llf, llr, AIC, BIC and the likelihood-ratio tests are computed later from cut points where the model expects log distances. On the reproduction the saved value is -642.725 and the right one -641.519. Commit 3e76b2289 introduced it on 2026-12-28; no released version has it. Take the likelihood of the optimum before the parameters change, and keep the restricted fit on the same footing.",
+   "acceptance": [
+    "The saved log-likelihood equals the likelihood evaluated independently at the reported slopes and cut points, for logit and probit, three and five levels.",
+    "The likelihood-ratio test, AIC, BIC and pseudo R-squared agree with R (MASS::polr or ordinal::clm) and Stata (ologit, oprobit).",
+    "Coefficients, standard errors, intervals and cut points do not change by one bit.",
+    "An analysis saved before this change is read as saved and reruns with the same numbers."
+   ],
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "docs/manual/*",
+    "evaluations/v1.9.2/main-line/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/2026-12-28-v192-main-codex*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_ordinal_fit.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y50",
+   "priority": "P0",
+   "title": "Use or refuse every declared setting",
+   "goal": "A setting that the chosen analysis does not use is dropped without a word. Strata or PSU without a sampling weight are ignored by every model tried, OLS included; an unknown `mode` is accepted. Decide in one place, from what the model family and the operation declare, whether each submitted setting is used. Refuse the others by name with what to do instead, before any fit, for every entry: /runs, the project map, the Agent and the CLI.",
+   "acceptance": [
+    "A test walks every model family and every setting that the request accepts: each pair is either used (the result changes or the saved record states the use) or refused with the setting's name. No list of model names is written into shared code.",
+    "Strata or PSU without a weight: the design is applied with equal weights where the family supports a design (as Stata svyset without pweight), and refused elsewhere.",
+    "An unknown `mode` is refused and the message lists the accepted ones.",
+    "Settings with their default value, and requests that the interface sends today for a working analysis, are not refused.",
+    "An analysis saved before this change is read as saved and reruns with the same numbers."
+   ],
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "docs/manual/*",
+    "evaluations/v1.9.2/main-line/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/2026-12-28-v192-main-codex*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_settings_used_or_refused.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y51",
+   "priority": "P0",
+   "title": "Apply the sampling design to logit, probit and Poisson",
+   "goal": "The contracts of logit, probit and poisson declare the sampling weight and the interface offers it, but engine/stages/estimation_fits.py calls _apply_survey_design_variance for OLS only. The other three save unweighted numbers. Connect them to the existing engine (survey/engine.py) through the declared property survey_glm_family, not through model names. The adapter gives probit the logit link (both declare `binomial`, and their standard errors come out identical): let the contract declare the link too, and correct it before connecting.",
+   "acceptance": [
+    "Estimates, standard errors, degrees of freedom, intervals and p values agree with R survey (svyglm) and Stata (svy: logit, probit, poisson) for linearization, and for the jackknife, BRR, bootstrap and supplied replicate weights where both define them, over strata, PSU, FPC, single-PSU policies and a subpopulation. A difference is explained from the definitions, never absorbed by a tolerance.",
+    "Probit uses the observed information, as decided (item F of the connection decisions); the difference from R is documented.",
+    "Everything shown next to the coefficients follows the weighted fit or is not reported: odds ratios, incidence-rate ratios, marginal effects, fitted values, likelihood figures, checks, post-estimation tests, by-group and multiple-imputation runs, reports, tables and exported scripts.",
+    "Weighted data that separate the outcome, collinear columns, blank units and failed replicates are refused by name, as OLS and the unweighted models do.",
+    "New analyses carry a method version for the changed numbers. An analysis saved before this change is read as saved and reruns with the same numbers.",
+    "evaluations/v1.9.2/main-line/known_defects.py reports no remaining defect."
+   ],
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "docs/manual/*",
+    "evaluations/v1.9.2/main-line/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/2026-12-28-v192-main-codex*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_survey_models.py"
+    },
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend {python} -B evaluations/v1.9.2/main-line/known_defects.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y52",
+   "priority": "P1",
+   "title": "Refuse collinear ordered models and predictors that take the name of another term",
+   "goal": "The ordered model answers on most samples with collinear predictors, with a coefficient that has no unique value. A predictor named as the constant or as a cut point (`const`, `Intercept`, `low/mid`) replaces that term, and the result has one term fewer: seen in multinomial, zero-inflated and negative binomial models. Reuse the rule of checks/fit_checks.py that asks whether an estimate is unique, and add one shared rule for repeated term names.",
+   "acceptance": [
+    "Collinear predictors of ordered logit and probit are refused and the columns are named, on every sample tried, also when they are far from zero or on very different scales.",
+    "Every model family either keeps both terms apart or refuses the repeated name and says to rename the column. The rule reads the names of the terms, not a list of models.",
+    "Data that worked keep their numbers bit for bit. An analysis saved before this change is read as saved and reruns with the same numbers."
+   ],
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "docs/manual/*",
+    "evaluations/v1.9.2/main-line/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/2026-12-28-v192-main-codex*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_term_names.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y53",
+   "priority": "P1",
+   "title": "Bring the ordered model to its optimum",
+   "goal": "The optimizer stops early: the slope of the likelihood at the reported values is up to 2.9e-4 per standard error, and coefficients differ from R and Stata by up to 0.0004 standard errors. Continue with Newton steps until the scaled gradient is at rounding level, or refuse and say so.",
+   "acceptance": [
+    "The likelihood's slope is below 1e-8 per standard error on random designs, and coefficients and standard errors agree with R and Stata to the accuracy that those programs reach.",
+    "No optimizer tolerance is relaxed. A fit that cannot reach the optimum is refused.",
+    "The changed numbers of new analyses carry a method version. An analysis saved before this change is read as saved and reruns with the same numbers."
+   ],
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "docs/manual/*",
+    "evaluations/v1.9.2/main-line/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/2026-12-28-v192-main-codex*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_ordinal_fit.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y54",
+   "priority": "P1",
+   "title": "Save fitted values on the scale of the outcome",
+   "goal": "For logit, probit, Poisson and negative binomial, `fitted_values` holds the linear predictor (econometrics/normalize.py), while the residuals are on the scale of the outcome, so the two do not add up to the outcome. List every reader first (visualization, checks/fit_checks, model_diagnostics, mi_pooling, Agent figures and summaries, reports) and decide per reader which one it needs.",
+   "acceptance": [
+    "Fitted value plus response residual equals the outcome for every row of every count and binary family.",
+    "The linear predictor stays available under its own name where a check or a figure needs it, and each figure labels what it draws.",
+    "Coefficients, standard errors and tests do not change by one bit. A saved result keeps its old meaning when it is read, and the reader can tell the two apart by version."
+   ],
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "docs/manual/*",
+    "evaluations/v1.9.2/main-line/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/2026-12-28-v192-main-codex*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_fitted_values.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y55",
+   "priority": "P1",
+   "title": "Accept the round in the interface and draft the release notes",
+   "goal": "Show the finished round in the real interface and write down what a reader of the released versions must know. This is a draft for the user, not a release.",
+   "acceptance": [
+    "In the browser, with test data and no model: a weighted logit, probit and Poisson run show design-based numbers and say so; each new refusal shows its reason; an ordered model shows its corrected likelihood figures. Light, dark, a phone width and a desktop width.",
+    "docs/superpowers/evaluations/2026-12-28-v192-release-notes-draft.md states in plain Chinese which released versions gave wrong numbers and what to rerun: R-RELEASED-UNDEFINED, R-SA-V1-RELEASED, the ignored sampling design (since v1.9.0 at least), the CSV column shift and the ordered cut points. It contains only claims with evidence and names what is not tested (performance, live model, full gate).",
+    "docs/superpowers/evaluations/2026-12-28-v192-main-codex-round.md reports each task with numbers, failures and what was not verified."
+   ],
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "frontend/src/*",
+    "docs/manual/*",
+    "evaluations/v1.9.2/main-line/*",
+    "scripts/lint_baselines/comments.json",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/evaluations/*",
+    "docs/superpowers/handoffs/2026-12-28-v192-main-codex*"
+   ],
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "{python} -c \"import pathlib; d=pathlib.Path('docs/superpowers/evaluations'); assert all((d/n).stat().st_size > 1500 for n in ('2026-12-28-v192-release-notes-draft.md','2026-12-28-v192-main-codex-round.md'))\""
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y49": {
+   "status": "done",
+   "commits": [
+    "7365323dad4528f4063a0f0174f555842380b5fb",
+    "4911a143ea460ee88d4a0b6997ab2bf270ec99f1"
+   ],
+   "notes": "Store the original optimum before transforming cut points and verify both fitted samples in likelihood-ratio comparisons. The 600-row reproduction is -641.519. Three and five levels against R and Stata, with all 20 term estimates and errors preserved by the likelihood-only correction. Final likelihood maximum absolute difference 5.69e-13."
+  },
+  "Y50": {
+   "status": "done",
+   "commits": [
+    "4553672b5925838e3524fe08500c984bb060a09b",
+    "b687a8dcfbd2694e7a6d518304a1ed326667793f",
+    "4911a143ea460ee88d4a0b6997ab2bf270ec99f1",
+    "0af1743ebe244b9e9d589d269652d7c28e0b87f6"
+   ],
+   "notes": "Check all 51 request fields against 22 registered or declared model families. The three equal-weight OLS designs agree with R survey and Stata svy. Refit checks preserve explicit settings and recognize the current version. An incomplete optional prediction is explicitly refused beside the completed primary result. All 19 known-defect cases resolved.",
+   "test_changes": [
+    {
+     "path": "tests/test_survey_design_wiring_v187.py",
+     "reason": "Preserve the original no-design assertions under fit policy 1. A new analysis applies equal weights and refuses incompatible FPC and replicate requests."
+    },
+    {
+     "path": "tests/test_ols_hc3.py",
+     "reason": "Run every previous default assertion under policy 1 and repeat the grid for the current policy, where a PSU selects design variance."
+    }
+   ]
+  },
+  "Y51": {
+   "status": "done",
+   "commits": [
+    "ab2850dd53865e8436968b30715b3bf97982388a",
+    "b687a8dcfbd2694e7a6d518304a1ed326667793f",
+    "4911a143ea460ee88d4a0b6997ab2bf270ec99f1",
+    "0af1743ebe244b9e9d589d269652d7c28e0b87f6"
+   ],
+   "notes": "Design estimation uses the declared family and link, including observed information for probit. Verified 43 design/model combinations with R survey and Stata svy. Differences in conventions and precision are documented separately. Named refusals cover failed replicates and single-level factors. All three weighted manual runs and a supplied-weight probit matched the references.",
+   "test_changes": [
+    {
+     "path": "tests/test_by_group_survey.py",
+     "reason": "Keep the original refusal under policy 1. The new policy runs logit, probit and Poisson as group domains and tests the pooled contrasts in test_v192_survey_models.py."
+    }
+   ]
+  },
+  "Y52": {
+   "status": "done",
+   "commits": [
+    "156ae14d21f739878d82dc33140c0ce6816169c2"
+   ],
+   "notes": "All eight ordered fits on the four original designs now name both aliases without saving a partial result. Seven designs agree with independent R and Stata rank checks. Refuse an ambiguous name or preserve two distinct entries. All 622 targeted tests passed."
+  },
+  "Y53": {
+   "status": "done",
+   "commits": [
+    "ef85bf6504917049fb7e36cc0d2e532c35157a26",
+    "0af1743ebe244b9e9d589d269652d7c28e0b87f6"
+   ],
+   "notes": "Fit policy 3 refines within the requested optimizer budget. Across 384 synthetic designs the largest score times its standard error was 2.983e-11. Four R and Stata reference pairs agree within 3.60e-14 standard errors. Added a reproducible check of all 384 cases."
+  },
+  "Y54": {
+   "status": "done",
+   "commits": [
+    "b687a8dcfbd2694e7a6d518304a1ed326667793f"
+   ],
+   "notes": "Fit policy 4 saves response means, response residuals, separately named linear predictors and matching sample positions. Matched both reference implementations across ten paths and 24,600 row comparisons. 830 related checks passed. The 17 saved projects reproduced 46,006 floating-point values bit for bit.",
+   "test_changes": [
+    {
+     "path": "tests/test_engine_golden.py",
+     "reason": "Policy 1 still matches every unchanged snapshot. Current Logit must add exactly the four response diagnostics. Switching DID matches the original ATT with no controls, no dropped-variable warning and no plots for an omitted predictor."
+    },
+    {
+     "path": "tests/test_result_envelope_registry.py",
+     "reason": "Run all original DID evidence checks on policy 1 and repeat them on valid current forms. Assert explicit refusal and no packet when the switching estimator receives the unsupported control."
+    }
+   ]
+  },
+  "Y55": {
+   "status": "done",
+   "commits": [
+    "4911a143ea460ee88d4a0b6997ab2bf270ec99f1",
+    "0af1743ebe244b9e9d589d269652d7c28e0b87f6"
+   ],
+   "notes": "Reviewed 36 run scenarios at two sizes in both themes (144 rendered states), five manual runs, malformed requests and retries. First full attempt at 4911a143e preserved. After the approved second attempt at 0af1743eb, 22067 backend and 2807 frontend tests passed and all 29 offline cases were replayed, with no new refusals, acceptances or moves. See the round report, release notes draft and unresolved evidence retention incident.",
+   "test_changes": [
+    {
+     "path": "tests/evidence_retention.py",
+     "reason": "Isolate evidence batch categories without touching pre-existing directories. Keep the same three most recent successes, explicit pins, live writers and all failures."
+    }
+   ]
+  }
+ }
+}

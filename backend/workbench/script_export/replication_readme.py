@@ -2,13 +2,19 @@
 from .plan import ScriptExport, ScriptPlan
 
 
-def replication_readme(plan: ScriptPlan, exported: ScriptExport) -> bytes:
+def replication_readme(plan: ScriptPlan, exported: ScriptExport, model_versions=None) -> bytes:
     command = {"python": "python3 analysis.py", "r": "Rscript analysis.R",
                "stata": "do analysis.do"}[exported.language]
     packages = ", ".join(exported.required_packages) or "No additional packages declared"
     lines = [
         "# Replicating this analysis", "",
-        f"Workbench version: {plan.workbench_version}. Run: {plan.run_id}.", "",
+        f"Workbench exporter {plan.workbench_version}. Script format {plan.schema_version}. Run {plan.run_id}.", "",
+        "The export source identifies the checkout at export time. Local edits and the original estimation commit "
+        "are not established by that reference.", "",
+        *(f"- {step} used engine {v['engine'] or 'unrecorded'}, fit policy {v['fit_policy'] or 'unrecorded'}, "
+          f"inference policy {v['inference'] or 'unrecorded'}, column rules {v['column_types'] or 'unrecorded'}"
+          + (f" and method {v['method']}" if v["method"] else "") + "." for step, v in (model_versions or {}).items()),
+        "",
         "## Data and provenance", "",
         "Extract the entire ZIP into a new, empty directory. Keep all filenames unchanged. "
         "The manifest lists each packaged file and its SHA-256 digest. The plan records the "
@@ -28,6 +34,10 @@ def replication_readme(plan: ScriptPlan, exported: ScriptExport) -> bytes:
         "| Operation | Replay mode |", "| --- | --- |",
     ]
     lines.extend(f"| {entry.operation} | {entry.status} |" for entry in exported.coverage)
+    if any("selection" in step.expected for step in plan.steps):
+        lines.extend(["", "Each recorded selection checks the ordered input row numbers, missing values and column "
+                      "contents before a later snapshot can run. Calendar dates use days, unzoned clocks keep their "
+                      "displayed time and zoned clocks compare instants."])
     if not exported.fully_native:
         lines.extend(["", "Snapshot steps load verified Workbench outputs. Their checks confirm "
                       "the saved results; only native steps independently recompute estimates."])

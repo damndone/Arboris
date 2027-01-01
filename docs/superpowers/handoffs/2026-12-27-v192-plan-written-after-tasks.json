@@ -1,0 +1,102 @@
+{
+ "handoff_id": "2026-12-27-v192-plan-written-after",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "base_commit": "1feb9a6942a8993fd430cee350809051db9ecf36",
+ "readme": "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+ "rules": [
+  "Live round live-targeted-1feb9a694-20261227, first pass of A2: both fits had completed, each confirmed on its own card, and the answer was right. The plan the model then saved called both steps done, but the Workbench showed them pending, 0/2, and asked for approval of finished work. The steps counted only when the model also named the results, and that second update was refused by the primary chain lock.",
+  "Whether a step ran is read from the verified operation records of this conversation, on the plan's own data. A step the model does not call done is never counted, and a claim without a record stays pending.",
+  "A step counts when a completed workflow step carries its id and operation. When no claimed step is found by id, the claims count only if this conversation holds exactly that much completed work of those kinds. Anything else still needs the results named.",
+  "Only a plan that was never approved is affected. The primary chain lock is unchanged: naming a primary model after its results were read is still refused and recorded.",
+  "Two assertions and two parameters in tests/test_v192_plan_recorded_work.py expected finished, recorded work to read as pending. They encode this defect and change with it; the cases with missing, repeated or other work stay as they are.",
+  "No rule names a question, dataset, column, model or number. The Agent protocol text stays as it is. No estimate, tolerance, threshold, golden value, approval or grading rule changes."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-outputs-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-notices-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-replaced-documents-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-steps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-comparisons-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-sentence-owners-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-restated-percentages-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-delivery-note-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-model-labels-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-prepared-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-share-differences-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-recorded-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-suggested-targets-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-predictor-figures-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-named-work-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md",
+  "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+ ],
+ "tasks": [
+  {
+   "id": "Y11",
+   "priority": "P1",
+   "title": "Show finished work as done in a plan written after it",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+   ],
+   "goal": "In a never approved plan saved after its work, a step the model calls done reads done when this conversation's verified records show that work on the plan's data, whether or not the results were named. A claimed step without such a record stays pending. Approved plans and the primary chain lock are unaffected.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_plan_named_work.py tests/test_study_plan_progress.py tests/test_agent_plan_coverage.py tests/test_v192_plan_recorded_work.py tests/test_v192_plan_steps.py tests/test_agent_plan_preflight.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y11": {
+   "status": "done",
+   "commits": [
+    "ca931d1e1c3f6bb15b0a83bde390632638f29e0f"
+   ],
+   "notes": "Found live at A2 of round 1feb9a694. Full suites: backend 20,363 passed, frontend 2,748 passed, replay unchanged. Round ca931d1e1 saved no plan after finished work, so the fix was not exercised live."
+  }
+ }
+}

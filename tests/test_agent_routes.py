@@ -847,9 +847,11 @@ def _write_inspectable_run(project_root: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("question", ["提出只修改 covariance 的结构化 proposal。", "Propose only a covariance change."])
 def test_chain_turn_persists_structured_proposal_from_tool_call(
     tmp_path: Path,
     monkeypatch,
+    question,
 ) -> None:
     ProposalCallingAdapter.instances.clear()
     monkeypatch.setattr(agent_route_runtime, "load_llm_config", _config)
@@ -864,7 +866,7 @@ def test_chain_turn_persists_structured_proposal_from_tool_call(
         turn = client.post(
             f"/agent/sessions/{session_id}/turns",
             params={"project_root": str(project_root)},
-            json={"question": "提出只修改 covariance 的结构化 proposal。"},
+            json={"question": question},
         )
         assert_status(turn, 200)
         payload = turn.json()
@@ -875,8 +877,13 @@ def test_chain_turn_persists_structured_proposal_from_tool_call(
         assert proposal["changes"] == {
             "covariance": {"old": "robust", "new": "unadjusted"}
         }
-        assert payload["assistant"]["content"].startswith("已生成待确认的提案（model.rerun）")
-        assert "Change covariance from robust to unadjusted" in payload["assistant"]["content"]
+        text = payload["assistant"]["content"]
+        if question.isascii():
+            assert text.startswith("A proposal (model.rerun)")
+            assert "Change covariance from robust to unadjusted" in text
+        else:
+            assert text.startswith("已生成待确认的提案（model.rerun）")
+            assert "将 covariance 从 robust 改为 unadjusted" in text and "Change covariance" not in text
 
     assert not list((project_root / "runs").glob("run-b"))
 

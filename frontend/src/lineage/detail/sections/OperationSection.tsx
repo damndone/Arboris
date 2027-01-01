@@ -145,6 +145,7 @@ function EditableOperation({
 
   return (
     <section aria-label="Operation" data-testid="operation-section" className="op-panel">
+      <div className="ln-section-label">Rerun with changes</div>
       <div className="op-fields">{schema.filter((control) => !isAdvanced(control)).map(row)}</div>
       {schema.some(isAdvanced) && (
         <details className="op-advanced" open={schema.some(advancedInUse) || undefined}>

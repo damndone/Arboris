@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 
 from ..contracts.common.errors import WorkflowExecutionError
+from ..contracts.model.presentation import reported_label
 from .model_evidence import ModelEvidence, CHECKS_ARTIFACT_TYPE, computed_result
 
 MAX_EVIDENCE_ROWS = 128
@@ -121,6 +122,9 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None, stru
 
     for ref in refs:
         artifact = products.load(ref)
+        if artifact is None and products.receipt_conflict(ref):
+            raise WorkflowExecutionError("The selected result does not match its completed result receipt. "
+                                         "Restore the original project or repeat the analysis before exporting.")
         if artifact is None or not any(a.sha256 == source.sha256 for a in products.ancestors(ref)):
             raise WorkflowExecutionError('A selected report result is unavailable, changed, or bound to another source.')
         if 'operation_record_id' in ref and (ref['sha256'] != artifact.sha256 or ref['artifact_type'] != artifact.artifact_type):
@@ -139,9 +143,9 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None, stru
             if model is None:
                 raise WorkflowExecutionError('A report model reference is not a verified fitted model.')
             selected_models[(ref['run_id'], ref['artifact_id'])] = model
-            from .operation_presentation import model_label
+            from ..engine.capabilities import model_label
 
-            label = model_label(model.get('model_type') or 'Fitted model')
+            label = reported_label(model) or model_label(model.get('model_type') or 'Fitted model')
             if ref['role'] != 'model':
                 label = f"{ref['role'].capitalize()} — {label}"
             group = model['by_group'] if isinstance(model.get('by_group'), dict) else {}
@@ -176,6 +180,9 @@ def collect_report_sources(root, target, refs, *, active_dependencies=None, stru
                 raise WorkflowExecutionError("The selected diagnostics differ from the registered model evidence.")
             values = payload.get('diagnostics', payload.get('result', payload))
             if structured_explorations and artifact.artifact_type == 'statistical_exploration' and (table := exploration_table(values, result['references'][-1])):
+                result['exploration_tables'].append(table)
+                continue
+            if structured_explorations and (table := test_table(values, result['references'][-1])):
                 result['exploration_tables'].append(table)
                 continue
             if isinstance(values, dict) and isinstance(values.get('anderson_rubin_95'), dict):
@@ -222,6 +229,42 @@ def evidence_shares(sizes, total):
         shares[index] = min(sizes[index], level)
         left -= shares[index]
     return shares
+
+
+def test_table(result, source):
+    """Every comparison of a named statistical test, with the finding it states in words."""
+    payload = result.get("result") if isinstance(result, dict) else None
+    records = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(records, list) or not records or not all(
+            isinstance(row, dict) and isinstance(row.get("test_id"), str) for row in records):
+        return None
+    columns, rows, notes = ["Test", "Variables", "N", "Effect", "Statistic", "p-value", "Adjusted p-value"], [], []
+    findings = []
+    grouped = any("group_column" in row for row in records)
+    for row in records:
+        variables = ", ".join(row["test_id"].split(":")[1:])
+        group = [f"{row.get('group_column')} = {row.get('group')}"] if grouped else []
+        effect = next((row[key] for key in ("effect", "effect_size") if isinstance(row.get(key), dict)), {})
+        stated = isinstance(effect.get("conclusion"), str)
+        sizes = None if stated else "; ".join(
+            f"{name.replace('_', ' ')} {value:.6g}" for name, value in effect.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool)) or None
+        rows.append([str(row.get("test_type")).replace("_", " "), variables, *group, row.get("nobs"), sizes,
+                     *(row.get(key) for key in ("statistic", "p_value", "p_value_corrected"))])
+        if stated:
+            findings.append(f"{variables}: {effect['conclusion']}.")
+        notes.extend(str(warning) for warning in row.get("warnings") or [])
+        if "method_version" in row:
+            notes.append(f"Method version {row['method_version']}.")
+        notes.extend(str(item) for item in row.get("assumptions") or [])
+    if grouped:
+        columns.insert(2, "Group")
+    effect_column = columns.index("Effect")
+    if all(row[effect_column] is None for row in rows):
+        columns.pop(effect_column)
+        rows = [row[:effect_column] + row[effect_column + 1:] for row in rows]
+    return {"kind": "tests", "title": str(result.get("operation_id", "")).removeprefix("test.").replace("_", " ").capitalize(),
+            "source": source, "columns": columns, "rows": rows, "notes": list(dict.fromkeys(findings + notes))}
 
 
 def exploration_table(result, source):

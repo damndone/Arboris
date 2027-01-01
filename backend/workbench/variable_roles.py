@@ -14,6 +14,8 @@ Typical usage:
 
 from __future__ import annotations
 
+from math import isfinite
+
 import pandas as pd
 
 from .data_v2 import numeric_traits
@@ -44,7 +46,7 @@ def _detect_name_hints(col_name: str) -> dict[str, list[str]]:
     return hints
 
 
-def _detect_data_hints(series: pd.Series) -> tuple[list[str], int]:
+def _detect_data_hints(series: pd.Series, *, defer_nonfinite: bool = False) -> tuple[list[str], int]:
     """Derive data-type hints from a pandas Series.
 
     Possible hints returned:
@@ -68,7 +70,8 @@ def _detect_data_hints(series: pd.Series) -> tuple[list[str], int]:
         if positive:
             hints.append("positive_numeric")
         integral = traits.integral if traits else (
-            data.dtype.kind in ("i", "u") or all(s == int(s) for s in data if pd.notna(s))
+            data.dtype.kind in ("i", "u")
+            or all((not defer_nonfinite or isfinite(s)) and s == int(s) for s in data if pd.notna(s))
         )
         if integral:
             hints.append("integer")
@@ -93,6 +96,8 @@ def infer_variable_roles(
     frame: pd.DataFrame,
     x_vars: list[str],
     y_type: str | None = None,
+    *,
+    defer_nonfinite: bool = False,
 ) -> dict:
     """Infer econometric roles for each variable in *x_vars*.
 
@@ -106,14 +111,14 @@ def infer_variable_roles(
         (and optionally context_required for exposure).
     """
     return {
-        var: {"roles": _column_roles(frame[var], str(var), y_type)}
+        var: {"roles": _column_roles(frame[var], str(var), y_type, defer_nonfinite=defer_nonfinite)}
         for var in x_vars if var in frame.columns
     }
 
 
-def _column_roles(series: pd.Series, name: str, y_type: str | None) -> list[dict]:
+def _column_roles(series: pd.Series, name: str, y_type: str | None, *, defer_nonfinite: bool = False) -> list[dict]:
     name_hints = _detect_name_hints(name)
-    data_hints, nunique = _detect_data_hints(series)
+    data_hints, nunique = _detect_data_hints(series, defer_nonfinite=defer_nonfinite)
     is_datetime = pd.api.types.is_datetime64_any_dtype(series)
     binary = "binary_0_1" in data_hints
     low_cardinality = 3 <= nunique <= 20

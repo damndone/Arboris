@@ -1,5 +1,10 @@
 /** Form semantics shared by every declared operation; numerical validation stays server-owned. */
 export type JsonSchema = {
+  "x-enum-labels"?: Record<string, string>;
+  "x-model-forms"?: Record<string, JsonSchema>;
+  "x-choose-one"?: string[];
+  "x-min-predictors"?: number; "x-v2-covariances"?: string[];
+  "x-visible"?: boolean; "x-placeholder"?: string;
   "x-column"?: boolean; "x-model"?: boolean;
   type?: string | string[]; title?: string; description?: string; enum?: unknown[];
   default?: unknown; const?: unknown; properties?: Record<string, JsonSchema>;
@@ -59,6 +64,15 @@ export function seedValue(schema: JsonSchema, root: JsonSchema): unknown {
   if (initial !== undefined) return initial;
   return s.type === 'string' ? '' : s.type === 'number' || s.type === 'integer' ? 0 : s.type === 'boolean' ? false : undefined;
 }
+/** "Step 1.column_bindings" → "Column bindings"; "Step 1.rules[2]" → "Rules 2". */
+export function caption(label: string, schema: JsonSchema): string {
+  const last = label.split(".").pop() ?? label;
+  const position = /\[(\d+)\]$/.exec(last)?.[1];
+  if (schema.title) return position ? `${schema.title} ${position}` : schema.title;
+  const words = last.replace(/\[(\d+)\]/g, " $1").replace(/_/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : label;
+}
+
 function equal(a: unknown, b: unknown): boolean { return JSON.stringify(a) === JSON.stringify(b); }
 export function validateValue(schema: JsonSchema, value: unknown, root = schema, path = 'Parameters', required = true, depth = 0): string[] {
   if (value === undefined) return required ? [`${path}: a value is required.`] : [];
@@ -67,7 +81,7 @@ export function validateValue(schema: JsonSchema, value: unknown, root = schema,
   const branches = variants(s);
   if (branches) {
     const matches = branches.filter(b => validateValue(b, value, root, path, true, depth + 1).length === 0);
-    return (s.oneOf ? matches.length === 1 : matches.length > 0) ? [] : [`${path}: choose and complete a valid value variant.`];
+    return (s.oneOf ? matches.length === 1 : matches.length > 0) ? [] : [`${path}: choose an option and complete it.`];
   }
   if (s.const !== undefined && !equal(value, s.const)) return [`${path}: must equal ${String(s.const)}.`];
   if (s.enum && !s.enum.some(v => equal(v, value))) return [`${path}: choose a declared option.`];
@@ -86,19 +100,31 @@ export function validateValue(schema: JsonSchema, value: unknown, root = schema,
     if (s.maxLength !== undefined && value.length > s.maxLength) errors.push(`${path}: at most ${s.maxLength} characters.`);
   }
   if (Array.isArray(value)) {
-    if (s.minItems !== undefined && value.length < s.minItems) errors.push(`${path}: add at least ${s.minItems} items.`);
+    if (s.minItems !== undefined && value.length < s.minItems) errors.push(`${path}: add at least ${s.minItems} item${s.minItems === 1 ? "" : "s"}.`);
     if (s.maxItems !== undefined && value.length > s.maxItems) errors.push(`${path}: at most ${s.maxItems} items.`);
     if (s.uniqueItems && new Set(value.map(v => JSON.stringify(v))).size !== value.length) errors.push(`${path}: items must be unique.`);
-    value.forEach((v, i) => errors.push(...validateValue(s.items ?? {}, v, root, `${path}[${i + 1}]`, true, depth + 1)));
+    value.forEach((v, i) => errors.push(...validateValue(s.items ?? {}, v, root, `${path} ${i + 1}`, true, depth + 1)));
   } else if (value !== null && typeof value === 'object') {
     const record = value as Record<string, unknown>;
     if (s.minProperties !== undefined && Object.keys(record).length < s.minProperties) errors.push(`${path}: add at least ${s.minProperties} fields.`);
-    for (const key of s.required ?? []) if (record[key] === undefined) errors.push(`${path}.${key}: a value is required.`);
+    const at = (key: string) => `${path} › ${caption(key, resolveSchema(s.properties?.[key] ?? {}, root))}`;
+    for (const key of s.required ?? []) if (record[key] === undefined) errors.push(`${at(key)}: a value is required.`);
     for (const [key, v] of Object.entries(record)) {
       const known = s.properties && Object.prototype.hasOwnProperty.call(s.properties, key);
-      if (!known && s.additionalProperties === false) errors.push(`${path}.${key}: field is not declared.`);
-      else errors.push(...validateValue(known ? s.properties![key] : typeof s.additionalProperties === 'object' ? s.additionalProperties : {}, v, root, `${path}.${key}`, true, depth + 1));
+      if (!known && s.additionalProperties === false) errors.push(`${path} › ${key}: field is not declared.`);
+      else errors.push(...validateValue(known ? s.properties![key] : typeof s.additionalProperties === 'object' ? s.additionalProperties : {}, v, root, at(key), true, depth + 1));
     }
   }
   return errors;
+}
+
+/** Checks a form and says what is missing in the product's language; a browser's own message follows the system language. */
+export function reportForm(form: HTMLFormElement): boolean {
+  for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input, select, textarea")) {
+    field.setCustomValidity("");
+    if (field.validity.valid) continue;
+    field.setCustomValidity(!field.validity.valueMissing ? "Enter a valid value."
+      : field instanceof HTMLSelectElement ? "Choose an option." : "Fill in this field.");
+  }
+  return form.reportValidity();
 }

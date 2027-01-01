@@ -539,6 +539,8 @@ def genesis_model_editor_schema(
             _merge_control(controls, control)
     if family is not None:
         fields.add_context(controls)
+        if family.cluster_field:
+            _merge_control(controls, _control(family.cluster_field, "column", "Cluster variable (default: entity)", options=columns))
     for control in _execution_controls(manifest, columns):
         _merge_control(controls, control)
     return str(entry.get("schema_id") or f"{selected}@v1"), list(controls.values())

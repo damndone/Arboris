@@ -177,7 +177,7 @@ def test_the_focus_message_gives_the_node_id(tmp_path: Path) -> None:
     entries = [json.loads(line) for line in
                (project_root / "workbench" / "agent-sessions" / f"{session_id}.jsonl").read_text().splitlines()]
     focus = next(e["payload"]["content"] for e in entries if e["payload"].get("name") == "workbench_agent_focus")
-    assert "'Imported data and first model' (id model:ols_1) in run run-a" in focus
+    assert "'Imported data and first model' (node_id model:ols_1) in run run-a" in focus
     # binary_logit.goal (M5, 2026-11-07): "Act on it" made the model answer from the imported OLS
     # instead of fitting the binary model the question needed. The focus names a selection only.
     assert "Act on it" not in focus and "does not decide which analysis a question needs" in focus

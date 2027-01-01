@@ -327,5 +327,22 @@ intent = {'design': 'compose', 'goals': [{'capability': 'test.causal_direction',
 frame = pd.DataFrame({'arm': [0, 1] * 20, 'response': range(40)})
 steps, preview, _ = compile_intent(intent, {}, frame)
 assert steps and preview['input_checks'][0]['code'] == 'METHOD_NOT_APPLICABLE'
+from workbench.services.workflow_capability_registry import workflow_capability_registry
+import numpy as np
+rng = np.random.default_rng(51)
+continuous = pd.DataFrame(rng.exponential(size=(180, 3)), columns=['a', 'b', 'c'])
+binary = (continuous > 0.5).astype(int)
+for family, data, options in (
+    ('causal_direction', continuous, {'bootstrap_replications': 50}),
+    ('discrete_causal_graph', binary, {'bootstrap_replications': 50}),
+    ('t_tests', frame, {'group_column': 'arm'}),
+    ('proportions', binary[['a', 'b']], {'group_column': 'a', 'outcome_column': 'b'}),
+):
+    op = workflow_capability_registry().require('test.' + family)
+    bound = op.validate({'operation_id': op.operation_id, 'input_mode': 'frame',
+                         'column_bindings': {'columns': list(data)}, 'options': options})
+    result = op.execute(data, bound)
+    op.validate_result(result)
+    assert result['result']['results'] and result['correction_scope'] == 'named:' + family
 assert not any(k.startswith('workbench.agent.') for k in sys.modules)
 """], check=True)

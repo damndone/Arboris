@@ -85,6 +85,16 @@ fn solve(r: &[Vec<f64>], order: &[usize], scales: &[f64], rhs: &mut [f64]) -> Ve
 }
 
 fn inverse_bread(design: &[Vec<f64>], order: &[usize], scales: &[f64], out: &mut [f64]) {
+    inverse_bread_with(design, order, scales, out, |_| {});
+}
+
+fn inverse_bread_with(
+    design: &[Vec<f64>],
+    order: &[usize],
+    scales: &[f64],
+    out: &mut [f64],
+    mut record: impl FnMut(Vec<f64>),
+) {
     let k = order.len();
     out.fill(0.0);
     for j in 0..k {
@@ -96,6 +106,7 @@ fn inverse_bread(design: &[Vec<f64>], order: &[usize], scales: &[f64], out: &mut
                 out[a * k + b] += col[a] * col[b];
             }
         }
+        record(col);
     }
 }
 
@@ -469,7 +480,11 @@ pub unsafe extern "C" fn arboris_estimation_ols_moments(
         x,
         std::ptr::null(),
         out,
-        Some(LinearInference::Scores(scores, bread, leverage)),
+        Some(LinearInference::Ols {
+            rows: OlsRows::Scores(scores, leverage),
+            bread,
+            projection: std::ptr::null_mut(),
+        }),
     )
 }
 
@@ -486,6 +501,23 @@ pub unsafe extern "C" fn arboris_estimation_ols_residual_bread(
     residuals: *mut f64,
     bread: *mut f64,
 ) -> i32 {
+    arboris_estimation_ols_projection(n, k, y, x, beta, residuals, bread, std::ptr::null_mut())
+}
+
+/// # Safety
+/// Same buffers as arboris_estimation_ols_residual_bread. A non-null projection
+/// must be disjoint, aligned and writable for k*n row-major entries.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_estimation_ols_projection(
+    n: usize,
+    k: usize,
+    y: *const f64,
+    x: *const f64,
+    beta: *mut f64,
+    residuals: *mut f64,
+    bread: *mut f64,
+    projection: *mut f64,
+) -> i32 {
     if residuals.is_null() || bread.is_null() || n <= k {
         return INVALID;
     }
@@ -496,13 +528,26 @@ pub unsafe extern "C" fn arboris_estimation_ols_residual_bread(
         x,
         std::ptr::null(),
         beta,
-        Some(LinearInference::ResidualBread(residuals, bread)),
+        Some(LinearInference::Ols {
+            rows: OlsRows::Residuals(residuals),
+            bread,
+            projection,
+        }),
     )
 }
 
+#[derive(Clone, Copy)]
+enum OlsRows {
+    Residuals(*mut f64),
+    Scores(*mut f64, *mut f64),
+}
+
 enum LinearInference {
-    ResidualBread(*mut f64, *mut f64),
-    Scores(*mut f64, *mut f64, *mut f64),
+    Ols {
+        rows: OlsRows,
+        bread: *mut f64,
+        projection: *mut f64,
+    },
     Homoskedastic {
         residual_df: usize,
         slope_ranges: *const f64,
@@ -547,7 +592,7 @@ pub unsafe extern "C" fn arboris_estimation_within_slopes(
     )
 }
 
-fn hat_diagonal(design: &mut [Vec<f64>], leverage: &mut [f64]) {
+fn form_q(design: &mut [Vec<f64>], leverage: &mut [f64]) {
     leverage.fill(0.0);
     for j in (0..design.len()).rev() {
         let (leading, trailing) = design.split_at_mut(j + 1);
@@ -627,34 +672,52 @@ unsafe fn linear(
         if !beta.iter().all(|v| v.is_finite()) {
             return Err(NUMERICAL_ERROR);
         }
-        if let Some(LinearInference::ResidualBread(residuals, bread)) = moments {
-            let norm = |v: &[f64]| v.iter().fold(0.0_f64, |s, x| s.hypot(*x));
-            if norm(&rhs[0][k..]) <= (n as f64 * f64::EPSILON) * norm(y) {
-                return Err(4);
-            }
-            let residuals = slice::from_raw_parts_mut(residuals, n);
-            let bread = slice::from_raw_parts_mut(bread, k * k);
-            inverse_bread(&design, &order, &scales, bread);
-            for (i, r) in residuals.iter_mut().enumerate() {
-                *r = y[i] - (0..k).map(|j| x[j * n + i] * beta[j]).sum::<f64>();
-            }
-            if !residuals.iter().chain(bread.iter()).all(|v| v.is_finite()) {
-                return Err(NUMERICAL_ERROR);
-            }
-        }
-        if let Some(LinearInference::Scores(scores, bread, leverage)) = moments {
-            let scores = slice::from_raw_parts_mut(scores, nx);
-            let bread = slice::from_raw_parts_mut(bread, k * k);
-            let leverage = slice::from_raw_parts_mut(leverage, n);
-            inverse_bread(&design, &order, &scales, bread);
-            hat_diagonal(&mut design, leverage);
-            for (i, row) in scores.chunks_exact_mut(k).enumerate() {
-                let residual = y[i] - (0..k).map(|j| x[j * n + i] * beta[j]).sum::<f64>();
-                for (j, score) in row.iter_mut().enumerate() {
-                    *score = x[j * n + i] * residual;
+        if let Some(LinearInference::Ols {
+            rows,
+            bread,
+            projection,
+        }) = moments
+        {
+            let residual_only = matches!(rows, OlsRows::Residuals(_));
+            let (target, leverage): (_, &mut [f64]) = match rows {
+                OlsRows::Residuals(residuals) => (slice::from_raw_parts_mut(residuals, n), &mut []),
+                OlsRows::Scores(scores, hats) => (
+                    slice::from_raw_parts_mut(scores, nx),
+                    slice::from_raw_parts_mut(hats, n),
+                ),
+            };
+            if residual_only || !projection.is_null() {
+                let norm = |v: &[f64]| v.iter().fold(0.0_f64, |s, x| s.hypot(*x));
+                if norm(&rhs[0][k..]) <= (n as f64 * f64::EPSILON) * norm(y) {
+                    return Err(4);
                 }
             }
-            if !scores
+            let bread = slice::from_raw_parts_mut(bread, k * k);
+            let mut map = Vec::new();
+            inverse_bread_with(&design, &order, &scales, bread, |col| {
+                if !projection.is_null() {
+                    map.push(col);
+                }
+            });
+            if !residual_only || !projection.is_null() {
+                form_q(&mut design, leverage);
+            }
+            if !projection.is_null() {
+                let pinv = slice::from_raw_parts_mut(projection, nx);
+                projection::write_rows(&map, &design, n, pinv)?;
+            }
+            let width = if residual_only { 1 } else { k };
+            for (i, row) in target.chunks_exact_mut(width).enumerate() {
+                let residual = y[i] - (0..k).map(|j| x[j * n + i] * beta[j]).sum::<f64>();
+                if residual_only {
+                    row[0] = residual;
+                } else {
+                    for (j, score) in row.iter_mut().enumerate() {
+                        *score = x[j * n + i] * residual;
+                    }
+                }
+            }
+            if !target
                 .iter()
                 .chain(bread.iter())
                 .chain(leverage.iter())
@@ -705,5 +768,6 @@ unsafe fn linear(
 
 mod finite_change;
 mod poisson;
+mod projection;
 mod wald;
 mod within;

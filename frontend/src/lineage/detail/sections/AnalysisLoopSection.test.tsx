@@ -6,6 +6,7 @@ import { ProjectRootProvider } from "../../../workbench/ProjectRootContext";
 import { ForestContext } from "../../../workbench/ForestContext";
 import type { GraphViewNode } from "../../api/graphViewTypes";
 import { fetchAnalysisLoopPackets } from "../../api/analysisLoop";
+import { AgentAvailability } from "../../../workbench/featureFlags";
 import { AnalysisLoopSection } from "./AnalysisLoopSection";
 
 vi.mock("../../api/analysisLoop", () => ({
@@ -143,6 +144,16 @@ function renderSectionForActiveRun(activeRunId: string) {
 }
 
 describe("AnalysisLoopSection", () => {
+  it("asks for nothing and shows nothing while the Agent is off", () => {
+    const { container } = render(
+      <AgentAvailability.Provider value={false}>
+        <ProjectRootProvider projectRoot="/tmp/project"><AnalysisLoopSection node={node()} /></ProjectRootProvider>
+      </AgentAvailability.Provider>,
+    );
+    expect(container).toBeEmptyDOMElement();
+    expect(fetchAnalysisLoopPackets).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
   });

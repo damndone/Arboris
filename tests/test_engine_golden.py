@@ -77,10 +77,31 @@ def test_golden_continuous_ols(tmp_path):
     _assert_or_write_golden("continuous_ols", snap)
 
 
-def test_golden_binary_logit(tmp_path):
+@pytest.fixture(params=["legacy", "current"])
+def fit_revision(request, monkeypatch):
+    if request.param == "legacy":
+        from workbench.contracts.model import result_versions
+
+        monkeypatch.setattr(result_versions, "CURRENT_FIT_POLICY", 1)
+    return request.param
+
+
+def _assert_logit_artifacts(name, snapshot, revision):
+    if revision == "legacy":
+        _assert_or_write_golden(name, snapshot)
+        return
+    expected = read_json(_GOLDEN_DIR / f"{name}.json")
+    diagnostics = {"residuals_fitted": [], "qq_residuals": [], "residuals_vs_x": [], "fitted_vs_x": []}
+    assert expected["artifacts"].keys().isdisjoint(diagnostics)
+    assert snapshot == {**expected, "artifacts": expected["artifacts"] | diagnostics}, (
+        "Only the four diagnostics using the new response residuals should be added"
+    )
+
+
+def test_golden_binary_logit(tmp_path, fit_revision):
     frame = pd.DataFrame({"y": [0, 1] * 25, "x": [i * 0.5 for i in range(50)], "firm_id": list(range(200, 250))})
     run_root, _ = _run(tmp_path, frame, y="y", x=["x"])
-    _assert_or_write_golden("binary_logit", _capture(run_root))
+    _assert_logit_artifacts("binary_logit", _capture(run_root), fit_revision)
 
 
 def test_golden_count_poisson(tmp_path):
@@ -139,10 +160,10 @@ def test_golden_imputation(tmp_path):
     _assert_or_write_golden("imputation", snap)
 
 
-def test_golden_explicit_model_type_logit(tmp_path):
+def test_golden_explicit_model_type_logit(tmp_path, fit_revision):
     frame = pd.DataFrame({"y": [0, 1] * 25, "x": [i * 0.5 for i in range(50)], "firm_id": list(range(200, 250))})
     run_root, _ = _run(tmp_path, frame, y="y", x=["x"], model_type="logit")
-    _assert_or_write_golden("explicit_logit", _capture(run_root))
+    _assert_logit_artifacts("explicit_logit", _capture(run_root), fit_revision)
 
 
 def test_golden_iv_2sls(tmp_path):
@@ -277,7 +298,19 @@ def test_golden_cs_did_honest(tmp_path, monkeypatch):
     _assert_or_write_golden("cs_did_honest", snap)
 
 
-def test_golden_sa_did_staggered(tmp_path):
+@pytest.fixture(params=[1, 2])
+def sa_golden_suffix(request, monkeypatch):
+    if request.param == 1:
+        from dataclasses import replace
+        from workbench.contracts.model.family import MODEL_FAMILY_CONTRACTS
+
+        original = MODEL_FAMILY_CONTRACTS["sa_did"]
+        monkeypatch.setitem(MODEL_FAMILY_CONTRACTS, "sa_did", replace(original, method_versions=(1,)))
+        return ""
+    return "_v2"
+
+
+def test_golden_sa_did_staggered(tmp_path, sa_golden_suffix):
     import numpy as np
     rng = np.random.default_rng(11)
     rows = []
@@ -298,10 +331,10 @@ def test_golden_sa_did_staggered(tmp_path):
     snap = _capture(run_root)
     assert snap["status"] == "completed"
     assert "sa_did" in snap["artifacts"]
-    _assert_or_write_golden("sa_did_staggered", snap)
+    _assert_or_write_golden("sa_did_staggered" + sa_golden_suffix, snap)
 
 
-def test_golden_sa_did_honest(tmp_path, monkeypatch):
+def test_golden_sa_did_honest(tmp_path, monkeypatch, sa_golden_suffix):
     import numpy as np
     import workbench.econometrics.runner as runner
     monkeypatch.setattr(runner, "HONEST_MBAR_GRID", [0.0, 1.0])
@@ -327,10 +360,10 @@ def test_golden_sa_did_honest(tmp_path, monkeypatch):
     assert hd["rm"]["status"] == "ok"
     assert hd["sd"]["status"] == "ok" and hd["sd"]["method"] == "FLCI"
     assert not any(k.startswith("_debug_") for k in hd)
-    _assert_or_write_golden("sa_did_honest", snap)
+    _assert_or_write_golden("sa_did_honest" + sa_golden_suffix, snap)
 
 
-def test_golden_dcdh_nonabsorbing(tmp_path):
+def test_golden_dcdh_nonabsorbing(tmp_path, fit_revision):
     import numpy as np
     rng = np.random.default_rng(11)
     rows = []
@@ -346,12 +379,22 @@ def test_golden_dcdh_nonabsorbing(tmp_path):
                 d = 0                        # switch back
             y = round(fe + 0.1 * year + 0.8 * d + 0.05 * rng.normal(), 6)
             rows.append({"id": ent, "year": year, "d": d, "x1": fe, "y": y})
-    run_root, _ = _run(tmp_path, pd.DataFrame(rows), y="y", x=["x1"], model_type="dcdh",
+    controls = ["x1"] if fit_revision == "legacy" else []
+    run_root, _ = _run(tmp_path, pd.DataFrame(rows), y="y", x=controls, model_type="dcdh",
                        entity_col="id", time_col="year", did_treatment_path="d")
     snap = _capture(run_root)
     assert snap["status"] == "completed"
     assert "dcdh" in snap["artifacts"]
-    _assert_or_write_golden("dcdh_nonabsorbing", snap)
+    if fit_revision == "legacy":
+        _assert_or_write_golden("dcdh_nonabsorbing", snap)
+    else:
+        original = read_json(_GOLDEN_DIR / "dcdh_nonabsorbing.json")
+        assert original["error_codes"] == ["VARIABLE_DROPPED"] and snap["error_codes"] == []
+        control_charts = {"correlation_heatmap": [], "scatter_plots": []}
+        assert snap["artifacts"].keys().isdisjoint(control_charts)
+        assert snap["artifacts"] | control_charts == original["artifacts"]
+        assert snap["models"] == original["models"] and snap["status"] == original["status"]
+        assert snap.keys() == original.keys()
 
 
 def test_golden_cs_did_clustered(tmp_path):

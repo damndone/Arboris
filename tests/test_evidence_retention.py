@@ -45,6 +45,25 @@ def test_a_store_creates_nothing_until_evidence_is_written(tmp_path):
     assert store.run_dir("lmm-host") == path
 
 
+def test_an_isolated_batch_never_rotates_another_batch_or_existing_evidence(tmp_path):
+    older = [_session(tmp_path, n).run_dir("oracle") for n in range(1, 4)]
+    other = EvidenceStore(tmp_path, stamp="20261007T000004-1004", batch="other").run_dir("oracle")
+    fresh = []
+    for n in range(5, 10):
+        store = EvidenceStore(tmp_path, stamp=f"20261007T{n:06d}-{1000+n}", batch="current")
+        fresh.append(store.run_dir("oracle"))
+        if n == 5:
+            store.mark_failed("oracle", "first")
+        store.prune()
+    assert all(path.is_dir() for path in [*older, other]), "Keep each batch in its own evidence category"
+    assert (fresh[0] / ".failed").read_text() == "first\n"
+    assert not fresh[1].exists()
+    assert all(path.is_dir() for path in fresh[-3:])
+    for invalid in ("../previous", "/tmp", "a/b", "..", "name:other"):
+        with pytest.raises(ValueError, match="batch"):
+            EvidenceStore(tmp_path, batch=invalid).run_dir("oracle")
+
+
 def test_each_category_keeps_its_three_newest_runs(tmp_path):
     for number in range(1, 5):
         store = _session(tmp_path, number)

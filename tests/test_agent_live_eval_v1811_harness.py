@@ -182,6 +182,29 @@ def test_public_family_fixture_owner_and_native_fields(tmp_path, family):
         assert all(row["passed"] for row in rows), rows
 
 
+def test_reference_follows_method_identity_and_never_the_observed_value(monkeypatch):
+    packet = load_packets()["sa_did"]
+    legacy = json.loads((ROOT / packet["oracle_path"]).read_text())["att_overall"]
+    current = json.loads((ROOT / "tests/fixtures/sa_did/sunab_balanced_v2.json").read_text())["att_overall"]
+    model = {"model_type": packet["params"]["model_type"], "coefficients": {"ATT": {"estimate": legacy}}}
+    evidence = {"model": model}
+    assert harness._native_diffs(evidence, packet)[0]["passed"]
+    model["method_version"] = 2
+    assert not harness._native_diffs(evidence, packet)[0]["passed"]
+    model["coefficients"]["ATT"]["estimate"] = current
+    row, = harness._native_diffs(evidence, packet)
+    assert row["passed"] and row["native"] == current and row["tolerance"] == 1e-6
+    assert row["method_version"] == 2 and row["oracle_sha256"] != packet["oracle_sha256"]
+    model["method_version"] = 3
+    with pytest.raises(ValueError):
+        harness._native_diffs(evidence, packet)
+    model["method_version"] = 2
+    sha = harness._sha
+    monkeypatch.setattr(harness, "_sha", lambda p: "0" * 64 if p.stem.endswith("_v2") else sha(p))
+    with pytest.raises(ValueError, match="SHA"):
+        harness._native_diffs(evidence, packet)
+
+
 def test_family_followup_occurs_after_completed_bound_run(monkeypatch, tmp_path):
     directory = tmp_path / "stages"; directory.mkdir()
     chronology = []

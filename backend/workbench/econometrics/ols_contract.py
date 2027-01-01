@@ -10,7 +10,9 @@ import pandas as pd
 import statsmodels
 
 from ..canonical import sha256_canonical
-from ..contracts.model.ols import coefficient_result_id
+from ..contracts.model.execution_profile import source_eligible_covariances
+from ..contracts.model.ols import OLS_COVARIANCE_ESTIMATORS, coefficient_result_id
+from ..contracts.model.term_names import require_unique_terms
 from ..analysis_loop.fingerprints import (
     analysis_sample_fingerprint,
     coefficient_schema_fingerprint,
@@ -23,7 +25,9 @@ from ..analysis_loop.policy import (
     cluster_runtime_type,
     ols_cluster_policy_v1,
 )
-from .normalize import _json_safe_float
+from ..contracts.model.result_versions import FIT_POLICY_KEY, fit_policy, full_probability
+from .normalize import _json_safe_float, reported_probability
+from .fit_support import record_linear_origins
 
 
 def _linearmodels_term(column: str) -> str:
@@ -47,11 +51,15 @@ def _normalize_linearmodels_result(
 ) -> dict[str, Any]:
     params = getattr(fitted, "params", {})
     std_errors = getattr(fitted, "std_errors", {})
-    pvalues = getattr(fitted, "pvalues", {})
+    from .panel_inference import coefficient_probabilities
+
+    tails = {}
+    pvalues = coefficient_probabilities(fitted, details=tails)
     confidence_intervals = getattr(fitted, "conf_int", lambda: None)()
     coefficients: dict[str, dict[str, Any]] = {}
 
     items = list(params.items() if hasattr(params, "items") else enumerate(params))
+    require_unique_terms(label for label, _ in items)
     for label, estimate in items:
         term = str(label)
         interval = None
@@ -78,14 +86,16 @@ def _normalize_linearmodels_result(
             "std_error": _json_safe_float(
                 std_errors.get(label) if hasattr(std_errors, "get") else None
             ),
-            "p_value": round(p_value, 6) if p_value is not None else None,
+            "p_value": reported_probability(p_value),
             "ci_lower": ci_lower,
             "ci_upper": ci_upper,
             "source_id": f"model_results.{model_id}.coefficients.{term}",
+            **tails.get(label, {}),
         }
 
     result = {
         "schema_version": 1,
+        **({FIT_POLICY_KEY: fit_policy()} if full_probability() else {}),
         "model_id": model_id,
         "model_type": model_type,
         "engine": "linearmodels",
@@ -98,6 +108,7 @@ def _normalize_linearmodels_result(
         "coefficients": coefficients,
         "warnings": list(warnings or []),
     }
+    record_linear_origins(result, getattr(fitted, "linear_origins", None))
     if inference is not None:
         # Clustered by panel_inference: CR1, Stata's finite-sample rule, t(G - 1).
         result.update(
@@ -282,7 +293,7 @@ def _validate_cluster_group_values(groups: pd.Series) -> None:
             is_missing = False
         if is_missing:
             raise ValueError(
-                "OLS_CLUSTER_VALUES_MISSING: entity_col contains null/NaN values "
+                f"OLS_CLUSTER_VALUES_MISSING: entity_col {groups.name!r} contains null/NaN values "
                 f"on analysis rows at position {position}."
             )
         runtime_types.add(cluster_runtime_type(value))
@@ -301,8 +312,8 @@ def _validate_cluster_group_values(groups: pd.Series) -> None:
         )
     ):
         raise ValueError(
-            "OLS_CLUSTER_TYPE_UNSUPPORTED: entity_col values violate "
-            "ols_cluster_policy_v1 "
+            f"OLS_CLUSTER_TYPE_UNSUPPORTED: column {groups.name!r} cannot name clusters. Use a column of "
+            "whole numbers or text. entity_col values violate ols_cluster_policy_v1 "
             f"(declared_dtype={declared!r}, "
             f"runtime_types={sorted(str(item) for item in runtime_types)})."
         )
@@ -507,6 +518,7 @@ def _attach_ols_result_contract(
     intercept: bool,
     missing_policy: str,
     solver_options: Any,
+    engine: str = "statsmodels",
     hac: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     row_positions, analysis_ids = _analysis_row_context(
@@ -602,15 +614,13 @@ def _attach_ols_result_contract(
     )
     evidence = {
         "covariance": covariance,
-        "covariance_estimator": {"clustered": "cluster", "robust": "HC1", "hac": "HAC"}.get(
-            covariance, "nonrobust"
-        ),
-        "engine": "statsmodels",
-        "library": "statsmodels",
-        "library_version": statsmodels.__version__,
+        "covariance_estimator": OLS_COVARIANCE_ESTIMATORS.get(covariance, "nonrobust"),
+        "engine": engine,
+        "library": "arboris-inference" if engine != "statsmodels" else engine,
+        "library_version": "v2" if engine != "statsmodels" else statsmodels.__version__,
         # HC1 and CR1 both scale the sandwich for finite samples (N/(N-K);
-        # G/(G-1) * (N-1)/(N-K)).
-        "small_sample_correction": covariance in {"clustered", "robust", "hac"},
+        # G/(G-1) * (N-1)/(N-K)); HC3 divides each residual by 1 - leverage.
+        "small_sample_correction": covariance in {"clustered", "robust", "hc3", "hac"},
         "degrees_of_freedom_correction": covariance == "clustered",
         "use_t": use_t,
         "inference_version": INFERENCE_ENGINE_VERSION,
@@ -642,8 +652,8 @@ def _attach_ols_result_contract(
         "df": effective_df,
         "use_t": use_t,
         "confidence_level": evidence["confidence_level"],
-        "engine": "statsmodels",
-        "version": statsmodels.__version__,
+        "engine": engine,
+        "version": evidence["library_version"],
         "inference_distribution": inference_distribution,
         "p_value_method": p_value_method,
         "confidence_interval_method": confidence_interval_method,
@@ -659,7 +669,7 @@ def _attach_ols_result_contract(
             "covariance_wire": covariance,
             "covariance_explicit": covariance_explicit,
             "covariance_estimator": evidence["covariance_estimator"],
-            "source_eligible": covariance == "unadjusted" and covariance_explicit,
+            "source_eligible": covariance_explicit and covariance in source_eligible_covariances("ols"),
             "formula": original.model.formula,
             "y_column": y,
             "x_columns": list(x),

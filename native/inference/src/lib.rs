@@ -22,6 +22,14 @@ fn outer(matrix: &mut [f64], left: &[f64], right: &[f64], scale: f64) {
     }
 }
 
+fn hc_scale(n: usize, k: usize, method: u32) -> f64 {
+    if method == 1 {
+        n as f64 / (n - k) as f64
+    } else {
+        1.
+    }
+}
+
 fn checked_count(a: usize, b: usize) -> Result<usize, i32> {
     a.checked_mul(b)
         .filter(|x| *x <= isize::MAX as usize / 8)
@@ -78,10 +86,8 @@ pub unsafe extern "C" fn arboris_inference_covariance(
                     } else {
                         1. / (remaining * remaining)
                     }
-                } else if method == 1 {
-                    n as f64 / (n - k) as f64
                 } else {
-                    1.
+                    hc_scale(n, k, method)
                 };
                 outer(&mut meat, row, row, scale);
             }
@@ -142,16 +148,19 @@ pub unsafe extern "C" fn arboris_inference_covariance(
 /// Inputs must be aligned, readable buffers: k*n design entries (one contiguous
 /// vector per parameter), n residuals, and k*k row-major inverse bread entries.
 /// Result must be a disjoint, aligned writable buffer of k*k entries.
+/// Method 0 is HC0 and method 1 is HC1; other methods need leverage.
 #[no_mangle]
-pub unsafe extern "C" fn arboris_inference_hc0_from_design(
+pub unsafe extern "C" fn arboris_inference_hc_from_design(
     n: usize,
     k: usize,
+    method: u32,
     design: *const f64,
     residuals: *const f64,
     inverse_bread: *const f64,
     result: *mut f64,
 ) -> i32 {
-    if n <= k
+    if method > 1
+        || n <= k
         || k == 0
         || design.is_null()
         || residuals.is_null()
@@ -170,6 +179,7 @@ pub unsafe extern "C" fn arboris_inference_hc0_from_design(
         return INVALID;
     }
     let mut meat = vec![0.; kk];
+    let scale = hc_scale(n, k, method);
     let mut score = vec![0.; k];
     for (i, residual) in residuals.iter().enumerate() {
         for (cell, column) in score.iter_mut().zip(x.chunks_exact(n)) {
@@ -178,9 +188,58 @@ pub unsafe extern "C" fn arboris_inference_hc0_from_design(
                 return INVALID;
             }
         }
-        outer(&mut meat, &score, &score, 1.);
+        outer(&mut meat, &score, &score, scale);
     }
     contract(k, bread, &mut meat, slice::from_raw_parts_mut(result, kk))
+}
+
+/// # Safety
+/// Projection holds k*n row-major entries of (X'X)^-1 X' and residuals n entries.
+/// Result must be a disjoint, aligned writable buffer of k*k entries.
+/// Method 0 is HC0 and method 1 is HC1. Each row's influence on the coefficients is
+/// formed before squaring, so nearly collinear designs do not cancel.
+#[no_mangle]
+pub unsafe extern "C" fn arboris_inference_hc_from_projection(
+    n: usize,
+    k: usize,
+    method: u32,
+    projection: *const f64,
+    residuals: *const f64,
+    result: *mut f64,
+) -> i32 {
+    if method > 1
+        || n <= k
+        || k == 0
+        || projection.is_null()
+        || residuals.is_null()
+        || result.is_null()
+    {
+        return INVALID;
+    }
+    let (Ok(nk), Ok(kk)) = (checked_count(n, k), checked_count(k, k)) else {
+        return INVALID;
+    };
+    let rows = slice::from_raw_parts(projection, nk);
+    let mut covariance = vec![0.; kk];
+    let mut influence = vec![0.; k];
+    for (i, residual) in slice::from_raw_parts(residuals, n).iter().enumerate() {
+        for (cell, row) in influence.iter_mut().zip(rows.chunks_exact(n)) {
+            *cell = residual * row[i];
+            if !cell.is_finite() {
+                return INVALID;
+            }
+        }
+        outer(&mut covariance, &influence, &influence, 1.);
+    }
+    let scale = hc_scale(n, k, method);
+    for cell in &mut covariance {
+        *cell *= scale;
+        if !cell.is_finite() {
+            return NONFINITE;
+        }
+    }
+    slice::from_raw_parts_mut(result, kk).copy_from_slice(&covariance);
+    0
 }
 
 fn contract(k: usize, bread: &[f64], meat: &mut [f64], result: &mut [f64]) -> i32 {

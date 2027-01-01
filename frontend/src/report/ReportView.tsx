@@ -1,5 +1,6 @@
+import { RunVersionPicker } from "../workbench/RunVersionPicker";
 import { useAgentEnabled } from "../workbench/featureFlags";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useForest } from "../workbench/ForestContext";
 import { useWorkbenchOptional } from "../workbench/WorkbenchStateProvider";
 import {
@@ -31,9 +32,13 @@ import type { CitableFact } from "./factTable";
 import type { ReportRecord } from "./reportHistory";
 import { agentTurnActive } from "../workbench/agent/AgentRunControls";
 import { useAgentSurfaceOptional } from "../workbench/agent/AgentSurfaceContext";
+import { formatEstimate } from "../format/numbers";
 import "./report.css";
-import { ReportSources } from "./ReportSources";
+import { EvidenceToggle, ReportSources } from "./ReportSources";
 import { ManualReportPanel } from "../manual/ManualReportPanel";
+import { InfoHint } from "../theme/InfoHint";
+import { MethodNotices } from "../runResult/EngineProvenanceNotice";
+import { ResultSection } from "../workbench/views/ResultSection";
 
 export function ReportView({ projectRoot, focusRequest = 0 }: { projectRoot?: string; focusRequest?: number }) {
   const wb = useWorkbenchOptional();
@@ -52,25 +57,42 @@ export function ReportView({ projectRoot, focusRequest = 0 }: { projectRoot?: st
   useEffect(() => {
     if (agentEnabled && focusRequest > 0 && manualFocus.current !== focusRequest) setWriter("ai");
   }, [agentEnabled, focusRequest]);
-  return (
-    <>
-      <div className="report-writer" role="group" aria-label="Report writing mode">
+  const writers = (
+    <div className="report-writer">
+      {wb && !wb.state.tabs?.some((tab) => tab.kind === "report-review") && (
+        <button type="button" className="report-writer__review" onClick={wb.dispatch.openReportReview}>Review</button>
+      )}
+      <div className="report-writer__modes" role="group" aria-label="Report writing mode">
         <button type="button" aria-pressed={writer === "manual"} title="Write from the computed evidence; no language model" onClick={() => { manualFocus.current = focusRequest; setWriter("manual"); }}>
           Write by hand
         </button>
         {agentEnabled && <button type="button" aria-pressed={writer === "ai"} title="Write a journal report from selected evidence with the configured model" onClick={() => setWriter("ai")}>
           With AI
         </button>}
-        {wb && !wb.state.tabs?.some((tab) => tab.kind === "report-review") && (
-          <button type="button" className="report-writer__review" onClick={wb.dispatch.openReportReview}>Review</button>
-        )}
       </div>
+    </div>
+  );
+  return (
+    <>
+      {forest && focusRun && forest.forest?.heads?.length > 0 ? (
+        <RunVersionPicker
+          forest={forest.forest}
+          runIds={forest.forest.heads.map((head) => head.runId)}
+          activeRunId={focusRun}
+          label="Report run"
+          subject="report"
+          testId="report-view-run-picker"
+          onPick={forest.setActiveRunId}
+        >
+          {writers}
+        </RunVersionPicker>
+      ) : writers}
       {writer === "ai" && <AIReportView projectRoot={projectRoot} focusRequest={focusRequest} />}
-      <div hidden={writer !== "manual"} style={writer === "manual" ? { display: "contents" } : undefined}>
-        {projectRoot && forest?.activeRunId ? (
-          <ManualReportPanel key={`${projectRoot}:${forest.activeRunId}`} projectRoot={projectRoot} runId={forest.activeRunId} />
+      <div hidden={writer !== "manual"} className="report-manual">
+        {projectRoot && focusRun ? (
+          <ManualReportPanel key={`${projectRoot}:${focusRun}`} projectRoot={projectRoot} runId={focusRun} />
         ) : (
-          <p>Select a completed run to write a report.</p>
+          <p className="report-page__empty">Select a completed run to write a report.</p>
         )}
       </div>
     </>
@@ -87,8 +109,28 @@ function AIReportView({ projectRoot, focusRequest = 0 }: { projectRoot?: string;
   );
 }
 
+const FACTS_ID = "report-facts";
+const FIGURES_ID = "report-figures";
+
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function showSection(id: string) {
+  document.getElementById(id)?.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+/** A draft that ran out of time says what to do next; other problems keep their own words. */
+function readableProblem(problem: string): string {
+  return /^LLM_REPORT_(DEADLINE_EXCEEDED|CLIENT_TIMEOUT)\b/.test(problem)
+    ? "The model did not finish the report in time. Send less evidence or choose a faster model, then try again."
+    : problem;
+}
+
 /** Center-column report writing surface. Review prose is rendered by ReportReviewPanel. */
 export function ReportViewContent({ focusRequest = 0 }: { focusRequest?: number } = {}) {
+  const evidencePanelId = useId();
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
   const agent = useAgentSurfaceOptional();
   const forest = useForest();
   const wb = useWorkbenchOptional();
@@ -100,9 +142,7 @@ export function ReportViewContent({ focusRequest = 0 }: { focusRequest?: number 
 
   if (!forest || !forest.activeRunId || !table) {
     return (
-      <div style={{ padding: 24, fontSize: 13, color: "var(--label-tertiary)" }}>
-        Pick a run (version) on the graph first — the report covers the active run's lineage.
-      </div>
+      <div className="report-page__empty">Select a completed run to write a report.</div>
     );
   }
 
@@ -124,235 +164,162 @@ export function ReportViewContent({ focusRequest = 0 }: { focusRequest?: number 
     ? () => void workspace.reviseReport()
     : () => void workspace.generateReport();
 
+  const sentFacts = hasCurrentReport ? workspace.currentIncludedFacts : workspace.includedFacts;
+  const sentFigures = hasCurrentReport ? workspace.currentIncludedFigures : workspace.includedFigures;
+  const problems = [workspace.error, workspace.figureInventoryError].filter((problem) => problem !== null);
+  const current = workspace.current;
+  const violations = current?.report_quality?.violations?.map((item) => typeof item === "string" ? item : item.message).join("; ");
+
   return (
-    <div
-      data-testid="report-view"
-      className="report-page"
-      style={{
-        boxSizing: "border-box",
-        width: "100%",
-        minWidth: 0,
-        padding: "12px 20px 20px",
-        overflowY: "auto",
-        flex: 1,
-        minHeight: 0,
-      }}
-    >
+    <div data-testid="report-view" className="report-page">
       <style>{`@media print {
         body * { visibility: hidden !important; }
         [data-testid="report-body"], [data-testid="report-body"] * { visibility: visible !important; }
         [data-testid="report-body"] { position: absolute !important; left: 0 !important; top: 0 !important; max-width: none !important; width: 100% !important; }
       }`}</style>
-      {forest.forest.heads.length > 0 && (
-        <nav
-          data-testid="report-view-run-picker"
-          className="wb-run-version-picker"
-          aria-label="Report run"
-          style={{ margin: "-12px -20px 12px" }}
-        >
-          <span className="wb-run-version-picker__label">Versions:</span>
-          {forest.forest.heads.map((head) => (
-            <button
-              key={head.runId}
-              type="button"
-              className="wb-run-version-picker__button"
-              aria-pressed={head.runId === activeRunId}
-              aria-label={`Show report for run ${head.runId}`}
-              title={head.runId}
-              onClick={() => forest.setActiveRunId(head.runId)}
-            >
-              {head.runId.slice(-8)}
-            </button>
-          ))}
-        </nav>
-      )}
-
-      <div className="report-document-layout"><div className="report-document">
-      <p className="report-review-panel__note">
-        {workspace.current
-          ? `Revise the journal draft saved ${new Date(workspace.current.generatedAt).toLocaleString()} with its saved evidence.`
-          : "Generate a journal report with the selected evidence."}
-        {" "}The report writer sends this packet to the configured model under the project’s data-sharing policy.
-      </p>
-      <ReportComposer
-        value={promptValue}
-        onChange={promptChange}
-        onSubmit={promptSubmit}
-        submitLabel={hasCurrentReport ? "Revise draft" : "Generate report"}
-        placeholder={REPORT_PROMPT_PLACEHOLDER}
-        ariaLabel={hasCurrentReport ? "Report revision instruction" : "Report instruction"}
-        contextLines={hasCurrentReport ? workspace.currentContextLines : workspace.reportContextLines}
-        contextDetails={hasCurrentReport ? workspace.currentContextDetails : workspace.reportContextDetails}
-        contextUsedTokens={hasCurrentReport ? workspace.currentContextUsedTokens : workspace.reportContextUsedTokens}
-        focusRequest={focusRequest}
-        allowEmptySubmit={!hasCurrentReport}
-        busy={workspace.generating}
-        disabled={
-          workspace.figureContextLoading
-          || workspace.figureInventoryError !== null
-          || (hasCurrentReport ? workspace.currentIncludedFacts : workspace.includedFacts).length === 0
-        }
-        submitDisabled={workspace.postEstimationLoadError !== null || Boolean(agent && !workspace.projectRoot)}
-      />
-
-      {agent && (
-        <div>
-        <button type="button" className="mr-button"
-          title="Send the instruction to the Agent conversation using its tools and context"
-          disabled={!promptValue.trim() || agentTurnActive(agent) || workspace.generating || Boolean(agent.durableTurns?.length)}
-          onClick={() => void agent.sendPrompt(promptValue.trim())}>
-          Send instruction to Agent
-        </button>
-        <small> Uses the Agent conversation’s context and tools.</small>
-        </div>
-      )}
-
-      {workspace.error && (
-        <div role="alert" style={{ fontSize: 13, color: "var(--diff-removed)", marginBottom: 12 }}>
-          {workspace.error}
-        </div>
-      )}
-
-      {workspace.figureInventoryError && (
-        <div role="alert" style={{ fontSize: 13, color: "var(--diff-removed)", marginBottom: 12 }}>
-          {workspace.figureInventoryError}
-        </div>
-      )}
-
-      {workspace.postEstimationLoadError && (
-        <div
-          data-testid="report-post-estimation-load-error"
-          role="alert"
-          style={{ fontSize: 13, color: "var(--diff-removed)", marginBottom: 12 }}
-        >
-          {workspace.postEstimationLoadError}
-        </div>
-      )}
-
-
-      <ReportActionBar />
-
-      </div><ReportSources defaultOpen={false}><section data-testid="report-scope-summary" className="report-scope-summary">
-        <div className="report-scope-summary__heading">
+      <div className="report-document-layout">
+        <div className="report-document report-cards">
           <div>
-            <strong>Scope</strong>
-            <span>What this report covers</span>
-          </div>
-          <span className="report-scope-summary__hint">
-            Defines the run and lineage boundary; it does not change Workbench data.
-          </span>
-        </div>
-        <div
-          data-testid="report-provenance"
-          className="report-scope-summary__facts"
-        >
-          <div>
-            Run <code>{table.scope.run_id}</code> · {table.scope.node_count} lineage nodes
-          </div>
-          <div>
-            Evidence inventory: {workspace.allFacts.length} facts in provenance · next writer packet: {workspace.includedFacts.length} of {workspace.allFacts.length} selected
-            {excludedIds.size > 0 && (
-              <strong className="report-scope-summary__warning">
-                {" "}({excludedIds.size} excluded by user — disclosed &amp; recorded)
-              </strong>
-            )}
-          </div>
-          <div>
-            Figure inventory: {workspace.reportFigures.length} figures in provenance · next writer packet: {workspace.includedFigures.length} of {workspace.reportFigures.length} selected
-            {excludedFigureIds.size > 0 && (
-              <strong className="report-scope-summary__warning">
-                {" "}({excludedFigureIds.size} figure{excludedFigureIds.size === 1 ? "" : "s"} omitted from the writer packet)
-              </strong>
-            )}
-          </div>
-          {workspace.current?.model && (
-            <div>
-              Model <code>{workspace.current.model}</code> · generated {workspace.current.generatedAt}
-              {workspace.current.excluded_fact_ids.length > 0 && (
-                <strong className="report-scope-summary__warning">
-                  {" "}· {workspace.current.excluded_fact_ids.length} facts were excluded when this report was generated
-                </strong>
+            <ReportComposer
+              value={promptValue}
+              onChange={promptChange}
+              onSubmit={promptSubmit}
+              submitLabel={hasCurrentReport ? "Revise draft" : "Generate report"}
+              placeholder={REPORT_PROMPT_PLACEHOLDER}
+              ariaLabel={hasCurrentReport ? "Report revision instruction" : "Report instruction"}
+              contextParts={hasCurrentReport ? workspace.currentContextParts : workspace.reportContextParts}
+              evidence={[
+                { label: counted(sentFacts.length, "fact"), onOpen: () => showSection(FACTS_ID) },
+                ...(sentFigures.length > 0
+                  ? [{ label: counted(sentFigures.length, "figure"), onOpen: () => showSection(FIGURES_ID) }]
+                  : []),
+              ]}
+              focusRequest={focusRequest}
+              allowEmptySubmit={!hasCurrentReport}
+              busy={workspace.generating}
+              onStop={workspace.stopGenerating}
+              disabled={
+                workspace.figureContextLoading
+                || workspace.figureInventoryError !== null
+                || sentFacts.length === 0
+              }
+              submitDisabled={workspace.postEstimationLoadError !== null || Boolean(agent && !workspace.projectRoot)}
+            />
+            <ReportActionBar>
+              <EvidenceToggle open={evidenceOpen} controls={evidencePanelId} onToggle={() => setEvidenceOpen(!evidenceOpen)} />
+              {agent && (
+                <button type="button"
+                  title="Hand the instruction to the Agent conversation, which uses its own tools and context"
+                  disabled={!promptValue.trim() || agentTurnActive(agent) || workspace.generating || Boolean(agent.durableTurns?.length)}
+                  onClick={() => void agent.sendPrompt(promptValue.trim())}>
+                  Send instruction to Agent
+                </button>
               )}
+              <InfoHint label="About writing with AI">
+                {current
+                  ? `Revises the draft saved ${new Date(current.generatedAt).toLocaleString()} with its saved evidence.`
+                  : "Writes a journal report from the evidence selected below."}
+                {" "}That evidence goes to the configured model under this project’s data-sharing policy.
+              </InfoHint>
+            </ReportActionBar>
+          </div>
+
+          {problems.map((problem) => <div key={problem} role="alert" className="report-problem" title={problem}>{readableProblem(problem)}</div>)}
+          {workspace.postEstimationLoadError && (
+            <div data-testid="report-post-estimation-load-error" role="alert" className="report-problem">{workspace.postEstimationLoadError}</div>
+          )}
+          {current && workspace.currentQualityStatus && workspace.currentQualityStatus !== "exportable" && (
+            <div data-testid="report-quality-issues" className="report-problem">
+              This revision needs attention before formal export: {violations || workspace.currentQualityStatus}.
             </div>
           )}
-          {workspace.current && (workspace.current.report_standard || workspace.currentQualityStatus) && (
-            <div data-testid="report-quality-status">
-              Standard <code>{workspace.current.report_standard ?? "legacy"}</code> · quality{" "}
-              <code>{workspace.currentQualityStatus ?? "unknown"}</code>
+
+          <ResultSection
+            id={FACTS_ID}
+            testId="report-evidence-divider"
+            title="Evidence to send"
+            hint="Only the selected rows go to the writer. Their values are read-only, and what you leave out is recorded with the report."
+            actions={<span className="report-cards__count">{workspace.includedFacts.length} of {workspace.allFacts.length}</span>}
+          >
+            <FactTablePreview facts={workspace.allFacts} sentIds={new Set(workspace.includedFacts.map((fact) => fact.id))} excludedIds={excludedIds} onToggle={workspace.toggleFact} onJump={jumpToNode} />
+          </ResultSection>
+          <ReportFigureSelection
+            figures={workspace.reportFigures}
+            excludedFigureIds={excludedFigureIds}
+            onToggle={workspace.toggleFigure}
+            onUseRecommended={workspace.useRecommendedFigures}
+            onIncludeAll={workspace.includeAllFigures}
+          />
+          {workspace.figureContextLoading && !current && <div className="report-cards__count" role="status">Loading figure data…</div>}
+          <ResultSection testId="report-scope-divider" title="Source results" collapsed hint="What this run computed. It is here to check against and is not sent on its own.">
+            <PredictionResearchReportSections evidence={workspace.predictionEvidence} />
+            <div className="wb-result-table-scroll"><RegressionTable packet={regressionTable} /></div>
+            <MethodNotices models={workspace.modelResults} />
+            <div className="rs-part__body">
+              <FamilyEvidence
+                modelResults={workspace.modelResults as unknown as FamilyModelResult[]}
+                artifacts={workspace.familyEvidenceArtifacts}
+              />
             </div>
-          )}
-          {workspace.currentIsStale && (
-            <strong data-testid="report-stale" className="report-scope-summary__warning">
-              Source evidence changed; this revision is stale.
-            </strong>
-          )}
+          </ResultSection>
+          <HistoryList
+            history={workspace.history}
+            currentId={current?.id ?? null}
+            onOpen={workspace.openReport}
+            onDelete={workspace.deleteReport}
+          />
         </div>
-      </section>
-
-      <AnalysisDisclosure projectRoot={workspace.projectRoot} runId={activeRunId} />
-
-      <div data-testid="report-scope-divider" className="report-scope-divider">
-        <span className="report-scope-divider__title">Regression evidence</span>
-        <span>Source output from this run; it remains in provenance and is not automatically sent to the writer.</span>
+        <ReportSources open={evidenceOpen} id={evidencePanelId}>
+          <section data-testid="report-scope-summary" className="report-scope-summary">
+            <strong>Scope</strong>
+            <dl data-testid="report-provenance" className="report-scope-summary__facts">
+              <div><dt>Run</dt><dd><code>{table.scope.run_id}</code></dd></div>
+              <div><dt>Steps</dt><dd>{table.scope.node_count}</dd></div>
+              <div>
+                <dt>Facts sent</dt>
+                <dd>
+                  {workspace.includedFacts.length} of {workspace.allFacts.length}
+                  {excludedIds.size > 0 && <strong className="report-scope-summary__warning"> ({excludedIds.size} excluded by user, recorded)</strong>}
+                </dd>
+              </div>
+              <div>
+                <dt>Figures sent</dt>
+                <dd>
+                  {workspace.includedFigures.length} of {workspace.reportFigures.length}
+                  {excludedFigureIds.size > 0 && <strong className="report-scope-summary__warning"> ({excludedFigureIds.size} left out)</strong>}
+                </dd>
+              </div>
+              {current?.model && (
+                <div>
+                  <dt>Written by</dt>
+                  <dd>
+                    {current.model} · {new Date(current.generatedAt).toLocaleString()}
+                    {current.excluded_fact_ids.length > 0 && (
+                      <strong className="report-scope-summary__warning"> · {current.excluded_fact_ids.length} facts were excluded when this report was generated</strong>
+                    )}
+                  </dd>
+                </div>
+              )}
+              {current && (current.report_standard || workspace.currentQualityStatus) && (
+                <div data-testid="report-quality-status">
+                  <dt>Quality</dt>
+                  <dd>{workspace.currentQualityStatus ?? "unknown"} · {current.report_standard ?? "legacy"}</dd>
+                </div>
+              )}
+            </dl>
+            {workspace.currentIsStale && (
+              <strong data-testid="report-stale" className="report-scope-summary__warning">Source evidence changed; this revision is stale.</strong>
+            )}
+          </section>
+          <AnalysisDisclosure projectRoot={workspace.projectRoot} runId={activeRunId} />
+        </ReportSources>
       </div>
-
-      {workspace.current && workspace.currentQualityStatus && workspace.currentQualityStatus !== "exportable" && (
-        <div
-          data-testid="report-quality-issues"
-          style={{ fontSize: 12, color: "var(--diff-removed)", marginBottom: 12 }}
-        >
-          This revision needs attention before formal export: {workspace.current.report_quality?.violations?.map((item) => typeof item === "string" ? item : item.message).join("; ") || workspace.currentQualityStatus}.
-        </div>
-      )}
-
-      <PredictionResearchReportSections evidence={workspace.predictionEvidence} />
-      <RegressionTable packet={regressionTable} />
-      <FamilyEvidence
-        modelResults={workspace.modelResults as unknown as FamilyModelResult[]}
-        artifacts={workspace.familyEvidenceArtifacts}
-      />
-
-      <div data-testid="report-evidence-divider" className="report-evidence-divider">
-        <span className="report-evidence-divider__title">
-          Report evidence (what the AI may reference)
-        </span>
-        <span className="report-evidence-divider__note">
-          Regression evidence above is source output; this section is the citable report context.
-        </span>
-      </div>
-      <FactTablePreview
-        facts={workspace.allFacts}
-        excludedIds={excludedIds}
-        onToggle={workspace.toggleFact}
-        onJump={jumpToNode}
-        showHeading={false}
-      />
-      <ReportFigureSelection
-        figures={workspace.reportFigures}
-        excludedFigureIds={excludedFigureIds}
-        onToggle={workspace.toggleFigure}
-        onUseRecommended={workspace.useRecommendedFigures}
-        onIncludeAll={workspace.includeAllFigures}
-      />
-
-      <HistoryList
-        history={workspace.history}
-        currentId={workspace.current?.id ?? null}
-        onOpen={workspace.openReport}
-        onDelete={workspace.deleteReport}
-      />
-      {workspace.figureContextLoading && !workspace.current && (
-        <div style={{ fontSize: 11, color: "var(--label-tertiary)" }}>
-          Loading numeric sources for report figures…
-        </div>
-      )}
-
-      </ReportSources></div><span aria-hidden="true" data-report-result-families={resultFamilies.join(",")} hidden />
+      <span aria-hidden="true" data-report-result-families={resultFamilies.join(",")} hidden />
     </div>
   );
 }
 
-function ReportActionBar() {
+function ReportActionBar({ children }: { children?: ReactNode }) {
   const workspace = useReportWorkspace();
   const [moreFormatsOpen, setMoreFormatsOpen] = useState(false);
   const moreFormatsRef = useRef<HTMLDivElement>(null);
@@ -383,6 +350,8 @@ function ReportActionBar() {
 
   return (
     <div className="report-action-bar" data-testid="report-action-bar">
+      {children}
+      <span className="report-action-bar__space" />
       <button type="button" aria-label="New report" onClick={workspace.startNewReport}>
         New
       </button>
@@ -441,111 +410,64 @@ function ReportActionBar() {
 
 function FactTablePreview({
   facts,
+  sentIds,
   excludedIds,
   onToggle,
   onJump,
-  showHeading = true,
 }: {
   facts: CitableFact[];
+  /** Facts the writer gets: a ticked figure fact is still left out while its figure is. */
+  sentIds: ReadonlySet<string>;
   excludedIds: ReadonlySet<string>;
   onToggle: (factId: string) => void;
   onJump: (nodeKey: string) => void;
-  showHeading?: boolean;
 }) {
   if (facts.length === 0) {
-    return (
-      <div style={{ fontSize: 13, color: "var(--label-tertiary)" }}>
-        No citable facts on this run's lineage yet.
-      </div>
-    );
+    return <div className="rs-empty">No citable facts on this run's lineage yet.</div>;
   }
   return (
-    <div data-testid="report-fact-preview" className="report-fact-preview">
-      {showHeading && (
-        <div className="ln-section-label" style={{ marginBottom: 2 }}>
-          Report evidence (what the AI may reference)
-        </div>
-      )}
-      <div className="report-fact-preview__description" style={{ fontSize: 11, color: "var(--label-tertiary)" }}>
-        Inventory is the full provenance snapshot. Only rows in the next writer packet
-        are sent on the next generation; Workbench values are read-only and exclusions
-        are disclosed in report provenance and history.
-      </div>
-      <div style={{ display: "grid", gap: 6 }}>
-        {groupFacts(facts).map((group) => {
-          const ids = groupFactIds(group);
-          const includedCount = ids.filter((id) => !excludedIds.has(id)).length;
-          const setGroupIncluded = (included: boolean) => {
-            ids.forEach((id) => {
-              const currentlyIncluded = !excludedIds.has(id);
-              if (currentlyIncluded !== included) onToggle(id);
-            });
-          };
-          return (
-            <details key={group.id}>
-              <summary
-                style={{
-                  cursor: "pointer",
-                  fontSize: 12,
-                  fontWeight: 600,
-                  padding: "5px 0",
-                  listStylePosition: "outside",
-                }}
-              >
-                {group.label} <span style={{ color: "var(--label-tertiary)", fontWeight: 400 }}>
-                  Next writer packet: {includedCount}/{group.facts.length} selected
-                </span>
-              </summary>
-              <div style={{ display: "flex", gap: 6, margin: "0 0 4px 14px" }}>
-                <button type="button" onClick={() => setGroupIncluded(true)} style={{ fontSize: 11, minHeight: 0, padding: "2px 6px" }}>
-                  Include all
-                </button>
-                <button type="button" onClick={() => setGroupIncluded(false)} style={{ fontSize: 11, minHeight: 0, padding: "2px 6px" }}>
-                  Exclude all
-                </button>
-              </div>
-              <table style={{ fontSize: 12, borderCollapse: "collapse", marginLeft: 14 }}>
-                <thead>
-                  <tr>
-                    {["use", "evidence", "source", "value", "details"].map((header) => (
-                      <th key={header} style={{ textAlign: "left", padding: "2px 10px 2px 0" }}>{header}</th>
-                    ))}
-                  </tr>
-                </thead>
+    <div data-testid="report-fact-preview" className="report-facts">
+      {groupFacts(facts).map((group) => {
+        const ids = groupFactIds(group);
+        const includedCount = ids.filter((id) => sentIds.has(id)).length;
+        const setGroupIncluded = (included: boolean) => {
+          ids.forEach((id) => {
+            const currentlyIncluded = !excludedIds.has(id);
+            if (currentlyIncluded !== included) onToggle(id);
+          });
+        };
+        return (
+          <details key={group.id} className="report-facts__group">
+            <summary>
+              <span>{group.label}</span> <small>{includedCount} of {group.facts.length}</small>
+            </summary>
+            <div className="report-facts__actions">
+              <button type="button" onClick={() => setGroupIncluded(true)}>Include all</button>
+              <button type="button" onClick={() => setGroupIncluded(false)}>Exclude all</button>
+            </div>
+            <div className="report-facts__scroll">
+              <table className="rs-table">
                 <tbody>
                   {group.facts.map((fact) => {
                     const excluded = excludedIds.has(fact.id);
                     return (
-                      <tr key={fact.id} style={{ opacity: excluded ? 0.45 : 1 }}>
-                        <td style={{ padding: "2px 10px 2px 0" }}>
-                          <input
-                            type="checkbox"
-                            aria-label={`Include fact ${fact.id}`}
-                            checked={!excluded}
-                            onChange={() => onToggle(fact.id)}
-                          />
+                      <tr key={fact.id} data-excluded={!sentIds.has(fact.id) || undefined}>
+                        <th scope="row">
+                          <label>
+                            <input type="checkbox" aria-label={`Include fact ${fact.id}`} checked={!excluded} onChange={() => onToggle(fact.id)} />
+                            {displayEvidenceLabel(fact)}
+                          </label>
+                        </th>
+                        <td title={String(fact.value)}>{typeof fact.value === "number" ? formatEstimate(fact.value) : String(fact.value)}</td>
+                        <td className="rs-text">
+                          <button type="button" className="report-facts__source" onClick={() => onJump(fact.node_key)}>{fact.node_label}</button>
                         </td>
-                        <td style={{ padding: "2px 10px 2px 0" }}>{displayEvidenceLabel(fact)}</td>
-                        <td style={{ padding: "2px 10px 2px 0" }}>
-                          <button
-                            type="button"
-                            onClick={() => onJump(fact.node_key)}
-                            style={{ background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", fontSize: 12, color: "var(--tint)", minHeight: 0, fontWeight: 400 }}
-                          >
-                            {fact.node_label}
-                          </button>
-                        </td>
-                        <td style={{ padding: "2px 10px 2px 0", fontFamily: "ui-monospace, monospace" }}>{String(fact.value)}</td>
-                        <td style={{ padding: "2px 10px 2px 0" }}>
+                        <td className="rs-text">
                           <details>
-                            <summary style={{ cursor: "pointer", color: "var(--tint)", fontSize: 11 }}>
-                              Evidence details for fact {fact.id}
-                            </summary>
-                            <div style={{ fontSize: 11, color: "var(--label-tertiary)", paddingTop: 3 }}>
-                              <div>id: {fact.id}</div>
-                              <div>field: {fact.field}</div>
-                              <div>node: {fact.node_key}</div>
-                            </div>
+                            <summary aria-label={`Evidence details for fact ${fact.id}`}>Details</summary>
+                            <div>id: {fact.id}</div>
+                            <div>field: {fact.field}</div>
+                            <div>step: {fact.node_key}</div>
                           </details>
                         </td>
                       </tr>
@@ -553,10 +475,10 @@ function FactTablePreview({
                   })}
                 </tbody>
               </table>
-            </details>
-          );
-        })}
-      </div>
+            </div>
+          </details>
+        );
+      })}
     </div>
   );
 }
@@ -572,41 +494,25 @@ function HistoryList({
   onOpen: (record: ReportRecord) => void;
   onDelete: (record: ReportRecord) => void;
 }) {
-  if (history.length === 0) {
-    return (
-      <div data-testid="report-history-empty" style={{ marginTop: 24 }}>
-        <div className="ln-section-label" style={{ marginBottom: 6 }}>Report history</div>
-        <div style={{ fontSize: 12, color: "var(--label-tertiary)" }}>
-          No reports yet — every generated report is saved here (survives reload).
-        </div>
-      </div>
-    );
-  }
+  if (history.length === 0) return null;
   return (
-    <div data-testid="report-history" style={{ marginTop: 24 }}>
-      <div className="ln-section-label" style={{ marginBottom: 6 }}>Report history ({history.length})</div>
-      <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+    <ResultSection testId="report-history" title="Report history" count={history.length}>
+      <ul className="report-history">
         {history.map((record) => (
-          <li key={record.id} style={{ display: "flex", gap: 10, alignItems: "baseline", padding: "3px 0", fontSize: 12 }}>
-            <button
-              type="button"
-              onClick={() => onOpen(record)}
-              style={{ background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", fontSize: 12, fontWeight: record.id === currentId ? 600 : 400, color: "var(--tint)", minHeight: 0 }}
-            >
-              {record.generatedAt}
+          <li key={record.id} aria-current={record.id === currentId || undefined}>
+            <button type="button" className="report-history__open" onClick={() => onOpen(record)} title={record.generatedAt}>
+              {new Date(record.generatedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
             </button>
-            <span style={{ color: "var(--label-tertiary)" }}>
+            <span>
               {record.model ?? "?"} · {record.facts.length - record.excluded_fact_ids.length}/{record.facts.length} facts
               {record.figures && <> · {record.figures.length - (record.excluded_figure_ids?.length ?? 0)}/{record.figures.length} figures</>}
               {(record.excluded_fact_ids.length > 0 || (record.excluded_figure_ids?.length ?? 0) > 0) && " (curated)"}
             </span>
-            <span style={{ color: "var(--label-tertiary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>
-              {record.instruction}
-            </span>
-            <button type="button" onClick={() => onDelete(record)} aria-label={`Delete report ${record.id}`}>✕</button>
+            <span className="report-history__instruction" title={record.instruction}>{record.instruction}</span>
+            <button type="button" className="report-history__delete" onClick={() => onDelete(record)} aria-label={`Delete report ${record.id}`}>✕</button>
           </li>
         ))}
       </ul>
-    </div>
+    </ResultSection>
   );
 }

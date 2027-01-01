@@ -26,7 +26,7 @@ describe("AiActivityPanel", () => {
     window.localStorage.clear();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ activities: [] }),
+      text: async () => JSON.stringify({ activities: [] }),
     }));
   });
 
@@ -110,7 +110,7 @@ describe("AiActivityPanel", () => {
     const openNavigation = vi.fn(() => true);
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({
+      text: async () => JSON.stringify({
         activities: [{
           kind: "operation",
           activity_id: "oprec-1",
@@ -208,7 +208,7 @@ describe("AiActivityPanel", () => {
     const openNavigation = vi.fn(() => true);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({
+      text: async () => JSON.stringify({
         activities: [],
         hierarchy: null,
         events: [{

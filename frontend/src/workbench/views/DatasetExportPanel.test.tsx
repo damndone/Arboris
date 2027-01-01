@@ -19,7 +19,7 @@ vi.mock("../../dataView/dataViewApi", async (importOriginal) => ({
   ],
   fetchDatasetVariables: async () => ({
     run_id: "r1", node_id: "stage:raw", artifact_id: "a", total_rows: 3,
-    variables: ["wage", "educ", "region"].map((name, index) => ({ name, position: index + 1 })),
+    variables: ["wage", "educ", "region"].map((name, index) => ({ name, position: index + 1, type: name === "region" ? "string" : "numeric" })),
   }),
 }));
 
@@ -35,6 +35,24 @@ describe("DatasetExportPanel", () => {
     exportDataset.mockReset();
     previewDatasetExport.mockReset();
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  });
+
+  it("rebuilds the preview after a changed condition and retains the actual column type", async () => {
+    previewDatasetExport.mockResolvedValue({ ...REPORT, column_names: ["wage"], filename: "a.csv", sample: [] });
+    render(<DatasetExportPanel projectRoot="/p" runId="r1" />);
+    await screen.findByLabelText("Export region");
+    clickButton("+ Add a condition");
+    changeField("Row condition 1 variable", "region");
+    changeField("Row condition 1 value", "007");
+    clickButton("Preview");
+    await screen.findByTestId("dataset-export-report");
+    expect(previewDatasetExport.mock.calls[0][3].filters[0].value).toBe("007");
+    changeField("Row condition 1 variable", "wage");
+    expect(screen.queryByTestId("dataset-export-report")).toBeNull();
+    changeField("Row condition 1 value", "9.007199254740993E15");
+    clickButton("Preview");
+    await screen.findByTestId("dataset-export-report");
+    expect(previewDatasetExport.mock.calls[1][3].filters[0].value).toBe("9007199254740993");
   });
 
   it("previews exactly what the chosen options will write", async () => {
@@ -64,6 +82,11 @@ describe("DatasetExportPanel", () => {
     expect(within(report).getByText(/Preview of wages.dta · 220 rows · 2 columns/)).toBeTruthy();
     expect(within(report).getByText(/written as missing/)).toBeTruthy();
     expect(exportDataset).not.toHaveBeenCalled();
+    changeField("Row condition 1 value", "9007199254740993");
+    clickButton("Preview");
+    await waitFor(() => expect(previewDatasetExport.mock.calls[previewDatasetExport.mock.calls.length - 1][3]).toMatchObject({
+      filters: [{ column: "wage", op: "ge", value: "9007199254740993" }],
+    }));
   });
 
   it("exports with the same options and downloads the file", async () => {

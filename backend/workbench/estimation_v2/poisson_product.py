@@ -6,15 +6,14 @@ import numpy as np
 from scipy.stats import norm
 
 from ..contracts.model.family import model_family_contract
-from ..contracts.model.inference_kernel import (
-    MAX_FULL_VCOV_PARAMS, build_inference_kernel,
-)
+from ..contracts.model.inference_kernel import build_inference_kernel
+from . import independent_numeric_fit
 from ..econometrics.normalize import normalize_statsmodels_result
 from ..engine.inference_kernels import record_inference_kernel
 from ..postestimation.margins import marginal_effects
 from ..postestimation.parquet_sample import sample_fingerprint as _sample_fingerprint
 from ._native import library
-from .linear import _prepare_frame
+from .linear import _prepare_frame, check_covariance_version, hc_covariance
 from .poisson import _fit_arrays
 
 
@@ -23,18 +22,8 @@ POISSON = model_family_contract("poisson")
 
 def resolve_poisson(ctx):
     a = ctx.artifacts
-    if (ctx.requested_model_type != POISSON.family or ctx.exposure_col
-            or a.get("_covariance") not in ("unadjusted", "robust")):
-        return None
-    if any(a.get(key) for key in ("_by_group_request", "_imputation_request", "_frequency_weight",
-                                   "_analysis_weight", "_sampling_weight", "_entity_col", "_time_col",
-                                   "_model_options")) or any(
-        value for key, value in a.items() if key.startswith("_survey_")
-    ):
-        return None
-    predictors = a.get("_poisson_x") or []
-    if (not predictors or len(predictors) + 1 > MAX_FULL_VCOV_PARAMS
-            or set(predictors).intersection(a.get("_categorical_vars") or ())):
+    if (ctx.requested_model_type != POISSON.family or a.get("_covariance") not in ("unadjusted", "robust")
+            or not independent_numeric_fit(ctx, a.get("_poisson_x"))):
         return None
     return fit_poisson
 
@@ -83,13 +72,14 @@ class NativePoissonFit:
         return self.fittedvalues
 
 
-def fit_poisson(ctx, env):
+def fit_poisson(ctx, env, *, covariance_version=1):
     frame = ctx.data.frame
     a = ctx.artifacts
     names, rows, y, x, _ = _prepare_frame(frame, a["_normalized_y"], a["_poisson_x"])
     if len(y) <= len(names):
         raise ValueError("Poisson inference needs positive residual degrees of freedom")
     env.checkpoint()
+    check_covariance_version(covariance_version)
     if a["_covariance"] not in ("robust", "unadjusted"):
         raise ValueError("Unsupported native Poisson covariance")
     inverse_bread = np.empty((len(names), len(names)))
@@ -104,9 +94,7 @@ def fit_poisson(ctx, env):
     ll, null_ll, deviance = map(float, stats)
     residuals = y - mu
     if a["_covariance"] == "robust":
-        from ..inference import hc0_covariance_from_design
-
-        covariance = hc0_covariance_from_design(x, residuals, inverse_bread)
+        covariance = hc_covariance(x, residuals, inverse_bread, "HC0", covariance_version, weights=mu)
         estimator = "HC0"
     else:
         covariance = inverse_bread

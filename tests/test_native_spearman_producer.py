@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
+from workbench.contracts.model.result_versions import applying_fit_policy
 
 
 def bits(value):return np.asarray(value,dtype=np.float64).tobytes()
@@ -56,6 +57,7 @@ def test_pairwise_preparation_nobs_constants_nan_and_warning_lists(api,native):
     assert _rank_correlations(frame.iloc[:2],'x','y')==[]
 
 
+@applying_fit_policy({"fit_policy_version": 5})
 def test_precision_receipts_do_not_pollute_other_correlation_warnings(api,native):
     from workbench.statistical_test_pairs import _rank_correlations
     integers=np.array([1<<53,(1<<53)+1,(1<<53)+2,(1<<53)+3],dtype=np.int64)
@@ -94,7 +96,8 @@ def test_actual_csv_all_ten_default_producer_pairs_keep_public_bits(api,native,r
     frame=pd.read_csv(source)
     raw=[]
     for left,right in combinations(['wage','education','experience','female','hours'],2):
-        spearman,kendall=_rank_correlations(frame,left,right)
+        with applying_fit_policy({"fit_policy_version": 6}):
+            spearman,kendall=_rank_correlations(frame,left,right)
         pair=frame[[left,right]].dropna()
         expected=stats.spearmanr(pair[left],pair[right])
         assert spearman['computation']['engine']=='native-average-rank'
@@ -103,6 +106,19 @@ def test_actual_csv_all_ten_default_producer_pairs_keep_public_bits(api,native,r
         assert spearman['nobs']==kendall['nobs']==1_000_000
         assert spearman['warnings']==[]
         raw.append(bits(spearman['statistic'])+bits(spearman['p_value']))
+        with applying_fit_policy({"fit_policy_version": 7}):
+            current,concordance=_rank_correlations(frame,left,right)
+        for row,prior in [(current,spearman),(concordance,kendall)]:
+            assert row['nobs']==prior['nobs'] and bits(row['statistic'])==bits(prior['statistic'])
+            assert row['computation']==prior['computation'] and row['warnings']==prior['warnings']
+            if prior['p_value'] >= np.finfo(float).tiny:
+                assert bits(row['p_value'])==bits(prior['p_value'])
+            else:
+                assert np.isfinite(row['log_p_value']) and row['log_p_value'] < np.log(np.finfo(float).tiny)
+                assert row['p_value'] == (np.exp(row['log_p_value']) or None)
+                if row['p_value'] is None:
+                    assert row['p_value_display']=='< 5e-324'
+        record_property(f'pair_{len(raw)}', json.dumps([current['statistic'], current['p_value'], current.get('log_p_value')]))
     assert hashlib.sha256(b''.join(raw)).hexdigest()=='65b534fbdcd13ed10aa97d607c109b49f9a5fa4fd1723815adb65b5c9a31cda3'
     record_property('actual_producer_pairs',10)
 
@@ -120,6 +136,7 @@ def test_actual_producer_missing_binary_retains_public_values_and_audit(api,monk
 
 @pytest.mark.parametrize('reason',['extension-not-built','public-library-version-unverified',
                                   'dtype-outside-native64-envelope','public-integer-promotion-unsafe'])
+@applying_fit_policy({"fit_policy_version": 5})
 def test_actual_producer_persists_reference_receipt_with_unchanged_numeric_bits(api,tmp_path,monkeypatch,reason):
     from workbench.statistical_tests import run_statistical_tests,write_statistical_test_artifacts
     from workbench.artifacts import initialize_artifact_index

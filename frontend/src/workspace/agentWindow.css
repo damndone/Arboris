@@ -185,3 +185,8 @@
   height: auto;
   flex: 1;
 }
+
+/* The folded Agent rests in the corner the map's legend uses. */
+.ws-shell[data-stage="closed"]:has(.ws-agent[data-mode="bubble"][data-corner-x="right"][data-corner-y="bottom"]) .ln-canvas-legend {
+  margin-right: 56px;
+}

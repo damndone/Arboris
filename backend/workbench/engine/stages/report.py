@@ -181,16 +181,20 @@ class ReportStage:
                 od_ratio = overdisp.get("overdispersion_ratio")
                 if od_ratio is not None:
                     facts.append(f"Overdispersion: not detected (ratio={float(od_ratio):.2f})")
-        variable_importance = _build_variable_importance(
-            statistical_tests, normalized_y, normalized_x, model_results,
-            cleaned, primary_type, exposure_col=effective_exposure_col,
-            categorical_vars=categorical_vars,
-        )
-        facts.append(
-            "Note: variable importance is based on marginal (univariate) association "
-            "with the outcome and may differ from multivariable regression results "
-            "after controlling for other predictors."
-        )
+        if notice := ctx.artifacts.get("_sample_tests_withheld"):
+            variable_importance = []
+            facts.append(notice)
+        else:
+            variable_importance = _build_variable_importance(
+                statistical_tests, normalized_y, normalized_x, model_results,
+                cleaned, primary_type, exposure_col=effective_exposure_col,
+                categorical_vars=categorical_vars,
+            )
+            facts.append(
+                "Note: variable importance is based on marginal (univariate) association "
+                "with the outcome and may differ from multivariable regression results "
+                "after controlling for other predictors."
+            )
         report = {
             "title": "Workbench Report",
             "facts": facts,

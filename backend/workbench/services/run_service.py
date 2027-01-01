@@ -21,7 +21,7 @@ from ..lineage.hashing import dag_hash, override_hash
 from ..lineage.role_layer import canonicalize_focal_x
 from ..lineage.role_inputs_from_ctx import STRUCTURAL_FOCAL_FAMILIES
 from ..lineage.run_family import ensure_run_family_binding
-from ..lineage.run_inputs import write_run_inputs
+from ..lineage.run_inputs import read_run_inputs, write_run_inputs
 from ..lineage.upload_store import copy_upload, resolve_upload, store_upload_bytes, store_upload_file
 from ..model_options import (
     ModelOptionsBinding,
@@ -43,22 +43,24 @@ from ..orchestrator import (
 from .execution_profile import LMM_MODEL_TYPE as _LMM_MODEL_TYPE, require_lmm_containment as _require_lmm_frozen_containment
 from ..projects import create_run
 from ..repository.run_repository import _resolve_project_root
+from ..column_types import record_version
 from .run_lifecycle import existing_terminal, observed_manifest, workflow_failure, with_issue
 from ..run_request import (
     FIELDS_BY_NAME, bind_run_model, column_selector, execution_evidence, normalize_labels as _normalize_labels,
-    parse_column_selector, normalize_statistical_tests, workflow_options,
+    parse_column_selector, normalize_statistical_tests, optional_bool, workflow_options,
 )
 
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 
-def _upload_header(source: bytes | Path, upload_filename: str) -> Any:
+def _upload_header(source: bytes | Path, upload_filename: str, sheet_name: str | None = None) -> Any:
     """Read just the header, using the declared format for extensionless registered blobs."""
     import io
 
-    from ..tabular_io import read_table, statistical_format
+    from ..tabular_io import TABULAR_SUFFIXES, read_upload
 
-    suffix = Path(upload_filename).suffix.lower() if statistical_format(upload_filename or "") else ".csv"
-    return read_table(io.BytesIO(source) if isinstance(source, bytes) else source, suffix=suffix, nrows=0)
+    suffix = Path(upload_filename).suffix.lower()
+    return read_upload(io.BytesIO(source) if isinstance(source, bytes) else source,
+                       suffix=suffix if suffix in TABULAR_SUFFIXES else ".csv", nrows=0, sheet_name=sheet_name)
 
 
 def _statistical_file_labels(source: bytes | Path, upload_filename: str) -> dict[str, object]:
@@ -71,6 +73,44 @@ def _statistical_file_labels(source: bytes | Path, upload_filename: str) -> dict
     if fmt is None:
         return {}
     return read_statistical_labels(io.BytesIO(source) if isinstance(source, bytes) else source, fmt)
+
+
+def _imported_labels(source: bytes | Path, upload_filename: str, sheet_name: str | None = None,
+                     inherited: Mapping[str, str] | None = None) -> dict[str, object]:
+    """The labels a file declares, and the header of each column whose own name cleaning cannot keep.
+
+    Cleaned names hold ASCII letters and digits only, so a header written in another script would survive
+    nowhere a person or the Agent reads: three Chinese headers became column, column_2 and column_3.
+    ``inherited`` holds the variable labels of the run whose dataset this is; the columns still here keep theirs.
+    """
+    from ..cleaning import cleaned_headers
+
+    labels = _statistical_file_labels(source, upload_filename)
+    declared = dict(labels.get("variable_labels") or {})
+    try:
+        headers = cleaned_headers(_upload_header(source, upload_filename, sheet_name).columns)
+    except Exception:  # noqa: BLE001 - the run reads the file next and reports why it cannot
+        return labels
+    for original, cleaned in headers.items():
+        if any(letter.isalpha() and not letter.isascii() for letter in original):
+            declared.setdefault(cleaned, declared.get(original, original))
+    kept = set(headers.values())
+    declared = {**{column: label for column, label in (inherited or {}).items() if column in kept}, **declared}
+    return {**labels, "variable_labels": declared} if declared else labels
+
+
+def _dataset_variable_labels(root: Path, dataset_source: Mapping[str, object] | None) -> dict[str, str]:
+    """What the run a dataset comes from calls its columns. Names only: levels and missing codes are not carried."""
+    source_run = str((dataset_source or {}).get("source_run_id") or "")
+    if not source_run:
+        return {}
+    try:
+        form = (read_run_inputs(root / "runs" / source_run) or {}).get("form")
+    except (OSError, ValueError):
+        return {}
+    labels = form.get("labels") if isinstance(form, Mapping) else None
+    names = labels.get("variable_labels") if isinstance(labels, Mapping) else None
+    return dict(names) if isinstance(names, Mapping) else {}
 
 
 def merge_labels(base: object, patch: object) -> dict[str, object]:
@@ -184,14 +224,6 @@ def _safe_float(value: object) -> float | None:
         return None
 
 
-def _safe_bool(value: object) -> bool | None:
-    if value is None or value == "":
-        return None
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
-
-
 def parse_json_str_array(raw: str, label: str) -> list[str]:
     if not isinstance(raw, str):
         raise HTTPException(status_code=422, detail=f"{label} must be a JSON array of column-name strings.")
@@ -261,6 +293,9 @@ def merge_form_overrides(
 
 
 def _combine_overrides(source_form, overrides):
+    from ..contracts.model.result_versions import FIT_POLICY_KEY
+    if FIT_POLICY_KEY in overrides:
+        raise ValueError(f"{FIT_POLICY_KEY} belongs to the saved analysis. Start a new analysis to change it.")
     if "model_options_binding" in overrides:
         raise ModelOptionsError(
             "MODEL_OPTIONS_BINDING_CLIENT_MANAGED",
@@ -427,7 +462,7 @@ def reject_invalid_rerun_declarations(
         return
 
     try:
-        header = _upload_header(upload_bytes, upload_filename)
+        header = _upload_header(upload_bytes, upload_filename, source_form.get("sheet_name") or None)
     except Exception:
         header = None
     if header is not None:
@@ -491,7 +526,8 @@ class RunSubmission:
                 "override_hash": override_hash(overrides) if overrides else None}
         return {
             "form": self.form, "upload": {"sha256": sha, "filename": filename}, **refs,
-            "dag_hash": dag_hash(sha, self.form), "rerun_inputs": refs, **self.evidence,
+            "dag_hash": dag_hash(sha, self.form), **self.evidence,
+            "rerun_inputs": {**self.evidence.get("rerun_inputs", {}), **refs},
         }
 
 
@@ -533,31 +569,52 @@ def _worker_fields(form, labels, binding):
         by_group=parse_by_group_request(values["by_group"]),
         prediction_cv_folds=_safe_int(values["prediction_cv_folds"]),
         prediction_final_holdout_fraction=_safe_float(values["prediction_final_holdout_fraction"]),
-        prediction_shuffle=_safe_bool(values["prediction_shuffle"]),
+        prediction_shuffle=optional_bool(values["prediction_shuffle"]),
         cs_anticipation=_safe_int(str(values["cs_anticipation"])),
-        honest_did=str(values["honest_did"]).lower() == "true",
     )
     for name in ("iv_endog", "iv_instruments", "survey_replicate_weights"):
         values[name] = parse_json_str_array(values[name], name)
     return workflow_options(values, statistical_tests=form.get("statistical_tests") or None)
 
 
-def _prepare_form(form, rerun_of, from_node, overrides, *, source_inputs=None, file_labels=None):
-    form = {key: value for key, value in form.items() if key != "model_options_binding"}
-    raw = form.get("model_options", {})
-    resolved = bind_run_model(
-        form.get("model_type", "auto"), form.get("covariance", ""),
-        parse_model_options(raw) if isinstance(raw, str) else raw,
-        check_cluster=source_inputs is None or bool(overrides),
-    )
-    if resolved.covariance != form.get("covariance", ""):
-        form["covariance"] = resolved.covariance
-    declared = form.get("labels", {})
+def preview_upload_labels(source, filename, raw):
+    return _declared_labels(_statistical_file_labels(source, filename), parse_model_options(raw))
+
+
+def _declared_labels(file_labels, declared):
     if file_labels:
         if isinstance(declared, str) and declared:
             declared = parse_model_options(declared)
         declared = merge_labels(file_labels, declared or {})
-    labels = _normalize_labels(declared)
+    return _normalize_labels(declared)
+
+
+def _prepare_form(form, rerun_of, from_node, overrides, *, source_inputs=None, file_labels=None, new_analysis=False):
+    form = {key: value for key, value in form.items() if key != "model_options_binding"}
+    from ..contracts.model.result_versions import FIT_POLICY_KEY
+    from ..run_request import validate_submission
+
+    if (source_inputs and "recorded_sensitivity" in source_inputs and "honest_did" not in overrides
+            and source_inputs["form"].get("model_type") == form.get("model_type")):
+        form["honest_did"] = str(source_inputs["recorded_sensitivity"]["enabled"]).lower()
+    validate = new_analysis or FIT_POLICY_KEY in form or bool(overrides)
+    if validate:
+        validate_submission(form)
+        if form.get("mode") == "import":
+            from ..contracts.model.setting_use import setting_use
+            setting_use(form.get("model_type"), form)
+        for name in ("transpose", "honest_did"):
+            if name in form:
+                form[name] = str(bool(optional_bool(form[name]))).lower()
+    raw = form.get("model_options", {})
+    resolved = bind_run_model(
+        form.get("model_type", "auto"), form.get("covariance", ""),
+        parse_model_options(raw) if isinstance(raw, str) else raw,
+        check_cluster=source_inputs is None or bool(overrides), new_analysis=form if new_analysis else None,
+    )
+    if resolved.covariance != form.get("covariance", ""):
+        form["covariance"] = resolved.covariance
+    labels = _declared_labels(file_labels, form.get("labels", {}))
     tests = form.get("statistical_tests")
     if tests is not None:
         form["statistical_tests"] = parse_model_options(tests) if isinstance(tests, str) else normalize_statistical_tests(tests)
@@ -570,20 +627,57 @@ def _prepare_form(form, rerun_of, from_node, overrides, *, source_inputs=None, f
     if resolved.binding is not None:
         form["model_options_binding"] = resolved.binding
     x = parse_column_selector(form.get("x", ""), "x")
-    options = _worker_fields(form, labels, resolved.binding)
     focal = canonicalize_focal_x(form.get("focal_x", ""), x)
+    if validate and form.get("focal_x"):
+        selected = parse_column_selector(form["focal_x"], "focal_x")
+        if sorted(selected) != sorted(focal) or form.get("model_type") in STRUCTURAL_FOCAL_FAMILIES:
+            raise ValueError("focal_x requires distinct model predictors. Omit it for structural roles.")
     if form.get("model_type", "auto") in STRUCTURAL_FOCAL_FAMILIES:
         focal = []
     if focal or form.get("focal_x"):
         form["focal_x"] = column_selector(focal) if focal else ""
     evidence = execution_evidence(form, x, resolved=resolved, rerun_of=rerun_of, from_node=from_node)
+    from ..estimation_engine.versions import pin_covariance, pin_method
+    from ..contracts.model.result_versions import record_fit_policy
+
+    pin_method(form, source_inputs, from_node, overrides, evidence)
+    pin_covariance(form, source_inputs, from_node, evidence)
+    options = _worker_fields(form, labels, resolved.binding)
+    record_version(form, new_analysis=new_analysis)
+    if source_inputs and "labels" in overrides:
+        from ..user_missing import check_missing_edits
+
+        check_missing_edits(form, source_inputs["form"])
+    record_fit_policy(form, new_analysis=new_analysis)
     return RunSubmission(form, x, options, evidence)
+
+
+def _rebind_default_covariance(inputs, form, overrides):
+    from ..run_request import has_sampling_design
+
+    previous = inputs.get("contract_summary")
+    source = inputs["form"]
+    if (not isinstance(previous, Mapping) or previous.get("covariance_explicit") is not False
+            or previous.get("model_type") != source.get("model_type", "auto")
+            or not source.get("covariance") or previous.get("covariance") != source["covariance"]
+            or "covariance" in overrides or "covariance" in (inputs.get("setting_use") or {})):
+        return
+    if (source.get("model_type", "auto") != form.get("model_type", "auto")
+            or has_sampling_design(form) or "covariance" in overrides.get("model_options", {})):
+        form["covariance"] = ""
 
 
 def prepare_rerun(inputs, request, *, reviewing=False):
     """Use the same field owners for review, dispatch and reconstruction."""
+    from ..contracts.model.result_versions import FIT_POLICY_KEY
+    from ..contracts.model.setting_use import validate_legacy_edits
+
     try:
         form = _combine_overrides(inputs["form"], request.op_overrides)
+        if FIT_POLICY_KEY in form and request.op_overrides:
+            _rebind_default_covariance(inputs, form, request.op_overrides)
+        elif request.op_overrides:
+            validate_legacy_edits(inputs["form"], form, request.op_overrides)
         if reviewing:
             _require_lmm_frozen_containment(form.get("model_type", "auto"))
         return _prepare_form(form, request.source_run_id, request.from_node, request.op_overrides,
@@ -632,8 +726,14 @@ def _submit_run(
             from .rerun_service import saved_rerun_inputs
 
             inputs = saved_rerun_inputs(root, rerun_of)
-        labels = _statistical_file_labels(source, upload_filename) if rerun_of is None else None
-        submission = _prepare_form(form, rerun_of, from_node, op_overrides or {}, source_inputs=inputs, file_labels=labels)
+        labels = None
+        if form.get("transpose") == "true":
+            labels = _statistical_file_labels(source, upload_filename) if rerun_of is None else None
+        elif rerun_of is None or dataset_source is not None:
+            labels = _imported_labels(source, upload_filename, form.get("sheet_name") or None,
+                                      _dataset_variable_labels(root, dataset_source))
+        submission = _prepare_form(form, rerun_of, from_node, op_overrides or {}, source_inputs=inputs, file_labels=labels,
+                                   new_analysis=inputs is None)
     form, x_columns = submission.form, submission.x
     if registered_upload is not None:
         sha = registered_upload.name

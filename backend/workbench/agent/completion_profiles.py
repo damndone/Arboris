@@ -46,6 +46,11 @@ def with_iv_ar(products, main_ref, main, values, supplements):
     return augmented
 
 
+def _group_time(values):
+    """The verified evidence of estimators that keep their own event-study document."""
+    return [group for value in values if (group := (value.get('diagnostics') or {}).get('group_time'))]
+
+
 def native_diagnostics(family, values):
     if family == 'garch':
         for value in values:
@@ -67,6 +72,8 @@ def native_diagnostics(family, values):
                     and type((ts.get('ljung_box') or {}).get('p_value')) in {float, int}
                     and type((ts.get('arch_lm') or {}).get('p_value')) in {float, int}):
                 return True
+    if any(group['pre_periods'] and group['cluster_count'] for group in _group_time(values)):
+        return True
     if family in {'panel', 'did'}:
         for value in values:
             panel = (value.get('diagnostics') or {}).get('panel') or {}
@@ -159,7 +166,15 @@ def native_findings(family, values):
         from ..checks.fit_checks import CLUSTER_COUNT
 
         findings = []
+        for group in _group_time(values):
+            findings.extend(f'{family}:diagnostics:{code}' for code, found in (
+                ('few_clusters_inference_unverified', group['cluster_count'] < CLUSTER_COUNT.threshold('severe_below')),
+                ('pretrends_unavailable', not group['pre_periods']),
+                ('pretrends_partly_unidentified', group['omitted_pre_cells']),
+                ('pretrends_rejected_requires_revision', group['pre_periods_rejected'])) if found)
         for value in values:
+            if (value.get('diagnostics') or {}).get('group_time'):
+                continue
             panel = (value.get('diagnostics') or {}).get('panel') or {}
             if panel:
                 if panel.get('covariance') != 'clustered':

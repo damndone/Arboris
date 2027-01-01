@@ -129,8 +129,8 @@ def test_replay_and_heldout_rounds_need_no_panel(tmp_path):
 
 
 def test_a_panel_round_is_journaled_under_its_panel_and_round_label(tmp_path):
-    record = _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask"}, panel="qr55-ask", exploratory_reason="")
-    assert (record["panel"], record["panel_round"], record["exploratory"]) == ("qr55-ask", "v192-qr55-a", False)
+    record = _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask"}, panel="qr-certified-ask", exploratory_reason="")
+    assert (record["panel"], record["panel_round"], record["exploratory"]) == ("qr-certified-ask", "v192-qr55-a", False)
 
 
 @pytest.mark.parametrize("entry, fix", [
@@ -140,33 +140,33 @@ def test_a_panel_round_is_journaled_under_its_panel_and_round_label(tmp_path):
 ])
 def test_a_round_that_does_not_fit_its_panel_is_refused(tmp_path, entry, fix):
     with pytest.raises(round_registry.RegistrationRefused, match=fix):
-        _register(tmp_path, entry=entry, panel="qr55-ask", exploratory_reason="")
+        _register(tmp_path, entry=entry, panel="qr-certified-ask", exploratory_reason="")
     with pytest.raises(round_registry.RegistrationRefused, match="unknown panel"):
         _register(tmp_path, entry=entry, panel="qr5", exploratory_reason="")
 
 
 def test_panel_coverage_and_tuned_tasks_come_from_the_registry(tmp_path):
     from agent_eval import retest_panels
-    for task in retest_panels.QR55[:-1]:
-        _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask", "tasks": [task]}, panel="qr55-ask",
+    for task in retest_panels.QR_CERTIFIED[:-1]:
+        _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask", "tasks": [task]}, panel="qr-certified-ask",
                   exploratory_reason="")
     _register(tmp_path, entry={**ENTRY, "tasks": ["qrdata.368"]})
     registry = tmp_path / round_registry.REGISTRY
-    partial = retest_panels.coverage(registry, "qr55-ask", "v192-qr55-a")
-    assert (partial["complete"], partial["missing"]) == (False, [retest_panels.QR55[-1]])
-    _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask", "tasks": [retest_panels.QR55[-1]]}, panel="qr55-ask",
+    partial = retest_panels.coverage(registry, "qr-certified-ask", "v192-qr55-a")
+    assert (partial["complete"], partial["missing"]) == (False, [retest_panels.QR_CERTIFIED[-1]])
+    _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask", "tasks": [retest_panels.QR_CERTIFIED[-1]]}, panel="qr-certified-ask",
               exploratory_reason="")
-    assert retest_panels.coverage(registry, "qr55-ask", "v192-qr55-a")["complete"]
+    assert retest_panels.coverage(registry, "qr-certified-ask", "v192-qr55-a")["complete"]
     assert retest_panels.tuned_tasks(registry) == ["qrdata.368"]
 
 
 def test_a_panel_round_spanning_two_products_is_not_complete(tmp_path):
     from agent_eval import retest_panels
-    for index, task in enumerate(retest_panels.QR55):
+    for index, task in enumerate(retest_panels.QR_CERTIFIED):
         _register(tmp_path, entry={**PANEL_ENTRY, "mode": "ask", "tasks": [task],
                                    "product_tree": {"backend": "a" if index else "b"}},
-                  panel="qr55-ask", exploratory_reason="")
-    result = retest_panels.coverage(tmp_path / round_registry.REGISTRY, "qr55-ask", "v192-qr55-a")
+                  panel="qr-certified-ask", exploratory_reason="")
+    result = retest_panels.coverage(tmp_path / round_registry.REGISTRY, "qr-certified-ask", "v192-qr55-a")
     assert (result["missing"], result["product_trees"], result["complete"]) == ([], 2, False)
 
 
@@ -175,6 +175,9 @@ def test_the_panels_match_the_frozen_task_lists():
     pass3 = (Path(__file__).resolve().parents[1] / "scripts/agent_eval/pass3-cases.txt").read_text().split()
     assert sorted(retest_panels.DEV18) == sorted(pass3)
     assert len(set(retest_panels.QR55)) == 55
+    verdicts = json.loads((Path(__file__).parents[1] / "evaluations/v1.9.2/qr55-certification/verdicts.json").read_bytes())
+    assert set(retest_panels.QR_CERTIFIED) == {key for key, value in verdicts.items() if value["certified"]}
+    assert len(retest_panels.QR_CERTIFIED) == 29
     assert all(panel.tasks and panel.baseline and panel.cadence for panel in retest_panels.PANELS.values())
 
 
@@ -191,3 +194,16 @@ def test_a_new_untracked_product_file_changes_the_round_identity(tmp_path):
     first = product_diff(tmp_path)
     (tmp_path / "backend" / "new_check.py").write_text("RULE = 2\n")
     assert len({clean, first, product_diff(tmp_path)}) == 3
+
+
+def test_legacy_coverage_is_read_only_and_exploration_cannot_dispatch_excluded_tasks(tmp_path):
+    from agent_eval.retest_panels import QR55, QR_CERTIFIED, coverage
+    registry = tmp_path / round_registry.REGISTRY
+    registry.parent.mkdir(parents=True)
+    registry.write_text(json.dumps(dict(panel="qr55-ask", panel_round="prior", tasks=QR55)))
+    assert coverage(registry, "qr55-ask", "prior")["complete"]
+    with pytest.raises(round_registry.RegistrationRefused, match="certified"):
+        _register(tmp_path, entry=PANEL_ENTRY, panel="qr55-ask")
+    for name in set(QR55) - set(QR_CERTIFIED):
+        with pytest.raises(round_registry.RegistrationRefused, match="certified"):
+            _register(tmp_path, entry={**PANEL_ENTRY, "tasks": [name]})

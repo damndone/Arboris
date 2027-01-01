@@ -64,7 +64,7 @@ def test_linear_weight_and_predictor_units_and_row_order():
     np.testing.assert_allclose(estimate(scaled) * [1, 1e-20], coefficients, rtol=1e-12, atol=0)
 
 
-def test_named_ols_hc3_in_original_units_and_column_order():
+def test_named_ols_hc3_in_original_units_and_column_order(monkeypatch):
     from workbench.estimation_v2.linear import fit_ols_inference_frame
 
     data = pd.DataFrame({"z": [200, 0, 400, 100, -500, 300, 0, 200],
@@ -79,11 +79,30 @@ def test_named_ols_hc3_in_original_units_and_column_order():
         x = mp.matrix([[1, a, b] for a, b in zip(complete.z, complete.x)])
         y = mp.matrix(complete.y.tolist())
         bread = (x.T * x) ** -1
-        hat = x * bread * x.T
+        projection = bread * x.T
+        hat = x * projection
         residual = y - hat * y
         adjusted = mp.diag([(residual[i] / (1 - hat[i, i])) ** 2 for i in range(x.rows)])
         expected = bread * x.T * adjusted * x * bread
         hats = [float(hat[i, i]) for i in range(x.rows)]
+    from workbench.estimation_v2.linear import fit_robust_ols
+    import statsmodels.formula.api as smf
+
+    model = smf.ols("y ~ z + x", data)
+    empty = np.empty
+
+    def reject_dense_scores(shape, *args, **kwargs):
+        assert not isinstance(shape, tuple) or shape != model.exog.shape
+        return empty(shape, *args, **kwargs)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(np, "empty", reject_dense_scores)
+        plain, reported = fit_robust_ols(model)
+    from workbench.inference import sandwich_covariance
+    dense = sandwich_covariance(fit.scores, fit.inverse_bread, "HC1")
+    np.testing.assert_array_equal(reported.cov_params().view(np.uint64), dense.view(np.uint64))
+    np.testing.assert_allclose(model.pinv_wexog, np.array(projection.tolist(), float), rtol=1e-12, atol=0)
+    np.testing.assert_array_equal(plain.params, reported.params)
     np.testing.assert_allclose(fit.leverage, hats, rtol=1e-12, atol=0)
     np.testing.assert_allclose(fit.hc3_covariance(), np.array(expected.tolist(), float),
                                rtol=1e-12, atol=0)
@@ -108,6 +127,8 @@ def test_ols_inference_refuses_rank_deficient_design():
 
 
 def test_named_ols_hc3_against_archived_r_and_stata():
+    import statsmodels.formula.api as smf
+    from workbench.estimation_v2.linear import fit_robust_ols
     from workbench.estimation_v2.linear import fit_ols_inference_frame
 
     fixture = Path(__file__).parents[1] / "docs/superpowers/evaluations/2026-11-21-v1.9.2-inference-validation-ols.json"
@@ -115,6 +136,17 @@ def test_named_ols_hc3_against_archived_r_and_stata():
     i = np.arange(1, 18)
     data = pd.DataFrame({"x": (7*i) % 13 - 6, "y": (3*i*i + 2*i) % 19 - 8})
     covariance = fit_ols_inference_frame(data, y="y", regressors=["x"]).hc3_covariance()
+    _, robust = fit_robust_ols(smf.ols("y ~ x", data))
     for source in ("R", "Stata"):
+        np.testing.assert_allclose(robust.cov_params(), np.array(expected[source]["HC1"], float).reshape(2, 2),
+                                   rtol=1e-10, atol=0)
         np.testing.assert_allclose(covariance, np.array(expected[source]["HC3"], float).reshape(2, 2),
                                    rtol=1e-10, atol=0)
+
+
+def test_product_fit_rejects_numerically_perfect_data_before_reporting_hc1():
+    import statsmodels.formula.api as smf
+    from workbench.estimation_v2.linear import fit_robust_ols
+
+    with pytest.raises(ValueError, match="residual variation"):
+        fit_robust_ols(smf.ols("y ~ x", pd.DataFrame({"x": range(20), "y": np.arange(20) * 2 + 1})))

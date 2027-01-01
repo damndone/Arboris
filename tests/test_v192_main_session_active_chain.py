@@ -120,3 +120,34 @@ def test_a_change_follows_the_run_selected_after_the_conversation_began(tmp_path
         assert call.ok and call.output["proposal"]["target"]["run_id"] == fixture.run_id
     else:
         assert not call.ok and "ACTIVE_RUN_REQUIRED" in str(call.error_details)
+
+
+def test_a_refused_target_says_which_run_to_use_and_never_asks_for_the_same_call_again(tmp_path):
+    fixture = _Fixture(tmp_path)
+    _refresh_focus(fixture.repository, "main-session",
+                   AgentFocus(kind="project", id=str(tmp_path), run_id=fixture.run_id, label="Project"))
+    registry = _main(fixture)
+    fixture.repository.append("main-session", "message", {"role": "user", "content": "Now add year and compare."})
+    request = _request(fixture, [_recode()])
+    produced = {**request, "target": {**request["target"], "run_id": "produced-run"}}
+    refused = _context_call(registry, "first", "run_operation", produced, session_id="main-session")
+    detail, = refused.error_details
+    assert not refused.ok and "ACTIVE_RUN_REQUIRED" in detail["message"]
+    assert "a tool call cannot do either" in detail["message"] and "your request" not in json.dumps(detail)
+    assert f"run_id {fixture.run_id}" in detail["decide"]
+    assert "If only produced-run holds it, do not substitute" in detail["decide"]
+    again = _context_call(registry, "second", "run_operation", request, session_id="main-session")
+    assert again.ok and again.output["proposal"]["target"]["run_id"] == fixture.run_id
+
+
+def test_the_change_rule_is_told_with_the_selection_only_where_it_applies(tmp_path):
+    fixture = _Fixture(tmp_path)
+    selected = AgentFocus(kind="project", id=str(tmp_path), run_id=fixture.run_id, label="Project")
+    told = {}
+    for session, focus in (("main-session", selected), ("chain-session", selected),
+                           ("main-session", selected.model_copy(update={"run_id": None}))):
+        _refresh_focus(fixture.repository, session, focus)
+        told[session, focus.run_id] = fixture.repository.get_branch(session)[-1].payload["content"]
+    rule = "can be changed only after the person selects it or writes its id"
+    assert [rule in text for text in told.values()] == [True, False, False]
+    assert ["is never replaced by this run's" in text for text in told.values()] == [True, False, False]

@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from collections.abc import Callable
 
+from .quantile_regression import JOINT_COVARIANCE, QuantileRegressionRequest
+
 
 def ets_packet(packet,kernel,model_id,run_id,legacy=None):
     from .ets import ETSResultContract
@@ -33,7 +35,6 @@ def ets_completed_input(packet,kernel,frame,form,y,x,options):
 
 
 def quantile_completed_input(packet,kernel,frame,form,y,x,options):
-    from .quantile_regression import QuantileRegressionRequest
     from .v186_model_families import QuantileRegressionResultContract
     result=QuantileRegressionResultContract.from_dict(packet)
     quantiles=sorted(QuantileRegressionRequest.from_mapping(options).quantiles)
@@ -42,6 +43,13 @@ def quantile_completed_input(packet,kernel,frame,form,y,x,options):
     if (result.quantiles!=quantiles or result.reference_quantile!=reference
             or set(result.fits)!=keys or set(result.confidence_intervals)!=keys):
         raise ValueError('Completed quantiles differ from the executed request')
+    if (form.get("fit_policy_version", 1) >= 7 or result.fit_policy_version is not None
+            or kernel.get("covariance_estimator") == JOINT_COVARIANCE):
+        if (result.fit_policy_version != form.get("fit_policy_version") or not result.fit_policy_version
+                or kernel.get("fit_policy_version") != result.fit_policy_version
+                or kernel.get("covariance_estimator") != JOINT_COVARIANCE
+                or any(fit.get("inference_method") != JOINT_COVARIANCE for fit in result.fits.values())):
+            raise ValueError("Completed quantile inference differs from the executed method")
     for quantile in quantiles:
         fit=result.fits[str(quantile)]
         coefficients=fit['coefficients']
@@ -56,6 +64,17 @@ def quantile_completed_input(packet,kernel,frame,form,y,x,options):
 def aggregate_completed_document(packet,documents):
     effect=documents['evidence']['aggregations']['simple']
     coefficient=packet['coefficients']['ATT']
+    if effect['overall_se'] is None:
+        from .inference_kernel import unavailable_inference_kernel
+        from .result_envelope_registry import withheld_effect_notice
+
+        reason = withheld_effect_notice(documents['evidence'], packet)
+        if (reason and coefficient.get('estimate') is not None and coefficient['estimate'] == effect['overall']
+                and documents['evidence']['metadata']['n_units'] == packet['nobs']
+                and documents.get('kernel') == unavailable_inference_kernel(
+                    model_id=packet['model_id'], model_type=packet['model_type'], nobs=packet['nobs'], reason=reason)):
+            return
+        raise ValueError("Cannot confirm why overall ATT inference is missing")
     if (effect['overall']!=coefficient['estimate']
             or effect['overall_se']!=coefficient['std_error']
             or effect['overall_pointwise_ci']!=[coefficient['ci_lower'],coefficient['ci_upper']]):
@@ -109,13 +128,13 @@ def did_frame(frame,form,y):
 
 
 def did_input_parameters(frame,form,y):
-    from pandas.api.types import is_bool_dtype
+    from workbench.data_v2 import boolean_columns
     from workbench.engine.did_spec import _coerce_cohort_value
     import math
     roles=[form.get(key) for key in ('entity_col','time_col','did_cohort_col',
         'did_treat_col','did_post_col','did_status_col')]
     parameters={'preparation':{'kind':'absorbing_treatment_panel','version':1,
-        'boolean_columns':[name for name in roles if name and is_bool_dtype(frame[name])],
+        'boolean_columns':boolean_columns(frame, roles),
         'mode':form.get('did_mode') or 'cohort','entity':form['entity_col'],
         'time':form['time_col'],'cohort':form.get('did_cohort_col') or None,
         'treat':form.get('did_treat_col') or None,'post':form.get('did_post_col') or None,
@@ -139,17 +158,19 @@ class ScriptResultLayout:
     input_preparer: Callable | None = None
     input_parameters: Callable | None = None
     snapshot_numbers: bool = False
+    linear_coordinates: bool = False
     reference_field: str | None = None
     numeric_document_roles: tuple[str,...] = ()
 
 
 SCRIPT_RESULT_LAYOUTS=MappingProxyType({
+    'ols':ScriptResultLayout(linear_coordinates=True),
     'did':ScriptResultLayout(input_preparer=did_frame,input_parameters=did_input_parameters),
     'linear_mixed_effects':ScriptResultLayout(packet_adapter=lmm_packet,
         intrinsic_covariance='lmm_gls_conditional',
         artifact_suffix='.result',coefficient_records=lmm_coefficient_records,snapshot_numbers=True,
         numeric_document_roles=('packet',)),
-    'quantile_regression':ScriptResultLayout(snapshot_numbers=True,
+    'quantile_regression':ScriptResultLayout(snapshot_numbers=True, intrinsic_covariance=JOINT_COVARIANCE,
         completed_input_validator=quantile_completed_input),
     'cs_did':ScriptResultLayout(snapshot_numbers=True,
         completed_document_validator=aggregate_completed_document),

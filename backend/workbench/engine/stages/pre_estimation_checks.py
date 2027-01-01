@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
+from ...artifacts import register_artifact, write_json
+from ...cleaning import PredictorRefused, as_predictor, as_time
+from ...column_types import LOSSY, version_in_force
+from ...domain import GuardrailIssue, Severity
 from ..context import ModelingContext, RunEnv
 
 
@@ -35,12 +41,8 @@ class PreEstimationChecksStage:
             _model_column_issue,
             _coerce_x_columns_to_numeric,
             _detect_categorical_x_vars,
-            _write_manifest,
-            _safe_flush_recorder,
-            _lineage,
             dpf,
         )
-        from ...artifacts import write_json
 
         cleaned = ctx.data.frame
         normalized_y = ctx.artifacts["_normalized_y"]
@@ -49,36 +51,33 @@ class PreEstimationChecksStage:
         issue_dicts = ctx.artifacts["_issue_dicts"]
         y = ctx.artifacts["_y"]
         x = ctx.artifacts["_x"]
-        model_type = ctx.artifacts["_model_type"]
-        input_files = ctx.artifacts["_input_files"]
-        mode = ctx.artifacts["_mode"]
-        started_at = ctx.artifacts["_started_at"]
         run_root = env.run_root
-        run_id = env.run_id
 
         env.step("model_check", "start", "Checking model columns...")
         model_issue = _model_column_issue(cleaned, normalized_y, normalized_x, y, x)
         if model_issue is not None:
             issue_dicts.append(model_issue.to_dict())
             write_json(run_root / "errors.json", {"issues": issue_dicts})
-            env.step("model_check", "blocked", "Requested model columns not found")
-            _write_manifest(
-                run_root,
-                run_id,
-                mode,
-                "blocked",
-                _lineage(input_files),
-                started_at=started_at,
-                y=y,
-                x=x,
-                requested_model_type=model_type,
-            )
-            _safe_flush_recorder(env.recorder, context="blocked@model_check")
-            ctx.terminal_status = "blocked"
-            return ctx
+            return _blocked(ctx, env, "Requested model columns not found")
         env.step("model_check", "complete", "Model columns valid")
 
-        coercion_actions = _coerce_x_columns_to_numeric(cleaned, normalized_x, run_root)
+        if version_in_force() == LOSSY:
+            coercion_actions = _coerce_x_columns_to_numeric(cleaned, normalized_x, run_root)
+        else:
+            coercion_actions = []
+            for name in ctx.artifacts.get("_time_candidates") or ():
+                if name in cleaned.columns:
+                    cleaned[name] = as_time(cleaned[name])
+            instruments = [*(ctx.artifacts.get("_iv_endog") or ()), *(ctx.artifacts.get("_iv_instruments") or ())]
+            predictor_issues = _type_predictors(
+                cleaned, [*normalized_x, *instruments], run_root, ctx.artifacts.get("_labels") or {})
+            ctx.artifacts["_date_predictors"] = [
+                issue.evidence["column"] for issue in predictor_issues if issue.code == "DATE_PREDICTOR_IN_DAYS"]
+            issue_dicts.extend(issue.to_dict() for issue in predictor_issues)
+            if predictor_issues:
+                write_json(run_root / "errors.json", {"issues": issue_dicts})
+            if any(issue.severity is Severity.BLOCKER for issue in predictor_issues):
+                return _blocked(ctx, env, "A predictor needs a type before it can be used")
 
         _coerce_dps: dict[str, Any] = {}
         for action in [*actions, *coercion_actions]:
@@ -117,3 +116,56 @@ class PreEstimationChecksStage:
         ctx.artifacts["_categorical_vars"] = categorical_vars
         ctx.artifacts["_categorical_dummy_dps"] = _categorical_dummy_dps
         return ctx
+
+
+def _type_predictors(
+    frame: Any, names: list[str], run_root: Path, labels: Mapping[str, Any],
+) -> list[GuardrailIssue]:
+    """Give each predictor the values its fit reads, and disclose dates or refuse what has no single reading."""
+    issues: list[GuardrailIssue] = []
+    converted: list[dict[str, Any]] = []
+    levels = labels.get("measurement_level") or {}
+    for name in dict.fromkeys(names):
+        if name not in frame.columns:
+            continue
+        original = frame[name]
+        try:
+            values = as_predictor(original, categorical=levels.get(name) in ("nominal", "ordinal"))
+        except PredictorRefused as error:
+            issues.append(GuardrailIssue(Severity.BLOCKER, error.code, str(error), error.evidence))
+            continue
+        if values is original:
+            continue
+        frame[name] = values
+        original_dtype = str(original.dtype)
+        if original_dtype.startswith("datetime64"):
+            converted.append({"column": name, "original_dtype": original_dtype, "unit": "day", "origin": "1970-01-01"})
+            issues.append(GuardrailIssue(
+                Severity.INFO, "DATE_PREDICTOR_IN_DAYS",
+                f"Predictor {name!r} is a date. Its coefficient is the change per day (days since 1970-01-01).",
+                {"column": name, "unit": "day"}))
+    if converted:
+        path = run_root / "staged" / "x_coercion_summary.json"
+        write_json(path, {"coerced_columns": converted})
+        register_artifact(run_root, "x_coercion_summary", path, "metadata", "cleaning", ["cleaned_dataset"])
+    return issues
+
+
+def _blocked(ctx: ModelingContext, env: RunEnv, reason: str) -> ModelingContext:
+    from ...orchestrator import _lineage, _safe_flush_recorder, _write_manifest
+
+    env.step("model_check", "blocked", reason)
+    _write_manifest(
+        env.run_root,
+        env.run_id,
+        ctx.artifacts["_mode"],
+        "blocked",
+        _lineage(ctx.artifacts["_input_files"]),
+        started_at=ctx.artifacts["_started_at"],
+        y=ctx.artifacts["_y"],
+        x=ctx.artifacts["_x"],
+        requested_model_type=ctx.artifacts["_model_type"],
+    )
+    _safe_flush_recorder(env.recorder, context="blocked@model_check")
+    ctx.terminal_status = "blocked"
+    return ctx

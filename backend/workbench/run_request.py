@@ -12,6 +12,7 @@ Standard library only: the command line imports this module at start-up.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -57,13 +58,14 @@ RUN_REQUEST_FIELDS: tuple[RunField, ...] = (
         "x", "Regressor column; repeat for several. Omit for zero-covariate DID families.",
         many=True, encoding="json_array",
     ),
-    RunField("sheet_name", "Excel sheet to read."),
+    RunField("sheet_name", "Excel sheet or SQLite table to read."),
     RunField("transpose", "Read the sheet transposed: true | false.", "false"),
     RunField("imputation", "Missing-value imputation request (JSON)."),
     RunField("by_group", "Run the analysis separately by group (JSON)."),
     RunField("entity_col", "Panel entity (unit id) column, or the cluster column for clustered covariance."),
     RunField("time_col", "Panel time-period column."),
-    RunField("covariance", "Covariance estimator: robust | clustered | unadjusted. Default: robust."),
+    RunField("covariance", "Covariance estimator: hc3 | robust (HC1) | clustered | unadjusted | hac. Default: hc3 for a new OLS "
+             "analysis, the family's own default otherwise."),
     RunField("prediction_model_type", "Prediction model: prediction_lasso | prediction_ridge | prediction_random_forest."),
     RunField("prediction_cv_folds", "Cross-validation folds; 0 = engine default.", "0"),
     RunField("prediction_sampling_method", "Class-imbalance resampling: smote | oversample | undersample."),
@@ -120,6 +122,7 @@ FIELDS_BY_NAME: Mapping[str, RunField] = {field.name: field for field in RUN_REQ
 
 
 PREDICTION_FIELDS = tuple(k for k in FIELDS_BY_NAME if k.startswith("prediction_"))
+PREDICTION_MODEL_TYPES = frozenset({"prediction_lasso", "prediction_ridge", "prediction_random_forest"})
 DESIGN_FIELDS = tuple(k for k in FIELDS_BY_NAME if k.startswith("survey_") or k.endswith("_weight"))
 TREATMENT_FIELDS = tuple(k for k in FIELDS_BY_NAME if k.startswith(("did_", "cs_")) and k != "cs_cluster_var")
 
@@ -138,9 +141,19 @@ _CONTEXT_KEYS = {
 }
 
 
+def optional_bool(value: object) -> bool | None:
+    """Decode a validated toggle before saving a form or selecting the calculation."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def workflow_options(bound, *, statistical_tests):
     """Only declared execution fields may cross from either Python entry point."""
     options = {name: bound[name] for name in _WORKFLOW_OPTIONS}
+    options["honest_did"] = bool(optional_bool(options["honest_did"]))
     options["model_options_binding"] = bound["model_options_binding"]
     options["statistical_tests"] = statistical_tests
     return options
@@ -157,7 +170,6 @@ def stage_options(bound, *, statistical_tests):
         form[key] = list(form[key] or ())
     for key in ("did_cohort_col", "did_treat_col", "did_post_col", "did_status_col", "did_treatment_path", "cs_cluster_var"):
         form[key] = form[key] or ""
-    form["honest_did"] = bool(form["honest_did"])
     form["estimation_engine"] = stored_choice(form["estimation_engine"])
     artifacts = {"_" + _CONTEXT_KEYS.get(key, key): value for key, value in form.items()}
     form["x"] = list(form["x"])
@@ -170,12 +182,21 @@ def stage_options(bound, *, statistical_tests):
             form.pop(key)
     from .lineage.run_inputs import read_run_inputs
     try:
-        saved = read_run_inputs(bound["run_root"]).get("form") or {}
+        inputs = read_run_inputs(bound["run_root"])
+        saved = inputs.get("form") or {}
     except FileNotFoundError:
         saved = {}
+    from .contracts.model.result_versions import FIT_POLICY_KEY
+    if FIT_POLICY_KEY in saved:
+        form[FIT_POLICY_KEY] = saved[FIT_POLICY_KEY]
+        artifacts["_submitted_settings"] = form
+        artifacts["_covariance_explicit"] = (inputs.get("contract_summary") or {}).get("covariance_explicit", True)
     for name in ("focal_x", "primary_estimand"):
         if saved.get(name):
             form[name] = artifacts["_" + name] = saved[name]
+    from .column_types import LOSSY, RECORD_KEY, version_in_force
+    if version_in_force() != LOSSY:
+        form[RECORD_KEY] = version_in_force()
     return artifacts, form
 
 
@@ -231,14 +252,25 @@ class BoundRunModel:
     explicit: bool
 
 
-def bind_run_model(model, covariance, options, *, check_cluster=True):
-    from .contracts.model.execution_profile import require_cluster_binding, resolve_request_covariance
+def bind_run_model(model, covariance, options, *, check_cluster=True, new_analysis=None):
+    """`new_analysis` holds the other fields of a request that is not a rerun; only
+    such a request receives its family's default covariance. A sampling weight brings
+    its own design variance, so nothing is written there."""
+    from .contracts.model.execution_profile import (
+        new_analysis_covariance, require_cluster_binding, resolve_request_covariance,
+    )
     from .model_options import bind_new_model_options
+    from .contracts.model.result_versions import fit_policy
 
     bound = bind_new_model_options(model, options)
     if check_cluster:
         require_cluster_binding(model, covariance)
     effective = resolve_request_covariance(model, covariance, bound.payload)
+    if (new_analysis is not None and not str(effective or "").strip()
+            and str(new_analysis.get("estimation_engine") or "v1") == "v1"
+            and not new_analysis.get("sampling_weight") and new_analysis.get("mode") != "import"
+            and (fit_policy() < 2 or not has_sampling_design(new_analysis))):
+        effective = new_analysis_covariance(model) or effective
     if check_cluster and effective != covariance:
         require_cluster_binding(model, effective)
     return BoundRunModel(
@@ -305,6 +337,36 @@ class RunRequestError(ValueError):
     def __init__(self, detail: str) -> None:
         super().__init__(detail)
         self.detail = detail
+
+
+def has_sampling_design(form):
+    return any(str(form.get(key) or "").strip() for key in ("survey_strata_col", "survey_psu_col"))
+
+
+def validate_submission(form):
+    if form.get("mode", "auto") not in ("auto", "explicit", "import"):
+        raise RunRequestError("Unknown mode. Choose auto, explicit or import.")
+    for key in ("prediction_cv_folds", "cs_anticipation"):
+        value = str(form.get(key, "")).strip()
+        if value and not value.isdecimal():
+            raise RunRequestError(f"{key} requires a nonnegative integer. Use 0 for the default.")
+        if value:
+            try:
+                int(value)
+            except ValueError as exc:
+                raise RunRequestError(f"{key} is too large. Use 0 for the default.") from exc
+    for key in ("prediction_shuffle", "transpose", "honest_did"):
+        value = form.get(key)
+        if value is not None and str(value).strip().lower() not in ("", "true", "false", "1", "0", "yes", "no", "on", "off"):
+            raise RunRequestError(f"{key} requires true or false.")
+    fraction = form.get("prediction_final_holdout_fraction")
+    if fraction not in (None, ""):
+        try:
+            number = float(fraction)
+        except (ValueError, TypeError):
+            number = math.nan
+        if not 0 < number < 1:
+            raise RunRequestError("prediction_final_holdout_fraction must be between 0 and 1.")
 
 
 def encode_many(field: RunField, values: list[str]) -> str:
@@ -402,6 +464,7 @@ def form_from_request(values: Mapping[str, Any]) -> dict[str, Any]:
     def get(name: str) -> Any:
         return values.get(name, FIELDS_BY_NAME[name].default)
 
+    validate_submission(values)
     try:
         model_options = parse_model_options(get("model_options"))
     except ModelOptionsError as exc:

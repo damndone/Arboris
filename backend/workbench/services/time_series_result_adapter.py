@@ -5,11 +5,11 @@ projection; raw source bytes stay behind the compiler/service boundary.
 """
 from __future__ import annotations
 
-import io
 import numpy as np
-import pandas as pd
 
+from workbench.api_errors import WorkbenchAPIError
 from workbench.canonical import sha256_canonical
+from workbench.data_operations.frames import read_registered_table
 from workbench.native_io import canonical_array_sha256
 from workbench.engine.packs.time_series.completion import input_fingerprint, ordered_positions
 from workbench.engine.packs.time_series.input import prepare_time_series
@@ -49,9 +49,7 @@ def read_arima_completion(run_root, artifact):
         if snapshot is None or snapshot[0]['sha256'] != source.get('sha256'):
             return None
         record, raw = snapshot
-        # Match the ordinary P7 source-reader's CSV decoding; no rounding or
-        # approximate fingerprint comparison is introduced here.
-        frame = pd.read_parquet(io.BytesIO(raw)) if record['path'].endswith('.parquet') else pd.read_csv(io.BytesIO(raw))
+        frame = read_registered_table(run_root, record['path'], raw)
         prepared = prepare_time_series(frame, time_column=native['time_column'],
             value_columns=[result['value_column']], time_order=policy['time_order'])
         fingerprint = input_fingerprint(prepared)
@@ -130,9 +128,31 @@ def read_garch_completion(run_root, artifact):
         if snapshot is None or source and snapshot[0]['sha256'] != source.get('sha256'):
             return None
         record, raw = snapshot
-        frame = pd.read_parquet(io.BytesIO(raw)) if record['path'].endswith('.parquet') else pd.read_csv(io.BytesIO(raw))
+        from ..column_types import applying, recorded_version
+        from ..contracts.model.result_versions import applying_fit_policy, fit_policy
+        from ..lineage.recorded_inputs import verify_recorded_inputs
+        from ..user_missing import apply_user_missing
+        from .server_run_artifacts import read_saved_run_inputs
+        from .run_lifecycle import read_run_manifest
+
         contract = ArmaGarchAnalysisContract.from_dict(native['analysis_contract'])
-        prepared = prepare_arma_garch_input(frame, contract)
+        inputs = read_saved_run_inputs(run_root) if source is None else {}
+        if inputs is None:
+            return None
+        form = inputs.get("form", {})
+        if not isinstance(form, dict):
+            return None
+        with applying_fit_policy(form), applying(recorded_version(inputs)):
+            raw_upload = record["path"].startswith("raw_snapshot/") and fit_policy() >= 6
+            if raw_upload:
+                verify_recorded_inputs(run_root.name, read_run_manifest(run_root), inputs)
+            frame = read_registered_table(run_root, record["path"], raw,
+                                          literal_column=contract.value_column if raw_upload else None)
+            if raw_upload and (labels := form.get("labels")):
+                if not isinstance(labels, dict):
+                    return None
+                frame, _ = apply_user_missing(frame, labels.get("user_missing_values", {}))
+            prepared = prepare_arma_garch_input(frame, contract)
         if native['nobs'] != len(prepared.transformed_view) or native['nobs'] != summary['nobs']:
             return None
         fingerprint, point = input_and_point_fingerprints(prepared, spec)
@@ -146,7 +166,7 @@ def read_garch_completion(run_root, artifact):
             return None
         if not isinstance(native['diagnostics'], dict):
             return None
-    except (OSError, ValueError, KeyError, TypeError, LmmPersistenceError, PinnedRunError, ArmaGarchInputError):
+    except (OSError, ValueError, KeyError, TypeError, LmmPersistenceError, PinnedRunError, ArmaGarchInputError, WorkbenchAPIError):
         return None
     model = {**native, 'model_id': artifact.artifact_id + ':production-final'}
     diagnostic = {'contract': 'garch.completion.v1', 'model_id': model['model_id'],

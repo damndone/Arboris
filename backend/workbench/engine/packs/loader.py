@@ -13,6 +13,7 @@ from typing import Any
 class PackDeclaration:
     module: str
     model_type: str
+    literal_value_field: str | None = None
 
 
 _LOADED_MODEL_TYPES: set[str] = set()

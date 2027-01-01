@@ -1,9 +1,16 @@
 import type { ColumnPreview, ExcludedColumn } from "../api";
+import { formatEstimate } from "../format/numbers";
+
+function previewNumber(value: string | number | undefined): string {
+  if (typeof value === "string") return value;
+  if (value == null || (value !== 0 && Math.abs(value) < .005)) return formatEstimate(value);
+  return value.toFixed(2);
+}
 
 export function formatColumnMeta(column: ColumnPreview): string {
   const base = `${column.dtype} · ${column.uniqueCount} unique`;
   if (column.mean !== undefined) {
-    return `${base} · mean ${column.mean.toFixed(2)} / std ${(column.std ?? 0).toFixed(2)}`;
+    return `${base} · mean ${previewNumber(column.mean)} / std ${previewNumber(column.std)}`;
   }
   return `${base} · ${(column.missingRate * 100).toFixed(0)}% missing`;
 }
@@ -11,6 +18,8 @@ export function formatColumnMeta(column: ColumnPreview): string {
 export function ColumnRolePicker({
   columns,
   excludedColumns,
+  sampleRows,
+  totalRows,
   y,
   xColumns,
   onY,
@@ -18,6 +27,8 @@ export function ColumnRolePicker({
 }: {
   columns: ColumnPreview[];
   excludedColumns?: ExcludedColumn[];
+  sampleRows?: number;
+  totalRows?: number;
   y: string;
   xColumns: string[];
   onY: (column: string) => void;
@@ -26,6 +37,9 @@ export function ColumnRolePicker({
   if (columns.length === 0) return null;
   return (
     <section className="column-role-picker" aria-label="column selector">
+      {sampleRows !== undefined && totalRows !== undefined && sampleRows < totalRows && (
+        <span className="column-meta">First {sampleRows.toLocaleString("en-US")} of {totalRows.toLocaleString("en-US")} rows</span>
+      )}
       <div className="column-role-picker__list">
         {columns.map((column) => (
           <div key={column.name} className="column-option">

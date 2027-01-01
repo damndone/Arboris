@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { formatPValue } from "../../format/numbers";
+import { CALCULATION_LABEL, CalculationNote } from "../../workspace/result/CalculationNote";
 import type { AgentOperationStatus } from "./agentSurfaceHelpers";
 import type { AgentProposal } from "./agentTypes";
 
@@ -43,7 +44,8 @@ function resultFacts(record: Record<string, unknown>): string {
     else if (isScalar(value)) facts.push(`${label}: ${formatAgentResultValue(value)}`);
     else if (Array.isArray(value) && value.length && value.every(isScalar)) facts.push(`${label}: ${formatAgentResultValue(value)}`);
     else if (isRecord(value)) {
-      const inner = Object.values(value).filter(isScalar).map(formatAgentResultValue).join(" ");
+      const inner = typeof value.conclusion === "string" ? value.conclusion
+        : Object.values(value).filter(isScalar).map(formatAgentResultValue).join(" ");
       if (inner) facts.push(`${label}: ${inner}`);
     }
   }
@@ -64,7 +66,8 @@ function resultLines(result: Record<string, unknown>): string[] {
 }
 
 function canFold(operation: AgentOperationStatus) {
-  return operation.status === "completed" && !operation.diffFocused && operation.verification?.passed !== false;
+  return operation.status === "completed" && !operation.diffFocused && operation.verification?.passed !== false
+    && (operation.calculation?.state ?? "computed") === "computed";
 }
 
 export function completedProposalFor(operation: AgentOperationStatus | null, proposals: AgentProposal[]) {
@@ -86,14 +89,16 @@ export function resultLabel(operation: AgentOperationStatus) {
 const OperationDetails = memo(function OperationDetails({ operation }: { operation: AgentOperationStatus }) {
   const diff = operation.diff_ref;
   const changed = diff?.changed_fields ?? diff?.changed;
+  const calculated = operation.calculation?.state;
   const fields = Array.isArray(changed) ? changed.filter((value): value is string => typeof value === "string") : [];
   return (
     <div className="wb-agent-operation" data-record-id={operation.record_id}>
       <div data-testid="agent-operation-status" role="status">
-        {operation.operation_id === "operation.multi_step" ? "Analysis" : operation.operation_id} · {operation.status}
+        {operation.operation_id === "operation.multi_step" ? "Analysis" : operation.operation_id} · {calculated && calculated !== "computed" ? CALCULATION_LABEL[calculated] : operation.status}
         {operation.target_run_id && ` · child run ${operation.target_run_id}`}
         {operation.verification?.passed === false && " · verification failed"}
       </div>
+      {operation.failure && <p className="wb-agent-operation__failure">{operation.failure}</p>}
       {operation.postEstimationResults.length > 0 && (
         <div data-testid="agent-operation-post-estimation" className="agt-op-results__list">
           {operation.postEstimationResults.map(entry => (
@@ -102,6 +107,7 @@ const OperationDetails = memo(function OperationDetails({ operation }: { operati
                 {AGENT_POST_ESTIMATION_LABELS[entry.operation_id] ?? entry.operation_id}
                 <span> · step {entry.workflow_step_id}</span>
               </div>
+              <CalculationNote calculation={operation.calculation?.steps[entry.workflow_step_id]} />
               {resultLines(entry.result).map((line, index) => (
                 <div key={index} className="agt-op-results__line">{line}</div>
               ))}

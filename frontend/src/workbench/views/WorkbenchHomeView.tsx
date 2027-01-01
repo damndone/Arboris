@@ -1,16 +1,20 @@
 import { useAgentEnabled } from "../featureFlags";
 import { useEffect, useState } from "react";
 import { formatRelativeTime } from "../../lineage/runRail/runFormat";
-import { ApiError, fetchRuns } from "../../api";
+import { ApiError, fetchRuns, type RunSummary } from "../../api";
 import { fetchLlmConfig } from "../../llm/llmApi";
 import type { LlmConfigInfo } from "../../llm/llmTypes";
 import { listRecents, removeRecent, touchRecent } from "../../launcher/recents";
 import type { RecentProject } from "../../launcher/recents";
 import { CreateProjectModal } from "../../launcher/CreateProjectModal";
+import type { OpenSettings } from "../../settings/settingsSection";
+import { useForest } from "../ForestContext";
+import { ProjectOverview } from "./ProjectOverview";
+import "./home.css";
 
 export interface WorkbenchHomeViewProps {
   projectRoot?: string;
-  onOpenSettings?: () => void;
+  onOpenSettings?: OpenSettings;
   onCreateProject?: () => void;
   onOpenProject?: (root: string) => void;
 }
@@ -24,85 +28,56 @@ function projectName(root: string): string {
   return root.split("/").filter(Boolean).pop() ?? root;
 }
 
-function formatContextWindow(tokens: number | null): string {
-  if (tokens === null) return "Unavailable";
+/** The folder a project sits in: its last two levels, enough to tell projects apart. */
+function projectFolder(root: string): string {
+  const parents = root.split("/").filter(Boolean).slice(0, -1);
+  return parents.length > 2 ? `…/${parents.slice(-2).join("/")}` : `/${parents.join("/")}`;
+}
+
+function lastOpened(iso: string): string {
+  return Date.now() - Date.parse(iso) < 60_000 ? "just now" : formatRelativeTime(iso);
+}
+
+function formatContextWindow(tokens: number | null): string | null {
+  if (tokens === null) return null;
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M tokens`;
   return `${Math.round(tokens / 1_000)}K tokens`;
+}
+
+function connectionText(config: LlmConfigInfo): string {
+  if (!config.configured) return "Not configured";
+  return [config.provider_name, config.model, formatContextWindow(config.context_window_tokens), config.key_present ? null : "API key missing"]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Unable to load LLM status";
 }
 
-function RecentProjectCard({
-  recent,
-  current,
-  probing,
-  onOpen,
-}: {
-  recent: RecentProject;
-  current: boolean;
-  probing: boolean;
-  onOpen: (root: string) => void;
-}) {
+/** What a project's run list says about it: "14 analyses · last run 2h ago". */
+function activityText(runs: readonly RunSummary[] | undefined): string | null {
+  if (!runs) return null;
+  if (runs.length === 0) return "No analyses yet";
+  const newest = runs.map((run) => run.started_at ?? "").sort().pop();
+  return `${runs.length} ${runs.length === 1 ? "analysis" : "analyses"}${newest ? ` · last run ${formatRelativeTime(newest)}` : ""}`;
+}
+
+function RecentProjectCard({ recent, activity, probing, onOpen }: { recent: RecentProject; activity: string | null; probing: boolean; onOpen: (root: string) => void }) {
   return (
     <li>
       <button
         type="button"
+        className="home-project"
         data-testid={`workbench-home-recent-${recent.root}`}
+        title={recent.root}
         onClick={() => onOpen(recent.root)}
         disabled={probing}
-        style={{
-          width: "100%",
-          minHeight: 92,
-          padding: 16,
-          textAlign: "left",
-          border: "1px solid var(--separator)",
-          borderRadius: 12,
-          background: "var(--bg-card-2)",
-          color: "var(--label)",
-          cursor: probing ? "default" : "pointer",
-        }}
       >
-        <strong style={{ display: "block", fontSize: 15 }}>
-          {projectName(recent.root)}
-          {current && (
-            <span
-              style={{
-                marginLeft: 8,
-                color: "var(--tint)",
-                fontSize: 11,
-                fontWeight: 500,
-              }}
-            >
-              Current
-            </span>
-          )}
-        </strong>
-        <span
-          className="mono"
-          style={{
-            display: "block",
-            marginTop: 8,
-            color: "var(--label-secondary)",
-            fontSize: 12,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {recent.root}
-        </span>
-        <span
-          style={{
-            display: "block",
-            marginTop: 8,
-            color: "var(--label-tertiary)",
-            fontSize: 11,
-          }}
-        >
-          {probing ? "Opening…" : `Last opened ${formatRelativeTime(recent.lastOpened)}`}
-        </span>
+        <strong>{projectName(recent.root)}</strong>
+        <span className="home-project__folder">{projectFolder(recent.root)}</span>
+        {activity && <span className="home-project__folder">{activity}</span>}
+        <span className="home-project__time">{probing ? "Opening…" : `Opened ${lastOpened(recent.lastOpened)}`}</span>
       </button>
     </li>
   );
@@ -124,6 +99,8 @@ export function WorkbenchHomeView({
     error: null,
   });
 
+  const forest = useForest();
+  const [activity, setActivity] = useState<ReadonlyMap<string, readonly RunSummary[]>>(new Map());
   const agentEnabled = useAgentEnabled();
   useEffect(() => {
     if (!agentEnabled) return;
@@ -147,10 +124,12 @@ export function WorkbenchHomeView({
 
     async function reconcileRecentProjects() {
       const saved = listRecents();
+      const read = new Map<string, readonly RunSummary[]>();
       await Promise.all(
         saved.map(async (recent) => {
           try {
-            await fetchRuns(recent.root);
+            const { runs } = await fetchRuns(recent.root);
+            if (Array.isArray(runs)) read.set(recent.root, runs);
           } catch (error: unknown) {
             if (error instanceof ApiError && error.code === "PROJECT_NOT_FOUND") {
               removeRecent(recent.root);
@@ -167,7 +146,9 @@ export function WorkbenchHomeView({
         }
       }
 
-      if (!cancelled) setRecents(listRecents());
+      if (cancelled) return;
+      setRecents(listRecents());
+      setActivity(read);
     }
 
     void reconcileRecentProjects();
@@ -212,123 +193,59 @@ export function WorkbenchHomeView({
     ? recents.find((recent) => recent.root === projectRoot)
     : undefined;
 
+  const others = recents.filter((recent) => recent.root !== projectRoot);
+
   return (
-    <section
-      data-testid="workbench-home"
-      aria-labelledby="workbench-home-title"
-      style={{
-        flex: 1,
-        minHeight: 0,
-        overflow: "auto",
-        padding: "32px clamp(20px, 5vw, 72px) 56px",
-        boxSizing: "border-box",
-        color: "var(--label)",
-      }}
-    >
-      <div style={{ maxWidth: 1080, margin: "0 auto" }}>
-        <header style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
+    <section data-testid="workbench-home" className="home" aria-labelledby="workbench-home-title">
+      <div className="home__column">
+        <header className="home__head" data-testid={currentProject ? "workbench-home-current-project" : undefined} title={projectRoot || undefined}>
           <div>
-            <p style={{ margin: "0 0 8px", color: "var(--label-secondary)", fontSize: 12, letterSpacing: "0.08em", textTransform: "uppercase" }}>
-              Workbench
-            </p>
-            <h1 id="workbench-home-title" style={{ margin: 0, fontSize: 30, letterSpacing: "-0.02em" }}>
-              Project home
-            </h1>
-            <p style={{ margin: "10px 0 0", color: "var(--label-secondary)" }}>
-              Continue an analysis, switch projects, or start a new one.
-            </p>
+            <h1 id="workbench-home-title">{currentProject ? projectName(projectRoot) : "Project home"}</h1>
+            {currentProject && <span className="home-project__folder">{projectFolder(projectRoot)}</span>}
           </div>
-          <div style={{ marginLeft: "auto", display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {onCreateProject && (
-              <button
-                type="button"
-                data-testid="workbench-home-new-project"
-                onClick={createProject}
-                style={{ padding: "9px 14px", borderRadius: 8, border: "1px solid var(--tint-fill)", background: "var(--tint-fill)", color: "var(--on-tint)", cursor: "pointer" }}
-              >
-                New project
-              </button>
-            )}
-          </div>
+          <button type="button" className="ws-button" data-testid="workbench-home-new-project" onClick={createProject}>
+            New project
+          </button>
+          {currentProject && (
+            <button type="button" data-testid="workbench-home-continue" className="ws-button ws-button--primary" onClick={() => openProject(projectRoot)}>
+              Open analysis
+            </button>
+          )}
         </header>
 
-        {currentProject && (
-          <article
-            data-testid="workbench-home-current-project"
-            style={{ marginTop: 28, padding: 20, borderRadius: 14, border: "1px solid var(--tint)", background: "var(--tint-bg)" }}
-          >
-            <span style={{ color: "var(--label-secondary)", fontSize: 12 }}>Current project</span>
-            <h2 style={{ margin: "7px 0 4px", fontSize: 20 }}>{projectName(projectRoot)}</h2>
-            <span className="mono" style={{ color: "var(--label-secondary)", fontSize: 12 }}>{projectRoot}</span>
-            <button
-              type="button"
-              data-testid="workbench-home-continue"
-              data-variant="primary"
-              onClick={() => openProject(projectRoot)}
-              style={{ display: "block", marginTop: 16 }}
-            >
-              Back to the analysis
-            </button>
-          </article>
-        )}
+        {projectRoot && forest?.forest && <ProjectOverview projectRoot={projectRoot} forest={forest.forest} />}
 
-        <section aria-labelledby="recent-projects-title" style={{ marginTop: 32 }}>
-          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12 }}>
-            <h2 id="recent-projects-title" style={{ margin: 0, fontSize: 17 }}>Recent projects</h2>
-            <span style={{ color: "var(--label-tertiary)", fontSize: 12 }}>{recents.length} saved</span>
-          </div>
-          {recents.length === 0 ? (
-            <p data-testid="workbench-home-empty-recent" style={{ color: "var(--label-secondary)" }}>
-              No recent projects yet. Create a project to begin.
-            </p>
-          ) : (
-            <ul data-testid="workbench-home-recents" style={{ listStyle: "none", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12, padding: 0, margin: "14px 0 0" }}>
-              {recents.map((recent) => (
-                <RecentProjectCard
-                  key={recent.root}
-                  recent={recent}
-                  current={recent.root === projectRoot}
-                  onOpen={openProject}
-                  probing={probingRoot === recent.root}
-                />
-              ))}
-            </ul>
-          )}
-          {projectError && (
-            <p role="alert" style={{ color: "var(--status-fails-fg)" }}>
-              {projectError}
-            </p>
-          )}
-        </section>
-
-        {agentEnabled && <section
-          data-testid="workbench-home-llm-card"
-          aria-labelledby="llm-status-title"
-          style={{ marginTop: 32, padding: 20, borderRadius: 14, border: "1px solid var(--separator)", background: "var(--bg-card-2)" }}
-        >
-          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16 }}>
-            <div>
-              <h2 id="llm-status-title" style={{ margin: 0, fontSize: 17 }}>LLM connection</h2>
-              <p style={{ margin: "7px 0 0", color: "var(--label-secondary)", fontSize: 13 }}>The model provider the Agent uses.</p>
-            </div>
-            {onOpenSettings && (
-              <button type="button" onClick={onOpenSettings} style={{ padding: "6px 10px", borderRadius: 7, border: "1px solid var(--separator)", background: "transparent", color: "var(--label)", cursor: "pointer" }}>
-                Configure
-              </button>
+        {(others.length > 0 || !currentProject) && (
+          <section aria-labelledby="recent-projects-title" className="home__section">
+            <h2 id="recent-projects-title">{currentProject ? "Other projects" : "Recent projects"}</h2>
+            {others.length === 0 ? (
+              <p data-testid="workbench-home-empty-recent" className="home__note">No recent projects</p>
+            ) : (
+              <ul data-testid="workbench-home-recents" className="home-projects">
+                {others.map((recent) => (
+                  <RecentProjectCard key={recent.root} recent={recent} activity={activityText(activity.get(recent.root))} onOpen={openProject} probing={probingRoot === recent.root} />
+                ))}
+              </ul>
             )}
-          </div>
-          {llm.status === "loading" && <p data-testid="workbench-home-llm-loading" aria-live="polite" style={{ color: "var(--label-secondary)" }}>Loading connection status…</p>}
-          {llm.status === "error" && <p data-testid="workbench-home-llm-error" role="alert" style={{ color: "var(--status-fails-fg)" }}>{llm.error}</p>}
-          {llm.status === "ready" && (
-            <dl data-testid="workbench-home-llm-ready" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 14, margin: "18px 0 0" }}>
-              <div><dt style={{ color: "var(--label-secondary)", fontSize: 12 }}>Provider</dt><dd style={{ margin: "4px 0 0" }}>{llm.config.provider_name ?? "Not configured"}</dd></div>
-              <div><dt style={{ color: "var(--label-secondary)", fontSize: 12 }}>Model</dt><dd className="mono" style={{ margin: "4px 0 0", fontSize: 12 }}>{llm.config.model ?? "—"}</dd></div>
-              <div><dt style={{ color: "var(--label-secondary)", fontSize: 12 }}>Context</dt><dd style={{ margin: "4px 0 0" }}>{formatContextWindow(llm.config.context_window_tokens)}</dd></div>
-              <div><dt style={{ color: "var(--label-secondary)", fontSize: 12 }}>1M context</dt><dd style={{ margin: "4px 0 0" }}>{llm.config.supports_1m ? "Supported" : "Not enabled"}</dd></div>
-              <div><dt style={{ color: "var(--label-secondary)", fontSize: 12 }}>API key</dt><dd style={{ margin: "4px 0 0" }}>{llm.config.key_present ? "Configured" : "Missing"}</dd></div>
-            </dl>
-          )}
-        </section>}
+          </section>
+        )}
+        {projectError && <p role="alert" className="home__error">{projectError}</p>}
+
+        {agentEnabled && (
+          <section data-testid="workbench-home-llm-card" aria-labelledby="llm-status-title" className="home-model">
+            <h2 id="llm-status-title">Agent model</h2>
+            {llm.status === "loading" && <span data-testid="workbench-home-llm-loading" aria-live="polite">Checking…</span>}
+            {llm.status === "error" && <span data-testid="workbench-home-llm-error" role="alert" className="home__error">{llm.error}</span>}
+            {llm.status === "ready" && (
+              <span data-testid="workbench-home-llm-ready" data-ready={llm.config.configured && llm.config.key_present}>
+                {connectionText(llm.config)}
+              </span>
+            )}
+            {onOpenSettings && (
+              <button type="button" className="ws-button" onClick={() => onOpenSettings("providers")}>Configure</button>
+            )}
+          </section>
+        )}
 
         <CreateProjectModal
           open={createModalOpen}

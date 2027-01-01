@@ -1,0 +1,30 @@
+read <- function(name) read.csv(paste0(name, ".csv"), colClasses="character", na.strings="")
+out <- file("r.txt", "w")
+emit <- function(label, cells) {
+  writeLines(paste(c(label, ifelse(is.na(cells), ".", cells)), collapse=" "), out)
+}
+left <- read("left")
+right <- read("right")
+joined <- merge(left, right, by="k", all.x=TRUE)
+stacked <- rbind(transform(left, a=NA_character_, b=NA_character_), right)
+for (v in c("a", "b")) {
+  emit(paste0("join_", v), joined[[v]])
+  emit(paste0("append_", v), stacked[[v]])
+}
+keys <- merge(read("keys"), read("matches"), by="k")
+emit("inner_k", keys$k)
+emit("inner_b", keys$b)
+long <- read("long")
+pivot <- reshape(long, idvar="k", timevar="period", direction="wide")
+emit("pivot_y", pivot$a.y)
+pair <- read("pair")
+unpivot <- reshape(pair, varying=list(c("a","b")), v.names="n", direction="long", idvar="k")
+emit("melt_n", unpivot$n)
+v <- read("series")$number
+emit("lag", c(NA, head(v, -1)))
+high <- as.numeric(substr(v, 1, nchar(v)-6))
+low <- as.numeric(substring(v, nchar(v)-5))
+delta <- diff(high)*1000000 + diff(low)
+emit("delta", c(NA, NA, head(delta, -1)))
+writeLines("complete", out)
+close(out)

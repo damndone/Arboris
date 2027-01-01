@@ -1,9 +1,11 @@
+"""The error every layer raises. Only registering its HTTP response needs the web framework."""
+
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+if TYPE_CHECKING:
+    from fastapi import FastAPI, Request
 
 ERROR_PROJECT_NOT_FOUND = "PROJECT_NOT_FOUND"
 ERROR_RUN_NOT_FOUND = "RUN_NOT_FOUND"
@@ -30,6 +32,8 @@ class WorkbenchAPIError(Exception):
 
 
 def register_error_handlers(app: FastAPI) -> None:
+    from fastapi.responses import JSONResponse
+
     from .egress import EgressPolicyError
 
     @app.exception_handler(EgressPolicyError)

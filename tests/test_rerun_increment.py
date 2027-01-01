@@ -6,6 +6,7 @@ model branch reuses the parent's shared upstream stage-output (same node_hash) a
 model is a SIBLING of the old one off that shared prefix — never chained after it (spec §3.4).
 """
 import json
+import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -41,7 +42,12 @@ def test_rerun_records_from_node_and_reuses_upstream(monkeypatch, tmp_path: Path
     # (2) Upstream cleaning stage reuses identity: same node_hash as the parent, status
     #     recomputed_same_hash (not a fresh miss_executed); estimation is the new compute.
     def _trace(run_id: str) -> dict[str, dict]:
-        tr = json.loads((project.root / "runs" / run_id / "incremental_trace.json").read_text())
+        """The run reports completed inside its last stage; the trace is written just after that."""
+        path = project.root / "runs" / run_id / "incremental_trace.json"
+        deadline = time.monotonic() + 10
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        tr = json.loads(path.read_text())
         return {t["stage"]: t for t in tr}
 
     parent_trace, child_trace = _trace(parent), _trace(child)

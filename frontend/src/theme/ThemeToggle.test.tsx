@@ -76,6 +76,18 @@ describe("ThemeToggle", () => {
     );
   });
 
+  it("the thumb follows the choice", () => {
+    render(
+      <ThemeProvider initial="dark">
+        <ThemeToggle />
+      </ThemeProvider>,
+    );
+    const group = screen.getByRole("radiogroup", { name: "Theme" });
+    expect(group).toHaveAttribute("data-choice", "dark");
+    fireEvent.click(screen.getByLabelText("Light theme"));
+    expect(group).toHaveAttribute("data-choice", "light");
+  });
+
   it("click updates theme, localStorage, and data-theme on <html>", () => {
     render(
       <ThemeProvider initial="dark">

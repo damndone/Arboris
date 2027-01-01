@@ -10,6 +10,7 @@ from workbench.analysis_loop.fingerprints import inference_config_fingerprint
 from workbench.analysis_loop.contracts import SourceRunContract
 from workbench.analysis_loop.preflight import preflight_cluster_variable
 from workbench.econometrics.runner import run_ols
+from workbench.contracts.model.result_versions import applying_fit_policy
 from workbench.lineage.run_inputs import read_run_inputs, write_run_inputs
 from workbench.orchestrator import run_workflow
 from workbench.projects import create_project
@@ -137,10 +138,11 @@ def test_unadjusted_contract_records_statsmodels_t_inference_semantics():
     assert evidence["effective_df"] == pytest.approx(fitted.df_resid)
 
     confidence_intervals = fitted.conf_int()
+    with applying_fit_policy({"fit_policy_version":5}):
+        old, _ = _run(_frame(),robust=False,covariance="unadjusted",covariance_explicit=True)
     for position, (term, coefficient) in enumerate(result["coefficients"].items()):
-        assert coefficient["p_value"] == pytest.approx(
-            round(float(fitted.pvalues.iloc[position]), 6)
-        )
+        assert coefficient["p_value"] == float(fitted.pvalues.iloc[position])
+        assert old["coefficients"][term]["p_value"] == round(float(fitted.pvalues.iloc[position]), 6)
         assert coefficient["ci_lower"] == pytest.approx(
             float(confidence_intervals.iloc[position, 0])
         )
@@ -262,10 +264,11 @@ def test_clustered_contract_uses_statsmodels_inference_df_for_pvalues_and_ci():
     )
 
     confidence_intervals = fitted.conf_int()
+    with applying_fit_policy({"fit_policy_version":5}):
+        old, _ = _run(_frame(),robust=False,covariance="clustered",covariance_explicit=True,cluster_col="firm")
     for position, (term, coefficient) in enumerate(result["coefficients"].items()):
-        assert coefficient["p_value"] == pytest.approx(
-            round(float(fitted.pvalues[position]), 6)
-        )
+        assert coefficient["p_value"] == float(fitted.pvalues[position])
+        assert old["coefficients"][term]["p_value"] == round(float(fitted.pvalues[position]), 6)
         assert coefficient["ci_lower"] == pytest.approx(
             float(confidence_intervals[position][0])
         )
@@ -781,7 +784,10 @@ def test_category_levels_other_terms_determine_are_named_not_identified():
         "coarse": [f"c{index % 3}" for index in range(rows)],
         "fine": [f"f{index % 6}" for index in range(rows)],
     })
-    result, _ = run_ols(frame, "y", ["x", "coarse", "fine"], False, "m", categorical_x={"coarse", "fine"})
+    from workbench.contracts.model.result_versions import applying_fit_policy
+
+    with applying_fit_policy({"fit_policy_version": 4}):
+        result, _ = run_ols(frame, "y", ["x", "coarse", "fine"], False, "m", categorical_x={"coarse", "fine"})
     assert "omitted_terms" not in result
     flagged = set(result["not_identified_terms"])
     assert "x" not in flagged and "Intercept" not in flagged

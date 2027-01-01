@@ -77,6 +77,17 @@ def _fit_arrays(outcome, design, *, scores=None, bread=None):
         raise ValueError("Poisson design is rank deficient")
     if status == 4:
         raise ValueError("positive-count design cannot certify a finite maximum")
+    if status == 5:
+        raise ArithmeticError(
+            "Poisson scoring failed to reach a finite converged estimate: no step improved the likelihood in "
+            "double precision, or 100 steps were not enough. Nearly collinear predictors, a predictor far from "
+            "zero relative to its spread, or fitted means spanning many orders of magnitude can cause this. Check "
+            "for overlapping predictors, subtract the predictor's mean and check the rows with the largest counts")
+    if status == 6:
+        raise ArithmeticError(
+            "Poisson scoring failed to reach a finite converged estimate because a fitted mean left the range of "
+            "double precision. A very large count at one end of a predictor can cause this. Check the rows with "
+            "the largest counts")
     if status:
         raise ArithmeticError("Poisson scoring failed to reach a finite converged estimate")
     return coefficients, iterations.value

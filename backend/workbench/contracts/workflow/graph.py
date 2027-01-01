@@ -185,6 +185,12 @@ def same_step_spec(declared, executed):
     return same_request(with_field_defaults(contract, declared["spec"]), with_field_defaults(contract, executed["spec"]))
 
 
+def declared_outcomes(spec):
+    """The outcome columns a step names, wherever its operation declares them."""
+    holders = (spec, spec.get("column_bindings"), *(spec.get("branches") or ()))
+    return {str(holder["outcome"]) for holder in holders if isinstance(holder, Mapping) and holder.get("outcome")}
+
+
 def validate_declared_spec(step_id, operation_id, spec, *, index=None):
     """Check a typed declaration or a workflow entry with its original field location."""
     declares_source = "source" in spec

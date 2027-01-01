@@ -19,7 +19,13 @@ def panel_evidence(fitted, primary, frame, *, y, x, entity, time, cluster=None):
     if len(positions) != len(native.not_null):
         return {'status': 'unavailable', 'reason': 'retained_row_mapping_unverified'}, [], {}
     positions = positions[native.not_null]
-    actual_y = pd.to_numeric(frame[y].iloc[positions], errors='coerce').to_numpy()
+    actual_y = pd.to_numeric(frame[y].iloc[positions], errors='coerce')
+    origins = getattr(fitted, "linear_origins", {})
+    if y in origins:
+        from ..econometrics.fit_support import relative_frame
+
+        actual_y = relative_frame(actual_y.to_frame(), {y: origins[y]})[y]
+    actual_y = actual_y.to_numpy()
     if not np.array_equal(actual_y, native.dependent.values2d[:, 0]):
         return {'status': 'unavailable', 'reason': 'retained_row_mapping_unverified'}, [], {}
     residual = fitted.resids.to_numpy(dtype=float)
@@ -63,4 +69,6 @@ def panel_evidence(fitted, primary, frame, *, y, x, entity, time, cluster=None):
             'y': array_fingerprint(native.dependent.values2d), 'x': array_fingerprint(native.exog.values2d),
             'entity_partition': array_fingerprint(native.dependent.entity_ids),
             'time_partition': array_fingerprint(native.dependent.time_ids)})}
+    if origins:
+        definition["linear_origins"] = primary["linear_origins"]
     return result, positions, definition

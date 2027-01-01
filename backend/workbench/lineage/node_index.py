@@ -54,6 +54,30 @@ def indexed_node_hash(index: dict, node_id: str) -> str | None:
     return digest if isinstance(digest, str) and digest else None
 
 
+def named_nodes(index: dict, name: str) -> list[str]:
+    """The nodes of this run that ``name`` identifies: a node id, a lineage key ``<node hash>::<node id>`` or a
+    node hash. Decided by the hashes the run recorded, never by what the name looks like."""
+    if name in index:
+        return [name]
+    digest, separator, node_id = name.partition("::")
+    if separator:
+        return [node_id] if indexed_node_hash(index, node_id) == digest else []
+    return [node for node in index if indexed_node_hash(index, node) == digest]
+
+
+def runs_recording(runs_root: Path, node_hash: str) -> dict[str, list[str]]:
+    """The runs whose index holds ``node_hash``, with the nodes that have it. Unreadable indexes name nothing."""
+    found = {}
+    for run_root in sorted(runs_root.iterdir()) if runs_root.is_dir() else ():
+        try:
+            index = read_node_index(run_root)
+        except (OSError, ValueError):
+            continue
+        if nodes := [node for node in index if indexed_node_hash(index, node) == node_hash]:
+            found[run_root.name] = nodes
+    return found
+
+
 class CasRef(TypedDict):
     """Where a node's content lives: its hash and the run-relative artifact."""
 

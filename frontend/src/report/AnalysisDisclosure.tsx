@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { apiUrl, readResponse, jsonInit } from "../api";
 import type { Schema } from "../apiTypes";
+import { InfoHint } from "../theme/InfoHint";
 
 export type DisclosureLine = {
   at: string;
@@ -102,97 +103,106 @@ export function AnalysisDisclosure({ projectRoot, runId }: { projectRoot?: strin
 
   const { counts, settings } = value;
   const by = value.inferential_tests_by;
+  const specifications = value.research_specifications;
+  const totals: [string, number][] = [
+    [`model${counts.models === 1 ? "" : "s"}`, counts.models],
+    ["descriptive", counts.descriptive_analyses],
+    [`data change${counts.data_changes === 1 ? "" : "s"}`, counts.data_changes],
+    [`metadata change${counts.metadata_changes === 1 ? "" : "s"}`, counts.metadata_changes],
+    [`run${counts.run_deletions === 1 ? "" : "s"} deleted`, counts.run_deletions],
+  ];
   return (
     <section data-testid="analysis-disclosure" className="report-scope-summary">
-      <div className="report-scope-summary__heading">
-        <div>
-          <strong>Analysis path</strong>
-          <span>Everything done to this report&apos;s data, from the analysis ledger</span>
-        </div>
-        <span className="report-scope-summary__hint">
-          Written by Workbench, not by the AI. Counts every test, whether or not the report shows it.
+      <strong>
+        Analysis path
+        <InfoHint label="About the analysis path">
+          Everything done to this report’s data, written by Workbench from the analysis ledger and never by the AI. Every test is counted, whether or not the report shows it.
+        </InfoHint>
+      </strong>
+      <div data-testid="analysis-disclosure-counts" className="report-path__counts">
+        <span title={`Agent without confirmation ${by.agent_without_confirmation ?? 0} · Agent confirmed by you ${by.agent_confirmed_by_user ?? 0} · you ${by.user ?? 0}`}>
+          <b>{counts.inferential_tests}</b> inferential test{counts.inferential_tests === 1 ? "" : "s"}
         </span>
+        {totals.filter(([, total]) => total > 0).map(([name, total]) => <span key={name}><b>{total}</b> {name}</span>)}
       </div>
-      <div className="report-scope-summary__facts">
-        <div data-testid="analysis-disclosure-counts">
-          {counts.inferential_tests} inferential test{counts.inferential_tests === 1 ? "" : "s"}
-          {counts.inferential_tests > 0 && (
-            <> (Agent without confirmation {by.agent_without_confirmation ?? 0} · Agent confirmed by you{" "}
-              {by.agent_confirmed_by_user ?? 0} · you {by.user ?? 0})</>
-          )}
-          {" "}· {counts.models} model{counts.models === 1 ? "" : "s"} · {counts.descriptive_analyses} descriptive ·{" "}
-          {counts.data_changes} data change{counts.data_changes === 1 ? "" : "s"} · {counts.metadata_changes} metadata
-          change{counts.metadata_changes === 1 ? "" : "s"} · {counts.run_deletions} run
-          {counts.run_deletions === 1 ? "" : "s"} deleted
+      {counts.inferential_tests > 0 && (
+        <div>
+          Agent without confirmation {by.agent_without_confirmation ?? 0} · confirmed by you {by.agent_confirmed_by_user ?? 0} · you {by.user ?? 0}
         </div>
-        {value.changes.length > 0 && (
-          <ul style={{ margin: "4px 0", paddingLeft: 18 }}>
+      )}
+      {value.changes.length > 0 && (
+        <details className="report-path__part">
+          <summary>Changes to the data ({value.changes.length})</summary>
+          <ul>
             {value.changes.map((item) => (
               <li key={`${item.at}-${item.what}`}>
-                {when(item.at)} · {item.who} · <code>{item.what}</code>
-                {item.summary && <> · {item.summary}</>}
+                <span>{item.what}</span>
+                <small>{when(item.at)} · {item.who}{item.summary && <> · {item.summary}</>}</small>
               </li>
             ))}
           </ul>
-        )}
-        {value.research_specifications && <div>
-          <p>Labels reflect Workbench&apos;s observed order on the same original data. They do not establish external preregistration or scientific validity.</p>
-          {(["pre_specified", "exploratory"] as const).map(key => <section key={key}>
-            <h4>{key === "pre_specified" ? "Pre-specified analyses" : "Exploratory analyses"}</h4>
-            {value.research_specifications![key].length ? <ul>
-              {value.research_specifications![key].map((row,index) => <li key={`${row.record_id}:${row.step_id}:${index}`}>
-                <code>{row.step_id} / {row.operation_id}</code> · {row.status} · {row.verification}: {row.reason}
-                <br /><small>Source: {row.run_id ?? "Unverified"} · Execution: {row.record_id ?? "Unverified"}
-                  {row.specification_event_id && <> · Evidence: {row.specification_event_id}</>}</small>
-              </li>)}
-            </ul> : <p>No analyses with this classification are recorded.</p>}
-          </section>)}
-        </div>}
-        <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-          <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            <input
-              type="checkbox"
-              style={{ width: "auto", margin: 0 }}
-              checked={settings.include_in_exports}
-              disabled={saving}
-              onChange={(event) => void update({ ...settings, include_in_exports: event.target.checked })}
-            />
-            Include in exported reports
-          </label>
-          <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            Detail
-            <select
-              aria-label="Disclosure detail"
-              value={settings.detail}
-              disabled={saving}
-              onChange={(event) => void update({ ...settings, detail: event.target.value as "summary" | "full" })}
-            >
-              <option value="summary">Summary and data changes</option>
-              <option value="full">Full analysis log</option>
-            </select>
-          </label>
-          {!settings.include_in_exports && (
-            <strong className="report-scope-summary__warning">
-              Exports omit this section; the change is recorded in the log.
-            </strong>
-          )}
-        </div>
-        {value.entries.length > 0 && (
-          <details>
-            <summary>Full analysis log ({value.entries.length + value.entries_omitted} entries)</summary>
-            <table data-testid="analysis-disclosure-log" style={{ borderCollapse: "collapse", fontSize: 12 }}>
-              <tbody>
-                {value.entries.map((item) => (
-                  <tr key={`${item.at}-${item.what}`} style={{ borderTop: "1px solid var(--separator)" }}>
-                    <td style={{ padding: "1px 6px", whiteSpace: "nowrap" }}>{when(item.at)}</td>
-                    <td style={{ padding: "1px 6px" }}>{item.who}</td>
-                    <td style={{ padding: "1px 6px" }}><code>{item.what}</code></td>
-                    <td style={{ padding: "1px 6px" }}>{item.status}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </details>
+        </details>
+      )}
+      {specifications && (["pre_specified", "exploratory"] as const).map((key) => (
+        <details key={key} className="report-path__part">
+          <summary>
+            <h4>{key === "pre_specified" ? "Pre-specified analyses" : "Exploratory analyses"}</h4> ({specifications[key].length})
+            {key === "exploratory" && (
+              <InfoHint label="About these labels">
+                The labels follow the order Workbench observed on the same original data. They do not establish external preregistration or scientific validity.
+              </InfoHint>
+            )}
+          </summary>
+          <ul>
+            {specifications[key].map((row, index) => (
+              <li key={`${row.record_id}:${row.step_id}:${index}`}>
+                <span>{row.step_id}</span>
+                <small>{row.operation_id} · {row.status} · {row.verification}: {row.reason}</small>
+                <details>
+                  <summary>Record</summary>
+                  <small>Source {row.run_id ?? "Unverified"}</small>
+                  <small>Execution {row.record_id ?? "Unverified"}</small>
+                  {row.specification_event_id && <small>Evidence {row.specification_event_id}</small>}
+                </details>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ))}
+      {value.entries.length > 0 && (
+        <details className="report-path__part">
+          <summary>Full analysis log ({value.entries.length + value.entries_omitted} entries)</summary>
+          <ul data-testid="analysis-disclosure-log">
+            {value.entries.map((item) => (
+              <li key={`${item.at}-${item.what}`}>
+                <span>{item.what}</span>
+                <small>{when(item.at)} · {item.who} · {item.status}</small>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <div className="report-path__settings">
+        <label>
+          <input
+            type="checkbox"
+            checked={settings.include_in_exports}
+            disabled={saving}
+            onChange={(event) => void update({ ...settings, include_in_exports: event.target.checked })}
+          />
+          Include in exported reports
+        </label>
+        <select
+          aria-label="Disclosure detail"
+          value={settings.detail}
+          disabled={saving}
+          onChange={(event) => void update({ ...settings, detail: event.target.value as "summary" | "full" })}
+        >
+          <option value="summary">Summary and data changes</option>
+          <option value="full">Full analysis log</option>
+        </select>
+        {!settings.include_in_exports && (
+          <strong className="report-scope-summary__warning">Exports omit this section; the change is recorded in the log.</strong>
         )}
       </div>
     </section>

@@ -135,7 +135,8 @@ class PlanControl:
             contract_changed = "completion" in changes and changes["completion"] != previous.completion
             if contract_changed:
                 from .completion import source_receipt
-                contract = changes["completion"]
+                from .plan_updates import _as_run
+                contract = _as_run(changes["completion"], previous=previous.completion)
                 if source_receipt(self.root, contract["source"]) != contract["source"]:
                     raise plans.PlanError("completion source is unavailable or changed")
                 basis = replace(previous, completion=contract, completion_evidence=None)

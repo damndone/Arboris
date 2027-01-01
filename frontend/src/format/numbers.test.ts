@@ -55,3 +55,7 @@ describe("formatInterval", () => {
     expect(formatInterval(0.1, undefined)).toBe("—");
   });
 });
+
+it("rejects reversed intervals instead of swapping the limits", () => {
+  expect(formatInterval(2, 1)).toBe("—");
+});

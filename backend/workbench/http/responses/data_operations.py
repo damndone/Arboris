@@ -29,8 +29,10 @@ from ...data_operations import (
 )
 from ...predictive_research.contracts import FeatureRecipeV1
 from .common import view_of
+from .operations import OperationCalculation
 
-OperationRecordView = view_of(OperationRecord, "OperationRecordView", record_type=Literal["state"])
+OperationRecordView = view_of(OperationRecord, "OperationRecordView", record_type=Literal["state"],
+                              calculation=NotRequired[OperationCalculation])
 ProposalRevisionView = view_of(ProposalRevision, "ProposalRevisionView", record_type=Literal["revision"])
 RiskAuthorizationView = view_of(
     RiskAuthorization,

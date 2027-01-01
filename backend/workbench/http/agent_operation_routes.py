@@ -20,6 +20,7 @@ from ..agent.orchestrator import WorkbenchOrchestrator
 from ..agent.proposals import ProposalConfirmationError, ProposalStaleError, ProposalStore
 from ..api_errors import WorkbenchAPIError
 from ..data_operations.casts import cast_confirmation
+from ..services.calculation_outcome import overall, public_calculation, record_calculations
 from .responses.agent import AgentOperationProjection, OperationReconciled, ProposalConfirmed, ProposalDeclined, ProposalStatus
 from .agent_route_context import (_authoritative_active_head, _ensure_main_session, _get_session, _project_root)
 from .agent_route_permissions import _grant_for_session, _session_grant_class
@@ -30,6 +31,13 @@ from fastapi import APIRouter, Request
 from .typed_routes import TypedAPIRoute
 
 router = APIRouter(route_class=TypedAPIRoute)
+
+
+def _record_view(record) -> dict[str, Any]:
+    """The operation record beside what each of its steps computed."""
+    steps = {key: public_calculation(item) for key, item in record_calculations(record).items()}
+    return {**record.to_dict(), **({"calculation": {"state": overall(steps.values()), "steps": steps}} if steps else {})}
+
 
 @router.get("/agent/sessions/{session_id}/operations/{record_id}")
 def get_agent_operation_projection(
@@ -59,7 +67,7 @@ def get_agent_operation_projection(
             details={"record_id": record_id, "session_id": session_id},
         )
     projection = AgentNavigationProjector(root).operation(record_id)
-    return {"operation": record.to_dict(), "projection": projection.to_dict()}
+    return {"operation": _record_view(record), "projection": projection.to_dict()}
 
 
 @router.post("/agent/sessions/{session_id}/operations/{record_id}/revoke-approval")
@@ -390,7 +398,7 @@ async def confirm_agent_proposal(
     _tell_agent_the_outcome(root, session_id, record)
     return {
         "proposal": _public_proposal(store, proposal_id),
-        "operation": record.to_dict(),
+        "operation": _record_view(record),
         "status": record.status,
     }
 
@@ -503,5 +511,5 @@ async def reconcile_agent_operation(
             allow_recovery=True,
             project_root=root, notebook_service=notebook_service_from_state(root, request.app.state)
         )
-    return {"operation": record.to_dict(), "status": record.status}
+    return {"operation": _record_view(record), "status": record.status}
 

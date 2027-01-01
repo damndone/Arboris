@@ -32,6 +32,11 @@ class RoutingStage:
         time_col = cleaned_column(ctx.artifacts, ctx.artifacts.get("_time_col") or "")
         declared_entity = entity_col if entity_col and entity_col in cleaned.columns else None
         declared_time = time_col if time_col and time_col in cleaned.columns else None
+        if ctx.artifacts.get("_submitted_settings"):
+            ctx.artifacts["_missing_roles"] = [
+                key for key, found in (("entity_col", declared_entity), ("time_col", declared_time))
+                if ctx.artifacts.get("_" + key) and not found
+            ]
         if declared_entity:
             id_candidates = [declared_entity]
         if declared_time:

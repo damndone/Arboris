@@ -11,13 +11,13 @@ import json
 from pathlib import Path
 from typing import Any
 import pandas as pd
+from ..column_types import applying, run_version
 from ..data_v2 import missing_count
 from ..data_v2.bitmaps import mask_summary
-from ..graph_model import NodeKind
 from .specs import StaleDataPreview, BlockedDataPreview, DataCastTarget, DataColumnCastEffect, DataColumnCastItemResult, DataColumnCastPreview, DataColumnCastSpecV1, DataColumnCastValidationError, DataColumnsCastEffect, DataColumnsCastPreview, DataColumnsCastSpecV1
-from .frames import _convert_strict, _read_frame, _schema_fingerprint, _schema_sidecar_path, write_derived_artifact
+from .frames import date_storage, _convert_strict, _read_frame, _schema_fingerprint, _schema_sidecar_path, write_derived_artifact
 from .source_cache import load_verified_frame, source_generation
-from .graph import _commit_batch_graph_child, _commit_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, locate_source, preview_fingerprint, read_operation_source
+from .graph import downstream_models, _commit_batch_graph_child, _commit_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, locate_source, preview_fingerprint, read_operation_source
 
 
 def _preview_cast_item(
@@ -68,10 +68,6 @@ async def cast_confirmation(*, reuse=False):
         _confirmation.reset(token)
 
 
-def _downstream(graph):
-    return tuple(key for key, node in graph.nodes.items() if node.kind == NodeKind.MODEL)
-
-
 def _conversion(root, spec, *, publish):
     slot = _confirmation.get()
     if slot is None or slot.owner is None:
@@ -80,7 +76,7 @@ def _conversion(root, spec, *, publish):
         preview, _, source = slot.prepared
         if preview.spec == spec and source.address[0] == root:
             _, graph, _, _ = source.current()
-            if preview.downstream_invalidation != _downstream(graph):
+            if preview.downstream_invalidation != downstream_models(graph, spec.source_node_id):
                 raise DataColumnCastValidationError("downstream models changed during confirmation")
             prepared = slot.prepared
             if publish:
@@ -122,18 +118,21 @@ def _prepare_cast(
     output = frame.copy(deep=False) if materialize else None
     results = []
     for item in casts:
-        result = _preview_cast_item(frame[item.column], item.target_dtype, output)
+        with applying(run_version(Path(project_root) / "runs" / spec.source_run_id)):
+            result = _preview_cast_item(frame[item.column], item.target_dtype, output)
         results.append(result)
         if result.failure_count:
             output = None
     schema_before = _schema_fingerprint(frame)
-    schema_after = _schema_fingerprint(frame, {item.column: item.after_dtype for item in results})
+    converted = {item.column: item.after_dtype for item in results}
+    schema_after = _schema_fingerprint(frame, converted)
     source_sha = source.digest
     identity = {
         "spec": spec.to_dict(),
         "source_sha256": source_sha,
         "schema_before": schema_before,
         "schema_after": schema_after,
+        **date_storage((converted.get(c, t) for c, t in frame.dtypes.items()), getattr(spec, "output_format", "csv")),
     }
     fingerprint = preview_fingerprint(identity, source)
     common = dict(
@@ -142,7 +141,7 @@ def _prepare_cast(
         schema_fingerprint_before=schema_before,
         schema_fingerprint_after=schema_after,
         fingerprint=fingerprint,
-        downstream_invalidation=_downstream(graph),
+        downstream_invalidation=downstream_models(graph, spec.source_node_id),
         status="ready" if all(item.status == "ready" for item in results) else "blocked",
     )
     if isinstance(spec, DataColumnsCastSpecV1):
@@ -180,13 +179,25 @@ def resolve_data_column_cast_context(
 
 
 def dataset_node_artifact_id(project_root: Path | str, run_id: str, node_id: str) -> str | None:
-    """The artifact id of a dataset node's registered payload, without reading the data; None if none."""
+    """The artifact id of a dataset node's registered payload, without reading the data; None if none.
+
+    ``node_id`` may also be the node's lineage key or its hash; it resolves only when every dataset node of the run
+    it names holds one and the same artifact.
+    """
+    from ..lineage.node_index import named_nodes, read_node_index
 
     try:
-        _, _, _, artifact, _ = locate_source(project_root, run_id, node_id)
-    except (KeyError, OSError, ValueError):
-        return None
-    artifact_id = artifact.get("artifact_id")
+        named = named_nodes(read_node_index(Path(project_root) / "runs" / run_id), node_id) or [node_id]
+    except (OSError, ValueError):
+        named = [node_id]
+    found = set()
+    for name in named:
+        try:
+            _, _, _, artifact, _ = locate_source(project_root, run_id, name)
+        except (KeyError, OSError, ValueError):
+            continue
+        found.add(artifact.get("artifact_id"))
+    [artifact_id] = found if len(found) == 1 else [None]
     return artifact_id if isinstance(artifact_id, str) and artifact_id else None
 
 
@@ -253,11 +264,7 @@ def _resolve_data_column_cast_source(
             {"name": str(column), "dtype": str(frame[column].dtype)}
             for column in frame.columns
         ],
-        "downstream_invalidation": [
-            node_id
-            for node_id, candidate in graph.nodes.items()
-            if candidate.kind == NodeKind.MODEL
-        ],
+        "downstream_invalidation": list(downstream_models(graph, source_node_id)),
     }, frame
 
 

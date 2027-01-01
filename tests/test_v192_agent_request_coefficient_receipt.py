@@ -380,3 +380,12 @@ def test_local_dictionary_prompt_stays_in_project_history(panel_seed, monkeypatc
         summary_request = json.dumps(requests[1], ensure_ascii=False)
         assert assistant["content"] in summary_request and private not in summary_request
         assert "early_probability_question" not in json.dumps(requests)
+
+
+def test_first_stage_view_names_the_inference_policy_only_when_the_result_recorded_one():
+    saved = {"contract": "iv-first-stage.evidence.v1", "nobs": 1500, "covariance": "HC0", "equations": []}
+    earlier, _ = _public_operation_artifact_result("post_estimation", {"result": saved})
+    later, _ = _public_operation_artifact_result(
+        "post_estimation", {"result": {**saved, "inference_policy_version": "v3"}})
+    assert "inference_policy_version" not in earlier
+    assert later == {**earlier, "inference_policy_version": "v3"}

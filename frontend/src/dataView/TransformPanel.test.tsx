@@ -42,6 +42,27 @@ function renderPanel(onCreated = vi.fn()) {
 beforeEach(() => Object.values(ops).forEach((fn) => fn.mockReset()));
 
 describe("TransformPanel", () => {
+  it("keeps both endpoints and a fill constant exact, and names the column on underflow", async () => {
+    ops.previewDataTransform.mockResolvedValue({ preview: readyPreview });
+    renderPanel();
+    changeField("Condition 1 operator", "between");
+    changeField("Condition 1 value", "9007199254740993.0");
+    changeField("Condition 1 upper value", "9.007199254740995e15");
+    clickButton("Preview");
+    await screen.findByText(/Rows 100 → 64/);
+    expect(ops.previewDataTransform.mock.calls[0][1].parameters.filters[0].value).toEqual(["9007199254740993", "9007199254740995"]);
+    changeField("Condition 1 upper value", "1e-400");
+    clickButton("Preview");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/age.*exact/i);
+    expect(ops.previewDataTransform).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("radio", { name: "Fill missing values" }));
+    changeField("Fill strategy", "constant");
+    changeField("Fill value", "9.007199254740993E15");
+    clickButton("Preview");
+    await screen.findByText(/Rows 100 → 64/);
+    expect(ops.previewDataTransform.mock.calls[1][1].parameters.strategies[0].value).toBe("9007199254740993");
+  });
+
   it("selects rows with typed values, previews, then applies as a child dataset", async () => {
     ops.previewDataTransform.mockResolvedValue({ preview: readyPreview });
     ops.confirmDataTransform.mockResolvedValue({ effect: { child_node_id: "data-subset:abc" } });
@@ -57,6 +78,17 @@ describe("TransformPanel", () => {
     clickButton("Apply as new dataset");
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("data-subset:abc"));
     expect(ops.confirmDataTransform.mock.calls[0][1].preview_fingerprint).toBe("fp1");
+  });
+
+  it("sends every digit of a long whole number in a condition", async () => {
+    ops.previewDataTransform.mockResolvedValue({ preview: readyPreview });
+    renderPanel();
+    changeField("Condition 1 value", "9007199254740993");
+    clickButton("Preview");
+    await screen.findByText(/Rows 100 → 64/);
+    expect(ops.previewDataTransform.mock.calls[0][1].parameters.filters).toEqual([
+      { column: "age", op: "ge", value: "9007199254740993" },
+    ]);
   });
 
   it("shows group and missing counts and discards a late preview when keys change", async () => {
@@ -136,4 +168,46 @@ describe("TransformPanel", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("give a value for age");
     expect(ops.previewDataTransform).not.toHaveBeenCalled();
   });
+});
+
+it("shows the recorded recode version without rounding a long label in the request", async () => {
+  ops.previewDataTransform.mockResolvedValue({ preview: { ...readyPreview, operation_version: "v2" } });
+  renderPanel();
+  fireEvent.click(screen.getByRole("radio", { name: "Recode into new variable" }));
+  changeField("New variable", "group");
+  changeField("Recode rules", "18 = 9007199254740993\nelse = copy");
+  clickButton("Preview");
+  expect(await findByTestId("transform-preview")).toHaveTextContent("Recode v2");
+  expect(ops.previewDataTransform.mock.calls[0][1].parameters.rules[0].to).toEqual("9007199254740993");
+});
+
+it("lets a person request integer labels without turning padded codes into numbers", async () => {
+  ops.previewDataTransform.mockResolvedValue({ preview: { ...readyPreview, operation_version: "v2" } });
+  renderPanel();
+  fireEvent.click(screen.getByRole("radio", { name: "Recode into new variable" }));
+  changeField("New variable", "group");
+  expect(screen.queryByLabelText("Long labels")).toBeNull();
+  changeField("Recode rules", "18 = 9007199254740993\n19 = 007\nelse = copy");
+  clickButton("Preview");
+  await findByTestId("transform-preview");
+  changeField("Long labels", "integer");
+  expect(queryByTestId("transform-preview")).toBeNull();
+  clickButton("Preview");
+  await findByTestId("transform-preview");
+  expect(ops.previewDataTransform.mock.calls[1][1].parameters.rules).toEqual([
+    { from: 18, to: { integer: "9007199254740993" } },
+    { from: 19, to: "007" },
+    { from: "else", to: "copy" },
+  ]);
+  changeField("Recode rules", "18 = 007\nelse = copy");
+  expect(screen.queryByLabelText("Long labels")).toBeNull();
+});
+
+it("identifies the integer rule when previewing a fill", async () => {
+  ops.previewDataTransform.mockResolvedValue({ preview: { ...readyPreview, operation_version: "v2" } });
+  renderPanel();
+  fireEvent.click(screen.getByRole("radio", { name: "Fill missing values" }));
+  changeField("Variable", "wage");
+  clickButton("Preview");
+  expect(await findByTestId("transform-preview")).toHaveTextContent("Fill missing values v2");
 });

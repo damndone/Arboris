@@ -12,9 +12,10 @@ import { useLineage } from "../lineage/LineageContext";
 import { DetailSlotsContext, type DetailSlots } from "../lineage/detail/detailSlots";
 import type { HeadSetNode } from "../lineage/api/graphViewTypes";
 import { useForest } from "../workbench/ForestContext";
-import { ownerRunOf } from "../workbench/agent/focus";
+import { ownerRunOf, savedStep, stepRunLabel } from "../lineage/runRail/runFormat";
 import { ModelResultView } from "./result/ModelResultView";
-import { StageIndex } from "./result/StageIndex";
+import { RunReportView } from "./result/RunReportView";
+import { detailGroups } from "./detailGroups";
 import { modelIdOf } from "./result/resultModel";
 import { WorkbenchMain } from "../workbench/WorkbenchMain";
 import { useWorkbench } from "../workbench/WorkbenchStateProvider";
@@ -22,15 +23,19 @@ import { rootToSlug } from "../workbench/projectSlug";
 import { RunsTable } from "./RunsTable";
 import { MapTree } from "./MapTree";
 import { DeferredMap } from "./DeferredMap";
+import { modelNameOf, projectSummary } from "./runOverview";
+import { RunOutcomeNotice, outcomeTitle } from "./RunOutcomeNotice";
+import { useRunOutcomes } from "./useFailureReasons";
 import { StageHost } from "./StageHost";
 import { WorkspaceBottomPanel, type BottomTab } from "./WorkspaceBottomPanel";
 import { WorkspaceShell, type MapPresentation } from "./WorkspaceShell";
 import { OperationsPanel, type AnalysisReplay, type AnalysisTarget } from "../manual/OperationsPanel";
-import { TimelinePanel, timelineSummary, useTimeline } from "./TimelinePanel";
+import { ProjectTimeline, timelineSummary, useTimeline } from "./TimelinePanel";
 import { WorkspaceTopbar } from "./WorkspaceTopbar";
 import { openDedicated } from "./dedicatedOperations";
 import { stageIsOpen } from "./layoutModel";
 import { WorkspaceCommandsContext, type WorkspaceCommands } from "./workspaceCommands";
+import type { OpenSettings } from "../settings/settingsSection";
 
 export interface WorkbenchWorkspaceProps {
   runId: string;
@@ -42,7 +47,7 @@ export interface WorkbenchWorkspaceProps {
   stagePanelKind: PanelHostActiveKind;
   reportFocusRequest: number;
   newAnalysis?: { label: string; open: () => void };
-  onOpenSettings: () => void;
+  onOpenSettings: OpenSettings;
   /** Floating panels, dialogs and palettes that sit above any layout. */
   overlays: ReactNode;
 }
@@ -74,6 +79,7 @@ export function WorkbenchWorkspace({
   const [operationError, setOperationError] = useState<string | null>(null);
   const { model } = useLineage();
   const [analyzing, setAnalyzing] = useState(false);
+  const [initialOperation, setInitialOperation] = useState<string>();
   const [analysisSearch, setAnalysisSearch] = useState("");
   const [analysisReplay, setAnalysisReplay] = useState<AnalysisReplay>();
   const [analysisTarget, setAnalysisTarget] = useState<AnalysisTarget | null>();
@@ -88,7 +94,7 @@ export function WorkbenchWorkspace({
       let target: AnalysisTarget | null | undefined;
       if (!replay && state.selectedKey) {
         const node = forest ? selectedNode : model.nodes.find(item => item.nodeKey === state.selectedKey);
-        const owner = node && (forest ? ownerRunOf(node as HeadSetNode, forest.forest, forest.activeRunId) : runId);
+        const owner = node && (forest ? ownerRunOf((node as HeadSetNode).runs, forest.forest.heads, forest.activeRunId) : runId);
         const nodeId = node && (forest ? (node as HeadSetNode).opNodeId : node.id);
         target = node && owner && nodeId && !node.isDraft
           ? node.kind === "dataset_stage" || node.kind === "dataset"
@@ -96,9 +102,18 @@ export function WorkbenchWorkspace({
             : node.kind === "model" ? { kind: "model_node", run_id: owner, node_id: nodeId } : null
           : null;
       }
+      setInitialOperation(undefined);
       setAnalysisSearch(search);
       setAnalysisReplay(replay);
       setAnalysisTarget(target);
+      setOperationError(null);
+      setAnalyzing(true);
+    },
+    fitModel: target => {
+      setAnalysisTarget(target);
+      setInitialOperation("model.genesis");
+      setAnalysisReplay(undefined);
+      setAnalysisSearch("");
       setOperationError(null);
       setAnalyzing(true);
     },
@@ -139,25 +154,42 @@ export function WorkbenchWorkspace({
       });
     },
   }), [agentAvailable, dispatch, forest, model.nodes, newAnalysis?.open, openAgentNavigation, projectRoot, runId, selectedNode, state.selectedKey]);
-  const timelineRun = selectedNode && forest ? ownerRunOf(selectedNode, forest.forest, forest.activeRunId) : forest?.activeRunId;
+  const timelineRun = selectedNode && forest ? ownerRunOf(selectedNode.runs, forest.forest.heads, forest.activeRunId) : forest?.activeRunId;
+  const readOutcome = useRunOutcomes(projectRoot, forest ? [] : [runId]);
+  const outcome = forest ? null : readOutcome(runId);
+  const failure = outcome?.reason;
   const timeline = useTimeline(projectRoot, timelineRun ?? runId);
   const navigate = useNavigate();
   const detailSlots: DetailSlots = {
     hiddenSections: STAGE_HIDDEN_SECTIONS,
+    groups: detailGroups,
     lead: (node) => {
-      if (!modelIdOf(node)) return <StageIndex key={node.id} />;
       const owner = forest && "runs" in node
-        ? ownerRunOf(node as HeadSetNode, forest.forest, forest.activeRunId) ?? runId
+        ? ownerRunOf((node as HeadSetNode).runs, forest.forest.heads, forest.activeRunId)
         : runId;
+      if (node.kind === "report" && !node.isDraft) {
+        return <RunReportView key={`${owner ?? runId}:${node.id}`} projectRoot={projectRoot} runId={owner ?? runId} />;
+      }
+      if (!modelIdOf(node)) {
+        const source = forest && "runs" in node ? (node as HeadSetNode).opNodeId : node.id;
+        return node.kind === "dataset_stage" && !node.isDraft && source && owner ? (
+          <div className="detail-actions">
+            <button type="button" className="ws-button ws-button--primary"
+              onClick={() => commands.fitModel?.({ kind: "dataset_node", run_id: owner, node_id: source })}>
+              Run a model
+            </button>
+            <button type="button" className="ws-button" onClick={() => { forest?.setActiveRunId(owner); dispatch.setView("data"); }}>
+              View data
+            </button>
+          </div>
+        ) : null;
+      }
       return (
-        <>
-          <StageIndex key={node.id} />
-          <ModelResultView key={`${owner}:${node.id}`} projectRoot={projectRoot} runId={owner} node={node} onRefresh={() => {
-              forest?.refetch?.();
-              timeline.refresh();
-            }}
-          />
-        </>
+        <ModelResultView key={`${owner ?? runId}:${node.id}`} projectRoot={projectRoot} runId={owner ?? runId} node={node} onRefresh={() => {
+            forest?.refetch?.();
+            timeline.refresh();
+          }}
+        />
       );
     },
   };
@@ -206,14 +238,19 @@ export function WorkbenchWorkspace({
         projectRoot={projectRoot}
         runId={runId}
         initialSearch={analysisSearch}
+        initialOperation={initialOperation}
         initialTarget={analysisTarget}
         replay={analysisReplay}
         models={models}
         onClose={() => setAnalyzing(false)}
-        onRefresh={refresh}
+        onRefresh={({ steps }) => {
+          const fitted = steps.filter((step) => step.status === "completed").flatMap((step) => step.node_refs).filter((node) => node.model).pop();
+          if (fitted) forest?.setActiveRunId(fitted.run_id);
+          refresh();
+        }}
         onOpenRun={(owner, nodeId) => {
           if (nodeId.startsWith("native-result:")) {
-            const node = forest?.forest.nodes.find((item) => item.opNodeId === nodeId && item.runs.includes(owner));
+            const node = savedStep(forest?.forest, owner, nodeId);
             if (!node) {
               forest?.refetch?.();
               setOperationError("The saved result is not in the graph yet. Try Open result again or use View saved result.");
@@ -232,7 +269,17 @@ export function WorkbenchWorkspace({
       />
     </>
   );
-  const main = (
+  const notice = outcome && outcomeTitle(outcome.status) && (
+    <RunOutcomeNotice outcome={outcome} onOpenProject={() => navigate(`/p/${rootToSlug(projectRoot)}/graph`)} />
+  );
+  const main = (forest?.activeRunId || runId).startsWith("draft:") && ["data", "table", "report"].includes(state.view) ? (
+    <div className="op-editor">
+      <p>This analysis is still a draft. Save the table to review data or run a model to see results.</p>
+      {newAnalysis && <button type="button" className="ws-button ws-button--primary" onClick={newAnalysis.open}>
+        Continue setup
+      </button>}
+    </div>
+  ) : (
     <WorkbenchMain
       projectRoot={projectRoot}
       reportFocusRequest={reportFocusRequest}
@@ -247,10 +294,11 @@ export function WorkbenchWorkspace({
   const documentPanelKind = stagePanelKind === "report-review" && state.view !== "report" ? null : stagePanelKind;
   const hasOpenItem = stagePanel !== null;
   const stageOpen = stageIsOpen({ analyzing, analysisView: analysis, hasOpenItem, folded: stageFolded });
+  const loggedRun = (analysis ? timelineRun : forest?.activeRunId) ?? runId;
   const bottomTabs: BottomTab[] = [
-    { id: "timeline", label: "Timeline", render: () => <TimelinePanel value={timeline.value} error={timeline.error} onRefresh={timeline.refresh}/> },
-    { id: "runs", label: "Runs", render: () => <RunsTable projectRoot={projectRoot} /> },
-    { id: "logs", label: "Logs", render: () => <LogsPanel runId={runId} projectRoot={projectRoot} /> },
+    { id: "timeline", label: "Timeline", render: () => <ProjectTimeline projectRoot={projectRoot} runId={runId} revision={timeline.value} /> },
+    { id: "runs", label: "Runs", render: () => <RunsTable projectRoot={projectRoot} runId={runId} /> },
+    { id: "logs", label: "Logs", render: () => <LogsPanel runId={loggedRun} projectRoot={projectRoot} title={modelNameOf(forest?.forest, loggedRun)} /> },
   ];
   if (agentAvailable) bottomTabs.push({
     id: "activity", label: "Activity",
@@ -258,15 +306,16 @@ export function WorkbenchWorkspace({
   });
   const map = (presentation: MapPresentation) => (
     <>
-      <DeferredMap visible={presentation === "graph" && (model.nodes.length > 0 || model.legacy)}>
+      {presentation === "graph" && notice}
+      <DeferredMap visible={presentation === "graph" && (model.nodes.length > 0 || (model.legacy && !notice && Boolean(forest || outcome)))}>
         <GraphAutoFitContext.Provider value={true}>
           <GraphView />
         </GraphAutoFitContext.Provider>
       </DeferredMap>
       {presentation === "tree" && (
-        <MapTree foldState={foldState} nodes={model.nodes} edges={model.edges} selectedKey={state.selectedKey} onSelect={key => { if (!compare?.handleCanvasSelect(key)) dispatch.selectByCanvasClick(key); }} />
+        <MapTree runOf={node => stepRunLabel(node as HeadSetNode, forest?.forest, forest?.activeRunId)} foldState={foldState} nodes={model.nodes} edges={model.edges} selectedKey={state.selectedKey} onSelect={key => { if (!compare?.handleCanvasSelect(key)) dispatch.selectByCanvasClick(key); }} />
       )}
-      {analysis && hasOpenItem && stageFolded && (
+      {analysis && hasOpenItem && !stageOpen && (
         <button type="button" className="ws-button ws-map__reopen" onClick={() => setStageFolded(false)}>
           Show details
         </button>
@@ -289,7 +338,7 @@ export function WorkbenchWorkspace({
             </DetailSlotsContext.Provider>
           ) : (
             <div className="ws-document-inspector">
-              <div className="ws-document-inspector__main">{main}</div>
+              <div className="ws-document-inspector__main">{notice}{main}</div>
               <PanelHost
                 projectRoot={projectRoot}
                 activeKind={documentPanelKind}
@@ -307,7 +356,7 @@ export function WorkbenchWorkspace({
         agent={agentAvailable ? <OptionalAgent>
           <AgentPanel runId={runId} projectRoot={projectRoot} composer={<AgentColumnComposer />} compactHeader />
         </OptionalAgent> : null}
-        bottom={<WorkspaceBottomPanel projectRoot={projectRoot} tabs={bottomTabs} summary={timelineSummary(timeline.value)} />}
+        bottom={<WorkspaceBottomPanel projectRoot={projectRoot} tabs={bottomTabs} summary={failure ? `${outcomeTitle(outcome.status) ?? "Analysis failed"}: ${failure.short}` : projectSummary(forest?.forest) ?? timelineSummary(timeline.value)} />}
         agentHandle={agentHandle}
       />
       {overlays}

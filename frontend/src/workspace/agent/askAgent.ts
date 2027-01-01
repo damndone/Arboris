@@ -3,8 +3,9 @@
 // forward with the cursor at the end; nothing is sent until the person sends
 // it, so they can edit the question and no turn is spent by a right-click.
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { GraphViewNode } from "../../lineage/api/graphViewTypes";
+import { agentTurnActive } from "../../workbench/agent/AgentRunControls";
 import { useAgentSurfaceOptional } from "../../workbench/agent/AgentSurfaceContext";
 import { useWorkspaceCommands } from "../workspaceCommands";
 
@@ -50,15 +51,42 @@ function focusComposer(): void {
 export interface AskAgent {
   /** Put text into the composer (after anything already there) and show the Agent. */
   put(text: string): void;
+  /** Send a question now, for a button that is itself the request. What was being typed stays. */
+  send(text: string, files?: File[]): Promise<void>;
+  /** A turn is running, so nothing new can be sent yet. */
+  busy: boolean;
+  /** The model that would answer, and whether it reads images. */
+  model: string;
+  readsImages: boolean;
 }
 
 /** Null where there is no Agent column (classic shell, tests without one). */
 export function useAskAgent(): AskAgent | null {
   const agent = useAgentSurfaceOptional();
   const commands = useWorkspaceCommands();
+  const latest = useRef(agent);
+  useEffect(() => { latest.current = agent; }, [agent]);
   return useMemo(() => {
     if (!agent || !commands) return null;
+    const option = agent.modelOptions?.find((item) => item.request_model === agent.model);
     return {
+      busy: agentTurnActive(agent),
+      model: option?.display_name || agent.model,
+      readsImages: Boolean(agent.attachFile) && option?.supports_vision === true,
+      async send(text: string, files: File[] = []) {
+        commands.showAgent();
+        const attachments = [];
+        for (const file of files) {
+          if (!agent.attachFile) throw new Error("This conversation cannot take files.");
+          attachments.push(await agent.attachFile(file));
+        }
+        const current = latest.current;
+        if (!current) throw new Error("The Agent is not available.");
+        const draft = current.prompt;
+        const sent = current.sendPrompt(text, attachments);
+        if (draft) current.setPrompt(draft);
+        await sent;
+      },
       put(text: string) {
         agent.setPrompt(appendToPrompt(agent.prompt, text));
         commands.showAgent();

@@ -120,7 +120,7 @@ def test_cli_defaults_pin_back_compat(tmp_path: Path, monkeypatch):
     captured = _invoke(monkeypatch, tmp_path, [])
     assert captured["entity_col"] == ""
     assert captured["time_col"] == ""
-    assert captured["covariance"] == ""
+    assert captured["covariance"] == "hc3"
     assert not captured["iv_endog"]
     assert not captured["iv_instruments"]
     assert captured["did_mode"] == ""

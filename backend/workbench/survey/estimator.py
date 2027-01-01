@@ -24,6 +24,7 @@ import pandas as pd
 
 RefitFn = Callable[[pd.DataFrame, np.ndarray], Mapping[str, float]]
 InfluenceFn = Callable[[pd.DataFrame, np.ndarray], Mapping[str, np.ndarray]]
+SampleFitFn = Callable[[pd.DataFrame, np.ndarray, bool], tuple[Mapping[str, float], Mapping[str, np.ndarray] | None, object]]
 
 CAPABILITY_DETERMINISTIC_REFIT = "deterministic_refit"
 CAPABILITY_INFLUENCE_FUNCTION = "influence_function"
@@ -37,6 +38,12 @@ class EstimatorSpec:
     influence: InfluenceFn | None = None
     consumes_design: bool = False
     metadata: Mapping[str, object] = field(default_factory=dict)
+    undefined: Callable[[pd.DataFrame], Callable[[np.ndarray], list[str]]] | None = None
+    """For one frame, the terms without a unique coefficient under given weights. ``refit`` may return one of many."""
+    fit_sample: SampleFitFn | None = None
+    """The main fit, optionally with influence columns, independent of replicate refits."""
+
+    coordinates: Callable[[pd.DataFrame], tuple[pd.DataFrame, Callable | None]] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:

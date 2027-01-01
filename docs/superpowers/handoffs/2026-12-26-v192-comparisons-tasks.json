@@ -1,0 +1,89 @@
+{
+ "handoff_id": "2026-12-26-v192-comparisons",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "base_commit": "6c09a5c33",
+ "readme": "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+ "rules": [
+  "Live round live-targeted-6c09a5c33-20261226 stopped at A2: the answer was right, but the number check told the reader not to quote 0.15 in \"both R-squared values are below 0.15\", which is true.",
+  "A comparison is accepted only when the results settle it. A false or an unsettled comparison stays flagged.",
+  "No rule names a question, dataset, column, model or number. The Agent protocol text stays as it is.",
+  "No tolerance, threshold, golden value, grading rule or approval requirement changes. Existing tests keep their assertions."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-outputs-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-notices-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-replaced-documents-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-steps-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md",
+  "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+ ],
+ "tasks": [
+  {
+   "id": "N02",
+   "priority": "P1",
+   "title": "Check a number that a reply only compares with as a comparison",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+   ],
+   "goal": "The number check reads \"below 0.15\" as a statement about a named statistic. It accepts the number when every result value of that statistic satisfies the comparison, and otherwise flags it as before. No wrong number that was flagged becomes accepted.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_number_comparisons.py tests/test_v192_number_check_generality.py tests/test_v192_number_sources.py tests/test_numeric_grounding.py tests/test_derived_statistic_grounding.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "N02": {
+   "status": "done",
+   "commits": [
+    "3221c71b5fc48f84a2f60e34d31405a72ecc3cce"
+   ],
+   "notes": "Found live at A2 of round 6c09a5c33. Full suites: backend 20,188 passed, frontend 2,748 passed, replay unchanged. A false comparison stays flagged. Later commits belong to later ledgers."
+  }
+ }
+}

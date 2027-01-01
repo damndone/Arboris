@@ -39,13 +39,13 @@ from agent_eval.recorder import provider_tape  # noqa: E402
 from agent_eval.runner import Policy, run_conversation  # noqa: E402
 from agent_eval.external import ExternalTask, blade_tasks, qrdata_fresh, qrdata_subset, replication_tasks  # noqa: E402
 from agent_eval.tasks import dev_tasks  # noqa: E402
-from agent_eval.retest_panels import PANELS  # noqa: E402
+from agent_eval.retest_panels import PANELS, QR_CERTIFIED  # noqa: E402
 from agent_eval.budget import BudgetStop, FreeRouteGuard, HeldoutProviderBudget, NvidiaFreeEndpointGuard, RoundBudget, TaskStop  # noqa: E402
 from agent_eval.budget import PinnedNvidiaEvaluationGuard  # noqa: E402
 from perf_evidence import MIN_FREE_BYTES  # noqa: E402
 from storage_guard import add_round_estimate, require_round  # noqa: E402
 from agent_eval.round_registry import (  # noqa: E402
-    RegistrationRefused, add_registry_arguments, product_diff, register, route_of)
+    RegistrationRefused, add_registry_arguments, product_diff, register, require_certified, route_of)
 from workbench.app import app  # noqa: E402
 from workbench.artifacts import write_text_durable  # noqa: E402
 from workbench.dev_fixtures.agent_navigation import _wait_for_terminal_run  # noqa: E402
@@ -179,7 +179,7 @@ def main(*, guard_storage: bool = False) -> int:
     parser.add_argument("--out", type=Path, required=True)
     add_round_estimate(parser)
     add_registry_arguments(parser)
-    parser.add_argument("--tasks", default="", help="comma-separated task ids; empty = all dev tasks")
+    parser.add_argument("--tasks", default="", help="comma-separated task ids; external defaults to qr-certified-ask, other external tasks require explicit IDs")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--max-nudges", type=int, default=8)
     parser.add_argument("--max-wall-s", type=float, default=1800)
@@ -235,6 +235,17 @@ def main(*, guard_storage: bool = False) -> int:
                         help="replay the answered model replies taped in this earlier round folder, task by task: "
                              "the current code judges the same calls, with no provider request")
     args = parser.parse_args()
+    selected = {item for item in args.tasks.split(",") if item}
+    if args.tasks and not selected:
+        parser.error("empty task selection")
+    try:
+        require_certified(selected, args.panel)
+    except RegistrationRefused as exc:
+        parser.error(str(exc))
+    if args.suite == "external" and not selected:
+        if args.nvidia_free_round or args.round_budget_cny is not None:
+            parser.error("Budgeted QR rounds require explicit certified task IDs")
+        selected = set(QR_CERTIFIED)
     if args.execution_policy is not None and (args.suite != "dev" or args.check_m5_dev_admission
             or args.m5_dev_approval_receipt is not None or args.replay_round is not None):
         parser.error("execution policy override is only for development diagnostics")
@@ -444,7 +455,6 @@ def main(*, guard_storage: bool = False) -> int:
         if budget.stopped:
             print(f"free-route guard already stopped ({budget.state['reason']}); no provider call", flush=True)
             return 86
-    selected = {item for item in args.tasks.split(",") if item}
     if heldout is not None:
         from agent_eval.heldout import heldout_tasks
 
@@ -454,9 +464,12 @@ def main(*, guard_storage: bool = False) -> int:
                 not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", task_id) for task_id in ids):
             raise RuntimeError("Invalid sealed held-out task inventory after claim; no task dispatched")
     elif formal is None:
-        suite = {"dev": dev_tasks,
-                 "external": lambda: [*qrdata_subset(), *blade_tasks(), *replication_tasks(),
-                                      *(qrdata_fresh() if selected else [])]}[args.suite]()
+        if args.suite == "dev":
+            suite = dev_tasks()
+        else:
+            suite = [*qrdata_subset(), *qrdata_fresh()]
+            if selected - set(QR_CERTIFIED):
+                suite.extend([*blade_tasks(), *replication_tasks()])
         tasks = [task for task in suite if not selected or task.id in selected]
     if selected - {task.id for task in tasks}:
         print(f"unknown task ids: {sorted(selected - {t.id for t in tasks})}", file=sys.stderr)
@@ -464,8 +477,8 @@ def main(*, guard_storage: bool = False) -> int:
     if args.nvidia_free_round == "dev8" and (not selected or not any(selected <= admitted for admitted in DEV8_ADMITTED)):
         parser.error("NVIDIA dev8 accepts only explicit subsets of " + " or of ".join(
             ",".join(sorted(admitted)) for admitted in DEV8_ADMITTED))
-    if args.nvidia_free_round == "qrdata40" and (not selected or not selected <= {task.id for task in [*qrdata_subset(), *qrdata_fresh()]}):
-        parser.error("NVIDIA qrdata40 accepts only explicit subsets of the frozen QRData40 tasks or the fresh QRData tasks")
+    if args.nvidia_free_round == "qrdata40" and (not selected or not selected <= set(QR_CERTIFIED)):
+        parser.error("NVIDIA qrdata40 accepts only certified QRData tasks")
 
     if guard_storage:
         try:
@@ -725,6 +738,10 @@ def main(*, guard_storage: bool = False) -> int:
                 break
             print(f"{name}: {record['status']} {record['elapsed_s']}s actions={conversation.get('user_actions')} "
                   f"stop={conversation.get('stop_reason')}", flush=True)
+            if (guard_storage and args.replay_round is None and task.id in QR_CERTIFIED and record["status"] == "ran"
+                    and directory.resolve() == directory and directory.is_relative_to(ROOT / "local/agent-eval")):
+                from agent_eval.compact_rounds import compact
+                compact(directory, set())
     return 0
 
 

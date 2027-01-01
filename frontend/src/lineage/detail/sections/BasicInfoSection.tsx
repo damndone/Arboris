@@ -4,7 +4,7 @@
 // Three rows: Kind, Stage, Created. Locale-aware Created formatting per
 // V1.4.1 P2.2 resolution (use new Date(...).toLocaleString()).
 
-import type { GraphViewNode } from "../../api/graphViewTypes";
+import { kindLabel, type GraphViewNode } from "../../api/graphViewTypes";
 import { useReportPreviewSelection } from "../../api/reportPreviewSelection";
 import { ReportPreviewControls } from "./ReportPreviewControls";
 import "../../tokens/lineage.css";
@@ -30,12 +30,6 @@ function humaniseStage(stage: string): string {
   return STAGE_LABELS[stage] ?? stage;
 }
 
-function humaniseKind(kind: string): string {
-  // Replace snake_case with spaces; keep lowercase to match the editorial
-  // aesthetic (uppercase chrome lives only in section headings).
-  return kind.replace(/_/g, " ");
-}
-
 function formatCreated(iso: string | undefined): string {
   if (!iso) return "—";
   try {
@@ -57,7 +51,7 @@ export function BasicInfoSection({ node }: { node: GraphViewNode }) {
       style={{ marginTop: 18 }}
     >
       <div className="ln-section-label" style={{ marginBottom: 6 }}>
-        Basic info
+        Info
       </div>
       {report && (
         <ReportPreviewControls
@@ -78,7 +72,7 @@ export function BasicInfoSection({ node }: { node: GraphViewNode }) {
           margin: 0,
         }}
       >
-        <KV label="Kind" value={isResult ? "Result" : humaniseKind(node.kind)} testid="kind" />
+        <KV label="Kind" value={isResult ? "Result" : kindLabel(node.kind)} testid="kind" />
         <KV
           label="Stage"
           value={isResult ? "Result" : humaniseStage(node.stage)}

@@ -85,9 +85,10 @@ def test_g_square_is_bnlearns():
         assert df == check["df"]
 
 
-@pytest.mark.parametrize("levels,rows", [([2, 3, 4, 2], 1000), ([2] * 9, 5000), ([4, 4, 3], 100), ([2, 2], 15)])
+@pytest.mark.parametrize("levels,rows", [([2, 3, 4, 2], 1000), ([2] * 9, 5000), ([4, 4, 3], 100), ([2, 2], 15),
+                                              ([2, 4, 5, 7, 9], 500000), ([2, 2], 9)])
 def test_every_reachable_df_has_a_critical_value(levels, rows):
-    """A superset is harmless: the kernel looks a df up and never reads an unused one."""
+    """Calibration must cover exactly the attainable conditioning sets."""
     degrees, critical = critical_values(levels, rows, 0.05)
     expected = set()
     for x, y in combinations(range(len(levels)), 2):
@@ -97,7 +98,7 @@ def test_every_reachable_df_has_a_critical_value(levels, rows):
                 df = (levels[x] - 1) * (levels[y] - 1) * int(np.prod([levels[s] for s in given]))
                 if rows >= 10 * df:
                     expected.add(df)
-    assert expected <= set(degrees.tolist()) and np.all(np.diff(degrees.astype(np.int64)) > 0)
+    assert expected == set(degrees.tolist()) and np.all(np.diff(degrees.astype(np.int64)) > 0)
     assert all(rows >= 10 * df for df in degrees.tolist())
     assert np.all(np.isfinite(critical)) and np.all(critical > 0)
 
@@ -256,3 +257,145 @@ def test_the_workflow_step_runs_it_and_preflight_refuses_bad_inputs():
     with pytest.raises(WorkflowCapabilityAdapterError, match="more than 10 distinct values: w"):
         preflight_statistical(frame.assign(w=np.arange(len(frame))), {**raw, "column_bindings": {
             "columns": [*frame.columns, "w"]}})
+
+
+@pytest.mark.parametrize("width", [1, 2, 5, 20, 65, 100])
+def test_native_reachability_preserves_paths_without_adding_empty_paths(width):
+    from scipy.sparse.csgraph import breadth_first_order
+
+    for probability in (0, .03, .5):
+        graph = np.random.default_rng(width).random((width, width)) < probability
+        np.fill_diagonal(graph, False)
+        graph = graph.T
+        before = graph.copy()
+        expected = np.zeros_like(graph)
+        for i in range(width):
+            for j in np.flatnonzero(graph[i]):
+                expected[i, breadth_first_order(graph, j, return_predecessors=False)] = True
+        np.testing.assert_array_equal(native_causal_graph.reachable(graph), expected)
+        np.testing.assert_array_equal(graph, before)
+
+
+def test_native_reachability_requires_a_square_boolean_adjacency():
+    for bad in (np.ones((3, 2), bool), np.ones((0, 0), bool), np.eye(3), np.array([True])):
+        with pytest.raises(ValueError):
+            native_causal_graph.reachable(bad)
+
+
+@pytest.mark.parametrize("width", [2, 3, 8, 20, 65, 100])
+def test_graph_votes_match_independent_paths_and_every_edge_state(width):
+    from scipy.sparse.csgraph import shortest_path
+
+    rng = np.random.default_rng(width)
+    pairs = [(0, width - 1), (width - 1, 0)]
+    graphs = np.zeros((17, width, width), dtype=np.int8)
+    expected = np.zeros((len(pairs), 9), dtype=np.uint64)
+    outcomes = [(1, 0), (0, 1), (1, 1), (2, 2), (0, 0)]
+    for i, g in enumerate(graphs):
+        for a, b in zip(*np.where(np.triu(rng.random(g.shape) < 2 / width, 1)), strict=True):
+            g[a, b], g[b, a] = outcomes[rng.integers(4)]
+        g[0, -1], g[-1, 0] = outcomes[i % 5]
+        sure = np.isfinite(shortest_path((g == 1) & (g.T == 0), directed=True, unweighted=True))
+        maybe = np.isfinite(shortest_path(g != 0, directed=True, unweighted=True))
+        for row, (a, b) in zip(expected, pairs, strict=True):
+            row[outcomes.index((g[a, b], g[b, a]))] += 1
+            relation = (0 if sure[a, b] else 1) if sure[a, b] != sure[b, a] else (
+                3 if maybe[a, b] or maybe[b, a] else 2)
+            row[5 + relation] += 1
+    before = graphs.copy()
+    actual = native_causal_graph.graph_votes(graphs[::-1], pairs)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual, native_causal_graph.graph_votes(graphs[:16], pairs)
+                                  + native_causal_graph.graph_votes(graphs[16:], pairs))
+    np.testing.assert_array_equal(before, graphs)
+
+
+def test_graph_votes_refuse_invalid_shapes_indices_and_inconsistent_conflicts():
+    vote = native_causal_graph.graph_votes
+    good = np.zeros((2, 3, 3), dtype=np.int8)
+    for graph in (good[0], good[:, :2], good.astype(float), np.ones_like(good), np.full_like(good, -1)):
+        with pytest.raises(ValueError):
+            vote(graph, [(0, 1)])
+    for pair in [(-1, 1), (1, 1), (0, 3), (0.5, 1), (0, 1, 2)]:
+        with pytest.raises(ValueError):
+            vote(good, [pair])
+    good[0, 0, 1] = 2
+    with pytest.raises(ValueError):
+        vote(good, [(0, 1)])
+
+
+def test_graph_build_identity_matches_loaded_abi():
+    from workbench.native_build import MODULES
+
+    assert native_causal_graph._library().arboris_causal_graph_abi() == MODULES["causal_graph"][3]
+
+
+def test_pc_calibrates_once_and_never_reuses_incompatible_thresholds(monkeypatch):
+    from scipy import stats
+
+    calls = []
+    original = stats.chi2.isf
+
+    def record(alpha, df):
+        calls.append(alpha)
+        return original(alpha, df)
+
+    monkeypatch.setattr(stats.chi2, "isf", record)
+    frame = _chain(417, seed=88)
+    _run(frame, ["a", "c"], confidence_level=0.93)
+    assert len(calls) == 1
+    _run(frame, ["a", "c"], confidence_level=0.94)
+    _run(frame.iloc[:-1], ["a", "c"], confidence_level=0.94)
+    _run(frame.assign(extra=np.arange(417) % 3), ["a", "c"], confidence_level=0.94)
+    assert calls == [1 - 0.93] + [1 - 0.94] * 3
+
+
+@pytest.mark.parametrize("levels", [[1, 2], [0, 2], [2, 257], [2, 2.5], [2], [[2], [2]]])
+def test_invalid_level_counts_cannot_reach_native_calibration(levels):
+    with pytest.raises(ValueError):
+        critical_values(levels, 100, 0.05)
+
+
+def test_calibration_cache_cannot_bypass_level_type_checks():
+    codes = np.zeros((120, 2), dtype=np.uint8)
+    pc_stable(codes, [2, 2], alpha=0.05)
+    with pytest.raises(ValueError):
+        pc_stable(codes, [2.0, 2.0], alpha=0.05)
+
+
+def test_wide_calibration_can_grow_beyond_the_initial_buffer():
+    levels = [2, 3, 4, 5, 6, 7, 8, 9, 10, 2]
+    degrees, values = critical_values(levels, 100000, 0.05)
+    assert degrees.size > 256 and np.isfinite(values).all()
+    assert degrees[-1] <= 10000
+
+
+@pytest.mark.parametrize("column", ["conflicting values", "not identified", "before <-> after"])
+def test_column_names_do_not_change_a_directed_result(column):
+    effect = _run(_collider().rename(columns={"a": column}), ["c", column])["effect"]
+    assert effect["conclusion"].startswith(f"{column} -> c is a direct edge")
+    assert effect["direction_determined"] is (effect["bootstrap_share"][f"{column} -> c"] >= 0.95)
+
+
+def test_arrow_in_name_cannot_identify_an_undirected_edge():
+    column = "before -> after"
+    effect = _run(_chain().rename(columns={"a": column}), [column, "b"])["effect"]
+    assert effect["direct_edge"].endswith("(direction not identified)")
+    assert not effect["direction_determined"]
+
+
+def test_observed_bootstrap_and_g_tests_reuse_one_encoded_table(monkeypatch):
+    original = native_causal_graph._codes
+    buffers = []
+
+    def track(codes, levels):
+        matrix, levels = original(codes, levels)
+        assert np.shares_memory(matrix, codes)
+        buffers.append(matrix.ctypes.data)
+        return matrix, levels
+
+    monkeypatch.setattr(native_causal_graph, "_codes", track)
+    result = run_named_statistical_test(_chain(360), family="discrete_causal_graph",
+                                        analysis_columns=["a", "b", "c"], bootstrap_replications=50)
+    assert len(result["results"]) == 3
+    assert len(buffers) > 1 and len(set(buffers)) == 1

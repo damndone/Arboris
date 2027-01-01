@@ -100,7 +100,7 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
     clickByTestId("notebook-mode-action");
     expect(onInteractionModeChange).toHaveBeenCalledWith("action");
     expect(screen.getByRole("table", { name: "Analysis plan comparison" })).toBeInTheDocument();
-    expectText("Compiled source context");
+    expect(screen.getByRole("button", { name: "About these counts" })).toBeInTheDocument();
   });
 
   it("uses one-Draft, non-executing language in Action mode", () => {
@@ -123,8 +123,8 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
       />,
     );
     expectContent("notebook-loading", "Planning analysis options with the agent…");
-    expectContent("notebook-planning-progress", "Validating evidence-bound options");
-    expectContent("notebook-planning-progress", "How the plan is being formed");
+    expectContent("notebook-planning-progress", "Check the plans");
+    expectContent("notebook-planning-progress", "Planning");
     act(() => vi.advanceTimersByTime(5_000));
     expectContent("notebook-planning-elapsed", "Elapsed 5s");
     clickByTestId("notebook-cancel-planning");
@@ -323,7 +323,7 @@ describe("PlanComparisonWorkspace — six states, none of them lying", () => {
 
   it("empty: says no options were proposed rather than rendering an empty list", () => {
     render(<PlanComparisonWorkspace view={ready({ options: [] })} />);
-    expectContent("notebook-empty", "No analysis options for this context yet");
+    expectContent("notebook-empty", "No plans yet");
   });
 
   it("pending: an executing option shows as running, never as a result", () => {
@@ -620,9 +620,9 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
     );
 
     expect(getByTestId("notebook-option-batch-batch_old")).not.toHaveAttribute("open");
-    expectContent("notebook-option-batch-batch_old", "Previous option batch");
+    expectContent("notebook-option-batch-batch_old", "Earlier plans");
     expect(getByTestId("notebook-option-batch-batch_current")).toHaveAttribute("open");
-    expectContent("notebook-option-batch-batch_current", "Current option batch");
+    expectContent("notebook-option-batch-batch_current", "Current plans");
   });
 
   it("orders batches by generation time and labels only the newest batch as current", () => {
@@ -664,10 +664,10 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
       "notebook-option-batch-batch_middle",
       "notebook-option-batch-batch_old",
     ]);
-    expect(screen.getAllByText("Current option batch")).toHaveLength(1);
-    expectContent("notebook-option-batch-batch_old", "Previous option batch");
-    expectContent("notebook-option-batch-batch_middle", "Previous option batch");
-    expectContent("notebook-option-batch-batch_new", "Current option batch");
+    expect(screen.getAllByText("Current plans")).toHaveLength(1);
+    expectContent("notebook-option-batch-batch_old", "Earlier plans");
+    expectContent("notebook-option-batch-batch_middle", "Earlier plans");
+    expectContent("notebook-option-batch-batch_new", "Current plans");
   });
 
   it("labels the batch the server reports as current, even when another was created later", () => {
@@ -690,9 +690,9 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
       "notebook-option-batch-batch_later",
     ]);
     expect(batches[0]).toHaveAttribute("open");
-    expect(batches[0]).toHaveTextContent("Current option batch");
+    expect(batches[0]).toHaveTextContent("Current plans");
     expect(batches[1]).not.toHaveAttribute("open");
-    expect(batches[1]).toHaveTextContent("Previous option batch");
+    expect(batches[1]).toHaveTextContent("Earlier plans");
   });
 
   it("calls no batch current when the server reports none", () => {
@@ -706,7 +706,7 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
       />,
     );
 
-    expect(screen.queryByText("Current option batch")).toBeNull();
+    expect(screen.queryByText("Current plans")).toBeNull();
     expect(getByTestId("notebook-option-batch-batch_a")).not.toHaveAttribute("open");
   });
 
@@ -720,7 +720,7 @@ describe("PlanComparisonWorkspace — persisted option batches and the visible s
 
   it("always keeps the context slice visible next to the options", () => {
     render(<PlanComparisonWorkspace view={ready()} />);
-    expectContent("context-omission-artifact_summaries", "5 of 59 included");
+    expectContent("context-omission-artifact_summaries", "5 of 59");
   });
 
   it("opens a materialized Draft inside the project Graph with Notebook context", () => {

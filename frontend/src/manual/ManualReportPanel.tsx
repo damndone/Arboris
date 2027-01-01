@@ -10,6 +10,8 @@ import { EvidenceToggle, ReportSources } from "../report/ReportSources";
 import { reportDraft, reportExportUrl, type Draft, type Report } from "./manualApi";
 import { saveWrittenReport, useWrittenReports } from "../report/reportHistory";
 import { ReportReadingView, factLabel, factValue, markersIn } from "./ReportEvidence";
+import { MethodNotices } from "../runResult/EngineProvenanceNotice";
+import { InfoHint } from "../theme/InfoHint";
 import "./manual.css";
 
 const EXPORTS: Array<{ format: string; label: string }> = [
@@ -144,13 +146,19 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
               setTitle(event.target.value);
             }}
           />
+          <MethodNotices models={draft?.method_notices ?? []} />
           <div className="mr-toolbar">
             <div className="mr-seg" role="group" aria-label="Report display">
               <button type="button" aria-pressed={reading} onClick={() => setReading(true)} title="How the report reads, with values filled in">Preview</button>
               <button type="button" aria-pressed={!reading} onClick={() => setReading(false)} title="Write and change the text">Edit text</button>
             </div>
+            {!reading && (
+              <InfoHint label="About numbers in the text">
+                Numbers are kept as markers like [[v:f_…]] ({markers.length} here) and filled from the evidence when the report is shown or exported, so they stay exact. Delete a marker to drop its number.
+              </InfoHint>
+            )}
             <span className="mr-status" role="status">
-              {busy ? "Working…" : saved && current ? `Saved · revision ${current.revision_number} · author: user` : current ? `Editing revision ${current.revision_number}` : "Not saved yet"}
+              {busy ? "Working…" : saved && current ? `Saved · revision ${current.revision_number}` : current ? `Editing revision ${current.revision_number}` : "Not saved yet"}
             </span>
             <span className="mr-spacer" />
             <EvidenceToggle className="mr-button mr-evidence" open={evidenceOpen} controls={evidenceId} onToggle={() => setEvidenceOpen(!evidenceOpen)} />
@@ -168,16 +176,11 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
             </article>
           ) : (
             <div className="mr-editor">
-              <p className="mr-hint">
-                Write freely. Numbers are kept as markers like <code>[[v:f_…]]</code> ({markers.length} here) and are filled from the
-                evidence when the report is shown or exported, so they stay exact; delete a marker to drop its number.
-              </p>
               <label className="manual-field">
                 <span className="ws-visually-hidden">Report text</span>
                 <textarea
                   aria-label="Report text"
                   maxLength={2_000_000}
-                  rows={22}
                   value={text}
                   onChange={(event) => {
                     edited();
@@ -221,18 +224,12 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
 
         <ReportSources open={evidenceOpen} id={evidenceId}>
           <fieldset disabled={busy || !draft}>
-            <h3>Scope</h3>
-            <details>
-              <summary>Source run</summary>
-              <code>{runId}</code>
-            </details>
-            <AnalysisDisclosure projectRoot={projectRoot} runId={runId} />
-            {current && <p>Saved evidence is fixed. Start a new draft to choose different evidence.</p>}
-            <details onToggle={(event) => setFactsOpen(event.currentTarget.open)}>
+            {current && <p className="report-cards__count">Saved evidence is fixed; a new draft can use other evidence.</p>}
+            <details className="report-path__part" onToggle={(event) => setFactsOpen(event.currentTarget.open)}>
               <summary>Computed evidence ({facts.length} selected)</summary>
               {factsOpen && <FactChecklist evidence={evidence} selected={selectedFacts} locked={current !== null} onToggle={toggleFact} />}
             </details>
-            <details>
+            <details className="report-path__part">
               <summary>Figures ({figures.length} selected)</summary>
               {figureEvidence.map((figure) => (
                 <label key={figure.artifact_id}>
@@ -245,20 +242,22 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
                       setFigures((old) => choose(old, figure.artifact_id, event.target.checked));
                     }}
                   />
-                  {figure.chart_type} · {figure.artifact_id}
+                  <span title={figure.chart_type}>{figure.artifact_id.replace(/_/g, " ")}</span>
                 </label>
               ))}
             </details>
-            <h3>Saved versions</h3>
-            {history.length === 0 ? (
-              <p>No saved manual reports yet.</p>
-            ) : (
-              history.map((report) => (
-                <button type="button" key={report.id} disabled={busy} onClick={() => open(report)}>
-                  {report.title} · version {report.revision_number} · {report.created_at}
-                </button>
-              ))
+            {history.length > 0 && (
+              <details className="report-path__part">
+                <summary>Saved versions ({history.length})</summary>
+                {history.map((report) => (
+                  <button type="button" key={report.id} className="report-saved-version" aria-current={report.id === current?.id || undefined} disabled={busy} title={report.created_at} onClick={() => open(report)}>
+                    <span>{report.title} · version {report.revision_number}</span>
+                    <small>{new Date(report.created_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</small>
+                  </button>
+                ))}
+              </details>
             )}
+            <AnalysisDisclosure projectRoot={projectRoot} runId={runId} />
           </fieldset>
         </ReportSources>
       </div>
@@ -291,9 +290,8 @@ const FactChecklist = memo(function FactChecklist({
             checked={selected.has(fact.id)}
             onChange={(event) => onToggle(fact.id, event.target.checked)}
           />
-          {factLabel(fact)}: {factValue(fact)}
-          <small title={`Exact value: ${String(fact.value)}`}> · {fact.source.run_id} · {fact.field}</small>
-        </label>
+          <span title={`${fact.field}\nExact value: ${String(fact.value)}\nRun ${fact.source.run_id}`}>{factLabel(fact)}: {factValue(fact)}</span>
+          </label>
       ))}
     </div>
   );

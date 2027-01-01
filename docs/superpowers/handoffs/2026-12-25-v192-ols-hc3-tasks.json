@@ -1,0 +1,200 @@
+{
+ "handoff_id": "2026-12-25-v192-ols-hc3",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "442a577a29d7b295fb2604f7cfecfdf7f359f87e",
+ "readme": "docs/superpowers/evaluations/2026-12-25-v192-ols-hc3.md",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "rules": [
+  "The user decided on 2026-12-25: connect HC3 and compare it with R and Stata first, then make it the default for new OLS analyses. A rerun of an old result does not change.",
+  "Coefficients do not change. Panel, DID, time-series, survey-design and the other model families keep their own defaults.",
+  "No reference value, tolerance, approval or permission changes."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "frontend/src/generated/*",
+  "docs/manual/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-25-v192-ols-hc3.md",
+  "docs/superpowers/evaluations/2026-12-25-v192-acceptance-leftovers.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "tasks": [
+  {
+   "id": "H01",
+   "priority": "P1",
+   "title": "HC3 standard errors for OLS, checked against R and Stata, as the default for new analyses",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "README.md",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/evaluations/2026-12-25-v192-ols-hc3.md",
+    "docs/superpowers/evaluations/2026-12-25-v192-acceptance-leftovers.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A new OLS analysis from the form, Add step, the CLI or the Agent uses HC3. A saved result and its rerun do not change. A row with leverage 1 is refused by name.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_ols_hc3.py tests/test_ols_covariance.py tests/test_v192_engine_versions.py tests/test_by_group_invariance.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    },
+    {
+     "kind": "log",
+     "name": "browser"
+    },
+    {
+     "kind": "log",
+     "name": "numerics"
+    },
+    {
+     "kind": "log",
+     "name": "old_reruns"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "H01": {
+   "status": "done",
+   "commits": [
+    "9b86409a83e6b87cf67a05493d46e23ad6e6be51"
+   ],
+   "notes": "HC3 is the default for new OLS analyses in all entries. The implementation is in 18acc688e, the commit that also added this ledger; every log was recorded on 9b86409a8. S02 and the full gate are not run; the user deferred them.",
+   "test_changes": [
+    {
+     "path": "frontend/src/lineage/detail/sections/DataColumnCastSection.test.tsx",
+     "reason": "The quick model form starts at hc3."
+    },
+    {
+     "path": "frontend/src/workbench/usePendingRun.test.ts",
+     "reason": "The failure callback also receives the run detail, which holds the reason."
+    },
+    {
+     "path": "tests/eval_v1810/test_a01_pool_extremes.py",
+     "reason": "The HC1 oracle case now names covariance robust, because a new run that names none uses HC3. The oracle and the tolerances are unchanged."
+    },
+    {
+     "path": "tests/test_agent_analysis_loop_resolver.py",
+     "reason": "The message lists the two covariances that can start a clustered comparison."
+    },
+    {
+     "path": "tests/test_agent_context_tools.py",
+     "reason": "The published OLS covariance list contains hc3, and the example of an invalid value is hc2."
+    },
+    {
+     "path": "tests/test_agent_tool_argument_repairs.py",
+     "reason": "A composed OLS step that names no covariance states hc3."
+    },
+    {
+     "path": "tests/test_agent_tool_tolerance.py",
+     "reason": "The message lists hc3."
+    },
+    {
+     "path": "tests/test_api_capabilities.py",
+     "reason": "Only OLS offers hc3, and the rerun form shows HC1 for a saved run that named no covariance."
+    },
+    {
+     "path": "tests/test_by_group_invariance.py",
+     "reason": "The HC1 oracle case names covariance robust. An HC3 case checked against R is added."
+    },
+    {
+     "path": "tests/test_cli_params.py",
+     "reason": "A new CLI run that names no covariance uses hc3."
+    },
+    {
+     "path": "tests/test_inference_engine_v2.py",
+     "reason": "The HC1 case names covariance robust."
+    },
+    {
+     "path": "tests/test_inference_kernel.py",
+     "reason": "The HC1 reference fit names covariance robust."
+    },
+    {
+     "path": "tests/test_multiple_imputation_pool.py",
+     "reason": "The HC1 case names covariance robust. An HC3 case checked against R is added, and the example of an unvalidated estimator is HC2."
+    },
+    {
+     "path": "tests/test_multiple_imputation_run.py",
+     "reason": "A run that names no covariance is pooled with HC3."
+    },
+    {
+     "path": "tests/test_notebook_routes.py",
+     "reason": "The published OLS covariance list contains hc3."
+    },
+    {
+     "path": "tests/test_ols_covariance.py",
+     "reason": "The HC1 test names covariance robust and its decision card says the user chose it."
+    },
+    {
+     "path": "tests/test_ols_model_options_contract.py",
+     "reason": "The published OLS covariance list contains hc3."
+    },
+    {
+     "path": "tests/test_postestimation_core.py",
+     "reason": "The HC1 oracle case names covariance robust. The oracle is unchanged."
+    },
+    {
+     "path": "tests/test_postestimation_registry.py",
+     "reason": "The HC1 case names covariance robust. An HC3 case checked against R is added."
+    },
+    {
+     "path": "tests/test_rerun_endpoint.py",
+     "reason": "The parent run was created with the new default, so its old value is hc3."
+    },
+    {
+     "path": "tests/test_script_export_model_oracles.py",
+     "reason": "HC3 joins the weighted covariance cases that run the exported Python, R and Stata scripts."
+    },
+    {
+     "path": "tests/test_sibling_and_value_backfill.py",
+     "reason": "The parent run named no covariance and records hc3."
+    },
+    {
+     "path": "tests/test_statistical_exploration_ols_context.py",
+     "reason": "The draft made from an exploration names hc3."
+    },
+    {
+     "path": "tests/test_v192_agent_completion_advice.py",
+     "reason": "The two planned OLS fits name hc3, so the approved parameters equal the submitted ones."
+    },
+    {
+     "path": "tests/test_v192_engine_versions.py",
+     "reason": "The v1.9.1 packet is still reproduced byte for byte: the rerun starts from a saved form with a blank covariance, and the new run names robust, so only covariance_explicit differs and is reset before the hash."
+    },
+    {
+     "path": "tests/test_agent_request_budget.py",
+     "reason": "One cancellation test gave the turn 0.05 s of real time. Saving the start takes 4 ms on an idle machine and up to 46 ms beside other test processes, before and after this change, so the full suite could exhaust the budget before the request was sent. The real budget is 1 s; every assertion is unchanged."
+    }
+   ]
+  }
+ }
+}

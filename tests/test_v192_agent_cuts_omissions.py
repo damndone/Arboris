@@ -14,7 +14,7 @@ from workbench.agent.bounds import (
 from workbench.agent.context_tools_support.identification import _omitted_terms
 from workbench.agent.context_tools_support.summaries_facts import _bounded_persisted_model_facts, persisted_model_window
 from workbench.agent.delivery import delivery_digest, delivery_lines
-from workbench.agent.delivery_gap import with_delivery_gap
+from workbench.agent.delivery_gap import delivery_gap
 from workbench.agent.numeric_grounding import Finding
 from workbench.agent.recall import conversation_index, index_text
 from workbench.agent.session import JsonlSessionRepository
@@ -93,8 +93,8 @@ def test_delivery_text_ends_its_lists_with_how_many_more():
     assert digest["omitted_verified_artifacts"] == 5 and "dropped_references_omitted" not in digest
     text = "\n".join(delivery_lines(digest))
     assert "gap:7 and 2 more" in text and "and 5 more" in text
-    message = with_delivery_gap({"role": "assistant", "content": "Done."},
-                                {"content": "Done.", "completion_check": {**check, "missing": check["missing"] * 2}})
+    message = delivery_gap({"role": "assistant", "content": "Done."},
+                           {"content": "Done.", "completion_check": {**check, "missing": check["missing"] * 2}})
     assert "and 8 more" in message["content"]
 
 

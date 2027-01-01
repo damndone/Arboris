@@ -11,6 +11,15 @@ function geometry(property: "left" | "width", value: string, opacity?: number): 
   return { [property]: value, ...(opacity === undefined ? {} : { opacity }) };
 }
 
+type Side = "above" | "below";
+
+/** The side of the button with more room in the window. */
+function roomierSide(button: HTMLElement | null): Side {
+  if (!button) return "above";
+  const { top, bottom } = button.getBoundingClientRect();
+  return window.innerHeight - bottom > top ? "below" : "above";
+}
+
 export function ComposerMenu({
   label,
   title,
@@ -27,6 +36,7 @@ export function ComposerMenu({
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const [side, setSide] = useState<Side>("above");
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const sheetId = useId();
@@ -71,7 +81,10 @@ export function ComposerMenu({
         aria-expanded={open}
         aria-controls={open ? sheetId : undefined}
         disabled={disabled}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          setSide(roomierSide(buttonRef.current));
+          setOpen((value) => !value);
+        }}
       >
         {label}
         <svg className="ws-menu__chevron" viewBox="0 0 10 10" width="8" height="8" aria-hidden="true">
@@ -79,7 +92,7 @@ export function ComposerMenu({
         </svg>
       </button>
       {open && (
-        <div id={sheetId} role="dialog" aria-label={title} className="ws-menu__sheet">
+        <div id={sheetId} role="dialog" aria-label={title} className="ws-menu__sheet" data-side={side}>
           {children(close)}
         </div>
       )}

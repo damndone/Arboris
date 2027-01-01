@@ -24,6 +24,22 @@ describe("describeInference", () => {
       .toBe("Standard errors: Design-based (linearization) · Inference: t(6), design df minus parameters plus one, R survey");
   });
 
+  it("names a random variance method with what is needed to repeat it", () => {
+    expect(describeInference({
+      survey_design: { variance_method: "replicate", replicate_type: "bootstrap", replicates_attempted: 2000, replicate_seed: 20260805, df_convention: "design", inference_degf: 8 },
+    })).toBe("Standard errors: Design-based (bootstrap, 2,000 replicates, seed 20260805) · Inference: t(8), design df, PSUs minus strata");
+  });
+
+  it("identifies the weight, link, information and actual replicate method", () => {
+    const design = { weight_column: "population", link: "probit", information: "observed", df_convention: "design", degf: 7 };
+    const label = describeInference({ survey_design: design });
+    expect(label).toContain("population");
+    expect(label).toContain("probit");
+    expect(label).toContain("observed information");
+    expect(describeInference({ survey_design: { ...design, variance_method: "replicate",
+      replicate_type: "brr", replicates_attempted: 16 } })).toContain("brr, 16 replicates");
+  });
+
   it("names the cluster variable for a panel fit clustered by entity (v1.8.11 default)", () => {
     expect(describeInference({
       entity_col: "firm",
@@ -48,6 +64,15 @@ describe("describeInference", () => {
         covariance: "robust", cluster_entity: false, inference_distribution: "z", inference_version: "workbench.inference.v2",
       },
     })).toBe("Standard errors: Heteroskedasticity-robust, not clustered · Inference: z");
+  });
+
+  it("names influence-function clustering and does not ask for a rerun that would change nothing", () => {
+    expect(describeInference({
+      entity_col: "unit",
+      covariance_evidence: {
+        covariance: "clustered", covariance_method: "influence_function", cluster_count: 6, cluster_variable: "state", cluster_entity: false,
+      },
+    })).toBe("Standard errors: Clustered influence function · Clusters: 6 (by state) · Inference: z");
   });
 
   it("names HC1 and t(N - K) for robust OLS", () => {

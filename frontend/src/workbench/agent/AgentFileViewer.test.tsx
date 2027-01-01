@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentAttachmentLink, AgentAuditLink } from "./AgentFileViewer";
+import { AgentAttachmentLink, AgentAuditLink, AgentFigurePreview } from "./AgentFileViewer";
 
 const file = (name: string, kind: string, media_type: string) => ({ attachment_id: "a1", name, kind, media_type, bytes: 5, sha256: "s" }) as never;
 
@@ -39,5 +39,16 @@ describe("files opened from the Agent column", () => {
     expect(screen.getByTestId("agent-file-viewer").querySelector("iframe")).toHaveAttribute("sandbox", "");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByTestId("agent-file-viewer")).toBeNull();
+  });
+
+  it("previews the figure a question names, opens it full size, and leaves nothing when it is gone", () => {
+    const { container } = render(<AgentFigurePreview figure={{ artifactId: "histograms", runId: "run-1" }} projectRoot="/p" />);
+    const thumbnail = container.querySelector("img")!;
+    expect(thumbnail.getAttribute("src")).toContain("/runs/run-1/artifacts/histograms");
+    fireEvent.click(screen.getByRole("button", { name: "Preview histograms.png" }));
+    expect(screen.getByTestId("agent-file-viewer").querySelector("img")).toHaveAttribute("src", thumbnail.getAttribute("src")!);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.error(thumbnail);
+    expect(container).toBeEmptyDOMElement();
   });
 });

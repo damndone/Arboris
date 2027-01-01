@@ -194,7 +194,7 @@ function ChartAskAi({ title, spec }: { title: string; spec: ChartAiSpec }) {
     try {
       const context = chartFigureContext(title, spec);
       const question = `Interpret this ${title} for me: what does it show about the analysis, and what should I watch out for? Use only the persisted structured numeric source.`;
-      const response = await askAiAboutFigure(context, question, undefined, spec.projectRoot);
+      const response = await askAiAboutFigure(context, question, spec.projectRoot);
       setAnswer(response.text);
       setStatus("done");
       if (spec.projectRoot) {

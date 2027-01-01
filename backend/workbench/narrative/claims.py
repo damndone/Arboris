@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from ..contracts.model.presentation import result_presentation
+from .coefficients import coefficient_readings
 from ..term_parser import parse_term, is_q_quoted_dummy
 
 
@@ -33,12 +34,22 @@ def build_claims(
         coefficients = model_result.get("coefficients", {})
         if not isinstance(coefficients, Mapping):
             continue
+        readings = coefficient_readings(model_result)
         dummy_count = 0
         seen_categorical_claims: set[str] = set()
         for term, coefficient in coefficients.items():
             if term == "Intercept" or not isinstance(coefficient, Mapping):
                 continue
             source_id = coefficient.get("source_id")
+            if term in readings:
+                text = readings[term]["interpretation_text"]
+                if term in suspicious_vars:
+                    text += " Interpret this possible diagnostic variable with caution."
+                if reliability_caveat:
+                    text += f" {reliability_caveat}."
+                claims.append({"claim": text, "source_id": source_id or f"model_results.{model_id}.coefficients.{term}",
+                               "confidence": None})
+                continue
             if not source_id:
                 continue
             estimate = coefficient.get("estimate")

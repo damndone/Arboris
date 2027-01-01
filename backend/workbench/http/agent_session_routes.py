@@ -7,6 +7,7 @@ from ..agent.chart_appearance import AppearanceRequest, ChartRevision, revise
 from ..agent.audit_export import build_agent_audit, render_agent_audit_html, render_agent_audit_markdown
 from ..agent.compaction import CompactionError, CompactionPolicy, compact as compact_session, estimate_messages_tokens
 from ..agent.context import ContextBuilder
+from ..agent.context_tools import run_local_node_id
 from ..agent.instructions import INSTRUCTIONS_NAME, compose as compose_instructions
 from ..agent.recall import RECALL_NAME, conversation_index, index_text as recall_index_text
 from ..agent.navigation import AgentNavigationProjector
@@ -34,12 +35,19 @@ FOCUS_HINTS = {
 }
 
 
+CHANGE_SCOPE = (" A new fit or a change targets this run while it holds the data needed, also when it follows an "
+                "earlier result. Data held only by another run is never replaced by this run's: that run "
+                "can be changed only after the person selects it or writes its id.")
+
+
 def _refresh_focus(repository: JsonlSessionRepository, session_id: str, focus) -> None:
     from ..agent.context import latest_focus
 
     value = focus.model_dump()
     if value == latest_focus(repository, session_id):
         return
+    in_run = bool(focus.run_id) and focus.kind in {"node", "dataset"}
+    name = run_local_node_id(focus.id) if in_run else focus.id
     repository.append(
         session_id,
         "custom_message",
@@ -51,9 +59,10 @@ def _refresh_focus(repository: JsonlSessionRepository, session_id: str, focus) -
                 # The id, not only the label: tools take ids, and with the label
                 # alone the first call of 3 of 4 v1.9.1 smoke runs passed the label.
                 f"Focus: the person has the {focus.kind} '{focus.label}'"
-                + (f" (id {focus.id})" if focus.id and focus.id != focus.label else "")
+                + (f" ({'node_id' if in_run else 'id'} {name})" if name and name != focus.label else "")
                 + (f" in run {focus.run_id}" if focus.run_id else "")
                 + " selected. Use it for questions about it; it does not decide which analysis a question needs."
+                + (CHANGE_SCOPE if focus.run_id and repository.get_metadata(session_id)["role"] == "main" else "")
                 + FOCUS_HINTS.get(focus.kind, "")
             ),
             "metadata": {"focus": value},

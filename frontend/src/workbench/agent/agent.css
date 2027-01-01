@@ -96,7 +96,7 @@
 
 .wb-agent-compact-composer__model-control select {
   max-width: 150px;
-  padding: 3px 18px 3px 6px;
+  padding: 3px 24px 3px 6px;
   font-size: 11px;
 }
 
@@ -288,30 +288,6 @@
   background: var(--label);
 }
 
-.wb-agent-context-popover {
-  position: absolute;
-  z-index: 20;
-  right: 0;
-  bottom: calc(100% + 9px);
-  width: 220px;
-  display: grid;
-  gap: 5px;
-  padding: 10px 12px;
-  border: 1px solid var(--separator);
-  border-radius: 10px;
-  background: color-mix(in oklch, var(--bg-card-2) 94%, transparent);
-  color: var(--label-secondary);
-  box-shadow: var(--shadow-pop);
-  font-size: 11px;
-  line-height: 1.45;
-  text-align: left;
-}
-
-.wb-agent-context-popover strong {
-  color: var(--label);
-  font-size: 12px;
-}
-
 .wb-agent-send:active:not(:disabled) {
   transform: scale(0.96);
 }
@@ -330,8 +306,8 @@
   max-width: 190px;
   border: 0;
   border-radius: 999px;
-  padding: 4px 20px 4px 7px;
-  background: color-mix(in oklch, var(--label) 7%, transparent);
+  padding: 4px 24px 4px 8px;
+  background-color: color-mix(in oklch, var(--label) 7%, transparent);
   color: inherit;
   font: inherit;
 }
@@ -422,15 +398,12 @@
   border-radius: 7px;
 }
 
-
 .wb-agent-capability-title {
   display: flex;
   gap: 5px;
   color: var(--label);
   font-size: 11px;
 }
-
-
 
 .wb-agent-capability-action {
   margin-top: 6px;
@@ -627,6 +600,14 @@
 
 .wb-agent-terminal-markdown table {
   display: block;
+}
+
+.wb-agent-terminal-markdown :is(th, td) {
+  overflow-wrap: break-word;
+}
+
+.wb-agent-terminal-markdown th {
+  white-space: nowrap;
 }
 
 .wb-agent-terminal-markdown p:first-child,
@@ -865,7 +846,6 @@
   user-select: none;
 }
 
-
 /* v1.9.1 — the approval bar sits on the message box, at its width and radius;
    opened details take at most half the panel. */
 .wb-agent-action-rail {
@@ -895,12 +875,6 @@
   color: var(--label-secondary);
   overflow-wrap: anywhere;
 }
-
-
-
-
-
-
 
 .wb-agent-proposal-editor {
   display: grid;
@@ -948,70 +922,6 @@
     transition: none;
   }
 }
-
-/* Context usage ring (Codex-style hollow indicator). Fixed size; the progress
-   arc is the only thing that moves, animated so it never jumps. Details live in
-   the hover tooltip, not inline. */
-.wb-context-ring {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 0;
-  cursor: default;
-  outline: none;
-}
-.wb-context-ring-track {
-  stroke: color-mix(in oklch, var(--label-secondary) 24%, transparent);
-}
-.wb-context-ring-progress {
-  stroke: color-mix(in oklch, var(--tint) 88%, var(--label));
-  transition: stroke-dashoffset 200ms ease-out, stroke 200ms ease-out;
-}
-.wb-context-ring[data-level="warning"] .wb-context-ring-progress {
-  stroke: var(--status-caution-fg);
-}
-.wb-context-ring[data-level="danger"] .wb-context-ring-progress {
-  stroke: var(--status-fails-fg);
-}
-.wb-context-ring:focus-visible {
-  border-radius: 999px;
-  box-shadow: 0 0 0 2px color-mix(in oklch, var(--tint) 40%, transparent);
-}
-.wb-context-ring-tooltip {
-  position: fixed;
-  z-index: 1000;
-  min-width: 168px;
-  width: 320px;
-  max-width: calc(100vw - 16px);
-  padding: 8px 10px;
-  border: 1px solid var(--separator);
-  border-radius: 8px;
-  background: color-mix(in oklch, var(--bg-card-2) 97%, transparent);
-  color: var(--label-secondary);
-  box-shadow: var(--shadow-pop);
-  font-size: 11px;
-  line-height: 1.5;
-  text-align: left;
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-}
-.wb-context-ring-tooltip-head {
-  color: var(--label);
-  margin-bottom: 4px;
-}
-.wb-context-ring-tooltip dl {
-  margin: 0;
-  display: grid;
-  gap: 2px;
-}
-.wb-context-ring-tooltip dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-.wb-context-ring-tooltip dt { color: var(--label-secondary); }
-.wb-context-ring-tooltip dd { margin: 0; color: var(--label); font-variant-numeric: tabular-nums; }
 
 /* v1.9.0 — message actions and time under each message (user review 3):
    quiet until the message is hovered or focused, like Claude's. */
@@ -1156,9 +1066,6 @@
   overflow-wrap: anywhere;
 }
 
-
-
-
 @keyframes agt-pulse {
   0%, 100% { opacity: 0.35; }
   50% { opacity: 1; }
@@ -1216,30 +1123,6 @@
   font-size: var(--text-caption);
 }
 
-.wb-context-ring-note {
-  margin: 6px 0 0;
-  max-width: 220px;
-  color: var(--label-secondary);
-  line-height: 1.4;
-}
-
-.wb-context-ring-action {
-  width: 100%;
-  margin-top: 8px;
-  padding: 5px 8px;
-  border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-card);
-  color: var(--label);
-  font: inherit;
-  cursor: pointer;
-}
-
-.wb-context-ring-action:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
 /* v1.9.1: the plan is one line until opened; open, it takes at most half the panel. */
 .wb-agent-plan { box-sizing: border-box; flex: 0 0 auto; min-height: 0; overflow-wrap: anywhere; margin: 8px 12px 4px; border: 1px solid var(--separator); border-radius: 10px; font-size: 12px; color: var(--label); background: var(--bg-card); }
 .wb-agent-plan[open] { flex: 0 1 auto; max-height: min(50%, max(88px, 100% - 292px)); overflow: auto; overscroll-behavior: contain; }
@@ -1249,6 +1132,7 @@
 .wb-agent-plan[open] > summary::before { transform: rotate(90deg); }
 .wb-agent-plan__title { font-weight: 600; }
 .wb-agent-plan__meta { flex: 1; min-width: 0; color: var(--label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-agent-plan__mode { flex: none; color: var(--label-secondary); white-space: nowrap; }
 .wb-agent-plan > :not(summary) { margin-left: 12px; margin-right: 12px; }
 .wb-agent-plan > :last-child { margin-bottom: 10px; }
 .wb-agent-plan__actions, .wb-agent-run-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -1272,11 +1156,11 @@
 .wb-agent-plan label { display: block; margin: 8px 0; }
 .wb-agent-plan textarea, .wb-agent-plan input { box-sizing: border-box; width: 100%; padding: 6px; color: var(--label); background: var(--field-bg); border: 1px solid var(--separator); border-radius: 4px; font: inherit; }
 .wb-agent-plan textarea { min-height: 54px; resize: vertical; }
-.wb-agent-plan button, .wb-agent-run-controls button, .wb-agent-run-controls select { padding: 3px 9px; font: inherit; color: var(--label); background: var(--bg-card-2); border: 1px solid var(--separator); border-radius: 999px; }
+.wb-agent-plan button, .wb-agent-run-controls button, .wb-agent-run-controls select { padding: 3px 9px; font: inherit; color: var(--label); background-color: var(--bg-card-2); border: 1px solid var(--separator); border-radius: 999px; }
 .wb-agent-plan .wb-agent-plan__approve { color: var(--on-tint); background: var(--tint-fill); border-color: transparent; }
 .wb-agent-plan button:disabled, .wb-agent-run-controls button:disabled { opacity: .5; }
 .wb-agent-run-controls { padding: 6px 0; font-size: 11px; }
-.wb-agent-run-controls select { max-width: 100%; }
+.wb-agent-run-controls select { max-width: 100%; padding-right: 28px; }
 
 .wb-agent-target-recovery { border: 1px solid var(--separator); border-radius: 8px; padding: 12px; margin: 8px 0; font-size: 12px; overflow-wrap: anywhere; }
 .wb-agent-target-recovery p { margin: 8px 0; }
@@ -1373,15 +1257,16 @@
 .wb-agent-receipt > summary::-webkit-details-marker { display: none; }
 .wb-agent-receipt__mark { flex: 0 0 auto; width: 12px; text-align: center; }
 .wb-agent-receipt[data-status="confirmed"] .wb-agent-receipt__mark { color: var(--status-holds-fg); }
-.wb-agent-receipt[data-status="declined"] .wb-agent-receipt__mark { color: var(--status-fails-fg); }
+.wb-agent-receipt:is([data-status="declined"], [data-status="failed"]) .wb-agent-receipt__mark { color: var(--status-fails-fg); }
+.wb-agent-receipt-failure { margin: 4px 0; font-size: 12px; }
+.wb-agent-receipt-failure > p { max-height: 200px; margin: 2px 0 2px 18px; overflow-y: auto; color: var(--label-secondary); overflow-wrap: anywhere; }
+.wb-agent-receipt-failure > button { margin-left: 18px; }
 .wb-agent-receipt__verb { flex: 0 0 auto; font-weight: 500; color: var(--label); }
 .wb-agent-receipt__title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .wb-agent-receipt__time { flex: 0 0 auto; margin-left: auto; color: var(--label-tertiary); font-variant-numeric: tabular-nums; }
 .wb-agent-receipt > :not(summary) { margin: 4px 0 4px 18px; }
 .wb-agent-receipt ol { padding-left: 16px; }
 .wb-agent-terminal-line[data-role="assistant"] > .wb-agent-terminal-marker { display: none; }
-.wb-context-ring-left { margin-left: 4px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--label-secondary); }
-.wb-context-ring[data-level="danger"] .wb-context-ring-left { color: var(--status-caution-fg); }
 .wb-agent-thinking { margin: 0; color: var(--label-tertiary); }
 .wb-agent-thinking > summary { width: fit-content; cursor: pointer; font-style: italic; list-style: none; }
 .wb-agent-thinking > summary::-webkit-details-marker { display: none; }
@@ -1417,18 +1302,11 @@
 .agt-chart__data > summary { width: fit-content; cursor: pointer; }
 .agt-chart__data table { margin-top: 4px; border-collapse: collapse; font-variant-numeric: tabular-nums; color: var(--label-secondary); }
 .agt-chart__data th, .agt-chart__data td { padding: 1px 8px 1px 0; text-align: left; font-weight: 400; }
-.wb-context-ring-tooltip-head { display: flex; justify-content: space-between; gap: 16px; }
-.wb-context-ring-bar { display: flex; gap: 1px; height: 6px; margin: 6px 0; overflow: hidden; border-radius: 3px; background: var(--bg-elev); }
-.wb-context-ring-parts { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
-.wb-context-ring-parts li { display: grid; grid-template-columns: 10px 1fr auto 44px; align-items: center; gap: 8px; }
-.wb-context-ring-parts li > :nth-child(n+3) { text-align: right; }
-.wb-context-ring-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--bg-elev); }
-.wb-context-ring-tooltip:has(.wb-context-ring-parts) { width: 280px; min-width: 280px; max-width: min(280px, calc(100vw - 32px)); }
-/* Bridges the gap to the ring so the pointer can reach the panel's button. */
-.wb-context-ring-tooltip::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 10px; }
-.wb-agent-attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; font-weight: 400; }
-.wb-agent-attachment-image { display: block; line-height: 0; }
-.wb-agent-attachment-image img { width: 40px; height: 40px; object-fit: cover; border: var(--hairline) solid var(--separator); border-radius: var(--radius-sm); }
+.wb-agent-attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; font-weight: 400; }
+.wb-agent-attachment-image { display: block; max-width: 100%; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; line-height: 0; cursor: zoom-in; }
+.wb-agent-attachment-image:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.wb-agent-attachment-image img { box-sizing: border-box; width: auto; max-width: min(100%, 260px); max-height: 180px; border: var(--hairline) solid var(--separator); border-radius: var(--radius-md); background: var(--bg-card); object-fit: contain; }
+.wb-agent-attachment-image:hover img { border-color: var(--border-strong); }
 .wb-agent-attachment-file {
   overflow: hidden; max-width: 180px; padding: 1px 6px; border: var(--hairline) solid var(--separator); border-radius: var(--radius-sm);
   color: var(--label-secondary); font-size: var(--text-small); text-decoration: none; text-overflow: ellipsis; white-space: nowrap;
@@ -1452,7 +1330,8 @@ a.wb-agent-attachment-file:hover { color: var(--label); }
 .agt-plan { list-style: none; margin: 4px 0 2px; padding: 0 0 0 18px; color: var(--label-secondary); }
 .agt-plan li[data-status="done"] { color: var(--label-tertiary); }
 
+.wb-agent-operation__failure { margin: 2px 0 0; color: var(--status-fails-fg); font-size: var(--text-small); overflow-wrap: anywhere; }
 .wb-agent-iv-spec { margin: 4px 0; font-size: 12px; }
-.wb-agent-iv-spec > div { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 4px; }
+.wb-agent-iv-spec > div { display: grid; grid-template-columns: minmax(8em, 11em) minmax(0, 1fr); gap: 4px; }
 .wb-agent-iv-spec dt { color: var(--label-secondary); }
 .wb-agent-iv-spec dd { margin: 0; overflow-wrap: anywhere; }

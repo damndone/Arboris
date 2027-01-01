@@ -66,6 +66,7 @@ class OperationCatalog(TypedDict):
     catalog_version: Literal["workbench.operations/v1"]
     total: int
     operations: list[OperationCatalogEntry]
+    model_columns: NotRequired[list[str]]
 
 
 class ManualArtifactRef(TypedDict):
@@ -80,6 +81,27 @@ class ManualNodeRef(TypedDict):
     model: NotRequired[bool]
 
 
+class CalculationAlternative(TypedDict):
+    operation_id: str
+    title: str
+
+
+CalculationState = Literal["computed", "partial", "not_applicable", "refused", "failed", "blocked", "cancelled", "pending"]
+
+
+class CalculationOutcome(TypedDict):
+    """What a step's calculation came to, apart from whether the step ran."""
+
+    state: CalculationState
+    reason: NotRequired[str]
+    alternatives: NotRequired[list[CalculationAlternative]]
+
+
+class OperationCalculation(TypedDict):
+    state: CalculationState | None
+    steps: dict[str, CalculationOutcome]
+
+
 class ManualStepStatus(TypedDict):
     step_id: str
     operation_id: str
@@ -90,6 +112,7 @@ class ManualStepStatus(TypedDict):
     node_refs: list[ManualNodeRef]
     row_counts: dict[str, int]
     error: str | None
+    calculation: NotRequired[CalculationOutcome]
 
 
 class ResearchDesign(TypedDict):
@@ -135,5 +158,6 @@ class ManualOperationResponse(TypedDict):
     risks: list[str]
     steps: list[ManualStepStatus]
     error: dict[str, object] | None
+    calculation: NotRequired[CalculationOutcome]
     research: NotRequired[ResearchSummary]
     next_actions: NotRequired[list[str]]

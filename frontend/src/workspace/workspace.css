@@ -67,6 +67,7 @@
   z-index: 2;
   width: 9px;
   margin-left: -5px;
+  position: relative;
   cursor: col-resize;
   touch-action: none;
 }
@@ -80,6 +81,18 @@
   border-radius: var(--radius-pill);
   background: transparent;
   transition: background var(--duration-fade) var(--ease-standard);
+}
+
+.ws-divider::before {
+  content: "";
+  position: absolute;
+  top: calc(50% - 20px);
+  left: 3px;
+  width: 4px;
+  height: 40px;
+  border-radius: var(--radius-pill);
+  background: var(--label-tertiary);
+  opacity: 0.55;
 }
 
 .ws-divider:hover::after,
@@ -403,9 +416,11 @@
 /* Something is open but the stage was folded away: one click brings it back. */
 .ws-map__reopen {
   position: absolute;
-  top: var(--space-3);
+  top: 7px;
   right: var(--space-3);
-  z-index: 5;
+  z-index: 7;
+  min-height: 30px;
+  height: 30px;
 }
 
 /* Project home in the workspace: the same top bar over a reading column. */
@@ -493,7 +508,7 @@
   max-width: 240px;
 }
 
-.ws-stage-host__tabs .detail-tabs__tab {
+.ws-stage-host__tabs .detail-tabs__tab:not(:has(.detail-tabs__run)) {
   max-width: 200px;
 }
 
@@ -505,8 +520,18 @@
   padding: var(--space-5) var(--space-8) var(--space-10) !important;
 }
 
+.ws-stage-host .detail-groups {
+  margin-inline: calc(-1 * var(--space-8));
+  padding-inline: calc(var(--space-8) - 10px);
+}
+
 .ws-shell[data-layout="lineage"] .ws-stage-host .detail-drawer {
   padding: var(--space-4) var(--space-5) var(--space-8) !important;
+}
+
+.ws-shell[data-layout="lineage"] .ws-stage-host .detail-groups {
+  margin-inline: calc(-1 * var(--space-5));
+  padding-inline: calc(var(--space-5) - 10px);
 }
 
 /* Project list (launcher) in the workspace. */
@@ -604,3 +629,21 @@
   }
 }
 .ws-document-inspector__main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; }
+.ws-outcome {
+  flex: none;
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--space-3));
+  max-width: 760px;
+  margin: var(--space-3) auto;
+  padding: var(--space-3);
+  border: var(--hairline) solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-card-2);
+}
+.ws-outcome h2 { margin: 0; font-size: 15px; color: var(--label); }
+.ws-outcome[data-status="failed"] h2,
+.ws-outcome[data-status="blocked"] h2 { color: var(--status-fails-fg); }
+.ws-outcome p { margin: 0; color: var(--label-secondary); overflow-wrap: anywhere; white-space: pre-wrap; max-height: 40vh; overflow-y: auto; }

@@ -63,7 +63,7 @@ class StatisticalOlsContextRequest(StatisticalExplorationConfirmRequest):
     # "clustered" is absent on purpose: the handoff materializes only the
     # outcome and predictors, so the cluster column would not exist in the
     # input the draft executes against.
-    covariance: Literal["robust", "unadjusted"] = "robust"
+    covariance: Literal["hc3", "robust", "unadjusted"] = "hc3"
 
 
 def _spec(body: StatisticalExplorationRequest) -> ExplorationSpec:

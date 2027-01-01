@@ -15,6 +15,7 @@ from typing import Any, Literal, TypeAlias
 
 import pandas as pd
 
+from ..contracts.model.result_versions import FIT_POLICY_KEY, recorded_fit_policy
 from ..contracts.pack_options import OPTION_VOCABULARIES
 from ..research_contracts import P7PackAdapterError, structure_key, validated_input
 from workbench.contracts.common.field_semantics import LEVEL_KINDS, level_schema
@@ -199,6 +200,11 @@ class P7RequestSchema:
                 raise P7RequestError(
                     f"P7 pack option {name} must have shape {shape}"
                 )
+        if FIT_POLICY_KEY in options:
+            try:
+                recorded_fit_policy(options)
+            except ValueError as exc:
+                raise P7RequestError(f"Invalid {FIT_POLICY_KEY}. {exc}") from exc
         for name, values in self.option_enums.items():
             if name in options and options[name] not in values:
                 raise P7RequestError(

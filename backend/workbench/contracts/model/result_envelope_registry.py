@@ -109,6 +109,7 @@ class ResultEnvelopeDeclaration:
     marginal_prediction_target: str | None = None
     #: Owner-defined fixed likelihood settings that must match for nested LR.
     likelihood_definition_fields: tuple[str, ...] = ()
+    kernel_likelihood_since: int | None = None
     #: What the estimator is (§3.1 of the v1.8.10 design): its outcome, its
     #: estimation method and its design. Checks, post-estimation and
     #: combinators match on these, never on the family's name.
@@ -186,7 +187,8 @@ _DECLARATIONS: tuple[ResultEnvelopeDeclaration, ...] = (
     _core("poisson", inverse_link="log"),
     # A rate model predicts with its exposure, which the coefficients alone do
     # not carry; its prediction is not declared until the exposure is.
-    _core("poisson_rate"),
+    ResultEnvelopeDeclaration(family="poisson_rate", result_shape="coefficient_intervals",
+                              likelihood_definition_fields=("exposure_col",), kernel_likelihood_since=5),
     _count_inference("negative_binomial", inverse_link="log"),
     _core("glm:binomial", "coefficient_intervals", "glm", inverse_link="logit"),
     _core("glm:poisson", inverse_link="log"),
@@ -215,6 +217,7 @@ _DECLARATIONS: tuple[ResultEnvelopeDeclaration, ...] = (
         family="ordinal_logit",
         result_shape="coefficient_intervals",
         contract="workbench.ordinal_logit.result.v1",
+        likelihood_definition_fields=("link", "outcome_levels", "fit_policy_version"), kernel_likelihood_since=1,
         sidecars=MappingProxyType({"diagnostic": _ORDINAL_DIAGNOSTICS}),
         fields=(
             _field("outcome_levels", "labels"),
@@ -250,7 +253,7 @@ _DECLARATIONS: tuple[ResultEnvelopeDeclaration, ...] = (
             _field("censoring", "numeric_fields", fields=("events", "censored")),
             _field("kaplan_meier", "survival_rows", limit=16),
             _field(
-                "log_rank", "numeric_fields", fields=("statistic", "p_value"),
+                "log_rank", "numeric_fields", fields=("statistic", "p_value", "log_p_value"),
                 string_fields=("status",), list_fields=("groups",),
             ),
             _field("risk_set", "survival_rows", limit=16),
@@ -358,5 +361,33 @@ def declaration_for(model_type: Any) -> ResultEnvelopeDeclaration | None:
     return RESULT_ENVELOPE_DECLARATIONS.get(model_type) if isinstance(model_type, str) else None
 
 
+def group_time_declaration(model_type: Any) -> ResultEnvelopeDeclaration | None:
+    """The declaration of an estimator that aggregates group-time effects in its own document."""
+    declaration = declaration_for(model_type)
+    if (declaration and declaration.evidence_document and declaration.result_shape == "effect_estimate_bundle"
+            and {"overall", "event_study", "by_cohort", "by_period"} <= {item.key for item in declaration.fields}):
+        return declaration
+    return None
+
+
 def declared_families() -> frozenset[str]:
     return frozenset(declaration.family for declaration in _DECLARATIONS)
+
+
+def withheld_effect_notice(document: Mapping[str, Any], result: Mapping[str, Any]) -> str | None:
+    """A missing ATT interval is deliberate only with matching versioned receipts."""
+    overall = (document.get("aggregations") or {}).get("simple") or {}
+    att = (result.get("coefficients") or {}).get("ATT") or {}
+    metadata = document.get("metadata") or {}
+    version = result.get("fit_policy_version")
+    notice = metadata.get("inference_notice")
+    if (document.get("available") is True and type(version) is int and version >= 6
+            and version == metadata.get("fit_policy_version")
+            and metadata.get("inference_status") in {"partial", "unavailable"}
+            and isinstance(notice, str) and notice
+            and all(isinstance(item.get("warnings"), list) and notice in item["warnings"] for item in (document, result))
+            and "std_error" in att and "overall_se" in overall
+            and all(att.get(key) is None for key in ("std_error", "p_value", "ci_lower", "ci_upper"))
+            and all(overall.get(key) is None for key in ("overall_se", "overall_uniform_band", "overall_pointwise_ci"))):
+        return notice
+    return None

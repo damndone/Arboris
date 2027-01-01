@@ -70,12 +70,14 @@ test.each(["en-US", "zh-CN"])("with a %s browser the menu is English, and Auto's
   }
 });
 
-test("the Chinese edition (page lang zh-CN) shows the Chinese mode names", () => {
+test("a zh-CN page shows the same English mode names", () => {
   document.documentElement.lang = "zh-CN";
   try {
-    render(<AgentModeMenu agent={controls("auto", "auto_read_only")} />);
-    fireEvent.click(screen.getByRole("button", { name: /自动/ }));
-    expect(screen.getByRole("radio", { name: /按已批准计划自动执行/ })).toHaveAccessibleDescription(expect.stringContaining("逐次确认"));
+    const { container } = render(<AgentModeMenu agent={controls("auto", "auto_read_only")} />);
+    fireEvent.click(screen.getByRole("button", { name: /Auto/ }));
+    expect(screen.getByRole("radio", { name: /Auto within approved plan/ })).toHaveAccessibleDescription(
+      expect.stringContaining("individual confirmation"));
+    expect(container.ownerDocument.body.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
   } finally {
     document.documentElement.lang = "";
   }

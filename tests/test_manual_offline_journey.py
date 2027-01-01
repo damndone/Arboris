@@ -117,6 +117,10 @@ def test_http_manual_recode_tests_iv_pca_and_report_without_provider(tmp_path, m
     model_root = root / "runs" / model_run
     [model] = read_model_results(model_root)
     assert model["nobs"] == 240
+    listed = client.get("/runs", params=params)
+    assert_status(listed, 200)
+    roles = next(row for row in listed.json()["runs"] if row["run_id"] == model_run)
+    assert roles["iv_endog"] == ["endog"] and "endog" not in roles["x"]
     assert "iv" in str(model.get("model_type") or model.get("model"))
     model_catalog = client.get("/operations", params={**params, "target": json.dumps({
         "kind": "model_node", "run_id": model_run, "node_id": f"model:{model['model_id']}"})})
@@ -220,10 +224,12 @@ def test_http_manual_recode_tests_iv_pca_and_report_without_provider(tmp_path, m
     assert (model_root / "model_results" / f"{model['model_id']}.json").read_bytes() == original_model
 
 
-def test_http_genesis_accepts_verified_cleaned_parquet_without_public_upload_expansion(tmp_path):
+@pytest.fixture
+def cleaned_analysis(tmp_path):
     from tests.test_postestimation_workflow_steps import _run
     from workbench.http.operation_routes import router
-    from workbench.ingestion import read_frame_bounded
+    from workbench.config import WorkbenchConfig
+    from workbench.ingestion import ingest_files
     from workbench.services.results_service import read_model_results
 
     root, run_id = _run(tmp_path, "cleaned", model_type="ols", y="y", x=["x1", "x2"])
@@ -231,8 +237,11 @@ def test_http_genesis_accepts_verified_cleaned_parquet_without_public_upload_exp
     source_path = root / "runs" / run_id / graph["nodes"]["stage:cleaned"]["payload_ref"]
     assert source_path.suffix == ".parquet"
     expected = pd.read_parquet(source_path)
-    with pytest.raises(ValueError, match="unsupported file type"):
-        read_frame_bounded(source_path, max_rows=10000)
+    unbound = root / "runs" / "unbound"
+    (unbound / "raw_snapshot").mkdir(parents=True)
+    with pytest.raises(ValueError, match="verified dataset source"):
+        ingest_files([source_path], unbound, WorkbenchConfig())
+    assert not list((unbound / "raw_snapshot").iterdir())
     app = FastAPI()
     register_error_handlers(app)
     app.include_router(router)
@@ -259,6 +268,11 @@ def test_http_genesis_accepts_verified_cleaned_parquet_without_public_upload_exp
     assert inputs["upload"]["sha256"] == hashlib.sha256(source_path.read_bytes()).hexdigest()
     assert inputs["dataset_source"]["source_artifact_id"] == "cleaned_dataset"
     assert inputs["dataset_source"]["op_node_id"] == "stage:cleaned"
+    return root, child, source_path, inputs
+
+
+def test_http_genesis_accepts_verified_cleaned_parquet_without_public_upload_expansion(cleaned_analysis):
+    root, child, source_path, inputs = cleaned_analysis
     from workbench.services.script_export import export_analysis_script
     exported = export_analysis_script(root, child, "model:ols_1", "stata", require_native=True)
     assert exported["coverage"]
@@ -282,3 +296,70 @@ def test_http_genesis_accepts_verified_cleaned_parquet_without_public_upload_exp
     input_file.write_text(json.dumps(inputs))
     with pytest.raises(ValueError, match="row count exceeds limit"):
         _read_verified_dataset_parquet(source_path, isolated, WorkbenchConfig(max_rows=1))
+
+
+def test_compare_reads_a_verified_parquet_prefix_once_and_records_failed_bindings(cleaned_analysis, monkeypatch):
+    from unittest.mock import Mock
+    import pyarrow.parquet as pq
+    from workbench.notebook.evidence import InspectionRequest, RunSource, compile_evidence_pack
+
+    root, child, source, inputs = cleaned_analysis
+    requests = tuple(InspectionRequest(name + ".v1", "run:active", {"max_rows": n})
+                     for name, n in zip(("profile", "quality", "sample", "time_index"), (4, 3, 2, 1), strict=True))
+    path = root / "runs" / child / "run_inputs.json"
+    trace = Mock()
+
+    def inspect():
+        return compile_evidence_pack(root, source=RunSource(child), requests=requests, trace=trace)
+
+    baseline = pd.read_parquet(source)
+    full = compile_evidence_pack(root, source=RunSource(child),
+        requests=tuple(InspectionRequest(req.inspection_id, "run:active", {}) for req in requests))
+    assert [row.status for row in full.records] == ["completed", "completed", "partial", "completed"]
+    assert [m["reason"] for m in full.records[2].omissions] == ["sample_column_cap"]
+    assert len(full.records[2].observations["columns"]) == 8
+    assert full.records[0].observations["row_count"] == len(baseline)
+    batches = []
+    original = pq.ParquetFile.iter_batches
+
+    def observe(reader, *args, **kwargs):
+        batches.append(kwargs["batch_size"])
+        return original(reader, *args, **kwargs)
+
+    monkeypatch.setattr(pq.ParquetFile, "iter_batches", observe)
+    monkeypatch.setattr(pd, "read_parquet", lambda *_a, **_k: pytest.fail("Do not decode the full parquet for a prefix"))
+    pack = inspect()
+    assert batches == [4]
+    for row, limit in zip(pack.records, (4, 3, 2, 1), strict=True):
+        assert row.status == "partial"
+        assert any(m["reason"] == "source_row_cap" and m["included_count"] == limit for m in row.omissions)
+    assert pack.records[0].observations["row_count"] == 4
+    assert pack.records[1].observations["row_count"] == 3
+    assert len(pack.records[2].observations["rows"]) == 2
+    assert len(json.dumps(pack.to_dict(), ensure_ascii=False).encode()) <= 48 * 1024
+    for field, value, reason in (
+        ("upload", {**inputs["upload"], "sha256": "0" * 64}, "PARQUET_UPLOAD_MISMATCH"),
+        ("dataset_source", None, "PARQUET_BINDING_INVALID"),
+        ("dataset_source", {**inputs["dataset_source"], "source_artifact_id": "other"}, "PARQUET_BINDING_INVALID"),
+    ):
+        path.write_text(json.dumps({**inputs, field: value}))
+        trace.reset_mock()
+        assert all(r.status == "failed" and r.failure_code == reason for r in inspect().records)
+        failed = [c.kwargs["payload"] for c in trace.emit.call_args_list if c.args[0] == "evidence.inspection.failed"]
+        assert [item["failure_code"] for item in failed] == [reason] * len(requests)
+    path.write_text("[]")
+    assert all(r.failure_code == "PARQUET_BINDING_INVALID" for r in inspect().records)
+    path.write_text(json.dumps(inputs))
+    original_inputs = path.with_suffix(".original")
+    path.rename(original_inputs)
+    path.symlink_to(original_inputs)
+    assert all(r.failure_code == "PARQUET_BINDING_INVALID" for r in inspect().records)
+    original_inputs.replace(path)
+    with monkeypatch.context() as patch:
+        from workbench.config import WorkbenchConfig
+        for bounds, reason in (({"max_rows": 1}, "PARQUET_ROW_LIMIT"), ({"max_single_file_gb": 0}, "PARQUET_BYTE_LIMIT")):
+            patch.setattr("workbench.notebook.evidence.load_config", lambda _, b=bounds: WorkbenchConfig(**b))
+            assert all(r.failure_code == reason for r in inspect().records)
+    source.write_bytes(b"changed")
+    assert all(r.failure_code == "PARQUET_BINDING_INVALID" for r in inspect().records)
+    assert batches == [4]

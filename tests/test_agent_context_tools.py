@@ -1080,7 +1080,7 @@ def test_rerun_precheck_uses_the_proposals_model_type_for_an_auto_run(tmp_path, 
     with pytest.raises(ToolVisibleError, match="OLS_MODEL_OPTIONS_INVALID_COVARIANCE"):
         orchestrator._precheck_model_options(
             owner_run_id="run-a",
-            changes={"model_options": {"covariance": "hc3"}, "model_type": "ols"},
+            changes={"model_options": {"covariance": "hc2"}, "model_type": "ols"},
         )
 
 
@@ -1519,6 +1519,7 @@ def test_selected_model_result_summary_keeps_public_fit_and_interval_facts(proje
     result_path = project_root / "runs" / "run-a" / "model_results" / "ols_1.json"
     write_fixture(result_path, {
         "model_id": "ols_1",
+        "y_column": "y",
         "model_type": "ols",
         "nobs": 100,
         "r_squared": 0.42,
@@ -1538,6 +1539,7 @@ def test_selected_model_result_summary_keeps_public_fit_and_interval_facts(proje
     assert output["result_summary"]["persisted_models"] == [
         {
             "model_id": "ols_1",
+            "outcome": "y",
             "evidence_ref": {"run_id": "run-a", "model_id": "ols_1", "result_ref": "model_results:ols_1"},
             "nobs": 100,
             "nobs_basis": "rows",
@@ -2251,6 +2253,7 @@ def test_ols_contract_publishes_its_bounded_option_vocabulary(project_root) -> N
     assert vocabulary["version"] == "ols-model-options/v2"
     assert vocabulary["fields"]["covariance"]["allowed_values"] == [
         "robust",
+        "hc3",
         "clustered",
         "unadjusted",
         "hac",
@@ -2736,16 +2739,20 @@ def test_conversation_search_reads_the_project_sessions_and_refuses_another_sess
 def test_a_bare_node_hash_names_the_one_node_it_indexes(tmp_path):
     """Live NVIDIA, 2026-12-19: the Agent passed the hash half of a forest key as node_id."""
     import json as _json
-    from workbench.agent.context_tools_support.node_tools import _node_named_by_hash
+    from workbench.agent.context_tools import NodeOperationContextProvider
 
-    run = tmp_path / "run"
-    run.mkdir()
+    run = tmp_path / "runs" / "run-a"
+    run.mkdir(parents=True)
     (run / "node_index.json").write_text(_json.dumps({
         "stage:cleaned": {"node_hash": "a" * 64}, "model:ols_1": {"node_hash": "b" * 64},
         "var:x:cleaned": {"node_hash": "b" * 64}}))
+    provider = NodeOperationContextProvider(tmp_path)
 
-    assert _node_named_by_hash(run, "a" * 64) == "stage:cleaned"
-    assert _node_named_by_hash(run, "b" * 64) is None
-    assert _node_named_by_hash(run, "c" * 64) is None
-    assert _node_named_by_hash(run, "stage:cleaned") is None
-    assert _node_named_by_hash(tmp_path / "missing", "a" * 64) is None
+    def named(node, run_id="run-a"):
+        return provider._tool_node_id({"run_id": run_id, "node_id": node})
+
+    assert named("a" * 64) == "stage:cleaned"
+    assert named("b" * 64) == "b" * 64
+    assert named("c" * 64) == "c" * 64
+    assert named("stage:cleaned") == "stage:cleaned"
+    assert named("a" * 64, "missing") == "a" * 64

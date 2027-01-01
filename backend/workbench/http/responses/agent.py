@@ -130,6 +130,7 @@ class PlanRequirementDefinition(TypedDict):
     covers: list[PlanCriterionSlot]
     operation: PlanRequirementOperation
     allow_not_applicable: NotRequired[bool]
+    delivers: NotRequired[list[str]]
 
 
 class PlanCausalTarget(TypedDict):
@@ -158,11 +159,17 @@ class PlanVerifiedArtifact(TypedDict):
     sha256: NotRequired[str]
 
 
+class PlanAskedResult(TypedDict):
+    result: Literal["confidence_interval", "robustness_check"]
+    status: Literal["delivered", "missing"]
+
+
 class PlanRequirementVerification(TypedDict):
     id: str
     status: str
     reason: str
     verified_artifacts: list[PlanVerifiedArtifact]
+    delivers: NotRequired[list[PlanAskedResult]]
 
 
 class MissingPlanStep(TypedDict):
@@ -279,6 +286,7 @@ class AgentSavedReport(TypedDict):
     run_id: str
     artifact_id: str
     sha256: str
+    interim: NotRequired[Literal[True]]
 
 
 class AgentVerification(TypedDict):
@@ -289,6 +297,14 @@ class AgentVerification(TypedDict):
     verified_results: int
     criteria_not_checked: NotRequired[bool]
     evidence_changed: NotRequired[bool]
+
+
+class AgentUndoneOperation(TypedDict):
+    """Something this reply's receipts say did not happen, kept apart from the reply text."""
+
+    title: str
+    state: Literal["prepared", "not_saved", "partial", "refused", "not_computed", "failed"]
+    reason: str
 
 
 class AgentMessage(TypedDict):
@@ -306,8 +322,9 @@ class AgentMessage(TypedDict):
     numeric_check: NotRequired[NumericCheckUnverified | NumericCheckFailed]
     withdrawn_by: NotRequired[Literal["number_check", "method_check", "convention_check", "convention_field_check",
                                         "period_check", "causal_choice_check", "proportion_check",
-                                        "option_check"]]
+                                        "option_check", "plan_check", "delivery_check", "review"]]
     verification: NotRequired[AgentVerification]
+    undone_operations: NotRequired[list[AgentUndoneOperation]]
     navigation: list[NavigationRefView]
     compaction: NotRequired[AgentCompactionView]
     activity: NotRequired[AgentToolActivity]
@@ -633,3 +650,6 @@ class LauncherAgentReply(TypedDict):
     scope: Literal["launcher"]
     reply: str
     proposal: LauncherProjectProposal | None
+    usage: dict[str, int] | None
+    usage_status: Literal["reported", "unavailable", "invalid"]
+    usage_by_call: list[dict[str, int] | None]

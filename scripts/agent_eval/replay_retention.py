@@ -1,4 +1,4 @@
-"""Share closed replay inputs by verified APFS clone, preserving each project's writable paths."""
+"""Share closed inputs by verified clone and archive superseded offline replay outputs."""
 from __future__ import annotations
 
 import collections
@@ -14,8 +14,10 @@ import time
 
 if __package__:
     from . import compact_rounds as compact
+    from .retest_panels import DEV18, QR55, QR_CERTIFIED
 else:
     import compact_rounds as compact
+    from retest_panels import DEV18, QR55, QR_CERTIFIED
 
 
 MAX_PRIOR_INPUTS = 4096
@@ -175,3 +177,132 @@ def share_closed_inputs(folder: Path, inputs: ReplayInputs):
                      volume_free_after=shutil.disk_usage(folder).free, **result)
         inputs.totals.update(result)
     return result
+
+
+def _closed_panel(report, local):
+    """Complete QR panels and unchanged dev replays only. Never rotate a live recording."""
+    root = report.parent
+    if (report.resolve() != report or compact.snapshot(report) is None
+            or re.search(r"heldout|holdout|sealed|interrupt|attempt|stopped|failed|release|baseline",
+                         str(root.relative_to(local)), re.I)
+            or any(os.path.lexists(root / name) for name in ("retry", "KEEP", "replay-archive.json"))):
+        return
+    data = json.loads(report.read_bytes())
+    rows = data.get("tasks") or []
+    tasks = frozenset(row["task"] for row in rows)
+    qr = set(QR_CERTIFIED) <= tasks <= set(QR55)
+    dev = bool(tasks) and tasks <= set(DEV18) and data.get("tasks_diverged") == 0
+    if (not (qr or dev) or len(rows) != len(tasks)
+            or data.get("tasks_failed") or data.get("transport_failures")
+            or any(row.get("status") != "ran" for row in rows)):
+        return
+    payload = root / "qrdata40"
+    if not payload.is_dir() or payload.is_symlink() or list(payload.iterdir()) != [payload / "ask"]:
+        return
+    ask = payload / "ask"
+    if ask.is_symlink() or {p.name for p in ask.iterdir()} != tasks:
+        return
+    if root.parent.parent == local / "replay-check":
+        summary = root.parent.with_suffix(".json")
+        if not summary.is_file() or os.path.lexists(root.parent / "KEEP"):
+            return
+        state = json.loads(summary.read_bytes())
+        panel = state["panels"].get(root.name)
+        if (state.get("storage_after") or not panel or panel.get("not_run")
+                or set(panel["first_changes"]) != tasks):
+            return
+    for task in tasks:
+        run = ask / task
+        record = run / "tasks" / (task + ".r1") / "record.json"
+        if (record.resolve() != record or not compact.snapshot(record)
+                or (record.parent / "COLD_PROJECT.json").exists()
+                or list((run / "tasks").iterdir()) != [record.parent]
+                or any(p.stat().st_mtime_ns > report.stat().st_mtime_ns
+                       for p in (record, run / "run.log", run / "run_meta.json") if p.exists())):
+            return
+    return tasks
+
+
+def _archive(report, local, tasks):
+    import archive_store
+
+    root = report.parent
+    payload = root / "qrdata40"
+    before = compact.snapshot(report)
+    for task in tasks:
+        path = payload / "ask" / task / "tasks" / (task + ".r1") / "record.json"
+        row = json.loads(path.read_bytes())
+        if (row.get("suite") != ("dev" if task in DEV18 else "external")
+                or (task in QR55 and row.get("source") != "qrdata") or row.get("task_id") != task
+                or row.get("status") != "ran" or row.get("error") or not row.get("replay_of")
+                or not isinstance(row.get("replay"), dict)):
+            return
+    size = 0
+    for path in archive_store.iter_members(payload):
+        if (path.is_symlink() or path.name.startswith(("provider_tape", "budget.", ".compact-"))
+                or path.name in {"KEEP", "grade.json", "COLD_PROJECT.json"}):
+            return
+        if not path.is_dir():
+            info = compact.snapshot(path)
+            if not info:
+                return
+            size += info.st_size
+    compact.require_staging_space(payload, size)
+    manifest = archive_store.pack(payload, local)
+    sha = manifest["sha256"]
+    if archive_store.verify(sha, local):
+        raise RuntimeError(f"Archive verification failed. Originals retained: {payload}")
+    compact.unchanged(report, before)
+    if _closed_panel(report, local) != tasks:
+        raise RuntimeError(f"Replay changed during archiving: {root}")
+    marker = root / "replay-archive.json"
+    with marker.open("x") as stream:
+        json.dump({key: value for key, value in manifest.items() if key != "members"}, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    compact.sync_directory(root)
+    archive_store.remove_original(payload, manifest, local)
+    return manifest["archive_bytes"]
+
+
+def rotate(local, *, apply=False):
+    """Retain the earliest complete baseline and newest two per lane and task set, plus KEEP pins."""
+    preserve = os.environ.get("WORKBENCH_PRESERVE_EVIDENCE_ROOT") == str(local.resolve())
+    counts = collections.Counter()
+    with compact.locked_root(local):
+        groups = collections.defaultdict(list)
+        for lane, pattern in (("agent-eval", "*/replay_report.json"), ("replay-check", "*/*/replay_report.json")):
+            for report in (local / lane).glob(pattern):
+                try:
+                    tasks = _closed_panel(report, local)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    counts["unreadable_kept"] += 1
+                    continue
+                if tasks:
+                    groups[lane, tasks].append((report.stat().st_mtime_ns, report))
+        for (_, tasks), reports in groups.items():
+            for _, report in sorted(reports)[1:-2]:
+                counts["candidates"] += 1
+                if apply and preserve:
+                    counts["preserved"] += 1
+                    print("preserve", report.parent, flush=True)
+                    continue
+                print("archive" if apply else "preview", report.parent, flush=True)
+                if apply:
+                    size = _archive(report, local, tasks)
+                    if size is not None:
+                        counts.update(archived=1, tasks=len(tasks), archive_bytes=size)
+    return dict(counts)
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    parser = argparse.ArgumentParser(description=rotate.__doc__)
+    parser.add_argument("--local", type=Path, default=Path(__file__).resolve().parents[2] / "local")
+    parser.add_argument("--apply", action="store_true", help="archive verified closed replays, default is preview")
+    args = parser.parse_args()
+    os.umask(0o077)
+    print(json.dumps(rotate(args.local.resolve(), apply=args.apply)))

@@ -11,7 +11,7 @@ const surface = {
   model: "deepseek-flash",
   modelOptions: [{ request_model: "deepseek-flash", display_name: "DeepSeek V4.1 Flash" }],
   prompt: "",
-  scopeLabel: "Current chain · ols_robust (primary)",
+  scopeLabel: "Run 28a33714 · latest · ols_robust (primary)",
   sendPrompt: vi.fn(),
   attachFile: vi.fn(),
   attachmentUrl: (id: string) => `/files/${id}`,
@@ -38,9 +38,8 @@ describe("AgentColumnComposer", () => {
 
   test("names what the Agent is about in reader terms", () => {
     expect(focusChipText("Global Agent · 2 runs · 1 families")).toBe("Whole project");
-    expect(focusChipText("Current chain · ols_robust (primary)")).toBe("ols_robust (primary)");
     render(<AgentColumnComposer />);
-    expect(screen.getByText("ols_robust (primary)")).toBeInTheDocument();
+    expect(screen.getByText("Run 28a33714 · latest · ols_robust (primary)")).toBeInTheDocument();
   });
 
   test("the focus chip itself switches nodes without a second chevron or a new request", () => {

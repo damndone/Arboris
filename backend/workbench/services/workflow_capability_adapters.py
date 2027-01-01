@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 from ..native_research import NATIVE_RESEARCH_OPERATIONS, compute_native_research
 from ..research_contracts import (
+    NoEstimableResult,
     WorkflowCapabilityAdapter,
     WorkflowCapabilityAdapterError,
     WorkflowCapabilityExecution,
@@ -16,7 +17,6 @@ from ..research_contracts import (
     check_statistical_inputs,
 )
 from .workflow_requests import (
-    _statistical_request,
     _validate_imputation_request,
     _validate_model_request,
     _validate_native_research,
@@ -62,6 +62,16 @@ def _frame_for_columns(frame: pd.DataFrame, columns: list[str], *, operation_id:
 
 
 def _execute_statistical(frame: pd.DataFrame, request: Mapping[str, Any]) -> WorkflowCapabilityExecution:
+    from ..contracts.model.result_versions import FIT_POLICY_KEY, applying_fit_policy, fit_policy
+
+    with applying_fit_policy(request["options"]):
+        execution = _statistical_execution(frame, request)
+        if fit_policy() >= 7:
+            execution.payload["result"][FIT_POLICY_KEY] = fit_policy()
+        return execution
+
+
+def _statistical_execution(frame, request):
     from ..combinators.by_group import ByGroupRefusal, run_test_by_group
 
     check_statistical_inputs(frame, request)
@@ -107,22 +117,22 @@ def _statistical_family_payload(frame: pd.DataFrame, request: Mapping[str, Any])
 
     operation_id, options = request["operation_id"], request["options"]
     columns = list(request["column_bindings"]["columns"])
-    selected_frame = frame.loc[:, columns].copy()
+    selected_frame = frame if list(frame.columns) == columns else frame.loc[:, columns]
 
     family = operation_id.removeprefix("test.")
     contract = TEST_FAMILIES[family]
-    if not contract.automatic or any(p.named_only and key in options for key, p in contract.parameters.items()):
+    if contract.runner_for(options) is not None:
         try:
             results = {family: run_named_statistical_test(
                 selected_frame, family=family, analysis_columns=columns, source_frame=frame,
-                **_statistical_request(operation_id).kernel_arguments(options, named=True))}
+                **contract.request.kernel_arguments(options, named=True))}
         except ValueError as exc:
             raise WorkflowCapabilityAdapterError(f"{operation_id}: {exc}") from exc
     else:
         results = run_statistical_tests(
             selected_frame,
             analysis_columns=columns,
-            **_statistical_request(operation_id).kernel_arguments(options, named=False),
+            **contract.request.kernel_arguments(options, named=False),
         )
     payload = results.get(family)
     if not isinstance(payload, Mapping) or not isinstance(payload.get("results"), list):
@@ -134,14 +144,14 @@ def _statistical_family_payload(frame: pd.DataFrame, request: Mapping[str, Any])
             f"test.{name}" for name, other in results.items()
             if name != family and isinstance(other, Mapping) and other.get("results")
         )
-        raise WorkflowCapabilityAdapterError(
-            f"{operation_id} has no estimable comparison for the declared columns ("
-            + ", ".join(f"{column}: {selected_frame[column].dtype}, {selected_frame[column].nunique()} values" for column in columns)
-            + "). "
+        reason = "no estimable comparison for the declared columns (" + ", ".join(
+            f"{column}: {selected_frame[column].dtype}, {selected_frame[column].nunique()} values" for column in columns) + ")."
+        raise NoEstimableResult(
+            f"{operation_id} has {reason} "
             + (f"These columns do give results under: {', '.join(elsewhere)}." if elsewhere else "No test family has a result for them.")
             + (f" Two paired measurements go to test.evidence with options.paired_columns [[\"{columns[0]}\", \"{columns[1]}\"]]."
-               if family in {"t_tests", "nonparametric"} and len(columns) == 2 else "")
-        )
+               if family in {"t_tests", "nonparametric"} and len(columns) == 2 else ""),
+            reason=reason[0].upper() + reason[1:], alternatives=elsewhere)
     return payload
 
 
@@ -384,17 +394,40 @@ def _execute_auto_model(frame: pd.DataFrame, request: Mapping[str, Any]) -> Work
     unique = int(target.nunique())
     import statsmodels.api as sm
 
+    from workbench.checks.fit_checks import (
+        NoFiniteEstimates, refuse_separated_counts, refuse_separated_model, require_identifiable,
+    )
+
     design = sm.add_constant(selected[features].astype(float), has_constant="add")
     response = target.astype(float)
     if unique == 2:
         model_type = "logit"
-        fitted = sm.Logit(response, design).fit(disp=False, maxiter=200)
+        model = sm.Logit(response, design)
+        try:
+            refuse_separated_model(f"{operation_id} Logit", model)
+        except NoFiniteEstimates as error:
+            raise WorkflowCapabilityAdapterError(str(error)) from error
+        fitted = model.fit(disp=False, maxiter=200)
+        if not fitted.mle_retvals["converged"]:
+            raise WorkflowCapabilityAdapterError(f"{operation_id} Logit did not converge")
     elif pd.api.types.is_integer_dtype(target) and (target >= 0).all():
         model_type = "poisson"
-        fitted = sm.GLM(response, design, family=sm.families.Poisson()).fit()
+        model = sm.GLM(response, design, family=sm.families.Poisson())
+        try:
+            refuse_separated_model(f"{operation_id} Poisson", model, refuse_separated_counts)
+        except NoFiniteEstimates as error:
+            raise WorkflowCapabilityAdapterError(str(error)) from error
+        fitted = model.fit()
+        if not fitted.converged:
+            raise WorkflowCapabilityAdapterError(f"{operation_id} Poisson did not converge")
     else:
         model_type = "ols"
-        fitted = sm.OLS(response, design).fit()
+        model = sm.OLS(response, design)
+        try:
+            require_identifiable(f"{operation_id} linear model", model)
+        except NoFiniteEstimates as error:
+            raise WorkflowCapabilityAdapterError(str(error)) from error
+        fitted = model.fit()
     params = {str(name): float(value) for name, value in fitted.params.items()}
     bse = {str(name): float(value) for name, value in fitted.bse.items()}
     pvalues = {str(name): float(value) for name, value in fitted.pvalues.items()}

@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { useAgentSurfaceOptional } from "../workbench/agent/AgentSurfaceContext";
 import { ContextUsageRing } from "../workbench/agent/ContextUsageRing";
-import "../workbench/agent/agent.css";
+import { AgentModelMenu } from "../workspace/agent/AgentModelMenu";
+import { SendIcon, StopIcon } from "../workspace/icons";
+import type { ContextPart } from "./ReportWorkspaceContext";
+import { useReportModel } from "./useReportModel";
+import "../workspace/agent/agentColumnComposer.css";
+import "../workspace/agent/composerMenu.css";
 import "./report.css";
+
+/** Evidence the writer gets, and where on the page it is chosen. */
+export interface EvidenceLink {
+  label: string;
+  onOpen: () => void;
+}
 
 export interface ReportComposerProps {
   value: string;
@@ -10,24 +20,21 @@ export interface ReportComposerProps {
   onSubmit: () => void;
   submitLabel: string;
   placeholder: string;
-  contextLines: readonly string[];
-  contextDetails?: readonly string[];
-  contextUsedTokens: number;
-  contextWindowTokens?: number | null;
+  contextParts: readonly ContextPart[];
+  evidence?: readonly EvidenceLink[];
   allowEmptySubmit?: boolean;
   busy?: boolean;
+  onStop?: () => void;
   disabled?: boolean;
   submitDisabled?: boolean;
   ariaLabel?: string;
-  modelLabel?: string;
-  contextButtonLabel?: string;
   focusRequest?: number;
 }
 
 /**
- * Report-specific input surface. It intentionally shares the Agent visual
- * language and model catalogue, but its submit action is supplied by ReportView
- * and can only create/revise prose. It never calls Agent send/confirm actions.
+ * Report-specific input surface. It shares the Agent's composer and model menu,
+ * but its submit action is supplied by ReportView and can only create or revise
+ * prose. It never calls Agent send or confirm actions.
  */
 export function ReportComposer({
   value,
@@ -35,36 +42,25 @@ export function ReportComposer({
   onSubmit,
   submitLabel,
   placeholder,
-  contextLines,
-  contextDetails = [],
-  contextUsedTokens,
-  contextWindowTokens,
+  contextParts,
+  evidence = [],
   allowEmptySubmit = false,
   busy = false,
+  onStop,
   disabled = false,
   submitDisabled = false,
   ariaLabel = "Report instruction",
-  modelLabel = "Report model",
-  contextButtonLabel = "View report context",
   focusRequest = 0,
 }: ReportComposerProps) {
-  const agent = useAgentSurfaceOptional();
-  const [contextOpen, setContextOpen] = useState(false);
-  const [modelSwitching, setModelSwitching] = useState(false);
-  const composerRef = useRef<HTMLDivElement>(null);
+  const writer = useReportModel();
+  const [draftingSeconds, setDraftingSeconds] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const modelOptions = agent?.modelOptions ?? [];
-  const model = agent?.model ?? "Default model";
-  const selectedModel = modelOptions.find((option) => option.request_model === model);
-  const total = contextWindowTokens
-    ?? selectedModel?.context_window_tokens
-    ?? agent?.contextWindowTokens
-    ?? null;
-  const remaining = total === null ? 0 : Math.max(0, total - contextUsedTokens);
+  const used = contextParts.reduce((sum, part) => sum + part.tokens, 0);
+  const total = writer.windowTokens;
   const canSubmit = !busy
     && !disabled
     && !submitDisabled
-    && !modelSwitching
+    && !writer.switching
     && (allowEmptySubmit || value.trim().length > 0);
 
   useEffect(() => {
@@ -74,129 +70,76 @@ export function ReportComposer({
   }, [disabled, focusRequest]);
 
   useEffect(() => {
-    if (!contextOpen) return undefined;
-    const closeOnOutsidePress = (event: MouseEvent) => {
-      const target = event.target;
-      if (target instanceof Node && composerRef.current?.contains(target)) return;
-      setContextOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setContextOpen(false);
-    };
-    document.addEventListener("mousedown", closeOnOutsidePress);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("mousedown", closeOnOutsidePress);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [contextOpen]);
+    if (!busy) return undefined;
+    const startedAt = Date.now();
+    setDraftingSeconds(0);
+    const clock = window.setInterval(() => setDraftingSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(clock);
+  }, [busy]);
 
   return (
-    <div
+    <form
       data-testid="report-composer"
-      className={`wb-agent-composer report-composer${busy ? " report-composer--busy" : ""}`}
-      ref={composerRef}
+      className="ws-composer report-composer"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canSubmit) onSubmit();
+      }}
     >
-      <div className="wb-agent-composer-input-row report-composer__input-row">
-        <textarea
-          ref={textareaRef}
-          aria-label={ariaLabel}
-          rows={2}
-          value={value}
-          placeholder={placeholder}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              if (canSubmit) onSubmit();
-            }
-          }}
-        />
-      </div>
-      <div className="wb-agent-composer-actions report-composer__actions">
-        <div className="wb-agent-composer-actions-left">
-          <button
-            type="button"
-            className="wb-agent-add-context report-composer__context-button"
-            aria-label={contextButtonLabel}
-            aria-expanded={contextOpen}
-            title="Show the read-only evidence sent to the report writer"
-            onClick={() => setContextOpen((open) => !open)}
-          >
-            <span aria-hidden="true">＋</span>
-            <span className="report-composer__context-label">Context</span>
+      <textarea
+        ref={textareaRef}
+        aria-label={ariaLabel}
+        rows={2}
+        value={value}
+        placeholder={placeholder}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            if (canSubmit) onSubmit();
+          }
+        }}
+      />
+      <div className="ws-composer__bar">
+        {evidence.map((item) => (
+          <button key={item.label} type="button" className="report-composer__evidence" title="Choose what the writer gets" onClick={item.onOpen}>
+            {item.label}
           </button>
-          <span className="wb-agent-composer-scope report-composer__scope">
-            Report writer · source evidence is read-only
+        ))}
+        <span className="ws-composer__spacer" />
+        {(busy || writer.switching) && (
+          <span className="report-composer__status">
+            <span role="status" aria-live="polite">{writer.switching ? "Switching model" : "Drafting"}</span>
+            {busy && !writer.switching && <span aria-hidden="true">{` ${draftingSeconds}s`}</span>}
           </span>
-        </div>
-        <div className="wb-agent-composer-actions-right">
-          <ContextUsageRing
-            used={contextUsedTokens}
-            remaining={remaining}
-            total={total}
-            size={20}
-            strokeWidth={2}
-          />
-          <label className="wb-agent-model-control">
-            <span className="wb-agent-visually-hidden">{modelLabel}</span>
-            <select
-              role="listbox"
-              aria-label={modelLabel}
-              value={model}
-              disabled={busy || disabled || submitDisabled || modelSwitching || modelOptions.length === 0 || !agent}
-              onChange={(event) => {
-                if (agent) {
-                  setModelSwitching(true);
-                  void agent.setModel(event.target.value).finally(() => setModelSwitching(false));
-                }
-              }}
-            >
-              {modelOptions.length === 0 && <option value={model}>{model}</option>}
-              {modelOptions.map((option) => (
-                <option key={option.request_model} value={option.request_model} title={option.request_model}>
-                  {option.display_name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {(busy || modelSwitching) && (
-            <span className="wb-agent-session-status" role="status" aria-live="polite">
-              {modelSwitching ? "Switching model" : "Drafting"}
-            </span>
-          )}
-          <button
-            type="button"
-            className="wb-agent-send report-composer__submit"
-            aria-label={submitLabel}
-            title={submitLabel}
-            disabled={!canSubmit}
-            onClick={onSubmit}
-          >
-            <span aria-hidden="true">↑</span>
+        )}
+        <ContextUsageRing
+          used={used}
+          remaining={total === null ? 0 : Math.max(0, total - used)}
+          total={total}
+          size={22}
+          strokeWidth={4}
+          breakdown={[...contextParts].sort((a, b) => b.tokens - a.tokens)}
+        />
+        <AgentModelMenu
+          model={writer.model}
+          options={writer.options}
+          disabled={busy || writer.switching}
+          onSelect={writer.select}
+          onSettings={writer.changeSettings}
+        />
+        {busy && onStop ? (
+          <button type="button" className="ws-composer__send ws-composer__send--stop" aria-label="Stop drafting" title="Stop drafting" onClick={onStop}>
+            <StopIcon />
           </button>
-        </div>
+        ) : (
+          <button type="submit" className="ws-composer__send" aria-label={submitLabel} title={submitLabel} disabled={!canSubmit}>
+            <SendIcon />
+          </button>
+        )}
       </div>
-      {contextOpen && (
-        <div
-          className="wb-agent-context-popover report-composer__context-popover"
-          data-testid="report-context-popover"
-          role="status"
-        >
-          <strong>Report context</strong>
-          {contextLines.length > 0 ? contextLines.map((line) => <div key={line}>{line}</div>) : (
-            <div>No report evidence is available yet.</div>
-          )}
-          {contextDetails.length > 0 && (
-            <div className="report-composer__context-details">
-              <strong>Evidence preview</strong>
-              {contextDetails.map((detail) => <div key={detail}>{detail}</div>)}
-            </div>
-          )}
-          <div className="report-composer__readonly-note">Source facts are read-only.</div>
-        </div>
-      )}
-    </div>
+      {writer.error && <p role="alert" className="ws-composer__error">{writer.error}</p>}
+    </form>
   );
 }

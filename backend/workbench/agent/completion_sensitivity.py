@@ -18,11 +18,14 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from pandas.api.types import is_integer_dtype, is_string_dtype
+from pandas.api.types import is_datetime64_any_dtype, is_integer_dtype, is_string_dtype
+
+from ..column_types import RECORD_KEY, run_version
+from ..econometrics.fit_support import column_scales, disparate_scales
 
 MAX_OPTIONS = 4
 #: Form fields that carry no specification beyond what the options copy.
-_PASSIVE_FORM_FIELDS = frozenset({'mode', 'model_type', 'y', 'x', 'covariance', 'model_options', 'labels',
+_PASSIVE_FORM_FIELDS = frozenset({RECORD_KEY, 'mode', 'model_type', 'y', 'x', 'covariance', 'model_options', 'labels',
                                   'sheet_name', 'transpose', 'focal_x', 'model_options_binding'})
 _ENGINE_PATHS = {'v1': 'reference', 'v2': 'fast', 'reference': 'reference', 'fast': 'fast'}
 SENSITIVITY_NEXT_STEP = (
@@ -73,6 +76,7 @@ def primary_specification(project_root: Path | str, run_id: str) -> tuple[dict[s
     """``(model.genesis spec, focal predictors)`` reproducing the run's model, or ``None`` if it cannot be copied exactly."""
 
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
+    from ..contracts.model.result_versions import CURRENT_FIT_POLICY, FIT_POLICY_KEY
     from .workflow_contract_parts.validation import validate_model_genesis_spec
 
     try:
@@ -82,6 +86,10 @@ def primary_specification(project_root: Path | str, run_id: str) -> tuple[dict[s
     contract = MODEL_FAMILY_CONTRACTS.get(form.get('model_type')) if isinstance(form, dict) else None
     if contract is None:
         return None
+    if FIT_POLICY_KEY in form:
+        policy = form.pop(FIT_POLICY_KEY)
+        if type(policy) is not int or policy != CURRENT_FIT_POLICY:
+            return None
     fields = set(contract.context_spec_fields) | {"estimation_engine"}
     if any(not _unset(value) for key, value in form.items() if key not in _PASSIVE_FORM_FIELDS | fields):
         return None
@@ -170,6 +178,16 @@ def _model_frame(project_root, run_id, model_id):
         return None
 
 
+def _as_fitted(project_root, run_id, frame, branch):
+    """The outcome and predictors with the values the run's fit read, so a date is a number of days."""
+    from ..cleaning import with_fitted_dates
+
+    used = frame[[branch['outcome'], *branch['predictors']]]
+    if not any(is_datetime64_any_dtype(dtype) for dtype in used.dtypes):
+        return used
+    return with_fitted_dates(used, branch['predictors'], run_version(Path(project_root) / 'runs' / run_id))
+
+
 def _flagged_rows(project_root, main_ref, main, threshold) -> dict[str, Any] | None:
     """The primary's sample rows whose Cook's distance exceeds the diagnostic's own threshold.
 
@@ -191,7 +209,7 @@ def _flagged_rows(project_root, main_ref, main, threshold) -> dict[str, Any] | N
         return None
     if len(frame) > MAX_INFLUENCE_ROWS:
         return {'unavailable': 'rows_above_limit'}
-    projected = frame[used]
+    projected = _as_fitted(project_root, main_ref['run_id'], frame, branch)
     projected.index = range(len(frame))
     sample = projected.dropna()
     try:
@@ -199,6 +217,7 @@ def _flagged_rows(project_root, main_ref, main, threshold) -> dict[str, Any] | N
         x = np.column_stack([np.ones(len(sample)), sample[branch['predictors']].to_numpy(dtype=float)])
     except (TypeError, ValueError):
         return {'unavailable': 'non_numeric_terms'}
+    x /= column_scales(x) if disparate_scales(x) is not None else 1.0
     n, k = x.shape
     if n <= k + 1:
         return {'unavailable': 'degenerate_fit'}
@@ -236,7 +255,7 @@ def _partial_leave_outs(project_root, found, leave_outs):
         if read is None or any(column not in read[1] for column in used):
             return False
         try:
-            kept = read[1][used].dropna().to_numpy(dtype=float)
+            kept = _as_fitted(project_root, ref['run_id'], read[1], found['branch']).dropna().to_numpy(dtype=float)
         except (TypeError, ValueError):
             return False
         return retains_flagged(primary, flagged, kept)

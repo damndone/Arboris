@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..contracts.model.execution_profile import source_eligible_covariances
 from ..refusals import with_fix
 from .canonical import sha256_canonical
 from .contracts import (
@@ -481,10 +482,11 @@ def build_plan_diff(
     action = get_recovery_action(action_id)
     if action is None:
         raise _error("RECOVERY_ACTION_UNSUPPORTED", "unsupported analysis-loop action")
-    if source.model != action.allowed_model or source.covariance != action.source_covariance:
+    if source.model != action.allowed_model or source.covariance not in source_eligible_covariances(action.allowed_model):
         raise _error(
             "RECOVERY_ACTION_SOURCE_MISMATCH",
-            "the action requires an OLS source with unadjusted covariance",
+            "the action requires an OLS source with covariance "
+            + " or ".join(source_eligible_covariances(action.allowed_model)),
             model=source.model,
             covariance=source.covariance,
         )

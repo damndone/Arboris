@@ -1,0 +1,272 @@
+{
+ "handoff_id": "2026-12-26-v192-integration-fixes",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "b5d3800f2866a009272ec786d2d5d484d705cd42",
+ "readme": "docs/superpowers/evaluations/2026-12-26-v192-integration-fixes.md",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "rules": [
+  "The user asked on 2026-12-26 to merge the interface and Rust lines into this line and to fix what can be fixed now, without hurried or repeated test runs.",
+  "No live model request. No tolerance, threshold or golden value changes.",
+  "A check is made more accurate, never looser: a wrong mean, a swapped column and a float cluster id are still refused.",
+  "Task ids F14, F15, W05, W06 and W07 continue the items of the same name in the 2026-12-23 and 2026-12-24 documents, whose definitions stay unchanged."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-26-v192-integration-fixes.md",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "tasks": [
+  {
+   "id": "F14",
+   "priority": "P1",
+   "title": "Check a descriptive statistic against that variable's own statistic",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-integration-fixes.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A correct mean or standard deviation in a table is not reported as unmatched, and a wrong or swapped one still is.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_numeric_grounding.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "F15",
+   "priority": "P1",
+   "title": "Let the Agent read the numbers of a figure that has a saved source",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-integration-fixes.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "The figure reader returns every plotted column within its size limit, says so when it cuts, and withholds observation rows from a remote model. Figures without a saved source stay unavailable and are listed as open.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_figure_context.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "W05",
+   "priority": "P2",
+   "title": "Keep the narrow Agent panel and the folded Agent out of the way",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-integration-fixes.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "Table headers in the conversation are not split, the folded Agent does not cover the map's legend, and no button is shown that does nothing.",
+   "done_when": [
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "W06",
+   "priority": "P1",
+   "title": "Read whole-number SPSS columns as integers",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-integration-fixes.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A cluster id from a .sav file works as it does from the same data in .dta, and a refusal names the column.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_sav_cluster_ids.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "W07",
+   "priority": "P2",
+   "title": "Say how many blank values stop an ARMA-GARCH run and what to do",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-integration-fixes.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "The refusal shown in the interface names the number of blank rows and the setting that excludes them.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_arma_garch_blank_values.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "E01",
+   "priority": "P2",
+   "title": "Load the computation modules without a web framework",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/evaluations/2026-12-26-v192-integration-fixes.md",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "Estimation, the runner, the orchestrator and manual operations import without FastAPI.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_native_kernel_isolation.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "F14": {
+   "status": "done",
+   "commits": [
+    "97e96041d46fc39c0ebcf8a63181d810bbd1aab7"
+   ],
+   "notes": "The ten false alarms of the original conversation are gone; a wrong mean and swapped columns are still flagged.",
+   "test_changes": []
+  },
+  "F15": {
+   "status": "done",
+   "commits": [
+    "97e96041d46fc39c0ebcf8a63181d810bbd1aab7",
+    "1edd2ea5fc3b191b203d0fa85386c83d951ca73f"
+   ],
+   "notes": "Covers every figure with a saved numeric source. Figures without one, ts.chart.* included, stay open as R-FIGURE-SOURCES. The reviewed protocol text is unchanged; the reader's own description names the figures.",
+   "test_changes": []
+  },
+  "W05": {
+   "status": "done",
+   "commits": [
+    "97e96041d46fc39c0ebcf8a63181d810bbd1aab7"
+   ],
+   "notes": "Checked in the real interface at 1280, 1440 and 1920 px. Show details is no longer offered while Add step is open.",
+   "test_changes": [
+    {
+     "path": "frontend/src/workspace/WorkbenchWorkspace.analyze.test.tsx",
+     "reason": "The mocked shell now also draws the map, and the helper takes a details panel, so the Show details button can be tested. No assertion was removed."
+    }
+   ]
+  },
+  "W06": {
+   "status": "done",
+   "commits": [
+    "97e96041d46fc39c0ebcf8a63181d810bbd1aab7"
+   ],
+   "notes": "Only under column type version 2. The cluster check itself is unchanged.",
+   "test_changes": []
+  },
+  "W07": {
+   "status": "done",
+   "commits": [
+    "97e96041d46fc39c0ebcf8a63181d810bbd1aab7"
+   ],
+   "notes": "Checked by backend and interface tests, not repeated by hand in the interface.",
+   "test_changes": []
+  },
+  "E01": {
+   "status": "done",
+   "commits": [
+    "97e96041d46fc39c0ebcf8a63181d810bbd1aab7"
+   ],
+   "notes": "services/run_service.py still imports FastAPI.",
+   "test_changes": []
+  }
+ }
+}

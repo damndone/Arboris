@@ -166,6 +166,24 @@ These hold even when you ask otherwise.
 - **No invented numbers.** Asked for "a rough number" without running anything,
   it runs the analysis or says it cannot give one.
 
+## When a step fails, and what comes after a plan
+
+A step that fails twice is closed for that request. Other approved steps that
+do not need its result still run, and the reply lists the step that was not
+done. Without an approved plan, the request stops after the second failure.
+
+A question you ask after a plan is finished gets a new plan with its own
+approval. The finished plan stays as it was. A step already verified on the
+same data with the same settings is reused, not run again.
+
+When you ask for a confidence interval or a robustness check by name, the plan
+can list it with the step that gives it. *Check deliverables* then shows each
+one as delivered or missing, and the analysis is not reported as complete
+while one is missing.
+
+If only part of an analysis could be finished and checked, the reply links the
+checked part as *Open interim report*.
+
 ## When the provider fails
 
 A request that fails before the model has said anything (a dropped

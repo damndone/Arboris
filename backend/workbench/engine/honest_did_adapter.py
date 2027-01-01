@@ -33,6 +33,7 @@ from __future__ import annotations
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -204,18 +205,59 @@ def _run_track(
                 "num_pre": num_pre, "num_post": num_post, **extra}
 
 
+@dataclass(frozen=True)
+class RecordedEventSupport:
+    periods: tuple[float, ...]
+    refusal: str | None
+
+
+def event_time_problem(labels, *, list_short_gaps=False, saved: RecordedEventSupport | None = None):
+    """Only adjacent observed periods and the structural reference at -1 determine continuity."""
+    invalid = "HONEST_EVENT_TIME_INVALID: use distinct whole event times with one unit per period."
+    if saved is not None and saved.periods == tuple(labels):
+        if saved.refusal and saved.refusal.startswith("HONEST_EVENT_TIME_GAP: "):
+            return saved.refusal
+        if saved.refusal is None and any(not float(t).is_integer() for t in labels):
+            return event_time_problem([t for t in labels if float(t).is_integer()])
+    observed = set()
+    for value in labels:
+        if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+            return invalid
+        try:
+            if not float(value).is_integer() or value != int(value) or int(value) in observed:
+                return invalid
+        except (OverflowError, ValueError):
+            return invalid
+        observed.add(int(value))
+    observed.add(-1)
+    periods = sorted(observed)
+    gaps = []
+    for first, last in zip(periods, periods[1:]):
+        count = last - first - 1
+        if count == 1:
+            gaps.append(str(first + 1))
+        elif list_short_gaps and 1 < count <= 8:
+            gaps.extend(str(first + step) for step in range(1, count + 1))
+        elif count > 1:
+            gaps.append(f"{first + 1} through {last - 1}")
+    if gaps:
+        return f"HONEST_EVENT_TIME_GAP: no identified effect at event time {', '.join(gaps)}."
+    return None
+
+
 def honest_did_from_cs_dynamic(agg_dynamic, *, row_cluster, n_total, mbar_grid,
                                alpha=0.05, grid_points=1000, m_mult=None,
                                scale_floor=HONEST_SD_SCALE_FLOOR, progress=None,
-                               workers=1) -> dict:
+                               workers=1, require_consecutive=False) -> dict:
     """Run BOTH honest-DID tracks from one CS dynamic aggregation snapshot.
 
     Returns a JSON-safe NESTED block ``{"rm": ..., "sd": ..., "_debug_*": ...}``.
     Never throws: a row_cluster/component_if shape mismatch returns both tracks
-    as ``not_available``.
+    as ``not_available``. So does, with ``require_consecutive``, a missing event
+    time: both restrictions compare neighbouring periods.
     """
     m_mult = HONEST_SD_M_MULT if m_mult is None else m_mult
-    labels = [float(x) for x in agg_dynamic["label"]]
+    labels = agg_dynamic["label"]
     beta = np.asarray(agg_dynamic["estimate"], dtype=float)
     CIF = np.asarray(agg_dynamic["component_if"], dtype=float)  # (N, n_labels)
     N = int(n_total)
@@ -223,9 +265,14 @@ def honest_did_from_cs_dynamic(agg_dynamic, *, row_cluster, n_total, mbar_grid,
 
     # Honor the "NEVER throws" contract: a row_cluster/component_if mismatch (or
     # empty IF) would otherwise raise from the grouped sum below.
-    if CIF.ndim != 2 or rc.shape[0] != CIF.shape[0] or CIF.shape[1] == 0:
+    if (CIF.ndim != 2 or rc.ndim != 1 or not rc.size or rc.shape[0] != CIF.shape[0] or CIF.shape[1] == 0
+            or N < 1 or beta.shape != (CIF.shape[1],) or np.shape(labels) != beta.shape):
         reason = "HONEST_BAD_INPUT: row_cluster/component_if shape mismatch."
         return {"rm": _na(reason), "sd": _na(reason)}
+
+    if require_consecutive and (reason := event_time_problem(labels, list_short_gaps=True)):
+        return {"rm": _na(reason), "sd": _na(reason)}
+    labels = [float(x) for x in labels]
 
     # --- frozen snapshot (computed ONCE, read by both tracks) ---------------
     # Cluster-robust Σ_full (v1.5.6.1 single-row convention, N = entity count).

@@ -190,7 +190,7 @@ def _run_command() -> Any:
 
     parameters = [
         _param("project_root", Path, typer.Argument(help="Workbench project directory.")),
-        _param("data_file", Path, typer.Argument(help="Data file (csv, xlsx, sav, dta, ...).")),
+        _param("data_file", Path, typer.Argument(help="Data file (csv, xlsx, parquet, sqlite, sav, dta, ...).")),
         _param("y", str, typer.Argument(help="Outcome column.")),
     ]
     for field in RUN_REQUEST_FIELDS:

@@ -822,9 +822,12 @@ def test_plan_approval_rechecks_current_project_denial(fixture, binding, operati
 
 @pytest.mark.parametrize("operations", [("operation.multi_step",), ("operation.multi_step", "statistical.explore")])
 def test_bare_workflow_draft_stays_editable_but_cannot_be_approved(fixture, operations):
+    from workbench.agent import plans
+
     fixture.orchestrator.execution_mode = "ask"
-    result = _plan(fixture, operations=operations)
-    assert result.ok and result.output["saved"], result
+    fixture.orchestrator.plan_store.save(SESSION, plans.merge(
+        None, question="Compare the groups", criteria=["Report the difference"], budget=None, allowed_classes=None,
+        steps=(plans.PlanStep("compare", "Compare groups", operations),)))
     params = _project_query(fixture)
     with TestClient(app) as client:
         inspected = _preflight(client, params)

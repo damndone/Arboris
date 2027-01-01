@@ -3,20 +3,22 @@ import {
   stageIsOpen,
   columnSpec,
   effectiveLayout,
+  inspectorWidthFor,
   mapPresentation,
   mapWidthFor,
-  projectedPosition,
   readAgentOpen,
   readLayout,
-  releaseLayout,
+  readInspectorWidth,
+  releaseDivider,
   writeAgentOpen,
+  writeInspectorWidth,
   writeLayout,
 } from "./layoutModel";
 
 describe("column widths", () => {
   test("a 14-inch MacBook Pro gets the full columns", () => {
-    expect(columnSpec(1512)).toEqual({ map: 280, inspector: 360, agent: 380, rail: 52 });
-    expect(columnSpec(1280)).toEqual({ map: 240, inspector: 320, agent: 340, rail: 52 });
+    expect(columnSpec(1512)).toEqual({ map: 280, inspector: 520, agent: 380, rail: 52 });
+    expect(columnSpec(1280)).toEqual({ map: 240, inspector: 420, agent: 340, rail: 52 });
   });
 
   test("results first keeps a map column; lineage first gives the map what the inspector and Agent leave", () => {
@@ -24,8 +26,8 @@ describe("column widths", () => {
     const open = { layout: "results" as const, stageOpen: true, mapHidden: false, agentOpen: true };
     expect(mapWidthFor(open, 1512, spec)).toBe(280);
     expect(mapWidthFor({ ...open, mapHidden: true }, 1512, spec)).toBe(0);
-    expect(mapWidthFor({ ...open, layout: "lineage" }, 1512, spec)).toBe(1512 - 380 - 360);
-    expect(mapWidthFor({ ...open, layout: "lineage", agentOpen: false }, 1512, spec)).toBe(1512 - 52 - 360);
+    expect(mapWidthFor({ ...open, layout: "lineage" }, 1512, spec)).toBe(1512 - 380 - 520);
+    expect(mapWidthFor({ ...open, layout: "lineage", agentOpen: false }, 1512, spec)).toBe(1512 - 52 - 520);
     expect(mapWidthFor({ ...open, layout: "lineage" }, 600, spec)).toBe(280);
   });
 
@@ -41,17 +43,20 @@ describe("column widths", () => {
 });
 
 describe("releasing the divider", () => {
-  const detents = { results: 280, lineage: 772 };
-
-  test("a slow release lands on the nearer detent", () => {
-    expect(releaseLayout(500, 0, detents)).toBe("results");
-    expect(releaseLayout(560, 0, detents)).toBe("lineage");
+  test("next to the map column it means results first; anywhere else keeps lineage first", () => {
+    expect(releaseDivider(352, 280, 900)).toBe("results");
+    expect(releaseDivider(353, 280, 900)).toBe("lineage");
+    expect(releaseDivider(250, 240, 264)).toBe("results");
+    expect(releaseDivider(258, 240, 264)).toBe("lineage");
   });
 
-  test("a flick carries past the midpoint (momentum projection)", () => {
-    expect(projectedPosition(400, 0.5)).toBeCloseTo(400 + 249.5, 5);
-    expect(releaseLayout(400, 0.5, detents)).toBe("lineage");
-    expect(releaseLayout(650, -0.6, detents)).toBe("results");
+  test("the step panel takes the chosen width or the default, and always leaves a map to look at", () => {
+    const spec = columnSpec(1512);
+    expect(inspectorWidthFor(null, spec, 1512)).toBe(520);
+    expect(inspectorWidthFor(null, spec, 800)).toBe(440);
+    expect(inspectorWidthFor(760, spec, 1512)).toBe(760);
+    expect(inspectorWidthFor(1400, spec, 1512)).toBe(1512 - 280 - 73);
+    expect(inspectorWidthFor(null, spec, 584)).toBe(320);
   });
 });
 
@@ -70,6 +75,14 @@ describe("wide views and memory", () => {
     writeLayout("/a", "lineage");
     expect(readLayout("/a")).toBe("lineage");
     expect(readLayout("/b")).toBe("results");
+  });
+
+  test("the step panel remembers the width the user gave it, and ignores one too narrow to use", () => {
+    expect(readInspectorWidth()).toBeNull();
+    writeInspectorWidth(612.4);
+    expect(readInspectorWidth()).toBe(612);
+    writeInspectorWidth(90);
+    expect(readInspectorWidth()).toBeNull();
   });
 
   test("the Agent column starts open and remembers being folded", () => {

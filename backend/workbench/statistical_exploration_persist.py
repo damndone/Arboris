@@ -430,6 +430,9 @@ def _persist_derived_boolean(
     execution_key = f"derive_{fingerprint[:24]}"
     branch_id = f"data-derive:{fingerprint[:20]}"
 
+    threshold_label = (str(definition["threshold"]) if spec.numerical_version >= 2
+                       else format(definition["threshold"], ".6g"))
+
     def commit_graph_child(current: Graph) -> Graph:
         if child_node_id in current.nodes:
             return current
@@ -444,7 +447,7 @@ def _persist_derived_boolean(
             payload_ref=artifact_rel,
             summary=(
                 f"{output_name} = {source_column} {definition['comparison']} "
-                f"p{definition['percentile']:.0f} ({definition['threshold']:.6g}); "
+                f"p{definition['percentile']:.0f} ({threshold_label}); "
                 f"{len(output_frame)} rows"
             ),
             annotations=(

@@ -39,3 +39,37 @@ describe("metadata text", () => {
     expect(valueLabelFor("x", { "2": "South" })).toBeUndefined();
   });
 });
+
+describe("exact missing codes", () => {
+  it("keeps even quoted text and historical scalar codes literal for strings", () => {
+    const codes = [" 7", "7 ", "a,b", '"a"', "900..999"];
+    expect(parseMissingCodes(formatMissingCodes(codes), "string")).toEqual(codes);
+    expect(parseMissingCodes("true, False", "boolean")).toEqual(["True", "False"]);
+    expect(() => parseMissingCodes("2", "boolean")).toThrow(/true.*false/i);
+    expect(["007", "7", "7.0", null].map((v) => matchesMissingCode(v, [7]))).toEqual([false, true, false, false]);
+  });
+
+  it.each(["9007199254740993", "-9223372036854775808", "18446744073709551615"])(
+    "retains every digit of %s during entry, confirmation and comparison",
+    (digits) => {
+      const codes = parseMissingCodes(digits);
+      expect(codes).toEqual([digits]);
+      expect(formatMissingCodes(codes)).toBe(digits);
+      expect(matchesMissingCode(digits, codes)).toBe(true);
+      expect(matchesMissingCode(String(BigInt(digits) - 1n), codes)).toBe(false);
+    },
+  );
+
+  it("uses exact decimal notation for numeric codes but leaves text alone", () => {
+    expect(parseMissingCodes("9.007199254740993E15, -0.125e1")).toEqual(["9007199254740993", -1.25]);
+    expect(parseMissingCodes("9.007199254740993E15, -0.125e1", "string")).toEqual(["9.007199254740993E15", "-0.125e1"]);
+    expect(() => parseMissingCodes("1e-400")).toThrow(/exact/);
+  });
+  it("requires single codes when a numeric range would change", () => {
+    expect(() => parseMissingCodes("9007199254740992..9007199254740993")).toThrow(/exact.*individual/i);
+    expect(() => parseMissingCodes("-9223372036854775808..1")).toThrow(/exact.*individual/i);
+    expect(() => parseMissingCodes("9007199254740993.1")).toThrow(/exact/i);
+    expect(parseMissingCodes("9007199254740993.0")).toEqual(["9007199254740993"]);
+    expect(parseMissingCodes("9007199254740991, 0.5")).toEqual([9007199254740991, 0.5]);
+  });
+});

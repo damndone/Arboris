@@ -130,6 +130,18 @@ def test_cleaning_distinguishes_real_changes_and_kept_duplicates(tmp_path):
     assert "No recorded changes" not in preview["lines"]
 
 
+def test_cleaning_names_the_columns_kept_as_text_and_why(tmp_path):
+    _write(tmp_path, "processed/cleaning_actions.json", {"actions": [
+        {"action": "normalize_column_names", "details": {}},
+        {"action": "keep_text", "column": "zip", "reason": "codes", "values": ["00501"], "rows": 1},
+        {"action": "keep_text", "column": "dose", "reason": "other_values", "values": ["<5"], "rows": 2},
+        {"action": "keep_text", "column": "grade", "reason": "chosen", "values": [], "rows": 0},
+    ]})
+    card = build_card_previews(tmp_path, _graph(), {}, {}, ["stage:cleaned"])["stage:cleaned"]
+    assert "3 kept as text" in card["lines"]
+    assert "Kept as text: zip (codes: 00501), dose (not numbers: <5), grade" in card["detail"]
+
+
 def test_cleaning_exposes_legacy_duplicate_drops_and_recorded_conversion_details(tmp_path):
     _write(tmp_path, "processed/cleaning_actions.json", {"actions": [
         {"action": "normalize_column_names", "details": {"tax": "tax_2"}},
@@ -302,3 +314,49 @@ def test_report_names_coefficient_preview_limit_without_offering_a_partial_list(
     assert "report" not in card
     assert "301 saved coefficients" in card["detail"]
     assert "exceeds the preview limit" in card["detail"]
+
+
+@pytest.mark.parametrize("units", [False, True])
+def test_model_count_comes_from_the_fit_without_parsing_the_family_or_summary(tmp_path, units):
+    from workbench.contracts.model.presentation import model_summary
+    from workbench.diagnostic_preview.guidance import model_identity
+
+    model = {"model_type": "future_fit", "nobs": 17}
+    if units:
+        model.update(nobs_basis="units", n_rows=78)
+    summary = model_summary("future_fit", model, robust_se_dp=None, exposure_col=None, fallback_n=113)
+    assert "n=17" in summary and "113" not in summary
+    identity = model_identity({"model_identity": {"n_observations": 113}}, {}, [model])
+    assert identity["n_observations"] == 17
+    if units:
+        assert identity["n_units"] == 17 and identity["n_rows"] == 78
+        assert "units" in summary and "78 rows" in summary
+
+
+def test_lineage_uses_one_estimation_count_for_old_and_new_graphs(tmp_path):
+    from test_study_method_versions import _fit
+    from workbench.lineage.family import scan_family
+    from workbench.lineage.headset import build_headset
+
+    root = _fit(tmp_path)
+    fit = json.loads((root / "model_results/sa_did_1.json").read_text())
+    assert fit["nobs_basis"] == "units" and fit["nobs"] < fit["n_rows"]
+    path = root / "diagnostic_summary.json"
+    saved = json.loads(path.read_text())
+    assert saved["model_identity"]["n_observations"] == fit["nobs"]
+    saved["model_identity"]["n_observations"] = fit["n_rows"]
+    path.write_text(json.dumps(saved))
+    graph_path = root / "graph.json"
+    graph = json.loads(graph_path.read_text())
+    node = graph["nodes"]["model:sa_did_1"]
+    assert "units" in node["summary"] and "rows" in node["summary"]
+    node["summary"] = f"sa_did (n={fit['n_rows']})"
+    graph_path.write_text(json.dumps(graph))
+    snapshot = graph_path.read_bytes()
+    forest = build_headset(root.parent, scan_family(root.parent, root.name))
+    model, = [n for n in forest["nodes"].values() if n["id"] == "model:sa_did_1"]
+    assert model["stats"]["n_observations"] == model["stats"]["n_units"] == fit["nobs"]
+    assert model["stats"]["n_rows"] == fit["n_rows"]
+    assert f"n={fit['nobs']} units" in model["summary"]
+    assert "units" in model["card_preview"]["lines"][0]
+    assert graph_path.read_bytes() == snapshot

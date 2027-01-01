@@ -13,9 +13,12 @@ import { useAgentSurfaceOptional } from "./AgentSurfaceContext";
 import type { AgentProposal } from "./agentTypes";
 import { changeSummary, proposalTitle } from "./proposalText";
 import { groupPendingProposals } from "./proposalGroups";
+import { useForest } from "../ForestContext";
+import { targetLabel } from "../../lineage/runRail/runFormat";
 
 export function AgentApprovalBar({ proposals, projectRoot }: { proposals: AgentProposal[]; projectRoot: string }) {
   const agent = useAgentSurfaceOptional();
+  const forest = useForest()?.forest;
   const [index, setIndex] = useState(0);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
@@ -49,6 +52,7 @@ export function AgentApprovalBar({ proposals, projectRoot }: { proposals: AgentP
   const busy = agent.confirmationBusyId !== null || acting || agent.isSubmitting
     || ["running", "working", "cancelling"].includes(agent.sessionStatus);
   const steps = proposal.readable ?? [];
+  const target = targetLabel(proposal.target, forest);
   const isEditing = editing === proposal.proposal_id;
   const canStop = typeof agent.abortTurn === "function";
   const grantClass = agent.executionMode === "ask" && !isBatch ? proposal.session_grant_class : undefined;
@@ -145,7 +149,7 @@ export function AgentApprovalBar({ proposals, projectRoot }: { proposals: AgentP
                 const next = new Set(current);
                 if (event.target.checked) next.delete(selectionKey(item)); else next.add(selectionKey(item));
                 return next;
-              })} /> {proposalTitle(item)}</label>{" "}
+              })} /> {[proposalTitle(item), targetLabel(item.target, forest)].filter(Boolean).join(" · ")}</label>{" "}
             <button type="button" aria-label={`Review proposal ${item.proposal_id}`} disabled={busy || isEditing}
               aria-pressed={proposal.proposal_id === item.proposal_id}
               onClick={() => setReviewing(item.proposal_id)}>Review</button>
@@ -155,6 +159,7 @@ export function AgentApprovalBar({ proposals, projectRoot }: { proposals: AgentP
           {proposalTitle(proposal)}
           {steps.length > 1 && <span className="wb-agent-approval__more"> · {steps.length} steps</span>}
         </p>
+        {target && <p className="wb-agent-approval__risk" title={String(proposal.target.run_id)}>On {target}</p>}
         {proposal.risks.length > 0 && <p className="wb-agent-approval__risk" title={proposal.risks.join("; ")}>{proposal.risks[0]}</p>}
         {proposal.revision > 1 && (
           <p role="note" className="wb-agent-approval__risk">

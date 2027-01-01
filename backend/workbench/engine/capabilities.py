@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ..estimation_engine import ENGINE_CHOICES
+from ..contracts.model.ols import OLS_COVARIANCE_VALUES, OLS_NEW_ANALYSIS_COVARIANCE
+from ..column_types import CHOICES, RECORD_KEY
 from .imputation_registry import registered_imputation_methods
 from .registry import MODEL_REGISTRY
 
@@ -50,7 +51,7 @@ def _v186_model_params(
 # away from the shared workflow contract.
 V186_MODEL_CAPABILITY_METADATA: dict[str, dict[str, object]] = {
     "ordinal_logit": {
-        "label": "Ordinal logit",
+        "label": "Ordinal regression",
         "group": "Ordinal",
         "description": (
             "Ordered categorical outcome with logit or probit link, probabilities, "
@@ -133,6 +134,17 @@ def register_capability_declaration(declaration: CapabilityDeclaration) -> None:
     _DECLARED_CAPABILITIES[declaration.model_type] = declaration
 
 
+def model_label(model_type: str) -> str:
+    """The name the model menus show, for any screen that names one family."""
+
+    registered_declared_model_types()
+    public = MODEL_UI_META.get(model_type) or V186_MODEL_CAPABILITY_METADATA.get(model_type)
+    if public:
+        return str(public["label"])
+    declared = _DECLARED_CAPABILITIES.get(model_type)
+    return declared.label if declared else model_type.replace("_", " ")
+
+
 def registered_declared_model_types(*, bootstrap_packs: bool = True) -> tuple[str, ...]:
     """Return future model types that have both declaration and handler.
 
@@ -154,7 +166,7 @@ MODEL_UI_META: dict[str, dict[str, object]] = {
     "ols": {
         "label": "OLS (linear)",
         "group": "Linear",
-        "description": "Ordinary Least Squares with HC1 robust SE.",
+        "description": "Ordinary Least Squares with HC3 robust SE.",
     },
     "logit": {
         "label": "Logit",
@@ -262,7 +274,8 @@ SAMPLING_UI = [
 ]
 
 COVARIANCE_UI = [
-    {"key": "robust", "label": "Robust (default)", "default": True},
+    {"key": "robust", "label": "Robust", "default": True},
+    {"key": "hc3", "label": "Robust (HC3)"},
     {"key": "clustered", "label": "Clustered"},
     {"key": "unadjusted", "label": "Unadjusted"},
     # Needs model_options.time_order; OLS only (validate_ols_model_options).
@@ -282,8 +295,16 @@ _COMMON_MODEL_PARAMS = [
     {"key": "model_type", "kind": "select", "label": "Model", "role": "model"},
     {"key": "x", "kind": "columns", "label": "Regressors (X)", "required": True, "role": "x"},
     {"key": "covariance", "kind": "select", "label": "Covariance", "required": False,
-     "options": [o["key"] for o in COVARIANCE_UI], "value": _COVARIANCE_DEFAULT},
+     "options": [o["key"] for o in COVARIANCE_UI if o["key"] != "hc3"], "value": _COVARIANCE_DEFAULT},
 ]
+_OLS_COVARIANCE_PARAM = {
+    "key": "covariance", "kind": "select", "label": "Covariance", "required": False,
+    "options": [
+        {"value": key, "label": "Robust (HC1)" if key == "robust" else next(o["label"] for o in COVARIANCE_UI if o["key"] == key)}
+        for key in OLS_COVARIANCE_VALUES
+    ],
+    "value": OLS_NEW_ANALYSIS_COVARIANCE,
+}
 
 # v1.8.11: panel and DID fits cluster by entity by default, as Stata's
 # xtreg, fe vce(robust); HAC is not offered (Driscoll-Kraay is not implemented).
@@ -295,7 +316,9 @@ _PANEL_COMMON_MODEL_PARAMS = [
     _PANEL_COVARIANCE_PARAM if param["key"] == "covariance" else param for param in _COMMON_MODEL_PARAMS
 ]
 
-_OLS_MODEL_PARAMS = _COMMON_MODEL_PARAMS + [
+_OLS_MODEL_PARAMS = [
+    _OLS_COVARIANCE_PARAM if param["key"] == "covariance" else param for param in _COMMON_MODEL_PARAMS
+] + [
     {
         "key": "entity_col",
         "kind": "text",
@@ -373,10 +396,8 @@ _MODEL_PARAMS: dict[str, list[dict]] = {
     "iv_2sls": _COMMON_MODEL_PARAMS + [
         {"key": "iv_endog", "kind": "columns", "label": "Endogenous", "required": True, "role": "endog"},
         {"key": "iv_instruments", "kind": "columns", "label": "Instruments", "required": True, "role": "instruments"},
-        {"key": "estimation_engine", "kind": "select", "label": "Estimation engine (fast is experimental; resource acceptance pending)",
-         "required": False, "value": "reference", "options": list(ENGINE_CHOICES)},
     ],
-    "did": _PANEL_COMMON_MODEL_PARAMS + [
+    "did": [_DID_MODEL_PARAMS[1] if param["key"] == "x" else param for param in _PANEL_COMMON_MODEL_PARAMS] + [
         {
             "key": "model_options",
             "kind": "object",
@@ -398,7 +419,11 @@ _MODEL_PARAMS: dict[str, list[dict]] = {
 
 
 def build_capabilities(*, bootstrap_packs: bool = True, for_rerun: bool = False) -> dict:
-    """Build model controls for initial runs or for editing an existing model node."""
+    """Build model controls for initial runs or for editing an existing model node.
+
+    A saved run that names no covariance was fitted with HC1, so the rerun editor
+    shows that value and not the default of a new analysis.
+    """
     # A process can query /capabilities before the first estimation. Future
     # declarations must therefore get the same idempotent pack bootstrap as
     # estimation itself rather than depend on a prior run having imported it.
@@ -411,6 +436,10 @@ def build_capabilities(*, bootstrap_packs: bool = True, for_rerun: bool = False)
         "label": "Auto (infer from y)",
         "group": "auto",
         "description": "Pick the best model automatically based on y type.",
+        **({} if for_rerun else {"params": [{
+            **_OLS_COVARIANCE_PARAM,
+            "options": [o for o in _OLS_COVARIANCE_PARAM["options"] if o["value"] != "clustered"],
+        }]}),
     }]
 
     exposed_keys = set(MODEL_REGISTRY)
@@ -469,12 +498,31 @@ def build_capabilities(*, bootstrap_packs: bool = True, for_rerun: bool = False)
     from ..contracts.model.family import MODEL_FAMILY_CONTRACTS
 
     for entry in model_types:
+        contract = MODEL_FAMILY_CONTRACTS.get(entry["key"])
+        if contract and contract.genesis_engines:
+            entry["params"] = [*entry["params"], {
+                "key": "estimation_engine", "kind": "select", "required": False,
+                "label": "Estimation engine (experimental options, resource acceptance pending)",
+                "value": contract.genesis_engines[0], "options": list(contract.genesis_engines),
+            }]
+        if for_rerun and contract and len(contract.method_versions) > 1:
+            entry["params"] = [*entry["params"], {
+                "key": "method_version", "kind": "select", "label": "Upgrade method version",
+                "required": False, "options": list(map(str, contract.method_versions[1:])),
+            }]
+        if for_rerun and contract and contract.new_analysis_covariance:
+            entry["params"] = [
+                {**param, "value": _COVARIANCE_DEFAULT} if param["key"] == "covariance" else param
+                for param in entry["params"]
+            ]
         if for_rerun and "params" in entry:
             entry["params"] = [*entry["params"], {
                 "key": "numerical_engine_version", "kind": "select", "label": "Numerical engine version",
                 "required": False, "options": ["v1", "v2"],
+            }, {
+                "key": RECORD_KEY, "kind": "select", "label": "Column type rule",
+                "required": False, "options": list(CHOICES),
             }]
-        contract = MODEL_FAMILY_CONTRACTS.get(entry["key"])
         if contract is not None and not contract.allows_covariance:
             entry["params"] = [param for param in entry["params"] if param["key"] != "covariance"]
         elif contract is not None and not contract.supports_clustering:

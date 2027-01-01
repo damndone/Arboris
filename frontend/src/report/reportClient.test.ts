@@ -42,6 +42,22 @@ describe("generateReport error boundary", () => {
     vi.unstubAllGlobals();
   });
 
+  it("lets the user stop waiting for a draft", async () => {
+    vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+    })));
+    const request = new AbortController();
+    const rejection = generateReport({
+      facts: [],
+      scope: { run_id: "run-1", node_count: 1, node_keys: [] },
+      fingerprints: [],
+      signal: request.signal,
+    });
+    request.abort();
+    await expect(rejection).rejects.toMatchObject({ code: "LLM_REPORT_STOPPED" });
+    vi.unstubAllGlobals();
+  });
+
   it("preserves structured contract violations in the user-visible error", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: false,

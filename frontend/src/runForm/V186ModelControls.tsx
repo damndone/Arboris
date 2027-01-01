@@ -86,30 +86,42 @@ function ColumnSelect(props: {
   );
 }
 
+function propertyCount(json: string): number {
+  return json.match(/"(?:[^"\\]|\\.)*"|:/g)?.filter(token => token === ":").length ?? 0;
+}
+
 function JsonOptionsEditor(props: {
   label: string;
   options: V186ModelOptions;
   onChange: (options: V186ModelOptions) => void;
+  onInvalid: (invalid: boolean) => void;
 }) {
-  const [text, setText] = useState(() => JSON.stringify(props.options));
+  const saved = JSON.stringify(props.options);
+  const [text, setText] = useState(saved);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setText(JSON.stringify(props.options));
+    setText(saved);
     setError(null);
-  }, [props.options]);
+  }, [saved]);
 
   function handleChange(value: string) {
     setText(value);
     try {
-      const parsed: unknown = JSON.parse(value);
+      const parsed: unknown = JSON.parse(value, (_, item: unknown) => {
+        if (typeof item === "number" && !Number.isFinite(item)) throw new Error("Non-finite value");
+        return item;
+      });
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("options must be a JSON object");
       }
+      if (propertyCount(value) !== propertyCount(JSON.stringify(parsed))) throw new Error("Duplicate key");
       setError(null);
+      props.onInvalid(false);
       props.onChange(parsed as V186ModelOptions);
     } catch {
-      setError("model_options must be a JSON object");
+      props.onInvalid(true);
+      setError("Enter model_options as a JSON object with unique keys and finite numbers.");
     }
   }
 
@@ -122,7 +134,7 @@ function JsonOptionsEditor(props: {
         rows={3}
         onChange={(event) => handleChange(event.target.value)}
       />
-      {error && <span className="ios-warning">{error}</span>}
+      {error && <span className="ios-warning" role="alert">{error}</span>}
     </label>
   );
 }
@@ -132,15 +144,18 @@ export function V186ModelControls(props: {
   columns: string[];
   options: V186ModelOptions;
   onChange: (options: V186ModelOptions) => void;
+  onInvalid: (invalid: boolean) => void;
 }) {
   const { modelType, columns, options, onChange } = props;
+  const [invalidQuantiles, setInvalidQuantiles] = useState<string | null>(null);
 
   if (modelType === "ordinal_logit") {
     return (
-      <div className="ios-group" aria-label="Ordinal logit settings">
-        <div className="ios-group-label">Ordinal logit options<InfoHint label="About ordinal logit options">Ordered categorical outcome. The model_options JSON sent to the backend is editable directly.</InfoHint></div>
+      <div className="ios-group" aria-label="Ordinal regression settings">
+        <div className="ios-group-label">Ordinal regression options<InfoHint label="About ordinal regression options">Ordered categorical outcome. The model_options JSON sent to the backend is editable directly.</InfoHint></div>
         <JsonOptionsEditor
           label="ordinal model options"
+          onInvalid={props.onInvalid}
           options={options}
           onChange={onChange}
         />
@@ -154,6 +169,7 @@ export function V186ModelControls(props: {
         <div className="ios-group-label">Multinomial logit options<InfoHint label="About multinomial logit options">Unordered categorical outcome. The model_options JSON sent to the backend is editable directly.</InfoHint></div>
         <JsonOptionsEditor
           label="multinomial model options"
+          onInvalid={props.onInvalid}
           options={options}
           onChange={onChange}
         />
@@ -209,15 +225,19 @@ export function V186ModelControls(props: {
         <span>quantiles</span>
         <input
           aria-label="quantiles"
-          value={quantiles}
+          value={invalidQuantiles ?? quantiles}
           onChange={(event) => {
-            const values = event.target.value
-              .split(",")
-              .map((part) => Number(part.trim()))
-              .filter((value) => Number.isFinite(value));
-            onChange({ ...options, quantiles: values });
+            const input = event.target.value;
+            const values = input.split(",").map(Number);
+            const valid = values.every(n => 0 < n && n < 1) && new Set(values).size === values.length;
+            setInvalidQuantiles(valid ? null : input);
+            props.onInvalid(!valid);
+            if (valid) onChange({ ...options, quantiles: values });
           }}
         />
+        {invalidQuantiles !== null && <span role="alert" className="ios-warning">
+          Enter distinct quantiles between 0 and 1, separated by commas.
+        </span>}
       </label>
       <label className="ios-field">
         <span>bootstrap reps</span>

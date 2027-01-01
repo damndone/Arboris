@@ -15,6 +15,7 @@ describe("previewFile for SPSS/Stata files", () => {
       new Response(
         JSON.stringify({
           columns: ["wage", "educ"],
+          column_types: { wage: "number", educ: "number" },
           rows: [
             { wage: 20.5, educ: 12 },
             { wage: 18.1, educ: -99 },
@@ -43,6 +44,7 @@ describe("previewFile for SPSS/Stata files", () => {
         new Response(
           JSON.stringify({
             columns: ["age", "happy"],
+            column_types: { age: "number", happy: "number" },
             rows: [
               { age: 30, happy: 1 },
               { age: 50, happy: 9 },

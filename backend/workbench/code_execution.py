@@ -49,6 +49,8 @@ from typing import Any, Literal
 import pandas as pd
 
 from .artifacts import read_json, sha256_file, write_json
+from .column_types import DECIMAL_INTEGERS, applying, raw_file_version, saved_table_version, version_in_force
+from .data_operations.frames import date_storage, is_uploaded_parquet, restored_time
 from .data_operations.specs import DataOperationEffect, source_binding, validate_operation_source
 from .data_operations import (
     PreviewStatus,
@@ -61,9 +63,11 @@ from .data_operations import (
     _mark_downstream_invalidation,
     _read_frame,
     _schema_fingerprint,
+    recorded_table_options,
     write_frame_artifact,
 )
 from .graph_model import BranchRef, Edge, Graph, Node, NodeKind, Stage, Trust
+from .tabular_io import DATABASE_SUFFIXES, WORKBOOK_SUFFIXES, code_columns, csv_options, integer_columns, read_table
 from .sandbox import (
     SandboxLimits,
     SandboxTimeoutError,
@@ -214,15 +218,27 @@ MANIFEST = json.loads(__WORKBENCH_MANIFEST_JSON__)
 OUT_DIR = Path(MANIFEST["out_dir"])
 
 
-def _read_frame(path):
+__DATE_READER__
+
+
+def _read_frame(path, sheet_name=None, transpose=False, text_columns=(), integer_columns=None, csv_options=None, precise=False):
     target = Path(path)
     suffix = target.suffix.lower()
+    text = {**dict.fromkeys(text_columns, "str"), **(integer_columns or {})} or None
     if suffix == ".csv":
-        frame = pd.read_csv(target)
+        whole = {k: v for k, v in (integer_columns or {}).items() if precise and v != "float64"}
+        if whole:
+            text.update(dict.fromkeys(whole, "str"))
+        frame = pd.read_csv(target, dtype=text, **(csv_options or {}))
+        for name, kind in whole.items():
+            values = decimal_integers(frame[name])
+            if values is None or str(values.dtype) != kind:
+                raise ValueError(f"Cannot restore whole numbers in {name}. Import them as text.")
+            frame[name] = values
     elif suffix in (".parquet", ".pq"):
         frame = pd.read_parquet(target)
     elif suffix in (".xlsx", ".xls"):
-        frame = pd.read_excel(target)
+        frame = pd.read_excel(target, sheet_name=sheet_name or 0, dtype=text)
     elif suffix in (".sav", ".zsav"):
         import pyreadstat
         frame, _meta = pyreadstat.read_sav(str(target), user_missing=True, apply_value_formats=False)
@@ -231,11 +247,19 @@ def _read_frame(path):
         frame, _meta = pyreadstat.read_dta(str(target), apply_value_formats=False)
     else:
         raise RuntimeError("unsupported source format: " + (suffix or "<none>"))
+    if transpose:
+        frame = frame.transpose()
+        frame.columns = frame.iloc[0]
+        frame = frame.iloc[1:].reset_index(drop=True)
     sidecar = target.with_name(target.stem + ".schema.json")
     if sidecar.is_file():
-        dtypes = json.loads(sidecar.read_text()).get("dtypes", {})
+        schema = json.loads(sidecar.read_text())
+        dtypes = schema.get("dtypes", {})
         for column, dtype in dtypes.items():
             if column not in frame.columns:
+                continue
+            if schema.get("date_storage_version") == 2 and str(dtype).startswith("datetime64"):
+                frame[column] = restored_time(frame[column], dtype)
                 continue
             try:
                 if str(dtype).startswith("datetime64"):
@@ -255,7 +279,7 @@ def _fail(message, tb=""):
 
 
 try:
-    df = _read_frame(MANIFEST["source_path"])
+    df = _read_frame(MANIFEST["source_path"], **MANIFEST["table_options"])
 except BaseException as exc:  # noqa: BLE001 - reported to the user verbatim
     _fail("failed to read the source artifact: " + str(exc), traceback.format_exc()[-4000:])
 
@@ -278,13 +302,34 @@ if not isinstance(result, pd.DataFrame):
 result = result.reset_index(drop=True)
 try:
     OUT_DIR.joinpath("result.schema.json").write_text(
-        json.dumps({"dtypes": {str(c): str(result[c].dtype) for c in result.columns}})
+        json.dumps({"dtypes": {str(c): str(result[c].dtype) for c in result.columns}, "date_storage_version": 2})
     )
     OUT_DIR.joinpath("result.csv").write_text(result.to_csv(index=False))
     OUT_DIR.joinpath("meta.json").write_text(json.dumps({"ok": True}))
 except BaseException as exc:  # noqa: BLE001
     _fail("failed to write the result: " + str(exc), traceback.format_exc()[-4000:])
 '''
+
+
+def _code_columns(source_path: Path) -> dict[str, Any]:
+    """How the harness must read the source: its columns of text, such as 00501, its long integers, and its CSV rule."""
+    suffix = source_path.suffix.lower()
+    if source_path.parent.name != "raw_snapshot":
+        with applying(saved_table_version(source_path)):
+            return _csv_reading(source_path)
+    if suffix not in {".csv", *WORKBOOK_SUFFIXES}:
+        return {}
+    sheet = recorded_table_options(source_path).get("sheet_name")
+    with applying(raw_file_version(source_path)):
+        frame = read_table(source_path, sheet_name=sheet)
+        return {"text_columns": code_columns(frame, source_path, suffix=suffix, sheet_name=sheet),
+                "integer_columns": integer_columns(frame, source_path, suffix=suffix),
+                "precise": version_in_force() >= DECIMAL_INTEGERS, **_csv_reading(source_path)}
+
+
+def _csv_reading(source_path: Path) -> dict[str, Any]:
+    options = csv_options(source_path) if source_path.suffix.lower() == ".csv" else {}
+    return {"csv_options": options} if options else {}
 
 
 def _build_harness(*, source_path: Path, code: str, out_dir: Path) -> str:
@@ -296,10 +341,16 @@ def _build_harness(*, source_path: Path, code: str, out_dir: Path) -> str:
     """
 
     manifest = json.dumps(
-        {"source_path": str(source_path), "code": code, "out_dir": str(out_dir)},
+        {"source_path": str(source_path), "table_options": {**recorded_table_options(source_path), **_code_columns(source_path)},
+         "code": code, "out_dir": str(out_dir)},
         ensure_ascii=False,
     )
-    return _HARNESS.replace(_MANIFEST_PLACEHOLDER, repr(manifest))
+    import inspect
+
+    from .data_v2 import decimal_integers
+
+    readers = inspect.getsource(restored_time) + "\n" + inspect.getsource(decimal_integers)
+    return _HARNESS.replace("__DATE_READER__", readers).replace(_MANIFEST_PLACEHOLDER, repr(manifest))
 
 
 def _bounded(text: str, limit: int) -> str:
@@ -315,6 +366,10 @@ def _run_code(source_path: Path, spec: CodeExecuteSpecV1) -> _CodeRunOutcome:
         work = Path(work_name)
         out_dir = work / "out"
         out_dir.mkdir()
+        if source_path.suffix.lower() in DATABASE_SUFFIXES or is_uploaded_parquet(source_path):
+            frame = _read_frame(source_path)
+            source_path = work / "source.parquet"
+            frame.to_parquet(source_path)
         script = work / "harness.py"
         script.write_text(
             _build_harness(source_path=source_path, code=spec.code, out_dir=out_dir),
@@ -465,6 +520,7 @@ def preview_code_execute(
         "source_sha256": source_sha,
         "schema_before": schema_before,
         "schema_after": schema_after,
+        **date_storage(after_dtypes.values(), spec.output_format),
         "result_fingerprint": result_fingerprint,
     }
     fingerprint = hashlib.sha256(

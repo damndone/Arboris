@@ -42,7 +42,21 @@ export function emptySurveyDesign(): SurveyDesignValue {
 }
 
 export function hasSurveyDesign(value: SurveyDesignValue): boolean {
-  return Boolean(value.survey_strata_col.trim() || value.survey_psu_col.trim());
+  return Object.values(value).some((v) => Array.isArray(v) ? v.length > 0 : Boolean(v.trim()));
+}
+
+export function savedSurveyDesign(params: Record<string, unknown>): SurveyDesignValue {
+  const value = emptySurveyDesign();
+  for (const key of Object.keys(value) as (keyof SurveyDesignValue)[]) {
+    const field = params[key];
+    if (key === "survey_replicate_weights") {
+      const columns = typeof field === "string" && field ? JSON.parse(field) : field;
+      if (Array.isArray(columns)) value[key] = columns.filter((name) => typeof name === "string");
+    } else if (typeof field === "string") {
+      value[key] = field;
+    }
+  }
+  return value;
 }
 
 /**
@@ -111,7 +125,7 @@ export function SurveyDesignControls(props: {
         <select
           aria-label="Survey replicate type"
           value={props.value.survey_replicate_type}
-          onChange={(event) => set({ survey_replicate_type: event.target.value })}
+          onChange={(event) => set({ survey_replicate_type: event.target.value, survey_replicate_weights: [] })}
         >
           <option value="">Linearization (default)</option>
           {props.capability.replicate_types.map((kind) => (
@@ -120,6 +134,16 @@ export function SurveyDesignControls(props: {
         </select>
       </label>
 
+      {props.value.survey_replicate_type === "provided" && (
+        <label className="ios-field">
+          <span>Replicate weight columns</span>
+          <select multiple aria-label="Survey replicate weights" value={props.value.survey_replicate_weights}
+            onChange={(event) => set({ survey_replicate_weights:
+              Array.from(event.target.selectedOptions, (option) => option.value) })}>
+            {props.columns.map((name) => <option key={name} value={name}>{name}</option>)}
+          </select>
+        </label>
+      )}
       <label className="ios-field">
         <span>Single-PSU stratum policy</span>
         <select

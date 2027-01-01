@@ -202,7 +202,7 @@ describe("ArmaGarchChartGallery", () => {
     ) {
       expect(this.isConnected).toBe(true);
     });
-    const request = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    const request = vi.fn().mockResolvedValue({ ok: true, text: async () => "{}" });
     vi.stubGlobal("fetch", request);
     render(<ArmaGarchChartGallery charts={CHARTS} projectRoot="/project" runId="run" />);
 
@@ -221,7 +221,7 @@ describe("ArmaGarchChartGallery", () => {
     Object.defineProperty(URL, "createObjectURL", { configurable: true, value: create });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 403,
       headers: new Headers({ "content-type": "application/json" }),
-      json: async () => ({ error: { code: "EXPORT_EGRESS_DENIED", message: "EXTENSION_HOOK_DENIED: block-exports" } }) }));
+      text: async () => JSON.stringify({ error: { code: "EXPORT_EGRESS_DENIED", message: "EXTENSION_HOOK_DENIED: block-exports" } }) }));
     render(<ArmaGarchChartGallery charts={CHARTS} projectRoot="/project" runId="run" />);
     fireEvent.click(screen.getByRole("button", { name: "Download Source series SVG" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("HOOK_DENIED");

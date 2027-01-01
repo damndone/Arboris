@@ -4,14 +4,18 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-import re
 from typing import Any
 from ..context_compiler import read_context_artifact_index
+from ...figure_plans import predictor_categories, predictor_figure_id
+from ...contracts.model.presentation import fitted_value_label
 from ...native_canonical import analysis_row_positions
 from ..context_compiler import read_model_results
 from .summaries import (
     _bounded_public_result_value,
 )
+
+MODEL_VECTOR_FIGURES = ("residuals_fitted", "residuals_vs_", "qq_residuals")
+
 
 def _bounded_run_figure_evidence(
     project_root: Path,
@@ -89,7 +93,7 @@ def _bounded_model_figure_numeric_source(
 ) -> dict[str, Any] | None:
     """Aggregate model vectors into chart facts without returning observations."""
 
-    if not artifact_id.startswith(("residuals_fitted", "residuals_vs_", "qq_residuals")):
+    if not artifact_id.startswith(MODEL_VECTOR_FIGURES):
         return None
     model_key = node_id.split(":", 1)[1] if node_id.startswith("model:") else ""
     if models is None:
@@ -107,10 +111,10 @@ def _bounded_model_figure_numeric_source(
         return None
     result = candidates[0]
     model_id = result.get("model_id") or result.get("result_id")
-    residuals = _finite_numeric_values(result.get("residuals"))
+    residuals = _finite_numeric_values(result.get("residuals", result.get("residuals_preview")))
     if not residuals:
         return None
-    nobs = result.get("nobs")
+    nobs = result.get("nobs_subpopulation", result.get("nobs"))
     analysis_observations = nobs if isinstance(nobs, int) and not isinstance(nobs, bool) and nobs >= len(residuals) else len(residuals)
     if artifact_id.startswith("qq_residuals"):
         return {
@@ -133,8 +137,10 @@ def _bounded_model_figure_numeric_source(
             residuals=residuals,
             analysis_observations=analysis_observations,
         )
-    fitted = _finite_numeric_values(result.get("fitted_values"))
-    pairs = sorted(zip(fitted, residuals, strict=False), key=lambda pair: pair[0])
+    fitted = _finite_numeric_values(result.get("fitted_values", result.get("fitted_values_preview")))
+    if len(fitted) != len(residuals):
+        return None
+    pairs = sorted(zip(fitted, residuals, strict=True), key=lambda pair: pair[0])
     if len(pairs) < 8:
         return None
     bin_count = min(12, max(1, len(pairs) // 5))
@@ -161,6 +167,7 @@ def _bounded_model_figure_numeric_source(
         return None
     return {
         "kind": "residuals_vs_fitted_bins",
+        "fitted_axis": fitted_value_label(result),
         "model_id": model_id if isinstance(model_id, str) else None,
         "analysis_observations": analysis_observations,
         "plotted_observations": len(pairs),
@@ -185,14 +192,13 @@ def _bounded_residuals_vs_predictor_source(
     releasing any observation-level predictor or residual values.
     """
 
-    suffix = artifact_id.removeprefix("residuals_vs_")
     x_columns = result.get("x_columns")
     if not isinstance(x_columns, list):
         return None
     candidates = [
         str(column)
         for column in x_columns
-        if _figure_artifact_suffix(str(column)) == suffix
+        if predictor_figure_id("residuals_vs", str(column)) == artifact_id
     ]
     if len(candidates) != 1:
         return None
@@ -203,6 +209,9 @@ def _bounded_residuals_vs_predictor_source(
     aligned = _align_figure_context_rows(frame[predictor], result, len(residuals))
     if aligned is None:
         return None
+    categories = predictor_categories(aligned)
+    if categories is not None:
+        return _residuals_by_category(result, predictor, categories, residuals, analysis_observations)
     try:
         import pandas as pd
 
@@ -252,9 +261,37 @@ def _bounded_residuals_vs_predictor_source(
     }
 
 
-def _figure_artifact_suffix(column: str) -> str:
-    suffix = re.sub(r"[^0-9A-Za-z_]+", "_", column).strip("_")
-    return suffix or "predictor"
+def _residuals_by_category(
+    result: dict[str, Any], predictor: str, categories: Any, residuals: list[float], analysis_observations: int,
+) -> dict[str, Any] | None:
+    """The largest categories of a text predictor; a single row's residual is never given out as a mean."""
+    groups: dict[str, list[float]] = {}
+    for code, residual in zip(categories.codes, residuals, strict=True):
+        if code >= 0:
+            groups.setdefault(str(categories.categories[code]), []).append(residual)
+    shown = sorted((item for item in groups.items() if len(item[1]) > 1), key=lambda item: (-len(item[1]), item[0]))
+    if not shown:
+        return None
+    return {
+        "kind": "residuals_vs_predictor_categories",
+        "model_id": result.get("model_id") if isinstance(result.get("model_id"), str) else None,
+        "predictor": predictor,
+        "variable": predictor,
+        "analysis_observations": analysis_observations,
+        "plotted_observations": sum(map(len, groups.values())),
+        "categories": [
+            {
+                "category": name,
+                "n": len(values),
+                "residual_mean": _numeric_mean(values),
+                "residual_standard_deviation": _numeric_standard_deviation(values),
+                "residual_absolute_mean": _numeric_mean([abs(value) for value in values]),
+            }
+            for name, values in shown[:12]
+        ],
+        "categories_omitted": len(groups) - len(shown[:12]),
+        "single_row_categories": len(groups) - len(shown),
+    }
 
 
 def _read_cleaned_dataset_for_figure_context(run_root: Path, predictor: str) -> Any | None:
@@ -280,7 +317,14 @@ def _read_cleaned_dataset_for_figure_context(run_root: Path, predictor: str) -> 
             return None
         import pandas as pd
 
-        return pd.read_parquet(path, columns=[predictor])
+        from ...cleaning import with_fitted_dates
+        from ...column_types import applying, run_version
+        from ...econometrics.fit_support import fitted_predictors
+
+        version = run_version(run_root)
+        with applying(version):
+            return fitted_predictors(
+                with_fitted_dates(pd.read_parquet(path, columns=[predictor]), [predictor], version), [predictor])
     except (FileNotFoundError, OSError, ValueError, TypeError, ImportError):
         return None
 
@@ -288,6 +332,11 @@ def _read_cleaned_dataset_for_figure_context(run_root: Path, predictor: str) -> 
 def _align_figure_context_rows(frame: Any, result: dict[str, Any], size: int) -> Any | None:
     if size < 1 or len(frame) < size:
         return None
+    if "fitted_values_scale" in result:
+        from ...econometrics.normalize import fitted_row_positions
+
+        selected = fitted_row_positions(result, len(frame), size)
+        return None if selected is None else frame.iloc[selected]
     sample = result.get("analysis_sample")
     row_order = sample.get("row_order") if isinstance(sample, dict) else None
     if row_order is not None:

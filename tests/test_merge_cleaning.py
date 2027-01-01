@@ -2,6 +2,7 @@ import pandas as pd
 import pytest
 
 from workbench.cleaning import clean_frame, cleaned_column
+from workbench.column_types import LOSSY, applying
 from workbench.config import WorkbenchConfig
 from workbench.merge import recommend_merge
 
@@ -89,13 +90,15 @@ def test_recommend_merge_ranks_keys_by_directional_overlap():
     assert plan["right_overlap"] == 1.0
 
 
-def test_clean_frame_coerces_datetime_column_with_numeric_hint():
-    """clean_frame coerces datetime columns with numeric-like names to numeric."""
+def test_the_first_column_rule_coerces_a_datetime_column_with_a_numeric_name():
+    """The rule saved runs keep; the current one leaves a date a date whatever its name."""
     frame = pd.DataFrame({
         "policy_years": pd.to_datetime(["1900-01-01", "1900-01-02", "1900-01-03"]),
         "y": [1, 2, 3],
     })
-    cleaned, actions = clean_frame(frame, date_candidates=[])
+    assert pd.api.types.is_datetime64_any_dtype(clean_frame(frame, date_candidates=[])[0]["policy_years"])
+    with applying(LOSSY):
+        cleaned, actions = clean_frame(frame, date_candidates=[])
     assert pd.api.types.is_numeric_dtype(cleaned["policy_years"])
     assert any(
         a["action"] == "coerce_to_numeric" and a["column"] == "policy_years"

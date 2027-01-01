@@ -23,9 +23,13 @@ from .. import analysis_disclosure
 from ..services.family_evidence import bounded_model_family_evidence
 from ..contracts.common.errors import WorkflowExecutionError
 from ..services.research_history import post_estimation_page
+from .calculation_outcome import result_calculation
+from .operation_presentation import operation_title
 from ..api_errors import WorkbenchAPIError
 from ..artifacts import read_json, register_artifact, sha256_file, write_json
+from ..contracts.model.presentation import coefficient_scale_label, parameter_roles, tail_fields
 from ..graph_store import GraphStore, graph_to_json
+from ..narrative.coefficients import presented_result
 from ..lineage.headset import forest_node_key
 from ..predictive_research.schema import default_v1_prediction_registry
 from .manual_report_text import agent_sample_size_error, format_fact_value, model_sample_size_bases, render_values, resolved_ids
@@ -42,6 +46,8 @@ from ..egress import export_boundary
 from ..report_view_model import build_regression_table
 from ..repository.run_repository import _read_artifacts_index
 from .lmm_result_adapter import read_lmm_public_results
+from .saved_fit_review import review_saved_fits
+from .server_run_artifacts import read_saved_run_inputs
 
 REPORT_ID = re.compile(r"^mrpt_[A-Za-z0-9_-]{3,100}$")
 SAFE_FIGURE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -247,9 +253,27 @@ def build_manual_report_draft(run_root: Path) -> dict:
     return _build_manual_report_draft(run_root, long_series=MAX_SERIES_ITEMS)
 
 
+def _method_notices(run_root, models, columns, inputs):
+    """Project reviews outside the report facts, author's text and original evidence fingerprint."""
+    if not models:
+        return []
+    review_saved_fits(run_root, models, inputs)
+    fields = ("method_version", "method_notice", "fit_policy_version", "always_treated_excluded")
+    notices = []
+    for result, column in zip(models, columns, strict=True):
+        notice = {key: column[key] for key in fields if key in column}
+        if result.get("fit_review"):
+            notice["fit_review"] = result["fit_review"]
+        if notice and isinstance(column["model_type"], str):
+            notices.append(dict(notice, model_id=column["id"], model_type=column["model_type"], model_label=column["label"]))
+    return notices
+
+
 def _build_manual_report_draft(run_root: Path, *, long_series: int | None = None) -> dict:
     records = _source_records(run_root)
     models = _registered_models(run_root, records)
+    inputs = read_saved_run_inputs(run_root) if models else {}
+    models = [presented_result(model, inputs) for model in models]
     metrics = _registered_metrics(run_root, records)
     facts: list[dict] = []
     limits = [
@@ -329,12 +353,20 @@ def _build_manual_report_draft(run_root: Path, *, long_series: int | None = None
             "df_resid", "df_model", "warnings", "formula", "fixed_effects_formula",
         ) if key in model}
         emit(qualifiers, "inference", node=f"model:{identity}", ref=f"model_results:{identity}")
-    for model in table["models"]:
+    for result, model in zip(models, table["models"], strict=True):
+        if roles := parameter_roles(result):
+            model["parameter_roles"] = roles
+            if scale := coefficient_scale_label(result.get("coefficient_scale"), result.get("exposure_col")):
+                model["coefficient_scale_label"] = scale
+            if "aggregate" in roles.values() and isinstance(result.get("aggregate_label"), str):
+                model["aggregate_label"] = result["aggregate_label"]
         emit(model, "model", node=f"model:{model['id']}", ref=f"model_results:{model['id']}")
     for row in table["rows"]:
         for model_id, cell in row["models"].items():
             if cell is not None:
-                emit({k: v for k, v in cell.items() if k in COEFFICIENT_FIELDS},
+                fields = {k: v for k, v in cell.items() if k in COEFFICIENT_FIELDS}
+                fields.update(tail_fields(cell))
+                emit(fields,
                      f"coefficient/{row['term']}", node=f"model:{model_id}", ref=f"model_results:{model_id}")
     family = _registered_family_evidence(run_root, records, models)
     if family:
@@ -348,6 +380,10 @@ def _build_manual_report_draft(run_root: Path, *, long_series: int | None = None
     if total > len(post):
         limits.append(f"Post-estimation projection includes the latest {len(post)} of {total} results.")
     for entry in post:
+        calculation = result_calculation(entry["result"])
+        if calculation["state"] != "computed":
+            gave = "gave a result for part of its inputs" if calculation["state"] == "partial" else "gave no result"
+            limits.append(f"{operation_title(entry['operation_id']) or entry['operation_id']} {gave}: {calculation['reason']}")
         emit(entry["result"], "post_estimation", node=f"workflow:{entry['workflow_step_id']}",
              ref=f"workflow:{entry['workflow_id']}", artifacts=[entry["artifact_id"]], source_run_id=entry["run_id"])
 
@@ -378,6 +414,7 @@ def _build_manual_report_draft(run_root: Path, *, long_series: int | None = None
     # its fact, so the prose can be rewritten without touching a number.
     text = research_draft(facts, limits, snapshot["figures"])
     return {"schema_version": "workbench-manual-report-draft/v1", **snapshot,
+            "method_notices": _method_notices(run_root, models, table["models"], inputs),
             "source_fingerprint": fingerprint, "draft_origin": "deterministic", "title": "Analysis report", "text": text}
 
 
@@ -531,7 +568,8 @@ def _evidence_description(fact: dict) -> str:
     parts = field.split("/")
     labels = {"estimate": "Estimate", "std_error": "Standard error", "ci_lower": "CI lower bound",
               "ci_upper": "CI upper bound", "p_value": "p-value", "nobs": "Sample size",
-              "r_squared": "R²", "adjusted_r_squared": "Adjusted R²", "model_type": "Estimator"}
+              "r_squared": "R²", "adjusted_r_squared": "Adjusted R²",
+              "pseudo_r2": "Pseudo R²", "p_value_corrected": "Adjusted p-value", "model_type": "Estimator"}
     label = labels.get(parts[-1], parts[-1].replace("_", " ").capitalize())
     if parts[0] == "coefficient" and len(parts) >= 3:
         label = f"{'/'.join(parts[1:-1])} · {label}"

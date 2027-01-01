@@ -1,12 +1,10 @@
 import { useAgentEnabled, isAskAIEnabled } from "../featureFlags";
 import { useEffect, useRef, useState } from "react";
-import { appendAiActivity, askAiHistoryForNode, makeActivityId } from "../../aiActivity/aiActivityLog";
 import { artifactDownloadUrl } from "../../api";
 import type { ArtifactItem } from "../../api";
-import { askAiAboutFigure, fetchFigureAiContext, figureAsDataUrl } from "./figureAi";
-import { fetchLlmConfig } from "../../llm/llmApi";
-import type { LlmConfigInfo } from "../../llm/llmTypes";
-import { renderMarkdown } from "../../report/markdown";
+import { useAskAgent } from "../../workspace/agent/askAgent";
+import { figureQuestion } from "../../workspace/agent/figureQuestion";
+import { fetchFigureImage } from "./figureAi";
 import { humanize } from "./tableViewData";
 
 export function FigureCard({
@@ -89,12 +87,8 @@ export function FigureCard({
   );
 }
 
-/** G2: interpret a chart from the numbers it was drawn from (not the pixels). */
-/** Activity key for a figure explanation, so it shares the node Ask AI log. */
-export function figureActivityKey(artifactId: string): string {
-  return `figure:${artifactId}`;
-}
-
+/** Ask the Agent about a figure. The answer belongs to the conversation, where
+ * it can be followed up; the image itself is sent only when that is chosen. */
 export function FigureAskAi({
   item,
   projectRoot,
@@ -106,103 +100,37 @@ export function FigureAskAi({
   runId: string;
   label: string;
 }) {
-  const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
-  const [answer, setAnswer] = useState<string | null>(null);
+  const ask = useAskAgent();
+  const enabled = useAgentEnabled() && isAskAIEnabled() && Boolean(projectRoot);
+  const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [chartType, setChartType] = useState<string | null>(null);
   const [sendImage, setSendImage] = useState(false);
-  const [llmConfig, setLlmConfig] = useState<LlmConfigInfo | null>(null);
-
-  const agentEnabled = useAgentEnabled() && isAskAIEnabled();
-  useEffect(() => {
-    if (!agentEnabled) return;
-    let cancelled = false;
-    void fetchLlmConfig()
-      .then((config) => {
-        if (!cancelled) setLlmConfig(config);
-      })
-      .catch(() => {
-        /* vision opt-in simply stays hidden when the config is unreadable */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [agentEnabled]);
-
-  useEffect(() => {
-    if (!projectRoot) return;
-    const previous = askAiHistoryForNode(projectRoot, figureActivityKey(item.artifact_id));
-    const latest = previous[previous.length - 1];
-    if (latest?.status === "answered" && latest.answer) {
-      setAnswer(latest.answer);
-      setStatus("done");
-    }
-  }, [projectRoot, item.artifact_id]);
-
-  const visionAvailable = agentEnabled && llmConfig?.configured === true && llmConfig.supports_vision === true;
+  const withImage = sendImage && ask?.readsImages === true;
 
   async function handleAsk() {
-    if (!projectRoot) return;
-    setStatus("loading");
+    if (!ask) return;
+    setAsking(true);
     setError(null);
-    setAnswer(null);
     try {
-      const context = await fetchFigureAiContext(projectRoot, runId, item.artifact_id);
-      setChartType(context.figure.chart_type);
-      const question = sendImage
-        ? `Interpret this ${context.figure.chart_type} for me: what does it show about the analysis, and what should I watch out for? Take every number from the numeric source; use the image only for visual structure.`
-        : `Interpret this ${context.figure.chart_type} for me: what does it show about the analysis, and what should I watch out for? Use only the numeric source in the context.`;
-      const imageDataUrl =
-        sendImage && visionAvailable
-          ? await figureAsDataUrl(artifactDownloadUrl(projectRoot, runId, item.artifact_id))
-          : undefined;
-      const response = await askAiAboutFigure(context, question, imageDataUrl, projectRoot);
-      setAnswer(response.text);
-      setStatus("done");
-      logFigureExchange({
-        question,
-        status: "answered",
-        answer: response.text,
-        chartType: context.figure.chart_type,
-      });
+      const files = withImage
+        ? [new File([await fetchFigureImage(artifactDownloadUrl(projectRoot, runId, item.artifact_id))], `${item.artifact_id}.png`, { type: "image/png" })]
+        : [];
+      await ask.send(figureQuestion(label, { artifactId: item.artifact_id, runId }, withImage), files);
     } catch (reason: unknown) {
-      const message = reason instanceof Error ? reason.message : String(reason);
-      setError(message);
-      setStatus("error");
-      logFigureExchange({ question: "", status: "error", error: message });
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setAsking(false);
     }
   }
 
-  function logFigureExchange(record: {
-    question: string;
-    status: "answered" | "error";
-    answer?: string;
-    error?: string;
-    chartType?: string | null;
-  }) {
-    if (!projectRoot) return;
-    appendAiActivity(projectRoot, {
-      kind: "ask_ai",
-      id: makeActivityId(),
-      at: new Date().toISOString(),
-      node_key: figureActivityKey(item.artifact_id),
-      node_label: record.chartType
-        ? `Figure · ${record.chartType}`
-        : `Figure · ${item.artifact_id}`,
-      question: record.question,
-      status: record.status,
-      answer: record.answer,
-      error: record.error,
-    });
-  }
-
-  const imageDestination = `Also send the rendered image to ${llmConfig?.provider_name ?? "the provider"} (${llmConfig?.model ?? "vision model"}) — leaves your machine`;
+  const imageDestination = `Also send the image to ${ask?.model ?? "the model"} — leaves your machine`;
+  const title = ask?.busy ? "The Agent is still answering" : "Ask the Agent about this figure";
   return (
     <>
       <figcaption className="wb-figure-caption">
         <span>{label}</span>
-        {agentEnabled && <span className="wb-figure-caption__actions">
-          {visionAvailable && (
+        {enabled && ask && <span className="wb-figure-caption__actions">
+          {ask.readsImages && (
             <label
               data-testid={`figure-send-image-${item.artifact_id}`}
               className="wb-figure-icon"
@@ -212,9 +140,9 @@ export function FigureAskAi({
               <input
                 type="checkbox"
                 className="wb-figure-icon__check"
-                aria-label={`Also send the ${humanize(item.artifact_id)} image to the model`}
+                aria-label={`Also send the ${label} image to the model`}
                 checked={sendImage}
-                disabled={status === "loading"}
+                disabled={asking}
                 onChange={(event) => setSendImage(event.target.checked)}
               />
               <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" /><circle cx="6" cy="7" r="1.3" /><path d="m3.5 12 3.5-3.5 2.5 2.5 1.5-1.5 2 2" /></svg>
@@ -225,50 +153,18 @@ export function FigureAskAi({
             type="button"
             className="wb-figure-icon"
             data-testid={`figure-ask-ai-button-${item.artifact_id}`}
-            disabled={status === "loading"}
+            disabled={asking || ask.busy}
             onClick={() => void handleAsk()}
-            aria-label={status === "loading" ? "Asking AI about this figure" : "Ask AI about this figure"}
-            title="Ask AI about this figure"
-            aria-busy={status === "loading" || undefined}
+            aria-label="Ask the Agent about this figure"
+            title={title}
+            aria-busy={asking || undefined}
           >
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 9.4 6.6 14.2 8 9.4 9.4 8 14.2 6.6 9.4 1.8 8 6.6 6.6Z" /></svg>
           </button>
         </span>}
       </figcaption>
-      <div data-testid={`figure-ask-ai-${item.artifact_id}`}>
-      {sendImage && visionAvailable && status === "idle" && (
-        <div className="wb-figure-note">{imageDestination}</div>
-      )}
-      {chartType && status !== "idle" && (
-        <div style={{ fontSize: 11, color: "var(--label-tertiary)", marginTop: 4 }}>
-          Interpreting from numeric source · {chartType}
-        </div>
-      )}
-      {status === "error" && (
-        <div
-          data-testid={`figure-ask-ai-error-${item.artifact_id}`}
-          role="alert"
-          style={{ fontSize: 11, color: "var(--status-fails-fg)", marginTop: 4 }}
-        >
-          {error}
-        </div>
-      )}
-      {status === "done" && answer && (
-        <div
-          data-testid={`figure-ask-ai-answer-${item.artifact_id}`}
-          style={{
-            fontSize: 12,
-            marginTop: 6,
-            padding: 8,
-            whiteSpace: "pre-wrap",
-            background: "var(--bg-card-2)",
-            borderRadius: 6,
-          }}
-        >
-          {renderMarkdown(answer)}
-        </div>
-      )}
-      </div>
+      {withImage && !asking && <div className="wb-figure-note">{imageDestination}</div>}
+      {error && <div className="wb-figure-note wb-figure-note--error" role="alert">{error}</div>}
     </>
   );
 }

@@ -8,7 +8,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import islice
 
-from .recovery import record_failure
+from .operation_states import NOT_DONE, OperationState, receipt_state
+from .recovery import closed_step_reason, record_failure
 from .tools import ADDRESS_READERS, ToolRegistry, ToolResult, agent_input_fault_names, proposal_form_hint, tool_catalog
 from .tool_receipts import review_ready
 from .turn_journal import invocation_id
@@ -272,9 +273,7 @@ def _publish(core, call, result, recovered=None):
     repeated = False
     refused_before = 0
     fingerprint = core._tool_call_fingerprint(call)
-    unsaved = (result.tool_id == "update_plan" and isinstance(result.output, Mapping)
-               and result.output.get("saved") is False and bool(result.output.get("error")))
-    refused = not result.ok or unsaved
+    refused = not result.ok or receipt_state(result.to_payload()) is OperationState.NOT_SAVED
     if refused:
         refused_before = core._refused_tool_calls.get(fingerprint, 0) + 1
         core._refused_tool_calls[fingerprint] = refused_before
@@ -323,13 +322,20 @@ def _record_receipt(core, call, result, payload):
         entry = core.repository.append(core.session_id,'message',{'role':'tool','tool_call_id':result.tool_call_id,
             'name':result.tool_id,'command_id':core._active_command_id,
             'content':json.dumps(payload,ensure_ascii=False,sort_keys=True)})
+    effect = isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.has_effect(result.tool_id)
+    state = receipt_state(payload) if effect else None
     core.events.emit(core.session_id,'tool_execution_end',{'tool_call_id':result.tool_call_id,'tool_id':result.tool_id,
-        'ok':result.ok,'entry_id':entry.entry_id,'error':result.error},command_id=core._active_command_id)
+        'ok':result.ok and state not in NOT_DONE,'entry_id':entry.entry_id,'error':result.error,
+        **({'state':state.value} if state else {})},command_id=core._active_command_id)
 
 
 def _from_receipt(call,payload):
     return ToolResult(tool_call_id=str(call.get('tool_call_id','')),tool_id=str(call.get('tool_id','')),
         ok=payload['ok'],output=payload.get('output'),error=payload.get('error'),error_details=payload.get('error_details'))
+
+
+def _is_read(core, call):
+    return isinstance(core.tool_runtime, ToolRegistry) and core.tool_runtime.is_read_only(str(call.get('tool_id','')))
 
 
 async def run_single(core,call,*,tool_context,skip=None):
@@ -342,7 +348,13 @@ async def run_single(core,call,*,tool_context,skip=None):
     _start(core,call)
     if original is not None:
         return _publish(core,call,_from_receipt(call,original),original)
-    if skip:
+    closed = None if skip or _is_read(core, call) else closed_step_reason(
+        core.repository, core.session_id, core._active_command_id, call)
+    if closed is not None:
+        result = ToolResult(tool_call_id=str(call.get('tool_call_id','')),tool_id=str(call.get('tool_id','')),
+                            ok=False,error='analysis_recovery_limit',output={'executed':False},
+                            error_details=[{'message':closed}])
+    elif skip:
         result = ToolResult(tool_call_id=str(call.get('tool_call_id','')),tool_id=str(call.get('tool_id','')),
                             ok=False,error=skip,output={'executed':False})
     else:
@@ -409,6 +421,9 @@ def _observe(core, published):
         return result.error
     if core._abort_requested:
         return "agent_timeout" if core._timeout_requested else "agent_aborted"
+    if result.error == "analysis_recovery_limit":
+        core._last_tool_failure = str((result.error_details or [{}])[0].get("message") or core._last_tool_failure or "")[:300]
+        return None
     if published.fingerprint == core._last_tool_call_fingerprint:
         core._consecutive_identical_tool_calls += 1
     else:
@@ -429,6 +444,7 @@ def _observe(core, published):
 async def run_batch(core, calls, *, tool_context):
     """Settle calls in order. Only adjacent reads overlap. A review leaves later calls unstarted."""
     stop, review = None, None
+    closed = advanced = False
     for group in partition(core, calls):
         settled = {}
         if len(group) > 1 and not (stop or review):
@@ -448,9 +464,16 @@ async def run_batch(core, calls, *, tool_context):
                 continue
             if error := _observe(core, published):
                 return error, None
-            if published.recovery and published.recovery["exhausted"]:
-                stop = "analysis_recovery_limit"
             result = published.result
+            if published.recovery and published.recovery["exhausted"]:
+                if published.recovery.get("independent_steps"):
+                    advanced = True
+                else:
+                    stop = "analysis_recovery_limit"
+            elif result.error == "analysis_recovery_limit":
+                closed = True
+            elif result.ok:
+                advanced = True
             if review is None and review_ready(result.ok, result.output):
                 review = result.output
     if any(call.get("tool_id") == "delegate_plan_step" for call in calls):
@@ -458,4 +481,8 @@ async def run_batch(core, calls, *, tool_context):
         spent = core.repository.count_on_branch(core.session_id, entry_type="delegated_allowance",
                                                key=charge_key(core._active_command_id, core._steps_used))
         core._steps_used += CHILD_CALLS * spent
+    if closed and not (stop or review):
+        core._closed_step_batches += 1
+        if core._closed_step_batches > 1 or not advanced:
+            stop = "analysis_recovery_limit"
     return stop, review

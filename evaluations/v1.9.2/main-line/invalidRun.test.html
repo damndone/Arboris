@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local test · Run validation</title>
+<style>
+  :root { color-scheme: light dark; font: 100%/1.5 system-ui, sans-serif }
+  body { max-width: 32rem; padding: 3rem 1.25rem; margin: auto }
+  small { font-weight: 600; letter-spacing: .08em }
+  h1 { font-size: 1.5rem; margin: .4rem 0 }
+  input, button { box-sizing: border-box; font: inherit; display: block; margin: .4rem 0; padding: .5rem; width: 100% }
+  button { cursor: pointer }
+</style>
+<small>LOCAL TEST ONLY</small>
+<h1>Run validation</h1>
+<p>Use a synthetic project and the survey fixture. Each request should return HTTP 422 and leave the project unchanged.</p>
+<form method="post" action="/api/runs" enctype="multipart/form-data">
+  <p><label>Local test project <input name="project_root" required></label></p>
+  <p><label>Synthetic CSV <input type="file" name="file" accept=".csv" required></label></p>
+  <p><label>Outcome <input name="y" value="chosen" required></label></p>
+  <p><label>Predictors <input name="x" value="x1,x2"></label></p>
+  <p><button name="mode" value="unknown">Submit unknown mode</button></p>
+  <p><button name="extra_input" value="unit">Submit unknown field</button></p>
+</form>
+</html>

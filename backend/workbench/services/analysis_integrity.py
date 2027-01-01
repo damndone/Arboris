@@ -99,12 +99,25 @@ def _read_results(entry):
     return None
 
 
+def _holds_no_model(project_root, run_id):
+    saved = project_root / "runs" / run_id / "model_results"
+    return saved.is_dir() and not any(saved.rglob("*.json"))
+
+
 def guard_primary(root, session_id, previous, plan):
+    """Refuse a primary run chosen after results were read.
+
+    Without a primary on record, the source run's own fit is the primary, or else the one fit whose results were
+    read before any other: it could have been recorded then, when there was nothing to choose between.
+    """
     from ..analysis_ledger import record_primary_refusal
     from ..repository.plans import PlanError
     from .operation_presentation import result_runs
     from ..repository.sessions import EntryRef, JsonlSessionRepository
 
+    follow_up = (plan.task_requirements or {}).get("follow_up_to")
+    if follow_up and previous and previous["plan_id"] == follow_up["plan_id"]:
+        previous = None
     before = _primary_runs((previous or {}).get("completion_evidence"))
     after = _primary_runs(plan.completion_evidence)
     if before == after:
@@ -118,8 +131,8 @@ def guard_primary(root, session_id, previous, plan):
         return
     requirements = (previous or {}).get("task_requirements") or plan.task_requirements or {}
     sources = requirements.get("sources") or []
-    start = sources[0].get("entry_id") if sources else None
-    observed = set()
+    start = sources[0].get("entry_id") if sources and not follow_up else None
+    observed, first, exposure = set(), [], None
     for header in reversed(repository.get_branch(session_id, payload_entry_types=frozenset())):
         if header.session_id != session_id or header.entry_id == start:
             break
@@ -128,15 +141,27 @@ def guard_primary(root, session_id, previous, plan):
         output = _read_results(repository.get_entry(EntryRef(session_id, header.entry_id)))
         if output is None:
             continue
-        if not before:
-            observed.update(result_runs(output))
-            if len(observed) < 2:
-                continue
-            source = (previous or {}).get("completion") or plan.completion or {}
-            before = [source["source"]["run_id"]] if source.get("source") else []
-            if before == after:
-                return
-        reason = ("Primary chain lock: results have been read. Keep the primary run fixed before results "
-                  "and report other fits as sensitivity analyses. Never select a chain by significance.")
-        record_primary_refusal(root.parent, session_id, plan, before, after, header.entry_id, reason)
-        raise PlanError(reason)
+        if before:
+            observed, exposure = set(before), header.entry_id
+            break
+        runs = [run for run in result_runs(output) if not _holds_no_model(root.parent, run)]
+        observed.update(runs)
+        first = runs or first
+        if exposure is None and len(observed) >= 2:
+            exposure = header.entry_id
+    if exposure is None:
+        return
+    if not before:
+        source = ((previous or {}).get("completion") or plan.completion or {}).get("source")
+        before = [source["run_id"]] if source else []
+        if before != after and len(first) == 1 and not observed.intersection(before):
+            before = first
+        if before == after:
+            return
+    fixed = " and ".join(before) if observed.issuperset(before) else ""
+    advice = (f"Keep {fixed} in completion_evidence.models and give the other fits in completion_evidence.sensitivity." if fixed
+              else "Leave completion_evidence.models out and give the fits in completion_evidence.results.")
+    reason = ("Primary chain lock: results have been read, so the primary run can no longer be chosen among them. "
+              f"{advice} Never select a chain by significance.")
+    record_primary_refusal(root.parent, session_id, plan, before, after, exposure, reason)
+    raise PlanError(reason)

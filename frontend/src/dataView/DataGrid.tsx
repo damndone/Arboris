@@ -77,25 +77,59 @@ export function DataGrid({
   const last = Math.min(page.offset + page.rows.length, page.total_rows);
   // Value labels name coded values (1 → "Male"). The switch is offered only
   // when some variable here has them; otherwise it would do nothing.
+  const isNumber = (column: string, value: unknown) =>
+    typeof value === "number" || (typeof value === "string" && byName.get(column)?.type === "numeric");
+  const numeric = new Set(page.columns.filter((column) => page.rows.some((row) => isNumber(column, row[column]))));
   const labelled = variables.filter((variable) => Object.keys(variable.value_labels ?? {}).length > 0);
   return (
     <div data-testid="data-grid" className="dv-grid">
+      <div className="dv-table-wrap" tabIndex={0} aria-label="Data rows">
+        <table className="dv-table">
+          <thead>
+            <tr>
+              <th className="dv-table__n" scope="col">#</th>
+              {page.columns.map((column) => {
+                const variable = byName.get(column);
+                const sorted = sort?.column === column;
+                return (
+                  <th key={column} scope="col" data-numeric={numeric.has(column) || undefined} aria-sort={sorted ? (sort.descending ? "descending" : "ascending") : undefined}>
+                    <button type="button" className="dv-table__sort" onClick={() => toggleSort(column)} title={variable?.variable_label || `Sort by ${column}`}>
+                      {column}
+                      {sorted && <span aria-hidden="true">{sort.descending ? "↓" : "↑"}</span>}
+                    </button>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {page.rows.map((row, index) => (
+              <tr key={page.row_numbers[index]}>
+                <td className="dv-table__n">{page.row_numbers[index]}</td>
+                {page.columns.map((column) => {
+                  const variable = byName.get(column);
+                  const value = row[column];
+                  const declaredMissing = page.declared_missing
+                    ? Array.isArray(page.declared_missing[column]) && page.declared_missing[column].includes(index)
+                    : variable && matchesMissingCode(value, variable.user_missing_values);
+                  const label = showLabels && variable ? valueLabelFor(value, variable.value_labels) : undefined;
+                  return (
+                    <td
+                      key={column}
+                      data-numeric={(isNumber(column, value) && label === undefined) || undefined}
+                      data-declared-missing={declaredMissing || undefined}
+                      title={declaredMissing ? "Declared missing code" : typeof value === "number" && !Number.isInteger(value) ? String(value) : undefined}
+                    >
+                      {label ?? display(value)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div className="dv-grid-bar">
-        {labelled.length > 0 && (
-          <button
-            type="button"
-            role="switch"
-            className="dv-switch"
-            aria-checked={showLabels}
-            aria-label="Show value labels"
-            title={`Show the label of each coded value instead of the code, for ${labelled.map((variable) => variable.name).join(", ")}`}
-            onClick={() => setShowLabels(!showLabels)}
-          >
-            <span className="dv-switch__track" aria-hidden="true" />
-            Value labels
-          </button>
-        )}
-        <span className="dv-spacer" />
         <span>
           {sort ? `Sorted by ${sort.column}${sort.descending ? " (descending)" : ""} for viewing · ` : ""}
           Rows {page.total_rows === 0 ? 0 : page.offset + 1}–{last} of {page.total_rows.toLocaleString("en")}
@@ -122,50 +156,20 @@ export function DataGrid({
             <ChevronIcon direction="right" />
           </button>
         </span>
-      </div>
-      <div className="dv-table-wrap" tabIndex={0} aria-label="Data rows">
-        <table className="dv-table">
-          <thead>
-            <tr>
-              <th className="dv-table__n" scope="col">#</th>
-              {page.columns.map((column) => {
-                const variable = byName.get(column);
-                const sorted = sort?.column === column;
-                return (
-                  <th key={column} scope="col" aria-sort={sorted ? (sort.descending ? "descending" : "ascending") : undefined}>
-                    <button type="button" className="dv-table__sort" onClick={() => toggleSort(column)} title={variable?.variable_label || `Sort by ${column}`}>
-                      {column}
-                      {sorted && <span aria-hidden="true">{sort.descending ? "↓" : "↑"}</span>}
-                    </button>
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody>
-            {page.rows.map((row, index) => (
-              <tr key={page.row_numbers[index]}>
-                <td className="dv-table__n">{page.row_numbers[index]}</td>
-                {page.columns.map((column) => {
-                  const variable = byName.get(column);
-                  const value = row[column];
-                  const declaredMissing = variable ? matchesMissingCode(value, variable.user_missing_values) : false;
-                  const label = showLabels && variable ? valueLabelFor(value, variable.value_labels) : undefined;
-                  return (
-                    <td
-                      key={column}
-                      data-numeric={(typeof value === "number" && label === undefined) || undefined}
-                      data-declared-missing={declaredMissing || undefined}
-                      title={declaredMissing ? "Declared missing code" : typeof value === "number" && !Number.isInteger(value) ? String(value) : undefined}
-                    >
-                      {label ?? display(value)}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        {labelled.length > 0 && (
+          <button
+            type="button"
+            role="switch"
+            className="dv-switch"
+            aria-checked={showLabels}
+            aria-label="Show value labels"
+            title={`Show the label of each coded value instead of the code, for ${labelled.map((variable) => variable.name).join(", ")}`}
+            onClick={() => setShowLabels(!showLabels)}
+          >
+            <span className="dv-switch__track" aria-hidden="true" />
+            Value labels
+          </button>
+        )}
       </div>
     </div>
   );

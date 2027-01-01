@@ -1,0 +1,206 @@
+{
+ "handoff_id": "2026-12-27-v192-wide-integers",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "base_commit": "65609e3f014ad584106f9daba6abfe4eacb555a1",
+ "readme": "docs/superpowers/followups/BACKLOG.md",
+ "rules": [
+  "Integers beyond 2^53 are rounded without an error wherever a decimal takes their place: next to a blank in an imported CSV, in merge, append, reshape, mean fill, recode, conversion and computed columns, in a merge key of another type, and on the way to and from the browser. A range filter orders its bounds as text.",
+  "A data operation returns the exact value or refuses and names the column, the cause and what to do instead. It never returns a wrapped, rounded or retyped value in silence.",
+  "A result that was right before keeps its values and column types. Saved datasets are not rewritten, and a saved analysis reads its file under the column rules it recorded.",
+  "A rule follows the declared type and the values of a column. No rule names a dataset, column, question or model.",
+  "Range bounds are read under the type of the column before they are compared.",
+  "No estimate, tolerance, threshold, golden value or grading rule changes, no dependency is added, and no existing test is removed or loosened. The Rust branch is not merged."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-outputs-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-notices-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-replaced-documents-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-plan-steps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-comparisons-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-sentence-owners-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-restated-percentages-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-delivery-note-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-model-labels-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-prepared-requests-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-share-differences-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-recorded-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-suggested-targets-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-predictor-figures-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-named-work-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-plan-written-after-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-fit-changes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-27-v192-silent-data-errors-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "tasks": [
+  {
+   "id": "Y16",
+   "priority": "P0",
+   "title": "Keep long integers exact in data operations and computed columns",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "Merge, append, reshape, fill, recode, conversion and computed columns return long integers unchanged or refuse, and a merge key matches only an equal integer.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_wide_integers.py tests/test_v192_exact_data_operations.py tests/test_data_operations_v186.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y17",
+   "priority": "P0",
+   "title": "Keep long integers exact in imports, the data view, filters and scripts",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A CSV column of long integers with blanks is read exactly, the data view shows every digit, a typed long integer selects its own row, and generated Python code reads the same values.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_wide_integer_entry.py tests/test_v192_exact_data_consumers.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  },
+  {
+   "id": "Y18",
+   "priority": "P0",
+   "title": "Order range bounds by the type of the column",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "frontend/src/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "A date, period, duration or ordered category range compares its bounds in that type. A reversed or empty bound, and a range over numbers or dates stored as text whose text order differs, is refused.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_range_bounds.py tests/test_v192_exact_data_operations.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "Y16": {
+   "status": "done",
+   "commits": [
+    "8c83df1072957f2577f349fc66bb282fc819e9de"
+   ],
+   "notes": "Of 32,960 results on random tables, 32,252 are identical to the previous code. The others were rounded, wrapped or compared in text order before, or name a copied integer 53 instead of 53.0. All 40 mutants that change behaviour are caught. The logs are copies of the Y18 logs, recorded on the tree that holds the commit. Full suites on 8c83df107: backend 20,716 passed, frontend 2,756 passed, replay unchanged."
+  },
+  "Y17": {
+   "status": "done",
+   "commits": [
+    "8c83df1072957f2577f349fc66bb282fc819e9de"
+   ],
+   "notes": "The browser keeps every digit in the shared response parser, so tables, exploration and summaries follow one rule. The data view and a filter on one long id were checked in the browser. Exported model scripts were run in Python and R. Exported data scripts still round long integers next to gaps; see R-EXPORT-WIDE in the backlog. Full suites on 8c83df107: backend 20,716 passed, frontend 2,756 passed, replay unchanged.",
+   "test_changes": [
+    {
+     "path": "frontend/src/App.test.tsx",
+     "reason": "The shared response parser now reads the body as text to keep long digits. The fake response offers text() in place of json(), with the same body. No assertion changed."
+    },
+    {
+     "path": "frontend/src/capabilities/useCapabilities.test.tsx",
+     "reason": "The shared response parser now reads the body as text to keep long digits. The fake response offers text() in place of json(), with the same body. No assertion changed."
+    },
+    {
+     "path": "frontend/src/launcher/RecentProjectsPanel.test.tsx",
+     "reason": "The shared response parser now reads the body as text to keep long digits. The fake response offers text() in place of json(), with the same body. No assertion changed."
+    },
+    {
+     "path": "frontend/src/runResult/ArmaGarchChartGallery.test.tsx",
+     "reason": "The shared response parser now reads the body as text to keep long digits. The fake response offers text() in place of json(), with the same body. No assertion changed."
+    },
+    {
+     "path": "frontend/src/workbench/WorkbenchTopbar.test.tsx",
+     "reason": "The shared response parser now reads the body as text to keep long digits. The fake response offers text() in place of json(), with the same body. No assertion changed."
+    },
+    {
+     "path": "frontend/src/workbench/panels/AiActivityPanel.test.tsx",
+     "reason": "The shared response parser now reads the body as text to keep long digits. The fake response offers text() in place of json(), with the same body. No assertion changed."
+    },
+    {
+     "path": "frontend/src/workbench/views/WorkbenchHomeView.test.tsx",
+     "reason": "The shared response parser now reads the body as text to keep long digits. The fake response offers text() in place of json(), with the same body. No assertion changed."
+    }
+   ]
+  },
+  "Y18": {
+   "status": "done",
+   "commits": [
+    "8c83df1072957f2577f349fc66bb282fc819e9de"
+   ],
+   "notes": "A bound written unlike its text column is refused in the browser with an explanation. The wording was improved after that check and is covered by a test. Full suites on 8c83df107: backend 20,716 passed, frontend 2,756 passed, replay unchanged."
+  }
+ }
+}

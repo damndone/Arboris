@@ -64,6 +64,10 @@ def _required_result_refs(root, draft, previous, required):
             artifact_id = result.artifact_ids[0]
             refs[(target_run, artifact_id)] = {"run_id": target_run, "artifact_id": artifact_id, "role": "descriptive",
                                                 "step_id": step_id, "fingerprint": result.result_fingerprint}
+        if steps[step_id].operation_id.startswith("test."):
+            for artifact_id in result.artifact_ids:
+                refs[(target_run, artifact_id)] = {"run_id": target_run, "artifact_id": artifact_id,
+                                                   "role": "diagnostic", "step_id": step_id}
     return list(refs.values())
 
 
@@ -305,7 +309,7 @@ def _execute_workflow_report(
             fit = {"model_" + k: v for k, v in table.get("model_source", {}).items()}
             index.append({'Worksheet': sheet, 'Title': table['title'], **source, **fit, 'Notes': ' '.join(table['notes'])})
             pdf_rows.append(f"{table['title']} ({source.get('step_id') or source['artifact_id']})")
-            pdf_rows.extend(table['notes'])
+            pdf_rows.extend(line for note in table['notes'] for line in textwrap.wrap(note, width=75, break_on_hyphens=False))
             columns = table['columns']
             exploration_sheets[sheet] = []
             for row in table['rows']:
@@ -315,7 +319,7 @@ def _execute_workflow_report(
                 exploration_sheets[sheet].append({_sheet_text(key): _sheet_text(value) for key, value in zip(columns, row)})
         exploration_sheets['Exploration sources'] = index
         pdf_view = {**view_model, 'descriptive_stats': pdf_rows,
-                    'results_heading': "Analysis results" if any(t.get("kind") == "margins" for t in tables)
+                    'results_heading': "Analysis results" if any(t.get("kind") in ("margins", "tests") for t in tables)
                     else "Descriptive statistics"}
     render_html_report(view_model, run_root, filename=f"{draft.workflow_id}.html", artifact_id=html_id, inputs=[collection_id])
     export_pdf(pdf_view, run_root, filename=f"{draft.workflow_id}.pdf", artifact_id=pdf_id, inputs=[collection_id])

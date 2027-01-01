@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from .loader import PackDeclaration
 
 
@@ -13,6 +15,7 @@ BUILTIN_PACK_DECLARATIONS: tuple[PackDeclaration, ...] = (
     PackDeclaration(
         module="workbench.engine.packs.arma_garch.declaration",
         model_type="time_series.arma_garch",
+        literal_value_field="value_column",
     ),
     PackDeclaration(
         module="workbench.engine.packs.ets.declaration",
@@ -39,3 +42,11 @@ BUILTIN_PACK_DECLARATIONS: tuple[PackDeclaration, ...] = (
         model_type="quantile_regression",
     ),
 )
+
+
+def literal_input(model_type, options, policy):
+    if policy >= 6 and isinstance(options, Mapping):
+        for pack in BUILTIN_PACK_DECLARATIONS:
+            if pack.model_type == model_type and pack.literal_value_field:
+                return {"literal_column": options.get(pack.literal_value_field)}
+    return {}

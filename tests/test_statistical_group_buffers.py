@@ -9,6 +9,7 @@ import pytest
 
 from workbench import statistical_test_evidence as evidence
 from workbench import statistical_test_kernels as kernels
+from workbench.contracts.model.result_versions import applying_fit_policy
 
 
 def bits(value):
@@ -193,10 +194,13 @@ def _posthoc_outcome(function, groups, correction):
 
 
 @pytest.mark.parametrize('variant', ['ordinary', 'strided-unicode', 'str-collision'])
-def test_tukey_receives_contiguous_buffers_with_the_legacy_label_dtype_and_group_order(variant, monkeypatch):
+@pytest.mark.parametrize("policy", [6, 7])
+def test_tukey_receives_contiguous_buffers_with_the_legacy_label_dtype_and_group_order(variant, monkeypatch, policy):
     groups = _posthoc_groups(variant)
     original = {key: values.copy() for key, values in groups.items()}
     legacy = {str(key): np.asarray(values, dtype=float).tolist() for key, values in groups.items()}
+    if policy >= 7 and len(legacy) != len(groups):
+        legacy = {f'"{k}"' if isinstance(k, str) else str(k): v.tolist() for k, v in groups.items()}
     expected_values = np.asarray([value for values in legacy.values() for value in values])
     expected_labels = np.asarray([key for key, values in legacy.items() for _ in values])
     delegate = kernels.statsmodels_pairwise_tukey
@@ -212,7 +216,8 @@ def test_tukey_receives_contiguous_buffers_with_the_legacy_label_dtype_and_group
         return delegate(values, labels)
 
     monkeypatch.setattr(kernels, 'statsmodels_pairwise_tukey', capture)
-    kernels.posthoc_anova(groups, correction='tukey')
+    with applying_fit_policy({"fit_policy_version": policy}):
+        kernels.posthoc_anova(groups, correction='tukey')
     assert observed == [(expected_values.size, expected_labels.size)]
     for key, values in groups.items():
         assert values.dtype == original[key].dtype and values.tobytes() == original[key].tobytes()
@@ -222,11 +227,17 @@ def test_tukey_receives_contiguous_buffers_with_the_legacy_label_dtype_and_group
 @pytest.mark.parametrize('correction', ['tukey', 'bonferroni'])
 def test_posthoc_buffer_results_and_warnings_are_bit_identical_to_the_list_route(variant, correction):
     groups = _posthoc_groups(variant)
-    assert _posthoc_outcome(kernels.posthoc_anova, groups, correction) == _posthoc_outcome(
-        _legacy_posthoc_anova, groups, correction)
+    with applying_fit_policy({"fit_policy_version": 6}):
+        assert _posthoc_outcome(kernels.posthoc_anova, groups, correction) == _posthoc_outcome(
+            _legacy_posthoc_anova, groups, correction)
+    with applying_fit_policy({"fit_policy_version": 7}):
+        lists = {key: values.tolist() for key, values in groups.items()}
+        assert _posthoc_outcome(kernels.posthoc_anova, groups, correction) == _posthoc_outcome(
+            kernels.posthoc_anova, lists, correction)
 
 
-def test_bonferroni_does_not_build_a_flat_observation_or_label_buffer(monkeypatch):
+@pytest.mark.parametrize("policy", [6, 7])
+def test_bonferroni_does_not_build_a_flat_observation_or_label_buffer(monkeypatch, policy):
     class NoFlatBuffers:
         def __getattr__(self, name):
             if name in {'concatenate', 'repeat'}:
@@ -234,6 +245,14 @@ def test_bonferroni_does_not_build_a_flat_observation_or_label_buffer(monkeypatc
             return getattr(np, name)
 
     groups = _posthoc_groups('strided-unicode')
-    expected = _posthoc_outcome(_legacy_posthoc_anova, groups, 'bonferroni')
-    monkeypatch.setattr(kernels, 'np', NoFlatBuffers())
-    assert _posthoc_outcome(kernels.posthoc_anova, groups, 'bonferroni') == expected
+    with applying_fit_policy({"fit_policy_version": policy}):
+        if policy == 6:
+            expected = _posthoc_outcome(_legacy_posthoc_anova, groups, 'bonferroni')
+        else:
+            lists = {key: values.tolist() for key, values in groups.items()}
+            expected = _posthoc_outcome(kernels.posthoc_anova, lists, 'bonferroni')
+        monkeypatch.setattr(kernels, 'np', NoFlatBuffers())
+        assert _posthoc_outcome(kernels.posthoc_anova, groups, 'bonferroni') == expected
+        row = kernels.posthoc_anova(groups, correction='bonferroni')
+        assert row['statistic'] == pytest.approx(39/68, rel=1e-14, abs=0)
+        assert row['p_value'] == pytest.approx((1+2*(39/68)/9)**(-9/2), rel=1e-14, abs=0)

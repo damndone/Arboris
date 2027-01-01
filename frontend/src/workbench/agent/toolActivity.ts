@@ -102,9 +102,10 @@ export type ToolStep = {
   seconds: number | null;
 };
 
-/** With a target the verb is enough: "Ran Frequency table of a, b". */
+/** With a target the verb is enough: "Ran Frequency table of a, b". A change that did not happen is not named as done. */
 function stepTitle(toolId: string, state: ToolStep["state"], target: string | null): string {
-  if (toolId !== "run_operation" || !target) return toolTitle(toolId);
+  if (toolId !== "run_operation") return (state === "failed" && RUNNING_TITLES[toolId]) || toolTitle(toolId);
+  if (!target) return toolTitle(toolId);
   return state === "failed" ? "Tried" : state === "waiting" ? "Proposed" : "Ran";
 }
 

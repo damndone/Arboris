@@ -16,6 +16,22 @@ it("preserves common model fields when one of several roles is required", () => 
   expect(validateValue(schema, { outcome: "y" }, schema)).not.toEqual([]);
   expect(validateValue(schema, { outcome: "y", time: "year" }, schema)).toEqual([]);
 });
+it("names a field in an error as the form names it", () => {
+  const schema: JsonSchema = {
+    type: "object", required: ["column_bindings", "alpha"], additionalProperties: false,
+    properties: {
+      column_bindings: { type: "object", required: ["columns"], properties: { columns: { type: "array", items: { type: "string" }, minItems: 2 } } },
+      alpha: { type: "number", title: "Significance level" },
+      branches: { type: "array", items: { type: "object", title: "Model", required: ["outcome"], properties: { outcome: { type: "string" } } } },
+    },
+  };
+  expect(validateValue(schema, { column_bindings: { columns: [] }, branches: [{ outcome: "y" }, {}], other: 1 }, schema, "Step 1")).toEqual([
+    "Step 1 › Significance level: a value is required.",
+    "Step 1 › Column bindings › Columns: add at least 2 items.",
+    "Step 1 › Branches 2 › Outcome: a value is required.",
+    "Step 1 › other: field is not declared.",
+  ]);
+});
 it("keeps shared fields and initializes the selected column variant without choosing a design", () => {
   const text = { type: "string", minLength: 1 };
   const schema: JsonSchema = {
@@ -146,3 +162,35 @@ if (catalogPath) {
   });
   afterAll(()=>{if(process.env.MANUAL_COVERAGE_PATH)writeFileSync(process.env.MANUAL_COVERAGE_PATH,JSON.stringify({catalog_count:catalog.operations.length,covered:coverage.length,operations:coverage},null,2));});
 }
+
+it("offers the dataset's columns in the shared list, keeps typed names, and never repeats a chosen one", () => {
+  const schema: JsonSchema = {
+    type: "object", required: ["keys", "outcome"], additionalProperties: false,
+    properties: { keys: { type: "array", items: { type: "string" }, uniqueItems: true }, outcome: { type: "string" } },
+  };
+  function Columns() {
+    const [value, setValue] = useState<unknown>({ keys: [], outcome: "" });
+    return <><SchemaField schema={schema} label="Parameters" value={value} onChange={setValue} required columns={["age", "wage"]} /><output data-testid="value">{JSON.stringify(value)}</output></>;
+  }
+  render(<Columns />);
+  const saved = () => JSON.parse(screen.getByTestId("value").textContent!);
+
+  const keys = screen.getByRole("combobox", { name: "Parameters.keys new item" });
+  fireEvent.click(keys);
+  fireEvent.click(screen.getByRole("option", { name: "age" }));
+  expect(saved().keys).toEqual(["age"]);
+  fireEvent.click(keys);
+  expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["wage"]);
+  fireEvent.change(keys, { target: { value: "typed" } });
+  fireEvent.keyDown(keys, { key: "Enter" });
+  expect(saved().keys).toEqual(["age", "typed"]);
+  fireEvent.blur(keys);
+
+  const outcome = screen.getByRole("combobox", { name: "Parameters.outcome" });
+  fireEvent.click(outcome);
+  fireEvent.click(screen.getByRole("option", { name: "wage" }));
+  expect(saved().outcome).toBe("wage");
+  fireEvent.change(outcome, { target: { value: "other" } });
+  expect(saved().outcome).toBe("other");
+  expect(document.querySelector("datalist")).toBeNull();
+});

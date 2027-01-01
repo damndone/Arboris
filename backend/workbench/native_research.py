@@ -24,23 +24,31 @@ def native_result_operation(artifact_id: str) -> str | None:
     return None
 
 
+def native_result_node_matches(run_root: Path, entry: Mapping[str, Any]) -> bool:
+    from .lineage.node_index import indexed_node_hash, read_node_index
+
+    key, digest = entry.get("artifact_id"), entry.get("sha256")
+    operation = native_result_operation(key) if isinstance(key, str) else None
+    if (not operation or entry.get("step") != operation or entry.get("artifact_type") != "workflow_capability_result"
+            or not isinstance(digest, str) or not isinstance(entry.get("path"), str)):
+        return False
+    nodes = read_node_index(run_root)
+    name = f"native-result:{key}"
+    node = nodes.get(name, {})
+    return (digest == indexed_node_hash(nodes, name) and node.get("producing_stage", operation) == operation
+            and ("cas_ref" not in node or node["cas_ref"] == {"node_hash": digest, "artifact": entry["path"]}))
+
+
 def read_native_result_bytes(run_root: Path, entry: dict, path: Path, operation: str) -> bytes | None:
     """Read the bytes attested by both the artifact registry and its result node."""
-    from .lineage.node_index import indexed_node_hash, read_node_index
     from .services.pinned_run_directory import PinnedRunError
     from .services.server_run_artifacts import read_product_bytes
 
-    digest = entry.get("sha256")
     if (not isinstance(entry.get("path"), str) or run_root / entry["path"] != path
-            or entry.get("artifact_type") != "workflow_capability_result" or entry.get("step") != operation
-            or not isinstance(digest, str) or path.suffix != ".json"):
+            or entry.get("step") != operation or path.suffix != ".json"):
         return None
     try:
-        nodes = read_node_index(run_root)
-        name = f"native-result:{entry['artifact_id']}"
-        node = nodes.get(name, {})
-        if (digest != indexed_node_hash(nodes, name) or node.get("producing_stage", operation) != operation
-                or "cas_ref" in node and node["cas_ref"] != {"node_hash": digest, "artifact": entry["path"]}):
+        if not native_result_node_matches(run_root, entry):
             return None
         return read_product_bytes(run_root, entry, 16_000_000)
     except (OSError, ValueError, PinnedRunError):

@@ -1,12 +1,13 @@
 import { AgentUsagePanel } from "./AgentUsagePanel";
 import { recordedRefusal } from "./recordedRefusals";
 import { AgentPlanPanel } from "./AgentPlanPanel";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { buildTurns, duration, messageTime } from "./transcript/turns";
 import { MessageActions } from "./transcript/MessageActions";
 import { useAgentProgress, useAgentSurface } from "./AgentSurfaceContext";
 import { agentAuditExportUrl } from "./agentApi";
-import { AgentAttachmentLink, AgentAuditLink, AgentSavedReport } from "./AgentFileViewer";
+import { AgentAttachmentLink, AgentAuditLink, AgentFigurePreview, AgentSavedReport } from "./AgentFileViewer";
+import { figureReference } from "../../workspace/agent/figureQuestion";
 import { AgentComposer } from "./AgentComposer";
 import { agentTurnActive } from "./AgentRunControls";
 import type { AgentMessage, AgentNavigationRef } from "./agentTypes";
@@ -21,6 +22,12 @@ import { AgentApprovalBar } from "./AgentApprovalBar";
 import { AgentProposalReceipt, receiptsByTurn } from "./AgentProposalReceipt";
 import { activeToolActivityLabel, observableActivity, toolStep } from "./toolActivity";
 import { ActivityLog, ToolStepRow } from "./transcript/ActivityLog";
+import { useFollowEnd } from "./useFollowEnd";
+
+const FIX_FAILED_STEP = {
+  en: "The last analysis failed. Read its recorded cause, then propose a corrected version of only the steps that failed.",
+  zh: "上一次分析失败了。请读取记录的原因，只对失败的步骤提出修正方案。",
+};
 
 function roleMarker(role: string): string {
   if (role === "user") return "❯";
@@ -108,13 +115,6 @@ function useElapsedSeconds(startedAt: number | null | undefined, active: boolean
     return () => window.clearInterval(timer);
   }, [active, startedAt]);
   return active && startedAt != null ? Math.max(0, Math.floor((now - startedAt) / 1_000)) : null;
-}
-
-function transcriptIsAtBottom(element: HTMLElement): boolean {
-  // Scroll positions are fractional on some displays. A small tolerance keeps
-  // the terminal anchored when the reader is visually at its bottom without
-  // stealing their position once they intentionally inspect earlier output.
-  return element.scrollHeight - element.clientHeight - element.scrollTop <= 24;
 }
 
 /** Project a durable tool-result entry into a typed one-line status.
@@ -270,6 +270,25 @@ export function ReplyVerification({ verification }: { verification: NonNullable<
   );
 }
 
+const NOT_DONE_WORDS: Record<NonNullable<AgentMessage["undone_operations"]>[number]["state"], string> = {
+  prepared: "prepared, not run",
+  not_saved: "not saved",
+  partial: "partly done",
+  refused: "refused, not run",
+  not_computed: "ran, no result computed",
+  failed: "failed",
+};
+
+/** What the receipts say did not happen, whatever the reply says. */
+export function UndoneOperations({ items }: { items: NonNullable<AgentMessage["undone_operations"]> }) {
+  return (
+    <details className="wb-agent-verification" data-testid="agent-undone" data-status="unverified" open>
+      <summary>Not done · {items.length}</summary>
+      <ul>{items.map((item, index) => <li key={index}>{item.title}: {NOT_DONE_WORDS[item.state]}{item.reason && ` — ${item.reason}`}</li>)}</ul>
+    </details>
+  );
+}
+
 export function withdrawnReason(message: AgentMessage): string {
   switch (message.withdrawn_by) {
     case "method_check":
@@ -286,16 +305,25 @@ export function withdrawnReason(message: AgentMessage): string {
       return "Earlier draft, withdrawn: it divided group totals or means where each unit's own proportion is averaged, so the Agent rewrote the answer below.";
     case "causal_choice_check":
       return "Earlier draft, withdrawn: its choice differed from the most supported direct edge in the causal test result, so the Agent rewrote the answer below.";
-    default:
-      return `Earlier draft, withdrawn by the number check: ${withdrawnNumbers(message)} matched no result, so the Agent rewrote the answer below.`;
+    case "plan_check":
+      return "Earlier draft, withdrawn: you asked for a saved plan and it saved none, so the Agent continued below.";
+    case "delivery_check":
+      return "Earlier draft, withdrawn: some of the requested work was still missing, so the Agent continued below.";
+    case "review":
+      return "Earlier draft, withdrawn: the reviewer found problems in it, so the Agent rewrote the answer below.";
+    default: {
+      const numbers = withdrawnNumbers(message);
+      return numbers
+        ? `Earlier draft, withdrawn by the number check: ${numbers} matched no result, so the Agent rewrote the answer below.`
+        : "Earlier draft, withdrawn: the Agent rewrote the answer below.";
+    }
   }
 }
 
 function withdrawnNumbers(message: AgentMessage): string {
   const check = message.numeric_check;
   const unverified = check && "unverified" in check ? check.unverified : [];
-  const numbers = unverified.map((item) => item.text).filter(Boolean);
-  return numbers.length > 0 ? numbers.join(", ") : "some numbers";
+  return unverified.map((item) => item.text).filter(Boolean).join(", ");
 }
 
 function navigationButtonLabel(ref: {
@@ -415,9 +443,9 @@ export function AgentPanel({
   const stoppedWorkRef = useRef<HTMLDetailsElement | null>(null);
   const stoppedReplyRef = useRef<HTMLDivElement | null>(null);
   const [reviewProblem, setReviewProblem] = useState<string | null>(null);
-  const shouldFollowTranscriptRef = useRef(true);
   const turnActive = agentTurnActive(agent);
   const providerSteps = useAgentProgress(agent, "providerSteps");
+  const failedProposals = useAgentProgress(agent, "failedProposals") ?? {};
   const turnError = agent.errorFromTurn ? agent.error : null;
   const terminalFailure = turnActive
     ? null
@@ -441,25 +469,20 @@ export function AgentPanel({
   const receipts = receiptsByTurn(turns, settledProposals);
   const operation = agent.activeOperation;
   const operationOwner = completedProposalFor(operation, settledProposals);
+  const failureOnReceipt = operation?.proposal !== undefined && failedProposals[operation.proposal.proposal_id] !== undefined;
+  const latestSettled = settledProposals[settledProposals.length - 1];
+  const canAskForFix = !turnActive && pendingProposals.length === 0 && currentTurn !== undefined
+    && receipts.get(currentTurn.id)?.includes(latestSettled);
+  const fixLanguage = /[\u3400-\u9fff]/.test(currentTurn?.user?.content ?? "") ? "zh" : "en";
   const renderReceipts = (turnId: string) => receipts.get(turnId)?.map(proposal => (
     <AgentProposalReceipt key={proposal.proposal_id} proposal={proposal}
-      operation={proposal === operationOwner ? operation : null} />
+      operation={proposal === operationOwner ? operation : null}
+      failure={failedProposals[proposal.proposal_id]}
+      onFix={canAskForFix && proposal === latestSettled ? () => { void agent.sendPrompt(FIX_FAILED_STEP[fixLanguage]); } : undefined} />
   ));
   const pinned = new Set((agent.chapters ?? []).map((chapter) => chapter.entry_id));
   useEffect(() => { setReviewProblem(null); }, [agent.sessionId, currentTurn?.id, terminalFailure]);
-  const follow = useCallback(() => {
-    const log = transcriptRef.current;
-    if (log && shouldFollowTranscriptRef.current) log.scrollTop = log.scrollHeight;
-  }, []);
-  useLayoutEffect(() => {
-    shouldFollowTranscriptRef.current = true;
-    const log = transcriptRef.current;
-    if (!log || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(follow);
-    observer.observe(log);
-    return () => observer.disconnect();
-  }, [agent.sessionId, follow]);
-  useLayoutEffect(follow, [agent.messages, operation, follow]);
+  const follow = useFollowEnd(transcriptRef, agent.sessionId);
   const reviewStoppedContent = (kind: "steps" | "reply") => {
     const target = kind === "steps" ? stoppedWorkRef.current : stoppedReplyRef.current;
     if (!target) {
@@ -515,6 +538,8 @@ export function AgentPanel({
         onUnpin={agent.unpinChapter}
       />
     );
+    const namedFigure = message.role === "user" && !message.attachments?.some((item) => item.kind === "image")
+      ? figureReference(message.content) : null;
     return (
       <div
         key={message.entry_id}
@@ -547,6 +572,7 @@ export function AgentPanel({
               </p>
             )}
             {renderMarkdown(message.content)}
+            {message.undone_operations && <UndoneOperations items={message.undone_operations} />}
             {message.verification && <ReplyVerification verification={message.verification} />}
             <AgentSavedReport message={message} projectRoot={projectRoot} />
           </div>
@@ -559,6 +585,9 @@ export function AgentPanel({
                 ))}
               </span>
             ) : null}
+            {namedFigure && (
+              <span className="wb-agent-attachments"><AgentFigurePreview figure={namedFigure} projectRoot={projectRoot} /></span>
+            )}
             {message.content}
           </span>
         )}
@@ -597,9 +626,6 @@ export function AgentPanel({
         role="log"
         aria-label={`Agent transcript for ${runId}`}
         className="wb-agent-terminal"
-        onScroll={(event) => {
-          shouldFollowTranscriptRef.current = transcriptIsAtBottom(event.currentTarget);
-        }}
       >
         {agent.chapters && agent.chapters.length > 0 && (
           <nav className="agt-chapters" aria-label="Chapters">
@@ -667,7 +693,7 @@ export function AgentPanel({
           );
         })}
         {renderReceipts("")}
-        {operation && !operationOwner && <AgentOperationResult key={operation.record_id} operation={operation} />}
+        {operation && !operationOwner && !failureOnReceipt && <AgentOperationResult key={operation.record_id} operation={operation} />}
         {terminalFailure && (
           <div data-testid="agent-turn-error" role="status" className="wb-agent-callout">
             <span>{terminalFailure}</span>

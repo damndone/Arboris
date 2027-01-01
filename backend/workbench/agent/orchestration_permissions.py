@@ -212,8 +212,16 @@ class OrchestrationPermissions:
         plan = self._current_plan(session_id)
         source_mismatch = False
         if plan is not None:
-            from .plans import proposal_scope
+            from .plans import PlanProposalRef, proposal_scope
 
+            if checked_plan is None and plan.status == "approved" and self.execution_mode == "auto":
+                ref = PlanProposalRef.of(proposal)
+                bound = next((step for step in plan.steps if step.proposal_ref == ref
+                              and step.status in {"pending", "awaiting"}), None)
+                if bound is not None:
+                    check = self._check_prepared_request(session_id, proposal, step=bound, completion=plan.completion)
+                    checked_plan = plan
+                    bound_preflight_ready = check["status"] == "ready"
             self.plan_scope, source_mismatch = proposal_scope(plan, proposal, project_root,
                 auto=self.execution_mode == "auto", ready=bound_preflight_ready and checked_plan == plan)
         elif self.plan_scope and "proposal_ref" in self.plan_scope:
@@ -272,6 +280,8 @@ class OrchestrationPermissions:
                         reason = budget.reason
             if source_mismatch and reason == "this step is not in the approved plan":
                 reason = "The approved plan's source is a different registered dataset."
+            elif reason == "this step is not in the approved plan" and (self.plan_scope or {}).get("mismatch_reason"):
+                reason = self.plan_scope["mismatch_reason"]
             elif (mode == permissions.Mode.AUTO and checked_plan is not None and checked_plan == plan
                     and plan.status == "approved" and not bound_preflight_ready
                     and reason == "this step is not in the approved plan"):

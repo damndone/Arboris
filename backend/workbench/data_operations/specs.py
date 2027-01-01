@@ -243,7 +243,7 @@ class DataTransformSpecV1:
     secondary_run_id: str | None = None
     secondary_node_id: str | None = None
     secondary_artifact_id: str | None = None
-    operation_version: str = "v1"
+    operation_version: str = "latest"
 
     def __post_init__(self) -> None:
         validate_operation_source(self)
@@ -254,6 +254,9 @@ class DataTransformSpecV1:
             raise DataColumnCastValidationError(
                 "operation must be one of: " + ", ".join(sorted(allowed_data_transform_operations()))
             )
+        if self.operation_version == "latest":
+            object.__setattr__(self, "operation_version", declaration.operation_version)
+        declaration.executor_for(self.operation_version)
         secondary = self.secondary_run_id, self.secondary_node_id, self.secondary_artifact_id
         if declaration.secondary_input and not all(isinstance(value, str) and value.strip() for value in secondary):
             raise ValueError(f"{self.operation} requires a secondary source artifact")

@@ -37,7 +37,8 @@ def _build_ols_option_vocabulary() -> dict[str, Any]:
                 "path": "covariance",
                 "type": "enum",
                 "allowed_values": list(OLS_COVARIANCE_VALUES),
-                "description": "OLS standard-error covariance estimator; hac is Newey-West (Bartlett kernel).",
+                "description": "OLS standard-error covariance estimator; hc3 is the default of a new analysis, robust is HC1, "
+                               "hac is Newey-West (Bartlett kernel).",
             },
             "time_order": {
                 "path": "time_order",

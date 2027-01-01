@@ -89,20 +89,21 @@ OPERATIONS: Mapping[str, OperationSpec] = {
 
 COMPLETED_RUN_ORACLES = {
     ("logit", "discrete_change"): "tests/test_v192_engine_discrete_change.py::test_registered_contrast_matches_base_r",
+    ("ordinal_logit", "lr"): "tests/test_v192_ordinal_fit.py::test_compare_at_the_same_point_as_the_external_solvers",
 }
 
 #: A case is "<family key>.<result key>"; `ols_robust` is the OLS fit with
-#: HC1 covariance and `ols_cluster` the CR1 fit, validated separately because
+#: HC1 covariance, `ols_hc3` with HC3 and `ols_cluster` the CR1 fit, validated separately because
 #: their covariances and degrees of freedom differ.
 VALIDATED: Mapping[tuple[str, str], tuple[str, ...]] = {
     ("ols", "wald"): (
         "ols.wald_joint", "ols.wald_shifted", "ols_robust.wald_joint", "ols_robust.wald_shifted",
-        "ols_cluster.wald_joint", "ols_cluster.wald_shifted",
+        "ols_cluster.wald_joint", "ols_cluster.wald_shifted", "ols_hc3.wald_joint", "ols_hc3.wald_shifted",
     ),
-    ("ols", "lincom"): ("ols.lincom", "ols_robust.lincom"),
-    ("ols", "nlcom"): ("ols.nlcom", "ols_robust.nlcom"),
+    ("ols", "lincom"): ("ols.lincom", "ols_robust.lincom", "ols_hc3.lincom"),
+    ("ols", "nlcom"): ("ols.nlcom", "ols_robust.nlcom", "ols_hc3.nlcom"),
     ("ols", "lr"): ("ols.lr_drop_x2_x3",),
-    ("ols", "margins"): ("ols.margins",),
+    ("ols", "margins"): ("ols.margins", "ols_hc3.margins"),
     ("logit", "wald"): ("logit.wald_joint", "logit.wald_shifted"),
     ("logit", "lincom"): ("logit.lincom",),
     ("logit", "nlcom"): ("logit.nlcom",),
@@ -193,6 +194,14 @@ def require_supported_kernels(operation: str, kernels: Sequence[Mapping[str, Any
             _require_interface(kernel, interface, operation)
     for kernel in kernels:
         require_validated(str(kernel.get("model_type")), operation)
+    if "loglik" in spec_def.requires:
+        from ..contracts.model.result_envelope_registry import declaration_for
+
+        for kernel in kernels:
+            owner = declaration_for(kernel.get("model_type"))
+            if owner and owner.kernel_likelihood_since and not kernel.get("likelihood_definition"):
+                raise PostestimationRefusal("LIKELIHOOD_UNVERIFIED",
+                                            "The saved likelihood predates verification. Refit both models as new analyses.")
     return spec_def
 
 

@@ -83,6 +83,15 @@ def categorical_level(term: str) -> tuple[str, str] | None:
     return None if column is None else (column, match.group("level"))
 
 
+def treatment_level(term: str) -> tuple[str, str] | None:
+    """Include a text column expanded implicitly by the formula builder."""
+    implicit = re.fullmatch(rf"{QUOTED_COLUMN}\[T\.(?P<level>.+)\]", term)
+    if implicit:
+        column = _decoded(implicit["literal"])
+        return (column, implicit["level"]) if column is not None else None
+    return categorical_level(term)
+
+
 def interaction_factors(term: str) -> tuple[str, ...]:
     """Split only formula-level colons, preserving quoted columns and levels.
 

@@ -166,7 +166,8 @@ def check_step(root: Path, repository, session_id: str, step: PlanStep, *, regis
                                  "Ask the Agent to revise this plan with the actual workflow step operation IDs "
                                  "for operation.multi_step.", operation_id="operation.multi_step"))
         else:
-            checks.append(_check("L0", "deferred", "REQUEST_UNBOUND", "No exact operation proposal is bound to this step."))
+            checks.append(_check("L0", "deferred", "REQUEST_UNBOUND", f"Step {step.step_id} names operations only. Prepare the complete request with "
+                                 "prepare_only=true and the same step_id, then check its exact parameters."))
         checks.extend(_project_deny_checks(registry, rules, step))
     else:
         try:

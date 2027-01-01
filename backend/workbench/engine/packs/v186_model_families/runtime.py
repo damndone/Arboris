@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import copy
 import math
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
-from scipy import stats
+from scipy import linalg, stats
 
 from .... import native_io
 from ....artifacts import register_artifact, write_json
@@ -25,13 +26,23 @@ from ....contracts.model.quantile_regression import QuantileRegressionRequest
 from ....contracts.model.survival import SurvivalCoxRequest
 from ....contracts.common.envelope import ContractError as TypedContractError
 from ....contracts.model.inference_kernel import kernel_from_fitted
+from ....contracts.model.result_versions import fit_policy
+from ....contracts.model.term_names import require_unique_terms
+from ....checks.fit_checks import nominal_rows, ordered_rows, refuse_separated, require_risk_overlap, undefined_columns
+from ....column_types import LOSSY, version_in_force
 from ....data_v2 import complete_case_mask, group_slices
-from ....model_options import ModelOptionsContract
+from ....econometrics.normalize import inference_df, retain_tail
+from ....econometrics.fit_support import (
+    checked_likelihood, column_scales, far_from_one, fit_at_optimum, in_original_units, linear_covariance,
+    interval_collapsed, linear_origins, linear_parameters, note_rescaled, numeric_predictors, relative_frame,
+)
+from ....model_options import ModelOptionsContract, OptionHint
 from ...inference_kernels import record_inference_kernel
 from ...registry import ModelHandler, ModelOptionsValidationError
 
 
 MODEL_OPTIONS_VERSION = "v1.8.6"
+QUANTILE_ITERATIONS = 1000
 
 
 def _options_contract(name: str) -> ModelOptionsContract:
@@ -58,12 +69,20 @@ def _validate_mapping(options: Mapping[str, Any], *, allowed: set[str], required
         )
 
 
+class _ChoiceHint(OptionHint):
+    OPTIMIZER = "Choose bfgs or lbfgs for optimizer."
+    LINK = "Choose logit or probit for link."
+    ORDER = "Set outcome_order to a list of at least three unique non-empty labels."
+    ITERATIONS = "Set maxiter to an integer between 50 and 5000."
+    BASE = "Set base_category to a string label."
+
+
 def validate_ordinal_options(options: Mapping[str, Any]) -> None:
     _validate_mapping(options, allowed={"optimizer", "maxiter", "link", "outcome_order"})
-    if "optimizer" in options and options["optimizer"] not in {"bfgs", "lbfgs"}:
-        raise ModelOptionsValidationError("ORDINAL_OPTIMIZER_INVALID", "ordinal optimizer must be bfgs or lbfgs")
-    if "link" in options and options["link"] not in {"logit", "probit"}:
-        raise ModelOptionsValidationError("ORDINAL_LINK_INVALID", "ordinal link must be logit or probit")
+    if "optimizer" in options and options["optimizer"] not in ("bfgs", "lbfgs"):
+        raise ModelOptionsValidationError("ORDINAL_OPTIMIZER_INVALID", _ChoiceHint.OPTIMIZER)
+    if "link" in options and options["link"] not in ("logit", "probit"):
+        raise ModelOptionsValidationError("ORDINAL_LINK_INVALID", _ChoiceHint.LINK)
     if "outcome_order" in options:
         order = options["outcome_order"]
         if (
@@ -72,12 +91,9 @@ def validate_ordinal_options(options: Mapping[str, Any]) -> None:
             or any(not isinstance(level, str) or not level for level in order)
             or len(set(order)) != len(order)
         ):
-            raise ModelOptionsValidationError(
-                "ORDINAL_OUTCOME_ORDER_INVALID",
-                "ordinal outcome_order must be a list of at least three unique non-empty labels",
-            )
+            raise ModelOptionsValidationError("ORDINAL_OUTCOME_ORDER_INVALID", _ChoiceHint.ORDER)
     if "maxiter" in options and (not isinstance(options["maxiter"], int) or not 50 <= options["maxiter"] <= 5000):
-        raise ModelOptionsValidationError("ORDINAL_MAXITER_INVALID", "ordinal maxiter must be an integer between 50 and 5000")
+        raise ModelOptionsValidationError("ORDINAL_MAXITER_INVALID", _ChoiceHint.ITERATIONS)
     try:
         OrderedLogitRequest.from_mapping(options)
     except TypedContractError as exc:
@@ -87,9 +103,9 @@ def validate_ordinal_options(options: Mapping[str, Any]) -> None:
 def validate_multinomial_options(options: Mapping[str, Any]) -> None:
     _validate_mapping(options, allowed={"maxiter", "base_category"})
     if "maxiter" in options and (not isinstance(options["maxiter"], int) or not 50 <= options["maxiter"] <= 5000):
-        raise ModelOptionsValidationError("MULTINOMIAL_MAXITER_INVALID", "multinomial maxiter must be an integer between 50 and 5000")
+        raise ModelOptionsValidationError("MULTINOMIAL_MAXITER_INVALID", _ChoiceHint.ITERATIONS)
     if "base_category" in options and not isinstance(options["base_category"], str):
-        raise ModelOptionsValidationError("MULTINOMIAL_BASE_CATEGORY_INVALID", "base_category must be a string label")
+        raise ModelOptionsValidationError("MULTINOMIAL_BASE_CATEGORY_INVALID", _ChoiceHint.BASE)
     try:
         MultinomialLogitRequest.from_mapping(options)
     except TypedContractError as exc:
@@ -145,9 +161,14 @@ def _frame(
     keep = complete_case_mask(selected)
     selected = selected.iloc[keep]
     if len(selected) < max(20, len(x) + 5):
+        if fit_policy() >= 7:
+            raise ValueError(f"MODEL_INPUT_TOO_SMALL_FOR_MODEL_FAMILY: {len(selected)} complete rows for "
+                             f"{', '.join(selected.columns)}. Check for missing values or supply at least "
+                             f"{max(20, len(x) + 5)} complete observations.")
         raise ValueError("MODEL_INPUT_TOO_SMALL_FOR_MODEL_FAMILY")
+    require_unique_terms(x)
     target = selected[y]
-    exog = selected[x].apply(pd.to_numeric, errors="raise")
+    exog = numeric_predictors(selected, x)
     return selected, target, exog, keep
 
 
@@ -206,13 +227,17 @@ def _exp_or_none(value: Any) -> float | None:
     if value is None:
         return None
     try:
-        result = float(np.exp(float(value)))
+        with np.errstate(over="ignore", under="ignore"):
+            result = float(np.exp(float(value)))
+        if fit_policy() >= 7 and result == 0:
+            return None
     except (TypeError, ValueError, OverflowError):
         return None
     return _json_safe(result)
 
 
-def _fit_stats(result: Any, names: list[str]) -> dict[str, dict[str, float | None]]:
+def _fit_stats(result: Any, names: list[str]) -> dict[str, dict[str, Any]]:
+    require_unique_terms(names)
     params = np.asarray(result.params, dtype=float).reshape(-1)
     bse = np.asarray(getattr(result, "bse", np.full_like(params, np.nan)), dtype=float).reshape(-1)
     pvalues = np.asarray(getattr(result, "pvalues", np.full_like(params, np.nan)), dtype=float).reshape(-1)
@@ -220,7 +245,7 @@ def _fit_stats(result: Any, names: list[str]) -> dict[str, dict[str, float | Non
         intervals = np.asarray(result.conf_int(), dtype=float)
     except Exception:
         intervals = np.full((len(params), 2), np.nan)
-    return {
+    rows = {
         name: {
             "estimate": _json_safe(params[index]),
             "std_error": _json_safe(bse[index]) if index < len(bse) else None,
@@ -230,6 +255,9 @@ def _fit_stats(result: Any, names: list[str]) -> dict[str, dict[str, float | Non
         }
         for index, name in enumerate(names)
     }
+    for row in rows.values():
+        retain_tail(row, df=inference_df(result))
+    return rows
 
 
 def _persist_packet(
@@ -245,7 +273,9 @@ def _persist_packet(
 def _marginal_probability_effects(model: Any, params: Any, exog: pd.DataFrame, names: list[str], categories: list[str]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for name in names:
-        step = max(float(exog[name].std()) * 0.01, 1e-4)
+        scale = column_scales(exog[[name]])
+        smallest = 1e-4 * float(scale[0]) if version_in_force() != LOSSY and scale[0] < 1 and far_from_one(scale) else 1e-4
+        step = max(float(exog[name].std()) * 0.01, smallest)
         plus = exog.copy()
         minus = exog.copy()
         plus[name] += step
@@ -271,7 +301,12 @@ def _ordered_categories(target: pd.Series, raw: pd.Series, options: Mapping[str,
         return [str(level) for level in target.cat.categories if str(level) in observed]
     numeric = pd.to_numeric(target, errors="coerce")
     if numeric.notna().all():
-        return [str(value) for value in sorted(numeric.unique().tolist())]
+        ordered = [str(value) for value in sorted(numeric.unique().tolist())]
+        if fit_policy() >= 3 and (missing := observed.difference(ordered)):
+            examples = ", ".join(repr(level) for level in sorted(missing)[:5])
+            raise ValueError(f"Numeric ordering of {target.name!r} would lose original levels such as {examples}. "
+                             "Set outcome_order with the exact labels or recode the levels before fitting.")
+        return ordered
     return sorted(observed)
 
 
@@ -294,9 +329,184 @@ def _ordinal_probability_rows(probabilities, categories):
     return rows
 
 
-def fit_ordinal(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
+_LOG_DENSITY_SLOPES = {"norm": np.negative, "logistic": lambda z: -np.tanh(z / 2)}
+
+
+def _ordered_score(model, point, *, curvature=True):
+    """Log likelihood, score and observed information for ordered slopes and cuts."""
+    x, codes, p = model.exog, model.endog, model.k_vars
+    cuts = np.r_[-np.inf, point[p:], np.inf]
+    eta = x @ point[:p]
+    low, high = cuts[codes] - eta, cuts[codes + 1] - eta
+    left_tail = low < 0
+    dist = model.distr
+    upper = dist.logcdf(np.where(left_tail, high, -low))
+    lower = dist.logcdf(np.where(left_tail, low, -high))
+    logp = upper + np.log(-np.expm1(lower - upper))
+    left, right = -np.exp(dist.logpdf(low) - logp), np.exp(dist.logpdf(high) - logp)
+
+    def by_cut(below, above):
+        return np.bincount(codes, below)[1:] + np.bincount(codes, above)[:-1]
+
+    score = np.r_[-(x.T @ (left + right)), by_cut(left, right)]
+    if not curvature:
+        return logp.sum(), score
+
+    log_slope = _LOG_DENSITY_SLOPES[dist.name]
+
+    def diagonal(z, contribution):
+        finite = np.where(np.isfinite(z), z, 0.0)
+        return contribution * (contribution - log_slope(finite))
+
+    ll, rr, lr = diagonal(low, left), diagonal(high, right), left * right
+    lo, hi = ll + lr, rr + lr
+    information = np.empty((len(point), len(point)))
+    information[:p, :p] = (x.T * (lo + hi)) @ x
+    for index, column in enumerate(x.T):
+        information[index, p:] = -by_cut(lo * column, hi * column)
+    information[p:, :p] = information[:p, p:].T
+    off = np.bincount(codes, lr)[1:-1]
+    information[p:, p:] = np.diag(by_cut(ll, rr)) + np.diag(off, -1) + np.diag(off, 1)
+    return logp.sum(), score, information
+
+
+def _ordered_newton(model, point, remaining):
+    """Start at the requested optimizer's answer. Only take steps that keep every cut in order."""
+    for iteration in range(remaining + 1):
+        likelihood, score, information = _ordered_score(model, point)
+        factor = linalg.cho_factor(information)
+        covariance = linalg.cho_solve(factor, np.eye(len(point)))
+        if np.max(np.abs(score) * np.sqrt(covariance.diagonal())) <= 1e-12:
+            return point, covariance
+        if iteration == remaining:
+            break
+        step = linalg.cho_solve(factor, score)
+        while True:
+            trial = point + step
+            if np.array_equal(point, trial):
+                return point, covariance
+            if (np.diff(trial[model.k_vars:]) > 0).all():
+                next_ll, next_score = _ordered_score(model, trial, curvature=False)
+                rounded = abs(next_ll - likelihood) <= 4 * np.spacing(abs(likelihood))
+                if next_ll > likelihood or (rounded and np.linalg.norm(next_score) < np.linalg.norm(score)):
+                    point = trial
+                    break
+            step *= 0.5
+    raise ValueError("Iteration limit reached before the likelihood was stationary")
+
+
+def _restore_ordered(fitted, original, point, covariance, center, scales):
+    """Certify the estimates after rounding and expressing them in the user's units."""
+    p = original.k_vars
+    gaps = np.diff(point[p:])
+    held = np.r_[point[:p] / scales, point[p] + (center / scales) @ point[:p], np.log(gaps)]
+    cuts = original.transform_threshold_params(held)[1:-1]
+    transform = np.eye(len(point))
+    transform[:p, :p] /= scales
+    transform[p:, :p] = center / scales
+    cut_covariance = transform @ covariance @ transform.T
+    ll, score = _ordered_score(original, np.r_[held[:p], cuts], curvature=False)
+    errors = np.sqrt(cut_covariance.diagonal())
+    if not (np.isfinite(ll) and np.isfinite(cut_covariance).all() and (errors > 0).all()
+            and np.max(np.abs(score) * errors) < 1e-8):
+        raise ValueError("Precision was lost in the original units")
+    transform[p + 1:] = np.diff(transform[p:], axis=0) / gaps[:, None]
+    result = fitted._results
+    result.params = held
+    result.normalized_cov_params = transform @ covariance @ transform.T
+    result.cov_params_default = result.normalized_cov_params
+    result.cut_covariance = cut_covariance
+    result.model = original
+    result._cache = {"llf": ll}
+    return fitted
+
+
+def _refined_ordered(model, settings):
+    """Refine the statsmodels fit with the same optimizer budget and native array operations."""
     from statsmodels.miscmodels.ordinal_model import OrderedModel
 
+    x = model.exog
+    names = model.exog_names[:model.k_vars]
+    center = np.where((x.min(axis=0) > 0) | (x.max(axis=0) < 0), x[0], 0.0)
+    shifted = x - center if center.any() else x
+    scales = column_scales(shifted)
+    if far_from_one(scales):
+        note_rescaled(names, scales)
+        shifted = shifted / scales
+    else:
+        scales.fill(1)
+    prepared = model if shifted is x else OrderedModel(model.endog, shifted, distr=model.distr, hasconst=False)
+    remaining = settings["maxiter"]
+
+    def count_iteration(_):
+        nonlocal remaining
+        remaining -= 1
+
+    try:
+        fitted = prepared.fit(**settings, callback=count_iteration, skip_hessian=True)
+        initial = np.r_[np.asarray(fitted.params)[:model.k_vars],
+                        prepared.transform_threshold_params(fitted.params)[1:-1]]
+        with np.errstate(over="raise", divide="raise", invalid="raise"):
+            point, covariance = _ordered_newton(prepared, initial, remaining)
+            return _restore_ordered(fitted, model, point, covariance, center, scales)
+    except (ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
+        raise ValueError(f"Could not verify the ordered likelihood optimum for {', '.join(names)}. "
+                         f"{exc}. Center or rescale the named columns and check for sparse levels.") from exc
+
+
+def _fit_ordered(codes: np.ndarray, exog: pd.DataFrame, link: str, options: Mapping[str, Any]) -> tuple[Any, Any]:
+    """Fit on rescaled columns when one is over 256 times larger or smaller than one: the optimizer stops on an
+    absolute gradient, and the derivatives behind the standard errors step each slope by at least 1e-5."""
+    from statsmodels.miscmodels.ordinal_model import OrderedModel
+
+    settings = {"method": str(options.get("optimizer", "bfgs")), "maxiter": int(options.get("maxiter", 500)), "disp": False}
+    if fit_policy() >= 3 and version_in_force() != LOSSY:
+        model = OrderedModel(codes, exog, distr=link, hasconst=False)
+        return model, _refined_ordered(model, settings)
+    scales = column_scales(exog)
+    if version_in_force() == LOSSY or not far_from_one(scales):
+        model = OrderedModel(codes, exog, distr=link)
+        return model, model.fit(**settings)
+    fitted = OrderedModel(codes, exog / scales, distr=link).fit(**settings)
+    model = OrderedModel(codes, exog, distr=link, hasconst=False)
+    return model, in_original_units(fitted, model, np.r_[scales, np.ones(len(fitted.params) - len(scales))])
+
+
+def _at_cut_points(fitted: Any, slopes: int) -> Any:
+    """The same fit with its thresholds stated as cut points, by the delta method.
+
+    The optimizer keeps the thresholds in order by holding each one after the first as the log of its distance from
+    the one before. Those are not cut points, and neither are their standard errors, intervals or tests.
+    """
+    results = copy(getattr(fitted, "_results", fitted))
+    cache = {"llf": fitted.llf} if fit_policy() >= 2 else {}
+    held = np.asarray(results.params, dtype=float)
+    distances = np.r_[1.0, np.exp(held[slopes + 1:])]
+    results.params = np.r_[held[:slopes], np.cumsum(np.r_[held[slopes], distances[1:]])]
+    results.cov_params_default = getattr(results, "cut_covariance", None)
+    if results.cov_params_default is None:
+        change = np.eye(len(held))
+        change[slopes:, slopes:] = np.tril(np.ones((len(distances), len(distances)))) * distances
+        results.cov_params_default = change @ np.asarray(fitted.cov_params()) @ change.T
+    results.normalized_cov_params = results.cov_params_default
+    results._cache = cache
+    return results
+
+
+def _check_slopes(exog: pd.DataFrame, absorbed: str, label: str = "") -> None:
+    design = exog.to_numpy(dtype=float)
+    invalid = ~np.isfinite(design).all(axis=0)
+    if invalid.any():
+        raise ValueError(f"Nonfinite {label}predictors in {', '.join(exog.columns[invalid])}. "
+                         "Correct those observations before fitting.")
+    undefined = undefined_columns(design, has_cut_points=True)
+    if undefined:
+        raise ValueError(f"Collinear {label}predictors: {', '.join(exog.columns[undefined])}. "
+                         f"The slopes are not unique because {absorbed}. "
+                         "Remove redundant columns or use independent predictors.")
+
+
+def fit_ordinal(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     frame, target, exog, _ = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
     options = dict(ctx.artifacts.get("_model_options") or {})
     labels = target.astype(str)
@@ -306,23 +516,28 @@ def fit_ordinal(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     codes = pd.Categorical(labels, categories=categories, ordered=True).codes
     del labels
     link = str(options.get("link", "logit"))
-    model = OrderedModel(codes, exog, distr=link)
-    fitted = model.fit(method=str(options.get("optimizer", "bfgs")), maxiter=int(options.get("maxiter", 500)), disp=False)
-    names = [str(name) for name in fitted.params.index]
-    # statsmodels names the cutpoints from the internal 0-based codes, which
-    # would report a boundary against an outcome level the user never declared.
-    # Relabel them with the declared levels while preserving their order.
     threshold_labels = [
         f"{categories[position]}/{categories[position + 1]}"
         for position in range(len(categories) - 1)
     ]
-    threshold_positions = [
+    if fit_policy() >= 2:
+        require_unique_terms([*exog.columns, *threshold_labels])
+        _check_slopes(exog, "the cut points absorb any constant", "ordered ")
+    refuse_separated("The ordered model", ordered_rows, exog, list(exog.columns), codes, len(categories))
+    model, fitted = _fit_ordered(codes, exog, link, options)
+    names = [str(name) for name in fitted.params.index]
+    # statsmodels names the cutpoints from the internal 0-based codes, which
+    # would report a boundary against an outcome level the user never declared.
+    # Relabel them with the declared levels while preserving their order.
+    threshold_positions = range(len(exog.columns), len(names)) if fit_policy() >= 2 else [
         position for position, name in enumerate(names) if name not in exog.columns
     ]
     if len(threshold_positions) == len(threshold_labels):
         for label, position in zip(threshold_labels, threshold_positions, strict=True):
             names[position] = label
-    coefficient_map = _fit_stats(fitted, names)
+    versions = ctx.artifacts.get("_result_versions")
+    reported = _at_cut_points(fitted, len(exog.columns)) if versions is None or versions.method_version == 2 else fitted
+    coefficient_map = _fit_stats(reported, names)
     slope_names = [name for name in names if name in exog.columns]
     odds_ratios = (
         {
@@ -363,8 +578,12 @@ def fit_ordinal(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "diagnostic_artifacts": ["diagnostics_ordinal_logit_1"],
         "validation": _validation_metadata("ordinal_logit"),
     }
+    if fit_policy() >= 2:
+        primary.update(fit_policy_version=fit_policy(), llf=float(fitted.llf), llnull=float(fitted.llnull),
+                       llr=float(fitted.llr), llr_pvalue=float(fitted.llr_pvalue), df_model=len(exog.columns),
+                       aic=float(fitted.aic), bic=float(fitted.bic), pseudo_r2=float(fitted.prsquared))
     OrdinalResultContract.from_dict(primary)
-    _record_kernel(ctx, fitted, model_id="ordinal_logit_1", model_type="ordinal_logit", nobs=int(len(frame)), names=names)
+    _record_kernel(ctx, reported, model_id="ordinal_logit_1", model_type="ordinal_logit", nobs=int(len(frame)), names=names)
     return "ordinal_logit_1", primary, None
 
 
@@ -377,12 +596,15 @@ def _parallel_lines(
 ) -> dict[str, Any]:
     slopes: list[dict[str, Any]] = []
     model_class = sm.Logit if link == "logit" else sm.Probit
+    design = sm.add_constant(exog, has_constant="add")
+    require_unique_terms(design.columns)
     for threshold in range(1, len(categories)):
         binary = (codes >= threshold).astype(int)
         if len(np.unique(binary)) < 2:
             continue
         try:
-            result = model_class(binary, sm.add_constant(exog, has_constant="add")).fit(disp=False)
+            result = fit_at_optimum(
+                model_class(binary, design), lambda model: model.fit(disp=False))
             slopes.append({"threshold": threshold, "coefficients": {str(name): _json_safe(value) for name, value in zip(result.params.index, result.params)}})
         except Exception:
             continue
@@ -391,6 +613,35 @@ def _parallel_lines(
     names = list(exog.columns)
     ranges = {name: _json_safe(max(float(row["coefficients"].get(name, np.nan)) for row in slopes) - min(float(row["coefficients"].get(name, np.nan)) for row in slopes)) for name in names}
     return {"status": "computed", "method": f"cumulative_{link}_slope_range", "slope_ranges": ranges, "comparisons": slopes}
+
+
+def _additive_design(exog, absorbed="the intercept absorbs any constant"):
+    if fit_policy() < 7:
+        return exog, {}
+    origins = linear_origins(exog, exog.columns, condition=True)
+    design = relative_frame(exog, origins).astype(float)
+    _check_slopes(design, absorbed)
+    return design, origins
+
+
+def _record_origins(result, origins):
+    if fit_policy() >= 7:
+        result.update(fit_policy_version=fit_policy(), linear_origins={k: str(v) for k, v in origins.items()})
+
+
+def _nominal_inference(fitted, origins):
+    if not origins:
+        return fitted
+    core = fitted._results
+    public = copy(core)
+    offsets = [origins.get(term, 0) for term in core.model.exog_names]
+    parameters = [linear_parameters(column, offsets, 0) for column in core.params.T]
+    public.params = np.column_stack([row[0] for row in parameters])
+    transform = np.kron(np.eye(len(parameters)), parameters[0][1])
+    public.normalized_cov_params = linear_covariance(transform, core.normalized_cov_params, origins)
+    public.cov_params_default = linear_covariance(transform, core.cov_params(), origins)
+    public._cache = {"llf": fitted.llf}
+    return type(fitted)(public)
 
 
 def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
@@ -416,8 +667,15 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     model_categories = [base_category] + [category for category in outcome_levels if category != base_category]
     category_codes = pd.Categorical(labels, categories=model_categories, ordered=False).codes
     del labels
+    exog_raw, origins = _additive_design(exog_raw)
     exog = sm.add_constant(exog_raw, has_constant="add")
-    fitted = MNLogit(category_codes, exog).fit(disp=False, maxiter=int(options.get("maxiter", 500)))
+    require_unique_terms(exog.columns)
+    require_unique_terms(f"{category}:{name}" for category in model_categories[1:] for name in exog.columns)
+    refuse_separated("The multinomial model", nominal_rows, exog, list(exog.columns), category_codes, len(model_categories))
+    stable = checked_likelihood(
+        MNLogit(category_codes, exog), lambda model: model.fit(disp=False, maxiter=int(options.get("maxiter", 500))),
+        list(exog_raw.columns))
+    fitted = _nominal_inference(stable, origins)
     params = np.asarray(fitted.params, dtype=float)
     standard_errors = np.asarray(fitted.bse, dtype=float)
     p_values = np.asarray(fitted.pvalues, dtype=float)
@@ -448,13 +706,19 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
                 "ci_lower": _json_safe(ci_lower),
                 "ci_upper": _json_safe(ci_upper),
             }
+            if origins and term_index == 0:
+                coefficients[key]["centered_intercept"] = float(stable._results.params[0, category_index])
+            retain_tail(coefficients[key])
             rrr[key] = {
                 "relative_risk_ratio": _exp_or_none(estimate),
                 "ci_lower": _exp_or_none(ci_lower),
                 "ci_upper": _exp_or_none(ci_upper),
             }
-    probabilities = _probability_columns(np.asarray(fitted.predict(exog), dtype=float), model_categories)
-    margeff = fitted.get_margeff(at="overall").summary_frame()
+            if fit_policy() >= 7 and None in rrr[key].values():
+                rrr[key]["unavailable_reason"] = (
+                    f"Exponentiating {key} exceeds numeric precision. Read the log coefficient or rebase the predictors.")
+    probabilities = _probability_columns(np.asarray(stable.predict(exog), dtype=float), model_categories)
+    margeff = stable.get_margeff(at="overall").summary_frame()
     marginal_effects = _json_safe(margeff.reset_index().to_dict(orient="records"))
     primary = {
         "contract": "workbench.multinomial_logit.result.v1",
@@ -472,6 +736,7 @@ def fit_multinomial(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "diagnostic_artifacts": ["diagnostics_multinomial_logit_1"],
         "validation": _validation_metadata("multinomial_logit"),
     }
+    _record_origins(primary, origins)
     MultinomialResultContract.from_dict(primary)
     _persist_packet(
         env,
@@ -501,7 +766,7 @@ def _at_risk_counts(points: np.ndarray, duration: np.ndarray, entry: np.ndarray 
     ended_before = np.searchsorted(np.sort(duration), points, side="left")
     if entry is None:
         return len(duration) - ended_before
-    return np.searchsorted(np.sort(entry), points, side="right") - ended_before
+    return np.searchsorted(np.sort(entry), points, side="left" if fit_policy() >= 6 else "right") - ended_before
 
 
 def _survival_curve(
@@ -537,6 +802,15 @@ def _survival_curve(
     return curves
 
 
+def _survival_clock(frame: pd.DataFrame, name: str) -> np.ndarray:
+    from ....data_v2 import holds_wide_integer
+
+    values = pd.to_numeric(frame[name], errors="raise")
+    if fit_policy() >= 6 and holds_wide_integer(values):
+        raise ValueError(f"SURVIVAL_TIME_PRECISION: Rebase {name} and the other time columns to a common origin before fitting.")
+    return values.to_numpy(dtype=float)
+
+
 def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     from statsmodels.duration.survfunc import survdiff
     from ....native_cox import FastPHReg
@@ -550,12 +824,13 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     if options.get("entry_column"):
         extra_columns.append(str(options["entry_column"]))
     frame, _target, exog, keep = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"], extra_columns)
-    duration = pd.to_numeric(frame[ctx.artifacts["_normalized_y"]], errors="raise").to_numpy(dtype=float)
+    duration_name = ctx.artifacts["_normalized_y"]
+    duration = _survival_clock(frame, duration_name)
     raw_status = pd.to_numeric(frame[event_column], errors="raise").to_numpy(dtype=float)
     if not np.isfinite(duration).all() or (duration <= 0).any():
-        raise ValueError("SURVIVAL_DURATION_MUST_BE_FINITE_AND_POSITIVE")
+        raise ValueError(f"SURVIVAL_DURATION_MUST_BE_FINITE_AND_POSITIVE: Check {duration_name} for invalid times.")
     if not np.isfinite(raw_status).all() or not np.isin(raw_status, [0, 1]).all() or not raw_status.any():
-        raise ValueError("SURVIVAL_EVENT_COLUMN_MUST_BE_BINARY_WITH_AN_EVENT")
+        raise ValueError(f"SURVIVAL_EVENT_COLUMN_MUST_BE_BINARY_WITH_AN_EVENT: Code {event_column} as 0 or 1 with at least one event.")
     status = raw_status.astype(int)
     group = None
     group_column = options.get("group_column")
@@ -565,18 +840,35 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         group = frame[str(group_column)].to_numpy()
     entry = None
     if options.get("entry_column"):
-        entry = pd.to_numeric(frame[str(options["entry_column"])], errors="raise").to_numpy(dtype=float)
+        entry = _survival_clock(frame, str(options["entry_column"]))
         if (
             not np.isfinite(entry).all()
             or (entry < 0).any()
             or (entry >= duration).any()
         ):
-            raise ValueError("SURVIVAL_ENTRY_MUST_BE_FINITE_NONNEGATIVE_AND_BEFORE_DURATION")
-    fitted = FastPHReg(duration, exog, status=status, entry=entry, ties=str(options.get("ties", "breslow"))).fit()
+            raise ValueError(
+                f"SURVIVAL_ENTRY_MUST_BE_FINITE_NONNEGATIVE_AND_BEFORE_DURATION: "
+                f"Use finite {options['entry_column']} values at or above zero and strictly before {duration_name}.")
+    fit_entry = entry
+    if entry is not None and fit_policy() >= 6:
+        exits = np.unique(duration)
+        fit_entry = exits[np.searchsorted(exits, entry, side="right")]
+    ties = str(options.get("ties", "breslow"))
+
+    def cox(design: Any) -> Any:
+        return FastPHReg(duration, design, status=status, entry=fit_entry, ties=ties)
+
+    exog, origins = _additive_design(exog, "the baseline hazard absorbs any constant")
     names = [str(name) for name in exog.columns]
+    if fit_policy() >= 7:
+        require_risk_overlap(exog, names, duration, status, entry)
+    fitted = checked_likelihood(cox(exog), lambda model: model.fit(), names, lambda _, design: cox(design))
     coefficient_map = _fit_stats(fitted, names)
     for name, values in coefficient_map.items():
-        values["hazard_ratio"] = _json_safe(np.exp(float(values["estimate"]))) if values["estimate"] is not None else None
+        values["hazard_ratio"] = _exp_or_none(values["estimate"])
+        if fit_policy() >= 7 and values["hazard_ratio"] is None:
+            values["hazard_ratio_unavailable_reason"] = (
+                f"Exponentiating {name} exceeds numeric precision. Read the log coefficient or rescale {name}.")
     event_mask = status == 1
     event_axis = duration[event_mask]
     event_times, event_counts = np.unique(event_axis, return_counts=True)
@@ -591,9 +883,26 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     if group is not None:
         group_levels = np.unique(group)
         if len(group_levels) == 2:
-            chisq, pvalue = survdiff(duration, status, group, entry=entry)
-            log_rank = {"status": "computed", "statistic": _json_safe(chisq), "p_value": _json_safe(pvalue), "groups": [str(value) for value in group_levels]}
-    residuals = np.asarray(getattr(fitted, "schoenfeld_residuals", np.empty((0, len(names)))), dtype=float)
+            try:
+                chisq, pvalue = survdiff(duration, status, group, entry=entry)
+            except np.linalg.LinAlgError:
+                if fit_policy() < 6:
+                    raise
+                log_rank = {"status": "unavailable", "reason": f"Check {group_column} for overlap at event times."}
+            else:
+                if fit_policy() >= 7:
+                    pvalue = stats.chi2.sf(chisq, len(group_levels)-1)
+                log_rank = {"status": "computed", "statistic": _json_safe(chisq), "p_value": _json_safe(pvalue), "groups": [str(value) for value in group_levels]}
+                if fit_policy() >= 7:
+                    retain_tail(log_rank, statistic=math.sqrt(chisq))
+        elif fit_policy() >= 6:
+            log_rank = {"status": "unavailable", "reason": f"Choose two groups in {group_column} or run a separate log-rank test."}
+    if fit_policy() >= 6 and ties == "efron" and np.any(event_counts > 1):
+        from ..survival_analysis.ph_diagnostics import efron_residuals
+
+        residuals = efron_residuals(fitted, duration, entry, event_mask, event_times, event_counts)
+    else:
+        residuals = np.asarray(getattr(fitted, "schoenfeld_residuals", np.empty((0, len(names)))), dtype=float)
     schoenfeld: list[dict[str, Any]] = []
     for index, name in enumerate(names):
         if residuals.ndim == 2 and residuals.shape[1] > index:
@@ -642,6 +951,9 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "hazard_ratios": {name: values.get("hazard_ratio") for name, values in coefficient_map.items()},
         "survival_evidence_artifact": "survival_evidence",
     }
+    if fit_policy() >= 6:
+        primary.update(fit_policy_version=fit_policy(), ties=ties)
+    _record_origins(primary, origins)
     from ..survival_analysis.ph_diagnostics import ph_score_test
     from ...completion_evidence import publish_completion_evidence
     from ....services.completion_products import array_fingerprint
@@ -659,21 +971,64 @@ def fit_survival(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     return "survival_cox_1", primary, None
 
 
-def fit_quantile(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
+def _fit_one_quantile(target: np.ndarray, exog: pd.DataFrame, quantile: float) -> Any:
+    """One quantile fit, redone on rescaled columns when a column's size kept it from the optimum.
+
+    At the optimum the rows off the fitted plane pull each column by no more than the rows on it can
+    hold: their number times the larger tail share times the column's largest value, whatever the units.
+    """
     from statsmodels.regression.quantile_regression import QuantReg
 
+    model = QuantReg(target, exog)
+    fitted = model.fit(q=quantile, max_iter=QUANTILE_ITERATIONS)
+    if version_in_force() == LOSSY:
+        return fitted
+    scales = column_scales(exog)
+    residual = np.asarray(fitted.resid)
+    on_plane = np.abs(residual) <= 1e-5 * np.abs(target).max()
+    design = exog.to_numpy(dtype=float) / np.abs(exog.to_numpy(dtype=float)).max(axis=0, initial=np.finfo(float).tiny)
+    pull = np.abs(design.T @ np.where(on_plane, 0.0, quantile - (residual < 0)))
+    optimal = np.all(pull <= max(quantile, 1 - quantile) * np.count_nonzero(on_plane) + 1e-6)
+    unfinished = fitted.iterations >= QUANTILE_ITERATIONS and far_from_one(scales)
+    if (scales == 1).all() or optimal and not unfinished:
+        return fitted
+    return in_original_units(QuantReg(target, exog / scales).fit(q=quantile, max_iter=QUANTILE_ITERATIONS), model, scales)
+
+
+def fit_quantile(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     frame, target, exog_raw, _ = _frame(ctx, ctx.artifacts["_normalized_y"], ctx.artifacts["_normalized_x"])
     options = dict(ctx.artifacts.get("_model_options") or {})
     quantiles = sorted(float(q) for q in options.get("quantiles", [0.25, 0.5, 0.75]))
+    path = None
+    if fit_policy() >= 7:
+        from ....econometrics.quantile_path import QuantilePath
+
+        exog_raw, origins = _additive_design(exog_raw)
+        response = pd.to_numeric(target, errors="raise").to_frame()
+        outcome = linear_origins(response, response.columns, condition=True)
+        target = relative_frame(response, outcome)[target.name]
+        origins.update(outcome)
     exog = sm.add_constant(exog_raw, has_constant="add")
+    require_unique_terms(exog.columns)
+    if fit_policy() >= 7:
+        path = QuantilePath(target, exog, origins)
     fits: dict[str, Any] = {}
     confidence_intervals: dict[str, Any] = {}
     fitted_by_q: dict[float, Any] = {}
     names = [str(name) for name in exog.columns]
     for quantile in quantiles:
-        fitted = QuantReg(target.to_numpy(dtype=float), exog).fit(q=quantile)
+        fitted = path.solve(quantile) if path else _fit_one_quantile(target.to_numpy(dtype=float), exog, quantile)
         fitted_by_q[quantile] = fitted
         fits[str(quantile)] = {"quantile": quantile, "coefficients": _fit_stats(fitted, names)}
+        if path:
+            fits[str(quantile)].update(fitted.metadata())
+            if origins:
+                fits[str(quantile)]["coefficients"][names[0]]["centered_intercept"] = float(fitted.relative[0])
+            for name, row in fits[str(quantile)]["coefficients"].items():
+                if interval_collapsed(row):
+                    row["ci_lower"] = row["ci_upper"] = None
+                    row["interval_unavailable_reason"] = (
+                        f"The interval for {name} is too narrow to display. Rebase {target.name} and refit.")
         confidence_intervals[str(quantile)] = {
             name: [
                 fits[str(quantile)]["coefficients"][name]["ci_lower"],
@@ -682,20 +1037,33 @@ def fit_quantile(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
             for name in names
         }
     bootstrap_reps = int(options.get("bootstrap_reps", 0))
+    if path and bootstrap_reps == 1:
+        raise ValueError("A bootstrap interval needs at least two resamples. Increase bootstrap_reps or use zero.")
     bootstrap: dict[str, Any] = {
         "repetitions": bootstrap_reps,
         "random_state": int(options.get("random_state", 0)),
         "successful_repetitions": {},
         "intervals": {},
     }
+    adjacent = list(zip(quantiles, quantiles[1:]))
+    paired = {pair: [] for pair in adjacent}
     if bootstrap_reps:
         rng = np.random.default_rng(int(options.get("random_state", 0)))
         estimates = {str(q): {name: [] for name in names} for q in quantiles}
-        for _ in range(bootstrap_reps):
+        for repetition in range(bootstrap_reps):
             indices = rng.integers(0, len(target), len(target))
+            if path:
+                draw = path.draw(indices, repetition + 1)
+                points = {q: path.solve(q, draw) for q in quantiles}
+                for q, fitted in points.items():
+                    for term, estimate in fitted.params.items():
+                        estimates[str(q)][term].append(float(estimate))
+                for pair in adjacent:
+                    paired[pair].append(path.difference(points[pair[0]], points[pair[1]]))
+                continue
             for quantile in quantiles:
                 try:
-                    fitted = QuantReg(target.to_numpy(dtype=float)[indices], exog.iloc[indices]).fit(q=quantile)
+                    fitted = _fit_one_quantile(target.to_numpy(dtype=float)[indices], exog.iloc[indices], quantile)
                     for index, name in enumerate(names):
                         estimates[str(quantile)][name].append(float(fitted.params.iloc[index]))
                 except Exception:
@@ -707,9 +1075,15 @@ def fit_quantile(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
     else:
         bootstrap["successful_repetitions"] = {str(q): 0 for q in quantiles}
     comparisons: list[dict[str, Any]] = []
-    for lower, upper in zip(quantiles, quantiles[1:]):
+    for lower, upper in adjacent:
         lower_result = fitted_by_q[lower]
         upper_result = fitted_by_q[upper]
+        if path:
+            extras = fits[str(lower)]["comparison_to_next"] = {}
+            for row, detail in path.compare(lower_result, upper_result, paired[lower, upper]):
+                comparisons.append(row)
+                extras[row["term"]] = detail
+            continue
         for index, name in enumerate(names):
             difference = float(upper_result.params.iloc[index] - lower_result.params.iloc[index])
             se = float(np.sqrt(upper_result.bse.iloc[index] ** 2 + lower_result.bse.iloc[index] ** 2))
@@ -722,7 +1096,7 @@ def fit_quantile(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "schema_version": 1,
         "model_id": "quantile_regression_1",
         "model_type": "quantile_regression",
-        "engine": "statsmodels",
+        "engine": "scipy-highs" if path else "statsmodels",
         "nobs": int(len(frame)),
         "quantiles": quantiles,
         "fits": fits,
@@ -733,6 +1107,16 @@ def fit_quantile(ctx: Any, env: Any) -> tuple[str, dict[str, Any], Any]:
         "cross_quantile_comparisons": comparisons,
         "validation": _validation_metadata("quantile_regression"),
     }
+    if path:
+        from ....contracts.model.inference_kernel import build_inference_kernel
+        from ....contracts.model.quantile_regression import JOINT_COVARIANCE
+
+        _record_origins(primary, origins)
+        record_inference_kernel(ctx, build_inference_kernel(
+            model_id=primary["model_id"], model_type=primary["model_type"], param_names=names,
+            params=median.params, vcov=median.covariance(), nobs=len(frame), reference_distribution="z",
+            df_resid=None, loglik=None, covariance_estimator=JOINT_COVARIANCE,
+            unavailable={"coef_vcov": median.reason} if median.reason else None))
     QuantileRegressionResultContract.from_dict(primary)
     return "quantile_regression_1", primary, median
 

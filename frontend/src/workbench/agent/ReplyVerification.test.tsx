@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "./agentTypes";
-import { ReplyVerification, withdrawnReason } from "./AgentPanel";
+import { ReplyVerification, UndoneOperations, withdrawnReason } from "./AgentPanel";
 
 describe("ReplyVerification", () => {
   it("states a verified reply with its saved result count", () => {
@@ -27,6 +27,19 @@ describe("ReplyVerification", () => {
   });
 });
 
+describe("UndoneOperations", () => {
+  it("names each request that did not happen and why", () => {
+    render(<UndoneOperations items={[
+      { title: "Plan", state: "not_saved", reason: "the source is not a registered dataset" },
+      { title: "Rerun with changes", state: "prepared", reason: "" },
+    ]} />);
+    const note = screen.getByTestId("agent-undone");
+    expect(within(note).getByText("Not done · 2")).toBeInTheDocument();
+    expect(note).toHaveTextContent("Plan: not saved — the source is not a registered dataset");
+    expect(note).toHaveTextContent("Rerun with changes: prepared, not run");
+  });
+});
+
 const draft = (extra: Partial<AgentMessage>) => ({
   entry_id: "e", role: "assistant", content: "draft", stop_reason: "revised", ...extra,
 }) as AgentMessage;
@@ -40,6 +53,13 @@ describe("withdrawnReason", () => {
     expect(withdrawnReason(draft({ withdrawn_by: "period_check" }))).toContain("only the earlier period");
     expect(withdrawnReason(draft({ withdrawn_by: "causal_choice_check" }))).toContain("most supported direct edge");
     expect(withdrawnReason(draft({ withdrawn_by: "proportion_check" }))).toContain("each unit's own proportion");
+    expect(withdrawnReason(draft({ withdrawn_by: "plan_check" }))).toContain("saved none");
+    expect(withdrawnReason(draft({ withdrawn_by: "delivery_check" }))).toContain("still missing");
+    expect(withdrawnReason(draft({ withdrawn_by: "review" }))).toContain("reviewer found problems");
+  });
+
+  it("names no check when the draft records none", () => {
+    expect(withdrawnReason(draft({}))).toBe("Earlier draft, withdrawn: the Agent rewrote the answer below.");
   });
 
   it("keeps the number check wording with the withdrawn numbers", () => {

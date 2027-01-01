@@ -6,10 +6,12 @@ producer-specific reader, not the receipt's success flag, verifies its output.
 from __future__ import annotations
 
 from dataclasses import asdict
+import json
 import math
 
 from jsonschema import Draft202012Validator
 
+from .bounds import listed
 from ..canonical import sha256_canonical
 from ..contracts.common import artifact_ref_schema, closed_object
 from ..repository.proposals import HUMAN_REVIEWERS
@@ -22,10 +24,17 @@ SLOT_SCHEMA = {"oneOf": [
     closed_object({"criterion_index": {"type": "integer", "minimum": 0}}),
     closed_object({"step_id": _TEXT, "output_index": {"type": "integer", "minimum": 0}}),
 ]}
+ASKED_RESULTS = ('confidence_interval', 'robustness_check')
+VERIFIED_INTERVAL = frozenset({'iv.ar_confidence', 'time_series.native_arima'})
+WITHOUT_INTERVAL = frozenset({'report.compose', 'data.subset', 'model.joint_f_test', 'statistical.explore'})
 REQUIREMENTS_SCHEMA = {"type": "array", "maxItems": 40, "items": {
     "type": "object", "required": ["id", "covers", "operation"], "additionalProperties": False,
     "properties": {"id": _TEXT, "covers": {"type": "array", "minItems": 1, "maxItems": 1612,
         "uniqueItems": True, "items": SLOT_SCHEMA}, "allow_not_applicable": {"type": "boolean"},
+        "delivers": {"type": "array", "uniqueItems": True, "items": {"enum": list(ASKED_RESULTS)},
+                     "description": "Each of these the person asked for by name; the finished result is checked for it. "
+                     "robustness_check goes on a model.genesis fit whose point estimates differ from another "
+                     "declared fit of the same outcome."},
         "operation": closed_object({"step_id": _TEXT, "operation_id": _TEXT, "spec": {"type": "object"}})}}}
 PROOFS_SCHEMA = {"type": "array", "maxItems": 40, "items": closed_object({
     "requirement_id": _TEXT, "operation_record_id": _TEXT, "workflow_step_id": _TEXT,
@@ -33,10 +42,22 @@ PROOFS_SCHEMA = {"type": "array", "maxItems": 40, "items": closed_object({
 })}
 
 
+FROZEN_BEFORE_EXECUTION = frozenset({'time_series.native_arima'})
+
+
 def slots(criteria, steps):
     return ([{'criterion_index': i} for i in range(len(criteria))]
             + [{'step_id': step.step_id, 'output_index': i}
                for step in steps for i in range(len(step.expected_outputs))])
+
+
+def _coverable(criteria, steps):
+    """Name what a requirement of this plan can cover, so that a refused one is corrected and not dropped."""
+    outputs = [json.dumps({'step_id': step.step_id, 'output_index': i}) for step in steps
+               for i in range(len(step.expected_outputs))]
+    return (f"this plan has {len(criteria)} criteria (criterion_index counts from 0) and "
+            f"{'these outputs: ' + listed(outputs, 12) if outputs else 'no expected_outputs'}. "
+            'Keep the requirement and cover what exists, or add the criterion it needs.')
 
 
 def basis(plan):
@@ -53,10 +74,14 @@ class RequirementSpecError(ValueError):
         super().__init__(message)
 
 
+def valid_requirements(definitions):
+    return Draft202012Validator(REQUIREMENTS_SCHEMA).is_valid(definitions)
+
+
 def validate_definitions(contract, criteria, steps):
     """Validate declarations without creating proposals or executing anything."""
     definitions = (contract or {}).get('requirements', [])
-    if not Draft202012Validator(REQUIREMENTS_SCHEMA).is_valid(definitions):
+    if not valid_requirements(definitions):
         raise ValueError('completion.requirements must contain bounded typed definitions, not success flags')
     legal = {sha256_canonical(slot) for slot in slots(criteria, steps)}
     ids, producers = set(), set()
@@ -69,7 +94,13 @@ def validate_definitions(contract, criteria, steps):
         ids.add(item['id'])
         producers.add(operation['step_id'])
         if any(sha256_canonical(slot) not in legal for slot in item['covers']):
-            raise ValueError('requirement covers an absent criterion or expected output')
+            raise ValueError('requirement covers an absent criterion or expected output: ' + _coverable(criteria, steps))
+        delivers = item.get('delivers', ())
+        if 'confidence_interval' in delivers and operation['operation_id'] in WITHOUT_INTERVAL:
+            raise ValueError(f"{operation['operation_id']} reports no confidence interval: list confidence_interval in "
+                             'delivers of the requirement whose operation estimates the quantity')
+        if 'robustness_check' in delivers and operation['operation_id'] != 'model.genesis':
+            raise ValueError('list robustness_check in delivers of the model.genesis requirement that refits the model')
         try:
             validate_declared_spec(operation['step_id'], operation['operation_id'], operation['spec'])
         except OperationValidationError as exc:
@@ -169,6 +200,75 @@ def _record(project_root, proof, cache):
     if len(matches) != 1 or not state or state.get('status') != 'completed' or state.get('error'):
         raise ValueError('producer_step_not_completed')
     return record, matches[0], state, request_sha
+
+
+def _own_record_id(project_root, step):
+    from .operation_records import OperationRecordStore
+    from .proposals import ProposalStore
+
+    reviewed = step.proposal_ref
+    proposal, = [row for row in ProposalStore(project_root / 'workbench', create=False).revisions(reviewed.proposal_id)
+                 if (row.revision, row.fingerprint) == (reviewed.revision, reviewed.fingerprint)]
+    return OperationRecordStore.record_id_for(proposal)
+
+
+def _fitted(state):
+    return [{'run_id': branch['run_id'], 'artifact_id': branch['model_id']} for branch in state.get('model_branches') or ()]
+
+
+def recorded_proofs(project_root, plan, products, records):
+    """What each finished plan step itself recorded, by requirement: its reviewed proposal names the one record.
+
+    The products still go through ``verify``; a record that is absent or ran another specification gives no proof.
+    """
+    from .question_plan_obligations import registered_results
+
+    completion = (plan.completion or {}) if plan else {}
+    steps = {step.step_id: step for step in plan.steps if step.proposal_ref and step.status == 'done'} if plan else {}
+    found = {}
+    for item in completion.get('requirements') or ():
+        operation = item['operation']
+        step = steps.get(operation['step_id'])
+        if step is None:
+            continue
+        try:
+            proof = {'requirement_id': item['id'], 'workflow_step_id': operation['step_id'],
+                     'operation_record_id': _own_record_id(project_root, step)}
+            record, executed, state, _ = _record(project_root, proof, records)
+            if not same_step_spec(operation, executed):
+                continue
+            artifacts = _fitted(state) or list(registered_results(record, state, products, completion['source']))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if artifacts:
+            found[item['id']] = {**proof, 'artifacts': artifacts}
+    return found
+
+
+def planned_fits(project_root, plan, proofs, records):
+    """The fits the plan defined before any result was seen, leaving out those it defined as comparisons.
+
+    A step whose outputs no requirement defines counts by what its own reviewed proposal fitted.
+    """
+    if plan is None:
+        return []
+    late = {step.step_id for step in plan.steps if step.added_after_results}
+    requirements = (plan.completion or {}).get('requirements') or ()
+    fits = [ref for item in requirements
+            if item['id'] in proofs and item['operation']['step_id'] not in late
+            and 'robustness_check' not in (item.get('delivers') or ())
+            for ref in proofs[item['id']]['artifacts']]
+    defined = {item['operation']['step_id'] for item in requirements} | {
+        cover.get('step_id') for item in requirements for cover in item.get('covers') or ()}
+    for step in plan.steps:
+        if step.step_id in defined | late or step.status != 'done' or not step.proposal_ref:
+            continue
+        try:
+            proof = {'operation_record_id': _own_record_id(project_root, step), 'workflow_step_id': step.step_id}
+            fits.extend(_fitted(_record(project_root, proof, records)[2]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return fits
 
 
 def _source(products, source, ref):
@@ -601,6 +701,8 @@ def _statistical_capability(operation_id):
 
 
 def _statistical_output(products, step, record, state, refs, source, definitions):
+    from ..services.server_run_artifacts import matches_step_receipt
+
     operation = step['operation_id']
     contract = _statistical_capability(operation)
     _upstream(record, step['step_id'], definitions)
@@ -611,7 +713,7 @@ def _statistical_output(products, step, record, state, refs, source, definitions
         raise ValueError('statistical_test_producer_unverified')
     ref = refs[0]
     artifact = products.load(ref)
-    if artifact is None or artifact.artifact_type != 'workflow_capability_result' or not _source(products, source, ref):
+    if not matches_step_receipt(state, artifact) or artifact.artifact_type != 'workflow_capability_result' or not _source(products, source, ref):
         raise ValueError('statistical_test_source_unverified')
     envelope = artifact.payload or {}
     capability = WORKFLOW_STEP_SPEC_CONTRACTS.resolve(operation)
@@ -628,6 +730,79 @@ def _statistical_output(products, step, record, state, refs, source, definitions
             or result.get('source_columns') != request['column_bindings']['columns']):
         raise ValueError('statistical_test_result_unverified')
     return [{**ref, 'sha256': artifact.sha256}]
+
+
+def _exploration_output(products, definition, record, state, refs, source, definitions):
+    from ..contracts.workflow.validation import workflow_explorations
+    from ..services.model_evidence import registered_result
+    from ..services.workflow_runtime_parts.projection import exploration_digest
+    from ..statistical_exploration_spec import exploration_fingerprint
+
+    step, _ = _upstream(record, definition['operation']['step_id'], definitions)
+    parent = _step_source(products, record, step, source, definitions)
+    requested = {exploration_fingerprint(parent['sha256'], spec): spec.to_dict()
+                 for spec in workflow_explorations(step['spec'])}
+    digests = {}
+    for ref in refs:
+        artifact = products.load(ref)
+        if (artifact is None or artifact.artifact_type != 'statistical_exploration' or not _published(record, state, ref)
+                or not registered_result(products, ref, artifact) or not _source(products, parent, ref)):
+            raise ValueError('exploration_result_unverified')
+        payload = artifact.payload
+        stored = {**(payload.get('spec') or {}), 'derived_definitions': []}
+        if payload.get('fingerprint') not in requested and stored != payload.get('spec') and any(
+                stored == {**spec, 'derived_definitions': []} for spec in requested.values()):
+            raise ValueError('typed_artifact_verifier_not_available: statistical.explore on replayed columns')
+        if (payload.get('source_artifact_id') != parent['artifact_id'] or payload.get('source_sha256') != parent['sha256']
+                or payload.get('spec') != requested.pop(payload.get('fingerprint'), None)):
+            raise ValueError('exploration_request_unverified')
+        digests[ref['artifact_id']] = artifact.sha256
+    if requested:
+        raise ValueError('exploration_result_missing')
+    if state.get('product_sha256') is not None and exploration_digest(digests) != state['product_sha256']:
+        raise ValueError('exploration_result_changed')
+    return [{**ref, 'sha256': digests[ref['artifact_id']]} for ref in refs]
+
+
+def _asked_results(products, definitions, rows):
+    """Check every named result the person asked for against the verified products of its requirement."""
+    from ..services.model_evidence import has_coefficient_interval, reports_interval
+
+    if not any(definition.get('delivers') for definition in definitions):
+        return
+    fits = {}
+    for definition, row in zip(definitions, rows, strict=True):
+        if row['status'] == 'verified' and definition['operation']['operation_id'] == 'model.genesis':
+            models = [products.model(ref, products.load(ref)) for ref in row['verified_artifacts']
+                      if not ref['artifact_id'].endswith('.completion')]
+            fits[row['id']] = list(zip([branch['outcome'] for branch in definition['operation']['spec']['branches']],
+                                       models, strict=True))
+
+    def states_interval(definition, row):
+        if row['id'] in fits:
+            return all(reports_interval(model['coefficients'] if has_coefficient_interval(model) else model)
+                       for _, model in fits[row['id']])
+        return definition['operation']['operation_id'] in VERIFIED_INTERVAL or any(
+            reports_interval(products.load(ref).payload) for ref in row['verified_artifacts'])
+
+    for definition, row in zip(definitions, rows, strict=True):
+        delivers = definition.get('delivers')
+        if not delivers or row['status'] != 'verified':
+            continue
+        found = {}
+        if 'confidence_interval' in delivers:
+            found['confidence_interval'] = states_interval(definition, row)
+        if 'robustness_check' in delivers:
+            found['robustness_check'] = any(
+                outcome == other_outcome
+                and model['point_estimation_fingerprint'] != other['point_estimation_fingerprint']
+                for outcome, model in fits[row['id']] for listed in fits.values() for other_outcome, other in listed)
+        row['delivers'] = [{'result': name, 'status': 'delivered' if found[name] else 'missing'} for name in delivers]
+        if missing := [name for name in delivers if not found[name]]:
+            row.update(status='unverified', reason=ASKED_RESULT_MISSING + ', '.join(missing))
+
+
+ASKED_RESULT_MISSING = 'asked_result_missing: '
 
 
 def _native_arima_output(products, definition, record, state, refs, source, definitions):
@@ -702,7 +877,7 @@ def _native_arima_output(products, definition, record, state, refs, source, defi
     return [{**ref, 'sha256': artifact.sha256}]
 
 
-def verify(project_root, plan, products, selected_evidence=None, *, answer_steps=None):
+def verify(project_root, plan, products, selected_evidence=None, *, answer_steps=None, recorded=None):
     """Return small verification metadata; never write records or replay an effect."""
     from pathlib import Path
     project_root = Path(project_root)
@@ -751,23 +926,27 @@ def verify(project_root, plan, products, selected_evidence=None, *, answer_steps
     for definition in definitions:
         row = {'id': definition['id'], 'status': 'unverified', 'reason': '', 'verified_artifacts': []}
         result['requirements'].append(row)
+        own = None
         try:
             if plan.status == 'needs_approval':
                 raise ValueError('approved_requirement_basis_unverified')
             operation_id = definition['operation']['operation_id']
             if not _statistical_capability(operation_id) and operation_id not in {'model.genesis', 'model.joint_f_test', 'report.compose', 'data.subset', 'iv.ar_confidence',
-                                    'time_series.native_arima'}:
+                                    'time_series.native_arima', 'statistical.explore'}:
                 raise ValueError('typed_artifact_verifier_not_available: ' + operation_id)
             matches = [p for p in proofs if p['requirement_id'] == definition['id']] if proof_valid else []
             if not matches and proof_valid:
                 matches = [p for p in inferred_proofs if p['requirement_id'] == definition['id']]
+            own = not matches and proof_valid and (recorded or {}).get(definition['id'])
+            if own:
+                matches = [own]
             if len(matches) != 1:
                 raise ValueError('unique_execution_evidence_required')
             proof = matches[0]
             record, step, state, request_sha = _record(project_root, proof, records)
             if not same_step_spec(definition['operation'], step):
                 raise ValueError('executed_scientific_spec_changed')
-            if operation_id == 'time_series.native_arima':
+            if operation_id in FROZEN_BEFORE_EXECUTION:
                 _require_native_forecast_preapproval(record, approval, ledger)
             if not approved and not _human_confirmation(record):
                 raise ValueError('human_request_confirmation_or_approved_basis_required')
@@ -785,6 +964,9 @@ def verify(project_root, plan, products, selected_evidence=None, *, answer_steps
                 if proof['artifacts'] != [{k: binding[k] for k in ('run_id', 'artifact_id')}]:
                     raise ValueError('produced_dataset_proof_unverified')
                 row['verified_artifacts'] = [{k: binding[k] for k in ('run_id', 'artifact_id', 'sha256')}]
+            elif operation_id == 'statistical.explore':
+                row['verified_artifacts'] = _exploration_output(products, definition, record, state, proof['artifacts'],
+                    source, definitions_by_step)
             elif operation_id == 'time_series.native_arima':
                 row['verified_artifacts'] = _native_arima_output(products, definition, record, state, proof['artifacts'],
                     source, definitions_by_step)
@@ -795,7 +977,8 @@ def verify(project_root, plan, products, selected_evidence=None, *, answer_steps
             # A digest is recorded by the verifier, not accepted from the caller.
             row['reason'] = 'verified_registered_producer; request_sha256=' + request_sha
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            row['reason'] = str(exc)
+            row['reason'] = 'unique_execution_evidence_required' if own else str(exc)
+    _asked_results(products, definitions, result['requirements'])
     if not definitions:
         result['requirements'].append({'id': '', 'status': 'unverified',
             'reason': 'No machine-checkable approved deliverable definitions were saved; retain partial completion for human takeover.',

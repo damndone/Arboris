@@ -35,6 +35,7 @@ def export_script(plan: ScriptPlan, language: Language, *, require_native: bool=
             refuse('Result sidecars require ResultSnapshotRef objects','INVALID_RESULT_SNAPSHOT_REFS')
         references=dict(result_snapshots)
     declarations=[];coverage=[];consumed=set()
+    described = set()
     for step in plan.steps:
         declaration=resolve_exporter(step,language)
         if result_snapshots is not None and step.kind=='postestimation':
@@ -49,7 +50,17 @@ def export_script(plan: ScriptPlan, language: Language, *, require_native: bool=
             completed.add(step.step_id)
             if step.step_id in references:consumed.add(step.step_id)
         declarations.append(declaration)
-        coverage.append(CoverageEntry(step.step_id,step.operation,declaration.status,declaration.note))
+        note = declaration.note
+        if step.kind == 'data_operation' and 'operation_version' in step.expected:
+            note = (f"{step.operation.removeprefix('data.').capitalize()} {step.expected['operation_version']}. " + note).strip()
+        if step.kind == 'data_operation' and (columns := step.expected.get('integer_columns')):
+            if not isinstance(columns, Mapping):
+                refuse('Invalid expected integer columns')
+            if new := sorted(set(columns) - described):
+                representation = 'integers' if language == 'python' else 'text'
+                note = (note + f" Keep {', '.join(new)} as {representation} to preserve every digit.").strip()
+                described.update(new)
+        coverage.append(CoverageEntry(step.step_id,step.operation,declaration.status,note))
     if set(references)-consumed:refuse('Unconsumed result sidecar references','INVALID_RESULT_SNAPSHOT_REFS')
     blocked=tuple(entry.step_id for entry in coverage if entry.status=='snapshot')
     if require_native and blocked:
@@ -64,10 +75,13 @@ def export_script(plan: ScriptPlan, language: Language, *, require_native: bool=
     lines += [{'python':PYTHON_PRELUDE if statistical else CSV_PYTHON_PRELUDE,
         'r':R_PRELUDE if statistical else CSV_R_PRELUDE,'stata':STATA_PRELUDE}[language]]
     ctx=RenderContext(language)
+    if any(step.kind == "model" and step.parameters.get("linear_coordinates") for step in plan.steps):
+        ctx.helpers.add("linear_coordinates")
     for i,source in enumerate(plan.sources):
         ctx.datasets[source.source_id]=f'wb_src{i}'
         lines += ctx.read(source.source_id,source.filename,source.sha256,source.format,source.read_options)
     for i,(step,declaration) in enumerate(zip(plan.steps,declarations),1):
+        registered = None
         if step.kind=='data_operation':
             from workbench.data_operation_registry import get_data_operation
             from workbench.contracts.common.envelope import thaw_json
@@ -75,6 +89,8 @@ def export_script(plan: ScriptPlan, language: Language, *, require_native: bool=
             if registered is not None:
                 try:
                     parameters=thaw_json(step.parameters)
+                    if 'operation_version' in step.expected:
+                        registered.executor_for(step.expected['operation_version'])
                     unknown=set(parameters)-set(registered.fields)
                     if unknown:refuse('Unsupported data parameters: '+str(sorted(unknown)))
                     registered.validate(parameters)
@@ -94,7 +110,7 @@ def export_script(plan: ScriptPlan, language: Language, *, require_native: bool=
             lines += [f'{prefix} Workbench completed this step: {comment(step.label)}']
             if step.snapshot is not None:
                 snap=step.snapshot
-                lines += ctx.read(step.step_id,snap.filename,snap.sha256,snap.format)
+                lines += ctx.read_snapshot(step, snap)
                 lines += ctx.data_checks(step,{'nrows':snap.nrows,'columns':snap.columns})
             else:
                 predecessor=step.parameters['models'][0]
@@ -111,9 +127,16 @@ def export_script(plan: ScriptPlan, language: Language, *, require_native: bool=
                 raise ScriptExportRefusal('SNAPSHOT_CANNOT_REPRODUCE_MODEL_NUMBERS','A dataset snapshot cannot independently reproduce model or post-estimation numbers',steps=(step.step_id,))
             if step.kind=='data_operation':lines += ctx.data_checks(step)
         else:
+            ctx.checked_integers.clear()
+            if step.kind != "model":
+                ctx.check_integers(step, registered)
             lines += declaration.renderer(step,ctx)
+            if step.kind == "model":
+                ctx.check_integers(step, registered)
             if step.kind=='data_operation':lines+=ctx.data_checks(step)
             else:ctx.model_steps[step.step_id]=step
+    if ctx.wide or 'integer_columns' in ctx.helpers:
+        lines.insert(1, f'{prefix} Integer preservation v2')
     lines += [f'{prefix} Closing self-checks'] + ctx.checks
     extension={'stata':'do','r':'R','python':'py'}[language]
     return ScriptExport(language,f'analysis.{extension}','\n'.join(lines)+'\n',tuple(coverage),blocked,tuple(sorted(ctx.packages)))

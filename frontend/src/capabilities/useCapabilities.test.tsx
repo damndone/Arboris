@@ -20,7 +20,7 @@ function jsonResponse(body: unknown, ok = true, status = 200): Response {
   return {
     ok,
     status,
-    json: () => Promise.resolve(body),
+    text: async () => JSON.stringify(body),
   } as Response;
 }
 

@@ -34,7 +34,7 @@ export function ResultTableExport({ projectRoot, runId }: { projectRoot: string;
   return (
     <section aria-label="Export result tables">
       <button type="button" disabled={busy} onClick={() => void download()}>
-        {busy ? "Exporting tables…" : "Export result tables (XLSX)"}
+        {busy ? "Exporting…" : "Export tables (.xlsx)"}
       </button>
       {error && <p role="alert">{error}</p>}
     </section>

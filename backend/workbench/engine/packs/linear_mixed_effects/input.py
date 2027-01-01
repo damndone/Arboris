@@ -13,6 +13,7 @@ from workbench.contracts.model.linear_mixed_effects import (
     LmmModelInput,
 )
 from workbench.contracts.common.envelope import ContractError
+from workbench.contracts.model.term_names import require_unique_terms
 from workbench.data_v2 import group_variation, missing_profile
 from workbench.formula_terms import quote_column
 
@@ -229,6 +230,10 @@ def prepare_lmm_input(
                 },
             )
 
+    fixed_effects = ("intercept", "group", "time", "group_time_interaction", *ordered_controls)
+    require_unique_terms(
+        ("Intercept", *fixed_effects), error=lambda message: LmmInputError("LMM_INVALID_CONFIGURATION", message)
+    )
     return PreparedLmmInput(
         frame=retained,
         outcome=outcome,
@@ -246,13 +251,7 @@ def prepare_lmm_input(
             reference_group=ordered_group_values[0],
             controls=ordered_controls,
         ),
-        fixed_effects=(
-            "intercept",
-            "group",
-            "time",
-            "group_time_interaction",
-            *ordered_controls,
-        ),
+        fixed_effects=fixed_effects,
         random_effects=(
             ("random_intercept", "random_time_slope")
             if model_input.random_slope

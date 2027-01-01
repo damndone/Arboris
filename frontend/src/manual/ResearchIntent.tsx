@@ -5,8 +5,8 @@ import {
   type Outcome, type ResearchDesign, type ResearchSummary, type Target,
 } from "./manualApi";
 import type { ModelChoice } from "./operations/targets";
-import { caption, SchemaField } from "./SchemaFields";
-import { initialValue, validateValue, type JsonSchema } from "./schemaModel";
+import { SchemaField } from "./SchemaFields";
+import { caption, initialValue, reportForm, validateValue, type JsonSchema } from "./schemaModel";
 
 type Props = {
   projectRoot: string;
@@ -80,8 +80,9 @@ export function ResearchIntent({ projectRoot, target, columns, models, busy, sum
 
   return (
     <>
-      <form className="op-steps" onSubmit={(event) => {
+      <form className="op-steps" noValidate onSubmit={(event) => {
         event.preventDefault();
+        if (!reportForm(event.currentTarget)) return;
         if (!picking && (review || design || composing)) onPreview(preview);
       }} onChange={onEdit}>
         <fieldset disabled={busy}>

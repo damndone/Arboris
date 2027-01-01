@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from ..data_v2 import missing_count
-from ..graph_model import NodeKind
 from ..predictive_research.feature_recipe import apply_feature_recipe
 from .specs import WorkflowInput, require_data_preview, DataColumnCastValidationError, FeatureRecipeEffect, FeatureRecipeOperationSpecV1, FeatureRecipePreview
-from .frames import _read_frame, _schema_fingerprint, write_derived_artifact
+from .frames import date_storage, _read_frame, _schema_fingerprint, write_derived_artifact
 from .graph import _commit_feature_recipe_graph_child, _ensure_node_index_entry, _ensure_registered_artifact, _graph_store_for, preview_fingerprint, read_operation_source
 
 
@@ -24,7 +23,7 @@ def preview_feature_recipe(
 def _prepare_feature_recipe(
     project_root: Path | str, spec: FeatureRecipeOperationSpecV1,
 ):
-    graph, source, frame = read_operation_source(project_root, spec, _read_frame)
+    _, source, frame = read_operation_source(project_root, spec, _read_frame)
     before = _schema_fingerprint(frame)
     try:
         output = apply_feature_recipe(frame, spec.recipe)
@@ -45,6 +44,7 @@ def _prepare_feature_recipe(
         "source_sha256": source_sha,
         "schema_before": before,
         "schema_after": after,
+        **date_storage(output.dtypes),
     }
     fingerprint = preview_fingerprint(identity, source)
     return FeatureRecipePreview(
@@ -56,9 +56,6 @@ def _prepare_feature_recipe(
         schema_fingerprint_before=before,
         schema_fingerprint_after=after,
         fingerprint=fingerprint,
-        downstream_invalidation=tuple(
-            node_id for node_id, candidate in graph.nodes.items() if candidate.kind == NodeKind.MODEL
-        ),
     ), output, source
 
 

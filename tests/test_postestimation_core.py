@@ -25,7 +25,7 @@ ORACLE = json.loads((FIXTURES / "oracle.json").read_text())
 # family -> (model_type, outcome, extra run arguments)
 FAMILIES = {
     "ols": ("ols", "y", {"covariance": "unadjusted"}),
-    "ols_robust": ("ols", "y", {}),
+    "ols_robust": ("ols", "y", {"covariance": "robust"}),
     "logit": ("logit", "yb", {}),
     "probit": ("probit", "yb", {}),
     "poisson": ("poisson", "yc", {}),

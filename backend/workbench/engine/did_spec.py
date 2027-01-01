@@ -5,7 +5,9 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from ..data_v2 import all_finite, all_zero_one, binary_paths, bounded_distinct_count, duplicate_count, group_variation
+from ..contracts.model.result_versions import fit_policy
+from ..data_v2 import (all_finite, all_zero_one, binary_paths, bounded_distinct_count, checked_numbers,
+                       duplicate_count, first_inexact_integer, group_variation, panel_values)
 
 # Sentinel values that mark a never-treated unit in a user-supplied cohort column.
 _NEVER_SENTINELS = {0, "0", "", "never", "Never", "NA", "NaN", "inf"}
@@ -63,17 +65,43 @@ def _check_partition(y, time, entity, role_cols: dict):
         seen[col] = role
 
 
+def verified_periods(column, *, cohort=False):
+    """Numeric periods common to exposure, event time and the analysis grid."""
+    if column.dtype.kind in "iu":
+        at = first_inexact_integer(column, column.isna())
+        if at is None and (cohort or not column.hasnans):
+            return column
+        if at is None:
+            at = int(column.isna().argmax())
+    else:
+        numeric = panel_values(column, cohort=cohort) if column.dtype.kind in "OUS" else checked_numbers(column)
+        finite = np.isfinite(numeric.to_numpy(dtype=float, na_value=np.nan))
+        invalid = ~finite
+        if cohort:
+            invalid &= ~(column.isna() | column.isin(_NEVER_SENTINELS) | numeric.eq(np.inf).fillna(False)).to_numpy(dtype=bool)
+        if not invalid.any():
+            return numeric.where(finite) if cohort else numeric
+        if not cohort and numeric.isna().all():
+            raise DIDSpecError(f"DID_TIME_NOT_NUMERIC: '{column.name}' needs numeric periods. Use an exact wave index.")
+        at = int(invalid.argmax())
+    raise DIDSpecError(
+        f"DID_INVALID_PANEL: '{column.name}' at input row {at + 1} is not a representable period. "
+        "Correct the value or use a common, exactly representable wave index for time and adoption."
+        + (" Use 0 for never treated." if cohort else "")
+    )
+
+
 def validate_did_spec(
     frame: pd.DataFrame, *, mode: str, entity: str, time: str, y: str,
     cohort: str | None = None, treat: str | None = None, post: str | None = None,
     status: str | None = None,
 ) -> dict:
     """Refuse an unusable specification; returns the cohort of each entity, so callers need not rebuild it."""
-    cohorts, _, _, _ = _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status)
+    cohorts, _, _, _ = _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status, for_fit=True)
     return cohorts
 
 
-def _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status):
+def _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status, *, for_fit):
     if mode not in {"cohort", "two_by_two", "status"}:
         raise DIDSpecError(f"DID_BAD_MODE: unknown mode '{mode}'.")
     for label, col in (("entity", entity), ("time", time)):
@@ -95,7 +123,8 @@ def _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status):
     # Coerce the time column to numeric ONCE; downstream comparisons (.min(),
     # not-yet-treated) must use a numeric series so a string time column raises a
     # structured DID_ error instead of a raw TypeError.
-    t_numeric = pd.to_numeric(frame[time], errors="coerce")
+    strict = for_fit and fit_policy() >= 6
+    t_numeric = verified_periods(frame[time]) if strict else pd.to_numeric(frame[time], errors="coerce")
     periods = bounded_distinct_count(t_numeric, limit=2)
     if periods == 0:
         raise DIDSpecError(
@@ -106,6 +135,18 @@ def _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status):
         raise DIDSpecError(
             "DID_TOO_FEW_PERIODS: DID requires at least 2 distinct time periods."
         )
+    if strict:
+        if frame[entity].hasnans:
+            raise DIDSpecError(
+                f"DID_INVALID_PANEL: '{entity}' is missing at row {frame[entity].isna().argmax() + 1}. "
+                "Complete the unit identifiers first."
+            )
+        if frame[time].dtype.kind in "OUS":
+            frame = frame.assign(**{time: t_numeric})
+        if mode == "cohort":
+            verified_periods(frame[cohort], cohort=True)
+        elif mode == "status":
+            _indicator(frame[status])
     if duplicate_count(frame, [entity, time], stop_at_first=True):
         raise DIDSpecError(
             "DID_DUPLICATE_OBS: duplicate (entity, time) observations found; the "
@@ -127,7 +168,7 @@ def _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status):
 
 
 def _indicator(column: pd.Series) -> np.ndarray:
-    numeric = pd.to_numeric(column, errors="coerce")
+    numeric = panel_values(column) if fit_policy() >= 6 else pd.to_numeric(column, errors="coerce")
     if pd.api.types.is_complex_dtype(numeric):
         raise DIDSpecError(f"DID_INVALID_INDICATOR: '{column.name}' requires real 0 or 1 values.")
     values = numeric.to_numpy(dtype=float, na_value=np.nan)
@@ -229,9 +270,11 @@ def _cohort_series(frame, *, mode, entity, time, cohort, treat, post, status, t_
 def normalize_did_input(
     frame: pd.DataFrame, *, mode: str, entity: str, time: str, y: str,
     cohort: str | None = None, treat: str | None = None, post: str | None = None,
-    status: str | None = None,
+    status: str | None = None, for_fit: bool = False,
 ) -> NormalizedDID:
-    cohort_by_entity, t, dates, never = _validated_panel(frame, mode, entity, time, y, cohort, treat, post, status)
+    cohort_by_entity, t, dates, never = _validated_panel(
+        frame, mode, entity, time, y, cohort, treat, post, status, for_fit=for_fit
+    )
     summary = {
         "entity": entity, "time": time, "cohort": "_did_cohort",
         "n_treated_units": len(dates) - never,
@@ -241,6 +284,8 @@ def normalize_did_input(
     }
     del dates
     out = frame.copy()
+    if for_fit and fit_policy() >= 6 and frame[time].dtype.kind in "OUS":
+        out[time] = t
     out["_did_cohort"] = out[entity].map(cohort_by_entity).astype(float)
     del cohort_by_entity
     out["_did_D"] = ((t >= out["_did_cohort"]) & out["_did_cohort"].notna()).astype(int)

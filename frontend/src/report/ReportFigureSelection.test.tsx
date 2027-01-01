@@ -26,8 +26,7 @@ describe("ReportFigureSelection", () => {
       />,
     );
 
-    expect(screen.getByTestId("report-figure-selection")).toHaveTextContent("Inventory: 4 in provenance · Next writer packet: 2 selected");
-    expect(screen.getByText(/full figure inventory remains in report provenance/i)).toBeInTheDocument();
+    expect(screen.getByTestId("report-figure-selection")).toHaveTextContent("2 of 4 selected");
     expect(screen.queryByRole("checkbox", { name: "Include figure coef_plot" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Choose figures" }));

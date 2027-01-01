@@ -41,6 +41,13 @@ function readableSummary(summary: string): string | null {
   return text && !/^(?:[{[]|draft=)/.test(text) ? text : null;
 }
 
+/** "Estimate models, Estimate models, Explore" → "Estimate models ×2, Explore". */
+export function countedTitle(title: string): string {
+  const counts = new Map<string, number>();
+  for (const part of title.split(", ")) counts.set(part, (counts.get(part) ?? 0) + 1);
+  return [...counts].map(([part, times]) => (times > 1 ? `${part} ×${times}` : part)).join(", ");
+}
+
 export function describeEvent(entry: Entry): string {
   const [family, action = ""] = entry.what.split(".", 2);
   if (entry.what === "run.submit") return "Ran a new analysis";
@@ -50,7 +57,7 @@ export function describeEvent(entry: Entry): string {
   }
   if (family === "postestimation") return POSTESTIMATION[action] ?? `Post-estimation: ${words(action)}`;
   // The operation's own title, from the same words Analyze shows.
-  if (entry.title) return entry.title;
+  if (entry.title) return countedTitle(entry.title);
   if (entry.what === "export.analysis_script") {
     const language = Object.keys(SCRIPT_LANGUAGES).find((key) => new RegExp(`\\b${key}\\b`, "i").test(entry.summary));
     return language ? `Exported a ${SCRIPT_LANGUAGES[language]} script` : "Exported an analysis script";

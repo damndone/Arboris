@@ -388,6 +388,12 @@ NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 NVIDIA_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 
 
+def nvidia_next_start(state):
+    if state.get("min_start_interval_s") != 2:
+        raise BudgetStop("NVIDIA minimum start interval changed")
+    return max(state.get("last_start") or 0, state.get("last_dispatch_bound", 0)) + 2
+
+
 #: A 429 on the free endpoint is its capacity, not this account's rate, so a round queues rather
 #: than stops. A round may ask to wait longer (user 2026-10-31: queue within the limit).
 RETRY_DELAYS_S = [int(item) for item in os.environ.get("WORKBENCH_EVAL_RETRY_DELAYS_S", "60,120").split(",")]
@@ -571,6 +577,7 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
         self.request_limit = request_limit if request_limit is not None else (240 if round_kind == "dev8" else 1200)
         self.overload_recovery = None
         self.serial_coordinator = None
+        self._dispatch = {}
         self.recover_unanswered_read_errors = recover_unanswered_read_errors
         self.recover_unanswered_protocol_errors = recover_unanswered_protocol_errors
         self.recover_complete_http_500_errors = recover_complete_http_500_errors
@@ -741,15 +748,17 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
                 state.update(stopped=True, reason=reason)
                 refused = True
             else:
-                if self.serial_coordinator is not None:
-                    try:
+                try:
+                    earliest = nvidia_next_start(state)
+                    if self.serial_coordinator is not None:
                         self.serial_coordinator.record_start(reservation=key, round_ledger=self.path,
-                            request_sha256=request_sha256)
-                    except BudgetStop as exc:
-                        state.update(stopped=True, reason=str(exc))
-                        refused = True
-                elif state["last_start"] is not None:
-                    time.sleep(max(0, state["last_start"] + 2 - time.time()))
+                            request_sha256=request_sha256, not_before=earliest)
+                    else:
+                        while (delay := earliest - time.time()) > 0:
+                            time.sleep(delay)
+                except BudgetStop as exc:
+                    state.update(stopped=True, reason=str(exc))
+                    refused = True
                 if not refused:
                     state["last_start"] = time.time()
                     state["requests"] += 1
@@ -760,6 +769,49 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
             self.stop(self.state["reason"])
             raise BudgetStop(self.state["reason"])
         return key
+
+    def _prepare_dispatch(self, key, digest):
+        if self.serial_coordinator is not None:
+            self.serial_coordinator.prepare_dispatch(key, digest)
+        state = self.state
+        if state["stopped"] or self.stopped:
+            raise BudgetStop(state["reason"] or "NVIDIA dispatch stopped")
+        if state["reservations"].get(key, {}).get("request_sha256") != digest:
+            raise BudgetStop("NVIDIA request reservation changed before transport entry")
+
+    @contextmanager
+    def observe_dispatch(self, key, digest, timing):
+        """Bound transport entry by its first event loop yield or synchronous return."""
+        try:
+            shared = self._prepare_dispatch(key, digest)
+        except BudgetStop as exc:
+            self.stop(str(exc))
+            raise
+        observation = {}
+        if shared is None:
+            self._dispatch[key] = observation
+
+        def entered():
+            observation["dispatch_bound"] = max(observation["transport_entered_at"], time.time())
+
+        callback = asyncio.get_running_loop().call_soon(entered)
+        timing["transport_entered_at"] = observation["transport_entered_at"] = time.time()
+        try:
+            yield
+        finally:
+            callback.cancel()
+            if "dispatch_bound" not in observation:
+                entered()
+            timing["dispatch_bound"] = observation["dispatch_bound"]
+            if shared is not None:
+                shared.extend(observation["dispatch_bound"] + shared.min_interval_s)
+
+    def _retire(self, state, key):
+        observation = self._dispatch.pop(key, None) or {"dispatch_bound": time.time()}
+        if self.serial_coordinator is not None:
+            self.serial_coordinator.confirm_dispatch(key, observation)
+        state["last_dispatch_bound"] = max(state.get("last_dispatch_bound", 0), observation["dispatch_bound"])
+        return state["reservations"].pop(key)
 
     def recover_complete_http_error(self, status, raw, key):
         """Called only after recorder read the complete body, never on interruption."""
@@ -839,7 +891,7 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
             return
         reason = "NVIDIA incomplete stream: task failed; unknown usage retained; no retry"
         with self._change() as state:
-            reservation = state["reservations"].pop(key)
+            reservation = self._retire(state, key)
             state.setdefault("accepted_unknown_requests", []).append({"key": key, "reservation": reservation,
                 "request_sha256": reservation["request_sha256"], "raw_sha256": hashlib.sha256(raw).hexdigest(),
                 "reason": reason, "task": task, "retry_ticket": None})
@@ -868,7 +920,7 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
             self.stop(str(exc))
             raise
         with self._change() as state:
-            original = state["reservations"].pop(key)
+            original = self._retire(state, key)
             state.setdefault("accepted_unknown_requests", []).append({"key": key, "reservation": original,
                 "request_sha256": original["request_sha256"], "raw_sha256": hashlib.sha256(raw).hexdigest(),
                 "reason": reason,
@@ -890,7 +942,7 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
         """User decision 2026-10-31: on the free route an unknown usage is recorded and the
         request retried by the product, not a stop. Nothing is settled as zero."""
         with self._change() as state:
-            reservation = state["reservations"].pop(key, None)
+            reservation = self._retire(state, key) if key in state["reservations"] else None
             state.setdefault("accepted_unknown_requests", []).append({"key": key, "reservation": reservation,
                 "reason": reason, "accepted": "user 2026-10-31: record and retry"})
         self.close_request_slot()
@@ -913,7 +965,7 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
             if reason:
                 state.update(stopped=True, reason=reason)
             else:
-                state["reservations"].pop(key)
+                self._retire(state, key)
                 state["calls"] += 1
                 state["prompt_tokens"] += usage["prompt_tokens"]
                 state["completion_tokens"] += usage["completion_tokens"]
@@ -933,6 +985,24 @@ class NvidiaFreeEndpointGuard(FreeRouteGuard):
 
 
 class PinnedNvidiaEvaluationGuard(NvidiaFreeEndpointGuard):
+    def _prepare_dispatch(self, key, digest):
+        journal = getattr(self, "journal", None)
+        if journal is None:
+            return super()._prepare_dispatch(key, digest)
+        from .nvidia_serial import SharedStartPace
+        pace = SharedStartPace(str(journal.path) + ".dispatch", journal.minimum_interval)
+        while True:
+            with pace.admission():
+                state = journal.state
+                journal._open(state, self.name)
+                entry = journal._attempt(state, self.name, key)
+                if entry["phase"] != "sent" or entry["body_sha256"] != digest:
+                    raise BudgetStop("NVIDIA checkpoint changed before transport entry")
+                if state["not_before"] <= max(entry["sent_at"], time.time()):
+                    pace.record_start()
+                    return pace
+            pace.extend(state["not_before"])
+
     def __init__(self, path, *, config, serial_path, round_kind, request_limit):
         self.verify_config(config)
         if serial_path is None:

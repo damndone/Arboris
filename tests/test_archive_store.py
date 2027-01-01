@@ -98,3 +98,17 @@ def test_only_folders_inside_local_and_outside_the_store_are_packed(evidence, tm
     folder = {"outside": tmp_path / "outside", "store": local / "archive-store", "local": local}[target]
     with pytest.raises(SystemExit, match="refusing"):
         store.pack(folder, local)
+
+
+def test_retirement_rechecks_bytes_even_when_size_and_timestamp_match(evidence):
+    local, folder = evidence
+    manifest = store.pack(folder, local)
+    path = folder / "run.log"
+    old = path.stat()
+    path.write_bytes(b"x" * old.st_size)
+    os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+    with pytest.raises(SystemExit, match="kept"):
+        store.remove_original(folder, manifest, local)
+    assert path.exists()
+    with pytest.raises(SystemExit, match="empty"):
+        store.restore(manifest["sha256"], folder, local)

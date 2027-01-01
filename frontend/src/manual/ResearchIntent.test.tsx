@@ -126,7 +126,7 @@ it("loads only a selected method's fields and submits bound goals with explicit 
   expect(reads.mock.calls.map(([url]) => new URL(String(url), location.href).searchParams.get("capability")))
     .toEqual([null, model.id]);
   fireEvent.click(screen.getByText("Preview analysis"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Goal 1.predictors");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Goal 1 › Predictors: add at least 1 item.");
   expect(api.previewResearch).not.toHaveBeenCalled();
   clickButton("x");
   fireEvent.click(screen.getByText("Add goal"));

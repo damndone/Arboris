@@ -1,4 +1,5 @@
 import {
+  clickButton,
   changeField, clickByTestId, expectFieldValue, expectTestId,
   expectText, findButton, findByTestId, getByTestId,
 } from "../../fixtures/testControls";
@@ -7,6 +8,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GenesisWizard } from "./GenesisWizard";
 import * as api from "../../api";
+import * as manual from "../../manual/manualApi";
 import { columnFixture, draftSummaryFixture, modelDraftNodeFixture, sheetDraftFixture } from "../../apiFixtures";
 
 vi.mock("../../capabilities/useCapabilities", () => ({
@@ -26,7 +28,10 @@ vi.mock("../../capabilities/useCapabilities", () => ({
           { key: "estimation_engine", kind: "select", label: "Estimation engine (experimental; resource acceptance pending)",
             options: ["reference", "fast"], value: "reference" },
         ] },
-        { key: "dcdh", label: "DCDH DID", group: "DID" },
+        ...["did", "cs_did", "sa_did"].map((key) => ({ key, label: key, group: "DID",
+          requires: ["entity", "time", "treatment_timing"], params: [{ key: "x", kind: "columns", required: false }] })),
+        { key: "dcdh", label: "DCDH DID", group: "DID", requires: ["entity", "time", "treatment_path"],
+          params: [{ key: "x", kind: "columns", required: false }] },
         {
           key: "time_series.arma_garch",
           label: "ARMA-GARCH",
@@ -54,6 +59,7 @@ vi.mock("../../capabilities/useCapabilities", () => ({
           replicate: ["deterministic_refit"],
         },
         replicate_types: ["brr", "jackknife"],
+        df_conventions: ["design", "design_minus_p"],
         lonely_psu_policies: ["fail", "adjust"],
         design_fields: [],
         sampling_weight_families: ["ols", "logit", "probit", "poisson"],
@@ -199,6 +205,110 @@ function mockTableAndModelPatches() {
 }
 
 describe("GenesisWizard", () => {
+  it.each([true, false])("opens only the reviewed upload without running a model (same source %s)", async (same) => {
+    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({ draft_id: "draft_g1" })]);
+    vi.spyOn(api, "getPipelineDraft").mockResolvedValue(draftResponse("saved", "configured"));
+    const target = { filename: "data.csv", upload_sha256: sha, sheet_name: "Sheet1", run_id: "source" };
+    const receipt = { request_id: "r", fingerprint: "pinned", preview_id: "p", revision: 1, risks: [],
+      workflow_id: null, operation_record_id: null, target, steps: [], expected_effect: [], error: null };
+    const submit = vi.spyOn(manual, "execute")
+      .mockResolvedValueOnce({ ...receipt, status: "awaiting_confirmation", confirmation_required: true })
+      .mockResolvedValueOnce({ ...receipt, status: "completed", confirmation_required: false,
+        target: same ? target : { ...target, upload_sha256: "changed" } });
+    const open = vi.fn();
+    render(<GenesisWizard projectRoot="/proj" onDataReady={open} />);
+    fireEvent.click(await findButton("Resume"));
+    fireEvent.click(await findButton("Review data before modeling"));
+    const confirm = await findButton("Confirm and open Data");
+    expect(submit.mock.calls[0][1]).toMatchObject({ mode: "preview", target: { upload_sha256: sha, sheet_names: ["Sheet1"] },
+      steps: [{ operation_id: "statistical.explore", spec: { operation: "misstable", selected_columns: ["y", "x"] } }] });
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    expect(submit.mock.calls[1][1]).toEqual({ mode: "confirm", request_id: "r", fingerprint: "pinned", preview_id: "p" });
+    if (same) await waitFor(() => expect(open).toHaveBeenCalledWith("source"));
+    else {
+      expect(await screen.findByText(/uploaded table has changed/)).toBeVisible();
+      expect(open).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps the chosen model when the table is saved, and asks for the variables first", async () => {
+    mockGenesisUpload();
+    mockTableAndModelPatches();
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("y,x\n1,2\n", "data.csv");
+    fireEvent.change(await screen.findByLabelText("model type"), { target: { value: "ols" } });
+    fireEvent.click(getByTestId("genesis-save-table"));
+    await waitFor(() => expect(getByTestId("genesis-save-model")).toBeEnabled());
+    expectFieldValue("model type", "ols");
+    const after = (later: string) => screen.getByLabelText("dependent variable")
+      .compareDocumentPosition(screen.getByLabelText(later)) & Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(after("independent variables")).toBeTruthy();
+    expect(after("covariance")).toBeTruthy();
+  });
+
+  it("saves the table on the way to reviewing the data, and stops when that fails", async () => {
+    mockGenesisUpload();
+    const patch = vi.spyOn(api, "patchDraftNode").mockRejectedValueOnce(new Error("disk full"))
+      .mockResolvedValueOnce(draftResponse("h2", "configured", "pending"));
+    const submit = vi.spyOn(manual, "execute").mockRejectedValue(new Error("stop here"));
+    render(<GenesisWizard projectRoot="/proj" onDataReady={vi.fn()} />);
+    chooseDataset("y,x\n1,2\n", "data.csv");
+    fireEvent.click(await findButton("Review data before modeling"));
+    expect(await screen.findByText("disk full")).toBeVisible();
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(await findButton("Review data before modeling"));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls[0][1]).toMatchObject({ steps: [{ spec: { selected_columns: ["y", "x"] } }] });
+  });
+
+  it.each(["sampling", "analysis", "frequency"])("keeps the chosen %s weight across a table-only patch", async kind => {
+    mockGenesisUpload();
+    mockTableAndModelPatches();
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("y,x\n1,2", "data.csv");
+    fireEvent.change(await screen.findByLabelText("model type"), {target: {value: "ols"}});
+    changeField(kind + " weight", "x");
+    if (kind === "sampling") changeField("Survey PSU", "x");
+    clickByTestId("genesis-save-table");
+    await waitFor(() => expect(getByTestId("genesis-save-model")).toBeEnabled());
+    expectFieldValue(kind + " weight", "x");
+    clickByTestId("genesis-save-model");
+    await waitFor(() => expect(api.patchDraftNode).toHaveBeenLastCalledWith(
+      "/proj", "draft_g1", "model_1", {params: expect.objectContaining({[kind + "_weight"]: "x"})}));
+  });
+
+  it("invalidates a saved model after editing a weight, a regressor or the table", async () => {
+    mockGenesisUpload();
+    const saved = draftResponse("saved", "configured", "configured");
+    vi.spyOn(api, "patchDraftNode").mockResolvedValueOnce(draftResponse("h2", "configured")).mockResolvedValue(saved);
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("y,x\n1,2", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
+    const save = async () => {
+      await waitFor(() => expect(getByTestId("genesis-save-model")).toBeEnabled());
+      clickByTestId("genesis-save-model");
+      await waitFor(() => expect(getByTestId("genesis-run")).toBeEnabled());
+    };
+    await save();
+    changeField("analysis weight", "x");
+    expect(getByTestId("genesis-run")).toBeDisabled();
+    clickByTestId("genesis-save-table");
+    await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(3));
+    expectFieldValue("analysis weight", "x");
+    expect(getByTestId("genesis-run")).toBeDisabled();
+    changeField("analysis weight", "");
+    await save();
+    changeField("independent variables", "");
+    expect(getByTestId("genesis-run")).toBeDisabled();
+    changeField("independent variables", "x");
+    await save();
+    fireEvent.click(screen.getByLabelText("transpose"));
+    expect(getByTestId("genesis-save-model")).toBeDisabled();
+    expect(getByTestId("genesis-run")).toBeDisabled();
+  });
+
   it("requires a real cluster binding and never substitutes inference on a family change", async () => {
     vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({ draft_id: "draft_g1" })]);
     vi.spyOn(api, "getPipelineDraft").mockResolvedValue(ivEngineDraft());
@@ -761,6 +871,22 @@ describe("GenesisWizard", () => {
     );
   });
 
+  it.each([
+    ["study.sqlite", "Table", false], ["study.parquet", "Sheet", false], ["study.xlsx", "Sheet", true],
+  ])("labels the table choice of %s and offers transpose only where the import allows it", async (filename, label, transposes) => {
+    mockGenesisUpload();
+    const response = draftResponse("h1");
+    const upload = response.draft.graph.nodes.find((node) => node.node_type === "input.upload")!;
+    upload.upload = { sha256: sha, filename };
+    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(response);
+    render(<GenesisWizard projectRoot="/proj" />);
+    expect(screen.getByLabelText("Dataset file")).toHaveAttribute("accept", expect.stringContaining(".parquet,.pq,.sqlite"));
+    chooseDataset("bytes", filename);
+    await findByTestId("genesis-save-table");
+    expect(screen.getByLabelText(`${label.toLowerCase()} selector`)).toBeVisible();
+    expect(screen.queryByLabelText("transpose") !== null).toBe(transposes);
+  });
+
   it("lets a resumed CSV genesis draft save its table without inventing a sheet name", async () => {
     const base = draftResponse("h1");
     const csvDraft: api.PipelineDraftResponse = {
@@ -969,6 +1095,34 @@ describe("GenesisWizard", () => {
     expectFieldValue("multinomial model options", '{"maxiter":500}');
   });
 
+  it.each([
+    ["ordinal_logit", "ordinal model options", '{"maxiter":', '{"maxiter":500}'],
+    ["multinomial_logit", "multinomial model options", '[]', '{"maxiter":500}'],
+    ["ordinal_logit", "ordinal model options", '{"link":"probit","link":"logit"}', '{"link":"probit"}'],
+    ["ordinal_logit", "ordinal model options", '{"maxiter":1e500}', '{"maxiter":500}'],
+    ["quantile_regression", "quantiles", "0.1, miss, 0.9", "0.1, 0.9"],
+    ["quantile_regression", "quantiles", "0.5,0.5", "0.5"],
+  ])("never saves stale %s options while %s contains %s", async (family, field, invalid, valid) => {
+    mockGenesisUpload();
+    mockTableAndModelPatches();
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset("y,x\n1,2", "data.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
+    await waitFor(() => expect(getByTestId("genesis-save-model")).toBeEnabled());
+    changeField("model type", family);
+    changeField(field, invalid);
+    expectFieldValue(field, invalid);
+    expect(screen.getByRole("alert")).toHaveTextContent(/model_options|quantiles/);
+    expect(getByTestId("genesis-save-model")).toBeDisabled();
+    expect(getByTestId("genesis-run")).toBeDisabled();
+    changeField(field, valid);
+    expect(screen.queryByRole("alert")).toBeNull();
+    clickByTestId("genesis-save-model");
+    const options = field === "quantiles" ? {quantiles: valid.split(",").map(Number)} : JSON.parse(valid);
+    await waitFor(() => expect(api.patchDraftNode).toHaveBeenLastCalledWith("/proj", "draft_g1", "model_1", {
+      params: expect.objectContaining({model_type: family, model_options: expect.objectContaining(options)})}));
+  });
+
   it("patches dCDH and prediction params with the same field names as legacy Submit", async () => {
     const dcdhPreview: api.FilePreview = {
       ...preview(),
@@ -1003,6 +1157,8 @@ describe("GenesisWizard", () => {
     await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
 
     changeField("model type", "dcdh");
+    expectFieldValue("independent variables", "");
+    changeField("independent variables", "price, market");
     changeField("dcdh-entity", "firm");
     changeField("dcdh-time", "year");
     changeField("dcdh-treatment-path", "treated");
@@ -1101,6 +1257,113 @@ describe("GenesisWizard exposes the v1.8.7 declarations", () => {
     ]);
   });
 
+  it("omits unselected survey options instead of submitting invalid empty choices", async () => {
+    await reachModelStep();
+    changeField("model type", "ols");
+    changeField("Survey PSU", "x");
+    changeField("sampling weight", "x");
+    clickByTestId("genesis-save-model");
+    await waitFor(() => expect(api.patchDraftNode).toHaveBeenLastCalledWith(
+      "/proj", "draft_g1", "model_1", {params: {
+        model_type: "ols", y: "y", x: ["x"], survey_psu_col: "x", sampling_weight: "x",
+      }}));
+  });
+
+  it("removes a previous design from the saved revision when a user clears it", async () => {
+    await reachModelStep();
+    const weighted = draftResponse("weighted", "configured", "configured");
+    const node = weighted.draft.graph.nodes.find(n => n.node_type === "model");
+    if (node?.node_type !== "model") throw Error("Missing model in the fixture");
+    Object.assign(node.params, {survey_psu_col: "x", survey_df: "design_minus_p", by_group: "y"});
+    vi.mocked(api.patchDraftNode).mockResolvedValueOnce(weighted);
+    vi.spyOn(api, "patchPipelineDraftParams").mockResolvedValue(draftResponse("plain", "configured", "configured"));
+    changeField("model type", "ols");
+    changeField("Survey PSU", "x");
+    changeField("Survey degrees of freedom", "design_minus_p");
+    clickByTestId("genesis-save-model");
+    await waitFor(() => expect(getByTestId("genesis-run")).toBeEnabled());
+    changeField("Survey degrees of freedom", "");
+    changeField("Survey PSU", "");
+    clickByTestId("genesis-save-model");
+    await waitFor(() => expect(api.patchPipelineDraftParams).toHaveBeenCalledWith(
+      "/proj", "draft_g1", {model_node_id: "model_1", base_draft_hash: "weighted",
+        params: {model_type: "ols", y: "y", x: ["x"], covariance: "robust", by_group: "y"}}));
+  });
+
+  it("clears a stale server error when the model is edited", async () => {
+    await reachModelStep();
+    vi.mocked(api.patchDraftNode).mockRejectedValueOnce(new Error("Check maxiter."));
+    changeField("model type", "ordinal_logit");
+    clickByTestId("genesis-save-model");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Check maxiter.");
+    changeField("ordinal model options", '{"maxiter":900}');
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each(["frequency", "analysis", "sampling"])("omits the %s weight after a rejected first save and correction", async kind => {
+    await reachModelStep();
+    changeField("model type", "ordinal_logit");
+    changeField(kind + " weight", "x");
+    vi.mocked(api.patchDraftNode).mockRejectedValueOnce(new Error("Remove " + kind + "_weight"));
+    clickByTestId("genesis-save-model");
+    expect(await screen.findByRole("alert")).toHaveTextContent(kind + "_weight");
+    changeField(kind + " weight", "");
+    clickByTestId("genesis-save-model");
+    await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.patchDraftNode).mock.calls[2][3].params).not.toHaveProperty(kind + "_weight");
+  });
+
+  it("removes deselected prediction, focal and cluster fields on a resumed model", async () => {
+    const saved = draftResponse("resumed", "configured", "configured");
+    const node = saved.draft.graph.nodes.find(n => n.node_type === "model");
+    if (node?.node_type !== "model") throw Error("Missing model in the fixture");
+    Object.assign(node.params, {covariance: "clustered", entity_col: "x", focal_x: ["x"],
+      prediction_model_type: "prediction_ridge", prediction_cv_folds: 7, prediction_data_structure: "iid",
+      prediction_final_holdout_fraction: 0.2, prediction_shuffle: true});
+    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({draft_id: "draft_g1"})]);
+    vi.spyOn(api, "getPipelineDraft").mockResolvedValue(saved);
+    vi.spyOn(api, "patchDraftNode").mockResolvedValue(saved);
+    vi.spyOn(api, "patchPipelineDraftParams").mockResolvedValue(draftResponse("plain", "configured", "configured"));
+    render(<GenesisWizard projectRoot="/proj" />);
+    fireEvent.click(await findButton("Resume"));
+    expect(await screen.findByLabelText("prediction")).toBeChecked();
+    fireEvent.click(screen.getByLabelText("prediction"));
+    expect(screen.getByLabelText("x")).toBeChecked();
+    fireEvent.click(screen.getByLabelText("x"));
+    changeField("covariance", "robust");
+    clickByTestId("genesis-save-model");
+    await waitFor(() => expect(api.patchPipelineDraftParams).toHaveBeenCalledWith(
+      "/proj", "draft_g1", {model_node_id: "model_1", base_draft_hash: "resumed",
+        params: {model_type: "ols", y: "y", x: ["x"], covariance: "robust"}}));
+  });
+
+  it("names weights an object-only model cannot use and preserves them on returning", async () => {
+    await reachModelStep();
+    changeField("model type", "ols");
+    changeField("analysis weight", "x");
+    changeField("model type", "time_series.arma_garch");
+    expect(screen.getByRole("alert")).toHaveTextContent(/analysis_weight.*x/);
+    expect(getByTestId("genesis-save-model")).toBeDisabled();
+    changeField("model type", "ols");
+    expectFieldValue("analysis weight", "x");
+  });
+
+  it("sends provided weights as a column list on a resumed survey", async () => {
+    const saved = draftResponse("provided", "configured", "configured");
+    const node = saved.draft.graph.nodes.find(n => n.node_type === "model");
+    if (node?.node_type !== "model") throw Error("Missing model in the fixture");
+    Object.assign(node.params, {survey_psu_col: "x", survey_replicate_type: "provided",
+      survey_replicate_weights: ["x", "y"]});
+    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([draftSummaryFixture({draft_id: "draft_g1"})]);
+    vi.spyOn(api, "getPipelineDraft").mockResolvedValue(saved);
+    vi.spyOn(api, "patchDraftNode").mockResolvedValue(saved);
+    render(<GenesisWizard projectRoot="/proj" />);
+    fireEvent.click(await findButton("Resume"));
+    fireEvent.click(await findByTestId("genesis-save-model"));
+    await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledWith("/proj", "draft_g1", "model_1", {
+      params: expect.objectContaining({survey_replicate_weights: ["x", "y"]})}));
+  });
+
   it("keeps the design controls off families whose engine refuses a sampling weight", async () => {
     /**
      * `cs_did` is not in the server's `sampling_weight_families`.  Offering it a
@@ -1114,6 +1377,38 @@ describe("GenesisWizard exposes the v1.8.7 declarations", () => {
     });
   });
 
+  it("keeps a declared PSU visible until the user resolves a changed model", async () => {
+    await reachModelStep();
+    changeField("model type", "ols");
+    changeField("Survey PSU", "x");
+    changeField("model type", "negative_binomial");
+    expect(screen.getByRole("alert")).toHaveTextContent(/survey_psu_col.*x/);
+    expect(getByTestId("genesis-save-model")).toBeDisabled();
+    changeField("model type", "ols");
+    expect(screen.getByLabelText("Survey PSU")).toHaveValue("x");
+    changeField("model type", "negative_binomial");
+    clickButton("Clear survey settings");
+    expect(getByTestId("genesis-save-model")).toBeEnabled();
+    changeField("model type", "ols");
+    expect(screen.getByLabelText("Survey PSU")).toHaveValue("");
+  });
+
+  it.each(["clustered", "robust"])("asks before replacing a chosen %s covariance with design-based inference", async (choice) => {
+    await reachModelStep();
+    changeField("model type", "ols");
+    changeField("covariance", choice);
+    expectFieldValue("covariance", choice);
+    changeField("Survey strata", "x");
+    expect(screen.getByRole("alert")).toHaveTextContent("covariance = " + choice);
+    expect(getByTestId("genesis-save-model")).toBeDisabled();
+    clickButton("Use design-based variance");
+    clickByTestId("genesis-save-model");
+    await waitFor(() => expect(api.patchDraftNode).toHaveBeenLastCalledWith(
+      "/proj", "draft_g1", "model_1", {params: expect.objectContaining({survey_strata_col: "x"})}));
+    const calls = vi.mocked(api.patchDraftNode).mock.calls;
+    expect(calls[calls.length - 1][3].params).not.toHaveProperty("covariance");
+  });
+
   it("renders the ANOVA controls with no preset sums-of-squares type", async () => {
     await reachModelStep();
     fireEvent.change(await screen.findByLabelText("model type"), {
@@ -1123,5 +1418,62 @@ describe("GenesisWizard exposes the v1.8.7 declarations", () => {
       expect(screen.getByLabelText("ANOVA settings")).toBeInTheDocument();
     });
     expect((screen.getByLabelText("ANOVA sums of squares") as HTMLSelectElement).value).toBe("");
+  });
+
+  it("shows why the run started from the form produced no model", () => {
+    const { rerender } = render(<GenesisWizard projectRoot="/proj" />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    rerender(<GenesisWizard projectRoot="/proj" runFailure="HC3 standard errors do not exist: data row 7." />);
+    expect(screen.getByRole("alert")).toHaveTextContent("data row 7");
+  });
+});
+
+describe("GenesisWizard fits a DID without covariates", () => {
+  const names = ["state", "year", "first_treated_year", "policy_intensity", "outcome"];
+  async function openModel() {
+    vi.spyOn(api, "listPipelineDrafts").mockResolvedValue([]);
+    vi.spyOn(api, "previewFile").mockResolvedValue({
+      ...preview(), suggestedY: "outcome", suggestedX: names.slice(1, 4),
+      columns: names.map((name) => columnFixture(name, "numeric", 3, "x")),
+    });
+    vi.spyOn(api, "uploadDataset").mockResolvedValue({ sha256: sha, filename: "panel.csv" });
+    vi.spyOn(api, "createGenesisDraft").mockResolvedValue(draftResponse("first"));
+    mockTableAndModelPatches();
+    render(<GenesisWizard projectRoot="/proj" />);
+    chooseDataset(names.join(","), "panel.csv");
+    fireEvent.click(await findByTestId("genesis-save-table"));
+    await waitFor(() => expect(api.patchDraftNode).toHaveBeenCalledTimes(1));
+  }
+
+  it.each(["did", "cs_did", "sa_did"])("saves %s from its roles and adds no covariate by itself", async (family) => {
+    await openModel();
+    const suggested = "year, first_treated_year, policy_intensity";
+    expectFieldValue("independent variables", suggested);
+    changeField("model type", family);
+    expectFieldValue("independent variables", "");
+    const save = getByTestId("genesis-save-model");
+    expect(save).toBeDisabled();
+    changeField("did-entity", "state");
+    changeField("did-time", "year");
+    expect(save).toBeDisabled();
+    changeField("did-cohort", "first_treated_year");
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(api.patchDraftNode).toHaveBeenLastCalledWith("/proj", "draft_g1", "model_1", {
+      params: expect.objectContaining({ model_type: family, y: "outcome", x: [], entity_col: "state", time_col: "year" }),
+    }));
+  });
+
+  it("keeps covariates the user chose and restores the suggestion for a regression", async () => {
+    await openModel();
+    changeField("model type", "cs_did");
+    changeField("model type", "ols");
+    expectFieldValue("independent variables", "year, first_treated_year, policy_intensity");
+    changeField("independent variables", "policy_intensity");
+    changeField("model type", "sa_did");
+    expectFieldValue("independent variables", "policy_intensity");
+    changeField("model type", "ols");
+    changeField("independent variables", "");
+    expect(getByTestId("genesis-save-model")).toBeDisabled();
   });
 });

@@ -4,7 +4,7 @@
 import { SchemaField } from "../SchemaFields";
 import type { JsonSchema } from "../schemaModel";
 import type { Operation, Target } from "../manualApi";
-import { modelProducers, takesModel, withModelProducer, withSource, type Step } from "./steps";
+import { modelProducers, stepSchema, takesModel, withModelProducer, withSource, type Step } from "./steps";
 
 export function StepCard({
   step,
@@ -86,7 +86,7 @@ export function StepCard({
           key={step.step_id}
           label={`Step ${n}`}
           flat
-          schema={(operation?.spec_schema ?? { type: "object" }) as JsonSchema}
+          schema={stepSchema(operation, step.spec)}
           value={step.spec}
           onChange={(spec) => onChange({ ...step, spec: spec as Record<string, unknown> })}
           columns={columns}

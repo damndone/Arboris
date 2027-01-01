@@ -25,12 +25,22 @@ def terminate(child):
         child.wait()
 
 
+def require_free_port(port):
+    """Refuse a port something listens on; one whose last connections are only closing is free."""
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            raise OSError(f"Port {port} is already in use. Stop that program or choose another port.")
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", port))
+
+
 def run(root, api_port, ui_port):
     if api_port == ui_port or any(not 1 <= port <= 65535 for port in (api_port, ui_port)):
         raise ValueError("Choose two different ports between 1 and 65535.")
     for port in (api_port, ui_port):
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", port))
+        require_free_port(port)
     api, ui = (f"http://127.0.0.1:{port}" for port in (api_port, ui_port))
     env = dict(os.environ, WORKBENCH_PORT=str(api_port), WORKBENCH_UI_ORIGIN=ui, VITE_API_PROXY_TARGET=api)
     frontend = root / "frontend"

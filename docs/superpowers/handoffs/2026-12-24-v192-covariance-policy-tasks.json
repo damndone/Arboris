@@ -1,0 +1,112 @@
+{
+ "handoff_id": "2026-12-24-v192-covariance-policy",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "base_commit": "05d10f554daed9152062277b9a0180ce0aa7f1b7",
+ "readme": "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md",
+ "owner": "Claude Code, main line. The Rust line owns native/, inference/ and estimation_v2/. No push, pull request, tag, release or dependency installation. Merging feat/v192-rust-migration needs a separate approval from the user.",
+ "rules": [
+  "Approved by the user on 2026-12-24: new robust fits use the accurate covariance algorithm under a version label; saved results and their reruns stay byte-identical.",
+  "Never change a golden, invariant or snapshot reference. Report drift to the user first."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "scripts/lint_baselines/*",
+  "frontend/src/generated/*",
+  "docs/manual/*"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/evaluations/2026-12-24-v192-covariance-policy.md",
+  "docs/superpowers/evaluations/2026-12-24-v192-integration-stability.md"
+ ],
+ "tasks": [
+  {
+   "id": "K01",
+   "priority": "P0",
+   "title": "Record, pin and read a separate policy for projection-based robust covariance",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*"
+   ],
+   "goal": "A family declares projected_covariance. New robust v2 fits record policy v3; a rerun of a saved fit keeps its algorithm and bytes. No family declares it until K02.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_covariance_policy_versions.py"
+    }
+   ]
+  },
+  {
+   "id": "K02",
+   "priority": "P0",
+   "title": "Switch new OLS, Poisson and IV first-stage results to the accurate algorithm",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "native/*",
+    "tests/*",
+    "docs/superpowers/evaluations/2026-12-24-v192-covariance-policy.md",
+    "docs/superpowers/evaluations/2026-12-24-v192-rust-migration.md",
+    "docs/superpowers/handoffs/*"
+   ],
+   "goal": "After the user approves the merge: declare projected_covariance for ols and poisson and pass covariance_version=2 to the IV first stage. Errors against exact rational values are reported for ordinary and near-collinear data.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests {python} -B -m pytest -q -p no:cacheprovider tests/test_covariance_policy_versions.py tests/test_v192_engine_iv_first_stage.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    }
+   ]
+  }
+ ],
+ "progress": {
+  "K01": {
+   "status": "done",
+   "commits": [
+    "761fa6a2033e90f092732dcc3df896263f55388d"
+   ],
+   "evidence": ""
+  },
+  "K02": {
+   "status": "done",
+   "commits": [
+    "1c4c30fd235c9a6a5f5cff6f23330434691d03c8",
+    "fcea2bc20623dcda7b6682599d52b08448505080",
+    "b8f2775b3c582df34319e434260520c86979b7f3",
+    "fb55032b7381f5bae14d1a4899cbac4e6d4cee72"
+   ],
+   "notes": "The user approved only the three fix commits 70caad8a9, cc33d8c41 and 3dc84453a, not the whole branch. Code and tests were taken; the Rust line's evaluation document stays on its branch. Results are in docs/superpowers/evaluations/2026-12-24-v192-covariance-policy.md.",
+   "test_changes": [
+    {
+     "path": "tests/test_native_ols_chain.py",
+     "reason": "The Rust line's own second commit rewords the reason of the strict expected failure it added in its first commit. The assertion is unchanged."
+    },
+    {
+     "path": "tests/test_v192_engine_versions.py",
+     "reason": "New robust fits record policy v3 since the approved switch. The saved covariance is compared bit for bit with the version 2 fitter, and version 2 is compared with the earlier product at 1e-12."
+    },
+    {
+     "path": "tests/test_v192_estimation_poisson_workflow.py",
+     "reason": "New robust fits record policy v3 since the approved switch. Only the expected policy label changes; the R reference values and tolerances are unchanged."
+    },
+    {
+     "path": "tests/test_v192_report_poisson_hc0.py",
+     "reason": "New robust fits record policy v3 since the approved switch. Only the expected policy label changes; the unit-scale HC0 note must still appear."
+    }
+   ]
+  }
+ }
+}

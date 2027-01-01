@@ -237,6 +237,7 @@ class CommandMixin:
         self._answered_tool_calls: dict[str, str] = {}
         self._refused_tool_calls: dict[str, int] = {}
         self._idle_steps = 0
+        self._closed_step_batches = 0
         self._replays_in_a_row = 0
         self._proposals_closed = False
         self._seen_evidence: set[str] = set()

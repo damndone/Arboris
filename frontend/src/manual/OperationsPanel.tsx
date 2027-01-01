@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { execute, type Operation, type Outcome, type Target } from "./manualApi";
 import { ResearchIntent } from "./ResearchIntent";
-import { OperationPicker } from "./operations/OperationPicker";
+import { reportForm } from "./schemaModel";
+import { OperationPicker, whyNot } from "./operations/OperationPicker";
 import { OutcomeView } from "./operations/OutcomeView";
 import { StepCard } from "./operations/StepCard";
-import { newStep, stepIssues, type Step } from "./operations/steps";
-import { targetKey, useOperationCatalog, useSelectedTarget, useTargetChoices, type AnalysisTarget, type ModelChoice } from "./operations/targets";
+import { newStep, stepIssues, withMethod, type Step } from "./operations/steps";
+import { targetKey, useLast, useOperationCatalog, useSelectedTarget, useTargetChoices, type AnalysisTarget, type ModelChoice } from "./operations/targets";
 import "./manual.css";
+import "../dataView/dataView.css";
 import "./operations/operations.css";
 
 export type { ModelChoice, AnalysisTarget };
@@ -24,6 +26,7 @@ function OperationEditor({
   runId,
   models,
   initialSearch = "",
+  initialOperation,
   initialTarget,
   replay,
   onClose,
@@ -34,12 +37,13 @@ function OperationEditor({
   projectRoot: string;
   runId: string;
   initialSearch?: string;
+  initialOperation?: string;
   /** null means an explicit selection could not be resolved; never choose a substitute. */
   initialTarget?: AnalysisTarget | null;
   replay?: AnalysisReplay;
   models: ModelChoice[];
   onClose: () => void;
-  onRefresh: () => void;
+  onRefresh: (finished: Outcome) => void;
   onOpenRun: (runId: string, nodeId: string) => void;
   /** An operation with its own place in the workbench (its `execution.surface`). */
   onDedicated?: (op: Operation, target?: Target) => void | Promise<string | null>;
@@ -66,11 +70,13 @@ function OperationEditor({
   const selectedKey = targetKey(selected);
   const selectedIndex = choices?.findIndex(c => targetKey(c.target) === selectedKey) ?? -1;
   const address = selectedIndex >= 0 ? selected : null;
-  const { target, columns, loading, error: pageError } = useSelectedTarget(projectRoot, address, revision);
+  const { target, columns: dataColumns, loading, error: pageError } = useSelectedTarget(projectRoot, address, revision);
   const identity = JSON.stringify(target);
   const ready = Boolean(choices) && selected !== undefined && (!selected || selectedIndex >= 0) && !loading && !pageError;
 
-  const { operations, available, error: catalogError } = useOperationCatalog(projectRoot, target, ready);
+  const { operations: listed, modelColumns, available, error: catalogError } = useOperationCatalog(projectRoot, target, ready);
+  const operations = useLast(selectedKey, listed) ?? [];
+  const columns = useLast(selectedKey, modelColumns ?? dataColumns);
   const problem = error || pageError || catalogError || targetError;
 
   const invalidate = () => {
@@ -94,16 +100,47 @@ function OperationEditor({
     }
   }, [choices, selected, selectedIndex, targetError, replay]);
 
+  const pendingOperation = useRef(initialOperation);
+  useEffect(() => {
+    if (!pendingOperation.current || !available || !target || replay) return;
+    const op = operations.find(item => item.id === pendingOperation.current);
+    pendingOperation.current = undefined;
+    const reason = op && whyNot(op, target);
+    if (!op || op.execution.kind !== "workflow" || reason) {
+      setError(reason || "This operation is not available on the selected dataset.");
+      return;
+    }
+    setSteps([newStep(op, 0, target, uid().slice(0, 4))]);
+  }, [available, operations, replay, target]);
+
   const chooseTarget = (value: string) => {
     invalidate();
+    pendingOperation.current = initialOperation;
     setSteps([]);
     setPicking(false);
     setResearch(false);
     setSelected(value === "" ? null : choices?.[Number(value)]?.target ?? null);
   };
+  const chooseMode = (next: boolean) => {
+    if (next === research) return;
+    invalidate();
+    setResearch(next);
+  };
   const changeStep = (index: number, step: Step) => {
     invalidate();
     setSteps((old) => old.map((s, i) => (i === index ? step : s)));
+  };
+  const switchMethod = (stepId: string, operationId: string) => {
+    const op = operations.find((item) => item.id === operationId);
+    if (!op) return;
+    invalidate();
+    setSteps((old) => old.map((step, index) => step.step_id === stepId ? withMethod(step, op, index, target, uid().slice(0, 4)) : step));
+  };
+  const retry = () => {
+    if (!target) return;
+    const request_id = uid();
+    setRequestId(request_id);
+    void run(() => execute(projectRoot, { mode: "preview", request_id, target, steps }));
   };
   const removeStep = (index: number) => {
     invalidate();
@@ -123,7 +160,7 @@ function OperationEditor({
   function submit(confirm = false) {
     if (!target || !available) return;
     if (!research) {
-      if (!form.current?.reportValidity()) return;
+      if (!form.current || !reportForm(form.current)) return;
       const issues = stepIssues(steps, operations);
       if (issues.length) return setError(issues.join("\n"));
     }
@@ -147,7 +184,7 @@ function OperationEditor({
       setOutcome(result);
       if (finished(result)) {
         setRevision((n) => n + 1);
-        onRefresh();
+        onRefresh(result);
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -211,9 +248,9 @@ function OperationEditor({
       {choices?.length === 0 && <p className="op-note">Import data with New analysis first.</p>}
 
       {canResearch && (
-        <div className="op-mode" role="group" aria-label="Analysis mode">
-          <button type="button" disabled={busy || !research} aria-pressed={!research} onClick={() => { invalidate(); setResearch(false); }}>Operations</button>
-          <button type="button" disabled={busy || research} aria-pressed={research} onClick={() => { invalidate(); setResearch(true); }}>Research</button>
+        <div className="op-mode dv-seg" role="group" aria-label="Analysis mode">
+          <button type="button" className="dv-seg__item" disabled={busy} aria-pressed={!research} onClick={() => chooseMode(false)}>Operations</button>
+          <button type="button" className="dv-seg__item" disabled={busy} aria-pressed={research} onClick={() => chooseMode(true)}>Research</button>
         </div>
       )}
       {canResearch && research && (
@@ -229,6 +266,7 @@ function OperationEditor({
         <form
           ref={form}
           className="op-steps"
+          noValidate
           onChange={invalidate}
           onSubmit={(event) => {
             event.preventDefault();
@@ -265,7 +303,8 @@ function OperationEditor({
 
       {outcome && (
         <OutcomeView key={JSON.stringify([projectRoot, outcome.request_id, outcome.revision, outcome.workflow_id])}
-          projectRoot={projectRoot} outcome={outcome} operations={operations} busy={busy || !target || !available} onConfirm={() => void submit(true)} onOpenRun={onOpenRun} />
+          projectRoot={projectRoot} outcome={outcome} operations={operations} busy={busy || !target || !available} onConfirm={() => void submit(true)} onOpenRun={onOpenRun}
+          onRetry={steps.length > 0 ? retry : undefined} onUseMethod={steps.length > 0 ? switchMethod : undefined} />
       )}
       {busy && <p className="op-note" role="status">Working…</p>}
 
@@ -280,5 +319,5 @@ function OperationEditor({
 }
 
 export function OperationsPanel(props: Parameters<typeof OperationEditor>[0]) {
-  return <OperationEditor key={JSON.stringify({root: props.projectRoot, target: props.initialTarget, replay: props.replay})} {...props} />;
+  return <OperationEditor key={JSON.stringify({root: props.projectRoot, target: props.initialTarget, operation: props.initialOperation, replay: props.replay})} {...props} />;
 }

@@ -31,6 +31,7 @@ from functools import lru_cache
 import importlib
 import importlib.util
 import logging
+import math
 from pathlib import Path
 import sysconfig
 
@@ -127,6 +128,35 @@ def _tie_float_statistics(raw):
             int((sizes * (sizes - 1.) * (2 * sizes + 5)).sum()))
 
 
+def _score_variance(n, xtie, ytie, x0, x1, y0, y1):
+    m = n * (n - 1.)
+    return ((m * (2 * n + 5) - x1 - y1) / 18 +
+            (2 * xtie * ytie) / m + x0 * y0 / (9 * m * (n - 2)))
+
+
+def log_two_sided_auto(x, y, tau, *, variant="b"):
+    """Recover the exact permutation tail or the tie-corrected normal approximation."""
+    def ties(values):
+        _, counts = np.unique(values, return_counts=True)
+        counts = counts[counts > 1]
+        return int(counts @ (counts-1)) // 2, *_tie_float_statistics(counts.astype(np.uint32))
+
+    n = len(x)
+    total = n * (n-1) // 2
+    xtie, x0, x1 = ties(x)
+    ytie, y0, y1 = ties(y)
+    if variant == "c":
+        classes = min(np.unique(x).size, np.unique(y).size)
+        score = round(abs(tau) * n**2 * (classes-1) / (2*classes))
+    else:
+        score = round(abs(tau) * math.sqrt(total-xtie) * math.sqrt(total-ytie))
+    inversions = (total-score) // 2
+    if not xtie and not ytie and inversions <= 1:
+        return math.log(2 * (n if inversions else 1)) - math.lgamma(n+1)
+    variance = _score_variance(n, xtie, ytie, x0, x1, y0, y1)
+    return math.log(2) + float(special.log_ndtr(-score/math.sqrt(variance)))
+
+
 def _record(statistic, pvalue, engine, reason, *, n, method, workspace_bytes=0):
     _LOG.info('Kendall implementation selected', extra={
         'kendall_engine': engine, 'kendall_reason': reason,
@@ -190,9 +220,7 @@ engine='native' refuses inapplicable inputs/options instead of selecting SciPy.
     tau = np.minimum(1., max(-1., tau))
     x0, x1 = _tie_float_statistics(counts['x_tie_sizes'])
     y0, y1 = _tie_float_statistics(counts['y_tie_sizes'])
-    m = n * (n - 1.)
-    variance = ((m * (2 * n + 5) - x1 - y1) / 18 +
-                (2 * xtie * ytie) / m + x0 * y0 / (9 * m * (n - 2)))
+    variance = _score_variance(n, xtie, ytie, x0, x1, y0, y1)
     z = score / np.sqrt(variance)
     if alternative == 'less':
         pvalue = special.ndtr(z)

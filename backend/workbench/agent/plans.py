@@ -11,13 +11,13 @@ from ..operation_approvals import PermissionClass, permission_class, strictest
 from ..repository import plans as plan_storage
 from ..repository.plans import (
     MAX_STEPS, PLANNABLE, PLAN_STATUSES, STEP_STATUSES, Plan, PlanError, PlanProposalRef, PlanStep, PlanStore,
-    SavedStepsError, approve, check_receipt_snapshot, mark_covered, mark_executed,
+    SavedStepsError, approve, awaits_approval, check_receipt_snapshot, mark_covered, mark_executed,
     proposal_scope, receipt_snapshot, remaining_operations as _remaining_operations, resolve_dependencies,
     scope_for, verified_step_ids,
 )
 
 
-def _declared_operation(operation_id: str) -> str:
+def declared_operation(operation_id: str) -> str:
     """A model family named as a workflow step (model.ols) is planned as the model.genesis step it compiles to."""
     from ..research_orchestration import family_steps
 
@@ -47,7 +47,7 @@ def parse_steps(raw: Any, known_operations: set[str], *, previous_steps: tuple[P
         if not step_id or step_id in seen:
             raise PlanError(f"step {index + 1}: step_id is missing or repeated")
         seen.add(step_id)
-        operations = tuple(_declared_operation(str(op)) for op in item.get("operation_ids") or ())
+        operations = tuple(declared_operation(str(op)) for op in item.get("operation_ids") or ())
         unknown = [op for op in operations if op not in known_operations]
         if unknown:
             from .numeric_grounding import CALCULATE_TOOL_ID
@@ -136,7 +136,7 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
             raise PlanError(f"step {step.step_id} failed; use a new step_id for different operations")
         if old and old.has_execution_history and step.proposal_ref != old.proposal_ref:
             raise PlanError(f"step {step.step_id} has execution history; its proposal reference cannot be replaced")
-        coverage = old.completed_operation_ids if old else step.completed_operation_ids
+        coverage = old and old.completed_operation_ids or step.completed_operation_ids
         status = step.status
         if (old and previous.approved_version is not None and not human_revision and not old.added_after_results
                 and old.operation_ids and status == "skipped" and old.status != "skipped"):
@@ -150,7 +150,8 @@ def merge(previous: Plan | None, *, question: str, criteria: list[str], steps: t
             # update also threw away its completion_evidence, the one choice the gate needed.
             from .tools import tool_note
             tool_note(f"step {step.step_id} stays {old.status if old else 'pending'}: no successful execution "
-                      "receipt covers it. Bind existing verified results in completion_evidence; "
+                      "receipt covers it. If it ran, call it done again and name its verified results in "
+                      "completion_evidence.results in the same update; "
                       "do not rerun completed operations to create plan history.")
             status = old.status if old else "pending"
         elif human_revision and step.operation_ids and coverage and not _remaining_operations(step, coverage):

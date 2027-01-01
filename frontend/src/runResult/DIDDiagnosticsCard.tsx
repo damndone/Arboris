@@ -1,11 +1,14 @@
 import { useState } from "react";
+import { formatInterval, intervalBounds, intervalLabel } from "../format/numbers";
+import { EventIntervals } from "./EventIntervals";
 
 export interface DIDDiagnostics {
   att: { estimate: number; std_error: number; pvalue: number; ci: [number, number];
     spec: string; covariance: string };
   event_study: { applicable: boolean; message?: string; event_time: number[];
     coef: (number | null)[]; se: (number | null)[]; ci_lower: (number | null)[];
-    ci_upper: (number | null)[]; ref_period: number };
+    ci_upper: (number | null)[]; ref_period: number; confidence_level?: number;
+    nobs?: number; excluded_controls?: string[] };
   parallel_trends: { test: string; statistic: number | null; pvalue: number | null;
     n_pre_leads: number; verdict: "not_rejected" | "rejected" | "unavailable"; message: string;
     statistic_definition?: "wald_over_q" | "wald_chi_square";
@@ -18,44 +21,18 @@ export interface DIDDiagnostics {
   interpretation_restriction?: string;
 }
 
-function EventStudyChart({ es }: { es: DIDDiagnostics["event_study"] }) {
-  const W = 260, H = 90, pad = 8;
-  const xs = es.event_time;
-  if (!xs.length) return null;
-  // Only keep indices where coef + both CI bounds are non-null.
-  const pts0 = xs
-    .map((_, i) => ({ i, coef: es.coef[i], lo: es.ci_lower[i], hi: es.ci_upper[i] }))
-    .filter((p): p is { i: number; coef: number; lo: number; hi: number } =>
-      p.coef != null && p.lo != null && p.hi != null);
-  if (!pts0.length) return null;
-  const all = pts0.flatMap((p) => [p.coef, p.lo, p.hi]);
-  const lo = Math.min(...all), hi = Math.max(...all);
-  const sx = (i: number) => pad + (i / Math.max(xs.length - 1, 1)) * (W - 2 * pad);
-  const sy = (v: number) => H - pad - ((v - lo) / Math.max(hi - lo, 1e-9)) * (H - 2 * pad);
-  const zeroIdx = xs.findIndex((k) => k >= 0);
-  const pts = pts0.map((p) => `${sx(p.i)},${sy(p.coef)}`).join(" ");
-  return (
-    <svg width={W} height={H} aria-label="did-event-study-chart">
-      <line x1={pad} y1={sy(0)} x2={W - pad} y2={sy(0)} stroke="var(--chart-grid)" />
-      {zeroIdx >= 0 && <line x1={sx(zeroIdx)} y1={0} x2={sx(zeroIdx)} y2={H}
-        stroke="var(--status-fails-fg)" strokeDasharray="4 3" />}
-      {pts0.map((p) => (
-        <line key={p.i} x1={sx(p.i)} y1={sy(p.lo)} x2={sx(p.i)} y2={sy(p.hi)}
-          stroke="var(--chart-1)" opacity={0.5} />
-      ))}
-      <polyline points={pts} fill="none" stroke="var(--chart-1)" strokeWidth={2} />
-    </svg>
-  );
-}
-
 const f = (v: number | null, d = 3) => (v == null ? "—" : v.toFixed(d));
 
 export function DIDDiagnosticsCard({ diagnostics }: { diagnostics: DIDDiagnostics | undefined }) {
   const [open, setOpen] = useState(false);
   const d = diagnostics;
   if (!d) return null;
-  const esOk = d.event_study.applicable !== false && d.event_study.event_time.length > 0;
-  const baconOk = d.goodman_bacon.applicable !== false;
+  const es = d.event_study;
+  const esOk = es.applicable !== false && es.event_time.length > 0;
+  const limits = es.event_time.map((_, i) => es.ci_lower?.length === es.event_time.length && es.ci_upper?.length === es.event_time.length
+    ? intervalBounds([es.ci_lower[i], es.ci_upper[i]]) : null);
+  const baconOk = d.goodman_bacon.applicable !== false && Number.isFinite(d.goodman_bacon.weighted_avg)
+    && Number.isFinite(d.goodman_bacon.forbidden_weight) && d.goodman_bacon.components.length > 0;
   const ptColor = d.parallel_trends.verdict === "unavailable" ? "var(--label-secondary)"
     : d.parallel_trends.verdict === "not_rejected" ? "var(--status-holds-fg)" : "var(--status-fails-fg)";
   const ptText = d.parallel_trends.verdict === "unavailable" ? "not testable"
@@ -76,7 +53,11 @@ export function DIDDiagnosticsCard({ diagnostics }: { diagnostics: DIDDiagnostic
 
       <div>
         <span>Event study</span>{" "}
-        {esOk ? <EventStudyChart es={d.event_study} />
+        {esOk && es.excluded_controls?.length ? (
+          <p className="ios-hint">Unadjusted · omitted {es.excluded_controls.join(", ")} · {es.nobs} observations</p>
+        ) : null}
+        {esOk ? <EventIntervals name="did-event-study-chart" times={es.event_time} estimates={es.coef}
+          pointwise={limits} level={es.confidence_level ?? .95}/>
               : <span aria-label="did-event-study-skipped">Event study not identified (a single treatment period, or no reference period)</span>}
       </div>
 
@@ -93,9 +74,9 @@ export function DIDDiagnosticsCard({ diagnostics }: { diagnostics: DIDDiagnostic
 
       <div>
         Goodman-Bacon{" "}
-        {baconOk && d.goodman_bacon.forbidden_weight != null
-          ? <>Forbidden-comparison weight {(d.goodman_bacon.forbidden_weight * 100).toFixed(0)}% · weighted mean {(d.goodman_bacon.weighted_avg ?? 0).toFixed(2)}</>
-          : <span>unavailable</span>}
+        {baconOk && d.goodman_bacon.forbidden_weight != null && d.goodman_bacon.weighted_avg != null
+          ? <>Forbidden-comparison weight {(d.goodman_bacon.forbidden_weight * 100).toFixed(0)}% · weighted mean {d.goodman_bacon.weighted_avg.toFixed(2)}</>
+          : <span>unavailable{d.goodman_bacon.applicable === false && d.goodman_bacon.message ? ` · ${d.goodman_bacon.message}` : ""}</span>}
       </div>
 
       <button onClick={() => setOpen((v) => !v)}>{open ? "▾ Collapse" : "▸ Expand full data"}</button>
@@ -104,13 +85,13 @@ export function DIDDiagnosticsCard({ diagnostics }: { diagnostics: DIDDiagnostic
         <div>
           {esOk && (
             <table aria-label="did-event-study-table">
-              <thead><tr><th>event_time</th><th>coef</th><th>se</th><th>95% CI</th></tr></thead>
+              <thead><tr><th>event_time</th><th>coef</th><th>se</th><th>{intervalLabel(es)}</th></tr></thead>
               <tbody>
                 {d.event_study.event_time.map((k, i) => (
                   <tr key={k}>
                     <td>{k}</td><td>{f(d.event_study.coef[i])}</td>
                     <td>{f(d.event_study.se[i])}</td>
-                    <td>[{f(d.event_study.ci_lower[i], 2)}, {f(d.event_study.ci_upper[i], 2)}]</td>
+                    <td>{limits[i] ? formatInterval(...limits[i]) : "—"}</td>
                   </tr>
                 ))}
               </tbody>

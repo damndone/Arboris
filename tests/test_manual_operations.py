@@ -654,6 +654,27 @@ def test_invalid_plan_is_rejected_before_business_records(client, source, steps)
     assert not (root / "workbench" / "proposals").exists()
 
 
+@pytest.mark.parametrize("steps, expected", [
+    ([("fit", "logit", "y")], "Logit: requires a binary 0/1 outcome before execution"),
+    ([("first", "ols", "y"), ("second", "poisson", "neg")],
+     "Step 2 · Poisson: requires a non-negative integer count outcome before execution"),
+    ([("fit", "ols", "absent")], "Estimate models: references missing column(s): absent. Columns it can read: neg, x, y."),
+])
+def test_refused_preview_names_the_step_as_the_form_does(client, tmp_path, steps, expected):
+    root, run_id, artifact_id = _source_project(tmp_path, pd.DataFrame({
+        "x": [1.0, 2.0, 4.0, 3.0, 6.0, 5.0], "y": [1.5, 2.5, 3.0, 4.5, 5.0, 6.5], "neg": [-1, 2, 3, 4, 5, 6]}))
+    target = {"kind": "dataset_node", "run_id": run_id, "node_id": "stage:source", "artifact_id": artifact_id}
+    body = {"mode": "preview", "request_id": "refused", "target": target, "steps": [
+        workflow_step(step, "model.genesis", {"model_family": family, "branches": [
+            {"branch_id": "fit", "outcome": outcome, "predictors": ["x"]}]}) for step, family, outcome in steps]}
+    response = _post(client, root, body)
+    assert_status(response, 422)
+    error = response.json()["error"]
+    assert error["details"]["reader_message"] == expected
+    assert f"workflow step {steps[-1][0]} " in error["message"], "Callers still get the step they sent"
+    assert not (root / "workbench" / "proposals").exists()
+
+
 def test_partial_failure_reports_completed_artifacts_and_blocked_dependencies(client, source):
     root, target = source
     steps = [_explore(), workflow_step("bad", "statistical.explore", {
@@ -694,6 +715,29 @@ def test_concurrent_same_request_has_one_effect_and_ledger_entry(client, source,
     assert len((root / "workbench" / "analysis_ledger.jsonl").read_text().splitlines()) == 1
 
 
+def test_an_approval_that_expires_before_the_run_says_so_and_runs_nothing(client, source, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from workbench.operation_approvals import OperationApprovalStore
+
+    root, target = source
+    preview = _post(client, root, {"mode": "preview", "request_id": "slow", "target": target, "steps": [_explore()]})
+    assert_status(preview, 200)
+    before = sorted(path.name for path in (root / "runs").iterdir())
+    create = OperationApprovalStore.__init__
+
+    def later(self, path, *, clock=None):
+        create(self, path, clock=lambda: datetime.now(timezone.utc) + timedelta(minutes=10))
+
+    monkeypatch.setattr(OperationApprovalStore, "__init__", later)
+    refused = _confirm(client, root, preview.json())
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "OPERATION_DENIED"
+    message = refused.json()["error"]["message"]
+    assert "expired" in message and "Preview the analysis again" in message, "Name the cause and the way forward"
+    assert "permission" not in message.lower()
+    assert sorted(path.name for path in (root / "runs").iterdir()) == before
+    assert not (root / "workbench" / "analysis_ledger.jsonl").exists()
+
+
 @pytest.mark.parametrize("revoked", [False, True])
 def test_upload_is_verified_then_materialized_only_after_confirmation(client, tmp_path, monkeypatch, revoked):
     from workbench.projects import create_project
@@ -726,6 +770,10 @@ def test_upload_is_verified_then_materialized_only_after_confirmation(client, tm
     assert_status(response, 200)
     assert response.json()["status"] == "completed", response.json()
     assert response.json()["target"]["node_ref"] == "stage:raw"
+    from workbench.lineage.project_forest import build_project_forest
+    forest = build_project_forest(root / "runs")
+    assert [head["run_id"] for head in forest["heads"]] == [response.json()["target"]["run_id"]]
+    assert any(n["id"] == "stage:raw" and n["node_hash"] == sha for n in forest["nodes"].values())
 
 
 def test_runtime_rechecks_the_registered_input_frozen_at_compilation(source):
@@ -848,6 +896,7 @@ def test_model_target_uses_the_completed_kernel_and_owned_dataset(client, tmp_pa
         catalog = project_get(client, "/operations", root, target=json.dumps(target))
         assert len(reads) == 1, "Verify registered model data without decoding rows to display capabilities"
     assert_status(catalog, 200)
+    assert catalog.json()["model_columns"] == list(frame.columns), "Name the columns of the table the model was estimated on"
     entries = {item["id"]: item for item in catalog.json()["operations"]}
     assert entries["postestimation.wald"]["availability"]["status"] == "needs_parameters"
     for operation in ("iv.ar_confidence", "iv.first_stage"):
@@ -856,6 +905,7 @@ def test_model_target_uses_the_completed_kernel_and_owned_dataset(client, tmp_pa
         "steps": [workflow_step("stage", "iv.first_stage", {})]})
     assert incompatible.status_code == 422 and "incompatible" in incompatible.text, incompatible.text
     invalid = project_get(client, "/operations", root, target=json.dumps({**target, "node_id": "model:logit_9"}))
+    assert "model_columns" not in invalid.json()
     entries = {item["id"]: item for item in invalid.json()["operations"]}
     assert entries["postestimation.wald"]["availability"]["status"] == "unavailable"
     composed = _post(client, root, {"mode": "preview", "request_id": "model-target-composed", "target": target,
@@ -995,3 +1045,20 @@ def test_manual_binding_uses_the_registered_panel_before_review_without_a_model(
     execution = _confirm(client, root, preview)
     assert_status(execution, 200)
     assert execution.json()["status"] == "completed"
+
+
+def test_native_model_choices_survive_preview_draft_confirmation_and_replay(client, tmp_path):
+    from workbench.projects import create_project
+    from workbench.services.results_service import read_model_results
+
+    root = create_project(tmp_path, "native").root
+    body = _model_request(root)
+    body["steps"][0]["spec"].update(covariance="robust", estimation_engine="v2")
+    preview = _post(client, root, body).json()
+    assert preview["status"] == "awaiting_confirmation" and not list((root / "runs").iterdir())
+    result = _confirm(client, root, preview).json()
+    assert result["status"] == "completed", result.get("error")
+    assert _confirm(client, root, preview).json() == result
+    ref, = [node for node in result["steps"][0]["node_refs"] if node.get("model")]
+    model, = read_model_results(root / "runs" / ref["run_id"])
+    assert (model["numerical_engine_version"], model["covariance_estimator"]) == ("v2", "HC1")

@@ -247,6 +247,12 @@ def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
         positions = np.sort(np.concatenate((_periods[t], _periods[base_t])))
         subset = frame.iloc[positions]
         sub = subset.loc[subset[entity].isin(keep), [entity, time, y]]
+    from ..econometrics.fit_support import within_values
+
+    values = sub[y]
+    stable, _ = within_values(values, sub[entity])
+    if stable is not values:
+        sub = sub.assign(**{y: stable})
     wide = sub.pivot_table(index=entity, columns=time, values=y)
     # v1.5.6 hardening — Fix #3: if neither required period survived the
     # complete-case pivot (e.g. an all-NaN outcome empties the cell), the
@@ -258,7 +264,8 @@ def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
                 "valid": False, "warning": "CS_EMPTY_CELL"}
     ok = wide[[t, base_t]].notna().all(axis=1)        # cell-level complete-case
     units = wide.index[ok].to_numpy()
-    dY = (wide.loc[units, t] - wide.loc[units, base_t]).to_numpy()
+    end, start = wide.loc[units, t], wide.loc[units, base_t]
+    dY = (end - start).to_numpy()
     D = treated.reindex(units, fill_value=False).to_numpy(dtype=float)
     if D.sum() == 0 or (1.0 - D).sum() == 0:
         return {"att": float("nan"), "n_treated": int(D.sum()),
@@ -335,7 +342,8 @@ def att_gt_cell(*, frame, entity, time, y, g, t, base_t, control_group,
     # `_trim` is the DRDID 0/1 trim weight (the trim source of truth).
     return {"att": att, "n_treated": int(D.sum()), "n_control": int((1 - D).sum()),
             "valid": True, "warning": None, "_units": units, "_D": D, "_dY": dY,
-            "_X": X, "_ps": ps, "_mhat": mhat, "_trim": trim}
+            "_X": X, "_ps": ps, "_mhat": mhat, "_trim": trim,
+            "_levels": (start, end)}
 
 
 CS_MAX_GK = 50_000_000   # G*K guard threshold
@@ -396,6 +404,20 @@ def cohort_rows(cohort, units, *, float_keys=False):
     return rows, {g: int((cohort == g).sum()) for g in labels}
 
 
+def _exact_contrast(cell, method):
+    treatment, changes = cell["_D"], cell["_dY"]
+    adjusted = method != CS_EST_METHOD_VALUES[1]
+    residuals = changes - cell["_mhat"] if adjusted else changes
+    levels = [side.reindex(cell["_units"]).to_numpy(float) for side in cell["_levels"]]
+    scale = np.maximum(np.abs(levels[0]), np.abs(levels[1]))
+    error = np.finfo(float).eps * (scale + np.abs(changes) * (2 + cell["_X"].shape[1]))
+    for arm in (0, 1):
+        use = treatment == arm
+        if np.max((residuals - error)[use]) > np.min((residuals + error)[use]):
+            return None
+    return float(np.mean(error))
+
+
 def estimate_att_gt(norm, *, control_group, est_method, base_period,
                     anticipation, covariates, cluster_var) -> EffectEstimateBundle:
     """Assemble per-(g,t) ATT + influence functions into an EffectEstimateBundle.
@@ -444,6 +466,8 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
     estimates = np.full(K, np.nan)
     obs_if = np.zeros((G, K))                 # observation/unit-level IF (cluster=entity default)
     meta = []
+    from ..contracts.model.result_versions import fit_policy
+
     ps_mins, ps_maxs, omitted = [], [], []
     for k, (g, t, base_t) in enumerate(cells):
         cell = att_gt_cell(frame=frame, entity=entity, time=time, y=y, g=g, t=t,
@@ -457,7 +481,12 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
                "valid": cell["valid"], "warning": cell.get("warning")}
         if cell["valid"]:
             estimates[k] = cell["att"]
-            inf = cell_influence_function(cell, est_method=est_method)
+            error = _exact_contrast(cell, est_method) if fit_policy() >= 6 else None
+            if error is not None:
+                rec["exact_contrast"] = True
+                rec["contrast_error"] = error
+            else:
+                inf = cell_influence_function(cell, est_method=est_method)
             # DRDID's cell influence function is defined over the cell SUBSAMPLE of
             # n_cell units (its SE = sqrt(sum(psi^2))/n_cell). did::att_gt embeds it
             # into the full N-unit sample as a full-sample influence function, scaled
@@ -466,7 +495,8 @@ def estimate_att_gt(norm, *, control_group, est_method, base_period,
             # m$inffunc to ~1e-8). Scaling preserves the mean-zero property.
             n_cell = cell["n_treated"] + cell["n_control"]
             scale = G / n_cell
-            obs_if[entity_positions(pos, cell["_units"]), k] = inf * scale
+            if error is None:
+                obs_if[entity_positions(pos, cell["_units"]), k] = inf * scale
             ps_mins.append(float(np.min(cell["_ps"])))
             ps_maxs.append(float(np.max(cell["_ps"])))
         else:

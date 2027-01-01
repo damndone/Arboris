@@ -212,7 +212,7 @@ def _computed_summary(payload):
 
 
 def build_context(root, plan, *, mode, candidate, config, session_id=None):
-    from .completion_targets import computed_result
+    from ..services.model_evidence import registered_result
     from .delivery import delivery_state
     # The reviewer judges the evidence the completion gate judged.
     check, evidence = delivery_state(root, plan, session_id=session_id)
@@ -235,7 +235,7 @@ def build_context(root, plan, *, mode, candidate, config, session_id=None):
     for role, ref in refs:
         artifact = products.load(ref)
         if role == 'results' and artifact is not None and artifact.artifact_type in {'statistical_exploration', 'p7_analysis', 'workflow_capability_result'}:
-            if (not computed_result(products, ref, artifact) or packet['source'] is None
+            if (not registered_result(products, ref, artifact) or packet['source'] is None
                     or not any(a.sha256 == packet['source']['sha256'] for a in products.ancestors(ref))):
                 complete = False
                 continue

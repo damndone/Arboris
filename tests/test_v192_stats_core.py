@@ -369,3 +369,60 @@ def test_detail_percentiles_match_r_quantile_type_two():
         ("p1", "p5", "p10", "p25", "p50", "p75", "p90", "p95", "p99"),
         (-5., -5., -2., -0.5, 0.5, 5.5, 7., 8., 8.),
     ))
+
+
+@pytest.mark.parametrize("size", [1, 3, 11, 50, 190, 1024])
+def test_native_multiplicity_preserves_each_historical_rounding_path(size):
+    from statsmodels.stats.multitest import multipletests
+    from workbench.stats_v2 import adjust_probabilities
+
+    p = np.random.default_rng(size).random(size) ** 4
+    p[::4] = 0.125
+    if size > 5:
+        p[1:4] = (0., np.nextafter(0., 1.), 1.)
+    p = p[::-1]
+    original = p.copy()
+    order = np.argsort(p)
+    expected = np.empty_like(p)
+    expected[order] = np.minimum.accumulate((p[order] * size / np.arange(1, size + 1))[::-1])[::-1]
+    holm, bh = adjust_probabilities(p, "holm_bh")
+    np.testing.assert_array_equal(holm, multipletests(p, method="holm")[1])
+    np.testing.assert_array_equal(holm, adjust_probabilities(p))
+    np.testing.assert_array_equal(bh, expected)
+    np.testing.assert_array_equal(adjust_probabilities(p, "fdr_bh"), multipletests(p, method="fdr_bh")[1])
+    np.testing.assert_array_equal(p, original)
+
+
+def test_adjust_probabilities_refuses_invalid_evidence():
+    from workbench.stats_v2 import adjust_probabilities
+
+    for sample in ([-0.01], [1.01], [float("inf")], [float("nan")], [[0.5]]):
+        with pytest.raises(ValueError):
+            adjust_probabilities(sample)
+    with pytest.raises(ValueError):
+        adjust_probabilities([0.1], "other")
+    assert adjust_probabilities([]).size == 0
+
+
+def test_adjustment_counts_only_eligible_members_and_keeps_test_families_separate():
+    from workbench.combinators.by_group import adjust_across_groups
+
+    rows = [dict(test_id="a", p_value=p) for p in (0.01, None, float("nan"), float("inf"), 0.04)]
+    rows.append(dict(test_id="b", p_value=0.03))
+    adjust_across_groups(rows)
+    assert [r["groups_in_adjustment"] for r in rows] == [2, 2, 2, 2, 2, 1]
+    for k in ("p_value_holm_across_groups", "p_value_bh_across_groups"):
+        assert [r[k] for r in rows] == [0.02, None, None, None, 0.04, 0.03]
+
+
+@pytest.mark.parametrize("zeros", [[0., -0.], [-0., 0.], [-0.], [0., -0., 0., -0.]])
+def test_signed_zero_ties_keep_group_order_and_scan_bits(zeros):
+    from statsmodels.stats.multitest import multipletests
+    from workbench.stats_v2 import adjust_probabilities
+
+    p = np.array([0.51, *zeros, 0.14] * 21)
+    holm, bh = adjust_probabilities(p, "holm_bh")
+    assert not np.signbit(holm).any()
+    assert np.all(np.signbit(bh[p == 0]) == np.signbit(zeros[-1]))
+    expected = multipletests(p, method="fdr_bh")[1]
+    assert adjust_probabilities(p, "fdr_bh").tobytes() == expected.tobytes()

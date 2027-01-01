@@ -1,0 +1,92 @@
+{
+ "handoff_id": "2026-12-26-v192-plan-outputs",
+ "branch": "workbench-v1.9.2",
+ "worktree": ".worktrees/workbench-v1.9.2",
+ "worktree_relative_to": "primary_git_worktree",
+ "owner": "Claude Code, main line. No push, pull request, tag, release or dependency installation.",
+ "base_commit": "0e216b788",
+ "readme": "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md",
+ "rules": [
+  "The user approved asking live stage 1 again on 2026-12-26 within 70 requests, stopping when a question does not pass. A1 stopped the round after 7 requests; no further live request is made here.",
+  "The delivery check keeps every verdict it gives now. Only what it says to the model and to the person changes.",
+  "No rule names a question, dataset, column, model or number. The Agent protocol text stays as it is.",
+  "No tolerance, threshold, golden value, grading rule or approval requirement changes. Existing tests keep their assertions."
+ ],
+ "always_allowed": [
+  ".agent/devlines/*",
+  "docs/superpowers/followups/BACKLOG.md"
+ ],
+ "forbidden_paths": [
+  "AGENTS.md",
+  "local/STORAGE_BUDGET.json",
+  "scripts/handoff_check.py",
+  "scripts/gate.sh",
+  "scripts/perf_host.py",
+  "scripts/agent_eval/*",
+  "docs/superpowers/handoffs/2026-12-23-*",
+  "native/*",
+  "backend/workbench/estimation_v2/*",
+  "backend/workbench/inference/*",
+  "docs/superpowers/handoffs/2026-12-24-*",
+  "docs/superpowers/handoffs/2026-12-26-v192-integration-fixes-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-missing-items-tasks.json",
+  "evaluations/v1.9.2/live-acceptance/*",
+  "docs/superpowers/handoffs/2026-12-26-v192-small-gaps-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-column-types-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-generality-tasks.json",
+  "docs/superpowers/handoffs/2026-12-26-v192-number-sources-tasks.json"
+ ],
+ "evidence_only_paths": [
+  ".agent/devlines/*",
+  "docs/superpowers/decisions.md",
+  "docs/superpowers/followups/BACKLOG.md",
+  "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+ ],
+ "progress": {
+  "W01": {
+   "status": "done",
+   "commits": [
+    "e547546164c375ef185b9555fa1323f78122b63c",
+    "3731eb82251c5c4af467f1238e42cab7218b9839"
+   ],
+   "notes": "The check's verdicts are unchanged. The first full run failed one existing test that allowed half a second on a busy machine; its record is kept and the test no longer uses a clock. No live model has met these changes.",
+   "test_changes": [
+    {
+     "path": "tests/test_agent_read_batches.py",
+     "reason": "The abort test waits for both reads or the end of the turn instead of half a second. Every assertion stays, one is added, and reads that do not overlap still fail it."
+    }
+   ]
+  }
+ },
+ "tasks": [
+  {
+   "id": "W01",
+   "priority": "P1",
+   "title": "Say which promised outputs of a finished step are not matched",
+   "allowed_paths": [
+    "backend/workbench/*",
+    "tests/*",
+    "docs/manual/*",
+    "docs/superpowers/decisions.md",
+    "docs/superpowers/followups/BACKLOG.md",
+    "docs/superpowers/handoffs/*",
+    "docs/superpowers/evaluations/2026-12-25-v192-live-agent-results.md"
+   ],
+   "goal": "A step that ran is not itself listed as unverified: the notice names the promised outputs no result was matched to. A requirement that covers something the plan lacks is refused with what it can cover. A prepared step says that a card, not a typed reply, confirms it.",
+   "done_when": [
+    {
+     "kind": "command",
+     "run": "PYTHONPATH=backend:scripts:tests:. {python} -B -m pytest -q -p no:cacheprovider tests/test_v192_plan_outputs.py tests/test_v192_agent_completion_plan_obligations.py tests/test_v192_agent_completion_public.py tests/test_v192_agent_followup_plan.py"
+    },
+    {
+     "kind": "log",
+     "name": "batch"
+    },
+    {
+     "kind": "log",
+     "name": "frontend"
+    }
+   ]
+  }
+ ]
+}

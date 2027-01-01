@@ -13,11 +13,54 @@ from bisect import bisect_left
 import numpy as np
 import pandas as pd
 
-from ..data_v2 import stable_groups
+from ..contracts.model.result_versions import fit_policy
+from ..data_v2 import duplicate_count, stable_groups
+
+
+def cell_locations(frame, entity, time, mask):
+    return ", ".join(f"{entity}={frame[entity].iloc[i]} {time}={frame[time].iloc[i]}"
+                     for i in np.flatnonzero(mask)[:8])
+
+
+def _checked_grid(frame, y, entity, time, cohort, normalized):
+    from ..econometrics.fit_support import linear_origins, relative_frame
+    from .did_spec import verified_periods
+
+    if frame.empty or frame[entity].hasnans:
+        raise ValueError(f"DID_UNBALANCED_PANEL: provide valid {entity} and {time} for every observation.")
+    periods = verified_periods(frame[time])
+    dates = verified_periods(frame[cohort], cohort=True).astype(float)
+    if not normalized:
+        dates = dates.where(dates > 0)
+    units = frame[entity]
+    if dates.groupby(units, observed=True, sort=False).nunique(dropna=False).gt(1).any():
+        raise ValueError(f"DID_INCONSISTENT_COHORT: each {entity} must have one adoption period in {cohort}.")
+    values = pd.to_numeric(frame[y], errors="coerce")
+    invalid = ~np.isfinite(values.to_numpy(dtype=float, na_value=np.nan))
+    if invalid.any():
+        raise ValueError(
+            f"DID_BACON_EMPTY_CELL: balanced TWFE comparisons require finite {y}. "
+            f"Check {int(invalid.sum())} missing or invalid cells including {cell_locations(frame, entity, time, invalid)}."
+        )
+    grid = pd.DataFrame({"unit": units, "period": periods, "value": values, "_cohort_val": dates}, copy=False)
+    if duplicate_count(grid, ["unit", "period"], stop_at_first=True):
+        repeated = grid.duplicated(["unit", "period"], keep=False)
+        raise ValueError(f"DID_UNBALANCED_PANEL: duplicate observations at {cell_locations(frame, entity, time, repeated)}.")
+    return relative_frame(grid, linear_origins(grid, ["value"]))
+
+
+def _missing_cells(grid, counts, observed, entity, time):
+    examples = []
+    for unit in counts[counts != len(observed)].index[:8]:
+        absent = pd.Index(observed).difference(grid.loc[grid.unit == unit, "period"], sort=False)
+        examples.extend(f"{entity}={unit} {time}={t}" for t in absent[:8 - len(examples)])
+        if len(examples) == 8:
+            break
+    return f" Missing {len(observed) * len(counts) - len(grid)} cells including {', '.join(examples)}."
 
 
 def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: str,
-                            cohort: str) -> dict:
+                            cohort: str, normalized: bool = False) -> dict:
     """Decompose the TWFE DiD estimate into weighted 2x2 comparisons
     (Goodman-Bacon 2021).
 
@@ -27,21 +70,30 @@ def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: s
     Never-treated units are encoded either as NaN or as a non-positive cohort
     value (0 / <=0 sentinel) and form the never-treated control group U.
     """
-    df = frame.copy(deep=False)  # Rebind complete columns without modifying the input.
-    df[time] = pd.to_numeric(df[time], errors="coerce")
-    df["_cohort_val"] = pd.to_numeric(df[cohort], errors="coerce")
+    strict = fit_policy() >= 6
+    if strict:
+        df = _checked_grid(frame, y, entity, time, cohort, normalized)
+        unit_label, time_label = entity, time
+        y, entity, time = "value", "unit", "period"
+    else:
+        df = frame.copy(deep=False)  # Rebind complete columns without modifying the input.
+        df[time] = pd.to_numeric(df[time], errors="coerce")
+        df["_cohort_val"] = pd.to_numeric(df[cohort], errors="coerce")
     # Goodman-Bacon is defined for balanced panels. Enforce it loudly rather than
     # returning a silently-wrong decomposition on ragged data.
-    counts = df.groupby(entity)[time].nunique()
+    counts = df.groupby(entity, observed=True)[time].nunique() if strict else df.groupby(entity)[time].nunique()
     # Every unit holds all distinct periods exactly when all units hold the same set.
     observed_times = df[time].unique()
     if df[time].isna().any() or counts.nunique() != 1 or counts.iloc[0] != len(observed_times):
         raise ValueError(
             "DID_UNBALANCED_PANEL: Goodman-Bacon decomposition requires a balanced "
             "panel (every unit observed in the same set of periods)."
+            + (_missing_cells(df, counts, observed_times, unit_label, time_label) if strict else "")
         )
     # Never-treated cohort: NaN or non-positive sentinel (e.g. 0) -> +inf group.
-    never_mask = df["_cohort_val"].isna() | (df["_cohort_val"] <= 0)
+    never_mask = df["_cohort_val"].isna()
+    if not strict:
+        never_mask |= df["_cohort_val"] <= 0
     df["_grp"] = df["_cohort_val"].where(~never_mask, np.inf)
 
     times = sorted(observed_times)
@@ -69,7 +121,7 @@ def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: s
             return df[y].iloc[post].mean() - df[y].iloc[pre].mean()
 
         estimate = change(treated) - change(control)
-        if np.isnan(estimate):
+        if np.isnan(estimate) or (strict and not np.isfinite(estimate)):
             raise ValueError(
                 "DID_BACON_EMPTY_CELL: a 2x2 comparison had an empty cell; "
                 "cannot decompose."
@@ -124,6 +176,8 @@ def goodman_bacon_decompose(frame: pd.DataFrame, *, y: str, entity: str, time: s
 
     total = sum(w for _, w, _ in weights_raw)
     if total <= 0:
+        if strict:
+            raise ValueError("DID_BACON_EMPTY_CELL: no 2x2 comparison has both pre- and post-treatment support.")
         return {"components": [], "weighted_avg": 0.0, "forbidden_weight": 0.0,
                 "message": "No valid 2x2 comparisons (degenerate timing)."}
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from contextlib import suppress
+
 from ...artifacts import register_artifact, write_json
-from ...cleaning import clean_frame, cleaned_column
+from ...cleaning import clean_frame, cleaned_column, numbers_to_fit
 from ..context import DataHandle, ModelingContext, RunEnv
 
 
@@ -52,6 +54,13 @@ class CleaningStage:
             raw_inputs,
         )
 
+        measured = []
+        for name in (ctx.y_col, *ctx.x_cols, *(ctx.artifacts.get("_iv_endog") or ()), *(ctx.artifacts.get("_iv_instruments") or ())):
+            with suppress(ValueError):
+                measured.append(cleaned_column({"_actions": actions}, name))
+        attributes = dict(cleaned.attrs)
+        cleaned = numbers_to_fit(cleaned, measured)
+        cleaned.attrs.update(attributes)
         ctx = ctx.with_data(
             DataHandle.of(
                 cleaned,

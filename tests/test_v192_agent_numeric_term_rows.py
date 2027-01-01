@@ -59,3 +59,27 @@ def test_one_term_row_uses_one_named_statistic_per_column_and_one_fit():
     assert check(headings + "| educ | 0.463 | 0.123 | 0.252 |", _given(other))
     assert check(headings + "| educ | 0.099 | 0.463 | 0.000003 |", _given())
     assert check(headings + "| educ | 0.463 | 0.099 | 0.463 |", _given())
+
+
+def _beside_the_selected_model(*coefficients):
+    context = {"node_summary": {"metrics": {"coefficients": [
+        {"display_name": name, "variable": name, "estimate": estimate, "std_error": error, "p_value": p}
+        for name, estimate, error, p in coefficients]}}}
+    return [{"role": "system", "name": "workbench_context",
+             "content": "Workbench read-only context. Do not invent facts or execute actions.\n" + json.dumps(context)}, *_given()]
+
+
+def test_a_new_fit_may_be_compared_with_the_selected_model():
+    """Live acceptance C2 on a19c0f77d (2026-12-26): the selected model's own coefficients, given to the model with the
+    question, were flagged as matching no result once the new fit had reported the same terms."""
+    messages = _beside_the_selected_model(("educ", 0.1075, 0.0141, 0.032), ("exper", 0.0416, 0.0132, 0.0017))
+    reply = ("| 变量 | 原系数 | 原 p 值 | 新系数 |\n|---|---|---|---|\n| educ | 0.108 | 0.032 | 0.463 |\n")
+
+    assert not check(reply, messages)
+    assert {item.text for item in check(reply.replace("0.108", "0.118"), messages)} == {"0.118"}
+    assert "educ: 0.042" in {item.text for item in check(reply.replace("0.108", "0.042"), messages)}
+
+
+def test_the_selected_model_alone_adds_no_row_to_check():
+    messages = _beside_the_selected_model(("exper", 0.0416, 0.0132, 0.0017))
+    assert not any(item.text.startswith("exper:") for item in check("| 变量 | 值 |\n|---|---|\n| exper | 0.463 |", messages))

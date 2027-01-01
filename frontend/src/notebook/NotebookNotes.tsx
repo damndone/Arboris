@@ -52,15 +52,14 @@ export function NotebookNotes({ projectRoot, notebookId, selection, onDismiss }:
     }
   }
 
+  if (!selection && !saved && !error && notes.length === 0) return null;
   return <section className="nb-selection-composer nb-notes" data-testid="notebook-notes" aria-label="Notebook notes">
-    <h3>Notebook notes</h3>
-    <p>Saved in this project with the selected source.</p>
+    <h3>Notes</h3>
     {loading ? <p role="status">Loading notes…</p> : null}
     {notes.length > 0 ? <ul className="nb-notes-list">{notes.map((note) => <li key={note.note_id}>
       <blockquote>{note.text}</blockquote>
-      <p>{note.source_label} · <code>{note.source_ref}</code></p>
-      <time dateTime={note.created_at}>{new Date(note.created_at).toLocaleString()}</time>
-    </li>)}</ul> : !loading && !error ? <p>No saved notes yet.</p> : null}
+      <p title={note.source_ref}>{note.source_label} · <time dateTime={note.created_at}>{new Date(note.created_at).toLocaleString()}</time></p>
+    </li>)}</ul> : null}
     {selection ? <div ref={draft} data-testid="notebook-note-draft">
       <h4>Save selected passage</h4>
       <blockquote>{selection.text}</blockquote>

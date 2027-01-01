@@ -45,6 +45,8 @@ function StepConfirmationClock({ step, proposals }: {
 }
 
 /** This plan authorizes workflow scope; it is not statistical preregistration. */
+const ASKED_RESULTS = { confidence_interval: "Confidence interval", robustness_check: "Robustness check" };
+
 export function AgentPlanPanel() {
   const agent = useAgentSurfaceOptional();
   const [draft, setDraft] = useState<(AgentPlanPatch & { editedTargets?: ResearchTarget[] }) | null>(null);
@@ -68,7 +70,12 @@ export function AgentPlanPanel() {
   if (!plan) return agent.planError ? <section className="wb-agent-plan" aria-label="Analysis plan"><p role="alert">{agent.planError}</p><button onClick={() => void agent.refreshPlan?.()}>Reload current plan</button></section> : null;
   const busy = agent.planBusy || agent.isSubmitting || agent.sessionStatus === "running";
   const changed = draft !== null && draft.version !== plan.version;
-  const awaitingApproval = plan.approved_version !== plan.version && ["draft","needs_approval"].includes(plan.status);
+  const operationCoverage = new Map(plan.steps.map(step => [step.step_id, coveredOperations(step)]));
+  const verifiedDone = new Set(plan.steps.filter(step => ["done", "completed"].includes(step.status)
+    && operationCoverage.get(step.step_id) === step.operation_ids.length).map(step => step.step_id));
+  const finishedDraft = plan.status === "draft" && verifiedDone.size > 0
+    && plan.steps.every(step => step.status === "skipped" || verifiedDone.has(step.step_id));
+  const awaitingApproval = plan.approved_version !== plan.version && !finishedDraft && ["draft","needs_approval"].includes(plan.status);
   const checkScope = JSON.stringify([agent.sessionId, plan.plan_id, plan.version]);
   const check = parameterCheck?.scope === checkScope ? parameterCheck : null;
   const preflight = check?.result;
@@ -88,9 +95,6 @@ export function AgentPlanPanel() {
     }
   };
   const approve = () => {setFailure(null);void agent.approvePlan?.(plan.version).catch(error => setFailure(error instanceof Error ? error.message : "Could not approve plan."));};
-  const operationCoverage = new Map(plan.steps.map(step => [step.step_id, coveredOperations(step)]));
-  const verifiedDone = new Set(plan.steps.filter(step => ["done", "completed"].includes(step.status)
-    && operationCoverage.get(step.step_id) === step.operation_ids.length).map(step => step.step_id));
   const verification = agent.planVerification?.plan_id === plan.plan_id && agent.planVerification.plan_version === plan.version
     ? agent.planVerification : null;
   const targets = researchTargets(plan.completion);
@@ -100,11 +104,13 @@ export function AgentPlanPanel() {
     onToggle={event => setOpen((event.currentTarget as HTMLDetailsElement).open)}>
     <summary ref={summaryRef} tabIndex={0}>
       <span className="wb-agent-plan__title">Plan v{plan.version}</span>
-      <span className="wb-agent-plan__meta">{plan.status} · Execution: {verifiedDone.size}/{plan.steps.length} completed {plan.steps.length === 1 ? "step" : "steps"}</span>
+      <span className="wb-agent-plan__meta">{finishedDraft ? "completed" : plan.status} · Execution: {verifiedDone.size}/{plan.steps.length} completed {plan.steps.length === 1 ? "step" : "steps"}</span>
       {plan.steps.filter(step => step.status === "running" || step.status === "awaiting").map(step => (
         <span className="wb-agent-plan__meta" key={step.step_id}>{step.status === "running" ? "Running" : "Waiting"}: {step.title}</span>
       ))}
       {blocked && <span className="wb-agent-plan__meta">Parameters blocked</span>}
+      {!draft && awaitingApproval && agent.executionMode === "auto"
+        && <span className="wb-agent-plan__mode" title="Approved steps run without asking, except high-risk steps and steps a project rule holds.">Auto mode</span>}
       {!draft && awaitingApproval && <button type="button" className="wb-agent-plan__approve" disabled={busy || checking || blocked}
         onClick={event => {event.preventDefault();approve();}}>Approve plan v{plan.version}</button>}
     </summary>
@@ -121,6 +127,7 @@ export function AgentPlanPanel() {
       <ul>{plan.completion?.requirements?.map(requirement => <li key={requirement.id}>
         <strong>{requirement.id}</strong>{" · "}{requirement.operation.operation_id}
         <ul>{requirement.covers.map((slot, index) => <li key={index}>{slotText(plan, slot)}</li>)}</ul>
+        {Boolean(requirement.delivers?.length) && <p>Delivers: {requirement.delivers?.map(name => ASKED_RESULTS[name as keyof typeof ASKED_RESULTS]).join(", ")}</p>}
         <details><summary>Exact specification · {requirement.operation.step_id}</summary>
           <pre className="wb-agent-plan__spec">{JSON.stringify(requirement.operation.spec, null, 2)}</pre>
         </details>
@@ -191,6 +198,7 @@ export function AgentPlanPanel() {
         <ul>{verification.criteria_verification.requirements.map(requirement => <li key={requirement.id}>
           <strong>{requirement.id || "Plan definitions"} · {requirement.status}</strong>
           <p>{requirement.reason}</p>
+          {requirement.delivers?.map(item => <p key={item.result}>{ASKED_RESULTS[item.result]}: {item.status}</p>)}
           {requirement.verified_artifacts.length > 0 && <small>{requirement.verified_artifacts.length} registered artifact{requirement.verified_artifacts.length === 1 ? "" : "s"}</small>}
         </li>)}
           {verification.criteria_verification.unbound_slots.map((slot, index) => <li key={`unbound-${index}`}>
@@ -215,7 +223,7 @@ export function AgentPlanPanel() {
         <button disabled={busy} onClick={() => {setDraft(null);setFailure(null);}}>Discard draft</button>
       </> : <>
         <button disabled={busy} onClick={() => setDraft({version:plan.version,question:plan.question,criteria:[...plan.criteria],steps:plan.steps.map(s => ({step_id:s.step_id,title:s.title,operation_ids:[...s.operation_ids],depends_on:[...s.depends_on],expected_outputs:[...s.expected_outputs]}))})}>Edit plan</button>
-        {agent.executionMode === "auto" && agent.approveAndRunPlan && plan.approved_version !== plan.version && ["draft","needs_approval"].includes(plan.status) && <>
+        {agent.executionMode === "auto" && agent.approveAndRunPlan && awaitingApproval && <>
           <button disabled={busy || checking || blocked || Boolean(agent.durableTurns?.length)} onClick={() => {
             setFailure(null);
             void agent.approveAndRunPlan?.(plan.version).catch(error => setFailure(error instanceof Error ? error.message : "Could not approve and run plan."));

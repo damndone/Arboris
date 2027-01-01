@@ -1,6 +1,7 @@
 """Chat input checks, bounded prompts, and report corrections for the HTTP service."""
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -255,14 +256,14 @@ def _contract_error(error, quality, retries, attempts):
     )
 
 
-def chat_reply(request, contract, messages, send, budget):
-    result = send(messages, "initial_generation")
+async def chat_reply(request, contract, messages, send, budget):
+    result = await send(messages, "initial_generation")
     quality = None
     text = result["text"]
     if contract is not None:
         for retries in range(3):
             try:
-                text, quality = _validate_report_text(result["text"], contract)
+                text, quality = await asyncio.to_thread(_validate_report_text, result["text"], contract)
                 break
             except ReportContractError as error:
                 quality = getattr(error, "quality", None) or quality
@@ -274,7 +275,7 @@ def chat_reply(request, contract, messages, send, budget):
                 if correction is None:
                     raise _contract_error(error, quality, retries, budget.attempts) from error
                 phase = "contract_correction" if retries == 0 else "final_correction"
-                result = send([*messages, correction], phase)
+                result = await send([*messages, correction], phase)
     response = {"text": text, "model": result["model"], "context_fingerprint": request.packet.get("context_fingerprint")}
     if quality is not None:
         response["report_quality"] = _quality_response_payload(quality)

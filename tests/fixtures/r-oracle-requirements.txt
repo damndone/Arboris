@@ -21,6 +21,7 @@
 # --- survey design (v1.8.7) ---
 survey          # Lumley; svydesign/svyglm/svyolr/svycoxph, replicate weights, withReplicates
 MASS            # polr — ordinal logit oracle
+ordinal         # clm — cut points of ordered logit and probit, Newton with exact derivatives
 nnet            # multinom — multinomial logit oracle
 quantreg        # rq — quantile regression oracle
 survival        # coxph — Cox oracle

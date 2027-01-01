@@ -9,12 +9,15 @@ import json
 import re
 from dataclasses import dataclass, field
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 
 from ..canonical import sha256_canonical
 from .bounds import head, listed
 from ..services import research_history
+from ..services.calculation_outcome import WITHOUT_ESTIMATE, result_calculation
 from ..services.server_run_artifacts import VerifiedCompletionArtifact
+from ..services.workflow import recorded_step_spec
 from ..services.model_evidence import ModelEvidence, NATIVE_COMPANIONS, finite_number as _number
 from ..services import model_evidence
 from .completion_sensitivity import INFLUENCE_DISCLOSURE, INFLUENCE_NEXT_STEP, LEAVE_OUT_KEEPS_FLAGGED_STEP, MAX_OPTIONS, SENSITIVITY_NEXT_STEP, influence_comparison, specification_options
@@ -22,6 +25,7 @@ from .completion_profiles import iv_ar_wrapper, native_diagnostics, native_findi
 from .completion_targets import (TARGET_SCHEMA, TARGETS_SCHEMA, computed_result, contract_targets, matches_target,
                                  requested_outcomes, requested_targets, requested_targets_unbound)
 from .completion_outcome import NOT_SERVED, OUTCOME_FAMILY, checks_hold, checks_ref, comparison_step, not_served_step, outcome_family_types, same_outcome_families, unserved
+from .completion_present import DIAGNOSTIC_CONTENT, REPORT_COVERAGE_STEP, closest_report, composed, present_label, report_lacks, same_estimation
 from ..contracts.common import artifact_ref_schema
 from .plan_criteria import REQUIREMENTS_SCHEMA, PROOFS_SCHEMA
 
@@ -33,7 +37,7 @@ PLAYBOOKS = {
     'ols': ('ols', 'ols_robust', 'ols_clustered', 'ols_hac', 'wls'),
     'survival': ('survival_cox',),
     'panel': ('panel_ols',),
-    'did': ('did', 'did_twfe', 'twfe_did'),
+    'did': ('did', 'did_twfe', 'twfe_did', 'cs_did', 'sa_did'),
     'iv': ('iv_2sls',),
     'time_series': ('time_series', 'arima', 'sarima', 'var', 'vecm'),
     'lmm': ('linear_mixed_effects',),
@@ -73,7 +77,8 @@ CONTRACT_SCHEMA = {'type': 'object', 'required': ['playbooks', 'source'], 'prope
     'else': {'properties': {'playbooks': {'minItems': 1}}}}
 AGENT_CONTRACT_SCHEMA = {**CONTRACT_SCHEMA, 'properties': {**CONTRACT_SCHEMA['properties'], 'source': {
     **CONTRACT_SCHEMA['properties']['source'], 'required': ['run_id', 'artifact_id'],
-    'description': 'run_id and artifact_id of the registered dataset; the Workbench binds its sha256.'}}}
+    'description': 'run_id and artifact_id of the registered dataset, or its dataset node_id as artifact_id; '
+                   'the Workbench binds its sha256.'}}}
 # A source may carry the sha256 the Agent read before; the Workbench returns the verified one.
 INSPECT_SCHEMA = {"type": "object", "properties": {"source": {**_REF, "properties": {
     **_REF["properties"], "sha256": {"type": "string", "maxLength": 128}}}}, "additionalProperties": False}
@@ -149,10 +154,6 @@ def _terms(model):
     rows = coefficients.values() if isinstance(coefficients, Mapping) else coefficients or ()
     return tuple(sorted(str(row.get('coefficient_term') or row.get('term') or row.get('name') or '')
                         for row in rows if isinstance(row, dict)))
-
-
-DIAGNOSTIC_CONTENT = {'ols': "a Breusch-Pagan test and Cook's distance",
-                      'lmm': 'complete linear mixed-model analysis evidence'}
 
 
 def _diagnostics(family, values):
@@ -346,6 +347,7 @@ class _PlaybookReview:
     sensitivity_options: list = field(default_factory=list)
     disclosures: list = field(default_factory=list)
     not_served: dict = field(default_factory=dict)
+    present: dict = field(default_factory=dict)
 
     def bound(self, ref):
         return self.products.bound(self.source, ref)
@@ -383,6 +385,9 @@ class _PlaybookReview:
     def diagnostics(self, family, main_ref, main):
         products = self.products
         bound = [(ref, item) for ref, item in self.groups['diagnostics'] if main_ref and item and self.bound(ref)]
+        if main_ref:
+            bound.extend((ref, original) for ref, item in self.groups["diagnostics"]
+                         if item is None and (original := products.original_diagnostic(ref, self.source)) is not None)
         diagnostic_values = [value for ref, artifact in bound
                              if artifact.artifact_type in {'model_diagnostic', 'lmm_analysis_evidence', 'analysis_completion_evidence', 'p7_analysis', 'workflow_capability_result', 'model_result',
                                                                                      *(('model_checks',) if family == OUTCOME_FAMILY else ())}
@@ -401,10 +406,12 @@ class _PlaybookReview:
         if not _diagnostics(family, diagnostic_values):
             reason = 'computed_and_model_bound' if family in {'ols', 'lmm', 'survival', 'iv', 'panel', 'did', OUTCOME_FAMILY} else 'native_profile_unverified'
             self.missing.append(f'{family}:diagnostics:{reason}')
+            if diagnostic_values:
+                self.present[self.missing[-1]] = {'state': 'record_incomplete'}
             if family != OUTCOME_FAMILY and main_ref:
                 named = [ref['artifact_id'] for ref, _ in bound]
                 self.repairs.append({'family': family, 'reason': 'diagnostics_not_computed_on_primary',
-                    'action': f"No bound diagnostic holds {DIAGNOSTIC_CONTENT.get(family, 'the ' + family + ' diagnostics')} "
+                    'action': f"No bound diagnostic holds {DIAGNOSTIC_CONTENT[family][0]} "
                               f"computed on the primary model {main.get('model_id')} of run {main_ref['run_id']}"
                               + (f" (bound: {', '.join(named)})" if named else '') + ". Propose them on that model, "
                               "bind their artifacts in completion_evidence.diagnostics, then compose the report."})
@@ -425,10 +432,12 @@ class _PlaybookReview:
     def sensitivity(self, family, names, main_ref, main, diagnostic_values):
         compared = (set(names) | set(same_outcome_families(main.get('model_type')))
                     if family == OUTCOME_FAMILY and main else names)
-        comparisons = [(ref, other) for ref, other in self.models('sensitivity', compared)
-                       if main and _different_estimation(main, other)]
+        fits = list(self.models('sensitivity', compared)) if main else []
+        comparisons = [(ref, other) for ref, other in fits if _different_estimation(main, other)]
         if not comparisons:
             self.missing.append(f'{family}:sensitivity:distinct_point_estimation')
+            if repeated := same_estimation(main or {}, [other for _, other in fits]):
+                self.present[self.missing[-1]] = repeated
         influential = [v['cooks_distance'] for v in diagnostic_values if (v.get('cooks_distance') or {}).get('n_high', 0) > 0]
         influence_missing = False
         offered = []
@@ -451,6 +460,8 @@ class _PlaybookReview:
                                         'reason': option['unavailable'], 'action': INFLUENCE_DISCLOSURE})
                 else:
                     self.missing.append('ols:sensitivity:influence_sample_comparison')
+                    if partial:
+                        self.present[self.missing[-1]] = {'state': 'keeps_flagged'}
                     influence_missing = True
                     offered = [option]
         if (self.suggest or self.options) and main_ref and (influence_missing or not comparisons):
@@ -463,6 +474,15 @@ class _PlaybookReview:
                 self.repairs.append({'family': family, 'reason': 'no_distinct_sensitivity_fit', 'action': action})
 
 
+def method_refusal_step(refusal):
+    """What remains when the selected result is a method's own refusal: no repair of the reference can change it."""
+    offered = ', '.join(refusal.get('alternatives') or ())
+    return (f"The selected result is a refusal, not an estimate: {refusal.get('reason', '')} "
+            + (f'Methods that take these inputs: {offered}. Run one if it answers the question; otherwise say '
+               if offered else 'Say ')
+            + 'that this method gave no result and why. Do not run the same request again.')
+
+
 def _question_result(products, source, evidence, results, missing, targets, unbound, advise):
     if not results or any(not _verified_binding(products, source, 'results', ref, artifact) for ref, artifact in results):
         missing.append('question:computed_source_bound_result')
@@ -472,7 +492,11 @@ def _question_result(products, source, evidence, results, missing, targets, unbo
     if refused:
         missing.append(NOT_SERVED)
         result['outcome_not_served'] = refused[0]
-    if missing and advise:
+    without = [found for _, artifact in results if artifact is not None and artifact.payload
+               and (found := result_calculation(artifact.payload.get('result')))['state'] in WITHOUT_ESTIMATE]
+    if without and advise:
+        result['next_step'] = method_refusal_step(without[0])
+    elif missing and advise:
         errors, corrections = _evidence_binding_errors(products, source, evidence)
         if errors:
             result['repair_steps'] = corrections or [{'reason': 'unverified_result_binding'}]
@@ -515,7 +539,9 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
             if not unbound:
                 break
             if value is not None and products.bound(source, ref, exact=target_source):
-                unbound = [target for target in unbound if not matches_target(target, value, source.sha256)]
+                request = partial(recorded_step_spec, products.runs.parent, ref, value)
+                unbound = [target for target in unbound
+                           if not matches_target(target, value, source.sha256, request=request)]
     if unbound:
         missing.append('target:computed_estimand_not_bound')
     if contract.get('scope') == 'question':
@@ -537,11 +563,13 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
         if suggest:
             review.repairs.append({'reason': 'unregistered_or_empty_report',
                 'action': 'Use an exact registered report reference from the catalog or completed-operation receipt, including its actual format suffix. Never invent or append an ID. Compose a report if no verified report covers the required results.'})
-    elif source is None or report_missing_sources(products, report_ref, required):
+    elif source is None or (lacking := report_missing_sources(products, report_ref, required)):
         missing.append('report:result_sources')
+        if source is not None:
+            review.present[missing[-1]] = report_lacks(contract, evidence, lacking)
         if suggest:
             review.repairs.append({'reason': 'report_does_not_cover_selected_evidence',
-                'action': 'Compose a report using the exact selected primary, diagnostics, sensitivity and AR references. An earlier report cannot cover evidence produced after it; do not relabel or reuse it as complete.'})
+                'action': REPORT_COVERAGE_STEP})
     else:
         assembled_report = {'run_id': report_ref['run_id'], 'artifact_id': report_ref['artifact_id'],
                             'sha256': report.sha256}
@@ -561,6 +589,8 @@ def evaluate(project_root, contract, evidence, *, suggest=False, options=False, 
         result['disclosures'] = review.disclosures
     if review.not_served:
         result['outcome_not_served'] = review.not_served
+    if review.present:
+        result['present'] = review.present
     return result
 
 
@@ -655,7 +685,82 @@ _GENERIC_CLAIM = re.compile(r'全部完成|everything\s+is\s+(?:done|complete)',
 _FULL_REQUEST = re.compile(r'完整分析|全部分析|全面分析|(?:full|complete|entire|end.to.end)\s+analysis', re.I)
 
 
+_CLAUSE_END = r'(?=\s*(?:[，,。.；;：:！!？?、]|$))'
+_HELD = re.compile(
+    r'(?:不要|别|勿|暂不|暂时不|先不|不必|无需|不用|不)(?:急着|马上|立即|立刻|现在|先)?(?:执行|运行|跑)'
+    r'(?:它|任何|这个|该)?(?:计划|模型|分析|操作|步骤)?' + _CLAUSE_END
+    + r"|\b(?:do\s+not|don['’]t|without)\s+(?:actually\s+)?(?:run(?:ning)?|execut(?:e|ing))"
+    r'(?:\s+(?:it|them|anything|the\s+(?:plan|model|analysis|steps?)))?(?:\s+(?:yet|now))?' + _CLAUSE_END, re.I)
+_PLAN_ONLY = re.compile(
+    r'\b(?:only|just)\s+(?:save|write|draft|make|create|prepare)\b[^.;,!?]{0,60}\bplan' + _CLAUSE_END
+    + r'|(?:只|仅)(?:需要?|要)?(?:帮我|给我)?(?:保?存|写|做|列|拟|制定|生成)[成为出好]?(?:一?[个份])?(?:分析)?计划' + _CLAUSE_END, re.I)
+_PLAN_FIRST = re.compile(r'先(?:帮我|给我)?(?:保?存|写|做|列|拟|制定|生成)[成为出好]?(?:一?[个份])?(?:分析)?计划' + _CLAUSE_END)
+_AS_PLAN = re.compile(r'(?:存|写|做|列)[成为](?:一?[个份])?(?:分析)?计划' + _CLAUSE_END
+                      + r'|\bsave\b[^.;,!?]{0,60}\bas\s+an?\s+(?:analysis\s+)?plan\b', re.I)
+_NOT_WANTED = re.compile(r"(?:不要|不用|不必|无需|(?:^|[\s，,。；;请先你])(?:别|勿)|\b(?:do\s+not|don['’]t|never)\b)"
+                         r"[^，,。.；;！!？?]{0,40}$", re.I)
+_THEN_RUN = re.compile(r'执行|运行|跑|完成|做完|拟合|估计|报告|\b(?:run|execute|fit|estimate|complete|finish|report)\b', re.I)
+
+
+def holds_execution(request_text):
+    """The person asked for a plan and for nothing to be run."""
+    text = _QUOTED.sub('', request_text or '')
+    first = _PLAN_FIRST.search(text)
+    return bool(_HELD.search(text) or _PLAN_ONLY.search(text) or first and not _THEN_RUN.search(text, first.end())
+                or _AS_PLAN.search(text) and not _THEN_RUN.search(text))
+
+
+_KEEP = r'(?:保?存|写|记|做|列|拟|起草|制定|生成|形成|归|放|加|添|留|整理|准备)'
+_PLAN_NAMED = r'(?:计划|方案)(?:草稿|草案)?(?:里|中)?(?=\s*(?:保存|存|留|记|给我|[，,。.；;：:！!？?、]|$))'
+_INTO_PLAN = re.compile(
+    _KEEP + r'[^，,。.；;！!？?的]{0,8}[成为进入到][^，,。.；;！!？?的]{0,6}' + _PLAN_NAMED
+    + r'|\b(?:save|store|keep|record|write|put|turn|add|draft|file)\b[^.;,!?]{0,60}\b(?:as|into|in|to)\s+'
+    r'(?:(?:an?|the|my|our|one)\s+)?(?:\w+\s+){0,2}plan(?![\w-])', re.I)
+_PLAN_MADE = re.compile(
+    r'(?:' + _KEEP + r'|只要)[^，,。.；;！!？?的]{0,8}' + _PLAN_NAMED
+    + r'|\b(?:save|write|draft|make|create|prepare|sketch|outline)\b[^.;,!?]{0,40}\bplan(?![\w-])', re.I)
+_WAITS = re.compile(
+    r'(?:不|别|勿)(?:要|用|必|急着|着急)?(?:先|现在|马上|立即)?(?:执行|运行|跑|估计|拟合|动)|等我|待我|过目'
+    r'|我(?:明天|之后|稍后|晚点|回头)?(?:再)?(?:看|确认|批准|审)'
+    r"|\b(?:do\s+not|don['’]t|without|before|until)\b[^.;!?]{0,30}\b(?:run|execut|fit|estimat|approv|review)\w*"
+    r"|\bstop\s+there\b|\bwait\b|\b(?:I|we)(?:['’]ll|\s+(?:will|can|want\s+to))\s+(?:approve|review|check|look)|\bnot\s+yet\b", re.I)
+_PLAN_QUESTION = re.compile(
+    r'吗|哪|什么|要不要|该不该|几步|^\s*(?:did|do|does|is|was|were|has|have|what|where|when|which|why|how|who|should)\b', re.I)
+
+
+def asks_for_saved_plan(request_text):
+    """The person asked for a plan to be saved, whether or not it is to be run afterwards.
+
+    Putting the work into a plan is such a request; making one is, when the running waits. A refusal, or a
+    question about a plan, is not.
+    """
+    text = _QUOTED.sub('', request_text or '')
+
+    def wanted(pattern):
+        for match in pattern.finditer(text):
+            opening = max(text.rfind(mark, 0, match.start()) for mark in '。.；;！!？?\n') + 1
+            closing = min([place for mark in '。；;！!？?\n' if (place := text.find(mark, match.end())) >= 0] or [len(text)])
+            if not _NOT_WANTED.search(text, 0, match.start()) and not _PLAN_QUESTION.search(text[opening:closing]):
+                return True
+        return False
+
+    if wanted(_INTO_PLAN):
+        return True
+    return wanted(_PLAN_MADE) and bool(_WAITS.search(text) or holds_execution(request_text))
+
+
+def _without_further_work(result):
+    kept = {key: value for key, value in result.items() if key not in {
+        'recovery_action', 'recovery_scope', 'recovery_question_sha256', 'repair_steps', 'compose_report',
+        'sensitivity_options', 'primary_candidates'}}
+    return {**kept, 'execution_held': True,
+            'next_step': 'The person asked for a plan and for nothing to be run. Save it with update_plan if '
+                         'this request has not saved it yet, then stop.'}
+
+
 def enforce_request_scope(result, request_text):
+    if result.get('status') == 'partial' and holds_execution(request_text):
+        return _without_further_work(result)
     if requested_targets_unbound(result, requested_targets(request_text), requested_outcomes(request_text)):
         result = {**result, 'status': 'partial',
                   'missing': list(dict.fromkeys([*result['missing'], 'target:requested_estimand_unbound']))}
@@ -710,8 +815,10 @@ def claims_completion(content, request_text=None):
                              request_text=request_text))
 
 
-def _missing_label(code, language):
+def _missing_label(code, language, present=None):
     family, _, requirement = code.partition(':')
+    if found := (present or {}).get(code):
+        return present_label(PLAYBOOK_LABELS.get(family, (family, family))[language == 'zh'], family, found, language)
     special = {
         'plan:approved_criteria_unverified': (
             'The plan you approved is not fully covered by verified results yet.',
@@ -731,6 +838,21 @@ def _missing_label(code, language):
         'question:requested_probability_change': (
             'The probability change you requested has no matching verified result.',
             '你要求的概率变化尚无相符的已核验结果。'),
+        'question:answer_numbers_unverified': (
+            'Some numbers in the answer do not match a verified result.',
+            '回答里有数字对不上已核验的结果。'),
+        'question:fit_source_and_design': (
+            'The model you asked for is not yet tied to its data source and specification.',
+            '你要的模型还没有对应到数据来源和设定。'),
+        'question:fit_completed_operation': (
+            'The model proposed for your question has no verified completed run.',
+            '为你的问题提出的模型还没有已核验的完成记录。'),
+        'question:fit_step_receipt': (
+            'The run of the model you asked for has no verified receipt for its fitting step.',
+            '你要的模型已有运行记录，但拟合步骤缺少已核验的回执。'),
+        'question:fit_registered_result': (
+            'A model ran, but it is not verified to use the data and specification you asked for.',
+            '模型已运行，但还没有核实它用的是你要求的数据和设定。'),
         'question:computed_source_bound_result': (
             'This answer is not yet tied to a result computed from this dataset.',
             '这个回答还没有对应到一个从这份数据算出来的结果。'),
@@ -821,24 +943,33 @@ def _missing_label(code, language):
                 f'Approved plan step {step_id} still needs verification.')
     if code in special:
         return special[code][1 if language == 'zh' else 0]
+    if family == 'field_measurement_level':
+        return (f'现有数据还不足以判定 {requirement} 的变量类型。' if language == 'zh' else
+                f'The data does not yet establish the variable type of {requirement}.')
+    if family not in PLAYBOOK_LABELS and family not in {'completion_contract', 'source', 'report'}:
+        return '有一项要求还没有核验。' if language == 'zh' else 'One requirement is not verified.'
 
     if language != 'zh':
-        labels = {'completion_contract': 'No analysis plan is saved, so results are not yet tied to a dataset source.',
+        labels = {'completion_contract': 'No analysis plan is saved, so completeness was not checked.',
                   'source': 'The dataset source changed or is unavailable.',
                   'report': 'A report with verified result sources is missing.'}
         if family in labels:
             return labels[family]
-        label = PLAYBOOK_LABELS.get(family, (family, family))[0]
-        return label + ': ' + ('native diagnostic evidence has not been validated.' if 'native_profile' in requirement
+        label = PLAYBOOK_LABELS[family][0]
+        return label + ': ' + ('several fits exist and none is chosen as the main model.' if requirement == 'primary:undecided'
+                               else 'native diagnostic evidence has not been validated.' if 'native_profile' in requirement
                                else 'a source-bound primary fit is missing.' if requirement.startswith('model:')
                                else 'computed, model-bound diagnostics are missing.' if requirement.startswith('diagnostics:')
+                               else 'a comparison without the high-influence observations is missing.' if 'influence_sample' in requirement
                                else 'a fitted sensitivity comparison is missing.')
-    labels = {'completion_contract': '还没有保存分析计划，结果也还没有对应到数据来源。',
+    labels = {'completion_contract': '没有保存分析计划，因此未核对分析是否完整。',
               'source': '数据来源已改变或当前不可用。',
               'report': '缺少引用已核验结果的报告。'}
     if family in labels:
         return labels[family]
-    label = PLAYBOOK_LABELS.get(family, (family, family))[1]
+    label = PLAYBOOK_LABELS[family][1]
+    if requirement == 'primary:undecided':
+        return label + '：已有多个拟合，还没有选定主模型。'
     if 'native_profile' in requirement:
         return label + '：原生诊断证据的完成规则尚未校准。'
     if requirement.startswith('model:'):
@@ -864,8 +995,27 @@ def qualify_protocol_markers(content, replacement, request_text=None):
     return content
 
 
-def _plan_step_titles(check):
-    return {'plan:step:' + step['step_id']: step['title']
+def _open_requirements(check):
+    """The missing codes, with one line for a family whose fits exist but whose main fit nobody has chosen.
+
+    Its diagnostics and comparison are read from the main fit, so they are undecided too, not absent.
+    """
+    undecided = check.get('primary_candidates') or {}
+    return list(dict.fromkeys(
+        f'{family}:primary:undecided' if (family := str(code).partition(':')[0]) in undecided
+        and str(code).startswith((f'{family}:model:', f'{family}:diagnostics:', f'{family}:sensitivity:')) else code
+        for code in check.get('missing') or ()))
+
+
+def _unmatched_outputs(step, language):
+    outputs = listed(step['expected_outputs'], 6, separator='、' if language == 'zh' else ', ')
+    if language == 'zh':
+        return f"{step['title']}{'已运行' if step['operation_ids'] else ''}，以下产出还没有对应到结果：{outputs}"
+    return f"{step['title']}{' ran' if step['operation_ids'] else ''}; no result is matched to: {outputs}"
+
+
+def _plan_step_gaps(check, language):
+    return {'plan:step:' + step['step_id']: _unmatched_outputs(step, language)
             for step in (check.get('criteria_verification') or {}).get('missing_plan_steps', [])
             if step['reason'] == 'approved_output_definition_missing'}
 
@@ -878,12 +1028,14 @@ def verification_view(check, *, claimed=False, evidence_changed=False):
     """
     if not isinstance(check, dict) or check.get("status") not in {"requirements_met", "partial"}:
         return None
-    missing = [code for code in check.get("missing") or ()
+    if check.get("execution_held") and not claimed:
+        return None
+    missing = [code for code in _open_requirements(check)
                if claimed or not str(code).startswith(_BOOKKEEPING)]
     if check["status"] == "partial" and not missing:
         return None
     view = {"status": "verified" if check["status"] == "requirements_met" else "unverified",
-            "unverified": list(dict.fromkeys(_plan_step_titles(check).get(code) or _missing_label(code, "en")
+            "unverified": list(dict.fromkeys(_plan_step_gaps(check, 'en').get(code) or _missing_label(code, "en", check.get('present'))
                                             for code in missing)),
             "verified_results": int(check.get("verified_artifact_count") or 0)}
     if check.get("criteria_not_machine_checked"):
@@ -934,8 +1086,8 @@ def partial_notice(result, language):
     if result['missing'] == ['question:requested_probability_change'] and result.get('user_probability_definition'):
         from .completion_dictionary import local_answer
         return local_answer(result, language)
-    definition_gaps = _plan_step_titles(result)
-    missing = list(dict.fromkeys(definition_gaps.get(item) or _missing_label(item, language) for item in result['missing']))
+    definition_gaps = _plan_step_gaps(result, language)
+    missing = list(dict.fromkeys(definition_gaps.get(item) or _missing_label(item, language, result.get('present')) for item in _open_requirements(result)))
     lines = ['**部分完成，还缺：**' if zh else '**Partially complete, still missing:**']
     lines += ['- ' + item for item in missing[:8]]
     if len(missing) > 8:
@@ -1003,10 +1155,11 @@ def _bind_question_results(project_root, source, given, notes, products, session
             notes.setdefault('not_bound', {})['results'] = omitted
 
 
-def derive_evidence(project_root, contract, evidence, *, _products=None, session_id=None):
+def derive_evidence(project_root, contract, evidence, *, _products=None, session_id=None, planned=()):
     """Normalize the Agent's evidence and bind, from this source's own products, what it left out.
 
-    Keep explicit scientific choices. Bind a primary only when unambiguous, attach its
+    Keep explicit scientific choices. Bind a primary only when unambiguous, or when it is the one fit
+    the plan defined before running it (``planned``), attach its
     diagnostics and verify the report covers the selected results. Record unresolved choices
     and dropped refs for review. Final acceptance belongs to evaluate.
     """
@@ -1071,6 +1224,8 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
         candidates = list(distinct.values())
         if len(candidates) > 1:
             candidates = [entry for entry in candidates if fitted_on_source(entry[0])]
+        if len(candidates) != 1 and len(defined := [entry for entry in family_models if plain(entry[0]) in planned]) == 1:
+            candidates = defined
         if len(candidates) == 1:
             primaries.append(plain(candidates[0][0]))
             notes['bound_by_workbench'].append(f'{family}:primary')
@@ -1082,7 +1237,10 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
                 for ref, model in shown]
             if unlisted:
                 notes.setdefault('primary_candidates_omitted', {})[family] = unlisted
+    assembled = [ref for ref, artifact in reports if _usable_report(artifact) and composed(products, ref, artifact)]
     if not primaries:
+        if assembled:
+            notes['report_present'] = {'state': 'report_unjudged'}
         return {**given, 'models': named}, notes
     result = {'models': primaries, **({'results': given['results']} if 'results' in given else {})}
     primary_keys = {(ref['run_id'], ref['artifact_id']) for ref in primaries}
@@ -1176,4 +1334,6 @@ def derive_evidence(project_root, contract, evidence, *, _products=None, session
                 + [{**ref, 'role': 'diagnostic'} for ref in result.get('results', [])], 24)
             notes['compose_report'] = {'operation_id': 'report.compose', 'spec': {'result_refs': result_refs},
                                        **({'result_refs_omitted': omitted} if omitted else {})}
+            if found := closest_report(contract, result, assembled, uncovered):
+                notes['report_present'] = found
     return result, notes

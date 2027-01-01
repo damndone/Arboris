@@ -4,13 +4,16 @@
 // result is ready to interpret. Everything else (rerun with changes, compare,
 // roles, lineage, script export, info) follows below, unchanged.
 
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { fetchRunDetail, type RunDetail } from "../../api";
 import type { GraphViewNode } from "../../lineage/api/graphViewTypes";
-import { formatEstimate, formatPValue } from "../../format/numbers";
+import { formatEstimate, formatPValue, intervalLabel } from "../../format/numbers";
 import {
+  averageDerivatives,
   checkSummary,
+  coefficientCaption,
   coefficientRows,
+  isEffectTerm,
   fitStats,
   inferenceLine,
   keyCoefficient,
@@ -19,13 +22,17 @@ import {
   pickModelResult,
   type CoefficientRow,
 } from "./resultModel";
+import { describeSuppressedInference } from "../../format/inference";
 import { IntervalPlot } from "./IntervalPlot";
+import { CoefficientDetails } from "./CoefficientDetails";
+import { FitStatistics } from "./FitStatistics";
 import "./modelResult.css";
 import {ResultSelection} from "./ResultSelection";
 import {ResultActions} from "./ResultActions";
-import {modelTests} from "./PostEstimationResults";
+import {modelTests, PostEstimationResults} from "./PostEstimationResults";
+import {DetailNavigationContext} from "../../lineage/detail/detailSlots";
 import {useCompletedOperation} from "../../workbench/agent/useCompletedOperation";
-import {EngineProvenanceNotice} from "../../runResult/EngineProvenanceNotice";
+import {EngineProvenanceNotice, MethodNotice} from "../../runResult/EngineProvenanceNotice";
 import {ModelIVDiagnostics} from "./ModelIVDiagnostics";
 
 type Load = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; detail: RunDetail };
@@ -48,8 +55,41 @@ function useRunDetail(projectRoot: string, runId: string, revision: number): Loa
 
 const pText = (row: CoefficientRow) => row.pDisplay ?? formatPValue(row.p);
 
+function EstimateTable({rows, levelText, current, valueLabel}: {
+  rows: CoefficientRow[]; levelText: string; current?: string; valueLabel: string;
+}) {
+  return (
+    <div className="ws-result__table-scroll">
+      <table className="ws-result__table">
+        <thead>
+          <tr>
+            <th scope="col">Term</th>
+            <th scope="col">{valueLabel}</th>
+            <th scope="col" data-col="se">SE</th>
+            <th scope="col">{levelText}</th>
+            <th scope="col">p</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.term} aria-current={row.term === current ? "true" : undefined}>
+              <th scope="row" title={row.term !== row.label ? row.term : undefined}>{row.label}</th>
+              <td>{formatEstimate(row.estimate)}</td>
+              <td data-col="se">{formatEstimate(row.se)}</td>
+              <td>{row.ciLow === null || row.ciHigh === null ? "—"
+                : `${formatEstimate(row.ciLow)} to ${formatEstimate(row.ciHigh)}`}</td>
+              <td>{pText(row)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function ModelResultView({ projectRoot, runId, node, onRefresh }: { projectRoot: string; runId: string; node: GraphViewNode; onRefresh?: () => void }) {
   const [revision, setRevision] = useState(0);
+  const reveal = useContext(DetailNavigationContext);
   const load = useRunDetail(projectRoot, runId, revision);
   if (load.status === "loading") return <p className="ws-result__note" aria-live="polite">Loading the result…</p>;
   if (load.status === "error") return <p className="ws-result__note" role="alert">The result could not be loaded: {load.message}</p>;
@@ -59,18 +99,21 @@ export function ModelResultView({ projectRoot, runId, node, onRefresh }: { proje
   if (!result) return null;
   const rows = coefficientRows(result, detail.term_labels);
   const key = keyCoefficient(rows, result);
-  const slopes = rows.filter((row) => !row.intercept);
+  const derivatives = averageDerivatives(result, rows);
+  const slopes = rows.filter(isEffectTerm);
   const record = result as unknown as Record<string, unknown>;
-  const outcome = typeof record.y_column === "string" ? record.y_column : null;
-  const level = Number((record.inference_config as Record<string, unknown> | undefined)?.confidence_level ?? 0.95);
-  const levelText = `${Math.round(level * 100)}% CI`;
+  const levelText = intervalLabel(result);
   const checks = checkSummary(detail);
   const choices = pendingChoices(node.decisions);
   const stats = fitStats(result);
-  const inference = inferenceLine(result);
+  const suppressed = describeSuppressedInference(result);
+  const inference = suppressed ?? inferenceLine(result);
+  const tests = modelTests(detail.post_estimation_results ?? [], runId, modelIdOf(node)!);
 
   return (
-    <><ResultSelection runId={runId} modelId={modelIdOf(node)!}><article className="ws-result" aria-label="Result" id="ws-result">
+    <><ResultActions projectRoot={projectRoot} runId={runId} modelId={modelIdOf(node)!} label={node.title}
+      onRefresh={() => {setRevision(value => value + 1);onRefresh?.();}}/>
+    <ResultSelection runId={runId} modelId={modelIdOf(node)!}><article className="ws-result" aria-label="Result" id="ws-result">
       <div className="ws-result__chips">
         {checks && (
           <span className="ws-chip" data-status={checks.status}>
@@ -83,27 +126,29 @@ export function ModelResultView({ projectRoot, runId, node, onRefresh }: { proje
             className="ws-chip ws-chip--button"
             data-status="caution"
             title="Go to Decisions to confirm or change"
-            onClick={(event) => event.currentTarget.closest(".detail-drawer")?.querySelector('[data-testid="decision-section"]')?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            onClick={() => reveal("decision")}
           >
             Needs your choice: {choices.join(" · ")}
           </button>
         )}
       </div>
 
+      <MethodNotice model={result}/>
       <EngineProvenanceNotice modelId={result.model_id} value={result.engine_provenance}/>
 
       {key && (
         <div className="ws-result__lead">
           <div className="ws-result__number">
             <p className="ws-result__caption">
-              {key.intercept ? key.label : `Effect of ${key.label}${outcome ? ` on ${outcome}` : ""}`}
+              {coefficientCaption(key, result)}
             </p>
             <p className="ws-result__key">{formatEstimate(key.estimate)}</p>
-            <p className="ws-result__interval">
-              SE {formatEstimate(key.se)} · {levelText} {formatEstimate(key.ciLow)} to {formatEstimate(key.ciHigh)} · p {pText(key)}
-            </p>
+            {!suppressed && <p className="ws-result__interval">
+              SE {formatEstimate(key.se)} · {key.ciLow === null || key.ciHigh === null ? "Interval unavailable"
+                : `${levelText} ${formatEstimate(key.ciLow)} to ${formatEstimate(key.ciHigh)}`} · p {pText(key)}
+            </p>}
           </div>
-          {slopes.length > 0 && <IntervalPlot rows={slopes} highlight={key.term} levelText={levelText} />}
+          {!suppressed && slopes.length > 0 && <IntervalPlot rows={slopes} highlight={key.term} levelText={levelText} />}
         </div>
       )}
 
@@ -111,43 +156,18 @@ export function ModelResultView({ projectRoot, runId, node, onRefresh }: { proje
 
       <section className="ws-result__section" aria-labelledby="ws-coefficients" id="ws-section-coefficients">
         <h2 id="ws-coefficients" className="ws-result__heading">Coefficients</h2>
-        <div className="ws-result__table-scroll">
-          <table className="ws-result__table">
-            <thead>
-              <tr>
-                <th scope="col">Term</th>
-                <th scope="col">Estimate</th>
-                <th scope="col" data-col="se">SE</th>
-                <th scope="col">{levelText}</th>
-                <th scope="col">p</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.term} aria-current={row.term === key?.term ? "true" : undefined}>
-                  <th scope="row" title={row.term !== row.label ? row.term : undefined}>{row.label}</th>
-                  <td>{formatEstimate(row.estimate)}</td>
-                  <td data-col="se">{formatEstimate(row.se)}</td>
-                  <td>{formatEstimate(row.ciLow)} to {formatEstimate(row.ciHigh)}</td>
-                  <td>{pText(row)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <EstimateTable rows={rows} levelText={levelText} current={key?.term} valueLabel="Estimate"/>
+        <CoefficientDetails model={result} rows={rows}/>
+        {derivatives && <details className="ws-result__effects">
+          <summary className="ws-result__heading">Average derivatives · {derivatives.target}</summary>
+          <EstimateTable rows={derivatives.rows} levelText="Interval" valueLabel="Derivative"/>
+        </details>}
       </section>
 
-      {stats.length > 0 && (
+      {(stats.length > 0 || typeof record.criteria_unavailable === "string") && (
         <section className="ws-result__section" aria-labelledby="ws-fit" id="ws-section-fit">
           <h2 id="ws-fit" className="ws-result__heading">Fit</h2>
-          <dl className="ws-result__stats">
-            {stats.map((stat) => (
-              <div key={stat.label}>
-                <dt>{stat.label}</dt>
-                <dd>{stat.label === "n" ? stat.value.toLocaleString("en-US") : formatEstimate(stat.value)}</dd>
-              </div>
-            ))}
-          </dl>
+          <FitStatistics stats={stats} reason={record.criteria_unavailable}/>
         </section>
       )}
 
@@ -167,8 +187,12 @@ export function ModelResultView({ projectRoot, runId, node, onRefresh }: { proje
       )}
       {result.model_type === "iv_2sls" && <ModelIVDiagnostics key={JSON.stringify([projectRoot, runId, result.model_id])}
         projectRoot={projectRoot} runId={runId} modelId={result.model_id}/>}
-    </article></ResultSelection><ResultActions projectRoot={projectRoot} runId={runId} modelId={modelIdOf(node)!} label={node.title}
-      entries={modelTests(detail.post_estimation_results ?? [], runId, modelIdOf(node)!)}
-      onRefresh={() => {setRevision(value => value + 1);onRefresh?.();}}/></>
+      {tests.length > 0 && (
+        <section className="ws-result__section" aria-labelledby="ws-tests">
+          <h2 id="ws-tests" className="ws-result__heading">Tests</h2>
+          <PostEstimationResults entries={tests}/>
+        </section>
+      )}
+    </article></ResultSelection></>
   );
 }

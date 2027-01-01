@@ -89,9 +89,9 @@ def _activity(repository, metadata, own):
             return "waiting"
         return "idle"
     if metadata.get("execution_mode") == "auto":
-        from .plans import PlanStore
+        from .plans import PlanStore, awaits_approval
         plan = PlanStore(repository.root).current(metadata["session_id"])
-        if plan and plan.status in {"draft", "needs_approval"} and plan.approved_version != plan.version:
+        if plan and awaits_approval(plan):
             return "waiting"
     if (reason in {"needs_input", "approval_required", "clarification_required"}
             or str(message.get("content", "")).rstrip(" \n\t*").endswith(("?", "？"))):

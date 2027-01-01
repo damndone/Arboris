@@ -30,6 +30,16 @@ describe("decisionRegistry", () => {
     expect(DP_REGISTRY.ols_default_robust_se.displaySelected("HC1")).toBe("HC1");
   });
 
+  it("standard errors say whether HC3 or HC1 was the default or the user's choice", () => {
+    const entry = DP_REGISTRY.ols_default_robust_se;
+    const byDefault = { se_type: "robust", variant: "HC3" };
+    expect(entry.whyShort(byDefault)).toBe("System default");
+    expect(entry.whyLong(byDefault)).toContain("New OLS analyses use HC3");
+    expect(entry.whyLong({ se_type: "robust", variant: "HC1" })).toContain("HC1 robust standard errors were the default");
+    expect(entry.whyShort({ se_type: "HC1", variant: "HC1" })).toBe("Chosen for this analysis");
+    expect(entry.displayAlternatives(byDefault)).toEqual(["Unadjusted", "Clustered", "HC1"]);
+  });
+
   it("getDPDisplay returns humanized fallback for unknown ID", () => {
     const d = getDPDisplay("some_unknown_decision_id");
     expect(d.title).toBe("Some Unknown Decision Id");

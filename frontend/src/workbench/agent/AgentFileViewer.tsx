@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { artifactDownloadUrl } from "../../api";
+import type { FigureReference } from "../../workspace/agent/figureQuestion";
 import type { AgentMessage } from "./agentTypes";
 
 type Attachment = NonNullable<AgentMessage["attachments"]>[number];
@@ -108,6 +109,23 @@ export function AgentAttachmentLink({ attachment, url }: { attachment: Attachmen
   );
 }
 
+/** The figure a question names, shown from this computer; nothing is sent to draw it. */
+export function AgentFigurePreview({ figure, projectRoot }: { figure: FigureReference; projectRoot: string }) {
+  const [open, setOpen] = useState(false);
+  const [missing, setMissing] = useState(false);
+  if (missing) return null;
+  const url = artifactDownloadUrl(projectRoot, figure.runId, figure.artifactId);
+  const name = `${figure.artifactId}.png`;
+  return (
+    <>
+      <button type="button" className="wb-agent-attachment-image" aria-label={`Preview ${name}`} onClick={() => setOpen(true)}>
+        <img src={url} alt="" onError={() => setMissing(true)} />
+      </button>
+      {open && <AgentFileViewer title={name} content="image" url={url} downloadUrl={url} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
 export function AgentAuditLink({ url, title, className, children }: { url: string; title: string; className?: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
@@ -125,14 +143,15 @@ export function AgentAuditLink({ url, title, className, children }: { url: strin
 export function AgentSavedReport({ message, projectRoot }: { message: AgentMessage; projectRoot: string }) {
   const [open, setOpen] = useState(false);
   if (!message.saved_report) return null;
-  const { run_id, artifact_id, sha256 } = message.saved_report;
+  const { run_id, artifact_id, sha256, interim } = message.saved_report;
+  const title = interim ? "Interim report" : "Saved report";
   const safeId = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/;
   if (typeof run_id !== "string" || !safeId.test(run_id) || typeof artifact_id !== "string" || !safeId.test(artifact_id)
     || typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) return null;
   const url = artifactDownloadUrl(projectRoot, run_id, artifact_id);
   return <>
-    <button type="button" className="wb-agent-message-link" onClick={() => setOpen(true)}>Open saved report</button>
-    {open && <AgentFileViewer key={url + sha256} title="Saved report" content="page" url={url}
+    <button type="button" className="wb-agent-message-link" onClick={() => setOpen(true)}>Open {title.toLowerCase()}</button>
+    {open && <AgentFileViewer key={url + sha256} title={title} content="page" url={url}
       expectedHash={sha256} onClose={() => setOpen(false)} />}
   </>;
 }
