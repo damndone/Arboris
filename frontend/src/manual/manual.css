@@ -356,7 +356,7 @@
 /* Manual report (user review 3): a document with a quiet toolbar. */
 .manual-panel.mr {
   padding-bottom: 88px;
-  background: var(--bg-elev);
+  background: var(--bg-grouped);
 }
 
 .mr-saved .report-source-editor {
