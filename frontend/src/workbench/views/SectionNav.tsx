@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Segmented } from "../../theme/Segmented";
 
 export type PageSection = { id: string; label: string };
 
@@ -63,13 +64,13 @@ export function SectionNav({ sections, scroller, children }: {
   };
 
   return (
-    <nav ref={nav} className="wb-tables__jump" aria-label="Results on this page">
+    <Segmented as="nav" variant="bar" trackRef={nav} className="wb-tables__jump" aria-label="Results on this page">
       {sections.map((section) => (
         <button key={section.id} type="button" aria-current={section.id === current ? "location" : undefined} onClick={() => jump(section.id)}>
           {section.label}
         </button>
       ))}
       {children}
-    </nav>
+    </Segmented>
   );
 }

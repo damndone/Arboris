@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
-import { formatPValue } from "../../format/numbers";
+import { formatCount, formatPValue } from "../../format/numbers";
 import { ResultSection, useFirst } from "./ResultSection";
 import { groupEvidence, parseEvidenceId, type EvidenceGroup } from "./evidenceGroups";
 import { evidenceEffectValue, evidenceTestLabel, fmt, isRecord, type StatisticalEvidencePacket, type StatisticalEvidenceResult } from "./tableViewData";
@@ -42,7 +42,7 @@ function ResultRows({ results }: { results: readonly StatisticalEvidenceResult[]
           return (
             <tr key={result.test_id ?? `${result.test_type}-${index}`}>
               <th scope="row">{evidenceTestLabel(result.test_type)}{pair ? ` · ${pair[0]} vs ${pair[1]}` : ""}</th>
-              <td>{result.nobs ?? "—"}</td>
+              <td>{formatCount(result.nobs)}</td>
               <td>{result.statistic == null ? "—" : fmt(result.statistic)}</td>
               <td>{probability(result)}</td>
               <td title={result.correction_method}>{result.p_value_corrected_display ?? p(result.p_value_corrected)}</td>
@@ -90,7 +90,7 @@ function GroupRow({ group, startOpen }: { group: EvidenceGroup; startOpen: boole
           </button>
         </th>
         <td className="rs-text">{group.by}</td>
-        <td>{(group.main ?? group.results[0]).nobs ?? "—"}</td>
+        <td>{formatCount((group.main ?? group.results[0]).nobs)}</td>
         <td>{effectText(group.main)}</td>
         <td>{probability(group.main)}</td>
         <td>{group.main?.p_value_corrected_display ?? p(group.main?.p_value_corrected)}</td>

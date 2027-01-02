@@ -670,14 +670,14 @@ function BlockedRunNotice({
           background: "var(--bg-card-2)",
         }}
       >
-        <h1 style={{ margin: "0 0 8px", fontSize: 18 }}>Analysis blocked</h1>
+        <h1 style={{ margin: "0 0 8px", fontSize: "var(--text-section)" }}>Analysis blocked</h1>
         <p style={{ margin: "0 0 10px", color: "var(--label-secondary)" }}>
           This analysis was blocked before lineage was recorded.
         </p>
-        <p role="status" style={{ margin: 0, color: "var(--label)", fontSize: 14 }}>
+        <p role="status" style={{ margin: 0, color: "var(--label)", fontSize: "var(--text-body)" }}>
           {reason ?? "Check the inputs and start a new analysis. No analysis steps were recorded."}
         </p>
-        <p className="mono" style={{ margin: "14px 0 0", fontSize: 12, color: "var(--label-tertiary)" }}>
+        <p className="identifier" style={{ margin: "14px 0 0", fontSize: "var(--text-small)", color: "var(--label-tertiary)" }}>
           {projectRoot} · {runId}
         </p>
       </section>

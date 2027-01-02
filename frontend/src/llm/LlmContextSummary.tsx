@@ -29,7 +29,7 @@ type PacketDiagnostics = {
 
 const mutedStyle: CSSProperties = {
   color: "var(--label-tertiary)",
-  fontSize: 11,
+  fontSize: "var(--text-caption)",
 };
 
 export function LlmContextSummary({
@@ -113,9 +113,9 @@ export function LlmContextSummary({
   return (
     <details
       data-testid="llm-context-summary"
-      style={{ marginTop: 4, fontSize: 11 }}
+      style={{ marginTop: 4, fontSize: "var(--text-caption)" }}
     >
-      <summary style={{ cursor: "pointer", fontSize: 11 }}>
+      <summary style={{ cursor: "pointer", fontSize: "var(--text-caption)" }}>
         Context summary
       </summary>
       <div

@@ -38,12 +38,12 @@ function object(value: unknown): Record<string, unknown> {
 function Findings({ findings }: { findings: unknown }) {
   const items = Array.isArray(findings) ? findings.map(String) : [];
   if (items.length === 0) {
-    return <p style={{ fontSize: 12, margin: "4px 0 0" }}>No integrity findings.</p>;
+    return <p style={{ fontSize: "var(--text-small)", margin: "4px 0 0" }}>No integrity findings.</p>;
   }
   return (
-    <ul style={{ fontSize: 12, margin: "4px 0 0", paddingLeft: 18 }}>
+    <ul style={{ fontSize: "var(--text-small)", margin: "4px 0 0", paddingLeft: 18 }}>
       {items.map((item) => (
-        <li key={item} className="mono">
+        <li key={item} className="identifier">
           {item}
         </li>
       ))}
@@ -61,7 +61,7 @@ function ComparePresentation({ presentation }: { presentation: unknown }) {
     : [];
   const acceptance = object(value.acceptance);
   return (
-    <div data-testid="compare-presentation" style={{ marginTop: 10, fontSize: 12 }}>
+    <div data-testid="compare-presentation" style={{ marginTop: 10, fontSize: "var(--text-small)" }}>
       <div className="ln-section-label">Compare summary</div>
       {typeof sample.message === "string" && <p>{sample.message}</p>}
       {specifications.map((item) => <p key={String(item)}>{String(item)}</p>)}
@@ -86,7 +86,7 @@ function PredictionCompareEvidence({ packet }: { packet: Record<string, unknown>
   const metricDiff = object(packet.metric_diff);
   const status = typeof packet.comparability === "string" ? packet.comparability : "—";
   return (
-    <div data-testid="prediction-compare-evidence" style={{ marginTop: 10, fontSize: 12 }}>
+    <div data-testid="prediction-compare-evidence" style={{ marginTop: 10, fontSize: "var(--text-small)" }}>
       <div className="ln-section-label">Prediction research comparison</div>
       <p>Comparability: <strong>{status}</strong></p>
       {typeof packet.split_plan_hash === "string" && (
@@ -149,11 +149,11 @@ export function CompareNodeSection({ node }: { node: GraphViewNode }) {
       <dl className="summary-list">
         <div>
           <dt>Baseline</dt>
-          <dd className="mono">{compare.left?.run_id ?? "—"}</dd>
+          <dd className="identifier">{compare.left?.run_id ?? "—"}</dd>
         </div>
         <div>
           <dt>Compared with</dt>
-          <dd className="mono">{compare.right?.run_id ?? "—"}</dd>
+          <dd className="identifier">{compare.right?.run_id ?? "—"}</dd>
         </div>
         <div>
           <dt>Relation</dt>
@@ -170,7 +170,7 @@ export function CompareNodeSection({ node }: { node: GraphViewNode }) {
           className="field-error"
           role="status"
           data-testid="compare-node-blocked"
-          style={{ fontSize: 12, marginTop: 8 }}
+          style={{ fontSize: "var(--text-small)", marginTop: 8 }}
         >
           <strong>{status}</strong>
           {safeMessage ? ` — ${safeMessage}` : null}
@@ -180,13 +180,13 @@ export function CompareNodeSection({ node }: { node: GraphViewNode }) {
       <PredictionCompareEvidence packet={packet} />
 
       {conclusion.classification != null ? (
-        <p style={{ fontSize: 12, marginTop: 8 }}>
+        <p style={{ fontSize: "var(--text-small)", marginTop: 8 }}>
           <strong>{String(conclusion.classification)}</strong>
           {conclusion.reason ? ` — ${String(conclusion.reason)}` : null}
         </p>
       ) : (
         conclusion.reason != null && (
-          <p style={{ fontSize: 12, marginTop: 8 }}>{String(conclusion.reason)}</p>
+          <p style={{ fontSize: "var(--text-small)", marginTop: 8 }}>{String(conclusion.reason)}</p>
         )
       )}
 
@@ -201,7 +201,7 @@ export function CompareNodeSection({ node }: { node: GraphViewNode }) {
         <details onToggle={(event) => setRawOpen(event.currentTarget.open)}>
           <summary>View raw Compare JSON</summary>
           {rawOpen && (
-            <pre style={{ maxWidth: 560, overflow: "auto", fontSize: 11 }}>
+            <pre style={{ maxWidth: 560, overflow: "auto", fontSize: "var(--text-caption)" }}>
               {JSON.stringify(packet, null, 2)}
             </pre>
           )}
@@ -210,7 +210,7 @@ export function CompareNodeSection({ node }: { node: GraphViewNode }) {
           {busy ? "Removing…" : "Remove comparison"}
         </button>
         {error && (
-          <span role="alert" style={{ fontSize: 12, color: "var(--status-fails-fg)" }}>
+          <span role="alert" style={{ fontSize: "var(--text-small)", color: "var(--status-fails-fg)" }}>
             {error}
           </span>
         )}

@@ -14,8 +14,8 @@
 .op-field, .op-fields > label { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; color: var(--label-secondary); font-size: var(--text-small); }
 .op-field__label { color: var(--label-secondary); font-size: var(--text-small); }
 .op-note { margin: 0; color: var(--label-secondary); font-size: var(--text-small); }
-.op-mono { color: var(--label-secondary); font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
-.op-pre { white-space: pre-wrap; font-family: var(--font-mono); font-size: 11px; }
+.op-identifier { color: var(--label-secondary); font-family: var(--font-sans); font-size: var(--text-caption); overflow-wrap: anywhere; }
+.op-pre { white-space: pre-wrap; font-family: var(--font-mono); font-size: var(--text-caption); }
 .op-success { color: var(--status-holds-fg); }
 .op-error { margin: 0; color: var(--status-fails-fg); }
 .op-rerun-feedback { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
@@ -34,9 +34,7 @@
 .op-panel legend { padding: 0; margin-bottom: var(--space-1); color: var(--label-secondary); font-size: var(--text-small); }
 .op-panel .manual-field { color: var(--label-secondary); font-size: var(--text-small); }
 
-.op-switch { display: flex; align-self: flex-start; gap: 2px; max-width: 100%; overflow-x: auto; padding: 2px; border-radius: var(--radius-sm); background: var(--segment-track); }
-.op-panel .op-switch button { flex: 0 0 auto; height: 26px; border: 0; background: transparent; color: var(--label-secondary); }
-.op-panel .op-switch button[aria-selected="true"] { background: var(--segment-thumb); color: var(--label); }
+.op-switch { align-self: flex-start; }
 
 .op-cast-row { display: grid; grid-template-columns: minmax(0, 2fr) auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
 .op-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

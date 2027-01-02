@@ -28,6 +28,17 @@ export function formatEstimate(value: number | null | undefined): string {
   return String(Number(value.toPrecision(4)));
 }
 
+export function formatCount(value: number | null | undefined): string {
+  return finite(value) ? value.toLocaleString("en-US", { maximumFractionDigits: 0 }) : MISSING;
+}
+
+const COUNT_IN_TEXT = /(?<![\w.,-])\d{4,}(?= (?:rows|units|cols|columns|observations)\b)|(?<=\bn ?= ?)\d{4,}(?![\d.])/g;
+
+/** Writes the sample counts inside a ready-made line the way formatCount does; names, years and other numbers stay as they are. */
+export function groupCounts(text: string): string {
+  return text.replace(COUNT_IN_TEXT, (digits) => formatCount(Number(digits)));
+}
+
 export function formatPValue(value: number | null | undefined): string {
   if (!finite(value)) return MISSING;
   if (value < 0.001) return "< 0.001";

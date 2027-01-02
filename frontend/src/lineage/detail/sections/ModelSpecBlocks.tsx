@@ -66,11 +66,11 @@ function Block({ label, children }: { label: string; children: React.ReactNode }
     <div style={{ marginBottom: 10 }}>
       <div
         className="ln-section-label"
-        style={{ marginBottom: 4, fontSize: 11, color: "var(--label-secondary)" }}
+        style={{ marginBottom: 4, fontSize: "var(--text-caption)", color: "var(--label-secondary)" }}
       >
         {label}
       </div>
-      <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--label)" }}>
+      <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-small)", color: "var(--label)" }}>
         {children}
       </div>
     </div>
@@ -91,7 +91,7 @@ export function ModelSpecBlocks({ spec }: { spec: ModelSpec }) {
       <Block label="Model specification">
         <div>{formula}</div>
         {meta && (
-          <div style={{ marginTop: 4, fontSize: 11, color: "var(--label-tertiary)" }}>
+          <div style={{ marginTop: 4, fontSize: "var(--text-caption)", color: "var(--label-tertiary)" }}>
             {meta}
           </div>
         )}

@@ -23,6 +23,7 @@ import type { GraphViewNode } from "../api/graphViewTypes";
 import { DetailDrawerTabs } from "./DetailDrawerTabs";
 import { NodeOperationContextProvider } from "./NodeOperationContextProvider";
 import { sectionRegistry } from "./sections/sectionRegistry";
+import { Segmented } from "../../theme/Segmented";
 
 interface DetailDrawerProps {
   /** Optional explicit node; falls back to LineageContext's selectedKey. */
@@ -241,7 +242,7 @@ export function DetailDrawer({
           <DetailNavigationContext.Provider value={reveal}>
             {trust && <trust.Component node={resolved} />}
             {shownGroups.length > 1 && (
-              <div className="detail-groups" role="tablist" aria-label="Details" onKeyDown={onGroupKeyDown}>
+              <Segmented variant="bar" className="detail-groups" role="tablist" aria-label="Details" onKeyDown={onGroupKeyDown}>
                 {shownGroups.map((group) => (
                   <button
                     key={group.id}
@@ -256,7 +257,7 @@ export function DetailDrawer({
                     {group.label}
                   </button>
                 ))}
-              </div>
+              </Segmented>
             )}
             <div ref={bodyRef} className="detail-body">
               {shownGroups.map((group) => {

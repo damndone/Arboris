@@ -89,7 +89,7 @@ export function DetailDrawerTabs({
                 aria-label={`Close ${label} tab`}
                 onClick={() => onClose(tab.id)}
               >
-                x
+                ×
               </button>
             </span>
           );

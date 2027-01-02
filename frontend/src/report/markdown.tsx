@@ -98,7 +98,7 @@ export function renderInlineMarkdown(
     const token = match[0];
     if (token.startsWith("`")) {
       out.push(
-        <code key={`${keyPrefix}-c${i++}`} style={{ fontSize: "0.92em" }}>
+        <code key={`${keyPrefix}-c${i++}`} style={{ fontFamily: "var(--font-mono)", fontSize: "0.92em" }}>
           {token.slice(1, -1)}
         </code>,
       );
@@ -131,10 +131,10 @@ export function renderInlineMarkdown(
 // ── blocks ──────────────────────────────────────────────────────
 
 const HEADING_SIZES: Record<number, CSSProperties> = {
-  1: { fontSize: 17, fontWeight: 700, margin: "14px 0 6px" },
-  2: { fontSize: 15, fontWeight: 700, margin: "12px 0 5px" },
-  3: { fontSize: 13.5, fontWeight: 650, margin: "10px 0 4px" },
-  4: { fontSize: 13, fontWeight: 650, margin: "8px 0 3px" },
+  1: { fontSize: "var(--text-reading)", fontWeight: 600, margin: "14px 0 6px" },
+  2: { fontSize: "var(--text-section)", fontWeight: 600, margin: "12px 0 5px" },
+  3: { fontSize: "var(--text-body)", fontWeight: 600, margin: "10px 0 4px" },
+  4: { fontSize: "var(--text-body)", fontWeight: 600, margin: "8px 0 3px" },
 };
 
 function splitTableCells(line: string): string[] {
@@ -206,7 +206,7 @@ export function renderMarkdown(
               borderRadius: 6,
               background: "var(--bg-card-2)",
               overflowX: "auto",
-              fontSize: "0.92em",
+              fontSize: "var(--text-small)",
             }}
           >
             {fence.join("\n")}
@@ -263,12 +263,12 @@ export function renderMarkdown(
         <table
           key={`table${key++}`}
           data-testid="markdown-table"
-          style={{ width: "100%", borderCollapse: "collapse", margin: "8px 0", fontSize: "0.94em" }}
+          style={{ width: "100%", borderCollapse: "collapse", margin: "8px 0", fontSize: "var(--text-ui)" }}
         >
           <thead>
             <tr>
               {headers.map((header, index) => (
-                <th key={index} style={{ ...cellStyle(index), fontWeight: 700 }}>
+                <th key={index} style={{ ...cellStyle(index), fontWeight: 600 }}>
                   {renderInlineMarkdown(header, `th${key}-${index}`, renderTextSpan)}
                 </th>
               ))}

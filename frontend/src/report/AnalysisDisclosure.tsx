@@ -79,7 +79,7 @@ export function AnalysisDisclosure({ projectRoot, runId }: { projectRoot?: strin
   // Secondary to the report's own errors, so a note rather than an alert.
   if (error) {
     return (
-      <div data-testid="analysis-disclosure-error" style={{ fontSize: 12, color: "var(--label-tertiary)" }}>
+      <div data-testid="analysis-disclosure-error" style={{ fontSize: "var(--text-small)", color: "var(--label-tertiary)" }}>
         Analysis path unavailable: {error}
       </div>
     );

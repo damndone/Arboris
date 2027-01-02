@@ -91,7 +91,7 @@ export function StatisticalVariablePicker({
             background: "var(--bg-elev, transparent)",
           }}
         >
-          <label htmlFor={searchId} style={{ display: "block", fontSize: 11, color: "var(--label-secondary)", marginBottom: 4 }}>
+          <label htmlFor={searchId} style={{ display: "block", fontSize: "var(--text-caption)", color: "var(--label-secondary)", marginBottom: 4 }}>
             Search variables
           </label>
           <input
@@ -106,7 +106,7 @@ export function StatisticalVariablePicker({
           <div style={{ display: "flex", gap: 6, marginTop: 7, marginBottom: 7 }}>
             <button type="button" aria-label="Select all matching variables" onClick={selectMatching}>All</button>
             <button type="button" aria-label="Clear matching variables" onClick={clearMatching}>Clear</button>
-            <span style={{ marginLeft: "auto", color: "var(--label-tertiary)", fontSize: 11, alignSelf: "center" }}>
+            <span style={{ marginLeft: "auto", color: "var(--label-tertiary)", fontSize: "var(--text-caption)", alignSelf: "center" }}>
               {matchingColumns.length} shown
             </span>
           </div>
@@ -147,11 +147,11 @@ export function StatisticalVariablePicker({
                     accentColor: "var(--tint)",
                   }}
                 />
-                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--label)", fontSize: 12 }}>{column.name}</span>
-                <span style={{ marginLeft: "auto", color: "var(--label-tertiary)", fontSize: 10, whiteSpace: "nowrap" }}>{column.dtype}</span>
+                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--label)", fontSize: "var(--text-small)" }}>{column.name}</span>
+                <span style={{ marginLeft: "auto", color: "var(--label-tertiary)", fontSize: "var(--text-caption)", whiteSpace: "nowrap" }}>{column.dtype}</span>
               </label>
             )) : (
-              <div style={{ padding: "8px 4px", color: "var(--label-tertiary)", fontSize: 12 }}>No variables match</div>
+              <div style={{ padding: "8px 4px", color: "var(--label-tertiary)", fontSize: "var(--text-small)" }}>No variables match</div>
             )}
           </div>
         </div>

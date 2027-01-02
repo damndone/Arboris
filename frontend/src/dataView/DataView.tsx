@@ -18,6 +18,7 @@ import { useWorkspaceCommands } from "../workspace/workspaceCommands";
 import { useWorkbenchOptional } from "../workbench/WorkbenchStateProvider";
 import { ExportIcon, ShieldIcon, TransformIcon } from "../workspace/icons";
 import "./dataView.css";
+import { Segmented } from "../theme/Segmented";
 
 type Tab = "data" | "variables";
 
@@ -156,13 +157,13 @@ function RunData({ projectRoot, runId, saved, setSaved }: {
   return (
     <div data-testid="data-view" className="dv dv-controls">
       <div className="dv-toolbar">
-        <div role="tablist" aria-label="Data view mode" className="dv-seg">
+        <Segmented role="tablist" aria-label="Data view mode">
           {(["data", "variables"] as const).map((mode) => (
-            <button key={mode} role="tab" type="button" className="dv-seg__item" aria-selected={tab === mode} onClick={() => setTab(mode)}>
+            <button key={mode} role="tab" type="button" aria-selected={tab === mode} onClick={() => setTab(mode)}>
               {mode === "data" ? "Data View" : "Variable View"}
             </button>
           ))}
-        </div>
+        </Segmented>
         <select aria-label="Dataset" className="dv-dataset" value={nodeId} onChange={(event) => setNodeId(event.target.value)}>
           {datasets.map((node) => (
             <option key={node.node_id} value={node.node_id}>

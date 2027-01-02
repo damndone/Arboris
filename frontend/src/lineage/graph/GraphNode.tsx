@@ -40,6 +40,7 @@ import { ModelNodeBadge } from "../../workbench/ModelNodeBadge";
 import { useForest, type ForestContextValue } from "../../workbench/ForestContext";
 import { ownerRunOf } from "../runRail/runFormat";
 import { roleAbbrev, roleColorVar, roleLabel, type Role } from "../roles";
+import { groupCounts } from "../../format/numbers";
 
 /** v1.6.5 (Problem 6) — when a node is a forest model node (carries a
  *  content `nodeHash` and at least one owning run), expose the identity the
@@ -319,14 +320,14 @@ export function GraphNode({ data }: GraphNodeProps) {
         {previewLines ? (
           <div data-testid="node-summary">
             {previewLines.map((line, index) => (
-              <div className="ln-graph-node__meta ln-graph-node__preview-line" title={line} key={index}>
-                {line}
+              <div className="ln-graph-node__meta ln-graph-node__preview-line" title={groupCounts(line)} key={index}>
+                {groupCounts(line)}
               </div>
             ))}
           </div>
         ) : node.summary && (
           <div className="ln-graph-node__meta" data-testid="node-summary">
-            {node.summary}
+            {groupCounts(node.summary)}
           </div>
         )}
       </div>

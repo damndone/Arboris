@@ -31,6 +31,8 @@ import {
   type FeatureRecipePreview,
 } from "../../dataOperations";
 import "./operationForms.css";
+import { Segmented } from "../../../theme/Segmented";
+import { formatCount } from "../../../format/numbers";
 
 interface DataOperationAnnotation {
   operation_id: string;
@@ -180,7 +182,7 @@ function FeatureRecipeBuilder({
         <button type="button" className="op-primary" title="Nothing changes until you confirm. The source stays as it is." data-testid="feature-recipe-preview" disabled={!inputOne || !output || status === "previewing" || status === "confirming"} onClick={() => void handlePreview()}>{status === "previewing" ? "Previewing…" : "Preview transform"}</button>
         {preview?.status === "ready" && <button type="button" data-testid="feature-recipe-confirm" disabled={status === "confirming"} onClick={() => void handleConfirm()}>{status === "confirming" ? "Saving…" : "Confirm transform"}</button>}
       </div>
-      {preview && <div data-testid="feature-recipe-preview-result">{preview.status} · {preview.row_count} rows · output: {preview.output_columns.join(", ")}</div>}
+      {preview && <div data-testid="feature-recipe-preview-result">{preview.status} · {formatCount(preview.row_count)} rows · output: {preview.output_columns.join(", ")}</div>}
       {preview && (
         <details data-testid="feature-recipe-payload">
           <summary>View typed FeatureRecipe payload</summary>
@@ -225,7 +227,7 @@ function ProvenanceDiff({ record }: { record: DataColumnCastOperationRecord }) {
     <div data-testid="data-cast-provenance-diff">
       {rowsChanged && (
         <div>
-          Rows {diff.row_count_before} → {diff.row_count_after}
+          Rows {formatCount(diff.row_count_before)} → {formatCount(diff.row_count_after)}
         </div>
       )}
       {added.map((column) => (
@@ -719,23 +721,23 @@ export function DataColumnCastSection({ node }: { node: GraphViewNode }) {
             </summary>
             {record && <div>Operation Record {record.record_id}</div>}
             {record && <ProvenanceDiff record={record} />}
-            <div className="op-mono">{provenance.execution_key}</div>
-            {provenance.recipe_path && <div className="op-mono">Recipe: {provenance.recipe_path}</div>}
+            <div className="op-identifier">{provenance.execution_key}</div>
+            {provenance.recipe_path && <div className="op-identifier">Recipe: {provenance.recipe_path}</div>}
           </details>
         )}
         {sourceContext && (
           <div data-testid="data-cast-source-artifact" className="op-note" title={sourceContext.source_artifact_id}>
-            {sourceContext.source_artifact_id} · {sourceContext.row_count} rows
+            {sourceContext.source_artifact_id} · {formatCount(sourceContext.row_count)} rows
           </div>
         )}
         {status === "loading" && <div>Loading typed data context…</div>}
         {status === "error" && <div data-testid="data-cast-error">{error}</div>}
         {sourceContext && (
-          <div className="op-switch" role="tablist" aria-label="Data operation">
+          <Segmented className="op-switch" role="tablist" aria-label="Data operation">
             {DATA_ACTIONS.map((item) => (
               <button key={item.id} type="button" role="tab" aria-selected={action === item.id} onClick={() => setAction(item.id)}>{item.label}</button>
             ))}
-          </div>
+          </Segmented>
         )}
         {sourceContext && (
           <div className="op-form" hidden={action !== "type"}>
@@ -840,7 +842,7 @@ export function DataColumnCastSection({ node }: { node: GraphViewNode }) {
             </div>
         {preview && (
           <div data-testid="data-cast-preview-result" className="op-preview" >
-            <strong>Preview</strong> · {preview.row_count} rows · {preview.status}
+            <strong>Preview</strong> · {formatCount(preview.row_count)} rows · {preview.status}
             {preview.items.map((item) => (
               <div key={item.column} data-testid={`data-cast-preview-item-${item.column}`}>
                 {item.column}: {item.before_dtype} → {item.after_dtype} · {item.success_count} converted ·{" "}

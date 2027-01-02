@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatEstimate, formatInterval, formatPValue } from "./numbers";
+import { formatCount, formatEstimate, formatInterval, formatPValue, groupCounts } from "./numbers";
 
 describe("formatEstimate", () => {
   it("keeps about four significant digits", () => {
@@ -58,4 +58,19 @@ describe("formatInterval", () => {
 
 it("rejects reversed intervals instead of swapping the limits", () => {
   expect(formatInterval(2, 1)).toBe("—");
+});
+
+describe("counts", () => {
+  it("writes every count with the same grouping", () => {
+    expect(formatCount(3200)).toBe("3,200");
+    expect(formatCount(0)).toBe("0");
+    expect(formatCount(undefined)).toBe("—");
+  });
+
+  it("groups only the sample counts inside a ready-made line", () => {
+    expect(groupCounts("Raw: 3200 rows × 14 cols")).toBe("Raw: 3,200 rows × 14 cols");
+    expect(groupCounts("ols_clustered (n=3200) · Run e83eda54")).toBe("ols_clustered (n=3,200) · Run e83eda54");
+    expect(groupCounts("year_2020 · from 2015 to 2023 · 999 rows")).toBe("year_2020 · from 2015 to 2023 · 999 rows");
+    expect(groupCounts("n=3200.5 · 12,500 rows")).toBe("n=3200.5 · 12,500 rows");
+  });
 });

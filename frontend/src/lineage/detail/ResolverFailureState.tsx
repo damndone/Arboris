@@ -16,7 +16,7 @@ export function ResolverFailureState({ result, compact = false }: { result: Fail
       data-testid="resolver-failure-state"
       role="status"
       style={{
-        fontSize: 12,
+        fontSize: "var(--text-small)",
         color: "var(--label-secondary)",
         lineHeight: 1.4,
       }}

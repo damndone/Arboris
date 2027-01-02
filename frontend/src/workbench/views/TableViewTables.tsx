@@ -4,7 +4,7 @@ import type { ModelResult, PostEstimationResult } from "../../api";
 import { buildRepeatedMeasuresViewModel } from "../repeatedMeasures/repeatedMeasuresViewModel";
 import { buildRegressionTablePacket, RegressionTable } from "../../report/RegressionTable";
 import type { SignificanceLevels } from "../../report/RegressionTable";
-import { formatPValue } from "../../format/numbers";
+import { formatCount, formatPValue } from "../../format/numbers";
 import { CalculationNote } from "../../workspace/result/CalculationNote";
 import { FitStatistics } from "../../workspace/result/FitStatistics";
 import { coefficientRows, coefficientScale, fitStats } from "../../workspace/result/resultModel";
@@ -63,8 +63,8 @@ export function TableOnePreview({ rows, id, unweighted }: { rows: readonly Table
             {rows.map((row) => (
               <tr key={row.column}>
                 <th scope="row">{row.label === row.column ? row.column : `${row.label} (${row.column})`}</th>
-                <td>{row.count ?? "—"}</td>
-                <td>{row.missing ?? "—"}</td>
+                <td>{formatCount(row.count)}</td>
+                <td>{formatCount(row.missing)}</td>
                 <td>{typeof row.mean === "string" ? row.mean : fmt(row.mean)}</td>
                 <td>{row.std == null ? "—" : fmt(row.std)}</td>
               </tr>
@@ -106,7 +106,7 @@ export function CoefficientTable({
     ? repeatedMeasures.diagnostics.map((diagnostic) => diagnostic.code)
     : [];
   const fit = [
-    model.nobs !== undefined && `n=${model.nobs}${nobsBasis(model)}`,
+    model.nobs !== undefined && `n=${formatCount(model.nobs)}${nobsBasis(model)}`,
     model.r_squared != null && `R²=${fmt(model.r_squared)}`,
     model.r_squared_adj != null && `adj. R²=${fmt(model.r_squared_adj)}`,
   ].filter(Boolean).join(" · ");

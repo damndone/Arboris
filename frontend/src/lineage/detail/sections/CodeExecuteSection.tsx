@@ -12,6 +12,7 @@ import {
   type DataCastOutputFormat,
   type DataColumnCastContext,
 } from "../../dataOperations";
+import { formatCount } from "../../../format/numbers";
 
 const STARTER_CODE = "# df is the source data. Bind `result` to the DataFrame you want.\nresult = df\n";
 
@@ -25,7 +26,7 @@ function SchemaDiff({ preview }: { preview: CodeExecutePreview }) {
   return (
     <div data-testid="code-execute-diff" style={{ display: "flex", flexDirection: "column", gap: 3 }}>
       <div>
-        Rows {preview.row_count_before} → {preview.row_count_after}
+        Rows {formatCount(preview.row_count_before)} → {formatCount(preview.row_count_after)}
       </div>
       {preview.columns_added.map((column) => (
         <div key={`add-${column}`} style={{ color: "var(--ok)" }}>
@@ -214,7 +215,7 @@ export function CodeExecuteSection({ node }: { node: GraphViewNode }) {
           padding: 10,
           background: "var(--bg-card-2)",
           borderRadius: 8,
-          fontSize: 12,
+          fontSize: "var(--text-small)",
         }}
       >
         <div style={{ opacity: 0.75, lineHeight: 1.5 }}>
@@ -225,7 +226,7 @@ export function CodeExecuteSection({ node }: { node: GraphViewNode }) {
 
         {sourceContext && (
           <div data-testid="code-execute-columns" style={{ opacity: 0.75 }}>
-            df: {sourceContext.row_count} rows ·{" "}
+            df: {formatCount(sourceContext.row_count)} rows ·{" "}
             {sourceContext.columns.map((column) => column.name).join(", ")}
           </div>
         )}
@@ -257,8 +258,8 @@ export function CodeExecuteSection({ node }: { node: GraphViewNode }) {
             invalidateExecutionState();
           }}
           style={{
-            fontFamily: "var(--font-mono, ui-monospace, monospace)",
-            fontSize: 12,
+            fontFamily: "var(--font-mono)",
+            fontSize: "var(--text-small)",
             padding: 8,
             borderRadius: 6,
             border: "1px solid var(--separator)",
@@ -310,7 +311,7 @@ export function CodeExecuteSection({ node }: { node: GraphViewNode }) {
             data-testid="code-execute-error"
             style={{
               whiteSpace: "pre-wrap",
-              fontFamily: "var(--font-mono, ui-monospace, monospace)",
+              fontFamily: "var(--font-mono)",
               color: "var(--status-fails-fg)",
               maxHeight: 200,
               overflow: "auto",
@@ -333,7 +334,7 @@ export function CodeExecuteSection({ node }: { node: GraphViewNode }) {
                   overflow: "auto",
                   background: "var(--field-bg)",
                   borderRadius: 6,
-                  fontSize: 11,
+                  fontSize: "var(--text-caption)",
                 }}
               >
                 {preview.stdout}

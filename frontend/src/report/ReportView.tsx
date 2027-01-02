@@ -41,6 +41,7 @@ import { InfoHint } from "../theme/InfoHint";
 import { MethodNotices } from "../runResult/EngineProvenanceNotice";
 import { ResultSection } from "../workbench/views/ResultSection";
 import { ChevronDownIcon } from "../workspace/icons";
+import { Segmented } from "../theme/Segmented";
 
 export function ReportView({ projectRoot, focusRequest = 0 }: { projectRoot?: string; focusRequest?: number }) {
   const wb = useWorkbenchOptional();
@@ -64,14 +65,14 @@ export function ReportView({ projectRoot, focusRequest = 0 }: { projectRoot?: st
       {wb && !wb.state.tabs?.some((tab) => tab.kind === "report-review") && (
         <button type="button" className="report-writer__review" onClick={wb.dispatch.openReportReview}>Review</button>
       )}
-      <div className="report-writer__modes" role="group" aria-label="Report writing mode">
+      <Segmented role="group" aria-label="Report writing mode">
         <button type="button" aria-pressed={writer === "manual"} title="Write from the computed evidence; no language model" onClick={() => { manualFocus.current = focusRequest; setWriter("manual"); }}>
           Write by hand
         </button>
         {agentEnabled && <button type="button" aria-pressed={writer === "ai"} title="Write a journal report from selected evidence with the configured model" onClick={() => setWriter("ai")}>
           With AI
         </button>}
-      </div>
+      </Segmented>
     </div>
   );
   return (

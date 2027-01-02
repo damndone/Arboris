@@ -6,6 +6,7 @@
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import type { GraphViewEdge, GraphViewNode, Stage, Trust } from "../lineage/api/graphViewTypes";
 import "./mapTree.css";
+import { groupCounts } from "../format/numbers";
 
 export interface MapRow {
   node: GraphViewNode;
@@ -154,7 +155,8 @@ export function MapTree({
               {groupRows.map(({ node, depth }) => {
                 if (hidden.has(node.id)) return null;
                 const flag = TRUST_LABEL[node.trust];
-                const detail = node.summary ?? node.subtitle;
+                const summary = node.summary ?? node.subtitle;
+                const detail = summary && groupCounts(summary);
                 const run = node.kind === "model" ? runOf?.(node) : null;
                 return (
                   <li key={node.id} data-depth={Math.min(depth, 6)}>

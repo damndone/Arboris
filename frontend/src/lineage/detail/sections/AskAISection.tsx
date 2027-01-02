@@ -304,7 +304,7 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
           padding: 10,
           background: "var(--bg-card-2)",
           borderRadius: 8,
-          fontSize: 12,
+          fontSize: "var(--text-small)",
           color: "var(--label-secondary)",
         }}
       >
@@ -360,12 +360,12 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
                 gap: 8,
               }}
             >
-              <span style={{ color: "var(--label-tertiary)", fontSize: 11 }}>
+              <span style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>
                 Attached artifacts
               </span>
               <span
                 data-testid="ask-ai-artifact-count"
-                style={{ color: "var(--label-tertiary)", fontSize: 10.5 }}
+                style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}
               >
                 {artifacts.length} total
               </span>
@@ -385,7 +385,7 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
                       border: "1px solid var(--separator)",
                       background: "var(--bg-card)",
                       color: "var(--label-tertiary)",
-                      fontSize: 10.5,
+                      fontSize: "var(--text-caption)",
                       lineHeight: 1.2,
                     }}
                   >
@@ -424,7 +424,7 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       whiteSpace: "nowrap",
-                      fontSize: 11,
+                      fontSize: "var(--text-caption)",
                     }}
                   >
                     {artifact.name}
@@ -449,7 +449,7 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
                       border: "1px solid var(--separator)",
                       background: "var(--bg-card-2)",
                       color: "var(--label)",
-                      fontSize: 10.5,
+                      fontSize: "var(--text-caption)",
                       cursor: isSubmitting ? "not-allowed" : "pointer",
                     }}
                   >
@@ -470,7 +470,7 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
                   border: 0,
                   background: "transparent",
                   color: "var(--label-secondary)",
-                  fontSize: 10.5,
+                  fontSize: "var(--text-caption)",
                   cursor: "pointer",
                 }}
               >
@@ -504,7 +504,7 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
               background: "var(--bg-card)",
               color: "var(--label)",
               font: "inherit",
-              fontSize: 12,
+              fontSize: "var(--text-small)",
               padding: "8px 10px",
             }}
           />
@@ -533,7 +533,7 @@ export function AskAISection({ node }: { node: GraphViewNode }) {
               cursor: packet && !analysisLoopLoading && !isSubmitting
                 ? "pointer"
                 : "not-allowed",
-              fontSize: 12,
+              fontSize: "var(--text-small)",
               opacity: !packet || analysisLoopLoading || isSubmitting ? 0.7 : 1,
             }}
           >
@@ -604,7 +604,7 @@ function LlmProviderBadge({
       <span
         data-testid="llm-provider-badge"
         title="Configure the language-model provider in Workbench Settings, then restart the backend."
-        style={{ fontSize: 10.5, color: "var(--diff-removed)", fontWeight: 500 }}
+        style={{ fontSize: "var(--text-caption)", color: "var(--diff-removed)", fontWeight: 500 }}
       >
         LLM not configured
       </span>
@@ -614,7 +614,7 @@ function LlmProviderBadge({
     <span
       data-testid="llm-provider-badge"
       title={`Provider ${config.base_url ?? ""} · key ${config.key_present ? "present" : "missing"} — configured via env file, read-only here`}
-      style={{ fontSize: 10.5, color: "var(--label-tertiary)", fontWeight: 400 }}
+      style={{ fontSize: "var(--text-caption)", color: "var(--label-tertiary)", fontWeight: 400 }}
     >
       {config.model}
     </span>
@@ -633,7 +633,7 @@ function AskAiHistory({
   const entries = latestShownInline ? history.slice(1) : history;
   if (history.length === 0) {
     return (
-      <div style={{ color: "var(--label-tertiary)", fontSize: 11 }}>
+      <div style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>
         Past questions on this node will be kept here.
       </div>
     );
@@ -641,7 +641,7 @@ function AskAiHistory({
   if (entries.length === 0) return null;
   return (
     <details data-testid="ask-ai-history" style={{ marginTop: 4 }}>
-      <summary style={{ cursor: "pointer", fontSize: 11 }}>
+      <summary style={{ cursor: "pointer", fontSize: "var(--text-caption)" }}>
         History ({entries.length})
       </summary>
       <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 6 }}>
@@ -655,7 +655,7 @@ function AskAiHistory({
               padding: "6px 10px",
             }}
           >
-            <div style={{ color: "var(--label-tertiary)", fontSize: 10.5 }}>
+            <div style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>
               {new Date(record.at).toLocaleString()}
               {record.model ? ` · ${record.model}` : ""}
               {record.status === "error" ? " · failed" : ""}

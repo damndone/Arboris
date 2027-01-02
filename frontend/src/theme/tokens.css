@@ -29,7 +29,10 @@
   --text-section: 0.9375rem;   /* 15px — section titles */
   --text-reading: 1rem;        /* 16px — report body */
   --text-title: 1.375rem;      /* 22px — page titles */
+  --text-greeting: clamp(1.75rem, 5vw, 2.25rem);
   --text-key: 2.75rem;         /* 44px — the key number */
+  --glyph-size: 1.125rem;
+  --wordmark-size: 1.3125rem;
   --tracking-tight: -0.01em;
   --tracking-key: -0.02em;
   --leading-ui: 1.38;

@@ -68,7 +68,7 @@ export function BasicInfoSection({ node }: { node: GraphViewNode }) {
           gridTemplateColumns: "90px 1fr",
           rowGap: 4,
           columnGap: 12,
-          fontSize: 12.5,
+          fontSize: "var(--text-ui)",
           margin: 0,
         }}
       >
@@ -106,8 +106,7 @@ function KV({
       <dt
         style={{
           color: "var(--label-tertiary)",
-          fontFamily: "var(--font-mono)",
-          fontSize: 11,
+          fontSize: "var(--text-caption)",
         }}
       >
         {label}

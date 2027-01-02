@@ -93,11 +93,10 @@ export function TrustBanner({ node }: { node: GraphViewNode }) {
       <div
         style={{
           fontWeight: 600,
-          fontSize: 9.5,
+          fontSize: "var(--text-caption)",
           letterSpacing: "0.12em",
           textTransform: "uppercase",
           marginBottom: 4,
-          fontFamily: "var(--font-mono)",
           color: tokenVar,
         }}
       >
@@ -106,7 +105,7 @@ export function TrustBanner({ node }: { node: GraphViewNode }) {
       <div
         style={{
           color: "var(--label)",
-          fontSize: 13,
+          fontSize: "var(--text-ui)",
           lineHeight: 1.5,
         }}
       >

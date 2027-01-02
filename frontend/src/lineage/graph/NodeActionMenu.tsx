@@ -367,7 +367,7 @@ export function NodeActionMenu({
           style={{
             marginTop: 6,
             maxWidth: 320,
-            fontSize: 12,
+            fontSize: "var(--text-small)",
             color: "var(--red)",
             whiteSpace: "normal",
           }}
@@ -381,7 +381,7 @@ export function NodeActionMenu({
           style={{
             marginTop: 6,
             maxWidth: 320,
-            fontSize: 12,
+            fontSize: "var(--text-small)",
             color: "var(--red)",
             whiteSpace: "normal",
           }}
@@ -431,7 +431,7 @@ function MenuItem({
         cursor: disabled ? "not-allowed" : "pointer",
         textAlign: "left",
         font: "inherit",
-        fontSize: 13.5,
+        fontSize: "var(--text-ui)",
         width: "100%",
         opacity: disabled ? 0.55 : 1,
       }}
@@ -441,8 +441,7 @@ function MenuItem({
         <span
           style={{
             color: "var(--label-tertiary)",
-            fontSize: 12,
-            fontFamily: "var(--font-mono)",
+            fontSize: "var(--text-small)",
           }}
         >
           {shortcut}

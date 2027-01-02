@@ -81,7 +81,7 @@ export function AiActivityPanel({ projectRoot }: BottomPanelContext) {
     return (
       <div
         data-testid="ai-activity-empty"
-        style={{ padding: 14, fontSize: 12, color: "var(--label-tertiary)" }}
+        style={{ padding: 14, fontSize: "var(--text-small)", color: "var(--label-tertiary)" }}
       >
         No AI activity yet — Ask AI answers and generated reports will be
         logged here, per project.
@@ -98,7 +98,7 @@ export function AiActivityPanel({ projectRoot }: BottomPanelContext) {
         display: "flex",
         flexDirection: "column",
         gap: 8,
-        fontSize: 12,
+        fontSize: "var(--text-small)",
       }}
     >
       {activityHierarchy && (
@@ -145,7 +145,7 @@ function ActivityRow({
         data-testid="ai-activity-report"
         style={{ border: "1px solid var(--separator)", borderRadius: 6, padding: "6px 10px" }}
       >
-        <div style={{ color: "var(--label-tertiary)", fontSize: 10.5 }}>
+        <div style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>
           {stamp} · report{record.model ? ` · ${record.model}` : ""} · run{" "}
           {record.run_id} · {record.fact_count} facts
           {record.excluded_count > 0 ? ` · ${record.excluded_count} excluded` : ""}
@@ -169,7 +169,7 @@ function ActivityRow({
         data-testid="ai-activity-notebook-plan"
         style={{ border: "1px solid var(--separator)", borderRadius: 6, padding: "6px 10px" }}
       >
-        <div style={{ color: "var(--label-tertiary)", fontSize: 10.5 }}>
+        <div style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>
           {stamp} · Notebook {record.interaction_mode} · {terminal}
           {record.trace_id ? ` · trace ${record.trace_id}` : ""}
         </div>
@@ -187,7 +187,7 @@ function ActivityRow({
       data-testid="ai-activity-ask"
       style={{ border: "1px solid var(--separator)", borderRadius: 6, padding: "6px 10px" }}
     >
-      <div style={{ color: "var(--label-tertiary)", fontSize: 10.5 }}>
+      <div style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>
         {stamp} · Ask AI · {record.node_label}
         {record.model ? ` · ${record.model}` : ""}
         {record.status === "error" ? " · failed" : ""}
@@ -195,7 +195,7 @@ function ActivityRow({
       <div style={{ fontWeight: 600, margin: "3px 0" }}>{record.question}</div>
       {record.status === "answered" ? (
         <details>
-          <summary style={{ cursor: "pointer", fontSize: 11 }}>Answer</summary>
+          <summary style={{ cursor: "pointer", fontSize: "var(--text-caption)" }}>Answer</summary>
           <div style={{ marginTop: 4 }}>{renderMarkdown(record.answer ?? "")}</div>
         </details>
       ) : (
@@ -222,7 +222,7 @@ function EventActivityRow({
       data-testid="ai-activity-event"
       style={{ border: "1px solid var(--separator)", borderRadius: 6, padding: "6px 10px" }}
     >
-      <div style={{ color: "var(--label-tertiary)", fontSize: 10.5 }}>
+      <div style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>
         #{record.seq} · {stamp} · {record.session.label} · {record.event_type}
       </div>
       <div style={{ marginTop: 3, fontWeight: 600 }}>
@@ -273,7 +273,7 @@ function OperationActivityRow({
       data-testid="ai-activity-operation"
       style={{ border: "1px solid var(--separator)", borderRadius: 6, padding: "6px 10px" }}
     >
-      <div style={{ color: "var(--label-tertiary)", fontSize: 10.5 }}>
+      <div style={{ color: "var(--label-tertiary)", fontSize: "var(--text-caption)" }}>
         {stamp} · Main · {record.main.label} · Chain {record.chain.id}
       </div>
       <div style={{ marginTop: 3, fontWeight: 600 }}>

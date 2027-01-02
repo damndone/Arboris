@@ -218,7 +218,7 @@ export function CommandPalette({ projectRoot = null }: CommandPaletteProps) {
           style={{
             padding: "12px 16px",
             borderBottom: "1px solid var(--separator)",
-            fontSize: 12,
+            fontSize: "var(--text-small)",
             color: "var(--label-tertiary)",
           }}
         >
@@ -235,7 +235,7 @@ export function CommandPalette({ projectRoot = null }: CommandPaletteProps) {
               style={{
                 padding: 16,
                 color: "var(--label-tertiary)",
-                fontSize: 13,
+                fontSize: "var(--text-ui)",
               }}
             >
               Select a node first — commands act on the selected node.
@@ -246,7 +246,7 @@ export function CommandPalette({ projectRoot = null }: CommandPaletteProps) {
               style={{
                 padding: 16,
                 color: "var(--label-tertiary)",
-                fontSize: 13,
+                fontSize: "var(--text-ui)",
               }}
             >
               No commands available for this node.
@@ -284,7 +284,7 @@ export function CommandPalette({ projectRoot = null }: CommandPaletteProps) {
                   cursor: disabled ? "not-allowed" : "pointer",
                   textAlign: "left",
                   font: "inherit",
-                  fontSize: 13.5,
+                  fontSize: "var(--text-ui)",
                   opacity: disabled ? 0.55 : 1,
                 }}
               >
@@ -292,9 +292,8 @@ export function CommandPalette({ projectRoot = null }: CommandPaletteProps) {
                 {action.shortcut && (
                   <span
                     style={{
-                      fontSize: 12,
+                      fontSize: "var(--text-small)",
                       color: "var(--label-tertiary)",
-                      fontFamily: "var(--font-mono)",
                     }}
                   >
                     {action.shortcut}
@@ -310,7 +309,7 @@ export function CommandPalette({ projectRoot = null }: CommandPaletteProps) {
             padding: "6px 12px",
             display: "flex",
             justifyContent: "space-between",
-            fontSize: 11,
+            fontSize: "var(--text-caption)",
             color: "var(--label-tertiary)",
           }}
         >

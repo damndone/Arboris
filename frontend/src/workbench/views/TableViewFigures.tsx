@@ -81,7 +81,7 @@ export function FigureCard({
           <a role="menuitem" href={imageUrl} download={`${item.artifact_id}.png`} onClick={() => setMenuOpen(false)}>Download chart</a>
         </div>
       )}
-      {copyMessage && <div role="status" style={{ fontSize: 11, marginTop: 4 }}>{copyMessage}</div>}
+      {copyMessage && <div role="status" style={{ fontSize: "var(--text-caption)", marginTop: 4 }}>{copyMessage}</div>}
       <FigureAskAi item={item} projectRoot={projectRoot} runId={runId} label={label} />
     </figure>
   );

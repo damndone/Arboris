@@ -9,6 +9,7 @@ import { ThemeToggle } from "../theme";
 import type { LayoutControls } from "./WorkspaceShell";
 import { BrandIcon, LineageIcon, PlusIcon, ResultsIcon, SearchIcon, SettingsIcon, SidebarIcon } from "./icons";
 import "./workspaceTopbar.css";
+import { Segmented } from "../theme/Segmented";
 
 export const WORKSPACE_VIEWS: ReadonlyArray<{ id: ViewMode; label: string }> = [
   { id: "home", label: "Home" },
@@ -79,13 +80,12 @@ export function WorkspaceTopbar({
         )}
       </div>
 
-      <div className="ws-segmented ws-topbar__views" role="tablist" aria-label="View">
+      <Segmented className="ws-topbar__views" role="tablist" aria-label="View">
         {WORKSPACE_VIEWS.map((item) => (
           <button
             key={item.id}
             type="button"
             role="tab"
-            className="ws-segmented__item"
             aria-selected={view === item.id}
             aria-disabled={disabledViews[item.id] ? true : undefined}
             title={disabledViews[item.id]}
@@ -97,14 +97,14 @@ export function WorkspaceTopbar({
             {item.label}
           </button>
         ))}
-      </div>
+      </Segmented>
 
       <div className="ws-topbar__end">
         {controls && (
-        <div className="ws-segmented ws-segmented--icons" role="group" aria-label="Layout">
+        <Segmented role="group" aria-label="Layout">
           <button
             type="button"
-            className="ws-segmented__item"
+            data-icon=""
             aria-pressed={controls.layout === "results"}
             title="Results first (⌘\)"
             onClick={() => controls.setLayout("results")}
@@ -114,7 +114,7 @@ export function WorkspaceTopbar({
           </button>
           <button
             type="button"
-            className="ws-segmented__item"
+            data-icon=""
             aria-pressed={controls.layout === "lineage"}
             title="Lineage first (⌘\)"
             onClick={() => controls.setLayout("lineage")}
@@ -122,7 +122,7 @@ export function WorkspaceTopbar({
             <LineageIcon />
             <span className="ws-visually-hidden">Lineage first</span>
           </button>
-        </div>
+        </Segmented>
         )}
         <button type="button" className="ws-icon-button" aria-label="Search (⌘K)" title="Search (⌘K)" onClick={openSearch}>
           <SearchIcon />

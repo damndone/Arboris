@@ -109,7 +109,7 @@ export function AnalysisLoopSection({ node }: { node: GraphViewNode }) {
     return (
       <section aria-label="Agent analysis loop" data-testid="analysis-loop-loading" style={{ marginTop: 18 }}>
         <div className="ln-section-label">Agent analysis loop</div>
-        <div style={{ fontSize: 12, color: "var(--label-tertiary)" }}>Loading backend evidence…</div>
+        <div style={{ fontSize: "var(--text-small)", color: "var(--label-tertiary)" }}>Loading backend evidence…</div>
       </section>
     );
   }
@@ -118,7 +118,7 @@ export function AnalysisLoopSection({ node }: { node: GraphViewNode }) {
     return (
       <section aria-label="Agent analysis loop" data-testid="analysis-loop-error" style={{ marginTop: 18 }}>
         <div className="ln-section-label">Agent analysis loop</div>
-        <div style={{ fontSize: 12, color: "var(--label-tertiary)" }}>
+        <div style={{ fontSize: "var(--text-small)", color: "var(--label-tertiary)" }}>
           Analysis Loop unavailable: {error}
         </div>
       </section>
@@ -154,7 +154,7 @@ export function AnalysisLoopSection({ node }: { node: GraphViewNode }) {
           padding: 10,
           background: "var(--bg-card-2)",
           borderRadius: 8,
-          fontSize: 12,
+          fontSize: "var(--text-small)",
         }}
       >
         <div data-testid="analysis-loop-status">

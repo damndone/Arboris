@@ -23,6 +23,7 @@ import {
 } from "./contracts";
 import type { DomainMemoryCandidate, DomainMemoryPreferences } from "./domainMemoryContracts";
 import { ChevronDownIcon } from "../workspace/icons";
+import { Segmented } from "../theme/Segmented";
 
 /**
  * The comparison workspace: current candidates first, with saved analysis history, the
@@ -455,10 +456,9 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
           onChange={(event) => setIntentDraft(event.target.value)}
         />
         <div className="nb-user-intent-actions">
-          {agentEnabled && <><div className="nb-interaction-mode" role="group" aria-label="Planning approach">
+          {agentEnabled && <><Segmented role="group" aria-label="Planning approach">
             <button
               type="button"
-              className="nb-interaction-mode-button"
               data-testid="notebook-mode-plan"
               aria-pressed={!actionMode}
               disabled={props.planning || props.busy}
@@ -468,7 +468,6 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
             </button>
             <button
               type="button"
-              className="nb-interaction-mode-button"
               data-testid="notebook-mode-action"
               aria-pressed={actionMode}
               disabled={props.planning || props.busy}
@@ -476,7 +475,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
             >
               Specify an analysis
             </button>
-          </div>
+          </Segmented>
           <InfoHint label="About planning">
             {actionMode
               ? "Check a specified analysis and prepare one editable Draft. Nothing runs until you confirm."

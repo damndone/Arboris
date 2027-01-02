@@ -261,7 +261,7 @@ function ContextMenuCommand({
         cursor: "pointer",
         textAlign: "left",
         font: "inherit",
-        fontSize: 13.5,
+        fontSize: "var(--text-ui)",
         width: "100%",
       }}
     >
@@ -346,7 +346,7 @@ function ContextMenuItem({
         cursor: disabled ? "not-allowed" : "pointer",
         textAlign: "left",
         font: "inherit",
-        fontSize: 13.5,
+        fontSize: "var(--text-ui)",
         width: "100%",
         opacity: disabled ? 0.55 : 1,
       }}
@@ -356,8 +356,7 @@ function ContextMenuItem({
         <span
           style={{
             color: "var(--label-tertiary)",
-            fontSize: 12,
-            fontFamily: "var(--font-mono)",
+            fontSize: "var(--text-small)",
           }}
         >
           {action.shortcut}

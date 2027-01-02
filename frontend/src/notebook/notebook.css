@@ -7,7 +7,7 @@
   gap: 16px;
   padding: 16px;
   color: var(--label);
-  font-size: 13px;
+  font-size: var(--text-ui);
   line-height: 1.5;
   overflow-y: auto;
 }
@@ -64,7 +64,7 @@
 
 .nb-label {
   color: var(--label-tertiary);
-  font-size: 11px;
+  font-size: var(--text-caption);
 }
 
 .nb-surface-header,
@@ -105,7 +105,7 @@
 
 .nb-notebook-new-analysis-popover p {
   color: var(--label-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 1.4;
   margin: 0;
 }
@@ -142,14 +142,14 @@
 
 .nb-option-batch-header strong {
   color: var(--label);
-  font-size: var(--text-body);
+  font-size: var(--text-section);
   font-weight: 600;
 }
 
 .nb-option-batch-header code {
   margin-left: auto;
   overflow: hidden;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: var(--text-caption);
   text-overflow: ellipsis;
 }
@@ -191,8 +191,8 @@
   border: 1px solid currentColor;
   border-radius: 999px;
   padding: 2px 9px;
-  font-size: 11px;
-  font-weight: 650;
+  font-size: var(--text-caption);
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -221,7 +221,7 @@
   border: 1px solid var(--separator);
   border-radius: 999px;
   padding: 2px 10px;
-  font-size: 11px;
+  font-size: var(--text-caption);
 }
 
 .nb-axis-name {
@@ -266,7 +266,7 @@
   background: transparent;
   color: var(--label);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 
 .nb-button:disabled {
@@ -291,7 +291,7 @@
 }
 
 .nb-error-code {
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-weight: 600;
 }
 
@@ -463,8 +463,8 @@
 
 .nb-draft-handoff code {
   color: var(--label-secondary);
-  font-family: ui-monospace, monospace;
-  font-size: 11px;
+  font-family: var(--font-sans);
+  font-size: var(--text-caption);
   overflow-wrap: anywhere;
 }
 
@@ -489,7 +489,7 @@
 
 .nb-selection-source {
   color: var(--label-tertiary);
-  font-size: 11px;
+  font-size: var(--text-caption);
 }
 
 .nb-selection-more {
@@ -536,7 +536,7 @@
 .nb-selection-composer-notice {
   margin: 0;
   color: var(--label-secondary);
-  font-size: 11px;
+  font-size: var(--text-caption);
 }
 
 .nb-user-intent {
@@ -548,39 +548,7 @@
   padding: var(--space-4);
 }
 
-.nb-interaction-mode {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  background: var(--segment-track);
-}
-
-.nb-interaction-mode-button {
-  height: 26px;
-  min-height: 0;
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: calc(var(--radius-md) - 2px);
-  background: transparent;
-  color: var(--label-secondary);
-  font: inherit;
-  font-size: var(--text-small);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.nb-interaction-mode-button[aria-pressed="true"] {
-  background: var(--segment-thumb);
-  color: var(--label);
-  box-shadow: var(--shadow-1);
-}
-
-.nb-interaction-mode-button:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
-.nb-user-intent label { color: var(--label); font-size: var(--text-body); font-weight: 600; }
+.nb-user-intent label { color: var(--label); font-size: var(--text-section); font-weight: 600; }
 .nb-user-intent textarea { background: var(--bg-card-2, transparent); border: 1px solid var(--separator); border-radius: 7px; box-sizing: border-box; color: var(--label); font: inherit; padding: 9px; resize: vertical; width: 100%; }
 .nb-comparison-scroll { overflow-x: auto; border: var(--hairline) solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card); }
 .nb-comparison thead th { background: var(--table-head-fill); color: var(--table-head-label); font-weight: 600; }
@@ -600,10 +568,15 @@
 .nb-option-technical { color: var(--label-secondary); font-size: var(--text-small); }
 .nb-option-technical > summary { color: var(--label-tertiary); cursor: pointer; }
 .nb-option-technical > :not(summary) { margin-top: var(--space-2); }
-.plan-comparison-title { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; letter-spacing: -0.02em; }
+.plan-comparison-title { margin: 0; line-height: 1.3;
+  font-family: var(--font-serif);
+  font-size: var(--text-title);
+  font-weight: 500;
+  letter-spacing: var(--tracking-tight);
+}
 .plan-comparison-record { border: var(--hairline) solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card); font-size: var(--text-small); }
 .plan-comparison-record > summary,
-.nb-context-details > summary > :first-child { color: var(--label); font-size: var(--text-body); font-weight: 600; }
+.nb-context-details > summary > :first-child { color: var(--label); font-size: var(--text-section); font-weight: 600; }
 .plan-comparison-record > summary { padding: var(--space-3) var(--space-4); cursor: pointer; }
 .plan-comparison-record > summary > span { color: var(--label-tertiary); font-size: var(--text-small); font-weight: 400; }
 .plan-comparison-record > section { padding: 0 var(--space-4) var(--space-3); }
@@ -627,8 +600,8 @@
 .nb-context-fold > summary span { color: var(--label-tertiary); }
 .nb-context-fold > :is(ul, ol) { margin: 0; padding: 0 var(--space-4) var(--space-3); list-style: none; }
 .nb-context-trace li { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: baseline; gap: var(--space-4); padding: 3px 0; }
-.nb-context-trace small { overflow: hidden; color: var(--label-tertiary); font-family: var(--font-mono); font-size: var(--text-caption); text-overflow: ellipsis; white-space: nowrap; }
+.nb-context-trace small { overflow: hidden; color: var(--label-tertiary); font-family: var(--font-sans); font-size: var(--text-caption); text-overflow: ellipsis; white-space: nowrap; }
 .nb-context-counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 2px var(--space-6); }
 .nb-context-counts li { display: flex; justify-content: space-between; gap: var(--space-3); }
 .nb-context-counts b { font-weight: 500; font-variant-numeric: tabular-nums; }
-.nb-context-sources li { padding: 2px 0; color: var(--label-secondary); font-family: var(--font-mono); font-size: var(--text-caption); overflow-wrap: anywhere; }
+.nb-context-sources li { padding: 2px 0; color: var(--label-secondary); font-family: var(--font-sans); font-size: var(--text-caption); overflow-wrap: anywhere; }

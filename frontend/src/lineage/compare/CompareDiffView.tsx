@@ -21,14 +21,14 @@ const ADDED_COLOR = "var(--diff-added)";
 export function CompareDiffView({ result }: { result: NodeComparisonResult }) {
   if (result.same_node) {
     return (
-      <div style={{ fontSize: 12, color: "var(--label-tertiary)" }}>
+      <div style={{ fontSize: "var(--text-small)", color: "var(--label-tertiary)" }}>
         Both sides are the same node — pick a different node to compare.
       </div>
     );
   }
   return (
     <div data-testid="compare-diff-view">
-      <div style={{ fontSize: 12, marginBottom: 6 }}>
+      <div style={{ fontSize: "var(--text-small)", marginBottom: 6 }}>
         <strong>{result.left.display_label}</strong>
         <span style={{ color: "var(--label-tertiary)" }}> vs </span>
         <strong>{result.right.display_label}</strong>
@@ -41,7 +41,7 @@ export function CompareDiffView({ result }: { result: NodeComparisonResult }) {
       </div>
       {result.cross_kind && (
         <div
-          style={{ fontSize: 11, color: "var(--label-tertiary)", marginBottom: 6 }}
+          style={{ fontSize: "var(--text-caption)", color: "var(--label-tertiary)", marginBottom: 6 }}
           data-testid="compare-cross-kind-note"
         >
           Different node kinds ({result.left.kind}/{result.left.stage} vs{" "}
@@ -49,7 +49,7 @@ export function CompareDiffView({ result }: { result: NodeComparisonResult }) {
         </div>
       )}
       {result.total_changed === 0 ? (
-        <div style={{ fontSize: 12, color: "var(--label-tertiary)" }}>
+        <div style={{ fontSize: "var(--text-small)", color: "var(--label-tertiary)" }}>
           These nodes are identical across all compared sections.
         </div>
       ) : (
@@ -71,7 +71,7 @@ function DiffSection({
   if (!section.changed) return null; // self-adapting: unchanged sections vanish
   return (
     <div style={{ marginBottom: 10 }} data-testid={`compare-section-${title}`}>
-      <div className="ln-section-label" style={{ fontSize: 11, marginBottom: 4 }}>
+      <div className="ln-section-label" style={{ fontSize: "var(--text-caption)", marginBottom: 4 }}>
         {title}
       </div>
       <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -80,7 +80,7 @@ function DiffSection({
         ))}
       </ul>
       {section.truncated && (
-        <div style={{ fontSize: 11, color: "var(--label-tertiary)" }}>
+        <div style={{ fontSize: "var(--text-caption)", color: "var(--label-tertiary)" }}>
           … {section.total_changed - section.items.length} more not shown
         </div>
       )}
@@ -93,11 +93,11 @@ function DiffRow({ item }: { item: FieldDiff }) {
     return <li><details><summary>{item.label ?? item.field_id} · structured evidence changed</summary><p>Stored evidence values; numeric display rounding may differ from the full model result.</p><pre>{JSON.stringify({ before: item.old_value, after: item.new_value }, null, 2)}</pre></details></li>;
   }
   return (
-    <li style={{ fontSize: 12, padding: "2px 0", display: "flex", gap: 6 }}>
+    <li style={{ fontSize: "var(--text-small)", padding: "2px 0", display: "flex", gap: 6 }}>
       <span style={{ minWidth: 110, color: "var(--label-secondary)" }}>
         {item.label ?? item.field_id}
       </span>
-      <span style={{ fontFamily: "ui-monospace, monospace", wordBreak: "break-word" }}>
+      <span style={{ wordBreak: "break-word" }}>
         {item.change_type === "removed" && (
           <span style={{ color: REMOVED_COLOR }}>− {formatValue(item.old_value)}</span>
         )}

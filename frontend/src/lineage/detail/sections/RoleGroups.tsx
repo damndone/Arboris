@@ -28,7 +28,7 @@ export function RoleGroups({ groups }: { groups: RoleGroup[] }) {
               className="ln-section-label"
               style={{
                 marginBottom: 4,
-                fontSize: 11,
+                fontSize: "var(--text-caption)",
                 color: "var(--label-secondary)",
               }}
             >
@@ -53,8 +53,7 @@ export function RoleGroups({ groups }: { groups: RoleGroup[] }) {
                         ? "var(--label-tertiary)"
                         : "var(--label)",
                       textDecoration: isDropped ? "line-through" : undefined,
-                      fontSize: 11,
-                      fontFamily: "var(--font-mono)",
+                      fontSize: "var(--text-caption)",
                     }}
                   >
                     {col}

@@ -74,7 +74,7 @@ export function ProjectSwitcher({ projectRoot }: { projectRoot: string }) {
           background: "transparent",
           color: "var(--label)",
           cursor: "pointer",
-          fontSize: 13,
+          fontSize: "var(--text-ui)",
           fontWeight: 600,
         }}
       >
@@ -127,13 +127,13 @@ export function ProjectSwitcher({ projectRoot }: { projectRoot: string }) {
                   cursor: "pointer",
                   textAlign: "left",
                   font: "inherit",
-                  fontSize: 13.5,
+                  fontSize: "var(--text-ui)",
                 }}
               >
                 <span>{projectName(recent.root)}</span>
                 {isCurrent && (
                   <span
-                    style={{ color: "var(--label-tertiary)", fontSize: 12 }}
+                    style={{ color: "var(--label-tertiary)", fontSize: "var(--text-small)" }}
                   >
                     Current
                   </span>
@@ -161,7 +161,7 @@ export function ProjectSwitcher({ projectRoot }: { projectRoot: string }) {
               cursor: "pointer",
               textAlign: "left",
               font: "inherit",
-              fontSize: 13.5,
+              fontSize: "var(--text-ui)",
             }}
           >
             ＋ New project…
