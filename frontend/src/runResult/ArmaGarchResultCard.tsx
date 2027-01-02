@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import {formatPValue} from "../format/numbers";
+import {formatCount, formatPValue} from "../format/numbers";
 import { Segmented } from "../theme/Segmented";
 
 export const pValueText = (value: unknown) => formatPValue(typeof value === "number" ? value : null);
@@ -53,6 +53,21 @@ export function text(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   return "—";
+}
+
+/** A stored status such as `accepted_with_warnings`, in plain words. */
+export function statusText(value: unknown): string {
+  return text(value).replace(/_/g, " ");
+}
+
+export function countText(value: unknown): string {
+  return formatCount(typeof value === "number" ? value : null);
+}
+
+/** The stored answer names the acceptance status by its code; only that code is reworded. */
+export function answerText(report: JsonObject): string {
+  const status = object(report.acceptance).overall_status;
+  return typeof status === "string" && status ? text(report.answer).split(status).join(statusText(status)) : text(report.answer);
 }
 
 export function CandidateTable({ candidates, kind }: { candidates: JsonObject[]; kind: "mean" | "variance" }) {
@@ -118,17 +133,17 @@ export function ArmaGarchResultCard({ artifacts }: Props) {
     <section className="ios-group" aria-label="ARMA-GARCH result">
       <div className="panel-heading compact-heading">
         <h3 className="subhead">ARMA-GARCH Volatility Workbench</h3>
-        <span className="badge badge-neutral">{text(acceptance.overall_status).replace(/_/g, " ")}</span>
+        <span className="badge badge-neutral">{statusText(acceptance.overall_status)}</span>
       </div>
       <Segmented role="tablist" aria-label="Result sections" className="run-result-tabs">
         {TABS.map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => setTab(name)}>{name}</button>)}
       </Segmented>
 
       {tab === "Overview" && <div>
-        <p><strong>{text(report.answer)}</strong></p>
+        <p><strong>{answerText(report)}</strong></p>
         <p>{semanticsLabel} · {text(scale.transform)} · {text(scale.lag_unit)}</p>
         <dl className="summary-list">
-          <div><dt>Source / train / validation</dt><dd>{text(sample.source_n)} / {text(sample.training_n)} / {text(sample.validation_n)}</dd></div>
+          <div><dt>Source / train / validation</dt><dd>{countText(sample.source_n)} / {countText(sample.training_n)} / {countText(sample.validation_n)}</dd></div>
           <div><dt>Next conditional mean</dt><dd>{numberText(next.conditional_mean)}</dd></div>
           <div><dt>Next conditional volatility</dt><dd>{numberText(next.conditional_volatility)}</dd></div>
         </dl>

@@ -835,6 +835,10 @@ code {
     flex-direction: column;
   }
 
+  .panel-heading > .badge {
+    align-self: flex-start;
+  }
+
   .control-grid,
   .run-grid {
     grid-template-columns: 1fr;

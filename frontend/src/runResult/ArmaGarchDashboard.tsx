@@ -10,7 +10,10 @@ import {
   CandidateTable,
   numberText,
   pValueText,
+  answerText,
+  countText,
   object,
+  statusText,
   rows,
   text,
   type ArmaGarchArtifacts,
@@ -54,7 +57,7 @@ function AcceptanceChips({ dimensions }: { dimensions: JsonObject }) {
         const status = text(object(value).status);
         return (
           <span key={key} className="badge badge-neutral" title={status}>
-            {DIMENSION_LABELS[key] ?? key.replace(/_/g, " ")}: {status}
+            {DIMENSION_LABELS[key] ?? key.replace(/_/g, " ")}: {statusText(status)}
           </span>
         );
       })}
@@ -94,12 +97,12 @@ export function ArmaGarchDashboard({ artifacts, charts }: Props) {
     <section className="ios-group" aria-label="ARMA-GARCH result">
       <div className="panel-heading compact-heading">
         <h3 className="subhead">ARMA-GARCH Volatility Workbench</h3>
-        <span className="badge badge-neutral">{text(acceptance.overall_status).replace(/_/g, " ")}</span>
+        <span className="badge badge-neutral">{statusText(acceptance.overall_status)}</span>
       </div>
 
       <Block title="Overview">
         <p>
-          <strong>{text(report.answer)}</strong>
+          <strong>{answerText(report)}</strong>
         </p>
         <p>
           {semanticsLabel} · {text(scale.transform)} · {text(scale.lag_unit)}
@@ -113,13 +116,13 @@ export function ArmaGarchDashboard({ artifacts, charts }: Props) {
           {sample.estimation_n != null && (
             <div>
               <dt>{sample.evaluation_mode === "classical_replication" ? "Full-sample estimation observations" : "Training estimation observations"}</dt>
-              <dd>{text(sample.estimation_n)}</dd>
+              <dd>{countText(sample.estimation_n)}</dd>
             </div>
           )}
           <div>
             <dt>Source / train / validation</dt>
             <dd>
-              {text(sample.source_n)} / {text(sample.training_n)} / {text(sample.validation_n)}
+              {countText(sample.source_n)} / {countText(sample.training_n)} / {countText(sample.validation_n)}
             </dd>
           </div>
           <div>

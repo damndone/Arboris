@@ -143,3 +143,17 @@ test("never rounds a small diagnostic p-value to zero", () => {
   render(<ArmaGarchDashboard artifacts={input}/>);
   expect(screen.getAllByText("< 0.001")).toHaveLength(2);
 });
+
+test("writes stored statuses in words and groups the sample counts", () => {
+  const stored = artifacts();
+  const report = {
+    ...stored.report,
+    answer: "Selected arma-p1-q2-n with GARCH(1,1); acceptance is accepted_with_warnings.",
+    acceptance: { ...(stored.report?.acceptance as object), overall_status: "accepted_with_warnings" },
+    sample: { source_n: 2610, training_n: 2291, validation_n: 250 },
+  };
+  const { container } = render(<ArmaGarchDashboard artifacts={{ ...stored, report }} />);
+  expect(screen.getByText("Selected arma-p1-q2-n with GARCH(1,1); acceptance is accepted with warnings.")).toBeTruthy();
+  expect(screen.getByText("2,610 / 2,291 / 250")).toBeTruthy();
+  expect(container.textContent).not.toContain("accepted_with_warnings");
+});
