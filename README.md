@@ -9,6 +9,7 @@
 Statistics on your computer. Every number traceable.
 
 [![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
+[![Beta](https://img.shields.io/badge/beta-v1.9.2.2-d97706)](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)](#requirements)
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-5fa04e)](#requirements)
@@ -25,6 +26,25 @@ Statistics on your computer. Every number traceable.
 <sub>One dataset, six models, one map. Real runs of v1.9.2.1 on simulated data.</sub>
 
 </div>
+
+> [!IMPORTANT]
+> **v1.9.2.2 Beta is out for testing** (pre-release, 2027-01-01). It is not on the default branch, so the
+> rest of this page describes the stable version.
+>
+> - **New:** opens Parquet and SQLite; defaults to HC3 for eligible new cross-sectional OLS; applies the survey
+>   design in logit, probit and Poisson.
+> - **Two acceptance checks are not passed:** the final code has no complete re-run of the full test suite (Y93),
+>   and formal performance acceptance (Y94).
+> - **Some earlier results may change.** Work on a copy of your project and follow the
+>   [recheck list](https://github.com/damndone/Arboris/blob/v1.9.2.2/docs/releases/v1.9.2.2-release-notes.md#%E5%A4%8D%E6%A0%B8%E6%97%A7%E7%BB%93%E6%9E%9C) (in Chinese).
+>
+> ```bash
+> git clone --branch v1.9.2.2 https://github.com/damndone/Arboris.git
+> ```
+>
+> Or [download the zip](https://github.com/damndone/Arboris/archive/refs/tags/v1.9.2.2.zip), then
+> follow the [Beta's install steps](https://github.com/damndone/Arboris/blob/v1.9.2.2/README.md#1-install).
+> [Release notes](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2) (in Chinese).
 
 ## What is Arboris?
 
@@ -246,6 +266,7 @@ list 60 skipped tests and the outstanding external statistical comparisons.
 | | |
 |---|---|
 | **Released v1.9.2.1** (2026-12-22) | This milestone shares research operation checks across entry points and improves Agent recovery, result attribution and reproducible replay. [Release notes](docs/releases/v1.9.2.1-release-notes.md) |
+| **Beta v1.9.2.2** (2027-01-01) | Pre-release, not on the default branch. Corrects data precision, estimates and tests; Y93 and Y94 are not passed. [Release notes](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2) |
 | **In development** | Formal Agent comparisons, wider external validation of inference policies and broader Rust engine coverage. Saved analyses retain their original numerical path. |
 | **Planned** | A research pack for quantitative finance: factor research and strategy validation. See the [roadmap notes](docs/superpowers/roadmap/). |
 

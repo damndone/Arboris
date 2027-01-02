@@ -56,6 +56,7 @@
 | `v1.9.0` | 2026-10-14 | 研究工作区重做（不接模型也能点选完成）；Agent 压缩、项目指令、本项目会话回忆与会话管理；honest-DID 提速 | [说明](../releases/v1.9.0-release-notes.md) | [Release](https://github.com/damndone/Arboris/releases/tag/v1.9.0) | [代码](https://github.com/damndone/Arboris/tree/v1.9.0) |
 | `v1.9.1` | 2026-11-20 | Agent 两种执行模式（每步都问 / 计划内自主）、可见可改的计划、插话中断撤回、后台持久回合；原生时间序列与机器学习方法；正式评测转入 v1.9.2 | [说明](../releases/v1.9.1-release-notes.md) | [Release](https://github.com/damndone/Arboris/releases/tag/v1.9.1) | [代码](https://github.com/damndone/Arboris/tree/v1.9.1) |
 | `v1.9.2.1` | 2026-12-22 | 研究操作校验复用、Agent 中断恢复、证据归属和严格回放。阶段版仍保留原专项验收目标 | [说明](../releases/v1.9.2.1-release-notes.md) | [Release](https://github.com/damndone/Arboris/releases/tag/v1.9.2.1) | [代码](https://github.com/damndone/Arboris/tree/v1.9.2.1) |
+| `v1.9.2.2` | 2027-01-01 | Beta 预发布。修正数据精度、估计和检验。Y93、Y94 未通过。代码不在默认分支 | [说明](https://github.com/damndone/Arboris/blob/v1.9.2.2/docs/releases/v1.9.2.2-release-notes.md) | [预发布](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2) | [代码](https://github.com/damndone/Arboris/tree/v1.9.2.2) |
 
 ## 没有发布 tag 的早期版本（v1.0–v1.4.0）
 

@@ -9,6 +9,7 @@
 在你的电脑上做统计，每个数字都能追溯。
 
 [![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
+[![Beta](https://img.shields.io/badge/beta-v1.9.2.2-d97706)](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)](#环境要求)
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-5fa04e)](#环境要求)
@@ -25,6 +26,19 @@
 <sub>一份数据，六个模型，一张图。v1.9.2.1 在模拟数据上的真实运行；产品界面为英文。</sub>
 
 </div>
+
+> [!IMPORTANT]
+> **v1.9.2.2 Beta 开放试用**（预发布，2027-01-01）。它不在默认分支上，本页其余内容介绍的是稳定版。
+>
+> - **新增：** 打开 Parquet 和 SQLite；符合条件的新横截面 OLS 默认用 HC3；Logit、Probit 和泊松回归会计入抽样设计。
+> - **两项验收尚未通过：** 最终代码没有完成整套复验（Y93），也没有通过正式性能验收（Y94）。
+> - **部分旧结果可能改变。** 请在项目副本中试用，并按[复核清单](https://github.com/damndone/Arboris/blob/v1.9.2.2/docs/releases/v1.9.2.2-release-notes.md#%E5%A4%8D%E6%A0%B8%E6%97%A7%E7%BB%93%E6%9E%9C)检查。
+>
+> ```bash
+> git clone --branch v1.9.2.2 https://github.com/damndone/Arboris.git
+> ```
+>
+> 也可以[下载压缩包](https://github.com/damndone/Arboris/archive/refs/tags/v1.9.2.2.zip)，再按 [Beta 的安装步骤](https://github.com/damndone/Arboris/blob/v1.9.2.2/README.zh-CN.md#1-%E5%AE%89%E8%A3%85)操作。详见[发布说明](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2)。
 
 ## Arboris 是什么？
 
@@ -233,6 +247,7 @@ v1.9.2.1 在干净工作区完成发布检查。默认数值路径的 23 项黄�
 | | |
 |---|---|
 | **已发布 v1.9.2.1**（2026-12-22） | 本阶段版让多个入口共用研究操作校验，改进 Agent 中断恢复、结果归属与可复现回放。[发布说明](docs/releases/v1.9.2.1-release-notes.md) |
+| **Beta v1.9.2.2**（2027-01-01） | 预发布，不在默认分支上。修正数据精度、估计和检验；Y93、Y94 未通过。[发布说明](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2) |
 | **开发中** | Agent 正式对照、推断策略外部验证和更多 Rust 引擎支持。已保存的分析继续沿用原计算路径。 |
 | **规划中** | 量化金融研究包：因子研究与策略验证。见 [路线图笔记](docs/superpowers/roadmap/)。 |
 
