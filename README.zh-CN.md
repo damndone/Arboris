@@ -8,7 +8,8 @@
 
 在你的电脑上做统计，每个数字都能追溯。
 
-[![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
+[![最近发布版](https://img.shields.io/github/v/release/damndone/Arboris?label=latest&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
+[![v1.9.2.2 Beta](https://img.shields.io/badge/beta-v1.9.2.2-9a6700)](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)](#环境要求)
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-5fa04e)](#环境要求)
@@ -26,6 +27,10 @@
 
 </div>
 
+**该用哪个版本？** `main` 已包含 [v1.9.2.2 Beta](docs/releases/v1.9.2.2-release-notes.md)。
+GitHub 上最新的非预发布版本仍是 [v1.9.2.1](https://github.com/damndone/Arboris/releases/tag/v1.9.2.1)。
+准备引用分析结果时，请先查看[验证范围和使用限制](#结果如何验证)。
+
 ## Arboris 是什么？
 
 在你自己电脑上运行的通用统计分析工具。打开 CSV、Excel、Parquet、SQLite、SPSS 或 Stata 文件，可以手动做，可以在图上一步步做，也可以用中文或英文交给 Agent。三种方式用同一个引擎，没有哪项能力只有 Agent 能用。
@@ -36,6 +41,12 @@
 | **每步留痕** | 修改只会新增步骤，不覆盖任何东西。报告里每个数字都注明来源。 |
 | **不追显著性** | 为了“显著”而删观测、换设定会被拒绝，并记入分析台账。 |
 | **数据留在本地** | 网络请求只发往你配置的 AI 服务商和经你批准的外部工具。默认只发送变量名、标签、摘要和结果，不发数据行。 |
+
+## Beta 有哪些变化？
+
+- **导入数据、比较模型。** 可以打开 Parquet 文件，或从 SQLite 数据库选择一张表。比较已保存的模型请用 **Tables → Compare**。顶部的 **Plans** 用于比较分析方案。
+- **核对统计设置。** 符合条件的新建横截面 OLS 默认用 HC3 标准误。Logit、Probit 和泊松回归会使用受支持的抽样设计。跨版本比较结论时，先核对样本和标准误。
+- **复核旧结果。** 如果用过长编号、复杂抽样、分期处理或重复测量，请先看[复核清单](docs/releases/v1.9.2.2-release-notes.md)。打开项目前先备份，再在副本里用 **New analysis** 重新导入原始数据。**Rerun** 沿用原规则，可能重现旧错误。
 
 ## 看看界面
 
@@ -139,7 +150,7 @@ P=~/arboris-projects/training; D=examples/datasets/wage_panel.dta
 | **因果** | DiD，从 TWFE 和事件研究到 Callaway–Sant'Anna、Sun–Abraham、de Chaisemartin–D'Haultfœuille，加 Honest-DiD、匹配、合成控制。 |
 | **时间序列** | ARIMA/SARIMA、ETS、ARMA–GARCH、VAR/VECM、单位根与协整检验。 |
 | **多元与预测** | 主成分、因子分析、聚类、生存曲线、元分析、ROC、空间统计、lasso、岭回归、随机森林。 |
-| **报告** | 根据一次运行的证据起草，每个数字都有引用；导出 HTML、Word、LaTeX，或用于打印成 PDF 的页面。每个分析都能导出为脚本。 |
+| **报告** | 从报告中的数字追溯到来源运行。导出 HTML、Word、LaTeX，或用于打印成 PDF 的页面。在 **Analysis → Reproduce** 查看本次运行支持的复现脚本。 |
 | **Agent** | 计划可见、可编辑，三种模式：*Review every step*（每步都问）、*Run read-only analyses*（只读分析直接跑）、*Auto within approved plan*（批准的计划内自动执行）。改原始数据、导出、外发数据始终要你批准。 |
 
 由代码生成的完整清单：[能力参考](docs/manual/reference/capabilities.md)（英文）。
@@ -161,8 +172,11 @@ Agent 的数字核对可能漏报或误报，重要结论请对照结果表。
 
 ### 1. 安装
 
+下面的命令固定安装 Beta。安装上一版时，将 `v1.9.2.2` 换成 `v1.9.2.1`。
+省略 `--branch` 会下载持续更新的开发分支。
+
 ```bash
-git clone https://github.com/damndone/Arboris.git
+git clone --branch v1.9.2.2 https://github.com/damndone/Arboris.git
 cd Arboris
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
@@ -199,7 +213,7 @@ cargo fetch --locked --manifest-path native/research/Cargo.toml
 1. **New project**：填 *Name*（项目名）和 *Location*（绝对路径），点 **Create project**。
 2. **Import data**：选仓库里的 `examples/datasets/iv_returns_to_schooling.csv`（300 行模拟数据），点 **Save table**。
 3. **Model**：*Model type* 选 **OLS (linear)**，*Dependent variable* 选 `wage`，*Regressors* 填 `educ, age`，点 **Save model**。
-4. **Run → Validate and run**。运行出现在 Analysis 视图里；打开 **Tables** 看系数（稳健 HC1 标准误下 `educ` ≈ 1.043）。
+4. 选择 **Run → Validate and run**，打开 **Tables** 找到 `educ` 这一行。按 Beta 的默认设置，300 条观测得到的系数为 **1.042861**，HC3 标准误为 **0.037073**。
 
 ### 4. 或者用命令行
 
@@ -212,7 +226,8 @@ cargo fetch --locked --manifest-path native/research/Cargo.toml
     --model-type iv_2sls --x age --iv-endog educ --iv-instruments dist --iv-instruments momeduc
 ```
 
-每次 `run` 会打印运行 id；报告在项目里的 `runs/<运行 id>/reports/report.html`。
+第一条 `run` 拟合上面的 OLS 模型。第二条用 `dist` 和 `momeduc` 作为 `educ` 的工具变量，得到的系数为 **0.518544**。
+每次运行会打印 ID。打开项目中的 `runs/<运行 ID>/reports/report.html` 查看报告。
 `workbench models` 列出所有模型，`workbench --help` 列出所有命令。
 
 ### 5. 打开 Agent（可选）
@@ -226,14 +241,19 @@ Agent 在右侧面板里，可以这样问：*“把到大学的距离当工具�
 
 ## 结果如何验证
 
-v1.9.2.1 在干净工作区完成发布检查。默认数值路径的 23 项黄金值、不变量及快照检查零漂移。后端 18,996 项和前端 2,534 项测试通过，TypeScript 与 ESLint 通过。60 项跳过的测试及待完成的外部统计对照详见[发布说明](docs/releases/v1.9.2.1-release-notes.md)。
+**v1.9.2.2 Beta。** [对照报告](docs/superpowers/evaluations/2027-01-01-v192-beta.md)记录了与 R、Stata 的 129 组数值比较。用 Beta 重跑 v1.9.2.1 创建的 6 个模拟项目，81 份数据处理、统计检验和模型文件与原件逐字节一致。打开 **Tables** 仍可能补绘图表并更新索引，详见[旧项目复核](docs/superpowers/evaluations/2027-01-01-v192-beta-repairs.md)。
+
+**两项验收仍未通过。** 最后的性能修正通过了 1,633 项定向测试，修正后未重跑完整检查（Y93）。带负载的测量无法证明性能达标（Y94）。本次 Beta 发布及合入 `main` 均保留这两项风险。
+
+**v1.9.2.1。** 发布时后端 18,996 项、前端 2,534 项测试通过，23 项默认数值检查零漂移。[发版说明](docs/releases/v1.9.2.1-release-notes.md)列出了跳过的 60 项测试及需要复核旧结果的情形。
 
 ## 版本状态
 
 | | |
 |---|---|
-| **已发布 v1.9.2.1**（2026-12-22） | 本阶段版让多个入口共用研究操作校验，改进 Agent 中断恢复、结果归属与可复现回放。[发布说明](docs/releases/v1.9.2.1-release-notes.md) |
-| **开发中** | Agent 正式对照、推断策略外部验证和更多 Rust 引擎支持。已保存的分析继续沿用原计算路径。 |
+| **[v1.9.2.2 Beta](docs/releases/v1.9.2.2-release-notes.md)**（2027-01-01） | 预发布版。修正数据导入、模型估计和统计检验。Agent 会核对引用的数字来自哪次运行。符合条件的 OLS 和泊松回归可手动选择实验性 Rust v2 估计器。 |
+| **[v1.9.2.1](docs/releases/v1.9.2.1-release-notes.md)**（2026-12-22） | 最新的非预发布版本。多个入口共用研究操作校验，改进了 Agent 中断恢复与可复现回放。 |
+| **开发中** | 后续 Rust 迁移以 Beta 为产品对照。Agent 正式对照和更广泛的统计验证尚未完成。 |
 | **规划中** | 量化金融研究包：因子研究与策略验证。见 [路线图笔记](docs/superpowers/roadmap/)。 |
 
 各版本：[发布说明](docs/releases/) · [GitHub Releases](https://github.com/damndone/Arboris/releases) ·

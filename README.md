@@ -8,7 +8,8 @@
 
 Statistics on your computer. Every number traceable.
 
-[![Release](https://img.shields.io/github/v/release/damndone/Arboris?label=release&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/damndone/Arboris?label=latest&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
+[![v1.9.2.2 Beta](https://img.shields.io/badge/beta-v1.9.2.2-9a6700)](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)](#requirements)
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-5fa04e)](#requirements)
@@ -26,6 +27,10 @@ Statistics on your computer. Every number traceable.
 
 </div>
 
+**Which version should I use?** `main` now includes [v1.9.2.2 Beta](docs/releases/v1.9.2.2-release-notes.md).
+[v1.9.2.1](https://github.com/damndone/Arboris/releases/tag/v1.9.2.1) remains the latest non-Beta release.
+See [validation and limitations](#how-results-are-validated) before using either version for published work.
+
 ## What is Arboris?
 
 A general-purpose statistics tool that runs on your own computer. Open a CSV, Excel, Parquet, SQLite, SPSS or Stata
@@ -38,6 +43,18 @@ All three use the same engine, and no capability is Agent-only.
 | **Every step recorded** | Changes add steps; nothing is overwritten. Reports cite the source of each number. |
 | **No significance chasing** | Dropping observations or switching specifications *to reach* significance is refused and logged. |
 | **Your data stays local** | Requests go only to the AI provider you configure and to external tools you approve. By default the provider sees names, labels, summaries and results, not rows. |
+
+## What changed in the Beta?
+
+- **Import and compare.** Open a Parquet file or choose a table in a SQLite database. Compare saved
+  models in **Tables → Compare**. The top-level **Plans** tab compares analysis plans.
+- **Check the statistical settings.** Eligible new cross-sectional OLS fits default to HC3.
+  Logit, probit and Poisson now use supported survey designs. Check the sample and standard errors
+  before comparing conclusions across versions.
+- **Revisit earlier findings.** If your work involved long numeric IDs, complex surveys, staggered
+  treatment or repeated measures, start with the [review checklist](docs/releases/v1.9.2.2-release-notes.md).
+  Back up the project before opening it. In a copy, import the original data with **New analysis**.
+  **Rerun** keeps the saved rules and can reproduce an earlier error.
 
 ## See it
 
@@ -141,7 +158,7 @@ real, on NVIDIA's free API with `nvidia/nemotron-3.5-super-vl-120b-a12b`; anothe
 | **Causal** | DiD from TWFE and event studies to Callaway–Sant'Anna, Sun–Abraham and de Chaisemartin–D'Haultfœuille, Honest-DiD, matching, synthetic control. |
 | **Time series** | ARIMA/SARIMA, ETS, ARMA–GARCH, VAR/VECM, unit-root and cointegration tests. |
 | **Multivariate and prediction** | PCA, factor analysis, clustering, survival curves, meta-analysis, ROC, spatial statistics, lasso, ridge, random forests. |
-| **Reports** | Drafted from a run's evidence with every number cited; HTML, Word, LaTeX or a print-ready page for PDF. Every analysis exports as a script. |
+| **Reports** | Trace figures to their source runs. Export HTML, Word, LaTeX or a print-ready page for PDF. **Analysis → Reproduce** lists the scripts available for the run. |
 | **Agent** | A visible, editable plan and three modes: *Review every step*, *Run read-only analyses*, *Auto within approved plan*. Editing raw data, export and sending data out always need your approval. |
 
 The full list, generated from the code: [capability reference](docs/manual/reference/capabilities.md).
@@ -164,8 +181,11 @@ These steps were checked on macOS (Apple silicon) with Python 3.14 and Node.js 2
 
 ### 1. Install
 
+The commands below pin the Beta. To install the previous release, replace `v1.9.2.2` with `v1.9.2.1`.
+Omitting `--branch` follows the development branch, which changes over time.
+
 ```bash
-git clone https://github.com/damndone/Arboris.git
+git clone --branch v1.9.2.2 https://github.com/damndone/Arboris.git
 cd Arboris
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
@@ -207,8 +227,8 @@ In that profile sandboxed code execution and linear mixed models are refused; ev
    (300 rows, simulated), then **Save table**.
 3. **Model** — *Model type* **OLS (linear)**, *Dependent variable* `wage`, *Regressors* `educ, age`,
    then **Save model**.
-4. **Run → Validate and run.** The run appears in the Analysis view; open **Tables** for the
-   coefficients (`educ` ≈ 1.043 with robust HC3 errors).
+4. Choose **Run → Validate and run**. In **Tables**, find the `educ` row. With the Beta defaults,
+   the estimate is **1.042861** and the HC3 standard error is **0.037073** (300 observations).
 
 ### 4. Or from the command line
 
@@ -221,8 +241,10 @@ The CLI calls the same services as the GUI and the Agent, and its runs appear in
     --model-type iv_2sls --x age --iv-endog educ --iv-instruments dist --iv-instruments momeduc
 ```
 
-Each `run` prints its run id; the report is at `runs/<run id>/reports/report.html` inside the
-project. `workbench models` lists every model, and `workbench --help` lists every command.
+The first run fits the same OLS model. The second uses `dist` and `momeduc` as instruments for
+`educ` and estimates its coefficient as **0.518544**. Each run prints its ID. Open
+`runs/<run id>/reports/report.html` in the project to inspect the report. Use `workbench models`
+to list the models and `workbench --help` to see all commands.
 
 ### 5. Turn on the Agent (optional)
 
@@ -236,17 +258,26 @@ More in the manual: [Getting started](docs/manual/user/01-getting-started.md) ·
 
 ## How results are validated
 
-The v1.9.2.1 release checks passed on a clean checkout. All 23 golden, invariant and snapshot checks
-matched the default numerical path exactly. The suite passed 18,996 backend tests and 2,534 frontend
-tests, plus TypeScript and ESLint. The [release notes](docs/releases/v1.9.2.1-release-notes.md)
-list 60 skipped tests and the outstanding external statistical comparisons.
+**v1.9.2.2 Beta.** The [comparison report](docs/superpowers/evaluations/2027-01-01-v192-beta.md)
+covers 129 numerical comparisons with R and Stata. In six synthetic projects created with v1.9.2.1,
+81 files from processing, tests and model fits matched byte for byte on rerun. Opening **Tables** can
+still add plots and update an index. See the [project checks](docs/superpowers/evaluations/2027-01-01-v192-beta-repairs.md).
+
+**Two checks remain open.** After the final performance fixes, 1,633 targeted tests passed.
+The full suite was not rerun on that revision (Y93). Measurements under load did not establish
+that the performance limits were met (Y94). The Beta and its inclusion in `main` carry both risks.
+
+**v1.9.2.1.** Its release checks passed with 18,996 backend tests, 2,534 frontend tests and
+23 zero-drift checks. The [release notes](docs/releases/v1.9.2.1-release-notes.md) cover 60 skipped
+tests and the circumstances in which earlier results need review.
 
 ## Status
 
 | | |
 |---|---|
-| **Released v1.9.2.1** (2026-12-22) | This milestone shares research operation checks across entry points and improves Agent recovery, result attribution and reproducible replay. [Release notes](docs/releases/v1.9.2.1-release-notes.md) |
-| **In development** | Formal Agent comparisons, wider external validation of inference policies and broader Rust engine coverage. Saved analyses retain their original numerical path. |
+| **[v1.9.2.2 Beta](docs/releases/v1.9.2.2-release-notes.md)** (2027-01-01) | Prerelease with corrections to data import, estimation and tests. The Agent checks which run supplied a reported number. Eligible OLS and Poisson fits can opt into the experimental Rust v2 estimator. |
+| **[v1.9.2.1](docs/releases/v1.9.2.1-release-notes.md)** (2026-12-22) | Latest non-Beta release. Introduced shared research checks and improved Agent recovery and reproducible replay. |
+| **In development** | The next phase of the Rust migration will use the Beta as its baseline. Formal Agent comparisons and wider statistical validation remain open. |
 | **Planned** | A research pack for quantitative finance: factor research and strategy validation. See the [roadmap notes](docs/superpowers/roadmap/). |
 
 Every version: [release notes](docs/releases/) · [GitHub Releases](https://github.com/damndone/Arboris/releases) ·
