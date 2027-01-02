@@ -78,7 +78,7 @@ export function RunsTable({ projectRoot, runId }: { projectRoot: string; runId?:
   };
 
   if (error) return <p className="ws-runs__note" role="alert">Runs could not be loaded: {error.message}</p>;
-  if (loading && sorted.length === 0) return <p className="ws-runs__note">Loading runs…</p>;
+  if (loading && sorted.length === 0) return <p className="ws-runs__note ui-wait">Loading runs…</p>;
   if (sorted.length === 0) return <p className="ws-runs__note">No runs yet. Start one with New analysis.</p>;
 
   return (

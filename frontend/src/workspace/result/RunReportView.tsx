@@ -29,7 +29,7 @@ export function RunReportView({ projectRoot, runId }: { projectRoot: string; run
         <a className="ws-button" href={url} download={`${runId}-report.html`}>Download</a>
       </div>
       {failed && <p className="ws-result__note" role="alert">This run has no saved report.</p>}
-      {!failed && page === null && <p className="ws-result__note" aria-live="polite">Loading the report…</p>}
+      {!failed && page === null && <p className="ws-result__note ui-wait" aria-live="polite">Loading the report…</p>}
       {page !== null && <iframe className="run-report__page" srcDoc={page} sandbox="" title="Run report" />}
     </div>
   );

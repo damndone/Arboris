@@ -10,7 +10,7 @@ import type { GraphError } from "./hooks/useGraphData";
 
 export function Loading() {
   return (
-    <div className="lineage-root" style={{ padding: 24 }}>
+    <div className="lineage-root ui-wait" style={{ padding: 24 }}>
       Loading lineage…
     </div>
   );

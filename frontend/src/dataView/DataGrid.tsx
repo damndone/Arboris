@@ -72,7 +72,7 @@ export function DataGrid({
   }
 
   if (error) return <p role="alert" className="dv-alert">{error}</p>;
-  if (!page) return <p className="dv-note">Loading rows…</p>;
+  if (!page) return <p className="dv-note ui-wait">Loading rows…</p>;
 
   const last = Math.min(page.offset + page.rows.length, page.total_rows);
   // Value labels name coded values (1 → "Male"). The switch is offered only

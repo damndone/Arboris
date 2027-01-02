@@ -16,6 +16,7 @@ import { ViewLoading } from "./workbench/lazyViews";
 import { rootToSlug, slugToRoot } from "./workbench/projectSlug";
 import "./theme/tokens.css";
 import "./styles.css";
+import "./theme/motion.css";
 
 // Each route loads on first visit: the launcher does not parse the workbench,
 // and a project does not parse the legacy run page or the draft graph.

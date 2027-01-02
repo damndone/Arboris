@@ -224,7 +224,7 @@ function RunData({ projectRoot, runId, saved, setSaved }: {
       {!error && ready && runStatus !== "completed" && (
         <p role="alert" className="dv-alert">This run ended {runStatus}. Its datasets may be incomplete.</p>
       )}
-      {!error && (runStatus === null || (ready && !variables)) && <p className="dv-note">Loading…</p>}
+      {!error && (runStatus === null || (ready && !variables)) && <p className="dv-note ui-wait">Loading…</p>}
       {sharingOpen && <SharingPanel projectRoot={projectRoot} onClose={() => setSharingOpen(false)} />}
       {exportOpen && variables && (
         <DatasetExportPanel projectRoot={projectRoot} runId={runId} nodeId={nodeId} onClose={() => setExportOpen(false)} />

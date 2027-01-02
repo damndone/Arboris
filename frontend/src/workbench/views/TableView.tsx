@@ -263,7 +263,7 @@ function RunResultsPanel({
           </div>
         )}
         <PredictionResearchEvidenceCard evidence={detail?.prediction_evidence} />
-        {loading && <div data-testid="table-view-loading" className="rs-card rs-empty">Loading results…</div>}
+        {loading && <div data-testid="table-view-loading" className="rs-card rs-empty ui-wait">Loading results…</div>}
         {error && <div data-testid="table-view-error" role="alert" className="rs-card rs-empty">Failed to load results: {error}</div>}
 
         {ready && models.length > 0 && (
@@ -291,7 +291,7 @@ function RunResultsPanel({
           </ResultSection>
         )}
 
-        {compare}
+        {compare && <div hidden={loading}>{compare}</div>}
 
         {ready && <TableOnePreview id="tables-descriptives" rows={tableOne} unweighted={models.some(hasSurveyDesign)} />}
         {ready && statisticalEvidence && <StatisticalEvidenceTable key={runId} id="tables-tests" packet={statisticalEvidence} />}

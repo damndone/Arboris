@@ -62,7 +62,7 @@ export function SharingPanel({ projectRoot, onClose }: { projectRoot: string; on
     </ToolSheet>
   );
   if (error && !view) return sheet(<p role="alert" className="dv-alert">{error}</p>);
-  if (!view) return sheet(<p className="dv-note">Loading sharing policy…</p>);
+  if (!view) return sheet(<p className="dv-note ui-wait">Loading sharing policy…</p>);
 
   const provider = view.active_provider;
   const providerKey = provider ? provider.provider_id || provider.locality : "";

@@ -150,7 +150,7 @@
   height: 26px;
   padding: 0 var(--space-3);
   border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--bg-card);
   color: var(--label-secondary);
   font-size: var(--text-small);
@@ -438,7 +438,7 @@
   display: inline-flex;
   padding: 2px;
   border-radius: var(--radius-md);
-  background: var(--bg-elev);
+  background: var(--segment-track);
 }
 
 .manual-panel .mr-seg button {
@@ -455,7 +455,7 @@
 }
 
 .manual-panel .mr-seg button[aria-pressed="true"] {
-  background: var(--bg-card);
+  background: var(--segment-thumb);
   color: var(--label);
   box-shadow: var(--shadow-1);
 }
@@ -469,7 +469,7 @@
   margin: 0;
   padding: 0 var(--space-3);
   border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--bg-card);
   color: var(--label);
   font-size: var(--text-ui);
@@ -484,13 +484,13 @@
 
 .manual-panel .mr-button--primary {
   border-color: transparent;
-  background: var(--tint);
+  background: var(--tint-fill);
   color: var(--on-tint);
   font-weight: 600;
 }
 
 .manual-panel .mr-button--primary:hover:not(:disabled) {
-  background: var(--tint-hover);
+  background: var(--tint-fill-pressed);
 }
 
 .manual-panel .mr-button:disabled {
@@ -537,8 +537,6 @@
 .mr-paper .manual-reading h5 {
   color: var(--label-secondary);
   font-size: var(--text-ui);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-key);
 }
 
 .mr-paper .manual-reading ul {

@@ -84,7 +84,7 @@ const switchTrackStyle = (enabled: boolean, disabled: boolean): React.CSSPropert
   boxShadow: "inset 0 0 0 1px var(--border)",
   cursor: disabled ? "wait" : "pointer",
   opacity: disabled ? 0.6 : 1,
-  transition: "background-color 160ms ease, box-shadow 160ms ease",
+  transition: "background-color var(--duration-fade) var(--ease-standard), box-shadow var(--duration-fade) var(--ease-standard)",
 });
 
 const switchThumbStyle = (enabled: boolean): React.CSSProperties => ({
@@ -95,7 +95,7 @@ const switchThumbStyle = (enabled: boolean): React.CSSProperties => ({
   background: "var(--on-tint)",
   boxShadow: "var(--shadow-1)",
   transform: enabled ? "translateX(28px)" : "translateX(0)",
-  transition: "transform 160ms ease",
+  transition: "transform var(--duration-fade) var(--ease-standard)",
 });
 
 export function MemorySettingsPanel({ projectRoot }: { projectRoot: string }) {

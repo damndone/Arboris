@@ -146,7 +146,6 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
               setTitle(event.target.value);
             }}
           />
-          <MethodNotices models={draft?.method_notices ?? []} />
           <div className="mr-toolbar">
             <div className="mr-seg" role="group" aria-label="Report display">
               <button type="button" aria-pressed={reading} onClick={() => setReading(true)} title="How the report reads, with values filled in">Preview</button>
@@ -169,6 +168,7 @@ export function ManualReportPanel({ projectRoot, runId }: { projectRoot: string;
               {current ? "Save report revision" : "Save manual report"}
             </button>
           </div>
+          <MethodNotices models={draft?.method_notices ?? []} />
 
           {reading ? (
             <article className="mr-paper">

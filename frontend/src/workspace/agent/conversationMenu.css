@@ -267,7 +267,7 @@
   border-top-color: var(--tint);
   border-right-color: var(--tint);
   background: transparent;
-  animation: ws-conv-spin .9s linear infinite;
+  animation: ws-conv-spin var(--duration-spin) linear infinite;
 }
 .ws-conv__status[data-state="waiting"] { background: var(--stage-transform); }
 .ws-conv__status[data-state="completed"] { background: var(--green); }

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { formatRelativeTime, statusClass } from "../../lineage/runRail/runFormat";
 import { useRunHistory } from "../../lineage/runRail/useRunHistory";
 import { KeyResultText } from "../../workspace/KeyResultText";
@@ -13,8 +13,8 @@ function counted(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** The project at a glance: its counts, the newest result, what ran before it, and the data behind it. */
-export function ProjectOverview({ projectRoot, forest }: { projectRoot: string; forest: ForestViewModel }) {
+/** The project at a glance: its counts, the newest result, what ran before it, and the data behind it. What follows waits for it, so nothing on the page moves once shown. */
+export function ProjectOverview({ projectRoot, forest, children }: { projectRoot: string; forest: ForestViewModel; children: ReactNode }) {
   const { runs, loading, error } = useRunHistory(projectRoot);
   const analyses = useMemo(() => runOverviews(runs, forest), [runs, forest]);
   const datasets = useMemo(() => datasetOverviews(forest), [forest]);
@@ -22,8 +22,8 @@ export function ProjectOverview({ projectRoot, forest }: { projectRoot: string; 
   const failed = analyses.filter((run) => run.status === "failed");
   const failure = useFailureReasons(projectRoot, failed.map((run) => run.runId));
 
-  if (error) return <p role="alert" className="home__error">Analyses could not be loaded: {error.message}</p>;
-  if (analyses.length === 0) return loading ? <p className="home__note" role="status">Loading analyses…</p> : null;
+  if (error) return <><p role="alert" className="home__error">Analyses could not be loaded: {error.message}</p>{children}</>;
+  if (analyses.length === 0) return loading ? <p className="home__note ui-wait" role="status">Loading analyses…</p> : <>{children}</>;
 
   const latest = analyses.find((run) => run.model) ?? analyses[0];
   const recent = analyses.filter((run) => run !== latest).slice(0, RECENT_SHOWN);
@@ -112,6 +112,7 @@ export function ProjectOverview({ projectRoot, forest }: { projectRoot: string; 
           </ul>
         </section>
       )}
+      {children}
     </>
   );
 }

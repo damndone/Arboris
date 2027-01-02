@@ -23,7 +23,7 @@ const setActiveRunId = vi.fn();
 const show = () => render(
   <MemoryRouter>
     <ForestContext.Provider value={{ forest, activeRunId: "good", setActiveRunId }}>
-      <ProjectOverview projectRoot="/p" forest={forest} />
+      <ProjectOverview projectRoot="/p" forest={forest}><p>Other projects</p></ProjectOverview>
     </ForestContext.Provider>
   </MemoryRouter>,
 );
@@ -52,13 +52,25 @@ it("shows the project's counts, newest result, earlier analyses with their failu
   expect(dispatch.setView).toHaveBeenLastCalledWith("data");
 });
 
+it("holds what follows until the runs are in, so nothing below them moves", async () => {
+  let answer = (_: Awaited<ReturnType<typeof fetchRuns>>) => {};
+  vi.mocked(fetchRuns).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  show();
+  expect(screen.getByRole("status")).toHaveTextContent("Loading analyses");
+  expect(screen.queryByText("Other projects")).toBeNull();
+  answer({ runs: [] });
+  expect(await screen.findByText("Other projects")).toBeInTheDocument();
+});
+
 it("stays out of the way before the first analysis, and says when the list cannot be read", async () => {
   vi.mocked(fetchRuns).mockResolvedValueOnce({ runs: [] });
   const empty = show();
   await vi.waitFor(() => expect(screen.queryByRole("status")).toBeNull());
   expect(screen.queryByTestId("workbench-home-facts")).toBeNull();
+  expect(screen.getByText("Other projects")).toBeInTheDocument();
   empty.unmount();
   vi.mocked(fetchRuns).mockRejectedValue(new Error("offline"));
   show();
   expect(await screen.findByRole("alert")).toHaveTextContent("offline");
+  expect(screen.getByText("Other projects")).toBeInTheDocument();
 });

@@ -77,7 +77,7 @@ export function ModelIVDiagnostics({projectRoot, runId, modelId}: {projectRoot: 
     return () => {live = false;};
   }, [projectRoot, runId, modelId]);
 
-  if (load.status === "loading") return <p className="ws-result__note" role="status">Loading IV diagnostics…</p>;
+  if (load.status === "loading") return <p className="ws-result__note ui-wait" role="status">Loading IV diagnostics…</p>;
   if (load.status === "error") return <p className="ws-result__note" role="alert">IV diagnostics could not be loaded for {modelId}: {load.message}</p>;
   return <IVDiagnosticsCard diagnostics={load.diagnostics}/>;
 }

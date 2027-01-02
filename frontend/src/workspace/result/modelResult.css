@@ -197,8 +197,6 @@
   color: var(--label-tertiary);
   font-size: var(--text-caption);
   font-weight: 600;
-  letter-spacing: var(--tracking-key);
-  text-transform: uppercase;
 }
 
 .ws-interval__zero {

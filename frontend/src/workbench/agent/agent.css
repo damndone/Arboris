@@ -15,7 +15,7 @@
   -webkit-backdrop-filter: blur(20px) saturate(140%);
   backdrop-filter: blur(20px) saturate(140%);
   box-shadow: var(--shadow-2);
-  transition: box-shadow 150ms ease, border-color 150ms ease;
+  transition: box-shadow var(--duration-fade) var(--ease-standard), border-color var(--duration-fade) var(--ease-standard);
 }
 
 .wb-agent-composer:focus-within {
@@ -55,7 +55,7 @@
   color: var(--label-secondary);
   display: flex;
   gap: 9px;
-  transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
+  transition: border-color var(--duration-fade) var(--ease-standard), box-shadow var(--duration-fade) var(--ease-standard), background var(--duration-fade) var(--ease-standard);
 }
 
 .wb-agent-compact-composer:hover,
@@ -250,7 +250,7 @@
   font-size: 17px;
   line-height: 1;
   cursor: pointer;
-  transition: transform 150ms ease, background 150ms ease, opacity 150ms ease;
+  transition: transform var(--duration-fade) var(--ease-standard), background var(--duration-fade) var(--ease-standard), opacity var(--duration-fade) var(--ease-standard);
 }
 
 .wb-agent-stop {
@@ -269,7 +269,7 @@
   font-size: 11px;
   line-height: 1;
   cursor: pointer;
-  transition: transform 150ms ease, background 150ms ease;
+  transition: transform var(--duration-fade) var(--ease-standard), background var(--duration-fade) var(--ease-standard);
 }
 
 .wb-agent-stop:hover,
@@ -501,12 +501,9 @@
 }
 
 .wb-agent-reasoning > summary::before {
-  content: "›";
-  color: var(--label-tertiary);
-  font-size: 15px;
-  line-height: 1;
-  transform: rotate(0deg);
-  transition: transform 140ms ease;
+  content: var(--disclosure-chevron);
+  line-height: 0;
+  transition: transform var(--duration-fade) var(--ease-standard);
 }
 
 .wb-agent-reasoning[open] > summary::before {
@@ -762,8 +759,6 @@
   margin-bottom: 3px;
   color: var(--label-tertiary);
   font-size: 9px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .wb-agent-hierarchy-list,
@@ -1010,8 +1005,6 @@
   flex: none;
   color: var(--label-tertiary);
   font-weight: 600;
-  letter-spacing: var(--tracking-key);
-  text-transform: uppercase;
 }
 
 .agt-chapters button {
@@ -1052,7 +1045,7 @@
   height: 7px;
   border-radius: 50%;
   background: var(--tint);
-  animation: agt-pulse 1.2s ease-in-out infinite;
+  animation: agt-pulse var(--duration-pulse) var(--ease-pulse) infinite;
 }
 
 .agt-working__time {
@@ -1128,7 +1121,7 @@
 .wb-agent-plan[open] { flex: 0 1 auto; max-height: min(50%, max(88px, 100% - 292px)); overflow: auto; overscroll-behavior: contain; }
 .wb-agent-plan > summary { position: sticky; top: 0; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px 4px 12px; list-style: none; cursor: pointer; background: var(--bg-card); border-radius: 10px; }
 .wb-agent-plan > summary::-webkit-details-marker { display: none; }
-.wb-agent-plan > summary::before { content: "›"; color: var(--label-tertiary); transition: transform var(--duration-fade, .15s) var(--ease-standard, ease); }
+.wb-agent-plan > summary::before { content: var(--disclosure-chevron); line-height: 0; transition: transform var(--duration-fade) var(--ease-standard); }
 .wb-agent-plan[open] > summary::before { transform: rotate(90deg); }
 .wb-agent-plan__title { font-weight: 600; }
 .wb-agent-plan__meta { flex: 1; min-width: 0; color: var(--label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1156,7 +1149,7 @@
 .wb-agent-plan label { display: block; margin: 8px 0; }
 .wb-agent-plan textarea, .wb-agent-plan input { box-sizing: border-box; width: 100%; padding: 6px; color: var(--label); background: var(--field-bg); border: 1px solid var(--separator); border-radius: 4px; font: inherit; }
 .wb-agent-plan textarea { min-height: 54px; resize: vertical; }
-.wb-agent-plan button, .wb-agent-run-controls button, .wb-agent-run-controls select { padding: 3px 9px; font: inherit; color: var(--label); background-color: var(--bg-card-2); border: 1px solid var(--separator); border-radius: 999px; }
+.wb-agent-plan button, .wb-agent-run-controls button, .wb-agent-run-controls select { padding: 3px 9px; font: inherit; color: var(--label); background-color: var(--bg-card-2); border: 1px solid var(--separator); border-radius: var(--radius-sm); }
 .wb-agent-plan .wb-agent-plan__approve { color: var(--on-tint); background: var(--tint-fill); border-color: transparent; }
 .wb-agent-plan button:disabled, .wb-agent-run-controls button:disabled { opacity: .5; }
 .wb-agent-run-controls { padding: 6px 0; font-size: 11px; }
@@ -1245,7 +1238,7 @@
 .wb-agent-approval__details ol { margin: 4px 0; padding-left: 18px; }
 .wb-agent-approval__details pre { margin: 4px 0 0; white-space: pre-wrap; font-size: 11px; }
 .wb-agent-approval__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 4px; }
-.wb-agent-approval__actions button { min-height: 28px; height: auto; white-space: normal; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--bg-card); color: var(--label); font: inherit; font-weight: 500; cursor: pointer; }
+.wb-agent-approval__actions button { min-height: 28px; height: auto; white-space: normal; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card); color: var(--label); font: inherit; font-weight: 500; cursor: pointer; }
 .wb-agent-approval__actions button:hover:not(:disabled) { background: var(--bg-elev); }
 .wb-agent-approval__actions .wb-agent-approval__primary { border-color: transparent; background: var(--tint-fill); color: var(--on-tint); }
 .wb-agent-approval__actions .wb-agent-approval__primary:hover:not(:disabled) { background: var(--tint-fill-pressed); }
@@ -1270,8 +1263,10 @@
 .wb-agent-thinking { margin: 0; color: var(--label-tertiary); }
 .wb-agent-thinking > summary { width: fit-content; cursor: pointer; font-style: italic; list-style: none; }
 .wb-agent-thinking > summary::-webkit-details-marker { display: none; }
-.wb-agent-thinking > summary::after { content: " ›"; font-style: normal; }
-.wb-agent-thinking[open] > summary::after { content: " ⌄"; }
+.wb-agent-thinking > summary::after,
+.agt-explored > summary .wb-agent-step__target::after { content: var(--disclosure-chevron); display: inline-block; margin-left: 2px; line-height: 0; vertical-align: -1px; transition: transform var(--duration-fade) var(--ease-standard); }
+.wb-agent-thinking[open] > summary::after,
+.agt-explored[open] > summary .wb-agent-step__target::after { transform: rotate(90deg); }
 .wb-agent-thinking--live > summary { display: flex; align-items: center; gap: 6px; font-style: normal; max-width: 100%; }
 .wb-agent-thinking--live .agt-working { min-width: 0; flex-wrap: nowrap; }
 .wb-agent-thinking--live .agt-working__dot,

@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { rootToSlug } from "./projectSlug";
 import { CreateProjectModal } from "../launcher/CreateProjectModal";
 import { listRecents, touchRecent } from "../launcher/recents";
+import { ChevronDownIcon } from "../workspace/icons";
 
 function projectName(root: string): string {
   return root.split("/").filter(Boolean).pop() ?? root;
@@ -78,9 +79,7 @@ export function ProjectSwitcher({ projectRoot }: { projectRoot: string }) {
         }}
       >
         <span className="wb-project-name">{projectName(projectRoot)}</span>
-        <span aria-hidden="true" style={{ fontSize: 10 }}>
-          ▾
-        </span>
+        <ChevronDownIcon />
       </button>
       {open && (
         <div

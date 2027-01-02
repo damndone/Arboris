@@ -76,7 +76,7 @@ function RecentProjectCard({ recent, activity, probing, onOpen }: { recent: Rece
       >
         <strong>{projectName(recent.root)}</strong>
         <span className="home-project__folder">{projectFolder(recent.root)}</span>
-        {activity && <span className="home-project__folder">{activity}</span>}
+        <span className="home-project__folder">{activity}</span>
         <span className="home-project__time">{probing ? "Opening…" : `Opened ${lastOpened(recent.lastOpened)}`}</span>
       </button>
     </li>
@@ -195,6 +195,42 @@ export function WorkbenchHomeView({
 
   const others = recents.filter((recent) => recent.root !== projectRoot);
 
+  const otherSections = (
+    <>
+      {(others.length > 0 || !currentProject) && (
+        <section aria-labelledby="recent-projects-title" className="home__section">
+          <h2 id="recent-projects-title">{currentProject ? "Other projects" : "Recent projects"}</h2>
+          {others.length === 0 ? (
+            <p data-testid="workbench-home-empty-recent" className="home__note">No recent projects</p>
+          ) : (
+            <ul data-testid="workbench-home-recents" className="home-projects">
+              {others.map((recent) => (
+                <RecentProjectCard key={recent.root} recent={recent} activity={activityText(activity.get(recent.root))} onOpen={openProject} probing={probingRoot === recent.root} />
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+      {projectError && <p role="alert" className="home__error">{projectError}</p>}
+
+      {agentEnabled && (
+        <section data-testid="workbench-home-llm-card" aria-labelledby="llm-status-title" className="home-model">
+          <h2 id="llm-status-title">Agent model</h2>
+          {llm.status === "loading" && <span data-testid="workbench-home-llm-loading" aria-live="polite">Checking…</span>}
+          {llm.status === "error" && <span data-testid="workbench-home-llm-error" role="alert" className="home__error">{llm.error}</span>}
+          {llm.status === "ready" && (
+            <span data-testid="workbench-home-llm-ready" data-ready={llm.config.configured && llm.config.key_present}>
+              {connectionText(llm.config)}
+            </span>
+          )}
+          {onOpenSettings && (
+            <button type="button" className="ws-button" onClick={() => onOpenSettings("providers")}>Configure</button>
+          )}
+        </section>
+      )}
+    </>
+  );
+
   return (
     <section data-testid="workbench-home" className="home" aria-labelledby="workbench-home-title">
       <div className="home__column">
@@ -213,39 +249,9 @@ export function WorkbenchHomeView({
           )}
         </header>
 
-        {projectRoot && forest?.forest && <ProjectOverview projectRoot={projectRoot} forest={forest.forest} />}
-
-        {(others.length > 0 || !currentProject) && (
-          <section aria-labelledby="recent-projects-title" className="home__section">
-            <h2 id="recent-projects-title">{currentProject ? "Other projects" : "Recent projects"}</h2>
-            {others.length === 0 ? (
-              <p data-testid="workbench-home-empty-recent" className="home__note">No recent projects</p>
-            ) : (
-              <ul data-testid="workbench-home-recents" className="home-projects">
-                {others.map((recent) => (
-                  <RecentProjectCard key={recent.root} recent={recent} activity={activityText(activity.get(recent.root))} onOpen={openProject} probing={probingRoot === recent.root} />
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
-        {projectError && <p role="alert" className="home__error">{projectError}</p>}
-
-        {agentEnabled && (
-          <section data-testid="workbench-home-llm-card" aria-labelledby="llm-status-title" className="home-model">
-            <h2 id="llm-status-title">Agent model</h2>
-            {llm.status === "loading" && <span data-testid="workbench-home-llm-loading" aria-live="polite">Checking…</span>}
-            {llm.status === "error" && <span data-testid="workbench-home-llm-error" role="alert" className="home__error">{llm.error}</span>}
-            {llm.status === "ready" && (
-              <span data-testid="workbench-home-llm-ready" data-ready={llm.config.configured && llm.config.key_present}>
-                {connectionText(llm.config)}
-              </span>
-            )}
-            {onOpenSettings && (
-              <button type="button" className="ws-button" onClick={() => onOpenSettings("providers")}>Configure</button>
-            )}
-          </section>
-        )}
+        {projectRoot && forest?.forest
+          ? <ProjectOverview projectRoot={projectRoot} forest={forest.forest}>{otherSections}</ProjectOverview>
+          : otherSections}
 
         <CreateProjectModal
           open={createModalOpen}

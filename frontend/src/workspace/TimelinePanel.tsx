@@ -96,7 +96,7 @@ export function TimelinePanel({ value, error, onRefresh, runs = NO_RUNS, activeR
       </div>
     );
   }
-  if (!value) return <p className="ws-timeline__note" role="status">Loading analysis history…</p>;
+  if (!value) return <p className="ws-timeline__note ui-wait" role="status">Loading analysis history…</p>;
   if (all.length === 0) return <p className="ws-timeline__note">Nothing has happened in this analysis yet.</p>;
 
   const inScope = all.filter((item) => !onlyActive || item.run?.runId === activeRunId || item.source?.runId === activeRunId);

@@ -1,0 +1,66 @@
+/* frontend/src/theme/motion.css — the interface responds the same way everywhere:
+ * a pressed command gives a little, a menu arrives from its trigger, a loading
+ * line waits until a wait is noticeable, and every disclosure has one chevron.
+ * Only opacity, translate and scale move, so nothing is laid out again. */
+
+:is(
+  .ws-button,
+  .ws-icon-button,
+  .mr-button,
+  .dv-button,
+  .dv-tool,
+  .op-primary,
+  .op-secondary,
+  .report-sources__toggle,
+  .mr-evidence,
+  .run-log__action,
+  .launcher__new,
+  .launcher-composer__send,
+  .wb-agent-send,
+  .wb-agent-approval__actions button,
+  .wb-agent-plan button
+):active:not(:disabled) {
+  scale: var(--press-scale);
+}
+
+:is(
+  .more-menu,
+  .ws-conv__panel,
+  .ws-menu__sheet,
+  .ws-selection-menu,
+  .wb-run-version-picker__menu,
+  .report-action-bar__menu,
+  .nb-notebook-new-analysis-popover,
+  .wb-chart-context-menu,
+  .choice-input__list
+) {
+  animation: ui-pop var(--duration-fade) var(--ease-standard);
+}
+
+.ws-menu__sheet:not([data-side="below"]) {
+  animation-name: ui-pop-up;
+}
+
+.ui-wait {
+  animation: ui-appear var(--duration-fade) var(--ease-standard) var(--delay-loading) backwards;
+}
+
+details > summary {
+  list-style-image: var(--disclosure-chevron);
+}
+
+details:where([open]) > summary {
+  list-style-image: var(--select-chevron);
+}
+
+@keyframes ui-pop {
+  from { opacity: 0; translate: 0 calc(-1 * var(--pop-rise)); }
+}
+
+@keyframes ui-pop-up {
+  from { opacity: 0; translate: 0 var(--pop-rise); }
+}
+
+@keyframes ui-appear {
+  from { opacity: 0; }
+}

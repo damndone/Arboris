@@ -34,9 +34,9 @@
 .op-panel legend { padding: 0; margin-bottom: var(--space-1); color: var(--label-secondary); font-size: var(--text-small); }
 .op-panel .manual-field { color: var(--label-secondary); font-size: var(--text-small); }
 
-.op-switch { display: flex; align-self: flex-start; gap: 2px; max-width: 100%; overflow-x: auto; padding: 2px; border-radius: var(--radius-sm); background: var(--bg-elev); }
+.op-switch { display: flex; align-self: flex-start; gap: 2px; max-width: 100%; overflow-x: auto; padding: 2px; border-radius: var(--radius-sm); background: var(--segment-track); }
 .op-panel .op-switch button { flex: 0 0 auto; height: 26px; border: 0; background: transparent; color: var(--label-secondary); }
-.op-panel .op-switch button[aria-selected="true"] { background: var(--bg-card); color: var(--label); }
+.op-panel .op-switch button[aria-selected="true"] { background: var(--segment-thumb); color: var(--label); }
 
 .op-cast-row { display: grid; grid-template-columns: minmax(0, 2fr) auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
 .op-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

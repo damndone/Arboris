@@ -14,7 +14,7 @@
   min-height: 0;
   padding: 0 10px;
   border: 0;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--bg-elev);
   color: var(--label-secondary);
   font-size: var(--text-small);
@@ -233,7 +233,7 @@
   min-height: 0;
   padding: var(--space-4) var(--space-5) 88px;
   overflow-y: auto;
-  background: var(--bg-elev);
+  background: var(--bg-grouped);
 }
 
 .report-page__empty {
@@ -805,7 +805,7 @@
   display: inline-flex;
   padding: 2px;
   border-radius: var(--radius-md);
-  background: var(--bg-elev);
+  background: var(--segment-track);
 }
 
 .report-writer button {
@@ -830,7 +830,7 @@
 }
 
 .report-writer button[aria-pressed="true"] {
-  background: var(--bg-card);
+  background: var(--segment-thumb);
   color: var(--label);
   box-shadow: var(--shadow-1);
 }
@@ -842,7 +842,7 @@
   min-height: 0;
   padding: 0 var(--space-3);
   border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--bg-card);
   color: var(--label);
   font-size: var(--text-ui);
