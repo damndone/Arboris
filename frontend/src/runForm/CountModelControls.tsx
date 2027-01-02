@@ -42,7 +42,7 @@ export function CountModelControls(props: {
           <option value="constant">NB1: variance = (1 + delta) × mean</option>
         </select>
       </label>
-      <label className="ios-field"><input type="checkbox" aria-label="Fix alpha (advanced)"
+      <label className="ios-check"><input type="checkbox" aria-label="Fix alpha (advanced)"
         checked={value.fixed} onChange={event => onChange({...value, fixed: event.target.checked})}/>
         <span>Fix alpha (advanced)</span>
       </label>

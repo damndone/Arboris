@@ -81,10 +81,6 @@
   overscroll-behavior: contain;
 }
 
-.new-analysis__body .genesis-wizard {
-  gap: var(--space-3);
-}
-
 .new-analysis__body .genesis-wizard .ios-group {
   padding: var(--space-3) var(--space-4);
   border: var(--hairline) solid var(--separator);

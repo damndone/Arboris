@@ -1213,23 +1213,25 @@ export function GenesisWizard({
               onChange={(event) => setTranspose(event.target.checked)}
             />
           </label>}
-          <button
-            type="button"
-            data-testid="genesis-save-table"
-            onClick={saveTable}
-            disabled={!canSaveTable || busy !== null}
-          >
-            Save table
-          </button>
-          {onDataReady && source && !transpose && <>
-            {review && <p className="ios-hint" role="status">
-              Save {source?.upload.filename} as a dataset and check {savedTable?.columns?.length} columns for missing values.{" "}
-              {review.risks.join(" ")}
-            </p>}
-            <button type="button" disabled={!(tableSaved || canSaveTable) || busy !== null} onClick={openData}>
-              {review ? "Confirm and open Data" : "Review data before modeling"}
+          {review && onDataReady && source && !transpose && <p className="ios-hint" role="status">
+            Save {source.upload.filename} as a dataset and check {savedTable?.columns?.length} columns for missing values.{" "}
+            {review.risks.join(" ")}
+          </p>}
+          <div className="genesis-wizard__actions">
+            <button
+              type="button"
+              data-testid="genesis-save-table"
+              onClick={saveTable}
+              disabled={!canSaveTable || busy !== null}
+            >
+              Save table
             </button>
-          </>}
+            {onDataReady && source && !transpose && (
+              <button type="button" disabled={!(tableSaved || canSaveTable) || busy !== null} onClick={openData}>
+                {review ? "Confirm and open Data" : "Review data before modeling"}
+              </button>
+            )}
+          </div>
         </section>
       )}
 
@@ -1585,6 +1587,7 @@ export function GenesisWizard({
           )}
           <button
             type="button"
+            data-variant="primary"
             data-testid="genesis-run"
             onClick={validateAndExecute}
             disabled={!canRun || busy !== null}
