@@ -14,6 +14,14 @@ test("checkboxes do not inherit text-field dimensions from the global input rule
   );
 });
 
+test("a boxed field needs no line under it, and every step of a new analysis spaces its parts by one gap", () => {
+  const rule = (selector: string) => stylesheet.split("\n").filter((line) => line.startsWith(`${selector} {`)).join(" ");
+  expect(rule(".ios-field"), "the field's own border is its edge").not.toMatch(/border/);
+  expect(rule(".genesis-wizard .ios-group")).toMatch(/display: grid;.*gap: var\(--space-3\)/);
+  expect(rule(".genesis-wizard .ios-group, .genesis-wizard .ios-group > *"), "margins add to the gap").toContain("margin: 0;");
+  expect(rule(".ios-field select, .ios-field input:not([type=\"checkbox\"]):not([type=\"radio\"])"), "a checkbox keeps its own size").toContain("width: 100%;");
+});
+
 test("details use one centered, compact tab treatment and leave the version picker independent", () => {
   expect(lineageStylesheet).not.toContain(".workbench-shell .wb-run-version-picker");
   const picker = readFileSync("src/workbench/runVersionPicker.css", "utf8").match(/\.wb-run-version-picker \{([\s\S]*?)\n\}/)?.[1] ?? "";

@@ -765,10 +765,23 @@ dd {
   overflow-x: auto;
 }
 
+.column-role-picker {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.column-role-picker__list {
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.column-option + .column-option {
+  border-top: var(--hairline) solid var(--separator);
+}
+
 .column-option {
   align-items: center;
-  border: 1px solid var(--border);
-  border-radius: 5px;
   display: grid;
   gap: 8px;
   grid-template-columns: minmax(180px, 1fr) auto auto;
@@ -793,6 +806,7 @@ dd {
 }
 
 .inline-choice input {
+  margin: 0;
   min-height: auto;
   width: auto;
 }
@@ -1177,7 +1191,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* V1.5.4.1 ImputationControls — capability-driven imputation input */
 .imputation-controls { display: flex; align-items: center; gap: var(--space-1); margin: var(--space-2) 0; }
-.imputation-controls .imputation-controls__row { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; padding: 0; font-size: var(--text-ui); color: var(--label); cursor: pointer; }
+.imputation-controls .imputation-controls__row { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; padding: 0; font-size: var(--text-ui); font-weight: 400; color: var(--label); cursor: pointer; }
 .imputation-controls__toggle { appearance: auto; block-size: 14px; inline-size: 14px; margin: 0; flex: none; }
 
 .statistical-plot-editor-dialog { align-items: center; background: var(--scrim); display: flex; inset: 0; justify-content: center; padding: 32px; position: fixed; z-index: 70; }
@@ -1222,18 +1236,18 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   font-family: var(--font-sans);
 }
 .ios-group-label { font-size: 13px; color: var(--label-secondary); margin-bottom: 8px; }
-.ios-row, .ios-field {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 8px 0; border-bottom: 0.5px solid var(--separator); gap: 12px;
+.ios-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 0; border-bottom: 0.5px solid var(--separator);
 }
-.ios-row:last-child, .ios-field:last-child { border-bottom: none; }
-.ios-field { flex-direction: column; align-items: stretch; }
-.ios-field > span { font-size: 13px; color: var(--label-secondary); margin-bottom: 4px; }
-.ios-field select, .ios-field input { width: 100%; }
+.ios-row:last-child { border-bottom: none; }
+.ios-field { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); }
+.ios-row, .ios-field { font-weight: 400; }
+.ios-field > span:not(.ios-warning) { font-size: 13px; font-weight: 500; color: var(--label-secondary); }
+.ios-field select, .ios-field input:not([type="checkbox"]):not([type="radio"]) { width: 100%; }
 .ios-row-pair { display: flex; gap: 12px; }
-.ios-row-pair .ios-field { flex: 1; border-bottom: none; }
+.ios-row-pair .ios-field { flex: 1; min-width: 0; }
 .ios-hint { font-size: 12px; color: var(--label-secondary); margin-top: 6px; }
-.ios-switch { width: 44px; height: 26px; accent-color: var(--status-holds-fg); }
 
 /* A checkbox sitting on the same line as its label.
    Introduced with the v1.8.7 ANOVA factor list, which used this class before it
@@ -1242,26 +1256,19 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
    factor took two rows. */
 .ios-check {
   display: flex; align-items: center; gap: 8px;
-  padding: 3px 0; font-size: 13px; cursor: pointer;
+  padding: 3px 0; font-size: 13px; font-weight: 400; cursor: pointer;
 }
-/* `width: auto` is load-bearing: the enclosing fieldset carries `.ios-field`,
-   whose `.ios-field input { width: 100% }` stretches a checkbox to the full row
-   (344px measured) and pushes its label clean out of the panel. */
-.ios-check input[type="checkbox"] { flex: none; width: auto; margin: 0; }
+.ios-check input[type="checkbox"] { flex: none; margin: 0; }
 
-/* The genesis wizard is the right-hand panel, and its spacing came from two
-   sources at once: `gap` on the grid plus `margin` on every `.ios-group`, which
-   stacked to 42px between consecutive sections. The gap owns it here; the
-   groups contribute none. Scoped rather than global so the standalone RunForm,
-   which has no grid gap to fall back on, keeps its own spacing. */
-.genesis-wizard { display: grid; gap: 10px; }
-.genesis-wizard .ios-group { margin: 0; padding: 10px 12px; }
-.genesis-wizard .ios-group-label { margin-bottom: 5px; }
-.genesis-wizard .ios-row, .genesis-wizard .ios-field { padding: 5px 0; }
-.genesis-wizard .ios-field > span { margin-bottom: 3px; }
-.genesis-wizard .ios-hint { margin-top: 4px; }
-.genesis-wizard fieldset.ios-field { padding: 6px 0 4px; }
-.genesis-wizard fieldset.ios-field > legend { font-size: 13px; color: var(--label-secondary); }
+.genesis-wizard { display: grid; gap: var(--space-3); }
+.genesis-wizard .ios-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: var(--space-3); }
+.genesis-wizard .ios-group, .genesis-wizard .ios-group > * { margin: 0; }
+.genesis-wizard .ios-group > button { justify-self: start; }
+.genesis-wizard > .ios-group > .ios-group-label { color: var(--label); font-size: var(--text-ui); font-weight: 600; }
+.genesis-wizard .ios-row { padding: 0; border: 0; }
+.genesis-wizard fieldset.ios-field { padding: 0; border: 0; }
+.genesis-wizard fieldset.ios-field > legend { margin-bottom: var(--space-1); padding: 0; font-size: 13px; font-weight: 500; color: var(--label-secondary); }
+.genesis-wizard__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .ios-card {
   background: var(--bg-card); border-radius: var(--radius-xl);
   padding: 14px; margin: 12px 0; box-shadow: var(--shadow-1);

@@ -39,7 +39,7 @@ export function PredictionControls(props: {
     <div className="ios-group" aria-label="Forecast settings">
       <label className="ios-row">
         <span>Also run a prediction model</span>
-        <input type="checkbox" aria-label="prediction" className="ios-switch"
+        <input type="checkbox" aria-label="prediction"
           checked={props.enabled}
           onChange={(e) => props.onEnabled(e.target.checked)} />
       </label>
@@ -66,7 +66,7 @@ export function PredictionControls(props: {
           </label>
           <label className="ios-row">
             <span>IID / grouped split shuffle</span>
-            <input type="checkbox" aria-label="prediction shuffle" className="ios-switch"
+            <input type="checkbox" aria-label="prediction shuffle"
               checked={props.shuffle ?? true}
               onChange={(e) => setShuffle(e.target.checked)} />
           </label>

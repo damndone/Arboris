@@ -40,14 +40,14 @@ function ResolvedScriptExport({ projectRoot, runId, target }: { projectRoot: str
   return <section aria-label="Script export" style={{ marginTop: 18, color: 'var(--label)' }}>
     <div className="ln-section-label">Script export</div>
     <p style={{ fontSize: 12, color: 'var(--label-secondary)' }}>Reproduce this completed path. The local bundle includes source data and numeric self-checks.</p>
-    <fieldset disabled={busy} style={{ border: 0, padding: 0, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+    <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'end' }}>
       <label>Analysis path <select aria-label="Analysis path" value={selectedTarget} onChange={event => { setSelectedTarget(event.target.value); setResult(null); setError(null); }}>
         {targets.map(item => <option key={item.target} value={item.target}>{item.label}</option>)}
       </select></label>
       <label>Script language <select aria-label="Script language" value={language} onChange={event => { setLanguage(event.target.value as typeof language); setResult(null); setError(null); }}>
         <option value="stata">Stata</option><option value="r">R</option><option value="python">Python</option>
       </select></label>
-      <label style={{ fontSize: 12 }}><input type="checkbox" checked={requireNative} onChange={event => { setRequireNative(event.target.checked); setResult(null); setError(null); }} /> Require all steps to run natively</label>
+      <label className="ios-check" style={{ minHeight: 32 }}><input type="checkbox" checked={requireNative} onChange={event => { setRequireNative(event.target.checked); setResult(null); setError(null); }} /> Require all steps to run natively</label>
       <button type="button" onClick={() => void generate()}>{busy ? 'Exporting…' : 'Export script'}</button>
     </fieldset>
     {error && <p role="alert" style={{ color: 'var(--status-fails-fg)', overflowWrap: 'anywhere' }}>{error}</p>}
@@ -55,7 +55,7 @@ function ResolvedScriptExport({ projectRoot, runId, target }: { projectRoot: str
       <p>{result.fully_native ? 'All steps run natively.' : 'Includes completed Workbench snapshots.'}</p>
       <ul style={{ paddingLeft: 18 }}>{result.coverage.map(item => <li key={item.step_id}>{item.operation} · {item.status}{item.note && <div>{item.note}</div>}</li>)}</ul>
       {result.required_packages.length > 0 && <p>Required packages: {result.required_packages.join(', ')}</p>}
-      <a href={artifactDownloadUrl(projectRoot, runId, result.artifact_id)} download={result.filename}>Download script bundle</a>
+      <a className="ws-button" href={artifactDownloadUrl(projectRoot, runId, result.artifact_id)} download={result.filename}>Download script bundle</a>
     </div>}
   </section>;
 }
