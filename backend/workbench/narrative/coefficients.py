@@ -6,7 +6,7 @@ from decimal import Decimal
 from math import isfinite
 
 from ..contracts.model.presentation import (
-    average_derivative, comparison_probability, coefficient_scale_label, parameter_roles, prediction_traits, reported_label, result_presentation,
+    average_derivative, comparison_probability, coefficient_scale_label, fitted_constant, parameter_roles, prediction_traits, reported_label, result_presentation,
 )
 from ..contracts.model.result_versions import fit_policy
 from ..formula_terms import interaction_factors, treatment_level
@@ -59,6 +59,8 @@ def presented_result(result, inputs):
     presentation = result_presentation(result.get("model_type"))
     if label := presentation.aggregate_label:
         result = {**result, "aggregate_label": label[:1].upper() + label[1:]}
+    if constant := fitted_constant(result):
+        result = {**result, "constant_term": constant}
     if type(version) is not int or version < 5:
         return result
     if result.get("coefficient_roles"):

@@ -8,7 +8,7 @@ and an optional AI Agent that runs the same operations from plain language.
 
 | Chapter | What it covers |
 |---|---|
-| [Getting started](user/01-getting-started.md) | Starting Arboris, projects, importing CSV, Excel, SPSS and Stata files |
+| [Getting started](user/01-getting-started.md) | Starting Arboris, projects, importing CSV, Excel, Parquet, SQLite, SPSS and Stata files |
 | [Working with data](user/02-data.md) | Data view, Variable view, labels, missing-value codes, data operations, export |
 | [Analysis](user/03-analysis.md) | Descriptive statistics, tests, models, reruns, the lineage graph, reports |
 | [The Agent](user/04-agent.md) | What to ask, what runs at once and what waits for you, how numbers are checked |

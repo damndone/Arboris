@@ -48,7 +48,7 @@ P = Presentation
 
 PRESENTATION: Mapping[str, Presentation] = {
     # Prepare data
-    "data.import": P("prepare", "Import a dataset", "Upload a CSV, Excel, Stata or SPSS file as a new source."),
+    "data.import": P("prepare", "Import a dataset", "Upload a CSV, Excel, Parquet, SQLite, Stata or SPSS file as a new source."),
     "metadata.edit": P("prepare", "Edit variable metadata", "Labels, value labels, measurement levels and missing-value codes."),
     "data.column.cast": P("prepare", "Change a column's type", "Convert one column to another type in a new dataset step."),
     "data.columns.cast": P("prepare", "Change several column types", "Convert several columns at once in one new dataset step."),

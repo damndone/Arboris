@@ -18,6 +18,7 @@ from ...repository.operation_records import (
 from .result_selection import MAX_VALUES, item_fields, omitted, select_items
 from ...services.calculation_outcome import UNSUPPORTED, public_calculation, record_calculations
 from ...jsonl_store import read_jsonl
+from ...projects import RUN_ID_SHAPE
 from ..bounds import Cut, head
 from ...refusals import refuse
 from ..tools import ToolVisibleError
@@ -148,7 +149,6 @@ def _notebook_option_revision_key(value: Any) -> str | None:
 
 
 RECORD_ID_SHAPE = re.compile(r"oprec_[0-9a-f]{24}")
-RUN_ID_SHAPE = re.compile(r"\d{8}_\d{6}_\d{6}_[0-9a-f]{8}")
 ENTRY_ID_SHAPE = re.compile(r"[0-9a-f]{32}")
 DIGEST_SHAPE = re.compile(r"[0-9a-f]{64}")
 

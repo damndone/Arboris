@@ -681,6 +681,21 @@ describe("ReportView", () => {
     expect(forest.setActiveRunId).toHaveBeenCalledWith("run_a");
   });
 
+  it("numbers versions as the graph and tables do, oldest first, whatever order the heads arrive in", () => {
+    const seed = seedForest();
+    const heads = [["oldest", "2026-07-28"], ["middle", "2026-07-29"], ["newest", "2026-07-30"]]
+      .map(([runId, day]) => ({ runId, createdAt: `${day}T00:00:00Z` }));
+    for (const order of [heads, [...heads].reverse()]) {
+      mockForest.current = { forest: { ...seed.forest, heads: order }, activeRunId: "oldest", setActiveRunId: vi.fn() };
+      const view = render(<ProductionReportView />);
+      expect(getByTestId("report-view-run-picker")).toHaveTextContent("1/3");
+      expect(getButton("Older version")).toBeDisabled();
+      clickButton("Newer version");
+      expect((mockForest.current as { setActiveRunId: unknown }).setActiveRunId).toHaveBeenCalledWith("middle");
+      view.unmount();
+    }
+  });
+
   it("keeps the compact Run identifier visible for a single-run report", () => {
     const seed = seedForest();
     mockForest.current = {

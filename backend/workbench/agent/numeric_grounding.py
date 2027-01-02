@@ -624,6 +624,7 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]], *, _audit=None, _so
     derived = changes = None
     from .numeric_grounding_claims import C, V, U, review
     from .numeric_grounding_comparisons import holds_as_comparison
+    from .numeric_grounding_inference import run_name_parts, writes_a_run_name
     packets = list(payloads(messages)) if tokens else []
     audit = _audit or review(reply or "", messages, disable="repair", sources=sources)
     resolved = {c.start for c in audit.claims if c.status == V}
@@ -710,6 +711,8 @@ def check(reply: str, messages: Sequence[Mapping[str, Any]], *, _audit=None, _so
             continue
         if count and value in failure_counts and not is_count_label(
                 reply[max(0, match.start() - 64):match.start()], ""):
+            continue
+        if not count and not percentage and writes_a_run_name(reply, match.start(), match.end(), run_name_parts(sources)):
             continue
         if derived is None:
             derived = derived_positions(reply, messages, tokens, evidence.fractions)

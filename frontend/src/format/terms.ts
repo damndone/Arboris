@@ -23,6 +23,14 @@ export function aggregateTarget(model: object): string | undefined {
   return typeof label === "string" && label.trim() ? label : undefined;
 }
 
+/** The role that puts a term in one row across models; older results and some families record none for it. */
+export function sharedRole(model: object, term: string): string | undefined {
+  const role = parameterRole(model, term);
+  if (role) return role;
+  if (aggregateTarget(model)) return "aggregate";
+  return (model as {constant_term?: unknown}).constant_term === term ? "intercept" : undefined;
+}
+
 export function parameterLabel(label: string, role?: string, variableLabel?: unknown, model?: object): string {
   if (role === "unverified") return `Unverified role · ${label}`;
   if (role === "cut_point") return `Cut point · ${label}`;

@@ -278,6 +278,18 @@ def test_every_registered_operation_reads_in_plain_words():
     assert entries['postestimation.wald']['group_order'] < entries['report.compose']['group_order']
 
 
+def test_import_names_every_format_the_reader_accepts():
+    from workbench.tabular_io import (
+        DATABASE_SUFFIXES, PARQUET_SUFFIXES, STATISTICAL_FORMATS, TABULAR_SUFFIXES, WORKBOOK_SUFFIXES)
+
+    words = {".csv": "CSV", ".sav": "SPSS", ".zsav": "SPSS", ".dta": "Stata", **dict.fromkeys(WORKBOOK_SUFFIXES, "Excel"),
+             **dict.fromkeys(PARQUET_SUFFIXES, "Parquet"), **dict.fromkeys(DATABASE_SUFFIXES, "SQLite")}
+    assert set(STATISTICAL_FORMATS) <= set(words)
+    assert set(words) == set(TABULAR_SUFFIXES), "name the new format here and in data.import's words"
+    blurb = {item['id']: item for item in _client().get('/operations').json()['operations']}['data.import']['blurb']
+    assert [word for word in set(words.values()) if word not in blurb] == []
+
+
 def test_an_operation_without_words_still_reads_sensibly(monkeypatch):
     contract = replace(WORKFLOW_STEP_SPEC_CONTRACTS["data.aggregate"], summary="Probe the catalog. More detail here.")
     monkeypatch.setitem(WORKFLOW_STEP_SPEC_CONTRACTS, "data.catalog_probe", contract)
