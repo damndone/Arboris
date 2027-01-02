@@ -64,3 +64,16 @@ details:where([open]) > summary {
 @keyframes ui-appear {
   from { opacity: 0; }
 }
+
+/* The graph library removes the focus ring; a step or a link reached from the
+ * keyboard shows it like any other control. */
+.react-flow__node.react-flow__node.selectable:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.react-flow__edge:focus-visible .react-flow__edge-path {
+  stroke: var(--focus-ring) !important;
+  stroke-width: 2.5px !important;
+}

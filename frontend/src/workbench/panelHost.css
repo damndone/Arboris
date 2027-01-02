@@ -106,7 +106,6 @@
 .node-panel-floating .panel-window-drag-handle:focus-visible {
   background: color-mix(in oklch, var(--tint) 10%, transparent);
   color: var(--label);
-  outline: none;
 }
 
 /* CSS resize only exposes the bottom-right corner. These four transparent

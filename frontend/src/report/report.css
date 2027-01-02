@@ -419,7 +419,6 @@
 .report-action-bar__menu button:focus-visible {
   border-color: color-mix(in oklch, var(--tint) 45%, var(--separator));
   color: var(--label);
-  outline: none;
 }
 
 .report-action-bar button:disabled {
@@ -630,7 +629,6 @@
 .report-review-panel__editor-actions button:focus-visible {
   border-color: color-mix(in oklch, var(--tint) 45%, var(--separator));
   color: var(--label);
-  outline: none;
 }
 
 .report-review-floating {

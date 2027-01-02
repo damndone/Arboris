@@ -420,7 +420,6 @@
 .run-rail__reopen:focus-visible {
   border-color: color-mix(in oklch, var(--tint) 58%, var(--separator));
   color: var(--label);
-  outline: none;
 }
 .run-rail__resizer,
 .detail-drawer__resizer {
@@ -921,7 +920,6 @@
 .ln-var-container__header:focus-visible {
   color: var(--label);
   background: var(--bg-card);
-  outline: none;
 }
 .ln-var-group-panel__browse {
   flex-shrink: 0;
@@ -967,7 +965,6 @@
 .ln-var-chip:focus-visible {
   border-color: var(--tint);
   background: var(--bg-canvas);
-  outline: none;
 }
 .ln-var-chip[data-selected="true"] {
   border-color: var(--tint);

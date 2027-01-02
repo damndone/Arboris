@@ -250,6 +250,12 @@ describe("colour and inline-style ratchets", () => {
     expect(raw, "use --duration-* and --ease-* from tokens.css").toEqual([]);
   });
 
+  test("keyboard focus looks different from hover", () => {
+    const menuRows = /option|more-menu|selection-menu|ws-menu__item|run-version-picker|resizer/;
+    const hidden = brokenRules(({ selector, body }) => /:hover/.test(selector) && /:focus-visible/.test(selector) && /outline:\s*none/.test(body) && !menuRows.test(selector));
+    expect(hidden, "drop outline: none so the shared focus ring shows; only menu rows highlight instead").toEqual([]);
+  });
+
   test("labels read in sentence case", () => {
     const shouting = brokenRules(({ selector, body }) => /text-transform:\s*uppercase/.test(body) && !selector.endsWith("::first-letter"));
     expect(shouting, "drop text-transform: uppercase; only a ::first-letter rule may raise a letter").toEqual([]);

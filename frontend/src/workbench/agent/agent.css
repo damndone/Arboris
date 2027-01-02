@@ -63,7 +63,6 @@
   border-color: color-mix(in oklch, var(--tint) 45%, var(--separator));
   background: var(--bg-card-2);
   box-shadow: 0 0 0 2px color-mix(in oklch, var(--tint) 16%, transparent);
-  outline: none;
 }
 
 .wb-agent-compact-composer textarea {
@@ -134,13 +133,11 @@
 .wb-agent-compact-activity:focus-visible {
   border-color: color-mix(in oklch, var(--tint) 36%, var(--separator));
   color: var(--label);
-  outline: none;
 }
 
 .wb-agent-compact-composer__expand:hover,
 .wb-agent-compact-composer__expand:focus-visible {
   color: var(--label);
-  outline: none;
 }
 
 .wb-agent-composer-input-row {
@@ -224,7 +221,6 @@
 .wb-agent-voice:not(:disabled):focus-visible {
   background: color-mix(in oklch, var(--label) 10%, transparent);
   color: var(--label);
-  outline: none;
 }
 
 .wb-agent-voice {
@@ -276,7 +272,6 @@
 .wb-agent-stop:focus-visible {
   transform: translateY(-1px);
   background: var(--label);
-  outline: none;
 }
 
 .wb-agent-stop:active {
@@ -355,7 +350,6 @@
 .wb-agent-capability-trigger:focus-visible {
   color: var(--label);
   background: color-mix(in oklch, var(--label) 9%, transparent);
-  outline: none;
 }
 
 .wb-agent-capability-popover {
@@ -420,7 +414,6 @@
 .wb-agent-capability-action:hover,
 .wb-agent-capability-action:focus-visible {
   background: var(--tint-bg);
-  outline: none;
 }
 
 .wb-agent-error {
