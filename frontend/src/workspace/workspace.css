@@ -278,6 +278,11 @@
   background: var(--tint-fill-pressed);
 }
 
+.ws-button--danger {
+  border-color: color-mix(in oklch, var(--status-fails-fg) 45%, var(--separator));
+  color: var(--status-fails-fg);
+}
+
 .ws-visually-hidden {
   position: absolute;
   width: 1px;

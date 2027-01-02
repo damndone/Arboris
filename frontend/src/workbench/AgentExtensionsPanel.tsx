@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchEgress, replaceEgressPolicy, type EgressView } from "../dataView/dataViewApi";
 import { getExtensions, reviewExtensions, admitExtensions, disableExtension, type ExtensionCatalog } from "./agent/extensionApi";
+import { useUnsavedChanges } from "../settings/unsavedChanges";
+
+const manifestText = (catalog: ExtensionCatalog) => JSON.stringify(catalog.manifest, null, 2);
 
 export function AgentExtensionsPanel({projectRoot}:{projectRoot:string}) {
   // Remount project-bound state so a pending response can never authorize another project.
@@ -12,9 +15,10 @@ function ProjectExtensions({projectRoot}:{projectRoot:string}) {
   const [review,setReview] = useState<ExtensionCatalog|null>(null);
   const [busy,setBusy] = useState(false), [error,setError] = useState("");
   const live = useRef(true);
+  useUnsavedChanges(catalog !== null && text !== manifestText(catalog));
   useEffect(()=>{
     live.current=true;
-    getExtensions(projectRoot).then(value=>{if(live.current){setCatalog(value);setText(JSON.stringify(value.manifest,null,2));}})
+    getExtensions(projectRoot).then(value=>{if(live.current){setCatalog(value);setText(manifestText(value));}})
       .catch(reason=>{if(live.current)setError(String(reason));});
     return ()=>{live.current=false;};
   },[projectRoot]);
@@ -46,7 +50,7 @@ function ProjectExtensions({projectRoot}:{projectRoot:string}) {
         <code>{review.sha256}</code>
         <button type="button" disabled={busy} onClick={()=>void run(async()=>{
           const next=await admitExtensions(projectRoot,{manifest:review.manifest,expected_sha256:review.sha256!,previous_sha256:catalog.sha256});
-          if(live.current){setCatalog(next);setReview(null);}
+          if(live.current){setCatalog(next);setText(manifestText(next));setReview(null);}
         })}>Admit reviewed manifest</button>
       </div>}
     </>}

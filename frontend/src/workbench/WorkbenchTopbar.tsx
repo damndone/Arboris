@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { rootToSlug } from "./projectSlug";
+import { useLeaveSettings } from "../settings/unsavedChanges";
 import { CreateProjectModal } from "../launcher/CreateProjectModal";
 import { listRecents, touchRecent } from "../launcher/recents";
 import { ChevronDownIcon } from "../workspace/icons";
@@ -18,6 +19,7 @@ function projectName(root: string): string {
  */
 export function ProjectSwitcher({ projectRoot }: { projectRoot: string }) {
   const navigate = useNavigate();
+  const leave = useLeaveSettings();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -111,7 +113,8 @@ export function ProjectSwitcher({ projectRoot }: { projectRoot: string }) {
                     setOpen(false);
                     return;
                   }
-                  goToProject(recent.root);
+                  setOpen(false);
+                  leave(() => goToProject(recent.root));
                 }}
                 style={{
                   display: "flex",
@@ -147,7 +150,7 @@ export function ProjectSwitcher({ projectRoot }: { projectRoot: string }) {
             data-testid="project-switcher-new"
             onClick={() => {
               setOpen(false);
-              setModalOpen(true);
+              leave(() => setModalOpen(true));
             }}
             style={{
               display: "block",

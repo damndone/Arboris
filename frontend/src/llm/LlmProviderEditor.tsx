@@ -16,6 +16,7 @@ import type { LlmProvider, ProviderUpsertInput } from "./llmTypes";
 import { ChoiceInput } from "../settings/ChoiceInput";
 import type { Choice } from "../settings/ChoiceInput";
 import { SettingsPage } from "../settings/SettingsPage";
+import { useUnsavedChanges } from "../settings/unsavedChanges";
 import { InfoHint } from "../theme/InfoHint";
 import { ChevronIcon, CloseIcon, EyeIcon, PlusIcon, ReloadIcon } from "../workspace/icons";
 import "./llmProviders.css";
@@ -150,6 +151,9 @@ export function LlmProviderEditor({ provider, isCopy = false, takenIds = [], onS
     timeout_s: seconds,
     models: models.map(fromDraft),
   }), [apiFormat, baseUrl, dataLocation, icon, id, model, models, name, notes, seconds, websiteUrl]);
+
+  const [saved, setSaved] = useState(payload);
+  useUnsavedChanges(Boolean(apiKey) || clearApiKey || configText !== null || JSON.stringify(payload) !== JSON.stringify(saved));
 
   function validate(): FieldErrors {
     const errors: FieldErrors = {};
@@ -288,6 +292,7 @@ export function LlmProviderEditor({ provider, isCopy = false, takenIds = [], onS
       if ("model" in result) {
         setModels(result.models.map(toDraft));
         setModel(result.model);
+        setSaved((current) => ({ ...current, model: result.model, models: result.models.map(toDraft).map(fromDraft) }));
       } else if (result.models.length) adoptDiscovered(result.models.map(toDraft));
       listedByProvider.current = result.models.length > 0;
       setAddedRow(-1);

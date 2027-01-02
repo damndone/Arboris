@@ -50,4 +50,19 @@ describe("Agent instructions", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Replace" }));
     await waitFor(() => expect(screen.getByLabelText("This project instructions")).toHaveValue("# Project instructions\n- `wages.csv`"));
   });
+
+  it("saving one file keeps what is typed in another", async () => {
+    render(<AgentInstructionsPanel projectRoot="/p" />);
+    fireEvent.change(await screen.findByLabelText("This project instructions"), { target: { value: "Cluster by year." } });
+    fireEvent.click(screen.getByRole("tab", { name: /Personal/ }));
+    fireEvent.change(screen.getByLabelText("Personal instructions"), { target: { value: "Write in Chinese." } });
+    fireEvent.click(screen.getByRole("tab", { name: /This project/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Saved. New conversations will read it.");
+    expect(screen.getByLabelText("This project instructions")).toHaveValue("Cluster by year.");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("tab", { name: /Personal/ }));
+    expect(screen.getByLabelText("Personal instructions")).toHaveValue("Write in Chinese.");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
 });

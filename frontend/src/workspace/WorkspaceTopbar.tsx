@@ -5,6 +5,7 @@
 import type { ReactNode } from "react";
 import type { ViewMode } from "../workbench/state/urlSchema";
 import { ProjectSwitcher } from "../workbench/WorkbenchTopbar";
+import { useLeaveSettings } from "../settings/unsavedChanges";
 import { ThemeToggle } from "../theme";
 import type { LayoutControls } from "./WorkspaceShell";
 import { BrandIcon, LineageIcon, PlusIcon, ResultsIcon, SearchIcon, SettingsIcon, SidebarIcon } from "./icons";
@@ -56,6 +57,7 @@ export function WorkspaceTopbar({
   onOpenSettings,
   onNewAnalysis,
 }: WorkspaceTopbarProps) {
+  const leave = useLeaveSettings();
   return (
     <div className="ws-topbar__row" data-testid="workspace-topbar">
       <div className="ws-topbar__start">
@@ -92,7 +94,7 @@ export function WorkspaceTopbar({
             title={disabledViews[item.id]}
             data-testid={`workspace-view-${item.id}`}
             onClick={() => {
-              if (!disabledViews[item.id]) onView(item.id);
+              if (!disabledViews[item.id]) leave(() => onView(item.id));
             }}
           >
             {item.label}
@@ -135,7 +137,7 @@ export function WorkspaceTopbar({
             type="button"
             className="ws-button ws-button--primary"
             title="Import data and set up a model in this project"
-            onClick={onNewAnalysis}
+            onClick={() => leave(onNewAnalysis)}
           >
             <PlusIcon />
             <span className="ws-topbar__new-label">{newAnalysisLabel}</span>
@@ -144,7 +146,7 @@ export function WorkspaceTopbar({
         {actions}
         {/* The user asked to keep the light / Auto / dark switch in the bar (review 2). */}
         <ThemeToggle />
-        <button type="button" className="ws-icon-button" aria-label="Settings" aria-pressed={view === null} title={view === null ? "Close settings" : "Settings"} onClick={() => onOpenSettings()}>
+        <button type="button" className="ws-icon-button" aria-label="Settings" aria-pressed={view === null} title={view === null ? "Close settings" : "Settings"} onClick={() => leave(() => onOpenSettings())}>
           <SettingsIcon />
         </button>
       </div>
