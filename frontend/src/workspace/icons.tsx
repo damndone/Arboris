@@ -260,3 +260,9 @@ export const FolderIcon = () => (
     <path d="M1.75 4.25a1.5 1.5 0 0 1 1.5-1.5h2.9l1.5 1.75h5.1a1.5 1.5 0 0 1 1.5 1.5v5.75a1.5 1.5 0 0 1-1.5 1.5H3.25a1.5 1.5 0 0 1-1.5-1.5z" />
   </Icon>
 );
+
+export const ChevronDownIcon = () => (
+  <Icon size={12}>
+    <path d="m4 6 4 4 4-4" />
+  </Icon>
+);

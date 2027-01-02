@@ -34,7 +34,6 @@
 .panel-window-drag-handle:focus-visible {
   background: color-mix(in oklch, var(--label) 8%, transparent);
   color: var(--label);
-  outline: none;
 }
 
 .panel-window-controls__icon-button {
@@ -66,7 +65,6 @@
 .panel-window-controls__icon-button:focus-visible {
   background: color-mix(in oklch, var(--tint) 10%, transparent);
   color: var(--label);
-  outline: none;
 }
 
 @media (max-width: 720px) {

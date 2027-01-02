@@ -108,6 +108,19 @@
 
 .ws-agent__content .wb-agent-reasoning { margin-left: 0; }
 
+/* The steps of a turn read as one list: a line each, on an even pitch. */
+.ws-agent__content .wb-agent-reasoning-content { gap: 0; }
+
+.ws-agent__content .wb-agent-reasoning-content .wb-agent-terminal-line,
+.ws-agent__content .wb-agent-reasoning-content .wb-agent-terminal-line.wb-agent-tool-receipt {
+  margin: 0;
+  padding: 3px 0;
+}
+
+.ws-agent__content .wb-agent-reasoning-content .agt-explored { padding: 3px 0; }
+
+.ws-agent__content .wb-agent-reasoning-content .agt-explored[open] > .wb-agent-terminal-line { padding-left: 14px; }
+
 .ws-agent__content .wb-agent-terminal-empty {
   margin: auto 0;
   padding: var(--space-8) var(--space-2);

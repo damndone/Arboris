@@ -195,7 +195,7 @@
   height: 24px;
   padding: 0 10px;
   border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--bg-card);
   color: var(--label);
   font-size: var(--text-small);
@@ -232,7 +232,7 @@
   position: absolute; top: 7px; left: 0; height: 6px; border-radius: 3px;
 }
 .ws-menu__slider-rail { right: 0; background: var(--bg-elev); box-shadow: inset 0 0 0 var(--hairline) var(--border); }
-.ws-menu__slider-fill { background: var(--tint); transition: width 160ms cubic-bezier(.2,.8,.2,1), opacity 160ms ease; }
+.ws-menu__slider-fill { background: var(--tint); transition: width var(--duration-fade) var(--ease-standard), opacity var(--duration-fade) var(--ease-standard); }
 .ws-menu__slider-stop {
   position: absolute; top: 8px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%;
   background: var(--label-tertiary); pointer-events: none;
@@ -241,7 +241,7 @@
 .ws-menu__slider-thumb {
   position: absolute; top: 2px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%;
   background: var(--bg-card); box-shadow: 0 0 0 var(--hairline) var(--border), var(--shadow-pop);
-  transition: left 160ms cubic-bezier(.2,.8,.2,1), transform 120ms ease;
+  transition: left var(--duration-fade) var(--ease-standard), transform var(--duration-fade) var(--ease-standard);
 }
 .ws-menu__slider-track[data-dragging] .ws-menu__slider-fill,
 .ws-menu__slider-track[data-dragging] .ws-menu__slider-thumb { transition: none; }

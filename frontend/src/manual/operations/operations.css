@@ -42,7 +42,7 @@
   height: 30px;
   padding: 0 28px 0 10px;
   border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background-color: var(--field-bg);
   color: var(--label);
   font-size: var(--text-ui);
@@ -446,7 +446,7 @@ body:has(.ws-agent[data-mode="bubble"][data-corner-x="right"][data-corner-y="bot
 .op-editor .op-secondary {
   min-height: 32px;
   padding: 0 var(--space-4);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   font-size: var(--text-ui);
   font-weight: 600;
   cursor: pointer;
@@ -454,12 +454,12 @@ body:has(.ws-agent[data-mode="bubble"][data-corner-x="right"][data-corner-y="bot
 
 .op-editor .op-primary {
   border: 0;
-  background: var(--tint);
+  background: var(--tint-fill);
   color: var(--on-tint);
 }
 
 .op-editor .op-primary:hover:not(:disabled) {
-  background: var(--tint-hover);
+  background: var(--tint-fill-pressed);
 }
 
 .op-editor .op-primary:disabled {

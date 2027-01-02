@@ -30,7 +30,7 @@ export const ComparePlansView = lazy(() =>
 
 export function ViewLoading() {
   return (
-    <div className="wb-view-loading" role="status" aria-live="polite">
+    <div className="wb-view-loading ui-wait" role="status" aria-live="polite">
       Loading…
     </div>
   );

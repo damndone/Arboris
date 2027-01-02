@@ -14,7 +14,7 @@ const SRC = "src";
 const TOKENS = "src/theme/tokens.css";
 // Only goes down (v1.9.0: 934 -> 856). When a change removes inline styles,
 // lower this to the new count so the saving is kept.
-const INLINE_STYLE_CEILING = 435;
+const INLINE_STYLE_CEILING = 434;
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -89,6 +89,23 @@ function undefinedVars(defined: Set<string>): string[] {
   }
   return hits;
 }
+
+function cssRules(path: string): Array<{ selector: string; body: string; line: number }> {
+  const css = stripComments(readFileSync(path, "utf8"));
+  return [...css.matchAll(/([^{}]*)\{([^{}]*)\}/g)].map((rule) => ({
+    selector: rule[1].trim(),
+    body: rule[2],
+    line: css.slice(0, rule.index + rule[0].indexOf("{")).split("\n").length,
+  }));
+}
+
+function brokenRules(breaks: (rule: { selector: string; body: string }) => boolean): string[] {
+  return files.filter((path) => path.endsWith(".css") && path !== TOKENS).flatMap((path) =>
+    cssRules(path).filter(breaks).map((rule) => `${relative(SRC, path)}:${rule.line} ${rule.selector}`));
+}
+
+const MOTION = /(?:^|[;\s])(?:transition|animation)[\w-]*\s*:([^;]*)/g;
+const RAW_MOTION = /\d(?:\.\d+)?m?s\b|(?<![\w-])ease(?:-in|-out|-in-out)?(?![\w-])|cubic-bezier\(/;
 
 function inlineStyleCount(): number {
   return files
@@ -207,6 +224,12 @@ describe("design tokens", () => {
     }
   });
 
+  test.each(["light", "dark"] as const)("%s: the chosen segment is raised above its track", (theme) => {
+    expect(luminance(resolve(theme, "--segment-thumb"))).toBeGreaterThan(luminance(resolve(theme, "--segment-track")));
+    expect(contrast(theme, "--label", "--segment-thumb")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(theme, "--label-secondary", "--segment-track")).toBeGreaterThanOrEqual(4.5);
+  });
+
   test("reduced motion and reduced transparency are honoured", () => {
     expect(tokensCss).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
     expect(tokensCss).toMatch(/@media \(prefers-reduced-transparency: reduce\)/);
@@ -220,6 +243,27 @@ describe("colour and inline-style ratchets", () => {
 
   test("no colour literals in TypeScript", () => {
     expect(tsColourLiterals()).toEqual([]);
+  });
+
+  test("durations and easings are tokens", () => {
+    const raw = brokenRules(({ body }) => [...body.matchAll(MOTION)].some((move) => RAW_MOTION.test(move[1].replace(/\b0m?s\b/g, ""))));
+    expect(raw, "use --duration-* and --ease-* from tokens.css").toEqual([]);
+  });
+
+  test("keyboard focus looks different from hover", () => {
+    const menuRows = /option|more-menu|selection-menu|ws-menu__item|run-version-picker|resizer/;
+    const hidden = brokenRules(({ selector, body }) => /:hover/.test(selector) && /:focus-visible/.test(selector) && /outline:\s*none/.test(body) && !menuRows.test(selector));
+    expect(hidden, "drop outline: none so the shared focus ring shows; only menu rows highlight instead").toEqual([]);
+  });
+
+  test("labels read in sentence case", () => {
+    const shouting = brokenRules(({ selector, body }) => /text-transform:\s*uppercase/.test(body) && !selector.endsWith("::first-letter"));
+    expect(shouting, "drop text-transform: uppercase; only a ::first-letter rule may raise a letter").toEqual([]);
+  });
+
+  test("text on an accent button keeps its contrast in dark", () => {
+    const pale = brokenRules(({ body }) => /(?:^|[;\s])color:\s*var\(--on-tint\)/.test(body) && /background(?:-color)?:\s*var\(--tint(?:-hover)?\)/.test(body));
+    expect(pale, "fill it with --tint-fill, and --tint-fill-pressed on hover").toEqual([]);
   });
 
   test("every var() reads a token defined in tokens.css", () => {

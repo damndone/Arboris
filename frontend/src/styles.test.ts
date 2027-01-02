@@ -97,3 +97,10 @@ test("every drop-down keeps the shared chevron: set background-color on a select
   expect(stylesheet).toContain("background-image: var(--select-chevron);");
   expect(stylesheet).toContain("@supports (appearance: base-select)");
 });
+
+test("the report page is centered whichever stylesheet loads last", () => {
+  const manual = readFileSync("src/manual/manual.css", "utf8").match(/\.mr \.mr-doc \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const report = readFileSync("src/report/report.css", "utf8");
+  expect(manual, "manual.css and report.css set the same margin with equal weight: keep both on auto").toContain("margin: 0 auto;");
+  expect(report).toContain(".manual-panel .report-document { margin-inline: auto; }");
+});

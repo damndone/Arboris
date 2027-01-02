@@ -75,11 +75,18 @@
 
   /* Motion — critically damped spring (damping 1.0, response 0.35 s).
    * Momentum gestures add their own overshoot; nothing else bounces. */
-  --duration-spring: 260ms;
+  --duration-press: 90ms;
   --duration-fade: 160ms;
+  --duration-spring: 260ms;
   --duration-slide: 340ms;
+  --duration-spin: 900ms;      /* one turn of a busy mark */
+  --duration-pulse: 1200ms;    /* one beat of a busy dot */
+  --delay-loading: 300ms;      /* a loading line shows only once a wait is noticeable */
   --ease-spring: linear(0, 0.040, 0.131, 0.243, 0.358, 0.466, 0.562, 0.645, 0.715, 0.774, 0.821, 0.859, 0.890, 0.914, 0.934, 0.949, 0.960, 0.970, 0.977, 0.982, 1);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-pulse: ease-in-out;
+  --pop-rise: 4px;             /* how far a menu travels as it appears */
+  --press-scale: 0.97;
 
   /* Materials */
   --material-blur: saturate(180%) blur(20px);
@@ -97,7 +104,10 @@
   --bg-pressed: #E9EBEF;       /* selected segment track */
   --bg-grouped: #F1F3F6;       /* page and bars behind cards */
   --bg-raised: #FFFFFF;        /* the chosen tab on a grouped bar */
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%236E6E73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.75 3 3 3-3'/%3E%3C/svg%3E");
+  --segment-track: #E9EBEF;    /* a segmented control and its chosen segment: the thumb is always the lighter one */
+  --segment-thumb: #FFFFFF;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%236E6E73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.75 3 3 3-3'/%3E%3C/svg%3E");
+  --disclosure-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%236E6E73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.75 3 3 3-3 3'/%3E%3C/svg%3E");
   --separator: #E2E4E8;
   --separator-faint: #EEF0F3;
   --border: #D9DCE1;
@@ -230,7 +240,10 @@
   --bg-pressed: #3A3A3D;
   --bg-grouped: #161618;
   --bg-raised: #3A3A3D;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%239D9DA3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.75 3 3 3-3'/%3E%3C/svg%3E");
+  --segment-track: #29292C;
+  --segment-thumb: #47474B;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%239D9DA3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.75 3 3 3-3'/%3E%3C/svg%3E");
+  --disclosure-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%239D9DA3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.75 3 3 3-3 3'/%3E%3C/svg%3E");
   --separator: #333336;
   --separator-faint: #2A2A2D;
   --border: #3A3A3D;
@@ -350,6 +363,8 @@
     --duration-spring: 1ms;
     --duration-slide: 1ms;
     --ease-spring: linear;
+    --pop-rise: 0px;
+    --press-scale: 1;
   }
 }
 

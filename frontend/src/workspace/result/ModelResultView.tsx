@@ -91,7 +91,7 @@ export function ModelResultView({ projectRoot, runId, node, onRefresh }: { proje
   const [revision, setRevision] = useState(0);
   const reveal = useContext(DetailNavigationContext);
   const load = useRunDetail(projectRoot, runId, revision);
-  if (load.status === "loading") return <p className="ws-result__note" aria-live="polite">Loading the result…</p>;
+  if (load.status === "loading") return <p className="ws-result__note ui-wait" aria-live="polite">Loading the result…</p>;
   if (load.status === "error") return <p className="ws-result__note" role="alert">The result could not be loaded: {load.message}</p>;
 
   const detail = load.detail;

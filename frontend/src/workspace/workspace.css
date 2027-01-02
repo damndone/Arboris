@@ -111,11 +111,6 @@
   min-width: 0;
   min-height: 0;
   display: flex;
-  padding: var(--space-2) var(--space-2) var(--space-2) 0;
-}
-
-.ws-shell[data-layout="lineage"] .ws-stage {
-  padding: 0;
 }
 
 .ws-stage__surface {
@@ -126,15 +121,14 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--bg-card);
-  border: var(--hairline) solid var(--separator);
-  border-radius: var(--radius-lg);
+  border: 0 solid var(--separator);
+  border-left-width: var(--hairline);
   container-type: inline-size;
   container-name: stage;
 }
 
-.ws-shell[data-layout="lineage"] .ws-stage__surface {
-  border-width: 0 0 0 var(--hairline);
-  border-radius: 0;
+.ws-shell[data-map="none"] .ws-stage__surface {
+  border-left-width: 0;
 }
 
 .ws-agent {
@@ -213,8 +207,8 @@
   grid-row: -2;
 }
 
-.ws-shell[data-narrow="true"] .ws-stage {
-  padding-inline: var(--space-2);
+.ws-shell[data-narrow="true"]:not([data-map="none"]) .ws-stage__surface {
+  border-width: var(--hairline) 0 0;
 }
 
 /* Shared chrome controls */
@@ -284,7 +278,7 @@
   gap: 2px;
   padding: 2px;
   border-radius: var(--radius-md);
-  background: var(--bg-pressed);
+  background: var(--segment-track);
 }
 
 .ws-segmented__item {
@@ -307,7 +301,7 @@
 
 .ws-segmented__item[aria-selected="true"],
 .ws-segmented__item[aria-pressed="true"] {
-  background: var(--bg-card);
+  background: var(--segment-thumb);
   color: var(--label);
   font-weight: 500;
   box-shadow: var(--shadow-1);

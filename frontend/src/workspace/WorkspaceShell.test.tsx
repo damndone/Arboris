@@ -321,6 +321,27 @@ describe("WorkspaceShell", () => {
     expect(shell()).toHaveAttribute("data-layout", "lineage");
   });
 
+  test("opening a view or the Agent arriving sets the columns without easing; folding the map eases them", () => {
+    const eased: string[] = [];
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === "workspace-shell") eased.push(this.style.transition);
+      return { width: 1512, height: 900, left: 0, top: 0, right: 1512, bottom: 900, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
+    const show = (view: ViewMode, online: boolean) => <WorkspaceShell projectRoot="/p" view={view} topbar={(controls) => <Topbar controls={controls} />}
+      stageOpen map={() => null} stage={null} agent={online ? <span>chat</span> : null} bottom={null} />;
+    const page = render(show("data", false));
+    for (const next of [show("graph", false), show("graph", true)]) {
+      eased.length = 0;
+      page.rerender(next);
+      expect(eased).toContain("none");
+      expect(shell().style.transition).toBe("");
+    }
+    eased.length = 0;
+    clickButton("Hide the map");
+    expect(eased).not.toContain("none");
+    measure.mockRestore();
+  });
+
   test("each project opens in the layout it was left in", () => {
     localStorage.setItem("workbench:layout:/q", "lineage");
     renderShell("graph", "/q");

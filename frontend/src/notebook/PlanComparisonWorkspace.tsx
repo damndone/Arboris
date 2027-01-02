@@ -22,6 +22,7 @@ import {
   type PendingConfirmation,
 } from "./contracts";
 import type { DomainMemoryCandidate, DomainMemoryPreferences } from "./domainMemoryContracts";
+import { ChevronDownIcon } from "../workspace/icons";
 
 /**
  * The comparison workspace: current candidates first, with saved analysis history, the
@@ -407,7 +408,7 @@ export function PlanComparisonWorkspace(props: PlanComparisonWorkspaceProps) {
               disabled={props.newAnalysisDisabled}
               onClick={() => setNewAnalysisOpen((open) => !open)}
             >
-              New analysis <span aria-hidden="true">▾</span>
+              New analysis <ChevronDownIcon />
             </button>
             {newAnalysisOpen ? (
               <div className="nb-notebook-new-analysis-popover" role="menu">

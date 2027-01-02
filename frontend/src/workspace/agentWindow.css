@@ -49,7 +49,7 @@
   position: absolute;
   width: var(--agent-panel-width);
   height: var(--agent-panel-height);
-  transition: opacity var(--duration-fade) var(--ease-standard) 60ms;
+  transition: opacity var(--duration-fade) var(--ease-standard) calc(var(--duration-press) / 2);
 }
 
 .ws-agent[data-corner-x="left"] .ws-agent__body { left: 0; }
@@ -62,8 +62,8 @@
   visibility: hidden;
   opacity: 0;
   transition:
-    opacity 90ms var(--ease-standard),
-    visibility 0s linear 90ms;
+    opacity var(--duration-press) var(--ease-standard),
+    visibility 0s linear var(--duration-press);
 }
 
 .ws-agent__bubble {

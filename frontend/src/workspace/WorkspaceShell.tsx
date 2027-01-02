@@ -82,6 +82,17 @@ function useShellWidth(ref: React.RefObject<HTMLDivElement>): number {
   return width;
 }
 
+/** Opening another view, or the Agent arriving, sets the columns at once: easing them would lay the new page out again on every frame. */
+function useColumnsAtOnce(ref: React.RefObject<HTMLDivElement>, arrangement: string) {
+  useLayoutEffect(() => {
+    const shell = ref.current;
+    if (!shell) return;
+    shell.style.transition = "none";
+    shell.getBoundingClientRect();
+    shell.style.transition = "";
+  }, [ref, arrangement]);
+}
+
 type DragState = { pointerId: number; startX: number; startWidth: number };
 
 const DIVIDER_STEP = 24;
@@ -97,6 +108,7 @@ export function WorkspaceShell({ projectRoot, view, topbar, stageOpen, map, stag
   const [narrowMapOpen, setNarrowMapOpen] = useState(false);
   const available = agent != null;
   const home = view === "home";
+  useColumnsAtOnce(shellRef, `${view} ${available}`);
   const agentMode = !available ? "bubble" : narrow ? (floatingOpen ? "floating" : "bubble") : preferredMode;
   const [agentSize, setAgentSizeState] = useState(readAgentWidth);
   const [inspectorSize, setInspectorSize] = useState(readInspectorWidth);

@@ -40,6 +40,7 @@ import { ManualReportPanel } from "../manual/ManualReportPanel";
 import { InfoHint } from "../theme/InfoHint";
 import { MethodNotices } from "../runResult/EngineProvenanceNotice";
 import { ResultSection } from "../workbench/views/ResultSection";
+import { ChevronDownIcon } from "../workspace/icons";
 
 export function ReportView({ projectRoot, focusRequest = 0 }: { projectRoot?: string; focusRequest?: number }) {
   const wb = useWorkbenchOptional();
@@ -389,7 +390,7 @@ function ReportActionBar({ children }: { children?: ReactNode }) {
           aria-expanded={moreFormatsOpen}
           onClick={() => setMoreFormatsOpen((open) => !open)}
         >
-          More formats <span aria-hidden="true">▾</span>
+          More formats <ChevronDownIcon />
         </button>
         {moreFormatsOpen && (
           <div className="report-action-bar__menu" role="menu" aria-label="More report formats">

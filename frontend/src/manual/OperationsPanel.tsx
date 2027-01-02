@@ -310,7 +310,7 @@ function OperationEditor({
 
       {showPicker && !pageError && !catalogError &&
         (!available ? (
-          <p className="op-note" role="status">Loading operations…</p>
+          <p className="op-note ui-wait" role="status">Loading operations…</p>
         ) : (
           <OperationPicker key={initialSearch} operations={operations} target={target} busy={busy} initialSearch={initialSearch} onPick={pick} />
         ))}

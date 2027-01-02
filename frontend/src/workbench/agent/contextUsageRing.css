@@ -14,7 +14,7 @@
 
 .wb-context-ring-progress {
   stroke: color-mix(in oklch, var(--tint) 88%, var(--label));
-  transition: stroke-dashoffset 200ms ease-out, stroke 200ms ease-out;
+  transition: stroke-dashoffset var(--duration-spring) var(--ease-standard), stroke var(--duration-spring) var(--ease-standard);
 }
 
 .wb-context-ring[data-level="warning"] .wb-context-ring-progress {

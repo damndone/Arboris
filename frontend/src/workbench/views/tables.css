@@ -159,7 +159,7 @@
   border: solid var(--label-tertiary);
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(-45deg);
-  transition: transform 120ms ease;
+  transition: transform var(--duration-fade) var(--ease-standard);
   content: "";
 }
 
@@ -216,7 +216,7 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.6;
-  transition: transform 120ms ease;
+  transition: transform var(--duration-fade) var(--ease-standard);
 }
 
 .rs-card__toggle[aria-expanded="true"] svg {

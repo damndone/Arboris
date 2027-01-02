@@ -49,7 +49,7 @@
 .llm-provider-card__facts > [data-tone="bad"] { color: var(--status-fails-fg); }
 .llm-provider-card__facts > [data-tone="good"] { color: var(--status-holds-fg); }
 
-.llm-provider-reload[data-busy="true"] svg { animation: llm-provider-reload 900ms linear infinite; }
+.llm-provider-reload[data-busy="true"] svg { animation: llm-provider-reload var(--duration-spin) linear infinite; }
 
 @keyframes llm-provider-reload { to { transform: rotate(1turn); } }
 

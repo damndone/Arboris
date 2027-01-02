@@ -253,6 +253,10 @@
   font-size: var(--text-small);
 }
 
+.home-project__folder {
+  min-height: 1lh;
+}
+
 .home-project__time {
   margin-top: var(--space-2);
 }
