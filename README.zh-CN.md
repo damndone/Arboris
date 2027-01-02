@@ -8,8 +8,7 @@
 
 在你的电脑上做统计，每个数字都能追溯。
 
-[![最近发布版](https://img.shields.io/github/v/release/damndone/Arboris?label=latest&color=2f6feb)](https://github.com/damndone/Arboris/releases/latest)
-[![v1.9.2.2 Beta](https://img.shields.io/badge/beta-v1.9.2.2-9a6700)](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2)
+[![v1.9.2.2 Beta](https://img.shields.io/badge/version-v1.9.2.2_Beta-2f6feb)](https://github.com/damndone/Arboris/releases/tag/v1.9.2.2)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)](#环境要求)
 [![Node.js](https://img.shields.io/badge/node-20.19%2B-5fa04e)](#环境要求)
@@ -23,13 +22,9 @@
   <img alt="Arboris 的 Analysis 视图：一份 3,200 行的面板数据分出六个模型，各自连到结果" src="docs/assets/readme/map-light.webp" width="100%">
 </picture>
 
-<sub>一份数据，六个模型，一张图。v1.9.2.1 在模拟数据上的真实运行；产品界面为英文。</sub>
+<sub>一份数据，六个模型，一张图。在模拟数据上的真实运行；产品界面为英文。</sub>
 
 </div>
-
-**该用哪个版本？** `main` 已包含 [v1.9.2.2 Beta](docs/releases/v1.9.2.2-release-notes.md)。
-GitHub 上最新的非预发布版本仍是 [v1.9.2.1](https://github.com/damndone/Arboris/releases/tag/v1.9.2.1)。
-准备引用分析结果时，请先查看[验证范围和使用限制](#结果如何验证)。
 
 ## Arboris 是什么？
 
@@ -42,11 +37,12 @@ GitHub 上最新的非预发布版本仍是 [v1.9.2.1](https://github.com/damndo
 | **不追显著性** | 为了“显著”而删观测、换设定会被拒绝，并记入分析台账。 |
 | **数据留在本地** | 网络请求只发往你配置的 AI 服务商和经你批准的外部工具。默认只发送变量名、标签、摘要和结果，不发数据行。 |
 
-## Beta 有哪些变化？
+## 新变化
 
-- **导入数据、比较模型。** 可以打开 Parquet 文件，或从 SQLite 数据库选择一张表。比较已保存的模型请用 **Tables → Compare**。顶部的 **Plans** 用于比较分析方案。
-- **核对统计设置。** 符合条件的新建横截面 OLS 默认用 HC3 标准误。Logit、Probit 和泊松回归会使用受支持的抽样设计。跨版本比较结论时，先核对样本和标准误。
-- **复核旧结果。** 如果用过长编号、复杂抽样、分期处理或重复测量，请先看[复核清单](docs/releases/v1.9.2.2-release-notes.md)。打开项目前先备份，再在副本里用 **New analysis** 重新导入原始数据。**Rerun** 沿用原规则，可能重现旧错误。
+- **导入。** 可以打开 Parquet 文件，或从 SQLite 数据库选择一张表。
+- **比较。** 在 **Tables → Compare** 并排比较已保存的模型。**Plans** 用于比较分析方案。
+- **标准误。** 符合条件的新建横截面 OLS 默认用 HC3。Logit、Probit 和泊松回归会使用受支持的抽样设计。
+- **旧结果。** 用过长编号、复杂抽样、分期处理或重复测量的分析，请按[复核清单](docs/releases/v1.9.2.2-release-notes.md)检查。
 
 ## 看看界面
 
@@ -95,7 +91,7 @@ GitHub 上最新的非预发布版本仍是 [v1.9.2.1](https://github.com/damndo
 <b>对照：模型并排</b>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/compare-dark.webp">
-  <img alt="OLS 与面板固定效应的估计并排，每个估计注明来源运行" src="docs/assets/readme/compare-light.webp" width="100%">
+  <img alt="两个 OLS 模型并排：是否加入工作时长" src="docs/assets/readme/compare-light.webp" width="100%">
 </picture>
 </td>
 </tr>
@@ -127,14 +123,14 @@ GitHub 上最新的非预发布版本仍是 [v1.9.2.1](https://github.com/damndo
 .venv/bin/workbench create ~/arboris-projects training
 P=~/arboris-projects/training; D=examples/datasets/wage_panel.dta
 .venv/bin/workbench run $P $D log_wage --model-type ols --x educ --x exper --x female --x trained --covariance clustered --entity-col worker_id
+.venv/bin/workbench run $P $D log_wage --model-type ols --x educ --x exper --x female --x trained --x hours --covariance clustered --entity-col worker_id
 .venv/bin/workbench run $P $D log_wage --model-type panel_ols --x hours --x trained --entity-col worker_id --time-col year --covariance clustered
 .venv/bin/workbench run $P $D log_wage --model-type iv_2sls --x exper --x female --iv-endog educ --iv-instruments near_college
 .venv/bin/workbench run $P $D log_wage --model-type cs_did --entity-col worker_id --time-col year --did-cohort-col first_trained --cs-control-group never --honest-did
 .venv/bin/workbench run $P $D promoted --model-type logit --x educ --x exper --x female --x trained
-.venv/bin/workbench run $P $D sick_days --model-type negative_binomial --x educ --x female --x trained
 ```
 
-时间序列画面用的是仓库自带的 VIX 序列，去掉了没有数值的日期。Agent 对话是真实的，模型为 NVIDIA 免费 API 上的
+时间序列画面对仓库自带的 [VIX 序列](examples/datasets/VIXCLS.csv)拟合 ARMA–GARCH，不使用没有数值的日期，并留出 250 个观测做验证。Agent 对话是真实的，模型为 NVIDIA 免费 API 上的
 `nvidia/nemotron-3.5-super-vl-120b-a12b`；重跑时措辞可能不同。
 
 </details>
@@ -172,7 +168,6 @@ Agent 的数字核对可能漏报或误报，重要结论请对照结果表。
 
 ### 1. 安装
 
-下面的命令固定安装 Beta。安装上一版时，将 `v1.9.2.2` 换成 `v1.9.2.1`。
 省略 `--branch` 会下载持续更新的开发分支。
 
 ```bash
@@ -213,7 +208,7 @@ cargo fetch --locked --manifest-path native/research/Cargo.toml
 1. **New project**：填 *Name*（项目名）和 *Location*（绝对路径），点 **Create project**。
 2. **Import data**：选仓库里的 `examples/datasets/iv_returns_to_schooling.csv`（300 行模拟数据），点 **Save table**。
 3. **Model**：*Model type* 选 **OLS (linear)**，*Dependent variable* 选 `wage`，*Regressors* 填 `educ, age`，点 **Save model**。
-4. 选择 **Run → Validate and run**，打开 **Tables** 找到 `educ` 这一行。按 Beta 的默认设置，300 条观测得到的系数为 **1.042861**，HC3 标准误为 **0.037073**。
+4. 选择 **Run → Validate and run**，打开 **Tables** 找到 `educ` 这一行。300 条观测得到的系数为 **1.042861**，HC3 标准误为 **0.037073**。
 
 ### 4. 或者用命令行
 
@@ -241,23 +236,19 @@ Agent 在右侧面板里，可以这样问：*“把到大学的距离当工具�
 
 ## 结果如何验证
 
-**v1.9.2.2 Beta。** [对照报告](docs/superpowers/evaluations/2027-01-01-v192-beta.md)记录了与 R、Stata 的 129 组数值比较。用 Beta 重跑 v1.9.2.1 创建的 6 个模拟项目，81 份数据处理、统计检验和模型文件与原件逐字节一致。打开 **Tables** 仍可能补绘图表并更新索引，详见[旧项目复核](docs/superpowers/evaluations/2027-01-01-v192-beta-repairs.md)。
+[对照报告](docs/superpowers/evaluations/2027-01-01-v192-beta.md)记录了与 R、Stata 的 129 组数值比较。重跑较早版本创建的 6 个模拟项目，81 份数据处理、统计检验和模型文件与原件逐字节一致。打开 **Tables** 仍可能补绘图表并更新索引，详见[旧项目复核](docs/superpowers/evaluations/2027-01-01-v192-beta-repairs.md)。
 
 **两项验收仍未通过。** 最后的性能修正通过了 1,633 项定向测试，修正后未重跑完整检查（Y93）。带负载的测量无法证明性能达标（Y94）。本次 Beta 发布及合入 `main` 均保留这两项风险。
-
-**v1.9.2.1。** 发布时后端 18,996 项、前端 2,534 项测试通过，23 项默认数值检查零漂移。[发版说明](docs/releases/v1.9.2.1-release-notes.md)列出了跳过的 60 项测试及需要复核旧结果的情形。
 
 ## 版本状态
 
 | | |
 |---|---|
 | **[v1.9.2.2 Beta](docs/releases/v1.9.2.2-release-notes.md)**（2027-01-01） | 预发布版。修正数据导入、模型估计和统计检验。Agent 会核对引用的数字来自哪次运行。符合条件的 OLS 和泊松回归可手动选择实验性 Rust v2 估计器。 |
-| **[v1.9.2.1](docs/releases/v1.9.2.1-release-notes.md)**（2026-12-22） | 最新的非预发布版本。多个入口共用研究操作校验，改进了 Agent 中断恢复与可复现回放。 |
 | **开发中** | 后续 Rust 迁移以 Beta 为产品对照。Agent 正式对照和更广泛的统计验证尚未完成。 |
 | **规划中** | 量化金融研究包：因子研究与策略验证。见 [路线图笔记](docs/superpowers/roadmap/)。 |
 
-各版本：[发布说明](docs/releases/) · [GitHub Releases](https://github.com/damndone/Arboris/releases) ·
-[历史与存档](docs/history/README.md)。
+更早的版本：[版本历史](docs/history/versions.md)。
 
 ## 文档
 
