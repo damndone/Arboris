@@ -4,7 +4,8 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 
-from .numeric_grounding import _decimal
+from ..projects import RUN_ID_SHAPE
+from .numeric_grounding import _content_text, _decimal
 
 RUN = re.compile(r"(?:\brun(?:[\s_-]*id)?\b|运行(?:编号|记录|标识)?)[\s`*#:=：]*"
                  r"(?P<id>(?:\d{8}_\d{6}_\d{6}_)?[a-f\d]{8})(?![a-z\d_])", re.I)
@@ -38,6 +39,22 @@ def run_targets(phrase, ids):
         key = match["id"]
         choices = {rid for rid in ids if rid == key or rid.endswith("_" + key)}
         yield match, next(iter(choices)) if len(choices) == 1 else None
+
+
+_CUT_BEFORE = re.compile(r"(?:…|\.{3})\s?$")
+_CUT_AFTER = re.compile(r"\s?(?:…|\.{3})")
+
+
+def run_name_parts(sources):
+    """The pieces of every run id the model was given; its own words name none."""
+    return frozenset(part for message, _ in sources if message.get("role") != "assistant"
+                     for run in RUN_ID_SHAPE.findall(_content_text(message.get("content"))) for part in run.split("_"))
+
+
+def writes_a_run_name(reply, start, end, parts):
+    """Whether digits stand for a run: a whole piece of its id, shown cut off ("…766707")."""
+    return reply[start:end] in parts and bool(
+        _CUT_BEFORE.search(reply, max(0, start - 4), start) or _CUT_AFTER.match(reply, end))
 
 
 def explicit_subject(phrase):

@@ -182,3 +182,17 @@ it("keeps different aggregate estimands in distinct rows even with the same inte
   render(<CoefficientTable model={second}/>);
   expect(screen.getByRole("rowheader", {name:/Switching effect/})).toBeVisible();
 });
+
+it("puts one intercept row under every model, whether its result records the role or only names the constant", () => {
+  const rows = (term: string) => ({[term]: {estimate: 1}, trained: {estimate: 2}});
+  const declared = {model_id:"ols", model_type:"any", coefficients:rows("Intercept"), constant_term:"Intercept",
+    coefficient_roles:{Intercept:"intercept", trained:"slope"}};
+  const named = {model_id:"panel", model_type:"any", coefficients:rows("Intercept"), constant_term:"Intercept"};
+  const predictor = {model_id:"raw", model_type:"any", coefficients:rows("Intercept")};
+  for (const pair of [[declared, named], [named, declared]]) {
+    const table = buildRegressionTablePacket(pair).rows;
+    expect(table.map(row => row.label)).toEqual(["Intercept", "trained"]);
+    expect(table.every(row => row.models.ols && row.models.panel)).toBe(true);
+  }
+  expect(buildRegressionTablePacket([declared, predictor]).rows.filter(row => row.term === "Intercept")).toHaveLength(2);
+});

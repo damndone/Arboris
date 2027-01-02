@@ -57,6 +57,7 @@ class ResultPresentation:
     counts_units: bool = False
     aggregate_label: str | None = None
     treatment_term: str | None = None
+    constant_term: str | None = "Intercept"
 
 
 RESULT_PRESENTATIONS = {
@@ -79,10 +80,10 @@ RESULT_PRESENTATIONS = {
                                   legacy_linear_fit=True),
     "negative_binomial": ResultPresentation(legacy_linear_fit=True),
     "poisson_rate": ResultPresentation("Poisson (rate model)", "poisson", coefficient_interpretation="log_count", summary=_rate_summary, uses_exposure=True),
-    "ordinal_logit": ResultPresentation("Ordinal logit"),
-    "multinomial_logit": ResultPresentation("Multinomial logit"),
-    "survival_cox": ResultPresentation("Survival / Cox"),
-    "quantile_regression": ResultPresentation("Quantile regression"),
+    "ordinal_logit": ResultPresentation("Ordinal logit", constant_term=None),
+    "multinomial_logit": ResultPresentation("Multinomial logit", constant_term=None),
+    "survival_cox": ResultPresentation("Survival / Cox", constant_term=None),
+    "quantile_regression": ResultPresentation("Quantile regression", constant_term="const"),
 }
 _DEFAULT = ResultPresentation()
 
@@ -140,7 +141,16 @@ def coefficient_scale_label(scale, exposure=None):
             "ordered_probit": "ordered probit index"}.get(scale) if isinstance(scale, str) else None
 
 
+def fitted_constant(model):
+    """The term that is the model's constant, for a saved result that records no role for it."""
+    rows = model.get("coefficients")
+    term = result_presentation(model.get("model_type")).constant_term
+    return term if model.get("intercept") is not False and isinstance(rows, Mapping) and term in rows else None
+
+
 def parameter_key(term, role, model):
+    if not role and term == fitted_constant(model):
+        role = "intercept"
     if role == "aggregate":
         return term, result_presentation(model.get("model_type")).aggregate_label or role
     return term, role if role != "slope" else ""

@@ -1,5 +1,5 @@
 import "./regressionTable.css";
-import { aggregateTarget, fittedLabel, parameterLabel, parameterRole } from "../format/terms";
+import { aggregateTarget, fittedLabel, parameterLabel, parameterRole, sharedRole } from "../format/terms";
 import type { CoefficientRecord, ModelResult } from "../api";
 import { sampleCounts } from "../format/inference";
 import { coefficientLimits, formatEstimate, formatInterval, formatPValue, intervalLabel } from "../format/numbers";
@@ -104,7 +104,7 @@ export function buildRegressionTablePacket(
 
   modelResults.forEach((model) => {
     Object.entries(model.coefficients ?? {}).forEach(([term, coefficient]) => {
-      const role = parameterRole(model, term) ?? (modelResults.length > 1 && aggregateTarget(model) ? "aggregate" : undefined);
+      const role = modelResults.length > 1 ? sharedRole(model, term) : parameterRole(model, term);
       const key = JSON.stringify([term, role === "slope" ? null : role, role === "aggregate" ? aggregateTarget(model) : null]);
       const row = rowsByTerm.get(key) ?? {
         term,

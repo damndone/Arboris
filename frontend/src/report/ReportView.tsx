@@ -1,4 +1,5 @@
 import { RunVersionPicker } from "../workbench/RunVersionPicker";
+import { resolveTableRunScope } from "../workbench/views/tableRunScope";
 import { useAgentEnabled } from "../workbench/featureFlags";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useForest } from "../workbench/ForestContext";
@@ -77,7 +78,7 @@ export function ReportView({ projectRoot, focusRequest = 0 }: { projectRoot?: st
       {forest && focusRun && forest.forest?.heads?.length > 0 ? (
         <RunVersionPicker
           forest={forest.forest}
-          runIds={forest.forest.heads.map((head) => head.runId)}
+          runIds={resolveTableRunScope({ forest: forest.forest, activeRunId: focusRun, selectedKey: null, fallbackRunId: focusRun })}
           activeRunId={focusRun}
           label="Report run"
           subject="report"

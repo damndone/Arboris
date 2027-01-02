@@ -119,3 +119,48 @@ def test_lmm_labels_do_not_merge_terms_or_change_report_evidence():
     for row in table["rows"]:
         for key, value in coefficients[row["term"]].items():
             assert row["models"]["m"][key] == value
+
+
+def _fitted(model_type, terms, **fields):
+    return {"model_id": model_type, "model_type": model_type, **fields,
+            "coefficients": {term: {"estimate": 1.0, "std_error": 0.5, "p_value": 0.1} for term in terms}}
+
+
+DECLARED = _fitted("ols_clustered", ["Intercept", "trained"], fit_policy_version=7, intercept=True, x_columns=["trained"])
+
+
+@pytest.mark.parametrize("other", [
+    _fitted("panel_ols", ["Intercept", "trained"], fit_policy_version=7, x_columns=["Intercept", "trained"]),
+    _fitted("iv_2sls", ["Intercept", "trained"], fit_policy_version=7),
+    _fitted("logit", ["Intercept", "trained"], fit_policy_version=7,
+            coefficient_roles={"Intercept": "intercept", "trained": "slope"}),
+    _fitted("poisson", ["Intercept", "trained"], fit_policy_version=4),
+    _fitted("ols", ["Intercept", "trained"], intercept=True, x_columns=["trained"]),
+], ids=["panel", "iv", "logit", "older-poisson", "older-ols"])
+def test_models_side_by_side_share_one_intercept_row(other):
+    from workbench.agent.context_tools_support.summaries_results import _bounded_regression_table
+
+    for models in ([DECLARED, other], [other, DECLARED]):
+        for rows in (build_regression_table([(model["model_id"], model) for model in models])["rows"],
+                     _bounded_regression_table(models)["rows"]):
+            assert [row["term"] for row in rows] == ["Intercept", "trained"]
+            assert all(len(row["models"]) == 2 for row in rows)
+
+
+@pytest.mark.parametrize("other", [
+    _fitted("ols", ["Intercept", "trained"], intercept=False, x_columns=["Intercept", "trained"]),
+    _fitted("quantile_regression", ["const", "Intercept", "trained"], fit_policy_version=7),
+], ids=["no-constant", "constant-has-another-name"])
+def test_a_predictor_named_intercept_stays_out_of_the_intercept_row(other):
+    rows = build_regression_table([(model["model_id"], model) for model in (DECLARED, other)])["rows"]
+    assert [row["term"] for row in rows].count("Intercept") == 2
+
+
+def test_the_page_learns_each_models_constant_from_the_saved_result():
+    from workbench.narrative.coefficients import presented_result
+
+    panel = _fitted("panel_ols", ["Intercept", "trained"])
+    assert presented_result(panel, {})["constant_term"] == "Intercept"
+    assert "constant_term" not in panel
+    assert "constant_term" not in presented_result(_fitted("ols", ["Intercept"], intercept=False), {})
+    assert "constant_term" not in presented_result(_fitted("survival_cox", ["Intercept"]), {})

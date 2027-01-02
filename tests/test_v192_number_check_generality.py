@@ -77,3 +77,36 @@ def test_the_missing_count_behind_a_profiled_share_is_evidence():
     profile = tool({"dataset": {"row_count": 640, "columns": [{"name": "ph", "missing_rate": 48 / 640}]}}, "inspect_project_dataset_schema")
     assert not check("ph is missing in 48 rows, which leaves 592.", [profile])
     assert check("ph is missing in 47 rows.", [profile])
+
+
+RUN = tool({"run_id": "20270102_032706_766707_e83eda54", "other_run_id": "20270102_032710_543196_41296307"},
+           name="list_project_runs")
+
+
+@pytest.mark.parametrize("reply", [
+    "| Model | Run | canopy |\n|---|---|---|\n| OLS | …766707 (`ols_1`) | 0.3174 |",
+    "canopy 的系数是 0.3174（运行 …543196）。",
+    "Run 766707… gives canopy 0.3174.",
+    "OLS (`…41296307`) gives canopy 0.3174.",
+])
+def test_part_of_a_run_name_is_not_a_result(reply):
+    assert not flagged(reply, RUN)
+
+
+@pytest.mark.parametrize("reply,number", [
+    ("| Model | Saved as |\n|---|---|\n| OLS | `41296307` |", "41296307"),
+    ("The run …766708 gives canopy 0.3174.", "766708"),
+    ("The run …66707 gives canopy 0.3174.", "66707"),
+    ("The model used 766707 plots.", "766707"),
+    ("canopy adds 766707 to yield.", "766707"),
+    ("The model used 41296307 observations.", "41296307"),
+    ("N = `41296307`.", "41296307"),
+    ("canopy is 41296307.", "41296307"),
+    ("Yield rises by …766707%.", "766707"),
+])
+def test_a_number_is_a_run_name_only_when_written_as_one(reply, number):
+    assert any(number in text for text in flagged(reply, RUN))
+
+
+def test_a_run_the_agent_was_never_given_certifies_nothing():
+    assert "766707" in flagged("The run …766707 gives canopy 0.3174.")

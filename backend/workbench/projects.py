@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,6 +35,9 @@ def create_project(parent: Path, name: str) -> Project:
     if not config_path.exists():
         write_json(config_path, {})
     return Project(root=root, name=name)
+
+
+RUN_ID_SHAPE = re.compile(r"\d{8}_\d{6}_\d{6}_[0-9a-f]{8}")
 
 
 def create_run(project_root: Path, mode: str) -> Run:
